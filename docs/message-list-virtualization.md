@@ -856,6 +856,9 @@ Direct input acquires ownership only when it can affect the transcript:
 - While inline editing is active, the edited row top may not move above the sticky message-jump inset.
   Clamp native and wheel movement at that boundary and settle for bounded frames. Editing never
   re-enables bottom follow.
+- Entering inline edit reveals the relocated composer when it lands below the fold, such as when
+  editing the latest prompt. Scroll only as far as that boundary allows; the row top wins when the
+  composer is taller than the viewport. `message-edit-hover.spec.ts` covers the latest prompt.
 - Submitting an inline edit suppresses the abandoned turn's Worked summary before replacement
   publication. Announce that disappearing block before removing it and reserve only the scroll-range
   shortfall, without changing the edit scroll owner. Restoring the summary or publishing replacement

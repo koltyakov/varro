@@ -104,6 +104,90 @@ for (const width of [480, 1280]) {
   });
 }
 
+test('reveals the inline editor when editing the latest prompt', async ({ page }) => {
+  await page.setViewportSize({ width: 520, height: 900 });
+  const session: Session = {
+    id: 'session-edit-latest',
+    projectID: 'test',
+    directory: '/workspace',
+    title: 'Edit latest',
+    version: '1',
+    time: { created: 1, updated: 1 },
+  };
+  const initialMessages: MessageEntry[] = Array.from({ length: 12 }, (_, index) => [
+    {
+      info: {
+        id: `prompt-${index}`,
+        sessionID: session.id,
+        role: 'user' as const,
+        time: { created: index * 10 + 1 },
+        agent: 'build',
+        model: { providerID: 'openai', modelID: 'gpt-4.1' },
+      },
+      parts: [
+        {
+          id: `text-${index}`,
+          sessionID: session.id,
+          messageID: `prompt-${index}`,
+          type: 'text' as const,
+          text:
+            index === 11
+              ? 'Why does the web console open in one browser\nbut stay unstable in another?\nThe same router and VPN are used.\nOnly the browser differs.'
+              : `Follow-up prompt ${index}`,
+        },
+      ],
+    },
+    {
+      info: {
+        id: `answer-${index}`,
+        parentID: `prompt-${index}`,
+        sessionID: session.id,
+        role: 'assistant' as const,
+        mode: 'build',
+        agent: 'build',
+        providerID: 'openai',
+        modelID: 'gpt-4.1',
+        time: { created: index * 10 + 2, completed: index * 10 + 3 },
+        ...(index === 11
+          ? { error: { name: 'MessageAbortedError' as const, data: { message: 'Aborted' } } }
+          : { finish: 'stop' }),
+        path: { cwd: '/workspace', root: '/workspace' },
+        cost: 0,
+        tokens: { input: 10, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+      parts:
+        index === 11
+          ? []
+          : [
+              {
+                id: `answer-text-${index}`,
+                sessionID: session.id,
+                messageID: `answer-${index}`,
+                type: 'text' as const,
+                text: 'Checked the route and firewall rules. '.repeat(6),
+              },
+            ],
+    },
+  ]).flat();
+  await installPlaybackCapture(page, { session, initialMessages });
+  await page.goto('/e2e/harness/index.html?scenario=session-playback');
+  const list = page.locator('.interactive-list');
+  const card = page.locator('[data-msg-id="prompt-11"] .user-message-card');
+  await expect(card).toBeVisible();
+  await card.click();
+
+  const input = page.locator('.inline-edit-composer-slot .interactive-input-part');
+  await expect(input).toBeVisible();
+  await expect(async () => {
+    const listBox = await list.boundingBox();
+    const inputBox = await input.boundingBox();
+    expect(listBox).not.toBeNull();
+    expect(inputBox).not.toBeNull();
+    expect(inputBox!.y + inputBox!.height).toBeLessThanOrEqual(listBox!.y + listBox!.height + 1);
+  }).toPass({ timeout: 2_000 });
+  await expect(page.locator('.composer-edit-banner-cancel')).toBeInViewport();
+});
+
 test('keeps inline edit controls clear of the preceding sticky prompt', async ({ page }) => {
   await page.setViewportSize({ width: 486, height: 900 });
   await page.goto('/e2e/harness/index.html?scenario=large-transcript');

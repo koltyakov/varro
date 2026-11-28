@@ -358,6 +358,8 @@ function visibleRangesEqual(previous: VisibleRange, next: VisibleRange) {
   );
 }
 
+const EDIT_REVEAL_BOTTOM_MARGIN_PX = 12;
+
 function waitForAnimationFrame() {
   return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 }
@@ -7216,7 +7218,7 @@ export function MessageList() {
     return Math.max(0, top + rowRect.top - containerRect.top - getMessageJumpTopInset());
   }
 
-  async function keepEditingMessageTopVisible(messageId: string, revealEpoch: number) {
+  async function keepEditingMessageVisible(messageId: string, revealEpoch: number) {
     let stableFrames = 0;
     for (let attempt = 0; attempt < 12; attempt += 1) {
       if (attempt > 0) await waitForAnimationFrame();
@@ -7226,16 +7228,32 @@ export function MessageList() {
       const row = mountedMessageRows.get(messageId);
       if (!container || !row) return;
       const minimumTop = getMessageJumpTopInset();
-      const rowTop = row.getBoundingClientRect().top - container.getBoundingClientRect().top;
-      if (rowTop >= minimumTop - 0.5) {
-        stableFrames += 1;
-        if (stableFrames >= 2) return;
+      const containerTop = container.getBoundingClientRect().top;
+      const rowRect = row.getBoundingClientRect();
+      const rowTop = rowRect.top - containerTop;
+      // The relocated composer is taller than the prompt card it replaces. Reveal its bottom
+      // when it lands below the fold, but never move the row top above the jump inset.
+      const composerMounted = !!row.querySelector(
+        '.inline-edit-composer-slot .interactive-input-part'
+      );
+      const bottomOverflow = composerMounted
+        ? rowRect.bottom - containerTop + EDIT_REVEAL_BOTTOM_MARGIN_PX - container.clientHeight
+        : 0;
+      const delta =
+        rowTop < minimumTop - 0.5
+          ? rowTop - minimumTop
+          : Math.min(Math.max(0, bottomOverflow), rowTop - minimumTop);
+      const previousScrollTop = container.scrollTop;
+      if (Math.abs(delta) > 0.5) {
+        setPreservedScrollTop(previousScrollTop + delta);
+        refreshPendingHistoryAnchor({ messageId, owner: 'edit' });
+      }
+      if (Math.abs(container.scrollTop - previousScrollTop) > 0.5 || !composerMounted) {
+        stableFrames = 0;
         continue;
       }
-
-      stableFrames = 0;
-      setPreservedScrollTop(container.scrollTop + rowTop - minimumTop);
-      refreshPendingHistoryAnchor({ messageId, owner: 'edit' });
+      stableFrames += 1;
+      if (stableFrames >= 2) return;
     }
   }
 
@@ -9209,7 +9227,7 @@ export function MessageList() {
         messageId: editing.messageId,
         owner: 'edit',
       });
-      void keepEditingMessageTopVisible(editing.messageId, revealEpoch);
+      void keepEditingMessageVisible(editing.messageId, revealEpoch);
     });
   });
 
