@@ -21,7 +21,8 @@ export function formatVariantInitial(variant: string) {
 
 export function formatAgentLabel(agent: string | null | undefined) {
   if (!agent) return '';
-  return formatVariantLabel(agent);
+  // Agents loaded from nested folders are named like `team/code-reviewer`.
+  return agent.split('/').map(formatVariantLabel).join('/');
 }
 
 export function formatAgentInitial(agent: string | null | undefined) {

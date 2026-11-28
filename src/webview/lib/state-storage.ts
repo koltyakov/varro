@@ -27,6 +27,7 @@ export const STORAGE_KEYS = {
   addedModels: 'varro.addedModels',
   removedModels: 'varro.removedModels',
   pinnedModels: 'varro.pinnedModels',
+  pinnedAgents: 'varro.pinnedAgents',
   modelDisplayNames: 'varro.modelDisplayNames',
   modelPickerOpened: 'varro.modelPickerOpened',
   lastSeenSessions: 'varro.lastSeenSessions',

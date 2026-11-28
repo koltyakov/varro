@@ -513,6 +513,68 @@ const agents: Agent[] = [
   },
 ];
 
+// `?agents=many` mirrors a config with nested agent folders and enough agents to search.
+// Configured models cover a provider icon, the generic fallback, and a missing model.
+const manyAgentFixtures: Array<
+  [name: string, description: string, model?: NonNullable<Agent['model']>]
+> = [
+  ['researcher', 'Investigates unfamiliar code before changes'],
+  [
+    'review/code-reviewer',
+    'Reviews diffs for correctness, style, missing tests, and risky changes before merge',
+    { providerID: DEFAULT_PROVIDER_ID, modelID: DEFAULT_MODEL_ID },
+  ],
+  [
+    'review/security-auditor',
+    'Audits changes for security issues',
+    { providerID: 'openai', modelID: 'gpt-4.1', variant: 'high' },
+  ],
+  ['review/performance', 'Profiles hot paths and flags regressions'],
+  [
+    'team/frontend',
+    'Builds UI components and styles',
+    { providerID: 'opencode', modelID: 'go-build' },
+  ],
+  ['team/backend', 'Implements services and data access'],
+  ['team/devops', 'Maintains CI pipelines and deployments'],
+  ['writers/docs-editor', 'Edits documentation for clarity'],
+  ['writers/release-notes', 'Drafts release notes from merged changes'],
+  [
+    'experiments/prototyper',
+    'Spikes quick throwaway prototypes',
+    { providerID: 'anthropic', modelID: 'claude-retired' },
+  ],
+  ['experiments/refactor-bot', 'Applies mechanical refactors across files'],
+  ['experiments/test-writer', 'Writes missing unit tests'],
+  ['experiments/migration-helper', 'Plans dependency and API migrations'],
+];
+
+// `?agents=many` lists every fixture; `?agents=<count>` keeps the first agents, defaults first.
+function getHarnessAgents(): Agent[] {
+  const requested = new URLSearchParams(window.location.search).get('agents');
+  if (requested !== 'many' && !/^\d+$/.test(requested ?? '')) return structuredClone(agents);
+  const all = getManyHarnessAgents();
+  return requested === 'many' ? all : all.slice(0, Number(requested));
+}
+
+function getManyHarnessAgents(): Agent[] {
+  return [
+    ...structuredClone(agents),
+    ...manyAgentFixtures.map(([name, description, model]): Agent => {
+      const agent: Agent = {
+        name,
+        description,
+        mode: 'all',
+        builtIn: false,
+        permission: { edit: 'ask', bash: {}, webfetch: 'ask' },
+        tools: { read: true },
+      };
+      if (model) agent.model = { ...model };
+      return agent;
+    }),
+  ];
+}
+
 function nextTimestamp(state: ScenarioState) {
   state.nextSequence += 1;
   return BASE_TIME + state.nextSequence * 1000;
@@ -856,7 +918,7 @@ function createScenarioState(name: ScenarioName): ScenarioState {
     stalePromptMessageSnapshotBySessionId: {},
     providers: structuredClone(providers),
     providerDefaults: { [DEFAULT_PROVIDER_ID]: DEFAULT_MODEL_ID },
-    agents: structuredClone(agents),
+    agents: getHarnessAgents(),
     questions: [],
     pendingPermissions: [],
     recycleBinEntries: [],

@@ -17,8 +17,13 @@ import {
   folderSettingsIcon,
   navArrowDownIcon,
   openNewWindowIcon,
+  pinIcon,
+  searchIcon,
   settingsIcon,
+  sparksIcon,
+  xmarkIcon,
 } from '../../lib/ui-icons';
+import { setAgentPinned, state } from '../../lib/state';
 import { formatModelName } from '../../lib/format';
 import { postMessage } from '../../lib/bridge';
 import { client } from '../../lib/client';
@@ -29,11 +34,18 @@ import {
   alignPopupToBoundary,
   clampPopupToViewport,
   flipPopupDownIfNeeded,
+  getPopupTopBound,
   observePopupViewport,
 } from '../../lib/popup-position';
 import { PermissionModeIcon } from './PermissionModeIcon';
 import { isFunction } from '../../lib/runtime-values';
 import { QUEUE_ONLY_SELECTION_TOOLTIP } from './active-turn-selection';
+import {
+  buildAgentPickerGroups,
+  formatAgentFolder,
+  isAgentPickerSearchable,
+} from './agent-picker-groups';
+import type { AgentPickerModel } from './agent-picker-groups';
 
 const FAST_MODE_COST_WARNING = 'Fast mode may consume usage limits faster and cost more.';
 const PERMISSIONS_DOCS_URL = 'https://github.com/koltyakov/varro/blob/main/docs/permissions.md';
@@ -574,6 +586,20 @@ export function PermissionModePicker(props: {
   );
 }
 
+/** Hover details: the full description when the row truncates it, and the configured model. */
+type AgentOptionDetails = {
+  description: string | null;
+  model: AgentPickerModel | null;
+};
+
+function formatAgentPickerModel(model: AgentPickerModel, options?: { withProvider?: boolean }) {
+  const reasoning = model.reasoning ? ` · ${model.reasoning}` : '';
+  // Picker rows show the provider as an icon; text-only surfaces name an unavailable one.
+  const name =
+    options?.withProvider && !model.available ? `${model.providerID}/${model.name}` : model.name;
+  return `${name}${reasoning}${model.available ? '' : ' (unavailable)'}`;
+}
+
 export function AgentPicker(props: {
   buttonRef?: HTMLButtonElement | ((el: HTMLButtonElement) => void);
   popoverRef?: HTMLDivElement | ((el: HTMLDivElement) => void);
@@ -586,16 +612,35 @@ export function AgentPicker(props: {
   showPicker: boolean;
   getLabel: (agent: Agent) => string;
   getDetail: (agent: Agent) => string;
-  getModelLabel?: (agent: Agent) => string | null;
+  getModel?: (agent: Agent) => AgentPickerModel | null;
   onToggle: () => void;
   onSelect: (agent: Agent) => void;
   onFocusIndex: (index: number) => void;
 }) {
   let popupEl: HTMLDivElement | undefined;
-  const [optionDetails, setOptionDetails] = createSignal<{
-    detail: string;
-    style: Record<string, string>;
-  } | null>(null);
+  let searchInputRef: HTMLInputElement | undefined;
+  const [optionDetails, setOptionDetails] = createSignal<
+    (AgentOptionDetails & { style: Record<string, string> }) | null
+  >(null);
+  const [query, setQuery] = createSignal('');
+  const [searchFocusIndex, setSearchFocusIndex] = createSignal(0);
+  const searchable = createMemo(() => isAgentPickerSearchable(props.agents.length));
+  const groups = createMemo(() =>
+    buildAgentPickerGroups({
+      agents: props.agents,
+      pinned: state.pinnedAgents,
+      query: query(),
+      getLabel: props.getLabel,
+      getDetail: props.getDetail,
+      getModel: props.getModel,
+    })
+  );
+  const flatEntries = createMemo(() => groups().flatMap((group) => group.entries));
+  const focusedIndex = () => (searchable() ? searchFocusIndex() : props.focusIndex);
+  const setFocusedIndex = (index: number) => {
+    if (searchable()) setSearchFocusIndex(index);
+    else props.onFocusIndex(index);
+  };
   const selectedAgent = () => props.agents.find((agent) => agent.name === props.selectedAgent);
   const selectedIcon = () => getAgentIcon(selectedAgent() ?? { name: props.selectedAgent ?? '' });
   const tooltipContent = () => {
@@ -605,8 +650,12 @@ export function AgentPicker(props: {
       <span class="agent-picker-tooltip">
         <span class="agent-picker-tooltip-title">{props.selectedLabel}</span>
         <span class="agent-picker-tooltip-detail">{props.getDetail(agent)}</span>
-        <Show when={props.getModelLabel?.(agent)}>
-          {(model) => <span class="agent-picker-tooltip-detail">Model: {model()}</span>}
+        <Show when={props.getModel?.(agent)}>
+          {(model) => (
+            <span class="agent-picker-tooltip-detail">
+              Model: {formatAgentPickerModel(model(), { withProvider: true })}
+            </span>
+          )}
         </Show>
         <Show when={props.queueOnly}>
           <QueueOnlyTooltipNote class="agent-picker-tooltip-detail" />
@@ -618,10 +667,12 @@ export function AgentPicker(props: {
   createEffect(
     () => props.showPicker,
     (shown) => {
+      if (!shown) setQuery('');
       if (!shown || !popupEl) return;
 
       const reposition = () => {
         if (!popupEl) return;
+        popupEl.style.maxHeight = '';
         flipPopupDownIfNeeded(popupEl);
         const trigger = popupEl.parentElement?.querySelector<HTMLElement>('.toolbar-picker');
         const boundary = popupEl.closest<HTMLElement>('.chat-input-container');
@@ -658,11 +709,59 @@ export function AgentPicker(props: {
           : Math.max(boundaryLeft, Math.min(triggerBox.right - width, boundaryRight - width));
         popupEl.style.width = `${width}px`;
         popupEl.style.left = `${Math.round(left - parentBox.left)}px`;
+        if (!searchable()) return;
+
+        // Long lists scroll inside the popover instead of running past the viewport.
+        const popupBox = popupEl.getBoundingClientRect();
+        const availableHeight = popupEl.style.top
+          ? window.innerHeight - viewportMargin - popupBox.top
+          : popupBox.bottom - getPopupTopBound(popupEl, viewportMargin);
+        if (availableHeight < popupBox.height)
+          popupEl.style.maxHeight = `${Math.max(0, Math.floor(availableHeight))}px`;
       };
 
-      return observePopupViewport(popupEl, reposition);
+      const focusAtOpen = document.activeElement;
+      return observePopupViewport(popupEl, reposition, () => {
+        // Typing filters long agent lists, unless focus already moved elsewhere.
+        if (searchInputRef?.isConnected && document.activeElement === focusAtOpen)
+          searchInputRef.focus({ preventScroll: true });
+      });
     }
   );
+
+  createEffect(
+    () => {
+      if (!props.showPicker || !searchable()) return null;
+      if (query().trim()) return 0;
+      return flatEntries().findIndex((entry) => entry.agent.name === props.selectedAgent);
+    },
+    (index) => {
+      if (index !== null) setSearchFocusIndex(Math.max(0, index));
+    }
+  );
+
+  const scrollFocusedIntoView = () => {
+    queueMicrotask(() => {
+      popupEl
+        ?.querySelector('.toolbar-popover-item.keyboard-focus')
+        ?.scrollIntoView({ block: 'nearest' });
+    });
+  };
+
+  const handleSearchKeyDown = (event: KeyboardEvent) => {
+    const entries = flatEntries();
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (entries.length === 0) return;
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      setSearchFocusIndex((index) => (index + step + entries.length) % entries.length);
+      scrollFocusedIntoView();
+    } else if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      const entry = entries[searchFocusIndex()];
+      if (entry) props.onSelect(entry.agent);
+    }
+  };
 
   const setPopoverRef = (el: HTMLDivElement) => {
     popupEl = el;
@@ -670,11 +769,12 @@ export function AgentPicker(props: {
     if (isFunction(forwarded)) forwarded(el);
   };
 
-  const showOptionDetails = (detail: string, option: HTMLElement) => {
+  const showOptionDetails = (details: AgentOptionDetails, option: HTMLElement) => {
     if (!popupEl) return;
     const gap = 7;
     const viewportMargin = 8;
     const panelWidth = 220;
+    const estimatedHeight = details.model ? 140 : 100;
     const popupBox = popupEl.getBoundingClientRect();
     const optionBox = option.getBoundingClientRect();
     let left: number;
@@ -683,15 +783,15 @@ export function AgentPicker(props: {
 
     if (popupBox.right + gap + panelWidth <= window.innerWidth - viewportMargin) {
       left = popupBox.right + gap;
-      top = Math.min(optionBox.top, window.innerHeight - viewportMargin - 100);
+      top = Math.min(optionBox.top, window.innerHeight - viewportMargin - estimatedHeight);
     } else if (popupBox.left - gap - panelWidth >= viewportMargin) {
       left = popupBox.left - gap - panelWidth;
-      top = Math.min(optionBox.top, window.innerHeight - viewportMargin - 100);
+      top = Math.min(optionBox.top, window.innerHeight - viewportMargin - estimatedHeight);
     } else {
       left = Math.max(viewportMargin, popupBox.left);
       width = Math.max(0, Math.min(popupBox.width, window.innerWidth - left - viewportMargin));
       setOptionDetails({
-        detail,
+        ...details,
         style: {
           bottom: `${Math.round(window.innerHeight - popupBox.top + gap)}px`,
           left: `${Math.round(left)}px`,
@@ -702,7 +802,7 @@ export function AgentPicker(props: {
     }
 
     setOptionDetails({
-      detail,
+      ...details,
       style: {
         left: `${Math.round(left)}px`,
         top: `${Math.round(Math.max(viewportMargin, top))}px`,
@@ -741,27 +841,130 @@ export function AgentPicker(props: {
       <Show when={props.showPicker}>
         <div
           ref={setPopoverRef}
-          class="toolbar-popover agent-popover"
+          class={`toolbar-popover agent-popover ${searchable() ? 'searchable' : ''}`}
           data-popup-position-pending
           style={selectedIconStyle}
           onClick={(e) => e.stopPropagation()}
         >
-          <div class="toolbar-popover-header">Agent</div>
-          <For each={props.agents}>
-            {(agent, index) => (
-              <AgentPickerOption
-                label={props.getLabel(agent)}
-                detail={props.getDetail(agent)}
-                icon={getAgentIcon(agent)}
-                selected={props.selectedAgent === agent.name}
-                focused={props.focusIndex === index()}
-                onSelect={() => props.onSelect(agent)}
-                onFocus={() => props.onFocusIndex(index())}
-                onShowDetails={showOptionDetails}
-                onHideDetails={hideOptionDetails}
+          <Show
+            when={searchable()}
+            fallback={
+              <>
+                <div class="toolbar-popover-header">Agent</div>
+                <For each={props.agents}>
+                  {(agent, index) => (
+                    <AgentPickerOption
+                      label={props.getLabel(agent)}
+                      detail={props.getDetail(agent)}
+                      model={props.getModel?.(agent)}
+                      icon={getAgentIcon(agent)}
+                      selected={props.selectedAgent === agent.name}
+                      focused={focusedIndex() === index()}
+                      onSelect={() => props.onSelect(agent)}
+                      onFocus={() => setFocusedIndex(index())}
+                      onShowDetails={showOptionDetails}
+                      onHideDetails={hideOptionDetails}
+                    />
+                  )}
+                </For>
+              </>
+            }
+          >
+            <div class="dropdown-search model-picker-search agent-picker-search">
+              <UiIcon
+                source={searchIcon}
+                class="dropdown-search-icon"
+                width={12}
+                height={12}
+                aria-hidden="true"
               />
-            )}
-          </For>
+              <input
+                ref={(el) => (searchInputRef = el)}
+                type="text"
+                class="dropdown-search-input"
+                value={query()}
+                onInput={(e) => setQuery(e.currentTarget.value)}
+                onKeyDown={handleSearchKeyDown}
+                placeholder="Search agents"
+                aria-label="Search agents"
+                spellcheck={false}
+              />
+              <Show when={query().length > 0}>
+                <Tooltip content="Clear search">
+                  <button
+                    type="button"
+                    class="dropdown-search-clear"
+                    onClick={() => {
+                      setQuery('');
+                      searchInputRef?.focus();
+                    }}
+                    aria-label="Clear search"
+                    tabindex={-1}
+                  >
+                    <UiIcon source={xmarkIcon} width={11} height={11} />
+                  </button>
+                </Tooltip>
+              </Show>
+            </div>
+            <div class="agent-picker-list" onScroll={hideOptionDetails}>
+              <Show
+                when={groups().length > 0}
+                fallback={<div class="agent-picker-empty">No matching agents</div>}
+              >
+                <For each={groups()}>
+                  {(group) => (
+                    <div class="agent-picker-group" data-agent-group={group.key}>
+                      <Show when={group.title}>
+                        <div class="agent-picker-group-header">{group.title}</div>
+                      </Show>
+                      <For each={group.entries}>
+                        {(entry) => {
+                          const agent = entry.agent;
+                          const index = () => flatEntries().indexOf(entry);
+                          return (
+                            <div class={`agent-picker-row ${group.pinned ? 'pinned' : ''}`}>
+                              <AgentPickerOption
+                                label={entry.label}
+                                hint={
+                                  group.pinned && entry.folder
+                                    ? formatAgentFolder(entry.folder)
+                                    : null
+                                }
+                                detail={props.getDetail(agent)}
+                                model={props.getModel?.(agent)}
+                                icon={getAgentIcon(agent)}
+                                selected={props.selectedAgent === agent.name}
+                                focused={focusedIndex() === index()}
+                                onSelect={() => props.onSelect(agent)}
+                                onFocus={() => setFocusedIndex(index())}
+                                onShowDetails={showOptionDetails}
+                                onHideDetails={hideOptionDetails}
+                              />
+                              <Tooltip content={`${group.pinned ? 'Unpin' : 'Pin'} agent`}>
+                                <button
+                                  type="button"
+                                  class={['agent-picker-pin', { active: group.pinned }]}
+                                  onClick={() => setAgentPinned(agent.name, !group.pinned)}
+                                  aria-label={`${group.pinned ? 'Unpin' : 'Pin'} ${props.getLabel(agent)}`}
+                                >
+                                  <UiIcon
+                                    source={pinIcon}
+                                    width={14}
+                                    height={14}
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                              </Tooltip>
+                            </div>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  )}
+                </For>
+              </Show>
+            </div>
+          </Show>
         </div>
       </Show>
       <Show when={props.showPicker && optionDetails()}>
@@ -772,7 +975,32 @@ export function AgentPicker(props: {
               style={details().style}
               aria-live="polite"
             >
-              <div class="agent-picker-details-description">{details().detail}</div>
+              <Show when={details().description}>
+                {(description) => (
+                  <div class="agent-picker-details-description">{description()}</div>
+                )}
+              </Show>
+              <Show when={details().model}>
+                {(model) => (
+                  <dl>
+                    <div>
+                      <dt>Provider</dt>
+                      <dd>{model().providerName ?? model().providerID}</dd>
+                    </div>
+                    <div>
+                      <dt>Model</dt>
+                      <dd>
+                        {model().name}
+                        {model().available ? '' : ' (unavailable)'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Reasoning</dt>
+                      <dd>{model().reasoning ?? 'Default'}</dd>
+                    </div>
+                  </dl>
+                )}
+              </Show>
             </div>
           </Portal>
         )}
@@ -781,21 +1009,58 @@ export function AgentPicker(props: {
   );
 }
 
+/** The provider mark stays visible; the model name appears while the row is hovered or focused. */
+function AgentPickerOptionModel(props: { model: AgentPickerModel }) {
+  const providerIcon = () => getProviderIcon(props.model.providerID, props.model.providerName);
+  return (
+    <span
+      class={`agent-picker-option-model ${props.model.available ? '' : 'unavailable'}`}
+      data-provider-id={props.model.providerID}
+    >
+      <Show
+        when={providerIcon()}
+        fallback={
+          <UiIcon
+            source={sparksIcon}
+            class="agent-picker-option-provider"
+            width={11}
+            height={11}
+            aria-hidden="true"
+          />
+        }
+      >
+        {(icon) => (
+          <span
+            class="provider-icon agent-picker-option-provider"
+            style={{ '--provider-icon-mask': `url("${icon()}")` }}
+            aria-hidden="true"
+          />
+        )}
+      </Show>
+      <span class="agent-picker-option-model-name">{formatAgentPickerModel(props.model)}</span>
+    </span>
+  );
+}
+
 function AgentPickerOption(props: {
   label: string;
+  hint?: string | null;
+  model?: AgentPickerModel | null;
   detail: string;
   icon: string | null;
   selected: boolean;
   focused: boolean;
   onSelect: () => void;
   onFocus: () => void;
-  onShowDetails: (detail: string, option: HTMLElement) => void;
+  onShowDetails: (details: AgentOptionDetails, option: HTMLElement) => void;
   onHideDetails: () => void;
 }) {
   let detailElement: HTMLSpanElement | undefined;
   const updateDetails = (option: HTMLElement) => {
-    if (detailElement && detailElement.scrollWidth > detailElement.clientWidth) {
-      props.onShowDetails(props.detail, option);
+    const truncated = !!detailElement && detailElement.scrollWidth > detailElement.clientWidth;
+    const model = props.model ?? null;
+    if (truncated || model) {
+      props.onShowDetails({ description: truncated ? props.detail : null, model }, option);
     } else {
       props.onHideDetails();
     }
@@ -813,13 +1078,16 @@ function AgentPickerOption(props: {
       onFocus={(event) => updateDetails(event.currentTarget)}
       onBlur={props.onHideDetails}
     >
-      <span class="min-w-0">
+      <span class="agent-picker-option-copy min-w-0">
         <span class="agent-picker-option-label">
           <span class="truncate">{props.label}</span>
           <Show when={props.icon}>
             {(icon) => (
               <UiIcon source={icon()} class="agent-picker-option-icon" width={12} height={12} />
             )}
+          </Show>
+          <Show when={props.hint}>
+            <span class="agent-picker-option-hint truncate">{props.hint}</span>
           </Show>
         </span>
         <span
@@ -829,6 +1097,7 @@ function AgentPickerOption(props: {
           {props.detail}
         </span>
       </span>
+      <Show when={props.model}>{(model) => <AgentPickerOptionModel model={model()} />}</Show>
     </button>
   );
 }

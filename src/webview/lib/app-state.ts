@@ -223,6 +223,7 @@ export interface AppState {
   addedModels: string[];
   removedModels: string[];
   pinnedModels: string[];
+  pinnedAgents: string[];
   modelDisplayNames: Record<string, string>;
   lastSeenSessions: Record<string, number>;
   followupOpening: { sessionId: string; seenAt: number } | null;
@@ -556,6 +557,9 @@ export function createAppState(): AppStateInstance {
       : readStoredStringArray(STORAGE_KEYS.removedModels),
     pinnedModels:
       modelPreferences?.pinnedModels ?? readStoredStringArray(STORAGE_KEYS.pinnedModels),
+    pinnedAgents: modelPreferences
+      ? (modelPreferences.pinnedAgents ?? [])
+      : readStoredStringArray(STORAGE_KEYS.pinnedAgents),
     modelDisplayNames:
       modelPreferences?.modelDisplayNames ?? readStoredStringRecord(STORAGE_KEYS.modelDisplayNames),
     lastSeenSessions: initialLastSeenSessions,

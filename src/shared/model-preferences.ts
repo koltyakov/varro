@@ -21,6 +21,8 @@ export function parseModelPreferences(value: unknown): ModelPreferences {
     pinnedModels: parseStringArray(record?.pinnedModels),
     modelDisplayNames: parseStringRecord(record?.modelDisplayNames),
   };
+  if (record?.pinnedAgents !== undefined)
+    preferences.pinnedAgents = parseStringArray(record.pinnedAgents);
   if (record?.providerLimitPins !== undefined)
     preferences.providerLimitPins = parseStringRecord(record.providerLimitPins);
   if (lastSelectedModel) preferences.lastSelectedModel = lastSelectedModel;
@@ -41,6 +43,7 @@ export function parseRequiredModelPreferences(value: unknown): ModelPreferences 
     !isStringArray(record.addedModels) ||
     (record.removedModels !== undefined && !isStringArray(record.removedModels)) ||
     !isStringArray(record.pinnedModels) ||
+    (record.pinnedAgents !== undefined && !isStringArray(record.pinnedAgents)) ||
     !isStringRecord(record.modelDisplayNames)
   ) {
     return null;

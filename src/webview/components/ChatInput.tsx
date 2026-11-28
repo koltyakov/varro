@@ -268,6 +268,7 @@ import { preloadInlineImageDimensions } from './InlineMessageImage';
 import { UiIcon } from './UiIcon';
 import { showSessionActionFeedback } from './chat/SessionActionFeedback';
 import { AttachmentStrip } from './chat-input/AttachmentStrip';
+import { isAgentPickerSearchable } from './chat-input/agent-picker-groups';
 import { ImageCompressionMenu } from './chat-input/ImageCompressionMenu';
 import {
   analyzeImageCompression,
@@ -3051,7 +3052,14 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
     const showingCompletions =
       isFocused() && composerCompletions().length > 0 && !suppressCompletion();
 
-    if (showAgentPicker() && !e.altKey && !e.ctrlKey && !e.metaKey) {
+    // A searchable agent picker owns list navigation from its search field.
+    if (
+      showAgentPicker() &&
+      !isAgentPickerSearchable(state.agents.length) &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey
+    ) {
       const agents = state.agents;
       if (agents.length === 0) {
         if (e.key === 'Escape') {
@@ -7059,18 +7067,24 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
     },
     getAgentLabel: (agent) => formatAgentLabel(agent.name),
     getAgentDetail: (agent) => agent.description || getAgentBadgeLine(agent),
-    getAgentModelLabel: (agent) => {
+    getAgentModel: (agent) => {
       const configured = agent.model;
       if (!configured?.providerID || !configured.modelID) return null;
+      // Resolved like an agent switch: a remembered reasoning choice wins over the agent default.
       const model = getAgentConfiguredModel(agent.name);
-      const info = model
-        ? state.providers.find((provider) => provider.id === model.providerID)?.models[
-            model.modelID
-          ]
-        : undefined;
-      return info
-        ? getModelDisplayName(configured.providerID, configured.modelID, info.name)
-        : `${configured.providerID}/${configured.modelID} (unavailable)`;
+      const provider = state.providers.find((item) => item.id === configured.providerID);
+      const info = model ? provider?.models[model.modelID] : undefined;
+      const variant = model ? model.variant : (configured.variant ?? agent.variant);
+      return {
+        providerID: configured.providerID,
+        providerName: provider?.name,
+        // The provider shows as an icon, so the name never repeats it.
+        name: info
+          ? getModelDisplayName(configured.providerID, configured.modelID, info.name)
+          : configured.modelID,
+        reasoning: variant ? formatVariantLabel(variant) : null,
+        available: !!info,
+      };
     },
     onToggleAgentPicker: () => {
       if (togglePopup('agent', showAgentPicker, setShowAgentPicker)) setAgentFocusIndex(0);

@@ -17,6 +17,16 @@ describe('model preference parsing bounds', () => {
       parseModelPreferences({ providerLimitPins: { openai: 42, anthropic: '' } }).providerLimitPins
     ).toEqual({ anthropic: '' });
   });
+  it('keeps agent pins optional for older hosts and rejects malformed pins', () => {
+    expect(parseModelPreferences({}).pinnedAgents).toBeUndefined();
+    const preferences = parseModelPreferences({ pinnedAgents: ['plan', 42, 'team/reviewer'] });
+    expect(preferences.pinnedAgents).toEqual(['plan', 'team/reviewer']);
+    expect(parseRequiredModelPreferences(preferences)?.pinnedAgents).toEqual([
+      'plan',
+      'team/reviewer',
+    ]);
+    expect(parseRequiredModelPreferences({ ...preferences, pinnedAgents: [42] })).toBeNull();
+  });
   it('round-trips a last model and rejects malformed or oversized selections', () => {
     const lastSelectedModel = { providerID: 'openai', modelID: 'sol', variant: 'high' };
     const preferences = parseModelPreferences({ lastSelectedModel });

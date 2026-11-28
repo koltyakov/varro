@@ -666,6 +666,20 @@ Review the code for correctness and regressions.
 
 Save this as `.opencode/agents/reviewer.md`. The tested v2 releases, 2.0.5 and 2.0.18, omit Markdown-defined agents from the catalog API used by Varro. Use the JSON definition above for cross-version support.
 
+### Agent picker
+
+The agent picker lists visible agents with `mode` set to `primary` or `all`. Hidden agents and subagents are not listed and do not count toward the layout below.
+
+With 5 or more listed agents, the picker adds:
+
+- A search field that matches agent names, descriptions, folders, and configured providers and models. Use the arrow keys and Enter to choose a result.
+- Pin buttons. Pinned agents stay at the top of the list and sync across VS Code windows.
+- Folder groups for agents loaded from nested folders, such as `.opencode/agents/review/security.md` (named `review/security`).
+
+With fewer agents, the picker shows a plain list.
+
+An agent with a configured `model` shows its provider icon. Hover the agent to see the provider, model, and reasoning level, along with the full description when the list truncates it.
+
 Build, Ask, and Plan retain their default icons unless an icon is configured. After changing a definition, reload the agent configuration using the server restart guidance above.
 
 ### Session selections across editor instances

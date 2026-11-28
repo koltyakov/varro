@@ -146,6 +146,13 @@ function mergeModelPreferences(
       next.providerLimitPins ?? {}
     );
   }
+  if (current.pinnedAgents || base.pinnedAgents || next.pinnedAgents) {
+    merged.pinnedAgents = mergeArray(
+      current.pinnedAgents ?? [],
+      base.pinnedAgents ?? [],
+      next.pinnedAgents ?? []
+    );
+  }
   if (lastSelectedModel) merged.lastSelectedModel = { ...lastSelectedModel };
   return merged;
 }
@@ -200,6 +207,7 @@ function cloneModelPreferences(preferences: ModelPreferences): ModelPreferences 
   };
   if (preferences.providerLimitPins)
     cloned.providerLimitPins = { ...preferences.providerLimitPins };
+  if (preferences.pinnedAgents) cloned.pinnedAgents = [...preferences.pinnedAgents];
   if (preferences.lastSelectedModel)
     cloned.lastSelectedModel = { ...preferences.lastSelectedModel };
   return cloned;

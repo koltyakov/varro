@@ -47,6 +47,21 @@ describe('ModelPreferencesStore', () => {
     if (snapshot.providerLimitPins) snapshot.providerLimitPins.anthropic = 'Changed';
     expect(restored.get().providerLimitPins).toEqual({ anthropic: '' });
   });
+  it('persists agent pins and merges stale edits from another webview', async () => {
+    const { persistence } = createMemoryPersistence();
+    const store = new ModelPreferencesStore(persistence);
+    await store.migrateLegacy(preferences);
+    const base = store.get();
+    expect(base.pinnedAgents).toBeUndefined();
+
+    await store.update(base, { ...base, pinnedAgents: ['team/reviewer'] });
+    await store.update(base, { ...base, pinnedAgents: ['plan'] });
+    expect(store.get().pinnedAgents).toEqual(['team/reviewer', 'plan']);
+
+    const pinned = store.get();
+    await store.update(pinned, { ...pinned, pinnedAgents: ['plan'] });
+    expect(new ModelPreferencesStore(persistence).get().pinnedAgents).toEqual(['plan']);
+  });
   it('shares the last model with new instances and preserves it through unrelated stale updates', async () => {
     const { persistence } = createMemoryPersistence();
     const store = new ModelPreferencesStore(persistence);

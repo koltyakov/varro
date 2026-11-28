@@ -903,6 +903,8 @@ export type ModelPreferences = {
   /** Explicit catalog removals. Older allowlists cannot distinguish removals from new models. */
   removedModels?: string[];
   pinnedModels: string[];
+  /** Agent names pinned to the top of the agent picker. Older hosts omit this field. */
+  pinnedAgents?: string[];
   modelDisplayNames: Record<string, string>;
 };
 

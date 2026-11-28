@@ -128,6 +128,7 @@ describe('format helpers', () => {
     expect(formatAgentLabel('')).toBe('');
     expect(formatAgentLabel(null)).toBe('');
     expect(formatAgentLabel(' agent')).toBe(' agent');
+    expect(formatAgentLabel('team/code-reviewer')).toBe('Team/Code Reviewer');
   });
 
   it('formats context limits at each threshold', () => {

@@ -452,6 +452,20 @@ export function setModelPinned(providerID: string, modelID: string, pinned: bool
   });
 }
 
+export function isAgentPinned(agentName: string) {
+  return state.pinnedAgents.includes(agentName);
+}
+
+export function setAgentPinned(agentName: string, pinned: boolean) {
+  const base = getModelPreferencesSnapshot();
+  const next = pinned
+    ? [...state.pinnedAgents.filter((item) => item !== agentName), agentName]
+    : state.pinnedAgents.filter((item) => item !== agentName);
+  setState(storePath('pinnedAgents', next));
+  writeStored(STORAGE_KEYS.pinnedAgents, next);
+  publishModelPreferences(base);
+}
+
 export function setProviderOrder(providerIDs: readonly string[]) {
   const base = getModelPreferencesSnapshot();
   const next = [...new Set(providerIDs)];
@@ -710,6 +724,7 @@ export function getModelPreferencesSnapshot(source = state): ModelPreferences {
     addedModels: [...source.addedModels],
     removedModels: [...source.removedModels],
     pinnedModels: [...source.pinnedModels],
+    pinnedAgents: [...source.pinnedAgents],
     modelDisplayNames: { ...source.modelDisplayNames },
   };
   if (source.lastSelectedModel) preferences.lastSelectedModel = { ...source.lastSelectedModel };
@@ -738,6 +753,7 @@ export function applyModelPreferencesSnapshot(preferences: ModelPreferences) {
   setState((draft) => reconcileStoreField(draft, 'addedModels', preferences.addedModels));
   setState((draft) => reconcileStoreField(draft, 'removedModels', preferences.removedModels ?? []));
   setState((draft) => reconcileStoreField(draft, 'pinnedModels', preferences.pinnedModels));
+  setState((draft) => reconcileStoreField(draft, 'pinnedAgents', preferences.pinnedAgents ?? []));
   setState((draft) =>
     reconcileStoreField(draft, 'modelDisplayNames', preferences.modelDisplayNames)
   );
@@ -750,6 +766,7 @@ export function applyModelPreferencesSnapshot(preferences: ModelPreferences) {
   writeStored(STORAGE_KEYS.addedModels, preferences.addedModels);
   writeStored(STORAGE_KEYS.removedModels, preferences.removedModels ?? []);
   writeStored(STORAGE_KEYS.pinnedModels, preferences.pinnedModels);
+  writeStored(STORAGE_KEYS.pinnedAgents, preferences.pinnedAgents ?? []);
   writeStored(STORAGE_KEYS.modelDisplayNames, preferences.modelDisplayNames);
 }
 

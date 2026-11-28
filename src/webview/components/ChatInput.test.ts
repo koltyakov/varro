@@ -16029,7 +16029,9 @@ describe('ChatInput agent model selection', () => {
     const option = [
       ...(container?.querySelectorAll<HTMLButtonElement>('.agent-popover .toolbar-popover-item') ??
         []),
-    ].find((item) => item.querySelector('.agent-picker-option-label')?.textContent === label);
+    ].find(
+      (item) => item.querySelector('.agent-picker-option-label > .truncate')?.textContent === label
+    );
     expect(option).toBeDefined();
     clickAndFlush(option);
   }

@@ -1505,6 +1505,153 @@
   max-width: 192px;
 }
 
+/* Long agent lists switch to a search field, pinned items, and folder groups. */
+.toolbar-popover.agent-popover.searchable {
+  display: flex;
+  flex-direction: column;
+  width: 256px;
+  max-width: 288px;
+  max-height: min(360px, calc(100dvh - 16px));
+  overflow: hidden;
+  padding: 0;
+}
+
+.agent-picker-search {
+  flex: 0 0 auto;
+}
+
+.agent-picker-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden auto;
+  padding: 0 5px 5px;
+  scrollbar-width: thin;
+}
+
+.agent-picker-group-header {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  overflow: hidden;
+  padding: 7px 9px 3px;
+  background: var(--color-vscode-surface-raised);
+  color: var(--color-vscode-muted);
+  font-size: 10px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.agent-picker-list > :first-child:not(:has(.agent-picker-group-header)) {
+  padding-top: 5px;
+}
+
+.agent-picker-empty {
+  padding: 14px 9px;
+  color: var(--color-vscode-muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.agent-picker-row {
+  position: relative;
+}
+
+.agent-popover.searchable .toolbar-popover-item:is(:hover, .keyboard-focus) {
+  background: color-mix(in srgb, var(--color-vscode-fg) 8%, transparent);
+}
+
+.agent-popover.searchable .toolbar-popover-item.selected.keyboard-focus {
+  background: color-mix(in srgb, var(--color-vscode-accent) 24%, transparent);
+}
+
+.agent-picker-row .toolbar-popover-item {
+  padding-right: 30px;
+}
+
+.agent-picker-row:not(.pinned):not(:hover):not(:focus-within) .toolbar-popover-item {
+  padding-right: 9px;
+}
+
+.agent-picker-pin {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: flex;
+  width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-vscode-muted);
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(-50%);
+}
+
+.agent-picker-pin.active .ui-icon {
+  transform: rotate(-45deg);
+}
+
+.agent-picker-row:hover .agent-picker-pin,
+.agent-picker-row:focus-within .agent-picker-pin,
+.agent-picker-pin:focus-visible,
+.agent-picker-pin.active {
+  opacity: 1;
+}
+
+.agent-picker-pin:hover,
+.agent-picker-pin:focus-visible {
+  background: color-mix(in srgb, var(--color-vscode-fg) 10%, transparent);
+  color: var(--color-vscode-fg);
+  outline: none;
+}
+
+.agent-picker-option-copy {
+  flex: 1 1 auto;
+}
+
+/* Centered beside both text lines; the hover details name the provider, model, and reasoning. */
+.agent-picker-option-model {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  padding-left: 8px;
+  color: color-mix(in srgb, var(--color-vscode-muted) 72%, transparent);
+}
+
+.agent-picker-option-provider {
+  flex: 0 0 auto;
+  width: 11px;
+  height: 11px;
+}
+
+.agent-picker-option-model.unavailable .agent-picker-option-provider {
+  opacity: 0.5;
+}
+
+/* Keep the model in the accessible name while only the provider mark is visible. */
+.agent-picker-option-model-name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.agent-picker-option-hint {
+  flex: 0 1 auto;
+  color: color-mix(in srgb, var(--color-vscode-muted) 72%, transparent);
+  font-size: 10px;
+  font-weight: 400;
+}
+
 .agent-picker-value-icon,
 .agent-picker-option-icon {
   flex: 0 0 auto;
@@ -1532,6 +1679,12 @@
 .agent-picker-details {
   position: fixed;
   z-index: var(--z-topmost);
+}
+
+.agent-picker-details .agent-picker-details-description + dl {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--color-vscode-fg) 12%, transparent);
 }
 
 .agent-picker-details-description {

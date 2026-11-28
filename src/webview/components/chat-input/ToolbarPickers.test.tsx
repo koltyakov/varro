@@ -1,4 +1,5 @@
 import { flush as flushSolid, createSignal } from 'solid-js';
+import { storePath } from '@solidjs/signals';
 import cubeIcon from 'iconoir/icons/cube.svg';
 import binocularSvg from 'iconoir/icons/binocular.svg?raw';
 import cubeScanSolidSvg from 'iconoir/icons/cube-scan-solid.svg?raw';
@@ -8,9 +9,14 @@ import type { ModelPricing, WebviewMessage } from '../../../shared/protocol';
 import type { Agent, Provider } from '../../types';
 import { flashSolidIcon, openNewWindowIcon } from '../../lib/ui-icons';
 import { client } from '../../lib/client';
+import { formatAgentLabel } from '../../lib/format';
+import { setState, state } from '../../lib/state';
+import { STORAGE_KEYS } from '../../lib/state-storage';
 import { toCssUrl } from '../UiIcon';
 import { DEFAULT_TOOLTIP_DELAY } from '../Tooltip';
 import { QUEUE_ONLY_SELECTION_TOOLTIP } from './active-turn-selection';
+import { AGENT_PICKER_SEARCH_MIN_AGENTS } from './agent-picker-groups';
+import type { AgentPickerModel } from './agent-picker-groups';
 import {
   AgentPicker,
   FormattedModelName,
@@ -1015,6 +1021,61 @@ describe('ToolbarPickers', () => {
     }
   );
 
+  it.each([
+    [true, 'Investigates the codebase and reviews changes'],
+    [false, null],
+  ])(
+    'details a configured model and shows a truncated description %s',
+    (truncated, description) => {
+      vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1024);
+      renderAndFlush(() => (
+        <AgentPicker
+          agents={[
+            createAgent({
+              name: 'reviewer',
+              description: 'Investigates the codebase and reviews changes',
+            }),
+          ]}
+          selectedAgent="reviewer"
+          selectedLabel="Reviewer"
+          focusIndex={0}
+          showPicker={true}
+          getLabel={(agent) => agent.name}
+          getDetail={(agent) => agent.description ?? 'No description'}
+          getModel={() => ({
+            providerID: 'openai',
+            providerName: 'OpenAI',
+            name: 'GPT-4.1',
+            reasoning: null,
+            available: true,
+          })}
+          onToggle={vi.fn()}
+          onSelect={vi.fn()}
+          onFocusIndex={vi.fn()}
+        />
+      ));
+
+      const option = container?.querySelector<HTMLButtonElement>(
+        '.agent-popover .toolbar-popover-item'
+      );
+      const detail = option?.querySelector<HTMLElement>('.text-vscode-muted');
+      Object.defineProperties(detail!, {
+        clientWidth: { configurable: true, value: 120 },
+        scrollWidth: { configurable: true, value: truncated ? 300 : 120 },
+      });
+      option?.dispatchEvent(new MouseEvent('mouseenter'));
+      flushSolid();
+
+      const details = document.querySelector('.agent-picker-details');
+      expect(details?.querySelector('.agent-picker-details-description')?.textContent ?? null).toBe(
+        description
+      );
+      expect(Array.from(details?.querySelectorAll('dd') ?? [], (item) => item.textContent)).toEqual(
+        ['OpenAI', 'GPT-4.1', 'Default']
+      );
+    }
+  );
+
   it('does not show agent details when its description fits', () => {
     renderAndFlush(() => (
       <AgentPicker
@@ -1091,6 +1152,196 @@ describe('ToolbarPickers', () => {
 
     expect(popup?.style.width).toBe('250px');
     expect(popup?.style.left).toBe('-200px');
+  });
+
+  describe('with many agents', () => {
+    const manyAgents = () => [
+      createAgent({ name: 'build', mode: 'primary' }),
+      createAgent({ name: 'plan', mode: 'primary' }),
+      ...['code-reviewer', 'tester', 'security'].map((name) =>
+        createAgent({ name: `team/${name}`, mode: 'all', builtIn: false })
+      ),
+      ...['docs-editor', 'translator', 'copywriter'].map((name) =>
+        createAgent({ name: `writers/${name}`, mode: 'all', builtIn: false })
+      ),
+    ];
+
+    function renderMany(props: { onSelect?: (agent: Agent) => void } = {}) {
+      const agents = manyAgents();
+      renderAndFlush(() => (
+        <AgentPicker
+          agents={agents}
+          selectedAgent="team/tester"
+          selectedLabel="Team/Tester"
+          focusIndex={0}
+          showPicker={true}
+          getLabel={(agent) => formatAgentLabel(agent.name)}
+          getDetail={(agent) => agent.description ?? 'No description'}
+          onToggle={vi.fn()}
+          onSelect={props.onSelect ?? vi.fn()}
+          onFocusIndex={vi.fn()}
+        />
+      ));
+      return agents;
+    }
+
+    const groupTitles = () =>
+      Array.from(
+        container?.querySelectorAll('.agent-picker-group-header') ?? [],
+        (header) => header.textContent
+      );
+    const optionLabels = () =>
+      Array.from(
+        container?.querySelectorAll('.agent-popover .toolbar-popover-item') ?? [],
+        (option) => option.querySelector('.agent-picker-option-label')?.textContent
+      );
+    const search = () => container?.querySelector<HTMLInputElement>('[aria-label="Search agents"]');
+
+    beforeEach(() => {
+      setState(storePath('pinnedAgents', []));
+      flushSolid();
+    });
+
+    afterEach(() => {
+      setState(storePath('pinnedAgents', []));
+      window.localStorage.removeItem(STORAGE_KEYS.pinnedAgents);
+    });
+
+    it.each([
+      [2, false],
+      [4, false],
+      [5, true],
+    ])('switches to search at the cutoff with %i agents: %s', (count, searchable) => {
+      renderAndFlush(() => (
+        <AgentPicker
+          agents={manyAgents().slice(0, count)}
+          selectedAgent="build"
+          selectedLabel="Build"
+          focusIndex={0}
+          showPicker={true}
+          getLabel={(agent) => formatAgentLabel(agent.name)}
+          getDetail={() => ''}
+          onToggle={vi.fn()}
+          onSelect={vi.fn()}
+          onFocusIndex={vi.fn()}
+        />
+      ));
+
+      expect(count >= AGENT_PICKER_SEARCH_MIN_AGENTS).toBe(searchable);
+      expect(search() != null).toBe(searchable);
+      expect(container?.querySelector('.agent-popover.searchable') != null).toBe(searchable);
+      expect(container?.querySelector('.agent-picker-pin') != null).toBe(searchable);
+      expect(container?.querySelector('.toolbar-popover-header')?.textContent ?? null).toBe(
+        searchable ? null : 'Agent'
+      );
+      expect(container?.querySelectorAll('.agent-popover .toolbar-popover-item')).toHaveLength(
+        count
+      );
+    });
+
+    it('groups nested agents by folder and focuses the search field', async () => {
+      renderMany();
+      await flushMicrotasks();
+      flushSolid();
+
+      expect(document.activeElement).toBe(search());
+      expect(groupTitles()).toEqual(['Agents', 'Team', 'Writers']);
+      expect(optionLabels().slice(0, 4)).toEqual(['Build', 'Plan', 'Code Reviewer', 'Tester']);
+      expect(
+        container?.querySelector('.toolbar-popover-item.keyboard-focus')?.textContent
+      ).toContain('Tester');
+    });
+
+    it('filters agents and selects the focused match with Enter', () => {
+      const onSelect = vi.fn();
+      const agents = renderMany({ onSelect });
+      const input = search()!;
+
+      input.value = 'writ';
+      input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      flushSolid();
+      expect(groupTitles()).toEqual(['Writers']);
+
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      flushSolid();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      flushSolid();
+      expect(onSelect).toHaveBeenCalledWith(agents[6]);
+
+      input.value = 'missing';
+      input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      flushSolid();
+      expect(container?.querySelector('.agent-picker-empty')?.textContent).toBe(
+        'No matching agents'
+      );
+    });
+
+    it('marks agents with a configured model by provider and names the model', () => {
+      const agents = manyAgents();
+      const models = new Map<string, AgentPickerModel>([
+        [
+          'team/tester',
+          { providerID: 'openai', name: 'GPT-4.1', reasoning: 'High', available: true },
+        ],
+        [
+          'team/security',
+          {
+            providerID: 'custom-provider',
+            name: 'retired',
+            reasoning: null,
+            available: false,
+          },
+        ],
+      ]);
+      renderAndFlush(() => (
+        <AgentPicker
+          agents={agents}
+          selectedAgent="team/tester"
+          selectedLabel="Team/Tester"
+          focusIndex={0}
+          showPicker={true}
+          getLabel={(agent) => formatAgentLabel(agent.name)}
+          getDetail={() => ''}
+          getModel={(agent) => models.get(agent.name) ?? null}
+          onToggle={vi.fn()}
+          onSelect={vi.fn()}
+          onFocusIndex={vi.fn()}
+        />
+      ));
+
+      const markers = container?.querySelectorAll<HTMLElement>('.agent-picker-option-model') ?? [];
+      expect(markers).toHaveLength(2);
+      expect(markers[0]?.dataset.providerId).toBe('openai');
+      expect(markers[0]?.querySelector('.provider-icon')).not.toBeNull();
+      expect(markers[0]?.textContent).toBe('GPT-4.1 · High');
+      expect(markers[1]?.classList.contains('unavailable')).toBe(true);
+      expect(markers[1]?.querySelector('.provider-icon')).toBeNull();
+      expect(markers[1]?.querySelector('.agent-picker-option-provider')).not.toBeNull();
+      expect(markers[1]?.textContent).toBe('retired (unavailable)');
+    });
+
+    it('pins agents above their groups and persists the pin', () => {
+      renderMany();
+
+      container
+        ?.querySelector<HTMLButtonElement>('[aria-label="Pin Writers/Translator"]')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      flushSolid();
+
+      expect(state.pinnedAgents).toEqual(['writers/translator']);
+      expect(JSON.parse(window.localStorage.getItem(STORAGE_KEYS.pinnedAgents)!)).toEqual([
+        'writers/translator',
+      ]);
+      expect(groupTitles()).toEqual(['Pinned', 'Agents', 'Team', 'Writers']);
+      expect(optionLabels()[0]).toBe('TranslatorWriters');
+
+      container
+        ?.querySelector<HTMLButtonElement>('[aria-label="Unpin Writers/Translator"]')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      flushSolid();
+      expect(state.pinnedAgents).toEqual([]);
+      expect(groupTitles()).toEqual(['Agents', 'Team', 'Writers']);
+    });
   });
 
   it('shows and selects the default reasoning option', async () => {
