@@ -2898,6 +2898,17 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .remote-markdown-ima
   max-height: 100%;
 }
 
+/* Tables are sized by their content. A table that cannot fit even with every word wrapped scrolls
+   inside this wrapper instead of being clipped. The wrapper and column classes are created in the
+   sanitized HTML so a virtual row has its final layout at the first measurement. */
+.rendered-markdown .markdown-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  /* Never a vertical scroller, so a fractional table height cannot capture transcript wheels. */
+  overflow-y: hidden;
+  margin-bottom: 18px;
+}
+
 .rendered-markdown table {
   text-align: left;
   border-radius: var(--radius-control);
@@ -2905,10 +2916,8 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .remote-markdown-ima
   border-collapse: separate;
   border-spacing: 0;
   border: 1px solid var(--color-vscode-request-border);
-  width: 100%;
-  max-width: 100%;
-  table-layout: fixed;
-  margin-bottom: 18px;
+  table-layout: auto;
+  margin: 0;
   background: color-mix(in srgb, var(--color-vscode-widget-bg) 75%, transparent);
   box-sizing: border-box;
 }
@@ -2920,48 +2929,40 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .remote-markdown-ima
   border-left: none;
   padding: 7px 9px;
   vertical-align: top;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-  min-width: 0;
-  max-width: 0;
 }
 
-.rendered-markdown table th {
-  white-space: normal;
+/* Words are never split, so the longest word sets each column's minimum width and a table that
+   cannot fit scrolls instead. Paths, hashes, and URLs are single long tokens: they break after a
+   separator or anywhere, and their cells keep enough width to stay readable. */
+.rendered-markdown table :is(td, th) {
   overflow-wrap: break-word;
+}
+
+.rendered-markdown table td :is(code, a, .link-leading-content) {
+  overflow-wrap: anywhere;
 }
 
 .rendered-markdown table .link-leading-content {
   max-width: 100%;
   white-space: normal;
-  overflow-wrap: anywhere;
-  word-break: break-all;
 }
 
-.rendered-markdown table th:first-child,
-.rendered-markdown table td:first-child {
-  width: clamp(120px, 22%, 180px);
+.rendered-markdown table td:not(.markdown-table-nowrap):has(code, a) {
+  min-width: 7em;
 }
 
-.rendered-markdown table.table-first-col-compact {
-  table-layout: auto;
-}
-
-.rendered-markdown table.table-first-col-compact th:first-child,
-.rendered-markdown table.table-first-col-compact td:first-child {
+/* Columns of short values stay on one line; see markTableColumnWrapping. */
+.rendered-markdown table td.markdown-table-nowrap,
+.rendered-markdown table td.markdown-table-nowrap :is(code, .link-leading-content) {
   white-space: nowrap;
-  width: 0;
-  min-width: 0;
-  max-width: none;
-  overflow-wrap: normal;
-  word-break: normal;
 }
 
-.rendered-markdown table.table-first-col-compact th:first-child code,
-.rendered-markdown table.table-first-col-compact td:first-child code {
-  white-space: nowrap;
-  overflow-wrap: normal;
-  word-break: normal;
+/* Narrow chats keep a little more room for content before a table needs to scroll. */
+@media (max-width: 520px) {
+  .rendered-markdown table td,
+  .rendered-markdown table th {
+    padding: 6px;
+  }
 }
 
 .rendered-markdown table td:last-child,

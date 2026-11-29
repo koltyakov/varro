@@ -290,21 +290,53 @@ describe('MarkdownRenderer', () => {
     }
   );
 
-  it.each([
-    { header: '**#**', values: ['First stage', 'Second stage'], compact: true },
-    { header: 'Stage', values: ['**1**', '`2`'], compact: true },
-    { header: 'File', values: ['`src/first.ts`', '`src/second.ts`'], compact: false },
-  ])('classifies the $header column before mounting the table', ({ header, values, compact }) => {
+  it('prepares table layout in the parsed HTML before mounting', () => {
     const content = [
-      `| ${header} | Description |`,
-      '| --- | --- |',
-      ...values.map((value) => `| ${value} | A description that needs room to wrap. |`),
+      '| Stage | Lines | Description |',
+      '| --- | --- | --- |',
+      '| **1** | +18 -24 | A description that needs room to wrap. |',
+      '| `2` | +3 -3 | Short. |',
+      '| 3 |  | Also short. |',
     ].join('\n');
     container!.innerHTML = __parseMarkdownForTests(content, { cacheByContent: true });
     // Virtual rows can measure this HTML before MarkdownRenderer's onSettled hydration runs.
-    expect(container!.querySelector('table')?.classList.contains('table-first-col-compact')).toBe(
-      compact
+    const table = container!.querySelector('table')!;
+    expect(table.parentElement?.className).toBe('markdown-table-scroll');
+    const nowrapColumns = Array.from(table.tBodies[0]!.rows, (row) =>
+      Array.from(row.cells, (cell) => cell.classList.contains('markdown-table-nowrap'))
     );
+    expect(nowrapColumns).toEqual([
+      [true, true, false],
+      [true, true, false],
+      [true, true, false],
+    ]);
+    expect(table.tHead!.querySelector('.markdown-table-nowrap')).toBeNull();
+  });
+
+  it('adds soft breaks after separators in table paths and code only', () => {
+    const content = [
+      'Outside `src/outside/file.ts`.',
+      '',
+      '| File | Note |',
+      '| --- | --- |',
+      '| `src/webview/MarkdownRenderer.tsx` | see https://example.com/docs/page |',
+      '| `varro.server.port` | plain/text stays whole |',
+    ].join('\n');
+    container!.innerHTML = __parseMarkdownForTests(content, {
+      cacheByContent: false,
+      disablePathLinkify: true,
+    });
+    const codes = Array.from(container!.querySelectorAll('table code'), (code) => code.innerHTML);
+    expect(codes).toEqual([
+      'src/<wbr>webview/<wbr>MarkdownRenderer.<wbr>tsx',
+      'varro.<wbr>server.<wbr>port',
+    ]);
+    const link = container!.querySelector<HTMLAnchorElement>('table a[href^="https://"]')!;
+    expect(link.textContent).toBe('https://example.com/docs/page');
+    // After `//`, `example.`, `com/`, and `docs/`.
+    expect(link.querySelectorAll('wbr')).toHaveLength(4);
+    expect(container!.querySelector('table')!.textContent).toContain('plain/text stays whole');
+    expect(container!.querySelector('p wbr')).toBeNull();
   });
 
   it.each([false, true])(

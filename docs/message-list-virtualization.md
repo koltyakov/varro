@@ -72,8 +72,9 @@ the shared invariants below remain true.
   wrapping and can repeatedly move a row into and out of the core. The September 12 replay exposed
   alternating 1,320 px height changes from this cycle. `scroll-streaming-markdown.spec.ts` preserves
   the streamed core-boundary regression and its every-frame link-count and row-height assertions.
-- Markdown table column classes belong in the sanitized HTML before mounting. Adding compact-column
-  layout during hydration lets gesture-driven row measurement cache the taller, unclassified table.
+- Markdown table layout belongs in the sanitized HTML before mounting: the scroll wrapper, short-column
+  classes, and path break opportunities. Adding layout during hydration lets gesture-driven row
+  measurement cache a table at its pre-hydration height.
   The issue #36 replay repeatedly shrank a remounted row by 178 px, then unmounted it during resize
   delivery. `scroll-resize-observer.spec.ts` checks that table rows have their final column layout at
   every measurement and retain their height through virtual remounts.

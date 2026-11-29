@@ -3,7 +3,7 @@ import type { ServerEvent } from '../../src/shared/protocol';
 import type { MessageEntry } from '../../src/webview/types';
 import { getListDistanceFromBottom, waitForAnimationFrames } from './helpers';
 
-test('remounted Markdown tables have their final column layout at the first row measurement', async ({
+test('remounted Markdown tables have their final layout at the first row measurement', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 486, height: 810 });
@@ -14,7 +14,7 @@ test('remounted Markdown tables have their final column layout at the first row 
 
   const observation = await page.evaluateHandle(() => {
     const measure = Element.prototype.getBoundingClientRect;
-    const rows = new Map<Element, { compact: boolean; min: number; max: number }>();
+    const rows = new Map<Element, { prepared: boolean; min: number; max: number }>();
     const errors: string[] = [];
     const onError = (event: ErrorEvent) => errors.push(event.message);
     window.addEventListener('error', onError);
@@ -22,10 +22,13 @@ test('remounted Markdown tables have their final column layout at the first row 
       const rect = measure.call(this);
       const table = this.hasAttribute('data-msg-id') ? this.querySelector('table') : null;
       if (this.isConnected && table) {
-        const compact = table.classList.contains('table-first-col-compact');
+        const prepared =
+          table.parentElement?.classList.contains('markdown-table-scroll') === true &&
+          table.querySelector('td.markdown-table-nowrap') !== null &&
+          table.querySelector('wbr') !== null;
         const previous = rows.get(this);
         rows.set(this, {
-          compact: compact && (previous?.compact ?? true),
+          prepared: prepared && (previous?.prepared ?? true),
           min: Math.min(previous?.min ?? rect.height, rect.height),
           max: Math.max(previous?.max ?? rect.height, rect.height),
         });
@@ -56,12 +59,12 @@ test('remounted Markdown tables have their final column layout at the first row 
     const text = [
       '## Table measurement regression',
       '',
-      '| # | Stage | Description |',
+      '| # | File | Description |',
       '| --- | --- | --- |',
       ...Array.from(
         { length: 4 },
         (_, index) =>
-          `| ${index + 1} | Stage ${index + 1} | ${'The description needs room to wrap beside the compact stage number. '.repeat(3)} |`
+          `| ${index + 1} | \`src/webview/components/Stage${index + 1}.tsx\` | ${'The description needs room to wrap beside the compact stage number. '.repeat(3)} |`
       ),
     ].join('\n');
     for (const index of [228, 229, 230]) {
@@ -87,7 +90,7 @@ test('remounted Markdown tables have their final column layout at the first row 
   });
   expect(result.rows.length).toBeGreaterThanOrEqual(3);
   expect(
-    result.rows.every((row) => row.compact),
+    result.rows.every((row) => row.prepared),
     JSON.stringify(result.rows)
   ).toBe(true);
   expect(

@@ -155,7 +155,6 @@ class MarkdownTokenizer extends Tokenizer {
 const tokenizer = new MarkdownTokenizer();
 let renderMarkdownContext: RenderMarkdownContext | null = null;
 const SHELL_LANGS = new Set(['', 'bash', 'console', 'shell', 'sh', 'zsh']);
-const COMPACT_FIRST_COLUMN_HEADERS = new Set(['#', 'no', 'no.', 'num', 'id']);
 const ALLOWED_HTML_TAGS = [
   'a',
   'blockquote',
@@ -1128,8 +1127,8 @@ function sanitizeHtml(
   const container = document.createElement('div');
   container.append(fragment);
   // Virtual rows can measure immediately on mount, before Markdown hydration runs.
-  // Classify columns in the cached HTML so remounting cannot shrink a measured table.
-  applyTableColumnClasses(container);
+  // Prepare tables in the cached HTML so remounting cannot change a measured table's layout.
+  prepareMarkdownTables(container);
   const result = container.innerHTML;
 
   if (!disableCache) setCachedValue(sanitizeHtmlCache, cacheKey, result);
@@ -2014,45 +2013,78 @@ function linkifyPaths(fragment: DocumentFragment) {
   }
 }
 
-function normalizeCellText(value: string): string {
-  return value.replace(/\s+/g, ' ').trim().toLowerCase();
+// Automatic table layout gives each column its minimum width, then shares the rest in proportion
+// to content length. Columns of short values stay on one line, so `+18 -24` or `22.22.2` is never
+// split to make room for a prose column.
+const MAX_NOWRAP_TABLE_CELL_LENGTH = 12;
+// After a path, member, or URL separator that is followed by more of the same token.
+const TABLE_TOKEN_BREAK = /(?<=[/\\._:])(?=[^/\\._:\s])/;
+
+function cellTextLength(cell: Element): number {
+  return (cell.textContent ?? '').replace(/\s+/g, ' ').trim().length;
 }
 
-function isCompactFirstColumnValue(value: string): boolean {
-  const normalized = normalizeCellText(value);
-  if (!normalized) return true;
-  if (normalized.length > 6) return false;
-  if (/[\\/]/.test(normalized)) return false;
-  if (/[():[\]{}]/.test(normalized)) return false;
-  if (/\.[a-z0-9]{1,4}$/i.test(normalized)) return false;
-  if (/^\d+(?:\.\d+)?$/.test(normalized)) return true;
-  if (/^[a-z]{0,3}\d{1,3}[a-z0-9-]*$/i.test(normalized)) return true;
-  return false;
+function markTableColumnWrapping(table: HTMLTableElement) {
+  const columns: Element[][] = [];
+  for (const row of Array.from(table.querySelectorAll('tbody tr'))) {
+    Array.from(row.children).forEach((cell, index) => (columns[index] ??= []).push(cell));
+  }
+  for (const cells of columns) {
+    const longest = Math.max(...cells.map(cellTextLength));
+    if (longest === 0 || longest > MAX_NOWRAP_TABLE_CELL_LENGTH) continue;
+    for (const cell of cells) cell.classList.add('markdown-table-nowrap');
+  }
 }
 
-function shouldUseCompactFirstColumn(table: HTMLTableElement): boolean {
-  const headerCell = table.querySelector('thead th:first-child, tr:first-child > th:first-child');
-  const headerText = normalizeCellText(headerCell?.textContent || '');
-  if (COMPACT_FIRST_COLUMN_HEADERS.has(headerText)) return true;
-
-  const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
-  const fallbackRows =
-    bodyRows.length > 0 ? bodyRows : Array.from(table.querySelectorAll('tr')).slice(1);
-  const firstColumnValues = fallbackRows
-    .map((row) => row.querySelector('td:first-child, th:first-child')?.textContent || '')
-    .map(normalizeCellText)
-    .filter((value) => value.length > 0)
-    .slice(0, 8);
-
-  if (firstColumnValues.length === 0) return false;
-  return firstColumnValues.every(isCompactFirstColumnValue);
+// Paths, identifiers, and URLs wrap after separators before breaking inside a segment.
+function addTablePathBreaks(table: HTMLTableElement) {
+  const walker = document.createTreeWalker(table, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (node instanceof Text && node.parentElement?.closest('a, code')) nodes.push(node);
+  }
+  for (const node of nodes) {
+    const segments = node.data.split(TABLE_TOKEN_BREAK);
+    if (segments.length < 2) continue;
+    const replacement = document.createDocumentFragment();
+    segments.forEach((segment, index) => {
+      if (index > 0) replacement.append(document.createElement('wbr'));
+      replacement.append(segment);
+    });
+    node.replaceWith(replacement);
+  }
 }
 
-function applyTableColumnClasses(root: HTMLDivElement | undefined) {
-  if (!root) return;
-  const tables = root.querySelectorAll<HTMLTableElement>('table');
-  for (const table of tables) {
-    table.classList.toggle('table-first-col-compact', shouldUseCompactFirstColumn(table));
+// A streaming table is replaced on every rendered row and again when it settles. Tables are only
+// appended while a response streams, so document order identifies the same table across updates.
+function captureTableScroll(root: HTMLElement | undefined): Map<number, number> | null {
+  if (!root) return null;
+  let positions: Map<number, number> | null = null;
+  root.querySelectorAll<HTMLElement>('.markdown-table-scroll').forEach((wrapper, index) => {
+    if (wrapper.scrollLeft > 0) (positions ??= new Map()).set(index, wrapper.scrollLeft);
+  });
+  return positions;
+}
+
+function restoreTableScroll(root: HTMLElement | undefined, positions: Map<number, number>) {
+  const wrappers = root?.querySelectorAll<HTMLElement>('.markdown-table-scroll');
+  if (!wrappers) return;
+  for (const [index, scrollLeft] of positions) {
+    const wrapper = wrappers[index];
+    if (wrapper && wrapper.scrollLeft !== scrollLeft) wrapper.scrollLeft = scrollLeft;
+  }
+}
+
+function prepareMarkdownTables(root: HTMLElement) {
+  for (const table of Array.from(root.querySelectorAll('table'))) {
+    if (table.parentElement?.classList.contains('markdown-table-scroll')) continue;
+    markTableColumnWrapping(table);
+    addTablePathBreaks(table);
+    const wrapper = document.createElement('div');
+    wrapper.className = 'markdown-table-scroll';
+    table.replaceWith(wrapper);
+    wrapper.append(table);
   }
 }
 
@@ -2825,6 +2857,7 @@ export function MarkdownRenderer(props: MarkdownProps) {
 
       const stableChanged = nextStableHtml !== lastAppliedStableHtml;
       const tailChanged = nextTailHtml !== lastAppliedTailHtml;
+      const tableScroll = stableChanged || tailChanged ? captureTableScroll(ref) : null;
       if (stableChanged) {
         if (appendedStableHtml !== null && stableRef) {
           // Hydrate only the sanitized delta so existing slots and link state survive.
@@ -2882,6 +2915,7 @@ export function MarkdownRenderer(props: MarkdownProps) {
           hydrateMarkdownRoot(tailRef, lastAppliedTailHydrationFlags);
           if (!disposed) tailHighlights.reconcile([tailRef], cacheByContent ? 0 : 1);
         }
+        if (tableScroll && !disposed) restoreTableScroll(ref, tableScroll);
       });
     }
   }
