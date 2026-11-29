@@ -130,11 +130,17 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
           );
           return;
         }
+        // The reconnect case needs a measurable generation interval, not a buffered burst.
+        const chunkDelay = JSON.stringify(messages[lastUser]?.content).includes(
+          'MEASURE_SPEED_FIXTURE'
+        )
+          ? 100
+          : 20;
         for (const text of ['Adapter ', 'stream ', 'verified.']) {
           response.write(
             `data: ${JSON.stringify({ id: 'chatcmpl-fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: { content: text }, finish_reason: null }] })}\n\n`
           );
-          await delay(20);
+          await delay(chunkDelay);
         }
         response.end(
           `data: ${JSON.stringify({ id: 'chatcmpl-fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } })}\n\ndata: [DONE]\n\n`
@@ -227,6 +233,10 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
       process.env.VARRO_OPENCODE_TEST_VERSION ??
       spawnSync(binary!, ['--version'], { encoding: 'utf8', timeout: 10000 }).stdout.trim();
     if (/^(?:opencode\s+v?)?2\./.test(version)) {
+      await writeFile(
+        join(agentDirectory, 'native-markdown-file.md'),
+        '---\nname: icon-native-markdown\nmode: primary\nrequest:\n  body:\n    icon: binocular\n---\nReview code.\n'
+      );
       const commandDirectory = join(root, 'workspace/.opencode/commands');
       await mkdir(commandDirectory, { recursive: true });
       await writeFile(
@@ -749,7 +759,12 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
       await transport.request('POST', `/session/${id}/prompt_async`, {
         agent: 'build',
         model: { providerID: 'fixture', modelID: 'fixture' },
-        parts: [{ type: 'text', text: 'Return the fixture response without tools.' }],
+        parts: [
+          {
+            type: 'text',
+            text: 'MEASURE_SPEED_FIXTURE: Return the fixture response without tools.',
+          },
+        ],
       });
       await vi.waitFor(
         async () => {
@@ -898,15 +913,29 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
     expect(modelRequests).toHaveLength(before);
   });
 
-  it('preserves configured Markdown agent icons on v1', async (context) => {
-    if (transport.version === 2) {
-      context.skip('Released v2 catalogs omit Markdown-defined agents');
-    }
-    const agents = (await transport.request('GET', '/agent')) as UnknownRecord[];
-    expect(agents.find((agent) => agent.name === 'icon-legacy-markdown')).toMatchObject({
-      mode: 'subagent',
-      options: { icon: 'eye' },
-    });
+  it('preserves Markdown agent names and icons in the catalog', async (context) => {
+    const version = (await transport.readHealthInfo()).version;
+    if (version === '2.0.5' || version === '2.0.18')
+      return context.skip('These releases omitted Markdown agents from the catalog');
+    const supportsMarkdownName =
+      transport.version === 2 && compareVersions(version ?? '0', '2.4.3') >= 0;
+    await vi.waitFor(
+      async () => {
+        const agents = (await transport.request('GET', '/agent')) as UnknownRecord[];
+        expect(agents.find((agent) => agent.name === 'icon-legacy-markdown')).toMatchObject({
+          mode: 'subagent',
+          options: { icon: 'eye' },
+        });
+        if (supportsMarkdownName) {
+          expect(agents.find((agent) => agent.name === 'icon-native-markdown')).toMatchObject({
+            mode: 'primary',
+            options: { icon: 'binocular' },
+          });
+          expect(agents.some((agent) => agent.name === 'native-markdown-file')).toBe(false);
+        }
+      },
+      { timeout: 5000 }
+    );
   });
 
   it('loads bootstrap catalogs', async () => {
