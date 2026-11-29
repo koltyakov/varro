@@ -62,7 +62,7 @@ vi.mock('@opencode/client/service', () => ({ Service: { discover: vi.fn() } }));
 vi.mock('./logger', () => ({ logger: loggerMock }));
 vi.mock('./websearch-preference', () => ({ hasStoredWebSearchPreference: vi.fn() }));
 vi.mock('child_process', () => ({ spawn: spawnMock, default: { spawn: spawnMock } }));
-vi.mock('cross-spawn', () => ({ default: spawnMock, spawn: spawnMock }));
+vi.mock('cross-spawn', () => ({ spawn: spawnMock }));
 vi.mock('./windows-process-inspector', () => ({
   WindowsProcessInspector: class {
     async read() {
@@ -6481,6 +6481,31 @@ describe('OpenCodeProcess config ownership', () => {
       .injectedConfigOperation;
 
     await expect(stat(configPath)).rejects.toThrow();
+  });
+
+  it('explains a Windows path rejection from launch and CLI commands', async () => {
+    const rejection = () =>
+      Object.assign(
+        new TypeError('The command and the file it resolves to cannot contain ^ or % on Windows'),
+        { code: 'ERR_INVALID_ARG_VALUE' }
+      );
+    spawnMock.mockImplementationOnce(() => {
+      throw rejection();
+    });
+    const manager = new OpenCodeProcess(4096, true, 'opencode', false);
+    const command = manager.resolveCommand();
+    const expected = `Cannot start OpenCode from ${command}: The command and the file it resolves to cannot contain ^ or % on Windows. Set varro.server.command in user or remote settings`;
+
+    expect(() => manager.launchServer(launchCallbacks('/repo'))).toThrow(expected);
+
+    spawnMock.mockImplementationOnce(() => {
+      throw rejection();
+    });
+    await expect(
+      (manager as unknown as { runCliCommand(args: string[]): Promise<string> }).runCliCommand([
+        '--version',
+      ])
+    ).rejects.toThrow(expected);
   });
 
   it('does not recursively delete through a managed-prefix directory symlink', async () => {

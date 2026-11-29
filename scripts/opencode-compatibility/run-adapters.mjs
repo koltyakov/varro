@@ -1,4 +1,4 @@
-import crossSpawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { AdapterProcessCleanup } from './process-cleanup.mjs';
@@ -34,11 +34,11 @@ for (const version of versions) {
     join(prefix, 'package.json'),
     JSON.stringify({ private: true, allowScripts: { [`${packageName}@${version}`]: true } })
   );
-  const install = crossSpawn.sync(
-    'npm',
-    ['install', '--prefix', prefix, `${packageName}@${version}`],
-    { cwd: root, encoding: 'utf8', timeout: 120_000 }
-  );
+  const install = spawnSync('npm', ['install', '--prefix', prefix, `${packageName}@${version}`], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 120_000,
+  });
   if (install.status !== 0)
     throw new Error(
       `Could not install ${packageName}@${version}: ${install.stderr || install.error}`

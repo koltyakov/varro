@@ -1,7 +1,7 @@
 import { access, readFile, readdir, rm } from 'node:fs/promises';
 import { dirname, join, posix, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import spawn from 'cross-spawn';
+import { spawn } from 'cross-spawn';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const defaultProjectRoot = resolve(dirname(scriptPath), '..');

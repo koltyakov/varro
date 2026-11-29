@@ -1,12 +1,12 @@
 /* oxlint-disable anti-slop/no-unknown-parameters -- Child process and stream failures are normalized to Error before delivery. */
 import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
-import crossSpawn from 'cross-spawn';
 import { mkdtemp, open, readFile, rm, stat } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import * as vscode from 'vscode';
 import { asRecord } from '../shared/type-utils';
 import { normalizeWorkspaceIdentity } from '../shared/workspace-path';
+import { spawnOpenCodeCli } from './opencode-cli-spawn';
 import type { OpenCodeServer } from './server';
 import { assertSessionInCurrentWorkspace } from './session-workspace';
 import { assertValidJson, normalizeCliOutput } from './sidebar-provider-utils';
@@ -206,7 +206,7 @@ export class SessionExportService {
           windowsHide: true,
         };
         if (process.platform !== 'win32') spawnOptions.detached = true;
-        proc = crossSpawn(command, args, spawnOptions);
+        proc = spawnOpenCodeCli(command, args, spawnOptions);
         if (!proc.stdout) throw new Error('OpenCode CLI export stdout is unavailable');
         const runningProcess = proc;
         outputOperation = (async () => {

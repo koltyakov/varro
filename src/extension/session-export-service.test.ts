@@ -27,7 +27,6 @@ vi.mock('node:child_process', () => ({
 }));
 
 vi.mock('cross-spawn', () => ({
-  default: mocks.spawn,
   spawn: mocks.spawn,
 }));
 
@@ -411,6 +410,28 @@ describe('SessionExportService', () => {
       'Failed to export session: permission denied'
     );
     expect(mocks.readFile).not.toHaveBeenCalled();
+    expect(mocks.rm).toHaveBeenCalledWith('/tmp/varro-opencode-export-123', {
+      recursive: true,
+      force: true,
+    });
+  });
+
+  it('explains a Windows path rejection and still removes the temp directory', async () => {
+    const server = createServer();
+    server.resolveCommand.mockReturnValue('C:\\Users\\100%\\npm\\opencode.cmd');
+    mocks.spawn.mockImplementationOnce(() => {
+      throw Object.assign(
+        new TypeError('The command and the file it resolves to cannot contain ^ or % on Windows'),
+        { code: 'ERR_INVALID_ARG_VALUE' }
+      );
+    });
+    const service = new SessionExportService(server, 1000);
+
+    await expect(service.exportSession('session-1')).rejects.toThrow('Set varro.server.command');
+
+    expect(mocks.showErrorMessage).toHaveBeenCalledWith(
+      'Failed to export session: Cannot start OpenCode from C:\\Users\\100%\\npm\\opencode.cmd: The command and the file it resolves to cannot contain ^ or % on Windows. Set varro.server.command in user or remote settings to the full path of an OpenCode executable whose path has no ^, %, double quotes, line breaks, or trailing dot or space.'
+    );
     expect(mocks.rm).toHaveBeenCalledWith('/tmp/varro-opencode-export-123', {
       recursive: true,
       force: true,

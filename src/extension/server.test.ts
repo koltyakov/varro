@@ -65,7 +65,7 @@ vi.mock('@opencode/client/service', () => ({
   Service: { discover: vi.fn().mockResolvedValue(undefined) },
 }));
 vi.mock('child_process', () => ({ spawn: spawnMock, default: { spawn: spawnMock } }));
-vi.mock('cross-spawn', () => ({ default: spawnMock, spawn: spawnMock }));
+vi.mock('cross-spawn', () => ({ spawn: spawnMock }));
 vi.mock('os', async () => {
   const actual = await vi.importActual<typeof OsModule>('os');
   return {
@@ -5348,6 +5348,26 @@ describe('OpenCodeServer managed process lifecycle', () => {
       (server as unknown as { processManager: { process: MockChildProcess | null } }).processManager
         .process
     ).toBeNull();
+  });
+
+  it('reports a synchronous Windows path rejection with the varro.server.command guidance', async () => {
+    const server = new OpenCodeServer(4096, true);
+    configureManagedStartup(server, false);
+    spawnMock.mockImplementation(() => {
+      throw Object.assign(
+        new TypeError('The command and the file it resolves to cannot contain ^ or % on Windows'),
+        { code: 'ERR_INVALID_ARG_VALUE' }
+      );
+    });
+
+    await expect(server.start()).rejects.toThrow('Set varro.server.command');
+
+    expect(server.status).toEqual({
+      state: 'error',
+      message: expect.stringMatching(
+        /^Cannot start OpenCode from .+: The command and the file it resolves to cannot contain \^ or % on Windows\. Set varro\.server\.command in user or remote settings/
+      ),
+    });
   });
 
   it('terminates the spawned child and rejects when ownership confirmation is false', async () => {

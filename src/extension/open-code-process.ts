@@ -2,7 +2,6 @@
 /* oxlint-disable anti-slop/no-known-value-widening, anti-slop/require-safety-comment-for-type-assertion -- SAFETY: Ownership assertions follow complete PID, port, executable, and birth-identity checks. */
 import type { ChildProcess, SpawnOptions } from 'child_process';
 import { randomBytes, randomInt } from 'crypto';
-import crossSpawn from 'cross-spawn';
 import { Service } from '@opencode/client/service';
 import type { Endpoint } from '@opencode/client/service';
 import type { Dirent, Stats } from 'fs';
@@ -49,6 +48,7 @@ import {
   OpenCodeStartupOutput,
   openCodeApiVersion,
 } from './opencode-connection';
+import { spawnOpenCodeCli } from './opencode-cli-spawn';
 import {
   compareVersions,
   delay,
@@ -2899,7 +2899,7 @@ export class OpenCodeProcess {
       this.serverPassword = password;
       this.serverUsername = getEnvironmentValue(spawnOptions.env ?? {}, 'OPENCODE_SERVER_USERNAME');
       this.credentialUrl = this.url;
-      proc = crossSpawn(command, args, spawnOptions);
+      proc = spawnOpenCodeCli(command, args, spawnOptions);
     } catch (err) {
       if (this.ownershipOwner === owner) this.ownershipOwner = null;
       void this.cleanupInjectedConfigFile(configPath);
@@ -4602,7 +4602,7 @@ export class OpenCodeProcess {
           env: this.buildServerEnv(),
           windowsHide: true,
         };
-        proc = crossSpawn(command, args, spawnOptions);
+        proc = spawnOpenCodeCli(command, args, spawnOptions);
 
         handleStdout = (data: Buffer) => {
           stdout = appendBoundedCliOutput(stdout, data.toString());

@@ -1622,7 +1622,8 @@ export class OpenCodeServer extends EventEmitter {
           },
         });
       } catch (err) {
-        failStartup(String(err), err instanceof Error ? err : new Error(String(err)));
+        const failure = err instanceof Error ? err : new Error(String(err));
+        failStartup(failure.message, failure);
         return;
       }
 

@@ -1,6 +1,7 @@
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: The platform override is restored after each test and only drives platform-specific command selection. */
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import crossSpawnPackage from 'cross-spawn/package.json';
 import { describe, expect, it } from 'vitest';
 import packageJson from '../../package.json';
 
@@ -124,7 +125,7 @@ describe('VS Code install helper', () => {
   });
 
   it('uses the pinned cross-spawn Windows command resolver', () => {
-    expect(packageJson.dependencies['cross-spawn']).toBe('7.0.6');
+    expect(packageJson.dependencies['cross-spawn']).toBe(crossSpawnPackage.version);
   });
 
   it('selects only stale VSIX files for this package', () => {
