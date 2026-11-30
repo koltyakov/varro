@@ -779,7 +779,7 @@ export function MessageList() {
   let initialScrollRafId = 0;
   let appendScrollRafId = 0;
   let appendScrollSessionId: string | null = null;
-  let pendingMeasuredAppendScroll = false;
+  let pendingMeasuredAppendScroll: 'append' | 'virtualization-start' | null = null;
   let pendingMeasuredAppendAnchor: VisibleScrollAnchor | null = null;
   let pendingScrollToBottomRequest = false;
   let pendingNewTurnMessageId: string | null = null;
@@ -1127,6 +1127,21 @@ export function MessageList() {
         currentIds.length >= previousIds.length &&
         previousIds.every((id, index) => currentIds[index] === id);
       const nonAppendStructuralChange = structureChanged && !pureAppend;
+      if (
+        pureAppend &&
+        previousVisibleStructureSessionId === sessionId &&
+        previousIds.length > 0 &&
+        previousIds.length < VIRTUALIZE_THRESHOLD &&
+        currentIds.length >= VIRTUALIZE_THRESHOLD &&
+        followRequested &&
+        containerRef?.clientHeight
+      ) {
+        pendingMeasuredAppendAnchor = captureVirtualizationStart(
+          previousIds,
+          containerRef.getBoundingClientRect()
+        );
+        pendingMeasuredAppendScroll = 'virtualization-start';
+      }
       const canCaptureAnchor =
         nonAppendStructuralChange &&
         previousVisibleStructureMessageIds !== null &&
@@ -2191,7 +2206,7 @@ export function MessageList() {
         ? getNewlyAppendedMessageIds(previousEntranceMessageIds, currentMessageIds)
         : [];
       if (appendedMessageIds.length > 0 && currentMessageIds.length >= VIRTUALIZE_THRESHOLD) {
-        pendingMeasuredAppendScroll = true;
+        pendingMeasuredAppendScroll ??= 'append';
         pendingMeasuredAppendAnchor ??= untrack(captureVisibleScrollAnchor);
       }
       const appendedIds = currentMessageIds.length < VIRTUALIZE_THRESHOLD ? appendedMessageIds : [];
@@ -2462,6 +2477,34 @@ export function MessageList() {
   }
 
   const shouldVirtualize = shouldMeasureRows;
+
+  function captureVirtualizationStart(
+    previousIds: readonly string[],
+    viewport: DOMRect
+  ): VisibleScrollAnchor | null {
+    // All previous rows are still mounted. Read them once before range selection drops the
+    // head: below the threshold a width change does not refresh their measured heights.
+    let anchor: VisibleScrollAnchor | null = null;
+    for (const messageId of previousIds) {
+      const row = mountedMessageRows.get(messageId);
+      if (!row?.isConnected || row.classList.contains('interactive-item-virtual-placeholder'))
+        continue;
+      const rect = row.getBoundingClientRect();
+      if (rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom && !anchor) {
+        anchor = { messageId, top: rect.top - viewport.top, topPad: 0 };
+      }
+      if ((inlineDiffHeightHolds.get(messageId)?.height ?? 0) > 0) continue;
+      if (rect.height > 0) {
+        const naturalHeight = rect.height - (appliedRowHeightCorrections.get(row) ?? 0);
+        measuredHeights.set(messageId, alignBlockSizeToPixel(naturalHeight));
+      } else {
+        // Only the current projection can certify a zero.
+        measuredHeights.delete(messageId);
+      }
+    }
+    dirtyVirtualMetricsFromIndex = 0;
+    return anchor;
+  }
 
   createEffect(messageIds, (currentMessageIds) => {
     const idsChanged =
@@ -6395,7 +6438,7 @@ export function MessageList() {
   }
 
   function cancelAppendScrollTransition() {
-    pendingMeasuredAppendScroll = false;
+    pendingMeasuredAppendScroll = null;
     pendingMeasuredAppendAnchor = null;
     appendScrollSessionId = null;
     if (!appendScrollRafId) return;
@@ -6747,16 +6790,20 @@ export function MessageList() {
 
   function startAppendScrollTransition(sessionId: string) {
     if (!containerRef || stickyNavigationOwnsScroll()) return;
-    pendingMeasuredAppendScroll = false;
+    const startsVirtualization = pendingMeasuredAppendScroll === 'virtualization-start';
+    pendingMeasuredAppendScroll = null;
     if (appendScrollRafId) {
       cancelAnimationFrame(appendScrollRafId);
       appendScrollRafId = 0;
       appendScrollSessionId = null;
     }
-    reserveLostBottomSpace();
+    // The old scrollTop belongs to the unvirtualized list. Only the painted row and
+    // its viewport offset carry across; a shorter virtual prefix is not lost bottom space.
+    if (!startsVirtualization) reserveLostBottomSpace();
     const appendAnchor = pendingMeasuredAppendAnchor;
     pendingMeasuredAppendAnchor = null;
     restoreVisibleScrollAnchor(appendAnchor, { useMessageOffsetFallback: true });
+    if (startsVirtualization) lastAutoScrolledBottomScrollTop = containerRef.scrollTop;
     if (
       document.hidden ||
       bottomFollowResumePending ||
@@ -6838,7 +6885,7 @@ export function MessageList() {
       return false;
     }
     if (appendScrollSessionId === sessionId && appendScrollRafId) {
-      pendingMeasuredAppendScroll = false;
+      pendingMeasuredAppendScroll = null;
       const appendAnchor = pendingMeasuredAppendAnchor;
       pendingMeasuredAppendAnchor = null;
       restoreVisibleScrollAnchor(appendAnchor, { useMessageOffsetFallback: true });

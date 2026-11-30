@@ -42,6 +42,9 @@ the shared invariants below remain true.
   measurements; mounted content receives exact, pixel-aligned measurements before paint. Complete
   render-empty projections supply an exact zero without waiting for observer delivery. Appends and
   prepends retain virtualization and use the same provisional-height and anchor-compensation rules.
+- When a followed append first crosses the threshold, capture the visible message and its offset
+  and read the already-mounted rows at their current width before unmounting any. A shorter virtual
+  prefix must not turn the old scroll position into trailing reserve.
 - Every unmeasured nonzero row uses the same aligned provisional height used to construct the prefix.
   Range lookup must skip zero-height runs at exact boundaries and must return physical coverage for a
   nonempty list.
