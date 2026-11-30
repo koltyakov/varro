@@ -29,7 +29,9 @@
   --scrollbar-thumb-color: color-mix(in srgb, var(--color-vscode-fg) 16%, transparent);
 }
 
-.rich-composer::highlight(composer-slash-command) {
+/* Sent prompts format their leading command the same way as the composer. */
+.rich-composer::highlight(composer-slash-command),
+.user-message-command {
   color: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 75%, var(--color-vscode-fg));
 }
 

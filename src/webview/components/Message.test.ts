@@ -129,10 +129,8 @@ it('renders a native goal kickoff as a visible prompt instead of collapsed autom
     )
   );
   mount(() => Message(message));
-  expect(container?.textContent).toContain('goal Wait for 1 minute');
-  const chip = container?.querySelector('.inline-chip[data-copy-marker="/goal"]');
-  expect(chip?.querySelector('.inline-chip-label')?.textContent).toBe('goal');
-  expect(chip?.querySelector('[data-chip-icon="skill"]')).not.toBeNull();
+  expect(container?.textContent).toContain('/goal Wait for 1 minute');
+  expect(container?.querySelector('.user-message-command')?.textContent).toBe('/goal');
   expect(container?.querySelector('.chat-tool-invocation-part')).toBeNull();
   expect(getUserMessagePreviewText(message.parts)).toBe('/goal Wait for 1 minute');
 });

@@ -151,6 +151,7 @@ export function SessionGoalRow(props: {
                   role="img"
                   aria-label={current().status === 'complete' ? 'Goal complete' : 'Goal'}
                 />
+                <span class="chat-goal-prefix">Goal:</span>
                 <span class="chat-queue-label">{current().objective}</span>
               </span>
             </Tooltip>

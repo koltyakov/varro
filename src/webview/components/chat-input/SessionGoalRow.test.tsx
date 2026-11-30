@@ -73,7 +73,7 @@ describe('SessionGoalRow', () => {
     const icon = container.querySelector<HTMLElement>('.chat-goal-icon');
     expect(icon?.getAttribute('aria-label')).toBe('Goal');
     expect(icon?.style.getPropertyValue('--ui-icon-mask')).toBe(toCssUrl(pasteClipboardIcon));
-    expect(container.textContent).not.toContain('Goal:');
+    expect(container.querySelector('.chat-goal-prefix')?.textContent).toBe('Goal:');
     expect(container.textContent).not.toContain('Active');
     expect(container.querySelector('.chat-queue-paused-label')).toBeNull();
     expect(button('Pause goal')).not.toBeNull();

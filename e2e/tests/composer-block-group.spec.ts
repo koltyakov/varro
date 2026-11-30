@@ -163,6 +163,38 @@ test('shows every tab without a dropdown when they fit', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'More panels' })).toHaveCount(0);
 });
 
+test('keeps the same height when switching between single-row blocks', async ({ page }) => {
+  await openComposerBlocks(page, ALL_BLOCKS);
+  const tabs = page.getByRole('tablist').getByRole('tab');
+  const group = page.locator('.composer-block-group');
+  await tabs.filter({ hasText: 'Todos' }).click();
+  const todoHeader = page.locator('.todo-block:not(.changed-files-block) .todo-block-header');
+  if ((await todoHeader.getAttribute('aria-expanded')) === 'true') await todoHeader.click();
+  await expect(todoHeader).toHaveAttribute('aria-expanded', 'false');
+
+  const heights: Record<string, number> = {};
+  for (const tab of await tabs.all()) {
+    await tab.click();
+    const label = (await tab.getAttribute('data-kind'))!;
+    heights[label] = (await group.boundingBox())!.height;
+  }
+  const expected = heights.queue;
+  expect(heights).toEqual(Object.fromEntries(Object.keys(heights).map((kind) => [kind, expected])));
+});
+
+test('shows tabbed blocks without replaying their entrance animation', async ({ page }) => {
+  await openComposerBlocks(page, ALL_BLOCKS);
+  const tabs = page.getByRole('tablist');
+  for (const [kind, block] of [
+    ['todos', '.todo-block:not(.changed-files-block)'],
+    ['files', '.changed-files-block'],
+  ] as const) {
+    await tabs.locator(`[data-kind="${kind}"]`).click();
+    await expect(page.locator(block)).toBeVisible();
+    await expect(page.locator(block)).toHaveCSS('animation-name', 'none');
+  }
+});
+
 test('shows one or two blocks without tabs', async ({ page }) => {
   await openComposerBlocks(page, { todos: { completed: 1, total: 3 }, files: 2 });
   await expect(page.locator('.todo-block:not(.changed-files-block)')).toBeVisible();

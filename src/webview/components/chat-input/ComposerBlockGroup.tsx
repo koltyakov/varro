@@ -10,7 +10,7 @@ import {
 } from 'solid-js';
 import { Portal, type JSX } from '@solidjs/web';
 import { ariaBoolean } from '../../lib/aria';
-import { checkIcon, pauseIcon, playIcon } from '../../lib/ui-icons';
+import { checkIcon, pauseIcon, runningIcon } from '../../lib/ui-icons';
 import { prepareForComposerCollapse } from '../../lib/message-list-layout';
 import { observePopupViewport } from '../../lib/popup-position';
 import { UiIcon } from '../UiIcon';
@@ -38,7 +38,7 @@ const MIN_TABS = 3;
 const BLOCK_ORDER: readonly ComposerBlockKind[] = ['queue', 'goal', 'todos', 'background', 'files'];
 
 const STATUS_ICONS: Record<ComposerBlockStatus, string> = {
-  running: playIcon,
+  running: runningIcon,
   paused: pauseIcon,
   achieved: checkIcon,
 };

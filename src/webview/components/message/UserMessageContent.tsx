@@ -1557,10 +1557,7 @@ function UserMessageTextContent(props: {
           marker,
           render: () => (
             <>
-              <InlineMessageAttachmentChip
-                attachment={{ type: 'skill', name: 'goal' }}
-                marker="/goal"
-              />
+              <UserMessageCommand name="goal" />
               {marker.slice('/goal'.length)}
             </>
           ),
@@ -1646,6 +1643,11 @@ function UserMessageTextContent(props: {
   );
 }
 
+/** Matches the composer's slash-command highlight; the text is the literal command so copies keep it. */
+function UserMessageCommand(props: { name: string }) {
+  return <span class="user-message-command">/{props.name}</span>;
+}
+
 function UserMessageCodeBlock(props: { content: string; language?: string }) {
   // oxlint-disable-next-line no-unassigned-vars -- Solid assigns the JSX ref before effects run.
   let root!: HTMLDivElement;
@@ -1691,14 +1693,7 @@ function InlineAttachmentText(props: {
     <For each={segments()}>
       {(segment) => {
         if (segment.type === 'text') return segment.content;
-        if (segment.type === 'goal-command') {
-          return (
-            <InlineMessageAttachmentChip
-              attachment={{ type: 'skill', name: 'goal' }}
-              marker="/goal"
-            />
-          );
-        }
+        if (segment.type === 'goal-command') return <UserMessageCommand name="goal" />;
         if (segment.type === 'session') {
           return <SessionReferenceLink reference={segment.reference} />;
         }

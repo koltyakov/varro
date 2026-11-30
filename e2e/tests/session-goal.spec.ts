@@ -60,7 +60,7 @@ for (const width of [360, 1100]) {
     expect(Math.abs(chipLineOffset)).toBeLessThanOrEqual(0.5);
     const row = page.getByRole('group', { name: 'Session goal', exact: true });
     await expect(row.locator('.chat-queue-label')).toHaveText(goal.objective);
-    await expect(row).not.toContainText('Goal:');
+    await expect(row.locator('.chat-goal-prefix')).toHaveText('Goal:');
     await expect(row.getByRole('img', { name: 'Goal', exact: true })).toBeVisible();
     await expect(row).not.toContainText('Active');
     await expect(row.locator('.chat-queue-item')).toHaveCSS('padding-left', '8px');
@@ -79,7 +79,7 @@ for (const width of [360, 1100]) {
       element.parentElement!.append(reference);
       const result = {
         goal:
-          element.querySelector('.chat-queue-label')!.getBoundingClientRect().left -
+          element.querySelector('.chat-goal-prefix')!.getBoundingClientRect().left -
           element.getBoundingClientRect().left,
         todo: title.getBoundingClientRect().left - reference.getBoundingClientRect().left,
       };

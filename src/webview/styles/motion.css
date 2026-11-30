@@ -6,6 +6,14 @@
    Effects that animate `content` or depend on an infinite loop to stay
    legible get explicit static fallbacks. Kept at the end of the file so the
    fallbacks win the cascade against the base rules at equal specificity. */
+
+/* Hidden composer tab slots use display: none, which restarts entrance animations whenever a tab
+   shows them again. Selecting a tab is not a new block, so tabbed blocks appear without fading
+   in. This layer is needed to override Tailwind's `animate-*` utilities. */
+.composer-block-group.is-tabbed .composer-block-slot .animate-fade-in {
+  animation: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

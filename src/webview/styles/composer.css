@@ -2312,6 +2312,9 @@
   align-items: center;
   gap: 8px;
   width: 100%;
+  /* With the block's padding and border, this matches the 30px queue, goal, and background cards,
+     so switching composer tabs does not change the composer height. */
+  min-height: 16px;
   background: none;
   border: none;
   padding: 0;
@@ -2736,6 +2739,16 @@
 .chat-session-row-icon {
   flex-shrink: 0;
   color: var(--color-vscode-muted);
+}
+
+.chat-goal-prefix {
+  flex-shrink: 0;
+  color: var(--color-vscode-muted);
+}
+
+/* The body's gap would otherwise separate "Goal:" from the objective like an icon. */
+.chat-goal-prefix + .chat-queue-label {
+  margin-inline-start: -2px;
 }
 
 .chat-goal-tooltip-objective + .chat-goal-tooltip-reason {
