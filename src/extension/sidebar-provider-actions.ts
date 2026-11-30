@@ -360,6 +360,7 @@ export function createSidebarProviderActions(
         const status = await deps.contextProvider.openPath(fallbackPath, {
           line: payload.line,
           endLine: payload.endLine,
+          fragment: payload.fragment,
           kind: payload.kind,
           view: payload.view,
           workspaceDirectory,

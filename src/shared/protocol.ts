@@ -1,6 +1,7 @@
 import type { OpenCodeInstallMethod } from './opencode-install';
 import type { DroppedContentDirectory } from './dropped-content-policy';
 import type { ExtensionContext } from './extension-context';
+import type { FileReference } from './file-reference';
 import type { ContextBreakdownSegment } from './context-breakdown';
 import type { NativePdfAttachment } from './native-pdf';
 import type { LearnedPromptCacheLifetimes } from './prompt-cache-lifetime';
@@ -1349,10 +1350,7 @@ export type WebviewMessage =
   | { type: 'file/read'; payload: { path: string } }
   | {
       type: 'vscode/open';
-      payload: {
-        path: string;
-        line?: number;
-        endLine?: number;
+      payload: FileReference & {
         kind?: 'auto' | 'file' | 'directory';
         view?: 'diff';
         sessionID?: string;

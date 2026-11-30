@@ -10,6 +10,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { render } from '@solidjs/web';
 import DOMPurify from 'dompurify';
 import {
+  markdownPurifierForTests,
   __parseMarkdownForTests,
   __resetMarkdownCachesForTests,
   getMermaidThemeConfigForTests,
@@ -1444,6 +1445,27 @@ $$`,
     expect(preview?.querySelector('svg')?.hasAttribute('onload')).toBe(false);
   });
 
+  it('sanitizes Mermaid SVG links with the shared sanitizer, not Markdown link capture', async () => {
+    const svg = `<svg><a href="C:/repo/a.md"><text>Drive</text></a><script>alert(1)</script><path d="M0 0h10v10z"></path></svg>`;
+    mermaidMock.render.mockResolvedValueOnce({ svg });
+    const sharedSanitize = vi.spyOn(DOMPurify, 'sanitize');
+    const markdownSanitize = vi.spyOn(markdownPurifierForTests, 'sanitize');
+    mount(() => MarkdownRenderer({ content: '```mermaid\ngraph TD\n  A --> B\n```' }));
+    await vi.waitFor(() =>
+      expect(container?.querySelector('.mermaid-diagram-output > svg path')).not.toBeNull()
+    );
+    flushSolid();
+
+    expect(sharedSanitize.mock.calls.some(([input]) => input === svg)).toBe(true);
+    expect(markdownSanitize.mock.calls.some(([input]) => input === svg)).toBe(false);
+    const output = container?.querySelector('.mermaid-diagram-output');
+    const link = output?.querySelector('a');
+    expect(link?.textContent).toBe('Drive');
+    expect(link?.hasAttribute('href')).toBe(false);
+    expect(link?.hasAttribute('data-file')).toBe(false);
+    expect(output?.querySelector('script')).toBeNull();
+  });
+
   it('splits streaming markdown at the last safe paragraph boundary', () => {
     expect(splitStreamingMarkdownContent('First paragraph\n\nSecond paragraph')).toEqual({
       stableContent: 'First paragraph',
@@ -2183,6 +2205,7 @@ $$`,
     '[startup performance report](/repo/reports/Varro%20startup%20performance.md)',
     '<a href="/repo/reports/Varro%20startup%20performance.md">startup performance report</a>',
     '[startup performance report](file:///repo/reports/Varro%20startup%20performance.md)',
+    '[startup performance report](file:///repo/reports/Varro%20startup%20performance.md?view=source)',
   ])('decodes report link %s and consumes its native host click', (content) => {
     const send = vi.fn();
     const hostClick = vi.fn();
@@ -2322,11 +2345,126 @@ $$`,
   });
 
   it.each([
+    ['C:/repo/a.md', { path: 'C:/repo/a.md' }],
+    ['c:/repo/a.md', { path: 'c:/repo/a.md' }],
+    ['C:/repo/a.md:5', { path: 'C:/repo/a.md', line: 5 }],
+    ['C:/repo/a.md#L5-L7', { path: 'C:/repo/a.md', line: 5, endLine: 7 }],
+    ['C:/repo/a.md#intro', { path: 'C:/repo/a.md', fragment: 'intro' }],
+    ['C:\\repo\\a.md', { path: 'C:\\repo\\a.md' }],
+    ['C:\\repo\\a.md#intro', { path: 'C:\\repo\\a.md', fragment: 'intro' }],
+  ])('opens raw HTML Windows drive link %s through its parsed payload', (href, reference) => {
+    const send = vi.fn();
+    window.__sendToExtension = send;
+    mount(() => MarkdownRenderer({ content: `<a href="${href}">Open</a>` }));
+
+    const link = container?.querySelector<HTMLAnchorElement>('a[data-file]');
+    expect(JSON.parse(link?.dataset.file ?? '{}')).toEqual(reference);
+    dispatchAnchorClick(link);
+    flushSolid();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith({
+      type: 'vscode/open',
+      payload: { ...reference, kind: 'file', exact: true, requestId: expect.any(Number) },
+    });
+    const requestId = send.mock.calls[0]![0].payload.requestId;
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'vscode/open-result', payload: { requestId, status: 'opened' } },
+      })
+    );
+    flushSolid();
+  });
+
+  it.each([
+    'C:/repo/a.md?view=source#intro',
+    'C:/repo/a.ts#section',
+    'C:/repo/a.md#invalid%00heading',
+    'C:/repo/a.ts#L0',
+    'C:/repo/a.ts#L5-other',
+    'C:repo/a.md',
+    'C:',
+    'javascript:alert(1)',
+    'file:///C:/repo/a.md#intro',
+  ])('keeps rejected raw HTML href %s inert', (href) => {
+    const send = vi.fn();
+    window.__sendToExtension = send;
+    mount(() => MarkdownRenderer({ content: `<a href="${href}">Open</a>` }));
+
+    const link = container?.querySelector<HTMLAnchorElement>('a');
+    expect(link?.hasAttribute('href')).toBe(false);
+    expect(link?.hasAttribute('data-file')).toBe(false);
+    dispatchAnchorClick(link);
+    flushSolid();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('ignores forged file metadata on a raw HTML Windows drive link', () => {
+    mount(() =>
+      MarkdownRenderer({
+        content: `<a href="C:/repo/a.md" data-file='{"path":"C:/other/secret.md"}' data-varro-generated>Open</a>`,
+      })
+    );
+
+    expect(JSON.parse(container?.querySelector('a')?.dataset.file ?? '{}')).toEqual({
+      path: 'C:/repo/a.md',
+    });
+  });
+
+  it.each([
+    ['[Open](C:/repo/a.md)', { path: 'C:/repo/a.md' }],
+    ['[Open](C:/repo/a.md#L5)', { path: 'C:/repo/a.md', line: 5 }],
+    ['[Open](C:/repo/a.md#intro)', { path: 'C:/repo/a.md', fragment: 'intro' }],
+  ])('keeps Markdown Windows drive link %s on its generated payload', (content, reference) => {
+    mount(() => MarkdownRenderer({ content }));
+
+    const link = container?.querySelector<HTMLAnchorElement>('a[data-file]');
+    expect(link?.classList.contains('file-path-link')).toBe(true);
+    expect(link?.hasAttribute('href')).toBe(false);
+    expect(JSON.parse(link?.dataset.file ?? '{}')).toEqual(reference);
+  });
+
+  it('opens a Windows drive heading link through its data-file payload', () => {
+    const send = vi.fn();
+    window.__sendToExtension = send;
+    mount(() => MarkdownRenderer({ content: '[Intro](C:/repo/a.md#intro)' }));
+
+    const link = container?.querySelector<HTMLAnchorElement>('a[data-file]');
+    expect(JSON.parse(link?.dataset.file ?? '{}')).toEqual({
+      path: 'C:/repo/a.md',
+      fragment: 'intro',
+    });
+    dispatchAnchorClick(link);
+    flushSolid();
+    expect(send).toHaveBeenCalledWith({
+      type: 'vscode/open',
+      payload: {
+        path: 'C:/repo/a.md',
+        fragment: 'intro',
+        kind: 'file',
+        exact: true,
+        requestId: expect.any(Number),
+      },
+    });
+    const requestId = send.mock.calls[0]![0].payload.requestId;
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'vscode/open-result', payload: { requestId, status: 'opened' } },
+      })
+    );
+    flushSolid();
+  });
+
+  it.each([
     '/repo/query.py#section',
     '/repo/query.py#L0',
     '/repo/query.py#L91-other',
     '/repo/query.py?view=source#L91',
     '//example.test/query.py#L91',
+    '//example.test/report.md#example',
+    'command:12',
+    '/repo/report.md?view=source#example',
+    '/repo/report.md#invalid%00heading',
+    '#example',
     '#L91',
   ])('does not treat unsupported fragment target %s as a file', (href) => {
     const send = vi.fn();
@@ -2482,7 +2620,7 @@ $$`,
     '<a href="src/app.ts#L10-L12">Source</a>',
   ])('scopes cached link metadata to each session directory for %s', async (content) => {
     vi.useFakeTimers();
-    const sanitize = vi.spyOn(DOMPurify, 'sanitize');
+    const sanitize = vi.spyOn(markdownPurifierForTests, 'sanitize');
     applyState(storePath('activeSessionId', 'other'));
     applyState(storePath('editorContext', 'workspacePath', '/other-workspace'));
     for (const directory of ['/repo/packages/app', '/worktrees/feature', '/repo/packages/app']) {
@@ -3336,7 +3474,7 @@ $$`,
   });
 
   it('reuses sanitized html for cached finalized content across remounts', async () => {
-    const sanitizeSpy = vi.spyOn(DOMPurify, 'sanitize');
+    const sanitizeSpy = vi.spyOn(markdownPurifierForTests, 'sanitize');
     const content = 'Finalized cache test `7mwnc`';
 
     mount(() => MarkdownRenderer({ content, cacheByContent: true }));
@@ -3423,7 +3561,7 @@ $$`,
   });
 
   it('does not cache transient sanitization across remounts', async () => {
-    const sanitizeSpy = vi.spyOn(DOMPurify, 'sanitize');
+    const sanitizeSpy = vi.spyOn(markdownPurifierForTests, 'sanitize');
     const content = 'Streaming cache bypass test `d9q2p`';
 
     mount(() => MarkdownRenderer({ content }));
@@ -3662,7 +3800,7 @@ $$`,
 
   it('does not reparse the stable streaming segment when only the tail grows', async () => {
     const [content, setContent] = createSignal('First paragraph\n\nSecond');
-    const sanitizeSpy = vi.spyOn(DOMPurify, 'sanitize');
+    const sanitizeSpy = vi.spyOn(markdownPurifierForTests, 'sanitize');
 
     mount(() =>
       createComponent(MarkdownRenderer, {

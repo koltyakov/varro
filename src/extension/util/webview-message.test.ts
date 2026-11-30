@@ -1794,6 +1794,23 @@ describe('webview message validation', () => {
     ).toBeNull();
   });
 
+  it('preserves a Markdown heading separately from the file path', () => {
+    const message = {
+      type: 'vscode/open',
+      payload: { path: '/repo/report #1.md', fragment: 'example-project', exact: true },
+    };
+    expect(parseWebviewMessage(message)).toEqual(message);
+  });
+
+  it.each([
+    { path: 'report.pdf', fragment: 'example' },
+    { path: 'report.md', fragment: 123 },
+    { path: 'report.md', fragment: 'a'.repeat(4097) },
+    { path: 'report.md', fragment: 'example', line: 10 },
+  ])('rejects invalid file heading requests: %#', (payload) => {
+    expect(parseWebviewMessage({ type: 'vscode/open', payload })).toBeNull();
+  });
+
   it('preserves file-reference ranges and session scope', () => {
     const message = {
       type: 'vscode/open',

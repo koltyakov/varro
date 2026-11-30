@@ -1,6 +1,7 @@
 import { getHostExtension } from '../host/extensions';
 import { snapshot } from 'solid-js';
 import type { ExtensionMessage, WebviewMessage } from '../../shared/protocol';
+import type { FileReference } from '../../shared/file-reference';
 import { parseExtensionMessage } from '../../shared/extension-message';
 import { isString, type UnknownRecord, isObject } from './runtime-values';
 
@@ -208,15 +209,14 @@ export function initializeBridge() {
 
 initializeBridge();
 
-export function openPathWithResult(payload: {
-  path: string;
-  line?: number;
-  endLine?: number;
-  sessionID?: string;
-  directory?: string;
-  kind?: 'auto' | 'file' | 'directory';
-  exact?: boolean;
-}): Promise<OpenPathResult> {
+export function openPathWithResult(
+  payload: FileReference & {
+    sessionID?: string;
+    directory?: string;
+    kind?: 'auto' | 'file' | 'directory';
+    exact?: boolean;
+  }
+): Promise<OpenPathResult> {
   const requestId = ++openPathRequestId;
   return new Promise((resolve, reject) => {
     // File resolution may wait for the user to choose an ambiguous reference.

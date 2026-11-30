@@ -3,6 +3,7 @@ import { citationSymbolLookups } from '../lib/citation-symbol-checks';
 import type { CitationPathChecks, CitationPathScope } from '../lib/citation-path-checks';
 import { parseCitationSymbol } from '../../shared/citation-symbol';
 import type { CitationSymbolTarget } from '../../shared/citation-symbol';
+import { fileReferenceHref } from '../../shared/file-reference';
 import { getLinkContext } from '../lib/link-context';
 import { asRecord, getString, isNumber } from '../lib/runtime-values';
 
@@ -30,9 +31,16 @@ export class MarkdownCitationLinks {
       const activate = (absolutePath: string) => {
         const line = payload?.line;
         const endLine = payload?.endLine;
-        const suffix = isNumber(line) ? `:${line}${isNumber(endLine) ? `-${endLine}` : ''}` : '';
-        anchor.href = `${absolutePath}${suffix}`;
-        anchor.title = `${absolutePath}${suffix}`;
+        const fragment = getString(payload?.fragment);
+        const href = fileReferenceHref({
+          path: absolutePath,
+          line: isNumber(line) ? line : undefined,
+          endLine: isNumber(endLine) ? endLine : undefined,
+          fragment,
+        });
+        anchor.href = href;
+        // Heading hrefs are URI-encoded; the tooltip shows the readable path and heading.
+        anchor.title = fragment ? `${absolutePath}#${fragment}` : href;
         anchor.dataset.file = JSON.stringify({ ...payload, path: absolutePath });
         anchor.dataset.fileValidated = 'true';
         anchor.setAttribute(

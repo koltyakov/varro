@@ -1,10 +1,10 @@
 import { createComponent, createSignal } from 'solid-js';
 import { render } from '@solidjs/web';
-import DOMPurify from 'dompurify';
 import hljs from 'highlight.js/lib/core';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installHighlightWorker } from '../lib/highlight-worker.test-support';
 import {
+  markdownPurifierForTests,
   __parseMarkdownForTests,
   __resetMarkdownCachesForTests,
   getMarkdownCacheStatsForTests,
@@ -129,7 +129,7 @@ describe('MarkdownRenderer performance regressions', () => {
       `Paragraph ${index} ${'streaming text '.repeat(12)}`.trimEnd()
     );
     const [content, setContent] = createSignal(`${paragraphs[0]}\n\nTail 0`);
-    const sanitizeSpy = vi.spyOn(DOMPurify, 'sanitize');
+    const sanitizeSpy = vi.spyOn(markdownPurifierForTests, 'sanitize');
 
     cleanup = render(
       () =>
@@ -165,7 +165,7 @@ describe('MarkdownRenderer performance regressions', () => {
         `## Section ${index}\n\nRead [source](src/module-${index}.ts).\n\n- First item\n- **Second** item\n\n\`\`\`ts\nconst value${index} = ${index};\n\`\`\``
     );
     const [content, setContent] = createSignal(`${sections[0]}\n\nTail`);
-    const sanitize = vi.spyOn(DOMPurify, 'sanitize');
+    const sanitize = vi.spyOn(markdownPurifierForTests, 'sanitize');
     cleanup = render(
       () =>
         createComponent(MarkdownRenderer, {
@@ -207,7 +207,7 @@ describe('MarkdownRenderer performance regressions', () => {
     vi.useFakeTimers();
     const sections = Array.from({ length: 20 }, (_, index) => `## Section ${index}\n\n${block}`);
     const [content, setContent] = createSignal(`${sections[0]}\n\nTail`);
-    const sanitize = vi.spyOn(DOMPurify, 'sanitize');
+    const sanitize = vi.spyOn(markdownPurifierForTests, 'sanitize');
     cleanup = render(
       () =>
         createComponent(MarkdownRenderer, {
@@ -240,7 +240,7 @@ describe('MarkdownRenderer performance regressions', () => {
     vi.useFakeTimers();
     const content = `${Array.from({ length: 30 }, (_, index) => `## Settled ${index}\n\nFor $x < ${index}$, keep this paragraph.`).join('\n\n')}\n\nTail \`unfinished`;
     const [complete, setComplete] = createSignal(false);
-    const sanitize = vi.spyOn(DOMPurify, 'sanitize');
+    const sanitize = vi.spyOn(markdownPurifierForTests, 'sanitize');
     cleanup = render(
       () =>
         createComponent(MarkdownRenderer, {
@@ -322,7 +322,7 @@ describe('MarkdownRenderer performance regressions', () => {
       await vi.advanceTimersByTimeAsync(16);
       const equation = container.querySelector('.katex');
       expect(equation).not.toBeNull();
-      const sanitize = vi.spyOn(DOMPurify, 'sanitize');
+      const sanitize = vi.spyOn(markdownPurifierForTests, 'sanitize');
       for (const value of [true, false, true, false]) {
         setLightweight(value);
         await vi.advanceTimersByTimeAsync(16);
@@ -360,7 +360,7 @@ describe('MarkdownRenderer performance regressions', () => {
       await vi.advanceTimersByTimeAsync(16);
       cleanup();
       cleanup = undefined;
-      const sanitize = vi.spyOn(DOMPurify, 'sanitize');
+      const sanitize = vi.spyOn(markdownPurifierForTests, 'sanitize');
       const remounted = __parseMarkdownForTests(content, { cacheByContent: true });
       if (label === 'math' || label === 'table') expect(sanitize).not.toHaveBeenCalled();
       expect(remounted).toBe(__parseMarkdownForTests(content, { cacheByContent: false }));
@@ -378,7 +378,7 @@ describe('MarkdownRenderer performance regressions', () => {
     }
     const stats = getMarkdownCacheStatsForTests();
     expect(stats.bytes).toBeLessThan(stats.byteBudget);
-    const sanitize = vi.spyOn(DOMPurify, 'sanitize');
+    const sanitize = vi.spyOn(markdownPurifierForTests, 'sanitize');
 
     expect(__parseMarkdownForTests(content, { cacheByContent: true })).toBe(original);
     expect(sanitize).not.toHaveBeenCalled();

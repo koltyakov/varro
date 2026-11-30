@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, parse, relative, resolve as resolvePath, sep } from 'path';
 import type { EditorContext, EditorTextContext } from '../shared/protocol';
+import type { FileReference } from '../shared/file-reference';
 import { asRecord, isNumber, isString } from '../shared/type-utils';
 import { isSameWorkspacePath } from '../shared/workspace-path';
 import { toEditorDiagnostic } from './workspace-problems';
@@ -859,9 +860,7 @@ export class ContextProvider implements vscode.Disposable {
 
   async openPath(
     path: string,
-    options?: {
-      line?: number;
-      endLine?: number;
+    options?: Omit<FileReference, 'path'> & {
       kind?: 'auto' | 'file' | 'directory';
       view?: 'diff';
       workspaceDirectory?: string;
@@ -980,6 +979,19 @@ export class ContextProvider implements vscode.Disposable {
       if (shouldRevealDirectory) {
         await vscode.commands.executeCommand('revealInExplorer', uri);
         return 'opened';
+      }
+
+      if (options?.fragment) {
+        try {
+          await vscode.commands.executeCommand(
+            'markdown.showPreview',
+            uri.with({ fragment: options.fragment })
+          );
+          return 'opened';
+        } catch (err) {
+          // The built-in Markdown extension may be disabled; the file itself still exists.
+          logger.warn(`Markdown preview unavailable for ${path}; opening the file instead.`, err);
+        }
       }
 
       if (options?.line === undefined || options.line < 1) {

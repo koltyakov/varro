@@ -11,6 +11,7 @@ import {
 import type { DroppedContentDirectory } from '../../shared/dropped-content-policy';
 import { OPENCODE_TERMINAL_COMMANDS } from '../../shared/opencode-install';
 import { parseFollowupTitle } from '../../shared/followups';
+import { isMarkdownHeadingTarget } from '../../shared/file-reference';
 import { isInlineProblemAttachment } from '../../shared/extension-message';
 import {
   isPermissionMode,
@@ -900,6 +901,7 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
       const path = getBoundedString(payload?.path, MAX_PATH_LENGTH);
       const line = payload?.line === undefined ? undefined : getSafeInteger(payload.line);
       const endLine = payload?.endLine === undefined ? undefined : getSafeInteger(payload.endLine);
+      const fragment = getString(payload?.fragment);
       const kind = payload?.kind;
       const view = payload?.view;
       const sessionID = getOptionalBoundedString(payload?.sessionID, 512);
@@ -918,10 +920,20 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
       if (kind !== undefined && kind !== 'auto' && kind !== 'file' && kind !== 'directory')
         return null;
       if (view !== undefined && view !== 'diff') return null;
+      if (
+        payload?.fragment !== undefined &&
+        (!fragment ||
+          !isMarkdownHeadingTarget(path, fragment) ||
+          line !== undefined ||
+          view ||
+          kind === 'directory')
+      )
+        return null;
       if (payload?.exact !== undefined && typeof payload.exact !== 'boolean') return null;
       const openPayload: Extract<WebviewMessage, { type: 'vscode/open' }>['payload'] = { path };
       if (line !== undefined && line !== null) openPayload.line = line;
       if (endLine !== undefined && endLine !== null) openPayload.endLine = endLine;
+      if (fragment) openPayload.fragment = fragment;
       if (kind) openPayload.kind = kind;
       if (view) openPayload.view = view;
       if (payload?.exact !== undefined) openPayload.exact = payload.exact;

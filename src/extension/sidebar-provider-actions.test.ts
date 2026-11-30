@@ -746,6 +746,22 @@ describe('createSidebarProviderActions', () => {
     });
   });
 
+  it('forwards the Markdown heading fragment to file resolution', async () => {
+    const { actions, contextProvider } = createActionFixture();
+
+    await actions.openPath({
+      path: '/repo/reports/plan.md',
+      fragment: 'next-steps',
+      kind: 'file',
+      exact: true,
+    });
+
+    expect(contextProvider.openPath).toHaveBeenCalledWith(
+      '/repo/reports/plan.md',
+      expect.objectContaining({ fragment: 'next-steps', kind: 'file', exact: true })
+    );
+  });
+
   it.each(['/repo', '/repo/packages/app', '/worktrees/feature', '/scratch/no-project'])(
     'passes the authorized session directory %s and full range to file resolution',
     async (directory) => {

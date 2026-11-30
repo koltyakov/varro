@@ -1,8 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import { marked } from 'marked';
-import DOMPurify from 'dompurify';
-import { MarkdownRenderer } from './MarkdownRenderer';
+import { markdownPurifierForTests, MarkdownRenderer } from './MarkdownRenderer';
 import { installHighlightWorker } from '../lib/highlight-worker.test-support';
 
 beforeAll(installHighlightWorker);
@@ -28,7 +27,7 @@ describe('MarkdownRenderer deferred highlighting', () => {
     const code = container.querySelector('code');
     const copy = container.querySelector('button[data-copy]');
     const parse = vi.spyOn(marked, 'parse');
-    const sanitize = vi.spyOn(DOMPurify, 'sanitize');
+    const sanitize = vi.spyOn(markdownPurifierForTests, 'sanitize');
     await vi.waitFor(() => {
       expect(container.querySelector('.hljs-keyword')).not.toBeNull();
     });

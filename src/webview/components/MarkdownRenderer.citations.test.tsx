@@ -228,6 +228,45 @@ describe('MarkdownRenderer exact citation validation', () => {
     flushSolid();
   });
 
+  it.each([
+    '[example project](reports/Expose%20flexibility%20and%20resource%20efficiency.md#let-a-preview-start-only-the-host-it-needs)',
+    '<a href="reports/Expose%20flexibility%20and%20resource%20efficiency.md#let-a-preview-start-only-the-host-it-needs">example project</a>',
+  ])('validates the report path and opens its heading: %s', async (content) => {
+    const path = 'reports/Expose flexibility and resource efficiency.md';
+    const fragment = 'let-a-preview-start-only-the-host-it-needs';
+    dispose = render(() => <MarkdownRenderer content={content} />, root);
+    flushSolid();
+    expect(root.querySelector('a[href]')).toBeNull();
+    await respond([`/repo/${path}`]);
+    expect(asRecord(requests()[0]?.body)).toEqual({ directory: '/repo', paths: [path] });
+    const anchor = root.querySelector<HTMLAnchorElement>('a[data-file]');
+    expect(anchor?.textContent).toBe('example project');
+    expect(anchor?.hash).toBe(`#${fragment}`);
+    anchor!.click();
+    expect(send).toHaveBeenCalledWith({
+      type: 'vscode/open',
+      payload: expect.objectContaining({ path: `/repo/${path}`, fragment, exact: true }),
+    });
+  });
+
+  it('shows the readable report path and heading in the validated link tooltip', () =>
+    withFakeTimers(async () => {
+      const path = '/repo/reports/Expose flexibility.md';
+      dispose = render(
+        () => <MarkdownRenderer content="[report](reports/Expose%20flexibility.md#next-steps)" />,
+        root
+      );
+      await respond([path]);
+      const anchor = root.querySelector<HTMLAnchorElement>('a[data-file]')!;
+      expect(anchor.getAttribute('href')).toBe('/repo/reports/Expose%20flexibility.md#next-steps');
+      anchor.dispatchEvent(new MouseEvent('mouseenter'));
+      await vi.advanceTimersByTimeAsync(400);
+      flushSolid();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(`${path}#next-steps`);
+      anchor.dispatchEvent(new MouseEvent('mouseleave'));
+      flushSolid();
+    }));
+
   it('renders streaming text while checks are pending and reuses checks across appends', async () => {
     const [content, setContent] = createSignal('Updated `src/app.ts`.\n\nWorking');
     dispose = render(

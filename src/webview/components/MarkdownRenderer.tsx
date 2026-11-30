@@ -46,6 +46,8 @@ import { parseLocalImagePath } from '../../shared/local-images';
 import { getLinkContext } from '../lib/link-context';
 import { asRecord, getString } from '../lib/runtime-values';
 import { parseCitationSymbol } from '../../shared/citation-symbol';
+import { fileReferenceHref, isMarkdownHeadingTarget } from '../../shared/file-reference';
+import type { FileReference } from '../../shared/file-reference';
 import { checkIcon, copyIcon, expandIcon, xmarkIcon } from '../lib/ui-icons';
 import { createExternalLinkIconElement } from './ExternalLinkIcon';
 import { createFileTypeIconElement, hasRecognizedFileType } from './FileTypeIcon';
@@ -461,9 +463,9 @@ function isAbsolutePath(path: string) {
   return normalizedPath.startsWith('/') || /^[A-Za-z]:\//.test(normalizedPath);
 }
 
-function splitPathReference(
-  raw: string
-): { path: string; line?: number; endLine?: number; lineSuffix?: string } | null {
+type ParsedFileReference = FileReference & { lineSuffix?: string };
+
+function splitPathReference(raw: string): ParsedFileReference | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
@@ -474,18 +476,6 @@ function splitPathReference(
       line: parseInt(match[2]!, 10),
       endLine: match[3] ? Math.max(Number(match[2]), Number(match[3])) : undefined,
       lineSuffix: ` (line ${match[2]}${match[3] ? `-${match[3]}` : ''})`,
-    };
-  }
-
-  const fragmentMatch = trimmed.match(/^(.+)#L([1-9]\d*)(?:-L?([1-9]\d*))?$/i);
-  if (fragmentMatch) {
-    return {
-      path: fragmentMatch[1]!,
-      line: parseInt(fragmentMatch[2]!, 10),
-      endLine: fragmentMatch[3]
-        ? Math.max(Number(fragmentMatch[2]), Number(fragmentMatch[3]))
-        : undefined,
-      lineSuffix: ` (line ${fragmentMatch[2]}${fragmentMatch[3] ? `-${fragmentMatch[3]}` : ''})`,
     };
   }
 
@@ -512,9 +502,7 @@ function toAbsolutePath(path: string) {
 }
 
 function buildFileLink(raw: string, label?: string, fromHref = false) {
-  const parsed = fromHref
-    ? parseLocalFileHref(raw)
-    : splitPathReference(getLocalFilePath(raw) ?? raw);
+  const parsed = fromHref ? parseLocalFileHref(raw) : splitPathReference(raw);
   if (!parsed) return null;
 
   const absolutePath = toAbsolutePath(parsed.path);
@@ -533,12 +521,10 @@ function buildFileLink(raw: string, label?: string, fromHref = false) {
     path: normalizePath(parsed.path),
     line: parsed.line,
     endLine: parsed.endLine,
+    fragment: parsed.fragment,
   });
-  const href =
-    parsed.line != null
-      ? `${absolutePath}:${parsed.line}${parsed.endLine != null ? `-${parsed.endLine}` : ''}`
-      : absolutePath;
-  const title = `${absolutePath}${parsed.lineSuffix ?? ''}`;
+  const href = fileReferenceHref({ ...parsed, path: absolutePath });
+  const title = `${absolutePath}${parsed.lineSuffix ?? (parsed.fragment ? `#${parsed.fragment}` : '')}`;
 
   return {
     href,
@@ -698,12 +684,10 @@ renderer.link = function ({ href, text: rawText, title, tokens }) {
   const text = this.parser.parseInline(tokens);
   if (renderMarkdownContext?.escapeHtml && href.startsWith('mailto:')) return text;
 
-  if (isLocalFileHref(href)) {
-    const link = buildFileLink(href, rawText, true);
-    if (link) {
-      const titleAttr = ` title="${escapeHtml(title || link.title)}"`;
-      return `<a href="${escapeHtml(link.href)}" class="file-path-link" ${TRUSTED_RENDERER_ATTRIBUTE} data-file="${escapeHtml(link.payload)}"${titleAttr}>${escapeHtml(link.label)}</a>`;
-    }
+  const link = buildFileLink(href, rawText, true);
+  if (link) {
+    const titleAttr = ` title="${escapeHtml(title || link.title)}"`;
+    return `<a href="${escapeHtml(link.href)}" class="file-path-link" ${TRUSTED_RENDERER_ATTRIBUTE} data-file="${escapeHtml(link.payload)}"${titleAttr}>${escapeHtml(link.label)}</a>`;
   }
 
   const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
@@ -824,19 +808,8 @@ const CANONICAL_SPECIAL_FILE_NAMES = new Set([
 ]);
 const MARKDOWN_FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
 
-function isLocalFileHref(href: string | null): boolean {
-  return getLocalFilePath(href) !== null;
-}
-
-function getLocalFilePath(href: string | null): string | null {
-  if (!href || href.startsWith('#') || href.startsWith('//')) return null;
-  const fragmentIndex = href.indexOf('#');
-  if (fragmentIndex !== -1) {
-    const parsed = splitPathReference(href);
-    if (parsed?.line == null || parsed.path.includes('#')) return null;
-    const path = getLocalFilePath(parsed.path);
-    return path ? `${path}${href.slice(fragmentIndex)}` : null;
-  }
+function getLocalFilePath(href: string): string | null {
+  if (!href || href.startsWith('//')) return null;
   if (/^file:\/\//i.test(href)) {
     try {
       const url = new URL(href);
@@ -848,28 +821,44 @@ function getLocalFilePath(href: string | null): string | null {
       return null;
     }
   }
-  if (/^[A-Za-z]:[/\\]/.test(href)) return href;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return null;
   // oxlint-disable-next-line no-control-regex -- Reject control characters rather than treating them as paths.
-  if (/[\u0000-\u001f?#]/.test(href)) return null;
-  // Explicit Markdown targets may name folders without an extension or a ./ prefix.
-  return href;
+  if (!/^[A-Za-z]:[/\\]/.test(href) && /[\u0000-\u001f?#]/.test(href)) return null;
+  try {
+    return decodeURIComponent(href);
+  } catch {
+    // Bare paths can contain literal percent signs rather than URI escapes.
+    return href;
+  }
 }
 
-function parseLocalFileHref(href: string) {
-  // Split line syntax before decoding so an encoded # or colon stays part of the filename.
-  const parsed = splitPathReference(href);
+function parseLocalFileHref(href: string): ParsedFileReference | null {
+  // Check the scheme before :12 can be mistaken for a line reference.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^(?:file:\/\/|[a-z]:[/\\])/i.test(href)) return null;
+  // Split before decoding so an encoded # or colon stays part of the filename.
+  const hash = href.indexOf('#');
+  const parsed = hash < 0 ? splitPathReference(href) : { path: href.slice(0, hash) };
   if (!parsed) return null;
-  let path = getLocalFilePath(parsed.path);
-  if (path === null) return null;
-  if (!/^file:\/\//i.test(parsed.path)) {
-    try {
-      path = decodeURIComponent(path);
-    } catch {
-      // Bare paths can contain literal percent signs rather than URI escapes.
-    }
+  const path = getLocalFilePath(parsed.path);
+  if (!path) return null;
+  if (hash < 0) return { ...parsed, path };
+
+  const rawFragment = href.slice(hash + 1);
+  const range = /^L([1-9]\d*)(?:-L?([1-9]\d*))?$/i.exec(rawFragment);
+  if (range) {
+    const line = Number(range[1]);
+    return {
+      path,
+      line,
+      endLine: range[2] ? Math.max(line, Number(range[2])) : undefined,
+      lineSuffix: ` (line ${range[1]}${range[2] ? `-${range[2]}` : ''})`,
+    };
   }
-  return { ...parsed, path };
+  try {
+    const fragment = decodeURIComponent(rawFragment);
+    return isMarkdownHeadingTarget(path, fragment) ? { path, fragment } : null;
+  } catch {
+    return null;
+  }
 }
 
 function isLikelyFilePathReference(raw: string, requireCanonicalSpecialName = false): boolean {
@@ -887,7 +876,11 @@ function isLikelyFilePathReference(raw: string, requireCanonicalSpecialName = fa
   return hasRecognizedFileType(normalizedFilename);
 }
 
-function sanitizeAnchorHref(anchor: HTMLAnchorElement) {
+/**
+ * @param removedDriveLetterHref Raw-HTML drive-letter href that DOMPurify removed. It is
+ * used only for local-file parsing, never as an external or unparsed href.
+ */
+function sanitizeAnchorHref(anchor: HTMLAnchorElement, removedDriveLetterHref?: string) {
   anchor.removeAttribute('data-vscode-context');
   anchor.classList.remove('external-link');
   for (const icon of Array.from(anchor.querySelectorAll('.external-link-icon, .file-path-icon'))) {
@@ -895,7 +888,8 @@ function sanitizeAnchorHref(anchor: HTMLAnchorElement) {
   }
 
   const href = anchor.getAttribute('href')?.trim() || '';
-  let reference = anchor.dataset.file ? null : parseLocalFileHref(href);
+  const localHref = anchor.hasAttribute('href') ? href : (removedDriveLetterHref ?? '');
+  let reference = anchor.dataset.file ? null : parseLocalFileHref(localHref);
   if (anchor.dataset.file) {
     // Generated payloads already hold filesystem paths. Do not decode them again.
     // They also survive DOMPurify stripping Windows drive-letter hrefs.
@@ -919,11 +913,9 @@ function sanitizeAnchorHref(anchor: HTMLAnchorElement) {
         path: reference.path,
         line: reference.line,
         endLine: reference.endLine,
+        fragment: reference.fragment,
       });
-      anchor.setAttribute(
-        'href',
-        `${reference.path}${reference.line == null ? '' : `:${reference.line}${reference.endLine == null ? '' : `-${reference.endLine}`}`}`
-      );
+      anchor.setAttribute('href', fileReferenceHref(reference));
     }
     anchor.removeAttribute('data-external');
     if (anchor.classList.contains('file-path-link')) {
@@ -1058,6 +1050,23 @@ function rehydrateKatexMath(fragment: DocumentFragment) {
   }
 }
 
+// Markdown owns its sanitizer so the href hook below never runs for Mermaid SVGs.
+const markdownPurifier = DOMPurify(window);
+/** Raw-HTML anchors whose Windows drive-letter href DOMPurify removed. */
+const removedDriveLetterHrefs = new WeakMap<Element, string>();
+const WINDOWS_DRIVE_HREF_RE = /^[A-Za-z]:[\\/]/;
+
+// DOMPurify reads C:/ as an unknown `c:` scheme and still removes the href; this hook
+// does not keep it. The value is only used if local-file parsing accepts it as a file.
+markdownPurifier.addHook('uponSanitizeAttribute', (node, event) => {
+  if (node.nodeName !== 'A' || event.attrName !== 'href') return;
+  if (WINDOWS_DRIVE_HREF_RE.test(event.attrValue)) {
+    removedDriveLetterHrefs.set(node, event.attrValue);
+  }
+});
+
+export const markdownPurifierForTests = markdownPurifier;
+
 function sanitizeHtml(
   html: string,
   disableCache: boolean,
@@ -1079,7 +1088,7 @@ function sanitizeHtml(
   // output to rewrite anchors would hand the result back to the HTML parser a
   // second time, which is where mutation-XSS lives. Mutating the fragment
   // DOMPurify vetted keeps a single parse/serialize round trip.
-  const fragment = DOMPurify.sanitize(html, {
+  const fragment = markdownPurifier.sanitize(html, {
     ALLOWED_TAGS: [...ALLOWED_HTML_TAGS, ...KATEX_HTML_TAGS],
     ALLOWED_ATTR: [...ALLOWED_HTML_ATTRIBUTES, ...KATEX_HTML_ATTRIBUTES],
     ALLOW_DATA_ATTR: false,
@@ -1119,7 +1128,7 @@ function sanitizeHtml(
   }
 
   for (const anchor of Array.from(fragment.querySelectorAll<HTMLAnchorElement>('a'))) {
-    sanitizeAnchorHref(anchor);
+    sanitizeAnchorHref(anchor, removedDriveLetterHrefs.get(anchor));
   }
   if (!disablePathLinkify) linkifyPaths(fragment);
   linkifySessionReferences(fragment);
@@ -2430,7 +2439,7 @@ export function MarkdownRenderer(props: MarkdownProps) {
     const sessionID = props.sessionID ?? state.activeSessionId;
     return props.directory || state.sessions.find((entry) => entry.id === sessionID)?.directory;
   });
-  function openFileReference(payload: { path: string; line?: number; endLine?: number }) {
+  function openFileReference(payload: FileReference) {
     const sessionID = props.sessionID ?? state.activeSessionId;
     return openPathWithResult({
       ...payload,
@@ -3053,6 +3062,7 @@ export function MarkdownRenderer(props: MarkdownProps) {
           path: payload.path,
           line: payload.line,
           endLine: payload.endLine,
+          fragment: payload.fragment,
         })
           .then((status) => {
             if (status !== 'unavailable') return;
@@ -3106,17 +3116,16 @@ export function MarkdownRenderer(props: MarkdownProps) {
       return;
     }
 
-    if (anchor && isLocalFileHref(anchor.getAttribute('href'))) {
+    const reference = anchor && parseLocalFileHref(anchor.getAttribute('href') || '');
+    if (reference) {
       e.preventDefault();
       e.stopPropagation();
-      const payload = splitPathReference(anchor.getAttribute('href') || '');
-      if (payload?.path) {
-        void openFileReference({
-          path: payload.path,
-          line: payload.line,
-          endLine: payload.endLine,
-        });
-      }
+      void openFileReference({
+        path: reference.path,
+        line: reference.line,
+        endLine: reference.endLine,
+        fragment: reference.fragment,
+      });
     }
   }
 
