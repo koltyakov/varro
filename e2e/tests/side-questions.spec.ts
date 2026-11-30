@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import type { ExtensionMessage, WebviewMessage } from '../../src/shared/protocol';
@@ -303,9 +302,6 @@ for (const width of [390, 1100]) {
     expect(body).toMatchObject({
       question: expect.stringContaining('[Attached file: src/extra.ts]'),
     });
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/context-attachments-${width}px.png`),
-    });
     await answer(page);
     await dialog.getByLabel('Follow-up question').fill('Why that line?');
     await dialog.getByLabel('Follow-up question').press('Enter');
@@ -363,9 +359,6 @@ for (const width of [390, 1100]) {
       .getByRole('button', { name: 'Side question', exact: true });
     await expect(action).toBeDisabled();
     await expect(action).toHaveAttribute('title', 'Side questions cannot use skills');
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/incompatible-side-question-${width}px.png`),
-    });
     expect(
       await page.evaluate(() => {
         // SAFETY: Reads only the isolated harness's captured side requests.
@@ -428,11 +421,6 @@ for (const width of [390, 1100]) {
         'Images are not included in side questions. Kept attached for your next regular message.'
       );
       await expect(page.getByRole('button', { name: 'Send (Enter)', exact: true })).toBeEnabled();
-      await page.screenshot({
-        path: path.resolve(
-          `tmp/_OC_v2/01_side-questions/excluded-${placement}-image-${width}px.png`
-        ),
-      });
       await composer.fill(prompt);
       await expect(image).not.toHaveClass(/disabled/);
       await composer.fill(`/btw ${prompt}`);
@@ -517,9 +505,6 @@ for (const width of [390, 1100]) {
       );
     }
     await dialog.evaluate((element) => element.style.removeProperty('--varro-chat-font-size'));
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/two-line-bubble-pending-${width}px.png`),
-    });
     const textScroll = question.locator('.user-message-card > .rendered-markdown');
     await textScroll.hover();
     await page.mouse.wheel(0, 80);
@@ -551,9 +536,6 @@ for (const width of [390, 1100]) {
     );
     await input.press('Enter');
     await expectTwoLineQuestionBubble(dialog.locator('.side-question-question').last());
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/two-line-bubble-thread-${width}px.png`),
-    });
     await dialog.getByRole('button', { name: 'Close side question' }).click();
     expect(await mainBubble.evaluate((element) => getComputedStyle(element).maxHeight)).toBe(
       mainMaxHeight
@@ -598,9 +580,6 @@ for (const width of [390, 1100]) {
     expect(warningBounds.x + warningBounds.width).toBeLessThanOrEqual(
       dialogBounds.x + dialogBounds.width
     );
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/image-paste-warning-${width}px.png`),
-    });
     expect(
       await page.evaluate(() => {
         // SAFETY: Reads only the isolated harness's captured side requests.
@@ -651,9 +630,6 @@ for (const width of [390, 1100]) {
     ]);
     const action = menu.getByRole('button', { name: 'Side question', exact: true });
     await expect(action.locator('.ui-icon')).toBeVisible();
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/send-menu-side-question-${width}px.png`),
-    });
     await action.focus();
     await action.press('Enter');
     const dialog = page.getByRole('dialog', { name: 'Side question' });
@@ -698,17 +674,11 @@ for (const width of [390, 1100]) {
     await expect(page.getByRole('button', { name: 'Add to queue (Enter)' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Send (Enter)', exact: true })).toBeEnabled();
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/timed-ui-busy-send-${width}px.png`),
-    });
     await page.getByRole('button', { name: 'Send (Enter)', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Side question' });
     await expect(dialog.getByRole('status')).toBeVisible();
     await answer(page);
     await expect(dialog.locator('.side-question-answer')).toHaveCount(1);
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/timed-ui-busy-answer-${width}px.png`),
-    });
     await dialog.getByRole('button', { name: 'Close side question' }).click();
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
     await expect(page.locator('.user-message-card')).toHaveCount(messages);
@@ -787,16 +757,10 @@ for (const width of [390, 1100]) {
     expect(alignment.centerOffset).toBeLessThanOrEqual(1);
     expect(alignment.gap).toBeGreaterThanOrEqual(12);
     expect(alignment.gap).toBeLessThanOrEqual(20);
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/welcome-animated-empty-${width}px.png`),
-    });
     const waves = welcome.locator('.chat-empty-logo-waves');
     expect(await logoWavePixels(waves)).toBe(0);
     await logo.hover({ position: { x: 16, y: 16 } });
     await expect.poll(() => logoWavePixels(waves)).toBeGreaterThan(0);
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/welcome-logo-wave-${width}px.png`),
-    });
     await dialog.getByLabel('Question', { exact: true }).hover();
     await expect.poll(() => logoWavePixels(waves)).toBe(0);
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -826,16 +790,10 @@ for (const width of [390, 1100]) {
           .evaluate((element) => getComputedStyle(element, '::after').content)
       )
       .toMatch(/\./);
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/timed-ui-thinking-${width}px.png`),
-    });
     await answer(page);
     await expect(dialog.locator('strong')).toHaveText('The default was missing.');
     await expect(welcome).toHaveCount(0);
     expect((await dialog.boundingBox())!.height).toBeGreaterThanOrEqual(welcomeHeight);
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/welcome-minimum-answer-${width}px.png`),
-    });
     await expect(dialog.locator('.side-question-question .user-message-card')).toContainText(
       'Why did that fail?'
     );
@@ -887,15 +845,9 @@ for (const width of [390, 1100]) {
     await dialog.locator('.side-question-header').hover();
     await expect(copy).toHaveCSS('opacity', '0');
     await expect(copy).toHaveCSS('pointer-events', 'none');
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/timed-ui-answer-idle-${width}px.png`),
-    });
     await dialog.locator('.side-question-answer').hover();
     await expect(copy).toHaveCSS('opacity', '1');
     await expect(copy).toHaveCSS('pointer-events', 'auto');
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/timed-ui-answer-active-${width}px.png`),
-    });
     await dialog.locator('.side-question-header').hover();
     await expect(copy).toHaveCSS('opacity', '0');
     await copy.focus();
@@ -908,9 +860,6 @@ for (const width of [390, 1100]) {
     await expect(dialog.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
     await answer(page);
     await expect(dialog.locator('.side-question-turn')).toHaveCount(2);
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/timed-ui-thread-${width}px.png`),
-    });
     expect(
       await page.evaluate(() => {
         // SAFETY: The isolated harness owns these captured requests.
@@ -937,14 +886,8 @@ for (const width of [390, 1100]) {
       'First line\nSecond line\nThird line'
     );
     await expectCenteredCaret(dialog.getByLabel('Follow-up question'));
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/faded-ui-last-line-${width}px.png`),
-    });
     await dialog.getByLabel('Follow-up question').press('ArrowUp');
     await expectCenteredCaret(dialog.getByLabel('Follow-up question'));
-    await page.screenshot({
-      path: path.resolve(`tmp/_OC_v2/01_side-questions/faded-ui-middle-line-${width}px.png`),
-    });
     const input = dialog.getByLabel('Follow-up question');
     const inputScrollTop = await input.evaluate((element) => element.scrollTop);
     await input.hover();

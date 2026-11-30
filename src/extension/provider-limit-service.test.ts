@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   extractOpenCodeConsoleLimitMock: vi.fn(),
   extractOpenCodeProviderLimitMock: vi.fn(),
   fetchProviderLimitFromAdapterMock: vi.fn(),
-  getOpenCodeAuthFilePathMock: vi.fn(() => '/tmp/opencode/auth.json'),
+  getOpenCodeAuthFilePathMock: vi.fn(() => '/home/test/.local/share/opencode/auth.json'),
   parseProviderAuthStoreMock: vi.fn((_raw: string) => ({})),
 }));
 

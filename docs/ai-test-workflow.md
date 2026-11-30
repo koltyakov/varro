@@ -55,7 +55,7 @@ for mixed-version limitations.
 | Rendering, Markdown, tool transitions, bottom follow, anchor preservation | Retained capture, first with continuous playback, then with checkpoints for interaction or diagnosis |
 | Cold pagination and long-history navigation | Verified long history, opened cold in the host |
 | Send, queue, steer, cancel, questions, permissions, actual subagents | Real model and isolated backend, using disposable sessions |
-| File edits and diff creation | Real model in the clean `tmp/opencode` fixture; retain the resulting stream for future rendering checks |
+| File edits and diff creation | Real model in the clean sibling `../opencode` checkout; retain the resulting stream for future rendering checks |
 
 An unqualified AI request still covers the standard scenarios and action rows. Record the execution mode
 for each result. Playback can establish a rendering result, but cannot establish that a real model ran a

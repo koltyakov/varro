@@ -287,17 +287,17 @@ test('matches all identity-bearing launch arguments', () => {
     profileRoot: '/tmp/vfz-safe',
     userDataDir: '/tmp/vfz-safe/u',
     extensionsDir: '/tmp/vfz-safe/e',
-    workspace: '/repo/tmp/opencode',
+    workspace: '/projects/opencode',
     remoteDebuggingPort: 9222,
   };
-  const command = `${launch.executable} --remote-debugging-port=9222 --user-data-dir=/tmp/vfz-safe/u --extensions-dir=/tmp/vfz-safe/e /repo/tmp/opencode`;
+  const command = `${launch.executable} --remote-debugging-port=9222 --user-data-dir=/tmp/vfz-safe/u --extensions-dir=/tmp/vfz-safe/e /projects/opencode`;
 
   assert.equal(vscodeLaunchCommandMatches(command, launch), true);
   assert.equal(
     vscodeLaunchCommandMatches(command, { ...launch, remoteDebuggingPort: 9333 }),
     false
   );
-  assert.equal(vscodeLaunchCommandMatches(command, { ...launch, workspace: '/repo' }), false);
+  assert.equal(vscodeLaunchCommandMatches(command, { ...launch, workspace: '/projects' }), false);
 });
 
 test('reserves an available loopback port', async () => {

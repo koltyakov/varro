@@ -262,24 +262,6 @@ describe('trimmed transcript archive', () => {
     expect(projectedBytes).toBeLessThan(150_000);
     expect(progress).toContain('Read local transcript session: 403 messages');
     expect(progress.at(-1)).toContain('committing archive');
-    await writeFile(
-      resolve('artifacts/transcript-projection-profile.json'),
-      JSON.stringify(
-        {
-          environment: 'isolated SQLite and API fixture; not production runtime',
-          messages: history.length,
-          baseline: { apiRequests, apiBytes },
-          optimized: {
-            apiRequests: f.request.mock.calls.length,
-            apiBytes: f.controls.responseBytes,
-            projectedBytes,
-          },
-          identicalTurns: true,
-        },
-        null,
-        2
-      )
-    );
   });
 
   it('hydrates only pasted-text and annotation blobs, not image blobs', async () => {

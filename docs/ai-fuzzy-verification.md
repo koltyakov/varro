@@ -63,13 +63,13 @@ For an unqualified **Run AI tests** or **Run fuzzy tests** request:
    a failure.
 5. Save a run ledger under `artifacts/ai-fuzzy/<timestamp>-<seed>.md`. `artifacts/` is intentionally
    ignored by Git.
-6. Roll back and verify every run-created change in `tmp/opencode` using the fixture cleanup contract.
+6. Roll back and verify every run-created change in `../opencode` using the fixture cleanup contract.
 7. Delete every temporary session created by the run, following the cleanup contract below.
 8. Report findings and coverage separately in the required summary table. Include recommended fixes
    for evidenced issues, then passes, blocked checks, model, VS Code version, viewport/layout, seed,
    and artifact paths.
 9. A standard run is incomplete if it streams only synthetic prose or Markdown. It must include a
-   realistic repository task in `tmp/opencode` that produces reasoning, separate tool calls, file edits,
+   realistic repository task in `../opencode` that produces reasoning, separate tool calls, file edits,
    test output, diffs, and final response text while the UI is observed for frame-level flicker.
 10. Include the [action coverage matrix](ai-action-matrix.md). Exercise composer sends, queue changes,
     steering, inline editing, tools, actual subagents, permissions, questions, cancellation, and
@@ -116,23 +116,21 @@ not change scenario evidence, but it must be reported prominently with the remai
 
 ### Repository Fixture Safety
 
-Realistic tool and edit scenarios run against the OpenCode fixture at `<varro-root>/tmp/opencode`,
+Realistic tool and edit scenarios run against the sibling OpenCode checkout at `<varro-root>/../opencode`,
 never against the Varro source worktree. The model may inspect, edit, and test OpenCode so Varro renders
 real reasoning, tools, patches, changed-file summaries, and command output without risking the code
-under test.
-
-This fixture is separate from the upstream source checkout at `<varro-root>/../opencode`. Keep the
-sibling checkout for source inspection; do not run edit scenarios against it.
+under test. The same checkout is used for upstream source inspection and version bumps, so every run
+must leave it exactly at its recorded baseline.
 
 1. From the Varro root, prepare the fixture before launching the host:
 
    ```sh
-   test -d tmp/opencode/.git || git clone https://github.com/anomalyco/opencode.git tmp/opencode
-   git -C tmp/opencode status --short
-   git -C tmp/opencode rev-parse HEAD
+   test -d ../opencode/.git || git clone https://github.com/anomalyco/opencode.git ../opencode
+   git -C ../opencode status --short
+   git -C ../opencode rev-parse HEAD
    ```
 
-2. Require a clean fixture before a model is allowed to edit. If `tmp/opencode` has pre-existing tracked,
+2. Require a clean fixture before a model is allowed to edit. If `../opencode` has pre-existing tracked,
    staged, or untracked changes, do not reset, clean, stash, overwrite, or include them in the test. Ask
    the user to preserve them or provide a clean fixture, then mark realistic edit scenarios `BLOCKED`
    if a clean baseline cannot be obtained.
@@ -147,10 +145,10 @@ sibling checkout for source inspection; do not run edit scenarios against it.
    the Varro source tree:
 
    ```sh
-   npm run build && VARRO_AI_WORKSPACE="$PWD/tmp/opencode" node scripts/launch-ai-vscode.mjs
+   npm run build && VARRO_AI_WORKSPACE="$PWD/../opencode" node scripts/launch-ai-vscode.mjs
    ```
 
-   The printed launch metadata must show `tmp/opencode` as `workspace`. Opening Varro itself as the
+   The printed launch metadata must show `../opencode` as `workspace`. Opening Varro itself as the
    editable workspace does not satisfy realistic edit scenarios.
 5. After the last scenario and before final session/host cleanup, roll back only paths recorded as
    changed by the run. Restore tracked paths from the recorded baseline and remove only run-created
@@ -286,13 +284,13 @@ to run tests does not authorize a migration or repair. Such changes require an e
 identifying the intended production changes. Existing production golden histories must be imported
 as copies or regenerated in isolated storage before use. Old production-backed manifests are rejected.
 
-1. Prepare the clean `tmp/opencode` fixture under Repository Fixture Safety, then run
-   `npm run build && VARRO_AI_WORKSPACE="$PWD/tmp/opencode" node scripts/launch-ai-vscode.mjs` to build Varro and launch a persistent,
+1. Prepare the clean `../opencode` fixture under Repository Fixture Safety, then run
+   `npm run build && VARRO_AI_WORKSPACE="$PWD/../opencode" node scripts/launch-ai-vscode.mjs` to build Varro and launch a persistent,
    isolated Extension Development Host. Use the printed profile and workspace paths in the ledger. This
    avoids reusing a normal VS Code singleton and uses a short temporary profile path that stays below
    the macOS IPC socket-path limit. The host is not launched hidden and may take focus when it opens. A manually
    launched **VS Code Extension Development** window is acceptable only when its editable workspace is
-   the clean `tmp/opencode` fixture and the current environment can reliably control it. Opening Varro
+   the clean `../opencode` fixture and the current environment can reliably control it. Opening Varro
    itself in the test host does not satisfy AI-07 or AI-08.
    Reuse this host for the complete run. After rebuilding Varro, reload the same Extension Development
    Host instead of running `node scripts/launch-ai-vscode.mjs` again. Launch another isolated host only when a scenario
@@ -319,7 +317,7 @@ as copies or regenerated in isolated storage before use. Old production-backed m
 7. Keep DevTools closed for the first pass because docking changes webview dimensions. Use it only for
    diagnosis or metric capture, and record that the run became instrumented.
 8. Record every test host PID, profile path, workspace path, and debugging endpoint when it is launched.
-   Verify that the workspace shown by launch metadata is `tmp/opencode`. Before writing the ledger or
+   Verify that the workspace shown by launch metadata is `../opencode`. Before writing the ledger or
    final report, terminate every Extension Development Host launched by the run and verify that its
    process and debugging endpoint have stopped. Delete run-created temporary sessions before terminating
    the final host. Never leave persistent test hosts open.
@@ -338,7 +336,7 @@ is not the interactive geometry environment.
 Do not stop after noticing that no Extension Development Host is already running. Attempt recovery in
 this order:
 
-1. Run `npm run build && VARRO_AI_WORKSPACE="$PWD/tmp/opencode" node scripts/launch-ai-vscode.mjs` and verify that a window titled
+1. Run `npm run build && VARRO_AI_WORKSPACE="$PWD/../opencode" node scripts/launch-ai-vscode.mjs` and verify that a window titled
    `[Extension Development Host]` appears.
 2. If launch fails, inspect the command output and running processes. On macOS, an IPC socket error such
    as `longer than 103 chars` means the user-data path is too long; use the launcher rather than a long
@@ -354,7 +352,7 @@ this order:
    **"The Extension Development Host is running, but I cannot control its VS Code window. Would you
    like to enable/approve editor automation, perform the listed native actions while I record results,
     or stop and record the affected AI cases as blocked?"**
-5. If credentials, GPT-6 Luna Fast/Sol, a clean `tmp/opencode` fixture, required prepared history, or another
+5. If credentials, GPT-6 Luna Fast/Sol, a clean `../opencode` fixture, required prepared history, or another
    precondition needs user action, ask one concrete question describing the missing prerequisite and
    the available choices.
 6. If the user stops, declines, or the problem remains unresolved, mark affected scenarios `BLOCKED`
@@ -805,7 +803,7 @@ Pass invariants:
 
 ### AI-07 Activity, Tools, And Sticky Streaming
 
-Precondition: the Extension Development Host workspace is the clean `tmp/opencode` fixture, the session
+Precondition: the Extension Development Host workspace is the clean `../opencode` fixture, the session
 is virtualized, and the latest user prompt can become sticky. The live turn must produce real reasoning,
 tool activity, a file edit, and a retained disclosure. A scrollable active tray is optional because Luna Fast
 and Sol may serialize otherwise independent tool calls. AI-16 owns required live nested-scroller
@@ -924,7 +922,7 @@ Run these when the changed area, observed behavior, or user request calls for th
 | `AI-19` | Permission and queued-edit lifecycle | Permission modes, manual steering, editor hide/reveal, queued editing, or ownership transfer changed |
 
 For each extended scenario, combine the named mutation with `AI-02` reflow, `AI-06` detached
-streaming, the realistic `tmp/opencode` workflow when tools or edits are relevant, and the ownership
+streaming, the realistic `../opencode` workflow when tools or edits are relevant, and the ownership
 invariants relevant to the changed component.
 
 ### AI-17 Duplicate Delivery During Send And Streaming

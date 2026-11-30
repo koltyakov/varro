@@ -1938,7 +1938,7 @@ formatting, lint check, both TypeScript checks, build, and diff checks passed.
 Isolated VS Code sandbox checks passed
 healthy startup, crash recovery, and released v2 startup. The live checks used
 `openai/gpt-6.1-sol` through the OpenAI subscription in separate databases and the
-clean `tmp/opencode` fixture. V1 required `OPENCODE_DISABLE_PROJECT_CONFIG=true`
+clean OpenCode fixture checkout. V1 required `OPENCODE_DISABLE_PROJECT_CONFIG=true`
 on its test server to skip the fixture's unresolved custom-tool plugin imports.
 Native UI and canonical history agree on the successful queue edit/removal and
 steering sequences. This is not a full visual performance or action-matrix pass.
@@ -2545,7 +2545,7 @@ An isolated copy of the installed binary was launched with a fresh HOME, XDG dir
 | `/global/event` | Not probed | 200, web-app HTML |
 | `/api/event` | Not probed | SSE containing `{ id, type: "server.connected", data: {} }` |
 
-The authenticated `/openapi.json` lists 111 paths. The local evidence is in `tmp/v2-api-probe-q0M2WV/results.json` and `tmp/v2-api-probe-q0M2WV/openapi.json`; the reproducible probe is `tmp/opencode-v2-probe.mjs` and uses the installed binary's absolute path.
+The authenticated `/openapi.json` lists 111 paths.
 
 Before the adapters, Varro sent unauthenticated health, REST, and SSE requests in `src/extension/open-code-transport.ts`. `src/shared/opencode-endpoints.ts` selected `/global/health` and `/global/event`. The health loop in `src/extension/server.ts` collapsed failed probes into a timeout even though the server had started successfully.
 

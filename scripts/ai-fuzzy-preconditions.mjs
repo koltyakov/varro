@@ -11,9 +11,11 @@ const execFileAsync = promisify(execFile);
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_MODEL = 'openai/gpt-6-luna-fast';
 const DEFAULT_TURNS = 110;
+// AI edit scenarios run in the sibling OpenCode checkout and must roll back every change.
+const FIXTURE_WORKSPACE = path.resolve(projectRoot, '../opencode');
 
 export async function requireFixtureWorkspace(workspace) {
-  const expected = path.join(projectRoot, 'tmp/opencode');
+  const expected = FIXTURE_WORKSPACE;
   const resolved = path.resolve(workspace);
   if (resolved !== expected) {
     throw new Error(`AI fuzzy workspace must be exactly ${expected}, not ${resolved}`);
@@ -312,7 +314,7 @@ async function writeJsonAtomic(filePath, value) {
 async function prepareRun(options) {
   const seed = requiredOption(options, 'seed');
   const workspace = await requireFixtureWorkspace(
-    options.workspace ?? path.join(projectRoot, 'tmp/opencode')
+    options.workspace ?? FIXTURE_WORKSPACE
   );
   const turns = Number(options.turns ?? DEFAULT_TURNS);
   if (!Number.isInteger(turns) || turns < 110)
@@ -381,7 +383,7 @@ async function prepareRun(options) {
 async function inspect(options) {
   const sessionId = requiredOption(options, 'session');
   const workspace = await requireFixtureWorkspace(
-    options.workspace ?? path.join(projectRoot, 'tmp/opencode')
+    options.workspace ?? FIXTURE_WORKSPACE
   );
   const isolation = await requireIsolatedTestServer(
     options.server ?? process.env.VARRO_AI_SERVER_URL,

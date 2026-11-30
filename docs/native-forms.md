@@ -55,12 +55,12 @@ server's pending form intact. Native replies cannot be sent through a V1 connect
 ## Verification
 
 `node --test scripts/opencode-compatibility/native-form.integration.test.mjs` executes the actual pure native
-validator from `tmp/opencode/packages/core/src/form.ts` against Varro-produced answers.
-This validation fixture is separate from the upstream source checkout at `../opencode`.
+validator from the sibling upstream checkout at `../opencode/packages/core/src/form.ts` against
+Varro-produced answers, without modifying that checkout.
 It prints the source hash, reproduces the inactive-field rejection, and verifies omission,
 numeric absence/zero, duplicate labels, required defaults, external acknowledgment, and
 cascaded conditions. It does not start a service, read production sessions, or modify the
-upstream fixture. A missing checkout fails rather than claiming native acceptance.
+checkout. A missing checkout fails rather than claiming native acceptance.
 
 Component, adapter, hydration, reply-routing, and Playwright fixtures cover the bridge and
 interaction behavior. These checks are not a live-model or real-editor verification result.

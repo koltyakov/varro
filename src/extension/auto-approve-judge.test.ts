@@ -970,7 +970,7 @@ describe('AutoApproveJudge', () => {
 
   it('allows safe local bash commands without creating a judge session', async () => {
     const { workspace } = createTemporaryWorkspace();
-    mkdirSync(join(workspace, 'tmp', 'opencode'), { recursive: true });
+    mkdirSync(join(workspace, 'packages', 'core'), { recursive: true });
     const request = vi.fn();
     const judge = createWorkspaceJudge(request, workspace);
 
@@ -986,7 +986,7 @@ describe('AutoApproveJudge', () => {
         type: 'bash',
         sessionID: 'session-1',
         title:
-          'bash git -C "tmp/opencode" status --short && git -C "tmp/opencode" log --oneline -10',
+          'bash git -C "packages/core" status --short && git -C "packages/core" log --oneline -10',
       },
       {
         id: 'perm-git-diff',
@@ -1321,7 +1321,7 @@ describe('AutoApproveJudge', () => {
 
   it('defers backslash git -C paths even when the host reports Windows', async () => {
     const { workspace } = createTemporaryWorkspace();
-    mkdirSync(join(workspace, 'tmp\\opencode'), { recursive: true });
+    mkdirSync(join(workspace, 'packages\\core'), { recursive: true });
     const request = createAskJudgeRequest();
     const judge = createWorkspaceJudge(request, workspace);
     const originalPlatform = process.platform;
@@ -1335,7 +1335,7 @@ describe('AutoApproveJudge', () => {
               id: 'perm-native-backslash-git',
               type: 'bash',
               sessionID: 'session-1',
-              title: 'bash git -C "tmp\\opencode" status --short',
+              title: 'bash git -C "packages\\core" status --short',
             },
           },
           workspace

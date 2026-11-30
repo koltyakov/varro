@@ -25,10 +25,9 @@ If the sibling checkout is missing, clone it:
 git clone https://github.com/anomalyco/opencode.git ../opencode
 ```
 
-Use this checkout for upstream source inspection and [version-bump reviews](opencode-version-bumps.md).
-The clean `tmp/opencode` fixture used by AI edit scenarios and native-form validation is separate.
-Follow the [fixture safety contract](ai-fuzzy-verification.md#repository-fixture-safety) for those tests;
-do not use the sibling source checkout as an editable test fixture.
+Use this checkout for upstream source inspection, [version-bump reviews](opencode-version-bumps.md),
+native-form validation, and AI edit scenarios. AI edit scenarios must follow the
+[fixture safety contract](ai-fuzzy-verification.md#repository-fixture-safety) and leave the checkout clean.
 
 ## Install Dependencies
 
