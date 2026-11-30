@@ -101,13 +101,34 @@ Each compositor frame between two DOM samples of one wheel step is judged on the
 transcript body, excluding sticky chrome, the scrollbar, and the jump-to-latest control.
 A solid body is a failure. `PASS` requires a painted baseline, actual movement, and more
 than five judged frames; the shown setting also requires painted diff lines. Failures
-record `uncovered`, the viewport height not covered by mounted rows at the next DOM sample.
-Zero means the rows were mounted and the compositor presented them unpainted.
+record `uncovered`, the gap at the edges of the mounted range at the next DOM sample. Zero
+alone does not establish that the destination was mounted before the wheel moved.
 
-As of November 28, 2026 this check fails in VS Code 1.148 on macOS. Every run showed
+For zero-based steps 7 through 10, the replay measures the **destination before input**. It
+checks for holes between real rows and records which nodes cover the viewport at the first
+native scroll event. Step 9 is the first +800 px reversal; keep the preceding upward sequence.
+
+To compare `will-change: scroll-position`, use separate runs of the same built extension:
+
+```sh
+node scripts/ai-native-wheel-paint.mjs --scroll-hint baseline
+node scripts/ai-native-wheel-paint.mjs --scroll-hint scroll-position
+```
+
+The trial adds a stylesheet only in the disposable webview, targeting the scroll container
+when its direct child track is virtualized. Both modes record the computed hint, judged
+frames per step, and a `cc` trace for each diff setting. `settings.on.steps` and
+`settings.off.steps` in `result.json` include row IDs and the webview renderer's checkerboard
+events and summed missing-tile counts. A tile missing on two draws counts twice. Missing
+markers, unverified movement, or a lossy trace leave the comparison incomplete. The
+unchanged plain HTML control remains available via `npm run test:e2e:raster`.
+
+As of November 28, 2026 this check fails in VS Code 1.148 on macOS. The recorded runs showed
 mounted-but-unpainted single frames: with diffs hidden, on the first downward 800 px step
 after the upward run; with diffs shown, on several steps in both directions. Larger single
-deltas beyond the 1,440 px overscan also land outside the mounted range.
+deltas beyond the 1,440 px overscan also land outside the mounted range. Four paired
+runs on November 30 found 28 missing-tile reports at steps 7 through 10 both with
+and without `will-change: scroll-position`. The hint stays in the diagnostic only.
 
 ## Compositor attribution
 

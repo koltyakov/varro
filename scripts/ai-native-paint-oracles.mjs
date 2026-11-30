@@ -150,3 +150,28 @@ export function summarizeTrace(events) {
   }
   return { counts, processes, relevant };
 }
+
+// The markers come from the transcript frame. The workbench and other renderers
+// can draw during the same interval, so their checkerboards do not belong to this step.
+export function wheelStepTiles(events, label) {
+  const marker = (phase) =>
+    events.find(
+      (event) =>
+        event.name === 'TimeStamp' && event.args?.data?.message === `wheel:${phase}:${label}`
+    );
+  const start = marker('start');
+  const end = marker('end');
+  if (!start || !end || end.pid !== start.pid || end.ts <= start.ts) return null;
+  const step = events.filter(
+    (event) => event.pid === start.pid && event.ts >= start.ts && event.ts <= end.ts
+  );
+  const scrollUpdates = step.filter((event) => event.name === 'InputHandler::ScrollUpdate');
+  const missing = step.filter(
+    (event) => event.name === 'TileBasedLayerImpl::AppendQuads checkerboard'
+  );
+  return {
+    scrollDeltaY: scrollUpdates.reduce((total, event) => total + event.args.dy, 0),
+    checkerboardEvents: missing.length,
+    missingTiles: missing.reduce((total, event) => total + event.args.missing_tile_count, 0),
+  };
+}

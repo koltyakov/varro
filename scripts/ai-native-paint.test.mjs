@@ -11,6 +11,7 @@ import {
   topTargeting,
   verdict,
   summarizeTrace,
+  wheelStepTiles,
 } from './ai-native-paint-oracles.mjs';
 import { nativePaintFixture, nativeWheelFixture } from './ai-native-paint-fixture.mjs';
 import { createStreamingServer } from './ai-streaming-server.mjs';
@@ -593,6 +594,7 @@ test('wheel paint oracle requires painted frames in every step for both diff set
   assert.equal(passing.on.verdict, 'PASS');
   assert.equal(passing.off.verdict, 'PASS');
   assert.equal(passing.on.checkedFrames, 9);
+  assert.equal(passing.on.framesByStep['on:2:800'], 3);
 
   const failing = await wheelRun(steps, new Set(['on:1:-800-1']));
   assert.equal(failing.on.verdict, 'FAIL');
@@ -601,6 +603,30 @@ test('wheel paint oracle requires painted frames in every step for both diff set
     [['on:1:-800', 0]]
   );
   assert.equal(failing.off.verdict, 'PASS');
+});
+
+test('wheel trace counts only the marked step in the webview renderer', () => {
+  const label = 'off:9:800';
+  const event = (ts, name, args, pid = 4) => ({ ts, name, args, pid });
+  const marker = (ts, phase) =>
+    event(ts, 'TimeStamp', { data: { message: `wheel:${phase}:${label}` } });
+  const missing = (ts, pid) =>
+    event(ts, 'TileBasedLayerImpl::AppendQuads checkerboard', { missing_tile_count: 2 }, pid);
+  const events = [
+    missing(9, 4),
+    marker(10, 'start'),
+    event(11, 'InputHandler::ScrollUpdate', { dy: 800 }),
+    missing(12, 8),
+    missing(13, 4),
+    marker(20, 'end'),
+    missing(21, 4),
+  ];
+  assert.deepEqual(wheelStepTiles(events, label), {
+    scrollDeltaY: 800,
+    checkerboardEvents: 1,
+    missingTiles: 2,
+  });
+  assert.equal(wheelStepTiles(events, 'off:10:800'), null);
 });
 
 test('wheel paint oracle blocks missing diffs or deltas beyond the supported envelope', async () => {

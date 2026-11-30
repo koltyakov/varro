@@ -7,6 +7,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { parseArgs } from 'node:util';
 import { CdpController } from './ai-fuzzy-live.mjs';
 import { goToLatest } from './ai-fuzzy-navigation.mjs';
 import { controlRequest, runCapture } from './ai-streaming.mjs';
@@ -19,17 +20,22 @@ import {
 } from './vscode-launch-process.mjs';
 import { nativeWheelFixture } from './ai-native-paint-fixture.mjs';
 import { analyzeWheelPaint } from './ai-native-paint-analysis.mjs';
+import { wheelStepTiles } from './ai-native-paint-oracles.mjs';
+import { startPaintTrace } from './ai-native-paint-trace.mjs';
 
 // Upward through the inline diffs into text history, then back down. Every step is <= 800 px.
 const DELTAS = [-120, -400, -800, -800, -800, -800, -800, -800, -800, 800, 800, 800, 800, 400, 120];
 const STEP_MS = 450;
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const args = process.argv.slice(2);
-if (args.length && (args[0] !== '--output' || !args[1] || args.length > 2))
-  throw new Error('Usage: ai-native-wheel-paint.mjs [--output directory]');
+const { values } = parseArgs({
+  options: { output: { type: 'string' }, 'scroll-hint': { type: 'string' } },
+});
+const scrollHint = values['scroll-hint'];
+if (scrollHint !== undefined && !['baseline', 'scroll-position'].includes(scrollHint))
+  throw new Error('--scroll-hint must be baseline or scroll-position');
 const output = path.resolve(
-  args[1] ?? path.join(root, 'artifacts/ai-streaming', `native-wheel-paint-${Date.now()}`)
+  values.output ?? path.join(root, 'artifacts/ai-streaming', `native-wheel-paint-${Date.now()}`)
 );
 await mkdir(path.dirname(output), { recursive: true, mode: 0o700 });
 await mkdir(output, { mode: 0o700 }); // Do not overwrite earlier evidence.
@@ -46,6 +52,7 @@ const result = {
   builtVersion: (await readFile(path.join(root, 'dist/webview/webview.version'), 'utf8')).trim(),
   checkpoint,
   deltas: DELTAS,
+  scrollHint,
   settings: {},
   errors: [],
   started: new Date().toISOString(),
@@ -84,10 +91,62 @@ async function until(read, label, timeout = 150_000, interval = 50) {
 }
 
 // Application-world sampler: one geometry record per animation frame while a step is labelled.
-function installWheelProbe() {
+function installWheelProbe(hint) {
   const list = document.querySelector('.interactive-list');
   if (!list) throw new Error('Transcript unavailable');
+  const scroller = '.interactive-list:has(> .interactive-list-track.virtualized)';
+  if (hint === 'scroll-position') {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`${scroller} { will-change: scroll-position; }`);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  }
   const probe = (globalThis['__nativeWheel'] = { label: '', samples: [], stopped: false });
+  const realRowSelector = '[data-msg-id]:not(.interactive-item-virtual-placeholder)';
+  let beforeNodes;
+  let step;
+  // Project the destination into the pre-input DOM. Count holes between rows as
+  // well as at the ends: first/last bounds alone can straddle an empty spacer.
+  function destinationRows(delta) {
+    const port = list.getBoundingClientRect();
+    const start = port.top + delta;
+    const end = start + port.height;
+    const ids = [];
+    const newlyMounted = [];
+    let coveredEnd = start;
+    let uncovered = 0;
+    for (const row of list.querySelectorAll(realRowSelector)) {
+      const rect = row.getBoundingClientRect();
+      if (!rect.height || rect.bottom <= start || rect.top >= end) continue;
+      uncovered += Math.max(0, rect.top - coveredEnd);
+      coveredEnd = Math.max(coveredEnd, rect.bottom);
+      ids.push(row.dataset.msgId);
+      if (!beforeNodes.has(row)) newlyMounted.push(row.dataset.msgId);
+    }
+    return { ids, newlyMounted, uncovered: uncovered + Math.max(0, end - coveredEnd) };
+  }
+  probe.beginStep = (label, delta) => {
+    probe.label = label;
+    beforeNodes = new Set(list.querySelectorAll(realRowSelector));
+    step = {
+      virtualized: list.matches(scroller),
+      willChange: getComputedStyle(list).willChange,
+      top: list.scrollTop,
+      before: destinationRows(delta),
+    };
+    probe.samples.push(probe.read());
+    // oxlint-disable-next-line no-console -- Mark the webview renderer before dispatching native input.
+    console.timeStamp(`wheel:start:${label}`);
+  };
+  probe.endStep = () => {
+    // oxlint-disable-next-line no-console -- Close the same renderer's trace interval.
+    console.timeStamp(`wheel:end:${probe.label}`);
+    probe.samples.push(probe.read());
+    probe.label = '';
+    beforeNodes = null;
+    const completed = step;
+    step = null;
+    return completed;
+  };
   probe.read = () => {
     const port = list.getBoundingClientRect();
     // Mounted, nonplaceholder content in viewport coordinates distinguishes a range gap
@@ -122,7 +181,11 @@ function installWheelProbe() {
   list.addEventListener(
     'scroll',
     () => {
-      if (!probe.stopped) probe.samples.push({ ...probe.read(), event: 'scroll' });
+      if (probe.stopped) return;
+      if (step && !step.arrival && list.scrollTop !== step.top) {
+        step.arrival = { delta: list.scrollTop - step.top, ...destinationRows(0) };
+      }
+      probe.samples.push({ ...probe.read(), event: 'scroll' });
     },
     { capture: true, passive: true }
   );
@@ -135,6 +198,7 @@ function installWheelProbe() {
 }
 
 let cdp, socket, workbench, control, launch;
+let trace;
 const images = [];
 let samples = [];
 const main = async (expression) => {
@@ -193,7 +257,7 @@ try {
   assert.equal(result.host.length, 1, 'Expected one Varro webview host frame');
   result.host = result.host[0];
   result.runtime = await workbench.call('Browser.getVersion');
-  await main(`(${installWheelProbe.toString()})()`);
+  await main(`(${installWheelProbe.toString()})(${JSON.stringify(scrollHint)})`);
   socket.addEventListener('message', (event) => {
     const message = JSON.parse(event.data);
     if (message.method !== 'Page.screencastFrame') return;
@@ -221,22 +285,37 @@ try {
       show ? 'painted inline diff lines' : 'hidden inline diffs',
       8000
     ).catch((error) => ({ error: error.message }));
-    result.settings[setting] = { gate };
+    const evidence = (result.settings[setting] = { gate, steps: {} });
+    if (scrollHint) {
+      trace = await startPaintTrace(launch.remoteDebuggingPort, {
+        categories: ['cc', 'devtools.timeline'],
+        outputPath: path.join(output, `wheel-${setting}-trace.json`),
+      });
+    }
     await workbench.call('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
     await sleep(250);
     for (const [index, delta] of DELTAS.entries()) {
+      const label = `${setting}:${index}:${delta}`;
+      const focused = index >= 7 && index <= 10;
       await main(
-        `globalThis.__nativeWheel.label=${JSON.stringify(`${setting}:${index}:${delta}`)}`
+        focused
+          ? `globalThis.__nativeWheel.beginStep(${JSON.stringify(label)}, ${delta})`
+          : `globalThis.__nativeWheel.label=${JSON.stringify(label)}`
       );
       assert(
         await cdp.wheel('.interactive-list', delta, 'right'),
         'Native wheel target unavailable'
       );
       await sleep(STEP_MS);
-      await main("globalThis.__nativeWheel.label=''");
+      if (focused) evidence.steps[label] = await main('globalThis.__nativeWheel.endStep()');
+      else await main("globalThis.__nativeWheel.label=''");
       await sleep(60);
     }
     await workbench.call('Page.stopScreencast');
+    if (trace) {
+      evidence.trace = await trace.stop();
+      trace = null;
+    }
   }
   samples = await main(
     '(() => { const p = globalThis.__nativeWheel; p.stopped = true; return p.samples; })()'
@@ -246,6 +325,7 @@ try {
 } catch (error) {
   result.errors.push(error.stack);
 } finally {
+  if (trace) await trace.stop().catch((error) => result.errors.push(`Trace: ${error.message}`));
   cdp?.close();
   workbench?.dispose();
   socket?.close();
@@ -275,8 +355,40 @@ try {
       const paint = await analyzeWheelPaint(index, samples, result.host, (file) =>
         readFile(path.join(output, file))
       );
-      for (const [setting, verdict] of Object.entries(paint))
-        Object.assign((result.settings[setting] ??= {}), verdict);
+      for (const [setting, paintEvidence] of Object.entries(paint)) {
+        const evidence = result.settings[setting];
+        Object.assign(evidence, paintEvidence);
+        const events =
+          evidence.trace && JSON.parse(await readFile(evidence.trace.path, 'utf8')).traceEvents;
+        for (const [label, step] of Object.entries(evidence.steps)) {
+          const delta = Number(label.split(':')[2]);
+          const reachedDestination = Math.abs(step.arrival?.delta - delta) <= 1;
+          step.destinationMounted =
+            reachedDestination &&
+            step.before.ids.length > 0 &&
+            step.arrival.ids.length > 0 &&
+            step.before.uncovered <= 1 &&
+            step.arrival.uncovered <= 1 &&
+            step.arrival.newlyMounted.length === 0;
+          if (reachedDestination && !step.destinationMounted) evidence.verdict = 'FAIL';
+          if (events) step.tiles = wheelStepTiles(events, label);
+          step.complete =
+            step.virtualized &&
+            step.destinationMounted &&
+            evidence.framesByStep[label] > 0 &&
+            (!scrollHint ||
+              (step.willChange === (scrollHint === 'baseline' ? 'auto' : scrollHint) &&
+                evidence.trace?.dataLoss === false &&
+                step.tiles?.scrollDeltaY === delta &&
+                Number.isFinite(step.tiles.missingTiles)));
+          if (!step.complete && evidence.verdict === 'PASS') evidence.verdict = 'BLOCKED';
+        }
+        if (
+          (evidence.gate.error || Object.keys(evidence.steps).length !== 4) &&
+          evidence.verdict === 'PASS'
+        )
+          evidence.verdict = 'BLOCKED';
+      }
     } catch (error) {
       result.errors.push(`Oracle: ${error.stack}`);
     }

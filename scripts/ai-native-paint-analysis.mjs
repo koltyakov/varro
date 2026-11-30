@@ -84,6 +84,7 @@ export async function analyzeWheelPaint(
     if (!settings.has(name))
       settings.set(name, {
         checkedFrames: 0,
+        framesByStep: {},
         baseline: false,
         moved: false,
         diffGate: false,
@@ -125,6 +126,7 @@ export async function analyzeWheelPaint(
     const bright = brightPixels(image, body).length;
     const entry = setting(before.label.split(':')[0]);
     entry.checkedFrames++;
+    entry.framesByStep[before.label] = (entry.framesByStep[before.label] ?? 0) + 1;
     if (bright > 100 && bright < body.width * body.height * 0.6) entry.baseline = true;
     if (bright < 10 || body.width * body.height - bright < 10)
       // `uncovered` is diagnostic only: mounted rows missing from the viewport at the
