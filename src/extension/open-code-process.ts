@@ -3199,15 +3199,13 @@ export class OpenCodeProcess {
       managedListeners = await this.findManagedListeningPids(proc, launch, knownListenerPids);
       wrapperExited = await waitForProcessExit(proc, PROCESS_STOP_TIMEOUT_MS);
     }
-    if (managedListeners.length > 0) {
-      for (const pid of managedListeners) {
-        if (pid === proc.pid) continue;
-        await runProcess(
-          'taskkill.exe',
-          ['/PID', String(pid), '/T', '/F'],
-          PROCESS_STOP_TIMEOUT_MS
-        );
-      }
+    for (const pid of managedListeners) {
+      if (pid === proc.pid) continue;
+      await runProcess(
+        'taskkill.exe',
+        ['/PID', String(pid), '/T', '/F'],
+        PROCESS_STOP_TIMEOUT_MS
+      );
     }
 
     if (!wrapperExited) {
