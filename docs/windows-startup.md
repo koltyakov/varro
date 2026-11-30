@@ -245,6 +245,13 @@ Native todo hydration has a one-second cancellable read budget, with message-der
 todos as its fallback. Selection resets and native events invalidate older native reads;
 a late success or failure cannot overwrite newer todo state or prolong transcript hydration.
 
+Session opening also starts the V2 goal read and, when the selected model's quota is unknown,
+a provider quota read alongside the transcript load. Each adds at most one second of wait after
+messages arrive before the transcript is revealed, so the goal row and low-quota warning appear
+with it instead of shifting it afterwards. The goal read is shared with the goal row, and the quota
+read joins provider polling for the same model. Neither failure fails the selection, and a known
+quota adds no request or wait.
+
 Optional V2 generation timing has a two-second budget covering annotation reads,
 request admission, and durable-log retrieval. Queued annotation writes do not gate
 history projection. Caller cancellation still rejects the history request, and an

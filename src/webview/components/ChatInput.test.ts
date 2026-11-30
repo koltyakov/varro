@@ -2280,6 +2280,37 @@ describe('ChatInput', () => {
     expect(container?.querySelector('.todo-block')).toBeInstanceOf(HTMLElement);
   });
 
+  it('animates todos only when they appear after the session was shown without any', () => {
+    const fadesIn = () =>
+      container
+        ?.querySelector('.todo-block:not(.changed-files-block)')
+        ?.classList.contains('animate-fade-in');
+    setStateAndFlush('activeSessionId', 'session-1');
+    setStateAndFlush('todos', [
+      { id: 'todo-1', content: 'Restored task', status: 'in_progress', priority: 'medium' },
+    ]);
+    renderChatInput();
+    // A startup restore mounts the composer with the session's existing todos.
+    expect(fadesIn()).toBe(false);
+
+    setStateAndFlush('todos', []);
+    setStateAndFlush('todos', [
+      { id: 'todo-2', content: 'New task', status: 'pending', priority: 'medium' },
+    ]);
+    expect(fadesIn()).toBe(true);
+
+    setStateAndFlush('activeSessionId', 'session-2');
+    setStateAndFlush('todos', []);
+    setStateAndFlush('messagesLoading', true);
+    setStateAndFlush('activeSessionId', 'session-3');
+    setStateAndFlush('todos', [
+      { id: 'todo-3', content: 'Other session task', status: 'pending', priority: 'medium' },
+    ]);
+    setStateAndFlush('messagesLoading', false);
+    // Opening another session with todos shows them as existing state.
+    expect(fadesIn()).toBe(false);
+  });
+
   it('collapses an expanded diff overlay when sending a message', async () => {
     const collapse = vi.fn(() => setExpandedDiffOverlay(testDiffOverlayOwner, false));
     setExpandedDiffOverlay(testDiffOverlayOwner, true, collapse);

@@ -5,6 +5,42 @@ import type { MessageEntry, Session } from '../../src/webview/types';
 import { fixture } from '../../src/webview/test-fixtures';
 import { installPlaybackCapture, waitForHarnessStartup } from './helpers';
 
+test('aligns the goal prefix and icon with the objective text', async ({ page }) => {
+  const created = Date.now();
+  const session: Session = {
+    id: 'ses_goal',
+    projectID: 'project-test',
+    directory: '/workspace',
+    title: 'Wait for 1 minute',
+    version: '2',
+    time: { created, updated: created },
+  };
+  const goal: SessionGoal = {
+    id: 'goal-1',
+    objective: 'Wait for 1 minute and verify the result before completing the goal',
+    status: 'active',
+    rounds: 0,
+    maxRounds: 50,
+    updatedAt: created,
+  };
+  await installPlaybackCapture(page, { session, initialMessages: [], goal });
+  await page.goto('/e2e/harness/index.html?scenario=session-playback');
+  await waitForHarnessStartup(page);
+  const row = page.getByRole('group', { name: 'Session goal', exact: true });
+  await expect(row.locator('.chat-goal-prefix')).toHaveText('Goal:');
+  // "Goal:" and the objective share one text line. Centered flex items with different line
+  // heights start at different fractional offsets, so their glyphs can snap to different device
+  // pixels in VS Code even when their centers match. Require identical line boxes.
+  const boxes = await row.evaluate((element) => {
+    const box = (selector: string) => {
+      const rect = element.querySelector(selector)!.getBoundingClientRect();
+      return { top: rect.top, height: rect.height };
+    };
+    return { prefix: box('.chat-goal-prefix'), label: box('.chat-queue-label') };
+  });
+  expect(boxes.prefix).toEqual(boxes.label);
+});
+
 for (const width of [360, 1100]) {
   test(`shows the goal prompt and queue-style composer controls at ${width}px`, async ({
     page,
@@ -43,21 +79,22 @@ for (const width of [360, 1100]) {
     await installPlaybackCapture(page, { session, initialMessages: [message], goal });
     await page.goto('/e2e/harness/index.html?scenario=session-playback');
     await waitForHarnessStartup(page);
-    await expect(page.locator('.user-message-card')).toContainText(`goal ${goal.objective}`);
-    const goalChip = page.locator('.user-message-card .inline-chip[data-copy-marker="/goal"]');
-    await expect(goalChip.locator('.inline-chip-label')).toHaveText('goal');
-    await expect(goalChip.locator('[data-chip-icon="skill"]')).toBeVisible();
-    const chipLineOffset = await goalChip.evaluate((element) => {
+    await expect(page.locator('.user-message-card')).toContainText(`/goal ${goal.objective}`);
+    // The sent prompt formats its leading command like the composer: literal text, not a chip.
+    const goalCommand = page.locator('.user-message-card .user-message-command');
+    await expect(goalCommand).toHaveText('/goal');
+    await expect(page.locator('.user-message-card .inline-chip')).toHaveCount(0);
+    const commandLineOffset = await goalCommand.evaluate((element) => {
       const text = element.nextSibling!;
       const start = text.textContent!.search(/\S/);
       const range = document.createRange();
       range.setStart(text, start);
       range.setEnd(text, start + 'Wait'.length);
       const textBox = range.getBoundingClientRect();
-      const chipBox = element.getBoundingClientRect();
-      return chipBox.top + chipBox.height / 2 - textBox.top - textBox.height / 2;
+      const commandBox = element.getBoundingClientRect();
+      return commandBox.top + commandBox.height / 2 - textBox.top - textBox.height / 2;
     });
-    expect(Math.abs(chipLineOffset)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(commandLineOffset)).toBeLessThanOrEqual(0.5);
     const row = page.getByRole('group', { name: 'Session goal', exact: true });
     await expect(row.locator('.chat-queue-label')).toHaveText(goal.objective);
     await expect(row.locator('.chat-goal-prefix')).toHaveText('Goal:');

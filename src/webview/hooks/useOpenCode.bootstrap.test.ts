@@ -1,6 +1,7 @@
 import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { describe, expect, it, vi } from 'vitest';
+import type { ProviderLimitStatus } from '../../shared/protocol';
 import type { onMessage } from '../lib/bridge';
 import {
   captureBridgeHandler,
@@ -864,6 +865,54 @@ describe('useOpenCode initialization', () => {
       }
     }
   );
+
+  it('reveals an opened session with the quota polling read instead of asking twice', async () => {
+    let resolveLimit!: (limit: ProviderLimitStatus) => void;
+    clientMocks.providerLimit.mockReturnValue(
+      new Promise<ProviderLimitStatus>((resolve) => {
+        resolveLimit = resolve;
+      })
+    );
+    clientMocks.sessionGet.mockResolvedValue(session('session-1'));
+    clientMocks.sessionMessages.mockResolvedValue([{ info: userMessage('user-1'), parts: [] }]);
+    clientMocks.sessionStatus.mockResolvedValue({ 'session-1': { type: 'idle' } });
+    clientMocks.questionList.mockResolvedValue([]);
+    const { stateModule, hookModule, dispose } = await loadAndMountUseOpenCode();
+    try {
+      stateModule.setState(storePath('serverStatus', { state: 'running' }));
+      stateModule.setState(storePath('providers', [gpt4oProvider()]));
+      stateModule.setState(storePath('selectedModel', { providerID: 'openai', modelID: 'gpt-4o' }));
+      stateModule.setState(storePath('providersLoaded', true));
+      flushSolid();
+      await vi.waitFor(() => expect(clientMocks.providerLimit).toHaveBeenCalledTimes(1));
+
+      const selection = hookModule.selectSession('session-1');
+      await vi.waitFor(() =>
+        expect(stateModule.state.messages.map((message) => message.info.id)).toEqual(['user-1'])
+      );
+      await Promise.resolve();
+      flushSolid();
+      expect(stateModule.state.messagesLoading).toBe(true);
+
+      const limit: ProviderLimitStatus = {
+        providerID: 'openai',
+        modelID: 'gpt-4o',
+        status: 'available',
+        source: 'provider',
+        checkedAt: 1,
+        windows: [],
+      };
+      resolveLimit(limit);
+      await selection;
+      flushSolid();
+      expect(stateModule.state.messagesLoading).toBe(false);
+      expect(stateModule.state.providerLimits['openai:gpt-4o']).toEqual(limit);
+      expect(clientMocks.providerLimit).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
 
   it('refreshes provider limits after the webview becomes visible again', async () => {
     vi.useFakeTimers();

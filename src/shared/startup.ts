@@ -2,6 +2,8 @@ export const STARTUP_CREDENTIAL_TIMEOUT_MS = 5_000;
 export const STARTUP_HEALTH_TIMEOUT_MS = 30_000;
 export const STARTUP_DEFAULT_MODEL_TIMEOUT_MS = 1_000;
 export const STARTUP_TODO_TIMEOUT_MS = 1_000;
+export const STARTUP_GOAL_TIMEOUT_MS = 1_000;
+export const STARTUP_PROVIDER_LIMIT_TIMEOUT_MS = 1_000;
 
 export type StartupAddonFailure = {
   kind: 'plugin' | 'mcp';

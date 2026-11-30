@@ -5,6 +5,7 @@ import type {
   AutoApproveJudgeReference,
   ExtensionMessage,
   PermissionMode,
+  ProviderLimitStatus,
   QueuedContextSnapshot,
   SessionWorkspaceTarget,
   WebviewThemeKind,
@@ -29,6 +30,7 @@ import { manualWorkspaceSelection } from '../../lib/app-state';
 import { composerStore } from '../../lib/stores/composer-store';
 import { permissionsStore } from '../../lib/stores/permissions-store';
 import { ralphStore } from '../../lib/stores/ralph-store';
+import { readSessionGoal } from '../../lib/stores/session-goal-store';
 import { resolveAgentSwitchModel } from '../../lib/agent-model-selection';
 import { routingStore } from '../../lib/stores/routing-store';
 import {
@@ -1311,6 +1313,33 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     resolveSessionDirectory: getSessionDirectory,
   });
 
+  // Opening a session waits briefly for an unknown quota so its warning appears with the
+  // transcript. It joins the polling read for the same model instead of asking twice.
+  const providerLimitReads = new Map<string, Promise<ProviderLimitStatus>>();
+  const readProviderLimit = (providerID: string, modelID?: string | null) => {
+    const key = `${connectionGeneration}\n${providerID}\n${modelID ?? ''}`;
+    const existing = providerLimitReads.get(key);
+    if (existing) return existing;
+    const read = client.config.providerLimit(providerID, modelID);
+    providerLimitReads.set(key, read);
+    const forget = () => {
+      if (providerLimitReads.get(key) === read) providerLimitReads.delete(key);
+    };
+    read.then(forget, forget);
+    return read;
+  };
+  const loadProviderLimitForReveal = () => {
+    if (appStore.state.serverStatus.state !== 'running') return undefined;
+    const target = getActiveProviderSelection();
+    if (!target || routingStore.getProviderLimit(target.providerID, target.modelID))
+      return undefined;
+    const scope = connectionGeneration;
+    return readProviderLimit(target.providerID, target.modelID).then((limit) => {
+      if (scope === connectionGeneration)
+        routingStore.setProviderLimit(target.providerID, target.modelID, limit);
+    });
+  };
+
   const {
     resetTodoSync,
     prefetchTodosForSession,
@@ -1705,7 +1734,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       getRequestScope: () => connectionGeneration,
       getActiveProviderSelection,
       getProviderLimit: routingStore.getProviderLimit,
-      loadProviderLimit: (providerID, modelID) => client.config.providerLimit(providerID, modelID),
+      loadProviderLimit: readProviderLimit,
       setProviderLimit: routingStore.setProviderLimit,
       getPollIntervalMs: () => DEFAULT_PROVIDER_LIMIT_POLL_INTERVAL_SECONDS * 1000,
       logError,
@@ -2916,6 +2945,13 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       },
       resetTodoSync,
       prefetchTodosForSession,
+      // Matches the goal row's visibility: only v2 servers expose session goals.
+      loadSessionGoal: (sessionId, directory, signal) =>
+        appStore.state.serverStatus.state === 'running' &&
+        appStore.state.serverStatus.apiVersion === 2
+          ? readSessionGoal(sessionId, directory, { signal })
+          : undefined,
+      loadProviderLimitForReveal,
       clearMessages: sessionStore.clearMessages,
       setMessagesLoading: (loading) => appStore.setState(storePath('messagesLoading', loading)),
       loadSession: (sessionId, isCurrentSelection = () => true, directory) => {

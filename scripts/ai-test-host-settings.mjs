@@ -103,6 +103,18 @@ export async function copyProviderSettings(sourceDirectory, destinationDirectory
     ]) {
       if (Object.hasOwn(config, key)) settings[key] = config[key];
     }
+    // V2 only registers the todo tool when this opt-in is set. Copy just that flag so isolated
+    // editors render todos like the host without inheriting other experimental behavior.
+    const experimental = config.experimental;
+    if (
+      experimental &&
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Validate the host JSONC object at the file boundary.
+      typeof experimental === 'object' &&
+      !Array.isArray(experimental) &&
+      Object.hasOwn(experimental, 'todo')
+    ) {
+      settings.experimental = { todo: experimental.todo };
+    }
     // Resolve parsed strings so serialization escapes Windows paths and other JSON characters.
     const serialized = JSON.stringify(settings, (_key, value) =>
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JSON values need a string guard before resolving file references.

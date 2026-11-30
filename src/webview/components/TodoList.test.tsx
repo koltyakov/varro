@@ -81,6 +81,15 @@ describe('TodoList', () => {
     expect(block?.classList.contains('is-hydrating')).toBe(false);
   });
 
+  it('skips the entrance animation for todos the session already had when shown', () => {
+    cleanup = render(() => <TodoList animateEntrance={false} />, container!);
+    flushSolid();
+
+    expect(container?.querySelector('.todo-block')?.classList.contains('animate-fade-in')).toBe(
+      false
+    );
+  });
+
   it('animates todos that appear in an already loaded session', () => {
     mountView(() => TodoList());
 

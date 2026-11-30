@@ -16,6 +16,12 @@ import {
   latestAssistantFinishedBeforeLoading,
 } from '../../lib/message-metrics';
 import type { MessageEntry, Session, SessionStatus } from '../../types';
+import type { SessionGoal } from '../../../shared/session-goal';
+import {
+  STARTUP_GOAL_TIMEOUT_MS,
+  STARTUP_PROVIDER_LIMIT_TIMEOUT_MS,
+  withStartupDeadline,
+} from '../../../shared/startup';
 
 type SessionSelectionDeps = {
   getActiveSessionId(): string | null;
@@ -42,6 +48,17 @@ type SessionSelectionDeps = {
   syncSessionMcps(sessionId: string): Promise<void>;
   resetTodoSync(): void;
   prefetchTodosForSession?(sessionId: string, directory?: string): void;
+  /** Starts the session goal read shared with the goal row; `undefined` when goals are unsupported. */
+  loadSessionGoal?(
+    sessionId: string,
+    directory: string | undefined,
+    signal: AbortSignal
+  ): Promise<SessionGoal | null> | undefined;
+  /**
+   * Reads the selected model's quota when none is known, so a low-quota warning appears with
+   * the transcript; `undefined` when the quota is known or no model can be resolved.
+   */
+  loadProviderLimitForReveal?(): Promise<void> | undefined;
   clearMessages(): void;
   setMessagesLoading?(loading: boolean): void;
   loadSession(
@@ -82,6 +99,16 @@ type SessionSelectionDeps = {
 export type SessionSelectionResult = {
   state: 'loaded' | 'failed' | 'unavailable' | 'superseded';
 };
+
+/** Waits for an optional hydration read without letting it fail or prolong the reveal. */
+async function waitForReveal(
+  read: Promise<object | null | void> | undefined,
+  timeoutMs: number,
+  phase: string
+): Promise<void> {
+  if (!read) return;
+  await withStartupDeadline(() => read, timeoutMs, phase).catch(() => {});
+}
 
 function isV1Session(session: Session | undefined): boolean {
   return Boolean(session && /^v?1(?:\.|$)/i.test(session.version.trim()));
@@ -134,6 +161,18 @@ export async function selectSessionWithDependencies(
   deps.setMessagesLoading?.(true);
 
   deps.prefetchTodosForSession?.(id, options?.directory);
+  // The goal row mounts with the composer and shares this read, so the goal is known
+  // before the transcript is revealed instead of shifting it afterwards.
+  const goalReadController = new AbortController();
+  const goalRead = deps
+    .loadSessionGoal?.(
+      id,
+      options?.directory ?? deps.getSession(id)?.directory,
+      goalReadController.signal
+    )
+    ?.catch(() => {});
+  // Start an unknown quota read for the model chosen so far; it joins provider polling.
+  void deps.loadProviderLimitForReveal?.()?.catch(() => {});
   const mcpSync = deps.syncSessionMcps(id).catch(() => {});
   const statusSnapshotStartedAt = captureSessionStatusSnapshotTime();
   const statusSync = deps.loadSessionStatuses().catch(() => null);
@@ -150,6 +189,7 @@ export async function selectSessionWithDependencies(
   try {
     loaded = await deps.loadSession(id, isCurrentSelection, options?.directory);
   } catch (error) {
+    goalReadController.abort();
     if (!isCurrentSelection()) {
       clearMessagesLoadingIfOwned();
       return { state: 'superseded' };
@@ -180,6 +220,7 @@ export async function selectSessionWithDependencies(
   }
 
   if (!isCurrentSelection()) {
+    goalReadController.abort();
     clearMessagesLoadingIfOwned();
     return { state: 'superseded' };
   }
@@ -214,7 +255,20 @@ export async function selectSessionWithDependencies(
     deps.applySelectedModel(loadedModel, id);
   }
 
-  await todoSync;
+  // These reads started with the transcript load; bound only the extra wait after messages.
+  // The loaded model may differ from the one chosen before messages, so ask again: the same
+  // model joins the read in flight, and a known quota needs no wait.
+  await Promise.all([
+    todoSync,
+    waitForReveal(goalRead, STARTUP_GOAL_TIMEOUT_MS, 'Session goal lookup'),
+    waitForReveal(
+      deps.loadProviderLimitForReveal?.(),
+      STARTUP_PROVIDER_LIMIT_TIMEOUT_MS,
+      'Provider quota lookup'
+    ),
+  ]);
+  // A mounted goal row keeps its own claim on the read if it is still running.
+  goalReadController.abort();
   if (!isCurrentSelection()) return { state: 'superseded' };
   clearMessagesLoadingIfOwned();
   if (!preserveTranscript) deps.requestMessageListScrollToBottom();

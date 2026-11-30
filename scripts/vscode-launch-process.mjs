@@ -321,29 +321,60 @@ export async function executeVscodeCommand(
         });
       }
     };
-    const waitForPalette = async (expression, description) => {
+    const pollPalette = async (expression) => {
       const deadline = Date.now() + 3_000;
       while (Date.now() < deadline) {
         const response = await requests.call('Runtime.evaluate', {
           expression,
           returnByValue: true,
         });
-        if (response.result?.value === true) return;
+        if (response.result?.value === true) return true;
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
-      throw new Error(`VS Code command palette ${description}: ${commandLabel}`);
+      return false;
     };
-    for (const type of ['keyDown', 'keyUp']) {
-      await requests.call('Input.dispatchKeyEvent', {
-        type,
-        key: 'F1',
-        code: 'F1',
-        windowsVirtualKeyCode: 112,
-        modifiers: 0,
-      });
-    }
+    const waitForPalette = async (expression, description) => {
+      if (!(await pollPalette(expression)))
+        throw new Error(`VS Code command palette ${description}: ${commandLabel}`);
+    };
+    const openPalette = async () => {
+      // F1 reaches whichever frame owns keyboard focus. Activate the workbench page first, as a
+      // reload does, so a background window or busy webview cannot leave the shortcut unhandled.
+      await requests.call('Page.bringToFront');
+      for (const type of ['keyDown', 'keyUp']) {
+        await requests.call('Input.dispatchKeyEvent', {
+          type,
+          key: 'F1',
+          code: 'F1',
+          windowsVirtualKeyCode: 112,
+          modifiers: 0,
+        });
+      }
+    };
     const focusedPalette = `document.activeElement?.matches('.quick-input-widget input') && document.activeElement.getBoundingClientRect().height > 0`;
-    await waitForPalette(focusedPalette, 'did not receive focus');
+    await openPalette();
+    if (!(await pollPalette(focusedPalette))) {
+      // Record where focus was so an unreproduced miss leaves evidence, then retry the
+      // shortcut once from a clean state. Nothing has been typed yet, so the retry is safe.
+      const focus = await requests.call('Runtime.evaluate', {
+        expression: `(() => {
+          const active = document.activeElement;
+          return {
+            hasFocus: document.hasFocus(),
+            active: active ? active.tagName + '.' + String(active.className).split(' ').slice(0, 2).join('.') : null,
+            paletteVisible: [...document.querySelectorAll('.quick-input-widget')].some((element) => element.getBoundingClientRect().height > 0),
+          };
+        })()`,
+        returnByValue: true,
+      });
+      await dismissPalette();
+      await openPalette();
+      if (!(await pollPalette(focusedPalette))) {
+        throw new Error(
+          `VS Code command palette did not receive focus: ${commandLabel} (first attempt focus: ${JSON.stringify(focus.result?.value ?? null)})`
+        );
+      }
+    }
     await requests.call('Input.insertText', { text: commandLabel });
     const commandRow = `[...document.querySelectorAll('.quick-input-list .monaco-list-row')].find(row => row.querySelector('.label-name')?.textContent?.trim() === ${JSON.stringify(commandLabel)})`;
     try {

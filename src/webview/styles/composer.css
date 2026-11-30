@@ -2743,6 +2743,9 @@
 
 .chat-goal-prefix {
   flex-shrink: 0;
+  /* Match .chat-queue-label so both centered line boxes start at the same offset and their
+     glyphs snap to the same pixel row. */
+  line-height: 1.2;
   color: var(--color-vscode-muted);
 }
 

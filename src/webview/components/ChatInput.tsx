@@ -7178,6 +7178,20 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
     !hasExpandedDiffOverlay() &&
     (queuedForSession().length > 0 || pendingSteersForSession().length > 0) &&
     !composerEditingMessage();
+  // Todos already present when a session is shown, including a startup restore that mounts
+  // the composer with them, are existing state. Only todos that appear after this session was
+  // shown settled without any are new progress that animates in.
+  const [todoEntranceSessionId, setTodoEntranceSessionId] = createSignal<string | null>(null);
+  createEffect(
+    () => ({
+      sessionId: composerSessionId(),
+      settledEmpty: !state.messagesLoading && state.todos.length === 0,
+    }),
+    ({ sessionId, settledEmpty }) => {
+      if (settledEmpty) setTodoEntranceSessionId(sessionId);
+      else if (untrack(todoEntranceSessionId) !== sessionId) setTodoEntranceSessionId(null);
+    }
+  );
   const showTodoList = () =>
     !hasExpandedDiffOverlay() &&
     !props.newSession &&
@@ -7251,7 +7265,7 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
   );
   const todoListBlock = () => (
     <Show when={showTodoList()}>
-      <TodoList />
+      <TodoList animateEntrance={todoEntranceSessionId() === composerSessionId()} />
     </Show>
   );
   const changedFilesBlock = () => (

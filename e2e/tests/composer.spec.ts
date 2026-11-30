@@ -806,6 +806,7 @@ test('shows todos and queues follow-up messages while a session is busy', async 
     const todo = document.querySelector('.todo-block')?.getBoundingClientRect();
     return {
       queueWidth: queue?.width ?? 0,
+      queueHeight: queue?.height ?? 0,
       rowHeight: row?.height ?? 0,
       todoWidth: todo?.width ?? 0,
       todoHeight: todo?.height ?? 0,
@@ -813,7 +814,9 @@ test('shows todos and queues follow-up messages while a session is busy', async 
   });
   expect(Math.abs(queueGeometry.queueWidth - queueGeometry.todoWidth)).toBeLessThanOrEqual(1);
   expect(queueGeometry.rowHeight).toBe(28);
-  expect(queueGeometry.todoHeight).toBe(queueGeometry.rowHeight);
+  // A collapsed todo card matches the single-row queue card, borders included.
+  expect(queueGeometry.queueHeight).toBe(30);
+  expect(queueGeometry.todoHeight).toBe(queueGeometry.queueHeight);
 
   const queueControls = queueList.getByRole('listitem').locator('.chat-queue-control');
   await expect(queueControls).toHaveCount(5);

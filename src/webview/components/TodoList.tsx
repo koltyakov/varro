@@ -18,7 +18,12 @@ const DEFAULT_TODO_LIST_HEIGHT = MAX_TODO_LIST_HEIGHT;
 const MIN_CHAT_VIEW_HEIGHT = 140;
 const MIN_CHAT_VIEW_SHARE = 0.4;
 
-export function TodoList() {
+export function TodoList(
+  props: {
+    /** Whether todos are new progress in a session already shown without them. Defaults to true. */
+    animateEntrance?: boolean;
+  } = {}
+) {
   const completed = () => todos().filter((todo) => isResolvedTodoStatus(todo.status)).length;
   const total = () => todos().length;
   const progress = () => (total() > 0 ? (completed() / total()) * 100 : 0);
@@ -50,7 +55,7 @@ export function TodoList() {
   );
   // Todos restored while a session opens are existing state, not new progress, so they
   // appear with the transcript instead of replaying the entrance animation.
-  const animateEntrance = !untrack(hydratingSession);
+  const animateEntrance = untrack(() => props.animateEntrance !== false && !hydratingSession());
   const [listMaxHeight, setListMaxHeight] = createSignal(DEFAULT_TODO_LIST_HEIGHT);
   const [listScrollable, setListScrollable] = createSignal(false);
   let blockRef: HTMLDivElement | undefined;

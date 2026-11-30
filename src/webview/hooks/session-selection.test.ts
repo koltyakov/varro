@@ -566,6 +566,114 @@ describe('session-selection helpers', () => {
     expect(calls).toEqual(['reset', 'prefetch:session-1:/repo', 'load', 'sync']);
   });
 
+  it('keeps messages loading until the goal read started with selection settles', async () => {
+    const goal = deferred<null>();
+    const setMessagesLoading = vi.fn();
+    const loadSessionGoal = vi.fn(
+      (_id: string, _directory: string | undefined, _signal: AbortSignal) => goal.promise
+    );
+    const deps = createSelectionDependencies({
+      getActiveSessionId: () => 'session-1',
+      setMessagesLoading,
+      loadSessionGoal,
+    });
+
+    const selection = selectSessionWithDependencies(deps, { next: () => 1 }, 'session-1', {
+      directory: '/repo',
+    });
+    expect(loadSessionGoal).toHaveBeenCalledWith('session-1', '/repo', expect.any(AbortSignal));
+    const signal = loadSessionGoal.mock.calls[0]?.[2];
+    await vi.waitFor(() => expect(deps.setMessagesIncremental).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(setMessagesLoading).not.toHaveBeenCalledWith(false);
+
+    goal.resolve(null);
+    await selection;
+    expect(setMessagesLoading.mock.lastCall).toEqual([false]);
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('keeps messages loading until an unknown quota for the loaded model is read', async () => {
+    const quota = deferred<undefined>();
+    const calls: string[] = [];
+    const setMessagesLoading = vi.fn();
+    const load = deferred<ReturnType<typeof loadedSession>>();
+    const deps = createSelectionDependencies({
+      getActiveSessionId: () => 'session-1',
+      setMessagesLoading,
+      loadSession: () => {
+        calls.push('load');
+        return load.promise;
+      },
+      applySelectedModel: (model) => {
+        calls.push(`model:${model.modelID}`);
+      },
+      deriveSelectedModelFromMessages: () => ({ providerID: 'openai', modelID: 'loaded' }),
+      loadProviderLimitForReveal: () => {
+        calls.push('quota');
+        return quota.promise;
+      },
+    });
+
+    const selection = selectSessionWithDependencies(deps, { next: () => 1 }, 'session-1');
+    // The read starts before the transcript load so its latency overlaps.
+    expect(calls).toEqual(['quota', 'load']);
+    load.resolve(loadedSession('session-1'));
+    await vi.waitFor(() => expect(calls).toEqual(['quota', 'load', 'model:loaded', 'quota']));
+    await Promise.resolve();
+    expect(setMessagesLoading).not.toHaveBeenCalledWith(false);
+
+    quota.resolve(undefined);
+    await selection;
+    expect(setMessagesLoading.mock.lastCall).toEqual([false]);
+  });
+
+  it('reveals the session when the quota read outlasts its deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const setMessagesLoading = vi.fn();
+      const deps = createSelectionDependencies({
+        getActiveSessionId: () => 'session-1',
+        setMessagesLoading,
+        loadProviderLimitForReveal: () => new Promise(() => {}),
+      });
+      const selection = selectSessionWithDependencies(deps, { next: () => 1 }, 'session-1');
+      await vi.advanceTimersByTimeAsync(1_000);
+      await selection;
+      expect(setMessagesLoading.mock.lastCall).toEqual([false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not let a failed quota read fail session opening', async () => {
+    const deps = createSelectionDependencies({
+      getActiveSessionId: () => 'session-1',
+      loadProviderLimitForReveal: () => Promise.reject(new Error('quota unavailable')),
+    });
+    await expect(
+      selectSessionWithDependencies(deps, { next: () => 1 }, 'session-1')
+    ).resolves.toEqual({ state: 'loaded' });
+  });
+
+  it('reveals the session when the goal read outlasts its deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const setMessagesLoading = vi.fn();
+      const deps = createSelectionDependencies({
+        getActiveSessionId: () => 'session-1',
+        setMessagesLoading,
+        loadSessionGoal: () => new Promise(() => {}),
+      });
+      const selection = selectSessionWithDependencies(deps, { next: () => 1 }, 'session-1');
+      await vi.advanceTimersByTimeAsync(1_000);
+      await selection;
+      expect(setMessagesLoading.mock.lastCall).toEqual([false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('clears the loading flag and reports an error when the session load fails', async () => {
     const setMessagesLoading = vi.fn();
     const setError = vi.fn();

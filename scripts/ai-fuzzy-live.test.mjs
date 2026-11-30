@@ -494,6 +494,30 @@ test('fractional arrival allows only native pointer quantization, not a wrong de
   }
 });
 
+test('fractional targeting checks the held destination when release shrinks the range', async () => {
+  const controller = Object.create(CdpController.prototype);
+  const range = 30269;
+  const top = 7555;
+  controller.evaluate = async (expression) =>
+    expression.includes('hasAttribute')
+      ? { held: true, visible: true, top, range }
+      : { x: 481, start: 610, end: 193, range, travel: 585 };
+  controller.call = async () => {};
+  for (const drift of [0, 100]) {
+    controller.captureActionState = async () => ({
+      transcript: {
+        scrollTop: top + drift,
+        scrollHeight: 23337,
+        clientHeight: 605,
+        visibleRows: [{}],
+      },
+    });
+    const result = await controller.dragTranscriptScrollbar(0.25);
+    assert.equal(result.attempts.length, 1);
+    assert.equal(result.attempts[0].reached, drift === 0);
+  }
+});
+
 test('fractional native targeting calibrates the held drag and preserves failed observations', async () => {
   for (const failure of [null, 'blank', 'ownership']) {
     const controller = Object.create(CdpController.prototype);

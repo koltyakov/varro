@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionGoal } from '../../../shared/session-goal';
 import type { ServerEvent } from '../../../shared/protocol';
 import { client } from '../../lib/client';
+import {
+  readSessionGoal,
+  resetSessionGoalStoreForTests,
+} from '../../lib/stores/session-goal-store';
 import { clipboardCheckIcon, pasteClipboardIcon, trashIcon, xmarkIcon } from '../../lib/ui-icons';
 import { DEFAULT_TOOLTIP_DELAY } from '../Tooltip';
 import { toCssUrl } from '../UiIcon';
@@ -62,6 +66,7 @@ afterEach(() => {
   flushSolid();
   cleanup = undefined;
   container.remove();
+  resetSessionGoalStoreForTests();
   vi.restoreAllMocks();
 });
 
@@ -297,6 +302,36 @@ describe('SessionGoalRow', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toBe('Connection lost');
     expect(container.textContent).toContain(goal.objective);
     expect(button('Pause goal')?.disabled).toBe(false);
+  });
+
+  it('reuses the goal read started while the session opens', async () => {
+    let resolve!: (value: SessionGoal | null) => void;
+    vi.mocked(client.session.goal).mockReturnValue(
+      new Promise((done) => {
+        resolve = done;
+      })
+    );
+    const opening = new AbortController();
+    const preload = readSessionGoal('ses_one', '/repo', { signal: opening.signal });
+    cleanup = render(() => <SessionGoalRow sessionID="ses_one" directory="/repo" />, container);
+    flushSolid();
+    opening.abort();
+    resolve(goal);
+    await preload;
+    await settle();
+
+    expect(client.session.goal).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(client.session.goal).mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+    expect(container.textContent).toContain(goal.objective);
+  });
+
+  it('shows a goal read that finished before the row mounted without reading again', async () => {
+    await readSessionGoal('ses_one', '/repo', { signal: new AbortController().signal });
+    cleanup = render(() => <SessionGoalRow sessionID="ses_one" directory="/repo" />, container);
+    flushSolid();
+
+    expect(container.querySelector('.chat-queue-label')?.textContent).toBe(goal.objective);
+    expect(client.session.goal).toHaveBeenCalledTimes(1);
   });
 
   it('renders nothing when no goal is set or the plugin is unavailable', async () => {

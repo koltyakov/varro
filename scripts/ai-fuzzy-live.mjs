@@ -1595,11 +1595,31 @@ export class CdpController {
         fraction === 0 || fraction === 1 ? 1.5 : range / geometry.travel + 1.5;
       const visible =
         samples.every((entry) => entry.visible) && after.transcript?.visibleRows?.length;
+      // A cold release can replace provisional heights. Judge a fractional grab at its
+      // last painted held sample if release kept that destination in the shorter range.
+      const lastHeld = samples.at(-1);
+      const heldArrivalPreserved =
+        fractional &&
+        held &&
+        range !== null &&
+        lastHeld.range - range > 1.5 &&
+        Math.abs(lastHeld.top - fraction * lastHeld.range) <=
+          lastHeld.range / geometry.travel + 1.5 &&
+        Math.abs(after.transcript.scrollTop - lastHeld.top) <= 1.5;
       const reached =
-        visible && Math.abs(after.transcript.scrollTop - fraction * range) <= targetTolerance;
-      attempts.push({ geometry, samples, held, after, targetTolerance, reached: !!reached });
-      // First-time virtual measurements can grow the range after the grab. Only that observed
-      // targeting miss gets one re-grab with fresh geometry; never replay a blank-content failure.
+        visible &&
+        (heldArrivalPreserved ||
+          Math.abs(after.transcript.scrollTop - fraction * range) <= targetTolerance);
+      attempts.push({
+        geometry,
+        samples,
+        held,
+        after,
+        targetTolerance,
+        heldArrivalPreserved,
+        reached: !!reached,
+      });
+      // A growing range can require a fresh grab. Never retry a blank or unowned destination.
       if (reached || !held || !visible || range === null || range - geometry.range <= 1.5) break;
     }
     return {

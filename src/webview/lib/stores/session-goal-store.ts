@@ -38,10 +38,14 @@ function subscribe() {
     if (properties.goal !== null && !goal) return;
     eventVersions.set(sessionId, (eventVersions.get(sessionId) ?? 0) + 1);
     apply(sessionId, goal);
+    for (const [key, settled] of settledReads) {
+      if (key.startsWith(`${sessionId}\n`)) settled.goal = goal;
+    }
   });
   // Events missed while disconnected are only recoverable by reading again.
   const offConnected = serverEvents.on('server.connected', () => {
     generation += 1;
+    settledReads.clear();
     queue = [...requested.keys()];
     pump();
   });
@@ -94,7 +98,102 @@ export const sessionGoalStore = {
   },
 };
 
+type SharedGoalRead = {
+  promise: Promise<SessionGoal | null>;
+  controller: AbortController;
+  users: number;
+};
+
+const sharedReads = new Map<string, SharedGoalRead>();
+
+/** How long a completed read may stand in for a row that mounts after it, kept current by events. */
+const SETTLED_READ_TTL_MS = 10_000;
+
+/**
+ * Completed reads not yet consumed by a goal row. Opening a session can finish its read before
+ * the composer mounts, such as during a startup restore; the row then shows this answer at once
+ * instead of reading again after the session is already visible.
+ */
+const settledReads = new Map<string, { goal: SessionGoal | null; settledAt: number }>();
+
+const goalReadKey = (sessionId: string, directory: string | undefined) =>
+  `${sessionId}\n${directory ?? ''}`;
+
+/** Returns and consumes a recent goal read for this session, or `undefined` without one. */
+export function takeSettledSessionGoal(
+  sessionId: string,
+  directory: string | undefined
+): SessionGoal | null | undefined {
+  const key = goalReadKey(sessionId, directory);
+  const settled = settledReads.get(key);
+  settledReads.delete(key);
+  if (!settled || Date.now() - settled.settledAt > SETTLED_READ_TTL_MS) return undefined;
+  return settled.goal;
+}
+
+/**
+ * Reads one session goal for every caller that asks while the read is in flight, so opening a
+ * session can start the read before the goal row mounts and wait for the same answer. The read
+ * is cancelled once every caller's signal aborts; `fresh` skips a read started before a reconnect.
+ */
+export function readSessionGoal(
+  sessionId: string,
+  directory: string | undefined,
+  options: { signal: AbortSignal; fresh?: boolean }
+): Promise<SessionGoal | null> {
+  // Events keep settled answers current, so they must be observed before the read starts.
+  subscribe();
+  const key = goalReadKey(sessionId, directory);
+  let entry = options.fresh ? undefined : sharedReads.get(key);
+  if (!entry) {
+    const controller = new AbortController();
+    const read: SharedGoalRead = {
+      promise: client.session.goal(sessionId, { directory, signal: controller.signal }),
+      controller,
+      users: 0,
+    };
+    entry = read;
+    sharedReads.set(key, read);
+    settledReads.delete(key);
+    const readGeneration = generation;
+    const version = eventVersions.get(sessionId) ?? 0;
+    const forget = () => {
+      if (sharedReads.get(key) === read) sharedReads.delete(key);
+    };
+    read.promise.then((goal) => {
+      const current = sharedReads.get(key) === read;
+      forget();
+      // A goal event delivered during the read is newer than the read's snapshot.
+      if (
+        current &&
+        readGeneration === generation &&
+        (eventVersions.get(sessionId) ?? 0) === version
+      ) {
+        settledReads.set(key, { goal, settledAt: Date.now() });
+      }
+    }, forget);
+  }
+  const read = entry;
+  read.users += 1;
+  const release = () => {
+    read.users -= 1;
+    if (read.users > 0) return;
+    read.controller.abort();
+    if (sharedReads.get(key) === read) sharedReads.delete(key);
+  };
+  if (options.signal.aborted) release();
+  else {
+    options.signal.addEventListener('abort', release, { once: true });
+    const detach = () => options.signal.removeEventListener('abort', release);
+    read.promise.then(detach, detach);
+  }
+  return read.promise;
+}
+
 export function resetSessionGoalStoreForTests() {
+  for (const read of sharedReads.values()) read.controller.abort();
+  sharedReads.clear();
+  settledReads.clear();
   unsubscribe?.();
   unsubscribe = null;
   requested.clear();

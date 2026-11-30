@@ -18,7 +18,6 @@ for (const width of [360, 1100]) {
         time: { created: 1, updated: 1 },
       };
       const cases: Array<{ id: string; text: string; filePath?: string }> = [
-        { id: 'goal', text: '/goal text message' },
         { id: 'skill', text: 'Use $[review] text message' },
         { id: 'image', text: 'See [Image 1] text message' },
         { id: 'file', text: 'Read @README.md text message', filePath: 'README.md' },

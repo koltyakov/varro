@@ -2,6 +2,7 @@ import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import { parseSessionGoal } from '../../../shared/session-goal';
 import type { SessionGoal } from '../../../shared/session-goal';
 import { client, serverEvents } from '../../lib/client';
+import { readSessionGoal, takeSettledSessionGoal } from '../../lib/stores/session-goal-store';
 import {
   clipboardCheckIcon,
   pasteClipboardIcon,
@@ -46,12 +47,14 @@ export function SessionGoalRow(props: {
       if (!sessionID) return;
       const controller = new AbortController();
       let turn = 0;
-      const load = async () => {
+      const load = async (fresh = false) => {
         const current = ++turn;
         try {
-          const next = await client.session.goal(sessionID, {
-            directory,
+          // Opening a session starts this read before the row mounts; share it instead of
+          // revealing the goal only after the transcript is already shown.
+          const next = await readSessionGoal(sessionID, directory, {
             signal: controller.signal,
+            fresh,
           });
           if (!controller.signal.aborted && current === turn) setGoal(next);
         } catch {
@@ -67,8 +70,11 @@ export function SessionGoalRow(props: {
         setGoal(next);
         setError(null);
       });
-      const reconnect = serverEvents.on('server.connected', () => void load());
-      void load();
+      const reconnect = serverEvents.on('server.connected', () => void load(true));
+      // Opening the session may already have read the goal before this row mounted.
+      const settled = takeSettledSessionGoal(sessionID, directory);
+      if (settled === undefined) void load();
+      else setGoal(settled);
       return () => {
         controller.abort();
         unsubscribe();

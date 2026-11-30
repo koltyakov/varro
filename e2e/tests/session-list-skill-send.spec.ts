@@ -31,10 +31,9 @@ for (const sendMethod of ['Enter', 'button']) {
 
     await expect(page.locator('.chat-header-title-text').first()).toHaveText('Mock Session 4');
     const bubble = page.locator('.user-message-card').last();
-    await expect(bubble).toContainText('goal Wait for 1 minute');
-    const goalChip = bubble.locator('.inline-chip[data-copy-marker="/goal"]');
-    await expect(goalChip.locator('.inline-chip-label')).toHaveText('goal');
-    await expect(goalChip.locator('[data-chip-icon="skill"]')).toBeVisible();
+    await expect(bubble).toContainText('/goal Wait for 1 minute');
+    await expect(bubble.locator('.user-message-command')).toHaveText('/goal');
+    await expect(bubble.locator('.inline-chip')).toHaveCount(0);
     const commands = await page.evaluate(() => {
       // SAFETY: The isolated harness exposes the requests submitted by this page.
       const harness = (

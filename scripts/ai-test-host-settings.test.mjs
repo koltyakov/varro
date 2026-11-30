@@ -50,6 +50,23 @@ test('inherits the curated model list without bringing host sessions or drafts i
   }
 });
 
+test('omits experimental settings when the host does not opt into todos', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ai-settings-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'source');
+  const destination = path.join(root, 'destination');
+  await mkdir(source);
+  await mkdir(destination);
+  await writeFile(
+    path.join(source, 'opencode.json'),
+    JSON.stringify({ model: 'openai/test', experimental: { unrelatedFlag: true } })
+  );
+  await copyProviderSettings(source, destination);
+  assert.deepEqual(JSON.parse(await readFile(path.join(destination, 'opencode.json'), 'utf8')), {
+    model: 'openai/test',
+  });
+});
+
 test('inherits provider configuration and credentials without copying or changing sessions', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ai-settings-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -62,6 +79,7 @@ test('inherits provider configuration and credentials without copying or changin
     "model": "openai/test",
     "providers": { "openai": { "settings": { "apiKey": "{file:./key}", "quoted": ${JSON.stringify('{file:./"key"}')}, "home": "{file:~/key}" } } },
     "mcp": { "servers": { "production": {} } },
+    "experimental": { "todo": true, "unrelatedFlag": true },
   }`;
   await writeFile(path.join(source, 'opencode.jsonc'), config);
   await copyProviderSettings(source, destination);
@@ -76,6 +94,7 @@ test('inherits provider configuration and credentials without copying or changin
         },
       },
     },
+    experimental: { todo: true },
   });
   assert.equal(await readFile(path.join(source, 'opencode.jsonc'), 'utf8'), config);
   const sourcePath = path.join(source, 'opencode.db');

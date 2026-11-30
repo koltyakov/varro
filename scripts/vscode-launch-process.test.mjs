@@ -76,17 +76,61 @@ function mockWorkbench(t, respond) {
   return sent;
 }
 
+const keyDowns = (sent, key) =>
+  sent.filter((request) => request.params?.type === 'keyDown' && request.params.key === key);
+
 test('never types a command into an editor when the palette did not receive focus', async (t) => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => (now += 1_000));
   const sent = mockWorkbench(t, (request) =>
-    request.method === 'Runtime.evaluate' ? { result: { value: false } } : {}
+    request.method === 'Runtime.evaluate'
+      ? {
+          result: {
+            value: request.params.expression.includes('hasFocus') ? { hasFocus: false } : false,
+          },
+        }
+      : {}
   );
 
   await assert.rejects(
     executeVscodeCommand(12345, 'View: Close Editor'),
-    /command palette did not receive focus/
+    /command palette did not receive focus: View: Close Editor \(first attempt focus: \{"hasFocus":false\}\)/
   );
+  // One bounded retry, each preceded by activating the workbench, and never any typing.
+  assert.equal(keyDowns(sent, 'F1').length, 2);
+  assert.equal(sent.filter((request) => request.method === 'Page.bringToFront').length, 2);
   assert.ok(!sent.some((request) => request.method === 'Input.insertText'));
   assert.ok(!sent.some((request) => request.params.key === 'Enter'));
+});
+
+test('activates the workbench and retries F1 once when the palette misses focus', async (t) => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => (now += 1_000));
+  let f1Presses = 0;
+  const sent = mockWorkbench(t, (request) => {
+    if (request.method === 'Input.dispatchKeyEvent' && request.params.type === 'keyDown')
+      if (request.params.key === 'F1') f1Presses += 1;
+    if (request.method !== 'Runtime.evaluate') return {};
+    if (request.params.expression.includes('hasFocus')) return { result: { value: {} } };
+    // The palette only receives focus after the second shortcut.
+    return { result: { value: f1Presses >= 2 } };
+  });
+
+  await executeVscodeCommand(12345, 'View: Close Editor');
+  const methods = sent.map((request) =>
+    request.method === 'Input.dispatchKeyEvent' ? request.params.key : request.method
+  );
+  const firstF1 = methods.indexOf('F1');
+  const escape = methods.indexOf('Escape');
+  const secondF1 = methods.indexOf('F1', escape);
+  assert.ok(methods.indexOf('Page.bringToFront') < firstF1);
+  assert.ok(firstF1 < escape && escape < secondF1);
+  assert.equal(keyDowns(sent, 'F1').length, 2);
+  assert.equal(
+    sent.filter((request) => request.method === 'Input.insertText')[0]?.params.text,
+    'View: Close Editor'
+  );
+  assert.equal(keyDowns(sent, 'Enter').length, 1);
 });
 
 for (const scenario of [
