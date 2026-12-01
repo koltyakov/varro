@@ -9,3 +9,8 @@ export function getLinkContext(text: string, target?: { url: string } | { path: 
         : { webviewSection: 'varroLink' }),
   });
 }
+
+/** Native webview menu context for a rendered Markdown blockquote. Default items stay visible. */
+export function getQuoteContext(text: string): string {
+  return JSON.stringify({ varroQuoteText: text });
+}

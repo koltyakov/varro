@@ -1553,6 +1553,24 @@ describe('sidebar navigation commands', () => {
     expect(vscodeMock.env.openExternal).not.toHaveBeenCalled();
   });
 
+  it('copies the whole quote text from a blockquote context', async () => {
+    register();
+    const text = 'A few additions.\n\n- Is CORS set up?';
+    await runCommand('varro.chat.copyQuote', { varroQuoteText: text });
+    expect(vscodeMock.env.clipboard.writeText).toHaveBeenCalledExactlyOnceWith(text);
+  });
+
+  it.each([undefined, null, {}, { varroQuoteText: 42 }, { varroQuoteText: '' }])(
+    'rejects malformed copy-quote context %j',
+    async (context) => {
+      register();
+      await expect(runCommand('varro.chat.copyQuote', context)).rejects.toThrow(
+        'No valid quote text was provided'
+      );
+      expect(vscodeMock.env.clipboard.writeText).not.toHaveBeenCalled();
+    }
+  );
+
   it.each([undefined, null, {}, { varroLinkText: 42 }, { varroLinkText: '' }])(
     'rejects malformed copy-text context %j',
     async (context) => {

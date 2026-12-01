@@ -43,7 +43,7 @@ import { mixRgb, parseThemeColor } from '../lib/theme';
 import { getExternalLinkContext, isSafeExternalHref } from '../lib/external-link';
 import { parseRemoteImageUrl } from '../../shared/remote-images';
 import { parseLocalImagePath } from '../../shared/local-images';
-import { getLinkContext } from '../lib/link-context';
+import { getLinkContext, getQuoteContext } from '../lib/link-context';
 import { asRecord, getString } from '../lib/runtime-values';
 import { parseCitationSymbol } from '../../shared/citation-symbol';
 import { fileReferenceHref, isMarkdownHeadingTarget } from '../../shared/file-reference';
@@ -619,6 +619,15 @@ renderer.paragraph = function ({ tokens }: Tokens.Paragraph) {
   return `<p${className}>${this.parser.parseInline(tokens)}</p>\n`;
 };
 
+renderer.blockquote = function ({ text, tokens }: Tokens.Blockquote) {
+  // Keep the quoted Markdown source so the native context menu can copy the whole quote.
+  const copyText = sanitizeCopyText(text.trim());
+  const copyAttr = copyText
+    ? ` ${TRUSTED_RENDERER_ATTRIBUTE} data-copy-text="${encodeCopyPayload(copyText)}"`
+    : '';
+  return `<blockquote${copyAttr}>\n${this.parser.parse(tokens)}</blockquote>\n`;
+};
+
 renderer.checkbox = function ({ checked }: { checked: boolean }) {
   const label = checked ? 'Completed task' : 'Incomplete task';
   const check = checked
@@ -1138,6 +1147,14 @@ function sanitizeHtml(
     fragment.querySelectorAll<HTMLElement>(`[${TRUSTED_RENDERER_ATTRIBUTE}]`)
   )) {
     element.removeAttribute(TRUSTED_RENDERER_ATTRIBUTE);
+  }
+  // Raw HTML blockquotes lost data-copy-text above, so only renderer-built quotes get the menu.
+  for (const quote of Array.from(fragment.querySelectorAll<HTMLElement>('blockquote'))) {
+    const copyText = quote.dataset.copyText;
+    quote.removeAttribute('data-copy-text');
+    if (copyText) {
+      quote.setAttribute('data-vscode-context', getQuoteContext(decodeCopyPayload(copyText)));
+    }
   }
 
   for (const anchor of Array.from(fragment.querySelectorAll<HTMLAnchorElement>('a'))) {

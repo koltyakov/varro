@@ -345,6 +345,10 @@
       {
         "command": "varro.chat.copyPath",
         "title": "Copy path"
+      },
+      {
+        "command": "varro.chat.copyQuote",
+        "title": "Copy quote"
       }
     ],
     "submenus": [
@@ -370,6 +374,11 @@
           "command": "varro.chat.copyPath",
           "when": "(webviewId == varro.chat || webviewId == varro.editor) && webviewSection == varroFileLink",
           "group": "navigation@1"
+        },
+        {
+          "command": "varro.chat.copyQuote",
+          "when": "(webviewId == varro.chat || webviewId == varro.editor) && varroQuoteText",
+          "group": "navigation@2"
         }
       ],
       "editor/title": [
@@ -475,6 +484,10 @@
         },
         {
           "command": "varro.chat.copyPath",
+          "when": "false"
+        },
+        {
+          "command": "varro.chat.copyQuote",
           "when": "false"
         },
         {

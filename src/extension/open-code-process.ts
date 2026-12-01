@@ -3201,11 +3201,7 @@ export class OpenCodeProcess {
     }
     for (const pid of managedListeners) {
       if (pid === proc.pid) continue;
-      await runProcess(
-        'taskkill.exe',
-        ['/PID', String(pid), '/T', '/F'],
-        PROCESS_STOP_TIMEOUT_MS
-      );
+      await runProcess('taskkill.exe', ['/PID', String(pid), '/T', '/F'], PROCESS_STOP_TIMEOUT_MS);
     }
 
     if (!wrapperExited) {

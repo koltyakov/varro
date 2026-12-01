@@ -488,6 +488,19 @@ export function registerCommands(
       await vscode.env.clipboard.writeText(fileContext.varroFilePath);
     }),
 
+    vscode.commands.registerCommand('varro.chat.copyQuote', async (quoteContext: unknown) => {
+      if (
+        !quoteContext ||
+        typeof quoteContext !== 'object' ||
+        !('varroQuoteText' in quoteContext) ||
+        typeof quoteContext.varroQuoteText !== 'string' ||
+        !quoteContext.varroQuoteText
+      ) {
+        throw new Error('No valid quote text was provided');
+      }
+      await vscode.env.clipboard.writeText(quoteContext.varroQuoteText);
+    }),
+
     vscode.commands.registerCommand('varro.showOutput', () => {
       logger.show();
     }),

@@ -1057,6 +1057,26 @@ $$`,
     expect(root.textContent).toContain('Review <button type="button">Run</button>');
   });
 
+  it('offers the quoted Markdown source to the native blockquote context menu', () => {
+    const html = __parseMarkdownForTests(
+      'Draft:\n\n> A few additions. The account is `acct`.\n>\n> - Is CORS set up?\n> > nested\n\n<blockquote data-copy-text="forged">Raw</blockquote>',
+      { cacheByContent: false }
+    );
+    const root = document.createElement('div');
+    root.innerHTML = html;
+    const [outer, nested, raw] = Array.from(root.querySelectorAll('blockquote'));
+
+    expect(JSON.parse(outer?.getAttribute('data-vscode-context') ?? '{}')).toEqual({
+      varroQuoteText: 'A few additions. The account is `acct`.\n\n- Is CORS set up?\n> nested',
+    });
+    expect(JSON.parse(nested?.getAttribute('data-vscode-context') ?? '{}')).toEqual({
+      varroQuoteText: 'nested',
+    });
+    expect(outer?.hasAttribute('data-copy-text')).toBe(false);
+    expect(raw?.hasAttribute('data-copy-text')).toBe(false);
+    expect(raw?.hasAttribute('data-vscode-context')).toBe(false);
+  });
+
   it('renders GFM task lists with non-interactive checkbox icons', () => {
     const html = __parseMarkdownForTests('- [x] Do this\n- [ ] Do that', {
       cacheByContent: false,
