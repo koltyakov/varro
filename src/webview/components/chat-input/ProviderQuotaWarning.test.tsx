@@ -760,7 +760,11 @@ describe('ProviderQuotaWarning', () => {
       flushSolid();
       const link = container.querySelector('.chat-quota-warning-usage');
       if (count === 0) expect(link).toBeNull();
-      else expect(link?.textContent).toBe(`${count} ${count === 1 ? 'reset' : 'resets'} available`);
+      else {
+        const label = `${count} ${count === 1 ? 'reset' : 'resets'} available`;
+        expect(link?.getAttribute('aria-label')).toBe(label);
+        expect(link?.textContent).toBe(`${label} res.`);
+      }
     }
     setLimit({
       ...snapshot([quota('weekly', 8)], 'custom-provider'),

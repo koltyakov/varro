@@ -91,8 +91,8 @@ export function ProviderQuotaWarning(props: {
     const limit = props.limit;
     return limit?.status === 'available' ? (limit.usageLimitResets?.availableCount ?? 0) : 0;
   });
-  const resetLabel = () =>
-    `${availableResets()} ${availableResets() === 1 ? 'reset' : 'resets'} available`;
+  const resetNoun = () => (availableResets() === 1 ? 'reset' : 'resets');
+  const resetLabel = () => `${availableResets()} ${resetNoun()} available`;
   const [showResetPopup, setShowResetPopup] = createSignal(false);
   let resetPopupAnchor: HTMLDivElement | undefined;
   let resetPopupButton: HTMLButtonElement | undefined;
@@ -201,7 +201,9 @@ export function ProviderQuotaWarning(props: {
     <>
       <CodexLoginWarning limit={props.limit} />
       <Show when={warningCount() > 0}>
-        <div class={['chat-quota-warning', { error: activeIsCritical() }]}>
+        <div
+          class={['chat-quota-warning chat-provider-quota-warning', { error: activeIsCritical() }]}
+        >
           <div class="chat-quota-warning-copy" role="status" aria-live="polite">
             <div
               class="chat-quota-warning-row"
@@ -237,9 +239,13 @@ export function ProviderQuotaWarning(props: {
                   type="button"
                   class="chat-quota-warning-usage"
                   aria-expanded={ariaBoolean(showResetPopup())}
+                  aria-label={resetLabel()}
+                  title={resetLabel()}
                   onClick={() => setShowResetPopup((visible) => !visible)}
                 >
-                  {resetLabel()}
+                  {availableResets()}
+                  <span class="chat-quota-warning-usage-full">{` ${resetNoun()} available`}</span>
+                  <span class="chat-quota-warning-usage-short">{' res.'}</span>
                 </button>
                 <Show when={showResetPopup()}>
                   <ProviderLimitPopup

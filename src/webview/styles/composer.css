@@ -3038,6 +3038,35 @@
   --quota-warning-color: var(--color-vscode-error);
 }
 
+/* Quota and reset notices always stay on one row; the countdown ellipsizes first. */
+.chat-provider-quota-warning {
+  container: provider-quota-warning / inline-size;
+  flex-wrap: nowrap;
+}
+
+.chat-provider-quota-warning .chat-quota-warning-copy {
+  flex: 1 1 0;
+}
+
+.chat-provider-quota-warning .chat-quota-warning-actions {
+  flex: none;
+  white-space: nowrap;
+}
+
+.chat-quota-warning-usage-short {
+  display: none;
+}
+
+@container provider-quota-warning (width < 300px) {
+  .chat-quota-warning-usage-full {
+    display: none;
+  }
+
+  .chat-quota-warning-usage-short {
+    display: inline;
+  }
+}
+
 .interactive-input-part > .chat-quota-warning:has(+ .chat-input-shell) {
   /* Extend behind the composer's rounded top corners to join the two surfaces. */
   margin-bottom: calc(-1 * (var(--chat-input-part-gap) + var(--radius-control)));
