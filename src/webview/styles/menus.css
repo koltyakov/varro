@@ -32,11 +32,14 @@
   transform: translateY(0);
 }
 
+/* Panels ignore the pointer like any tooltip, so long text is clamped rather than scrollable. */
 .themed-tooltip.panel {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 7;
   max-width: calc(100vw - 16px);
-  max-height: 140px;
   padding: 9px 10px;
-  overflow-y: auto;
+  overflow: hidden;
   border-color: var(--color-vscode-border-soft);
   border-radius: var(--radius-card);
   background: var(--color-vscode-surface-soft);
