@@ -17,6 +17,12 @@
       "name": "node",
       "section": "volta",
       "ignoreMajorUpdates": true
+    },
+    {
+      "ecosystem": "npm",
+      "name": "cross-spawn",
+      "section": "overrides",
+      "ignoreMajorUpdates": true
     }
   ],
   "tailwindCSS.files.exclude": [
