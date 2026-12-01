@@ -20,7 +20,7 @@ const bridge = vi.hoisted(() => ({
 }));
 vi.mock('../lib/bridge', () => bridge);
 
-import { LocalMarkdownImage } from './LocalMarkdownImage';
+import { LocalMarkdownImage, resetUnavailableLocalImages } from './LocalMarkdownImage';
 
 const thumbnail = {
   url: 'data:image/webp;base64,AAAA',
@@ -30,7 +30,7 @@ const thumbnail = {
 let container: HTMLDivElement;
 let cleanup: (() => void) | undefined;
 
-function mount() {
+function mount(onUnavailable?: () => void) {
   cleanup = render(
     () => (
       <LocalMarkdownImage
@@ -38,6 +38,7 @@ function mount() {
         alt="Local chart"
         directory="/workspace"
         sessionID="session-1"
+        onUnavailable={onUnavailable}
       />
     ),
     container
@@ -46,6 +47,7 @@ function mount() {
 }
 
 beforeEach(() => {
+  resetUnavailableLocalImages();
   bridge.apiCall.mockReset().mockResolvedValue(thumbnail);
   bridge.postMessage.mockReset();
   setState(storePath('remoteImages', 'off'));
@@ -137,10 +139,55 @@ describe('LocalMarkdownImage', () => {
     expect(container.querySelector('img')).toBeNull();
   });
 
-  it('keeps a readable placeholder when a file is unavailable', async () => {
+  it('renders nothing and notifies the host when a file is unavailable', async () => {
     bridge.apiCall.mockRejectedValueOnce(new Error('Local image is not in an open workspace'));
-    mount();
-    await vi.waitFor(() => expect(container.textContent).toContain('not in an open workspace'));
-    expect(container.querySelector('img')).toBeNull();
+    const onUnavailable = vi.fn();
+    mount(onUnavailable);
+    await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledOnce());
+    flushSolid();
+    expect(container.textContent).toBe('');
+    expect(container.querySelector('.local-markdown-image')).toBeNull();
+  });
+
+  it('collapses a remounted unavailable image without requesting it again', async () => {
+    bridge.apiCall.mockRejectedValueOnce(new Error('Local image is not in an open workspace'));
+    mount(vi.fn());
+    await vi.waitFor(() => expect(bridge.apiCall).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(container.querySelector('.local-markdown-image')).toBeNull());
+    cleanup?.();
+    cleanup = undefined;
+    flushSolid();
+
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      }
+    );
+    const onUnavailable = vi.fn();
+    mount(onUnavailable);
+    expect(onUnavailable).toHaveBeenCalledOnce();
+    expect(container.querySelector('.local-markdown-image')).toBeNull();
+    expect(bridge.apiCall).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the thumbnail preview when the original cannot be read', async () => {
+    bridge.apiCall
+      .mockResolvedValueOnce(thumbnail)
+      .mockRejectedValueOnce(new Error('Local image is not in an open workspace'));
+    const onUnavailable = vi.fn();
+    mount(onUnavailable);
+    await vi.waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+    container.querySelector('button')?.click();
+    flushSolid();
+    await vi.waitFor(() => expect(bridge.apiCall).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    flushSolid();
+    expect(document.body.querySelector('.chat-image-preview-img')?.getAttribute('src')).toBe(
+      thumbnail.url
+    );
+    expect(container.querySelector('img')).not.toBeNull();
+    expect(onUnavailable).not.toHaveBeenCalled();
   });
 });

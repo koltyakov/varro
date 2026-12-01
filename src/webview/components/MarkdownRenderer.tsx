@@ -702,6 +702,19 @@ renderer.image = function ({ href, text }: { href: string; text: string; title?:
   return `<span ${TRUSTED_RENDERER_ATTRIBUTE} data-remote-image="${escapeHtml(encodeURIComponent(url.href))}" alt="${escapeHtml(text)}">${escapeHtml(text)}</span>`;
 };
 
+/** Drop an unavailable local image frame, and its paragraph when the image was its only content. */
+function hideUnavailableLocalImage(element: HTMLElement) {
+  element.hidden = true;
+  const paragraph = element.parentElement;
+  if (paragraph?.localName !== 'p') return;
+  const onlyImages = Array.from(paragraph.childNodes).every((node) =>
+    node instanceof HTMLElement
+      ? node.hidden && node.hasAttribute('data-local-image')
+      : node.nodeType === Node.TEXT_NODE && !node.textContent?.trim()
+  );
+  if (onlyImages) paragraph.hidden = true;
+}
+
 marked.setOptions({
   renderer,
   tokenizer,
@@ -2640,6 +2653,7 @@ export function MarkdownRenderer(props: MarkdownProps) {
               alt={alt}
               directory={sessionDirectory() || state.editorContext.workspacePath || undefined}
               sessionID={(props.sessionID ?? state.activeSessionId) || undefined}
+              onUnavailable={() => hideUnavailableLocalImage(element)}
             />
           ),
           element

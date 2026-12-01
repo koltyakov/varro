@@ -5,15 +5,41 @@ import { apiCall } from '../lib/bridge';
 import { ImagePreviewOverlay, createImagePreviewEffect } from './ImagePreview';
 import type { PreviewImage } from './ImagePreview';
 
-/** Reserve the frame before requesting media; original bytes are only used by an open preview. */
+const UNAVAILABLE_LIMIT = 500;
+/** Remember failures so remounted rows collapse immediately instead of reserving a frame again. */
+const unavailable = new Set<string>();
+
+function unavailableKey(scope: Pick<LocalImageRequest, 'path' | 'directory' | 'sessionID'>) {
+  return JSON.stringify([scope.path, scope.directory ?? '', scope.sessionID ?? '']);
+}
+
+function rememberUnavailable(key: string) {
+  unavailable.delete(key);
+  unavailable.add(key);
+  if (unavailable.size > UNAVAILABLE_LIMIT) {
+    const oldest = unavailable.values().next().value;
+    if (oldest !== undefined) unavailable.delete(oldest);
+  }
+}
+
+/** Test-only reset for the module-level failure cache. */
+export function resetUnavailableLocalImages() {
+  unavailable.clear();
+}
+
+/**
+ * Reserve the frame before requesting media; original bytes are only used by an open preview.
+ * Unavailable images render nothing and call `onUnavailable` so the host can drop its frame.
+ */
 export function LocalMarkdownImage(props: {
   source: string;
   alt: string;
   directory?: string;
   sessionID?: string;
+  onUnavailable?: () => void;
 }) {
   const [image, setImage] = createSignal<LocalImageResponse | null>(null);
-  const [error, setError] = createSignal('');
+  const [failed, setFailed] = createSignal(false);
   const [preview, setPreview] = createSignal<PreviewImage | null>(null);
   const [nearViewport, setNearViewport] = createSignal(false);
   const [element, setElement] = createSignal<HTMLSpanElement>();
@@ -44,23 +70,38 @@ export function LocalMarkdownImage(props: {
     });
   };
 
+  const markUnavailable = (key: string) => {
+    rememberUnavailable(key);
+    setImage(null);
+    setFailed(true);
+    props.onUnavailable?.();
+  };
+
   createEffect(
-    () => (nearViewport() ? currentScope() : null),
-    (scope) => {
-      if (!scope) return;
+    () => {
+      const scope = currentScope();
+      const key = unavailableKey(scope);
+      // Known failures skip the viewport wait so the frame never paints.
+      if (unavailable.has(key)) return { scope, key, known: true };
+      return nearViewport() ? { scope, key, known: false } : null;
+    },
+    (next) => {
+      if (!next) return;
+      if (next.known) {
+        markUnavailable(next.key);
+        return;
+      }
       const current = new AbortController();
       controller = current;
       setImage(null);
-      setError('');
+      setFailed(false);
       closePreview();
-      void request(current.signal, false, scope).then(
+      void request(current.signal, false, next.scope).then(
         (result) => {
           if (!current.signal.aborted) setImage(result);
         },
-        // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Promise rejections may contain arbitrary transport or abort errors.
-        (reason: unknown) => {
-          if (!current.signal.aborted)
-            setError(reason instanceof Error ? reason.message : 'Could not load local image');
+        () => {
+          if (!current.signal.aborted) markUnavailable(next.key);
         }
       );
       return () => current.abort();
@@ -106,20 +147,19 @@ export function LocalMarkdownImage(props: {
           title: props.alt || original.path,
           mime: original.mime,
         });
-    } catch (reason) {
-      if (!current.signal.aborted)
-        setError(reason instanceof Error ? reason.message : 'Could not load original image');
+    } catch {
+      // Keep showing the thumbnail when the original can no longer be read.
     }
   }
 
   return (
-    <>
+    <Show when={!failed()}>
       <span ref={setElement} class="local-markdown-image" title={props.source}>
         <Show
           when={image()}
           fallback={
             <span class="local-markdown-image-placeholder" role="status">
-              {error() || props.alt || 'Loading local image...'}
+              {props.alt || 'Loading local image...'}
             </span>
           }
         >
@@ -142,6 +182,6 @@ export function LocalMarkdownImage(props: {
         </Show>
       </span>
       <ImagePreviewOverlay image={preview()} onClose={closePreview} />
-    </>
+    </Show>
   );
 }

@@ -22,6 +22,8 @@ import {
   resetMermaidDiagramsForThemeForTests,
   splitStreamingMarkdownContent,
 } from './MarkdownRenderer';
+import { resetUnavailableLocalImages } from './LocalMarkdownImage';
+import { asRecord } from '../lib/runtime-values';
 import { setState, setTheme } from '../lib/state';
 import { installHighlightWorker, requestHighlight } from '../lib/highlight-worker.test-support';
 import { clearDirectSessionReturn, getDirectSessionReturnId } from '../lib/session-navigation';
@@ -1936,6 +1938,46 @@ $$`,
     expect(container?.textContent).toContain('Local screenshot');
     expect(container?.querySelector('[data-remote-image]')).toBeNull();
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('hides an unavailable local image frame and its otherwise empty paragraph', async () => {
+    resetUnavailableLocalImages();
+    const send = vi.fn();
+    window.__sendToExtension = send;
+    mount(() =>
+      MarkdownRenderer({
+        content:
+          'Saved the file.\n\n![Missing](/workspace/missing.png)\n\nInline ![Gone](gone.png) text.',
+        directory: '/workspace',
+      })
+    );
+    const requests = () =>
+      send.mock.calls
+        .map(([message]) => asRecord(message))
+        .filter((message) => message?.type === 'api/request')
+        .map((message) => asRecord(message?.payload));
+    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    for (const request of requests()) {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: 'api/response',
+            payload: { id: request?.id, error: 'Local image is not in an open workspace' },
+          },
+        })
+      );
+    }
+    await vi.waitFor(() =>
+      expect(
+        Array.from(container?.querySelectorAll<HTMLElement>('[data-local-image]') ?? []).map(
+          (element) => element.hidden
+        )
+      ).toEqual([true, true])
+    );
+    const paragraphs = Array.from(container?.querySelectorAll<HTMLElement>('p') ?? []);
+    expect(paragraphs.map((paragraph) => paragraph.hidden)).toEqual([false, true, false]);
+    expect(paragraphs[2]?.textContent).toContain('text.');
+    expect(container?.textContent).not.toContain('not in an open workspace');
   });
 
   it('does not hydrate forged local image attributes', () => {

@@ -2497,6 +2497,11 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
   overflow: hidden;
 }
 
+/* Unavailable local images drop their reserved frame instead of showing an empty box. */
+.rendered-markdown [data-local-image][hidden] {
+  display: none;
+}
+
 .local-markdown-image {
   display: flex;
   width: 100%;

@@ -198,8 +198,12 @@ the shared invariants below remain true.
 - Local Markdown image paths load automatically near the viewport, independently of the remote-image
   setting. Relative paths resolve against the message's session directory; absolute paths and `file://`
   URLs use the same canonical, open-workspace checks as file reads. Reserve the same 384 px-wide,
-  16:9 frame before loading, keep its geometry on failures and thumbnail arrival, and request original
-  raster bytes only while opening the image preview. Raw HTML image elements remain blocked.
+  16:9 frame before loading and keep its geometry on thumbnail arrival. An unavailable image hides
+  its frame, and its paragraph when the image was the only content, instead of showing an error box.
+  Failures are remembered per path, directory, and session for the webview lifetime, so remounted rows
+  collapse during hydration without reserving the frame or repeating the request. Request original
+  raster bytes only while opening the image preview; a failed original keeps the thumbnail preview.
+  Raw HTML image elements remain blocked.
 - History file parts carry scoped content references. Request bounded image thumbnails only near the
   viewport, and request the original only for an open preview or an edit draft. Single thumbnails reserve
   a 384 px frame, capped by the available width, with the existing 16:9 aspect ratio. Their intrinsic
