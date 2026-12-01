@@ -537,8 +537,35 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
   transition: background-color 0.08s;
 }
 
+.session-item {
+  --session-item-pinned-bg: color-mix(
+    in srgb,
+    var(--color-vscode-accent) 9%,
+    var(--color-vscode-surface-subtle)
+  );
+  --session-item-pinned-hover-bg: color-mix(
+    in srgb,
+    var(--color-vscode-accent) 16%,
+    var(--color-vscode-hover)
+  );
+}
+
+/* An accent tint reads as a selection highlight on light themes, so use a neutral shade. */
+body:is(.vscode-light, .vscode-high-contrast-light) .session-item {
+  --session-item-pinned-bg: color-mix(
+    in srgb,
+    var(--color-vscode-fg) 5%,
+    var(--color-vscode-list-bg)
+  );
+  --session-item-pinned-hover-bg: color-mix(
+    in srgb,
+    var(--color-vscode-fg) 9%,
+    var(--color-vscode-list-bg)
+  );
+}
+
 .session-item.is-pinned {
-  background: var(--color-vscode-surface-subtle);
+  background: var(--session-item-pinned-bg);
 }
 
 .session-item.is-dragging-pinned {
@@ -626,8 +653,12 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
   background: var(--color-vscode-hover);
 }
 
+.session-item.is-pinned:not(.active, .is-context-selected):is(:hover, .keyboard-focus) {
+  background: var(--session-item-pinned-hover-bg);
+}
+
 .session-item.starts-unpinned-group {
-  border-top: 1px solid var(--color-vscode-border-soft);
+  border-top: 1px solid var(--color-vscode-border);
 }
 
 .session-item.active {
@@ -1176,6 +1207,10 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
   display: inline-flex;
   flex-shrink: 0;
   color: var(--color-vscode-muted);
+}
+
+.session-item.is-pinned .session-item-pinned-marker {
+  color: var(--color-vscode-accent);
 }
 
 .session-item-pinned-marker .session-item-pinned-icon {
