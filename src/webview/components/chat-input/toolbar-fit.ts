@@ -2,12 +2,14 @@ import { TOOLBAR_COMPACT_MODES } from './toolbar-compact';
 import type { ToolbarCompactMode } from './toolbar-compact';
 
 export type ToolbarFitPorts = {
-  /** The toolbar row whose client width is the space budget. */
+  /** The toolbar row whose content width (client width minus padding) is the space budget. */
   getToolbar: () => HTMLElement | undefined;
   /** Left group; measured by scrollWidth so its natural width survives shrinking. */
   getLeftGroup: () => HTMLElement | undefined;
   /** Right group; measured by its rendered width. */
   getRightGroup: () => HTMLElement | undefined;
+  /** Availability is independent of whether the current compact mode hides the mic. */
+  isMicAvailable: () => boolean;
   setMode: (mode: ToolbarCompactMode) => void;
 };
 
@@ -32,13 +34,9 @@ export function createToolbarFitter(ports: ToolbarFitPorts): ToolbarFitter {
   let lastAvailableWidth: number | null = null;
   const failedLooserRequiredWidths = new Map<number, number>();
 
-  const getGap = () => {
-    const toolbar = ports.getToolbar();
-    if (!toolbar) return 0;
-    const styles = window.getComputedStyle(toolbar);
-    const rawGap = styles.columnGap || styles.gap || '0';
-    const gap = Number.parseFloat(rawGap);
-    return Number.isFinite(gap) ? gap : 0;
+  const parsePixels = (value: string) => {
+    const pixels = Number.parseFloat(value);
+    return Number.isFinite(pixels) ? pixels : 0;
   };
 
   const getRequiredWidth = (gap: number) => {
@@ -70,18 +68,26 @@ export function createToolbarFitter(ports: ToolbarFitPorts): ToolbarFitter {
     });
   };
 
+  const nextModeIndex = (direction: -1 | 1) => {
+    const index = currentModeIndex + direction;
+    const mode = TOOLBAR_COMPACT_MODES[index];
+    if ((mode === 'hide-inactive-mic' || mode === 'hide-mic') && !ports.isMicAvailable()) {
+      return index + direction;
+    }
+    return index;
+  };
+
   const fitTighter = (activeRequestId: number, availableWidth: number, gap: number) => {
-    if (activeRequestId !== requestId || !isOverflowing(availableWidth, gap)) return;
     if (currentModeIndex >= TOOLBAR_COMPACT_MODES.length - 1) return;
-    applyMode(currentModeIndex + 1, activeRequestId, () =>
-      fitTighter(activeRequestId, availableWidth, gap)
-    );
+    applyMode(nextModeIndex(1), activeRequestId, () => {
+      if (isOverflowing(availableWidth, gap)) fitTighter(activeRequestId, availableWidth, gap);
+    });
   };
 
   const fitLooser = (activeRequestId: number, availableWidth: number, gap: number) => {
     if (activeRequestId !== requestId || currentModeIndex <= 0) return;
     const lastFittingModeIndex = currentModeIndex;
-    const looserModeIndex = currentModeIndex - 1;
+    const looserModeIndex = nextModeIndex(-1);
     const knownRequiredWidth = failedLooserRequiredWidths.get(looserModeIndex);
     if (knownRequiredWidth !== undefined && knownRequiredWidth > availableWidth + 1) return;
 
@@ -104,10 +110,13 @@ export function createToolbarFitter(ports: ToolbarFitPorts): ToolbarFitter {
       applyMode(currentModeIndex, activeRequestId, () => {});
       return;
     }
-    const availableWidth = toolbar.clientWidth;
+    const styles = window.getComputedStyle(toolbar);
+    // clientWidth includes padding, which the groups cannot use.
+    const availableWidth =
+      toolbar.clientWidth - parsePixels(styles.paddingLeft) - parsePixels(styles.paddingRight);
     const widthShrank = lastAvailableWidth !== null && availableWidth < lastAvailableWidth;
     lastAvailableWidth = availableWidth;
-    const gap = getGap();
+    const gap = parsePixels(styles.columnGap || styles.gap);
 
     applyMode(currentModeIndex, activeRequestId, () => {
       if (isOverflowing(availableWidth, gap)) {

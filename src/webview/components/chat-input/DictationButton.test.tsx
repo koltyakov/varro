@@ -1,4 +1,4 @@
-import { flush as flushSolid } from 'solid-js';
+import { createSignal, flush as flushSolid } from 'solid-js';
 /* oxlint-disable anti-slop/no-module-mocking -- Exercise dictation UI without a real extension host or microphone. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
@@ -38,6 +38,7 @@ let container: HTMLDivElement;
 let dispose: (() => void) | undefined;
 const focus = vi.fn();
 const activationChange = vi.fn<(requested: boolean) => void>();
+const visibilityChange = vi.fn<(available: boolean) => void>();
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
@@ -96,6 +97,7 @@ function mount(remote = false) {
         focusComposer={focus}
         remote={remote}
         onActivationChange={activationChange}
+        onVisibilityChange={visibilityChange}
       />
     ),
     container
@@ -172,6 +174,86 @@ describe('DictationButton', () => {
     ).toBe(toCssUrl(microphoneIcon));
   });
 
+  it('hides by toolbar space but never while recording, and reports every visibility change', () => {
+    const [hideInactive, setHideInactive] = createSignal(false);
+    const [hideIdle, setHideIdle] = createSignal(false);
+    dispose = render(
+      () => (
+        <DictationButton
+          focusComposer={focus}
+          remote={false}
+          hideInactive={hideInactive()}
+          hideIdle={hideIdle()}
+          onVisibilityChange={visibilityChange}
+        />
+      ),
+      container
+    );
+    flushSolid();
+    const shown = () => container.querySelector('button') !== null;
+    const refresh = () => {
+      window.dispatchEvent(new Event('focus'));
+      flushSolid();
+    };
+
+    reply(true, false);
+    expect(visibilityChange).toHaveBeenCalledTimes(1);
+    expect(shown()).toBe(true);
+    setHideInactive(true);
+    flushSolid();
+    expect(shown()).toBe(false);
+
+    // A hidden mic keeps polling, so it returns once the dictation app starts.
+    refresh();
+    reply(true, true);
+    expect(visibilityChange).toHaveBeenCalledTimes(2);
+    expect(shown()).toBe(true);
+    setHideIdle(true);
+    flushSolid();
+    expect(shown()).toBe(false);
+
+    // Recording can also start from the dictation app's own shortcut.
+    refresh();
+    reply(true, true, undefined, 'recording');
+    expect(visibilityChange).toHaveBeenCalledTimes(3);
+    expect(shown()).toBe(true);
+    expect(button().getAttribute('aria-pressed')).toBe('true');
+
+    refresh();
+    reply(true, true, undefined, 'idle');
+    expect(visibilityChange).toHaveBeenCalledTimes(4);
+    expect(shown()).toBe(false);
+
+    // Even though the compact mode already hides it, future resizes can now skip mic modes.
+    refresh();
+    reply(false, false);
+    expect(visibilityChange.mock.calls).toEqual([[true], [true], [true], [true], [false]]);
+  });
+
+  it('does not refit the toolbar when unmounted mid-recording', () => {
+    dispose = render(
+      () => (
+        <DictationButton
+          focusComposer={focus}
+          remote={false}
+          onActivationChange={activationChange}
+          onVisibilityChange={visibilityChange}
+        />
+      ),
+      container
+    );
+    flushSolid();
+    reply(true, true, undefined, 'recording');
+    visibilityChange.mockClear();
+
+    dispose();
+    dispose = undefined;
+    flushSolid();
+
+    expect(activationChange).toHaveBeenLastCalledWith(false);
+    expect(visibilityChange).not.toHaveBeenCalled();
+  });
+
   it('focuses the composer, prevents repeat clicks, and changes icons only after acknowledgement', () => {
     mount();
     flushSolid();
@@ -198,6 +280,8 @@ describe('DictationButton', () => {
     reply();
     expect(button().getAttribute('aria-pressed')).toBe('false');
     expect(activationChange).toHaveBeenLastCalledWith(false);
+    // Start and stop change the icon, but the visible button has the same width.
+    expect(visibilityChange.mock.calls).toEqual([[true]]);
   });
 
   it('explains the normal two-click dictation flow in short tooltips', () => {

@@ -44,6 +44,9 @@ import {
   startLoading,
   stopLoading,
   setDesktopSessionPaneSide,
+  setSelectedAgent,
+  setSelectedModel,
+  getSelectedAgentForSession,
   hasActiveUsageLimit,
   state,
   setSessionFailed,
@@ -3672,6 +3675,65 @@ describe('header status badges', () => {
     const titles = trimmedTexts('.session-item-title');
 
     expect(titles).toEqual(['active-completed', 'plan-ready', 'other']);
+  });
+
+  it('restores the chat model and agent on widening and the unsent list draft agent on narrowing', () => {
+    const draftModel = { providerID: 'openai', modelID: 'draft-model' };
+    const sessionModel = { providerID: 'openai', modelID: 'session-model', variant: 'high' };
+    applyState(storePath('sessions', [session('session-1', 500)]));
+    applyState(
+      storePath('agents', [
+        { name: 'ask', mode: 'primary', builtIn: false, permission: {}, tools: {} },
+        { name: 'plan', mode: 'primary', builtIn: true, permission: {}, tools: {} },
+        { name: 'build', mode: 'primary', builtIn: true, permission: {}, tools: {} },
+      ])
+    );
+    applyState(storePath('activeSessionId', 'session-1'));
+    setSelectedModel(draftModel);
+    flushSolid();
+    setSelectedModel(sessionModel, { sessionId: 'session-1', persistGlobal: false });
+    setSelectedAgent('ask', { sessionId: 'session-1' });
+    flushSolid();
+    renderChat();
+    expect(state.selectedAgent).toBe('ask');
+
+    click(queryButton('.chat-header .chat-header-btn[aria-label="Back to sessions"]'));
+    expect(container?.querySelector('.session-list-new-session')).not.toBeNull();
+    expect(state.selectedAgent).toBe('build');
+    expect(state.selectedModel).toEqual(draftModel);
+    expect(getSelectedAgentForSession('session-1')).toBe('ask');
+    click(queryButton('.session-list-new-session [aria-label="Select agent"]'));
+    const planOption = Array.from(container!.querySelectorAll('.agent-popover button')).find(
+      (option) =>
+        option.querySelector('.agent-picker-option-label > .truncate')?.textContent === 'Plan'
+    );
+    click(planOption);
+    expect(state.selectedAgent).toBe('plan');
+    setInputText('Unsent plan');
+    flushSolid();
+
+    // A wide layout shows the covered chat again while the picker stays open.
+    dispatchDesktopMediaQueryChange(true);
+    flushSolid();
+    expect(container?.querySelector('.chat-workspace')).not.toBeNull();
+    expect(state.selectedAgent).toBe('ask');
+    expect(state.selectedModel).toEqual(sessionModel);
+
+    dispatchDesktopMediaQueryChange(false);
+    flushSolid();
+    expect(inputText()).toBe('Unsent plan');
+    expect(state.selectedAgent).toBe('plan');
+    expect(state.selectedModel).toEqual(draftModel);
+
+    // Closing the picker while wide ends this list visit. A fresh visit uses the default.
+    dispatchDesktopMediaQueryChange(true);
+    flushSolid();
+    setShowSessionPicker(false);
+    flushSolid();
+    dispatchDesktopMediaQueryChange(false);
+    flushSolid();
+    click(queryButton('.chat-header .chat-header-btn[aria-label="Back to sessions"]'));
+    expect(state.selectedAgent).toBe('build');
   });
 
   it('keeps opening the filtered session list when multiple sibling sessions match', async () => {

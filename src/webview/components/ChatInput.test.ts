@@ -35,6 +35,9 @@ import {
   showMcpSettings,
   setShowMcpSettings,
   setState,
+  setSelectedAgent,
+  getPersistedSelectedAgent,
+  getSelectedAgentForSession,
   setSelectedModel,
   applySessionSelectedModelsSnapshot,
   setInputText,
@@ -16151,6 +16154,99 @@ describe('ChatInput agent model selection', () => {
     expect(container?.querySelector('[aria-label="Select agent"]')?.textContent).toContain('Plan');
     expect(state.selectedAgent).toBe('build');
   });
+
+  function editWithAgents(agent: string) {
+    setupAgentModels();
+    setStateAndFlush('activeSessionId', 'session-1');
+    setStateAndFlush('agents', [
+      ...state.agents,
+      { name: 'custom', mode: 'primary', permission: [] },
+      { name: 'reviewer', mode: 'primary', permission: [] },
+    ]);
+    setSelectedAgent('build');
+    setStateAndFlush('messages', [userMessageEntry(GPT_4O)]);
+    renderChatInput();
+    startEditingMessage('message-1', 'session-1', 'edited prompt', undefined, GPT_4O, agent);
+  }
+
+  async function resendEdit() {
+    pressKey(container?.querySelector('.rich-composer'), { key: 'Enter' });
+    await settle();
+  }
+
+  it('keeps the new-chat agent when an edited prompt is resent with its own agent', async () => {
+    editWithAgents('custom');
+    await settle();
+    await resendEdit();
+
+    expect(editMessageMock).toHaveBeenCalledTimes(1);
+    expect(getSelectedAgentForSession('session-1')).toBe('custom');
+    expect(getPersistedSelectedAgent()).toBe('build');
+  });
+
+  it('remembers an agent picked while editing only after the edit is sent', async () => {
+    editWithAgents('custom');
+    await settle();
+    pickAgent('Reviewer');
+    expect(getPersistedSelectedAgent()).toBe('build');
+    await resendEdit();
+
+    expect(getSelectedAgentForSession('session-1')).toBe('reviewer');
+    expect(getPersistedSelectedAgent()).toBe('reviewer');
+  });
+
+  it.each([false, true])(
+    'keeps the default when reselecting the original agent, after switching: %s',
+    async (switchFirst) => {
+      editWithAgents('custom');
+      await settle();
+      if (switchFirst) pickAgent('Reviewer');
+      pickAgent('Custom');
+      await resendEdit();
+
+      expect(editMessageMock).toHaveBeenCalledTimes(1);
+      expect(getSelectedAgentForSession('session-1')).toBe('custom');
+      expect(getPersistedSelectedAgent()).toBe('build');
+    }
+  );
+
+  it('does not remember an agent picked in a cancelled edit', async () => {
+    editWithAgents('custom');
+    await settle();
+    pickAgent('Reviewer');
+    clickSelectorAndFlush('[title="Cancel editing (Esc)"]');
+    startEditingMessage('message-1', 'session-1', 'edited prompt', undefined, GPT_4O, 'reviewer');
+    await settle();
+    await resendEdit();
+
+    expect(getSelectedAgentForSession('session-1')).toBe('reviewer');
+    expect(getPersistedSelectedAgent()).toBe('build');
+  });
+
+  it.each([
+    ['reviewer', 'reviewer'],
+    ['custom', 'build'],
+  ])(
+    'retrying a failed edit with %s remembers %s for new chats',
+    async (agent, expectedDefault) => {
+      editWithAgents('custom');
+      await settle();
+      pickAgent('Reviewer');
+      editMessageMock.mockImplementationOnce(async (_id, _text, options) => {
+        options?.onOptimisticPublish?.();
+        flushSolid();
+        return false;
+      });
+      await resendEdit();
+      expect(getPersistedSelectedAgent()).toBe('build');
+      if (agent === 'custom') pickAgent('Custom');
+      await resendEdit();
+
+      expect(editMessageMock).toHaveBeenCalledTimes(2);
+      expect(getSelectedAgentForSession('session-1')).toBe(agent);
+      expect(getPersistedSelectedAgent()).toBe(expectedDefault);
+    }
+  );
 
   it('applies the agent model in a new chat without changing the remembered model', () => {
     setupAgentModels();

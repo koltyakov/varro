@@ -527,7 +527,11 @@ describe('useOpenCode initialization', () => {
     }
   });
 
-  it.each(['ask', 'plan', 'custom'])('restores %s on startup', async (savedAgent) => {
+  it.each([
+    ['ask', 'build'],
+    ['plan', 'build'],
+    ['custom', 'custom'],
+  ])('starts with saved %s as %s', async (savedAgent, expectedAgent) => {
     const bridge = captureBridgeHandler();
 
     window.localStorage.setItem('varro.selectedAgent', JSON.stringify(savedAgent));
@@ -551,8 +555,7 @@ describe('useOpenCode initialization', () => {
 
       await vi.waitFor(() => expect(stateModule.connectionInitialized()).toBe(true));
       flushSolid();
-      expect(stateModule.state.selectedAgent).toBe(savedAgent);
-      expect(stateModule.getPersistedSelectedAgent()).toBe(savedAgent);
+      expect(stateModule.state.selectedAgent).toBe(expectedAgent);
     } finally {
       dispose();
       flushSolid();

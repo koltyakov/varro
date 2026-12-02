@@ -120,10 +120,10 @@ describe('routing-state helpers', () => {
     ).toBeNull();
   });
 
-  it.each(['ask', 'plan', 'custom'])('restores the persisted %s agent for fresh drafts', (name) => {
+  it.each(['build', 'custom'])('restores the persisted %s agent for fresh drafts', (name) => {
     expect(
       reconcileLoadedAgents({
-        loadedAgents: [agent(name), agent('build')],
+        loadedAgents: [agent('plan'), agent('build'), agent('custom')],
         activeSessionId: null,
         selectedAgent: null,
         sessionSelectedAgent: null,

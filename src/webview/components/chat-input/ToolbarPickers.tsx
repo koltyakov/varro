@@ -1220,6 +1220,7 @@ export function ModelPickerButton(props: {
   modelName: string;
   providers?: Provider[];
   canEllipsize: boolean;
+  hideProviderIcon?: boolean;
   expanded?: boolean;
   disabled?: boolean;
   queueOnly?: boolean;
@@ -1302,7 +1303,11 @@ export function ModelPickerButton(props: {
           fallback={<span class="toolbar-picker-label model-name">Model</span>}
         >
           <span class="toolbar-picker-label model-name">
-            <Show when={getProviderIcon(props.providerID, props.providerName)}>
+            <Show
+              when={
+                !props.hideProviderIcon && getProviderIcon(props.providerID, props.providerName)
+              }
+            >
               {(icon) => (
                 <span
                   class="provider-icon"

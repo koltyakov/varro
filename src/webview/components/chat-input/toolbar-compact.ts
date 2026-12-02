@@ -2,6 +2,7 @@ import type { ProviderLimitStatus } from '../../../shared/protocol';
 
 export type ToolbarControl =
   | 'permission'
+  | 'mic'
   | 'attachments'
   | 'send'
   | 'reasoning'
@@ -10,12 +11,15 @@ export type ToolbarControl =
   | 'context';
 export type ToolbarCompactMode =
   | 'full'
+  | 'hide-inactive-mic'
   | 'compact-provider-limit'
   | 'compact-stop'
   | 'compact-agent'
   | 'compact-reasoning'
+  | 'hide-provider-icon'
   | 'truncate-model'
   | 'hide-permission'
+  | 'hide-mic'
   | 'hide-attachments'
   | 'hide-send'
   | 'hide-reasoning'
@@ -26,6 +30,7 @@ export type ToolbarCompactMode =
 
 const TOOLBAR_HIDE_ORDER: ToolbarControl[] = [
   'permission',
+  'mic',
   'attachments',
   'send',
   'reasoning',
@@ -36,12 +41,15 @@ const TOOLBAR_HIDE_ORDER: ToolbarControl[] = [
 
 export const TOOLBAR_COMPACT_MODES: ToolbarCompactMode[] = [
   'full',
+  'hide-inactive-mic',
   'compact-provider-limit',
   'compact-stop',
   'compact-agent',
   'compact-reasoning',
+  'hide-provider-icon',
   'truncate-model',
   'hide-permission',
+  'hide-mic',
   'hide-attachments',
   'hide-send',
   'hide-reasoning',
@@ -54,13 +62,14 @@ export const TOOLBAR_COMPACT_MODES: ToolbarCompactMode[] = [
 // How many controls from the front of TOOLBAR_HIDE_ORDER each mode hides.
 const HIDDEN_CONTROL_COUNT: Partial<Record<ToolbarCompactMode, number>> = {
   'hide-permission': 1,
-  'hide-attachments': 2,
-  'hide-send': 3,
-  'hide-reasoning': 4,
-  'hide-agent': 5,
-  'hide-stop': 6,
-  'hide-context': 7,
-  tight: 7,
+  'hide-mic': 2,
+  'hide-attachments': 3,
+  'hide-send': 4,
+  'hide-reasoning': 5,
+  'hide-agent': 6,
+  'hide-stop': 7,
+  'hide-context': 8,
+  tight: 8,
 };
 
 export function isToolbarControlHidden(mode: ToolbarCompactMode, control: ToolbarControl) {
@@ -73,11 +82,26 @@ export function isToolbarControlCompacted(
   mode: ToolbarCompactMode,
   control: 'agent' | 'reasoning' | 'stop'
 ) {
-  if (control === 'agent')
-    return !['full', 'compact-provider-limit', 'compact-stop'].includes(mode);
-  if (control === 'reasoning')
-    return !['full', 'compact-provider-limit', 'compact-stop', 'compact-agent'].includes(mode);
-  return mode !== 'full';
+  if (control === 'agent') return hasReachedMode(mode, 'compact-agent');
+  if (control === 'reasoning') return hasReachedMode(mode, 'compact-reasoning');
+  return hasReachedMode(mode, 'compact-provider-limit');
+}
+
+function hasReachedMode(mode: ToolbarCompactMode, threshold: ToolbarCompactMode) {
+  return TOOLBAR_COMPACT_MODES.indexOf(mode) >= TOOLBAR_COMPACT_MODES.indexOf(threshold);
+}
+
+/** A mic whose dictation app is not running cannot be used, so it is the first thing to go. */
+export function isToolbarInactiveMicHidden(mode: ToolbarCompactMode) {
+  return hasReachedMode(mode, 'hide-inactive-mic');
+}
+
+export function isToolbarProviderIconHidden(mode: ToolbarCompactMode) {
+  return hasReachedMode(mode, 'hide-provider-icon');
+}
+
+export function canToolbarModelEllipsize(mode: ToolbarCompactMode) {
+  return hasReachedMode(mode, 'truncate-model');
 }
 
 export function filterCompactProviderLimitForModel(

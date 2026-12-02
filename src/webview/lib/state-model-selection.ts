@@ -262,6 +262,12 @@ export function setCommands(commands: Command[]) {
   setState(storePath('commands', commands));
 }
 
+/** Ask and Plan are chosen per chat, so a new chat never starts with them by default. */
+export function canBeNewChatDefaultAgent(agent: string) {
+  const name = agent.toLowerCase();
+  return name !== 'ask' && name !== 'plan';
+}
+
 export function setSelectedAgent(
   agent: string | null,
   options?: {
@@ -287,7 +293,9 @@ export function setSelectedAgent(
       if (draft.selectedAgent !== agent) draft.selectedAgent = agent;
     });
   }
-  if (persistGlobal) writeStored(STORAGE_KEYS.selectedAgent, agent);
+  if (persistGlobal && (!agent || canBeNewChatDefaultAgent(agent))) {
+    writeStored(STORAGE_KEYS.selectedAgent, agent);
+  }
 
   if (sessionId) {
     setState((draft) => {

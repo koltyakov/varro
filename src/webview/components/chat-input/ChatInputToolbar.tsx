@@ -90,7 +90,6 @@ export type ToolbarSharedProps = {
   modelButtonRef?: HTMLButtonElement | ((el: HTMLButtonElement) => void);
   currentModel: CurrentModelInfo;
   providers?: Provider[];
-  modelCanEllipsize: boolean;
   queueOnly?: boolean;
   onToggleModelPicker: () => void;
   providerLimitBadges: Array<{ label: string; tone: string }>;
@@ -152,12 +151,16 @@ export type ToolbarSharedProps = {
 type ChatInputMainToolbarProps = ToolbarSharedProps & {
   focusComposer: () => void;
   remoteExtensionHost: boolean;
-  onDictationAvailabilityChange: () => void;
+  inactiveMicHidden: boolean;
+  showMicControl: boolean;
+  onDictationVisibilityChange: (available: boolean) => void;
   onDictationActivationChange: (requested: boolean) => void;
   toolbarRef: (el: HTMLDivElement) => void;
   toolbarLeftRef: (el: HTMLDivElement) => void;
   toolbarRightRef: (el: HTMLDivElement) => void;
   showLeftPopupState: boolean;
+  modelCanEllipsize: boolean;
+  providerIconHidden: boolean;
   showModelPicker: boolean;
   promptCompletionError?: string;
   selectionCostWarning: {
@@ -306,6 +309,7 @@ export function ChatInputMainToolbar(props: ChatInputMainToolbarProps) {
           providers={props.providers}
           queueOnly={props.queueOnly}
           canEllipsize={props.modelCanEllipsize}
+          hideProviderIcon={props.providerIconHidden}
           expanded={props.showModelPicker}
           onToggle={props.onToggleModelPicker}
         />
@@ -337,7 +341,9 @@ export function ChatInputMainToolbar(props: ChatInputMainToolbarProps) {
         <DictationButton
           focusComposer={props.focusComposer}
           remote={props.remoteExtensionHost}
-          onAvailabilityChange={props.onDictationAvailabilityChange}
+          hideInactive={props.inactiveMicHidden}
+          hideIdle={!props.showMicControl}
+          onVisibilityChange={props.onDictationVisibilityChange}
           onActivationChange={props.onDictationActivationChange}
         />
         <Show when={props.showAttachmentsControl}>
@@ -441,16 +447,18 @@ export function ChatInputMetaToolbar(props: ChatInputMetaToolbarProps) {
           </Show>
         </div>
 
-        <div class="toolbar-meta-right">
-          <Show when={showRepositoryLink()}>
-            <VarroRepositoryLink />
-          </Show>
-
-          <Show when={props.activeTurnStartedAt !== null}>
+        <Show when={props.activeTurnStartedAt !== null}>
+          <div class="toolbar-turn-timer-slot">
             <ActiveTurnTimer
               startedAt={props.activeTurnStartedAt!}
               lastActivityAt={props.activeTurnLastActivityAt}
             />
+          </div>
+        </Show>
+
+        <div class="toolbar-meta-right">
+          <Show when={showRepositoryLink()}>
+            <VarroRepositoryLink />
           </Show>
 
           <Show when={props.activeLspNames.length > 0}>

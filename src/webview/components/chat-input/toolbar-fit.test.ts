@@ -8,6 +8,7 @@ import type { ToolbarCompactMode } from './toolbar-compact';
 function createHarness(options: {
   available: number;
   required: (mode: ToolbarCompactMode) => number;
+  isMicAvailable?: () => boolean;
 }) {
   const modes: ToolbarCompactMode[] = [];
   let currentMode: ToolbarCompactMode = 'full';
@@ -27,6 +28,7 @@ function createHarness(options: {
     getToolbar: () => toolbar,
     getLeftGroup: () => left,
     getRightGroup: () => right,
+    isMicAvailable: options.isMicAvailable ?? (() => true),
     setMode: (mode) => {
       currentMode = mode;
       modes.push(mode);
@@ -92,7 +94,7 @@ describe('createToolbarFitter', () => {
   });
 
   it('steps down one mode at a time until the toolbar stops overflowing', async () => {
-    // Each successive compact mode reclaims 40px; 'compact-agent' is the first that fits.
+    // Each successive compact mode reclaims 40px; 'compact-stop' is the first that fits.
     const widthByMode = new Map<ToolbarCompactMode, number>(
       TOOLBAR_COMPACT_MODES.map((mode, index) => [mode, 200 - index * 40])
     );
@@ -105,8 +107,8 @@ describe('createToolbarFitter', () => {
     runFrames();
     await settle();
 
-    expect(modes).toEqual(['full', 'compact-provider-limit', 'compact-stop', 'compact-agent']);
-    expect(getMode()).toBe('compact-agent');
+    expect(modes).toEqual(['full', 'hide-inactive-mic', 'compact-provider-limit', 'compact-stop']);
+    expect(getMode()).toBe('compact-stop');
   });
 
   it('stops at the tightest mode when nothing fits', async () => {
@@ -121,6 +123,41 @@ describe('createToolbarFitter', () => {
     // The walk must terminate rather than re-entering on the tightest mode.
     await settle();
     expect(modes).toEqual(TOOLBAR_COMPACT_MODES);
+  });
+
+  it('skips both mic width probes in either direction until dictation becomes available', async () => {
+    let micAvailable = false;
+    const measured: ToolbarCompactMode[] = [];
+    const { fitter, modes, setAvailable } = createHarness({
+      available: 10,
+      isMicAvailable: () => micAvailable,
+      required: (mode) => {
+        measured.push(mode);
+        return 200;
+      },
+    });
+    const withoutMic = TOOLBAR_COMPACT_MODES.filter(
+      (mode) => mode !== 'hide-mic' && mode !== 'hide-inactive-mic'
+    );
+
+    fitter.schedule();
+    runFrames();
+    await settle();
+    expect(measured).toEqual(withoutMic);
+    measured.length = 0;
+    setAvailable(300);
+    fitter.schedule();
+    runFrames();
+    await settle();
+    expect(measured).toEqual(withoutMic.toReversed());
+
+    modes.length = 0;
+    micAvailable = true;
+    setAvailable(10);
+    fitter.schedule({ contentChanged: true });
+    runFrames();
+    await settle();
+    expect(modes).toEqual(TOOLBAR_COMPACT_MODES.slice(1));
   });
 
   it('treats a one pixel overshoot as fitting', async () => {
@@ -147,6 +184,31 @@ describe('createToolbarFitter', () => {
 
     // 95 + 20 > 100 + 1, so the fitter has to compact at least once.
     expect(modes.length).toBeGreaterThan(1);
+  });
+
+  it('excludes the toolbar padding from the available width', async () => {
+    // SAFETY: The fixture provides the CSSStyleDeclaration fields read by this statement.
+    vi.stubGlobal(
+      'getComputedStyle',
+      () =>
+        ({
+          columnGap: '0px',
+          gap: '0px',
+          paddingLeft: '8px',
+          paddingRight: '8px',
+        }) as CSSStyleDeclaration
+    );
+    const { fitter, modes, getMode } = createHarness({
+      available: 100,
+      required: (mode) => (mode === 'full' ? 95 : 84),
+    });
+
+    fitter.schedule();
+    runFrames();
+    await settle();
+
+    expect(modes).toEqual(['full', 'hide-inactive-mic']);
+    expect(getMode()).toBe('hide-inactive-mic');
   });
 
   it('falls back to the shorthand gap when no column gap is set', async () => {
@@ -333,6 +395,7 @@ describe('createToolbarFitter', () => {
       getToolbar: () => undefined,
       getLeftGroup: () => undefined,
       getRightGroup: () => undefined,
+      isMicAvailable: () => false,
       setMode: (mode) => modes.push(mode),
     });
 

@@ -339,9 +339,12 @@ import {
   mergeCompleteTokenBreakdown,
 } from './chat-input/message-usage';
 import {
+  canToolbarModelEllipsize,
   filterCompactProviderLimitForModel,
   isToolbarControlCompacted,
   isToolbarControlHidden,
+  isToolbarInactiveMicHidden,
+  isToolbarProviderIconHidden,
   type ToolbarCompactMode,
   type ToolbarControl,
 } from './chat-input/toolbar-compact';
@@ -951,6 +954,9 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
   const [showLspPicker, setShowLspPicker] = createSignal(false);
   const [editSelectedModel, setEditSelectedModel] = createSignal<RalphSelectedModel | null>(null);
   const [editSelectedAgent, setEditSelectedAgent] = createSignal<string | null>(null);
+  // Set only when the user picks an agent while editing, not when the edit loads its own.
+  let pickedEditAgent: { messageId: string; originalAgent: string | null; agent: string } | null =
+    null;
   const [workspaceSendPending, setWorkspaceSendPending] = createSignal(false);
   const authoritativeQueuedSessionStatuses = new Map<
     string,
@@ -1295,10 +1301,12 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
   let sessionSearchTimer: ReturnType<typeof setTimeout> | null = null;
   let sessionSearchAbortController: AbortController | undefined;
   const pendingSessionReferenceIds = new Set<string>();
+  let micAvailable = false;
   const toolbarFitter = createToolbarFitter({
     getToolbar: () => toolbarRef,
     getLeftGroup: () => toolbarLeftRef,
     getRightGroup: () => toolbarRightRef,
+    isMicAvailable: () => micAvailable,
     setMode: setToolbarCompactMode,
   });
   let heldComposerSessionId: string | null = null;
@@ -3753,6 +3761,10 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
     const editing = composerEditingMessage();
     if (editing) {
       const selectedAgent = composerSelectedAgent() ?? undefined;
+      const submittedAgentPick =
+        pickedEditAgent?.messageId === editing.messageId && pickedEditAgent.agent === selectedAgent
+          ? pickedEditAgent
+          : null;
       const model = currentModel();
       const selectedModel =
         model.providerID && model.modelID
@@ -3824,7 +3836,13 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
         if (submittingEdit() === editing) setSubmittingEdit(null);
       }
       if (sent) {
-        if (selectedAgent) setSelectedAgent(selectedAgent, { sessionId: editing.sessionId });
+        if (selectedAgent) {
+          setSelectedAgent(selectedAgent, {
+            sessionId: editing.sessionId,
+            persistGlobal:
+              submittedAgentPick !== null && selectedAgent !== submittedAgentPick.originalAgent,
+          });
+        }
         if (selectedModel) {
           setSelectedModel(selectedModel, {
             sessionId: editing.sessionId,
@@ -3848,6 +3866,7 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
             selectedModel || null,
             selectedAgent ?? null
           );
+          pickedEditAgent = submittedAgentPick;
           if (previousDraft) setMessageEditDraftBackup(previousDraft);
         }
         setInputText(text);
@@ -5924,6 +5943,7 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
         activeEditMessageId = null;
         setEditSelectedModel(null);
         setEditSelectedAgent(null);
+        pickedEditAgent = null;
         return;
       }
       if (editing.sessionId !== sessionId) return;
@@ -6787,8 +6807,16 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
       nextAgent: agentName,
       currentModel: current,
     });
-    if (composerEditingMessage()) setEditSelectedAgent(agentName);
-    else setSelectedAgent(agentName, { sessionId });
+    const editing = composerEditingMessage();
+    if (editing) {
+      // A failed edit reopens with its submitted agent, but keeps the original for comparison.
+      const originalAgent =
+        pickedEditAgent?.messageId === editing.messageId
+          ? pickedEditAgent.originalAgent
+          : previousAgent;
+      setEditSelectedAgent(agentName);
+      pickedEditAgent = { messageId: editing.messageId, originalAgent, agent: agentName };
+    } else setSelectedAgent(agentName, { sessionId });
     // Like OpenCode, picking an agent also picks its model without making it the folder default.
     if (nextModel) void handleSelectedModelChange(nextModel, undefined, { fromAgent: true });
   }
@@ -7008,8 +7036,6 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
       : formatVariantLabel(variant);
   };
 
-  const modelCanEllipsize = () =>
-    !['full', 'compact-stop', 'compact-agent', 'compact-reasoning'].includes(toolbarCompactMode());
   const isToolbarControlVisible = (control: ToolbarControl) =>
     !isToolbarControlHidden(toolbarCompactMode(), control);
   const showStopButton = createMemo(
@@ -7834,7 +7860,12 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
               richEditorRef?.focus();
             }}
             remoteExtensionHost={isRemoteExtensionHost()}
-            onDictationAvailabilityChange={() => toolbarFitter.schedule({ contentChanged: true })}
+            inactiveMicHidden={isToolbarInactiveMicHidden(toolbarCompactMode())}
+            showMicControl={isToolbarControlVisible('mic')}
+            onDictationVisibilityChange={(available) => {
+              micAvailable = available;
+              toolbarFitter.schedule({ contentChanged: true });
+            }}
             onDictationActivationChange={setDictationRequested}
             toolbarRef={(el) => {
               toolbarRef = el;
@@ -7861,7 +7892,8 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
             showAgentControl={isToolbarControlVisible('agent')}
             currentModel={currentModel()}
             providers={state.providers}
-            modelCanEllipsize={modelCanEllipsize()}
+            modelCanEllipsize={canToolbarModelEllipsize(toolbarCompactMode())}
+            providerIconHidden={isToolbarProviderIconHidden(toolbarCompactMode())}
             queueOnly={queueOnlySelection()}
             showModelPicker={showModelPicker()}
             providerLimitBadges={currentProviderLimitBadges()}
@@ -7969,7 +8001,6 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
           showAgentPicker={showAgentPicker()}
           showAgentControl={isToolbarControlVisible('agent')}
           currentModel={currentModel()}
-          modelCanEllipsize={modelCanEllipsize()}
           providerLimitBadges={composerEditingMessage() ? [] : currentProviderLimitBadges()}
           providerLimitTitle={currentProviderLimitTitle()}
           providerLimit={showCurrentProviderLimit() ? currentCompactProviderLimit() : null}

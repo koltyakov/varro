@@ -3260,8 +3260,13 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       deriveSelectedModelFromSession(
         appStore.state.sessions.find((session) => session.id === sessionId)
       ),
-    resolveDefaultAgent: () =>
-      getDefaultPrimaryAgentName(appStore.state.agents, routingStore.getPersistedSelectedAgent()),
+    // The session is created from the composer, so its visible agent wins over the default.
+    resolveDefaultAgent: () => {
+      const { agents, selectedAgent } = appStore.state;
+      return agents.some((agent) => agent.name === selectedAgent)
+        ? selectedAgent
+        : getDefaultPrimaryAgentName(agents, routingStore.getPersistedSelectedAgent());
+    },
     setSelectedAgent: routingStore.setSelectedAgent,
     getInitialMcpNames: () => appStore.state.draftSelectedMcps,
     setSelectedMcpsForSession: routingStore.setSelectedMcpsForSession,

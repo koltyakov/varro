@@ -148,30 +148,99 @@ describe('startNewChatDraft', () => {
     expect(editingMessage()).toBeNull();
   });
 
-  it.each(['ask', 'plan', 'custom'])(
-    'remembers %s without changing the previous session',
-    (agent) => {
-      setState(
-        storePath('agents', [
-          { name: agent, mode: 'primary', builtIn: false, permission: {}, tools: {} },
-          { name: 'build', mode: 'primary', builtIn: true, permission: {}, tools: {} },
-        ])
-      );
-      flushSolid();
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      setSelectedAgent(agent, { sessionId: 'session-1' });
-      flushSolid();
+  it.each([
+    ['ask', 'build'],
+    ['plan', 'build'],
+    ['build', 'build'],
+    ['custom', 'custom'],
+  ])('after using %s starts in %s without changing the previous session', (agent, expected) => {
+    setState(
+      storePath('agents', [
+        { name: 'ask', mode: 'primary', builtIn: false, permission: {}, tools: {} },
+        { name: 'plan', mode: 'primary', builtIn: true, permission: {}, tools: {} },
+        { name: 'custom', mode: 'primary', builtIn: false, permission: {}, tools: {} },
+        { name: 'build', mode: 'primary', builtIn: true, permission: {}, tools: {} },
+      ])
+    );
+    flushSolid();
+    setState(storePath('activeSessionId', 'session-1'));
+    flushSolid();
+    setSelectedAgent(agent, { sessionId: 'session-1' });
+    flushSolid();
 
-      startNewChatDraft();
-      flushSolid();
+    startNewChatDraft();
+    flushSolid();
 
-      expect(state.activeSessionId).toBeNull();
-      expect(state.selectedAgent).toBe(agent);
-      expect(getSelectedAgentForSession('session-1')).toBe(agent);
-      expect(getPersistedSelectedAgent()).toBe(agent);
-    }
-  );
+    expect(state.activeSessionId).toBeNull();
+    expect(state.selectedAgent).toBe(expected);
+    expect(getSelectedAgentForSession('session-1')).toBe(agent);
+  });
+
+  it.each(['ask', 'plan'])('keeps a remembered custom agent after using %s', (agent) => {
+    setState(
+      storePath('agents', [
+        { name: agent, mode: 'primary', builtIn: false, permission: {}, tools: {} },
+        { name: 'build', mode: 'primary', builtIn: true, permission: {}, tools: {} },
+        { name: 'custom', mode: 'primary', builtIn: false, permission: {}, tools: {} },
+      ])
+    );
+    setSelectedAgent('custom');
+    setState(storePath('activeSessionId', 'session-1'));
+    flushSolid();
+    setSelectedAgent(agent, { sessionId: 'session-1' });
+    flushSolid();
+
+    startNewChatDraft();
+    flushSolid();
+
+    expect(state.selectedAgent).toBe('custom');
+    expect(getSelectedAgentForSession('session-1')).toBe(agent);
+  });
+
+  it('does not carry the Plan model into a new Build chat', () => {
+    const buildModel = { providerID: 'openai', modelID: 'gpt-5' };
+    const planModel = { providerID: 'openai', modelID: 'gpt-4o' };
+    const capabilities = { toolcall: true };
+    const cost = { input: 0, output: 0 };
+    setState(
+      storePath('providers', [
+        {
+          id: 'openai',
+          name: 'OpenAI',
+          source: 'api',
+          models: {
+            'gpt-5': { id: 'gpt-5', name: 'GPT-5', capabilities, cost },
+            'gpt-4o': { id: 'gpt-4o', name: 'GPT-4o', capabilities, cost },
+          },
+        },
+      ])
+    );
+    setState(
+      storePath('agents', [
+        { name: 'build', mode: 'primary', builtIn: true, permission: {}, tools: {} },
+        {
+          name: 'plan',
+          mode: 'primary',
+          builtIn: true,
+          permission: {},
+          tools: {},
+          model: planModel,
+        },
+      ])
+    );
+    setSelectedModel({ ...buildModel });
+    setState(storePath('activeSessionId', 'session-1'));
+    flushSolid();
+    setSelectedAgent('plan', { sessionId: 'session-1' });
+    setSelectedModel({ ...planModel }, { sessionId: 'session-1', persistGlobal: false });
+    flushSolid();
+
+    startNewChatDraft();
+    flushSolid();
+
+    expect(state.selectedAgent).toBe('build');
+    expect(state.selectedModel).toEqual(buildModel);
+  });
 
   it('restores the last explicit choice instead of a loaded session agent', () => {
     setState(
@@ -360,7 +429,7 @@ describe('startNewChatDraft', () => {
     expect(state.messagesLoading).toBe(false);
   });
 
-  it('focuses the composer and remembers the agent when reusing an untouched blank session', () => {
+  it('focuses the composer and resets Ask when reusing an untouched blank session', () => {
     setState(
       storePath('agents', [
         { name: 'ask', mode: 'primary', builtIn: false, permission: {}, tools: {} },
@@ -392,8 +461,8 @@ describe('startNewChatDraft', () => {
     flushSolid();
 
     expect(state.activeSessionId).toBe('session-1');
-    expect(state.selectedAgent).toBe('ask');
-    expect(getSelectedAgentForSession('session-1')).toBe('ask');
+    expect(state.selectedAgent).toBe('build');
+    expect(getSelectedAgentForSession('session-1')).toBe('build');
     expect(composerFocusKey()).toBe(previousFocusKey + 1);
   });
 

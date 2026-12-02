@@ -9,6 +9,7 @@ import {
 } from 'solid-js';
 import {
   connectionInitialized,
+  currentDraftKey,
   desktopSessionPaneSide,
   state,
   showSessionPicker,
@@ -39,7 +40,11 @@ import { normalizeSessionTitle } from '../../shared/session-title';
 import { ChatWorkspace } from './chat/ChatWorkspace';
 import { createProviderSetupPrompt } from './chat/provider-setup-prompt';
 import { ralphStore } from '../lib/stores/ralph-store';
-import { getDiscardableActiveBlankSessionId, startNewChatDraft } from '../lib/new-chat-draft';
+import {
+  getDiscardableActiveBlankSessionId,
+  startNewChatDraft,
+  restoreComposerSelectionForView,
+} from '../lib/new-chat-draft';
 import {
   shouldHideEmptySessionFromList,
   isEmptySession as isEmptySessionMetadata,
@@ -411,6 +416,30 @@ export function Chat() {
   );
   const shouldRenderWorkspace = () =>
     isEditorSurface || !showSessionPicker() || isDesktopSessionLayout();
+  // A resize covers the list composer without closing it. Keep its pick local to this draft.
+  let coveredListDraft: { key: string; sessionId: string; agent: string | null } | null = null;
+  createEffect(
+    shouldRenderWorkspace,
+    (renderWorkspace) =>
+      untrack(() => {
+        const sessionId = state.activeSessionId;
+        if (!sessionId) {
+          coveredListDraft = null;
+          return;
+        }
+        const key = currentDraftKey();
+        const draftAgent =
+          coveredListDraft?.key === key && coveredListDraft.sessionId === sessionId
+            ? coveredListDraft.agent
+            : null;
+        coveredListDraft =
+          renderWorkspace && showSessionPicker()
+            ? { key, sessionId, agent: state.selectedAgent }
+            : null;
+        restoreComposerSelectionForView(sessionId, !renderWorkspace, draftAgent);
+      }),
+    { defer: true }
+  );
   // Only the narrow sidebar shows the session list in place of the chat.
   const canShowSessionListView = () => !isEditorSurface && !isDesktopSessionLayout();
   const sessionHistoryView = createMemo((): SessionHistoryView => {
@@ -789,6 +818,7 @@ export function Chat() {
 
   createEffect(showSessionPicker, (show) => {
     if (!show) {
+      coveredListDraft = null;
       setSessionFilter(null);
       setSubagentParentId(null);
     }

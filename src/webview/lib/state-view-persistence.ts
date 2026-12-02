@@ -10,7 +10,11 @@ import {
   state,
 } from './app-state';
 import { resolveNewChatAgentModel } from './agent-model-selection';
-import { getSelectedModelForSession, setSelectedModel } from './state-model-selection';
+import {
+  canBeNewChatDefaultAgent,
+  getSelectedModelForSession,
+  setSelectedModel,
+} from './state-model-selection';
 import { STORAGE_KEYS, readStored, writeStored } from './state-storage';
 import {
   readStoredSelectedModelForWorkspace,
@@ -54,11 +58,13 @@ export function getEffectiveComposerSessionId(): string | null {
   return showSessionPicker() ? null : state.activeSessionId;
 }
 
-export function restoreSelectedModelForComposer(sessionId: string | null) {
+export function restoreSelectedModelForComposer(
+  sessionId: string | null,
+  newChatAgent = state.selectedAgent
+) {
   const model =
-    (sessionId
-      ? getSelectedModelForSession(sessionId)
-      : resolveNewChatAgentModel(state.selectedAgent)) ?? getPersistedSelectedModel();
+    (sessionId ? getSelectedModelForSession(sessionId) : resolveNewChatAgentModel(newChatAgent)) ??
+    getPersistedSelectedModel();
   setSelectedModel(model, { persistGlobal: false, composerSessionId: sessionId });
 }
 
@@ -124,7 +130,9 @@ export function getPersistedSelectedModel(): SelectedModel | null {
 }
 
 export function getPersistedSelectedAgent(): string | null {
-  return readStoredString(STORAGE_KEYS.selectedAgent);
+  const agent = readStoredString(STORAGE_KEYS.selectedAgent);
+  // Earlier versions also saved Ask and Plan.
+  return agent && canBeNewChatDefaultAgent(agent) ? agent : null;
 }
 
 export function getPersistedActiveSessionId(): string | null {

@@ -12,7 +12,12 @@ const REQUEST_TIMEOUT_MS = 25_000;
 export function DictationButton(props: {
   focusComposer: () => void;
   remote: boolean;
-  onAvailabilityChange?: () => void;
+  /** Hides the mic while its dictation app is not running. */
+  hideInactive?: boolean;
+  /** Hides the mic unless it is recording, so a recording can always be stopped. */
+  hideIdle?: boolean;
+  /** The mic may have appeared or disappeared, so the toolbar has to fit again. */
+  onVisibilityChange?: (available: boolean) => void;
   onActivationChange?: (requested: boolean) => void;
 }) {
   const [available, setAvailable] = createSignal(false);
@@ -38,10 +43,24 @@ export function DictationButton(props: {
         ? 'Click to finish dictation'
         : 'Click to dictate. Click again when done.';
 
-  function updateActivationRequested(requested: boolean) {
-    if (activationRequested() === requested) return;
-    setActivationRequested(requested);
-    props.onActivationChange?.(requested);
+  const visible = () => {
+    if (!available() || props.remote) return false;
+    if (activationRequested()) return true;
+    return !props.hideIdle && (running() || !props.hideInactive);
+  };
+
+  function updateStatus(nextAvailable: boolean, nextRunning: boolean, requested: boolean) {
+    const activationChanged = activationRequested() !== requested;
+    const needsFit =
+      nextAvailable !== available() ||
+      (nextAvailable && (nextRunning !== running() || (activationChanged && props.hideIdle)));
+    setAvailable(nextAvailable);
+    setRunning(nextRunning);
+    if (activationChanged) {
+      setActivationRequested(requested);
+      props.onActivationChange?.(requested);
+    }
+    if (needsFit) props.onVisibilityChange?.(nextAvailable);
   }
 
   function request(action: DictationAction) {
@@ -62,7 +81,7 @@ export function DictationButton(props: {
       pending = undefined;
       setBusy(false);
       if (action !== 'status') {
-        updateActivationRequested(false);
+        updateStatus(available(), running(), false);
         showSessionActionFeedback(
           `${providerName()} did not respond. Check its recording state before trying again.`,
           'warning'
@@ -81,7 +100,7 @@ export function DictationButton(props: {
       clearTimeout(timer);
       pending = undefined;
       setBusy(false);
-      updateActivationRequested(false);
+      updateStatus(available(), running(), false);
       if (action !== 'status')
         showSessionActionFeedback(`${providerName()} integration is unavailable.`, 'warning');
     }
@@ -109,11 +128,9 @@ export function DictationButton(props: {
     }
     if (revision !== undefined) lastRevision = revision;
     setProvider(message.payload.provider);
-    const availabilityChanged = available() !== message.payload.available;
-    setAvailable(message.payload.available);
-    if (availabilityChanged) props.onAvailabilityChange?.();
-    setRunning(message.payload.running);
-    updateActivationRequested(
+    updateStatus(
+      message.payload.available,
+      message.payload.running,
       message.payload.available && message.payload.running && message.payload.state === 'recording'
     );
     if (message.payload.state === 'idle' || message.payload.state === 'unknown')
@@ -136,7 +153,8 @@ export function DictationButton(props: {
     refreshTimer = setInterval(refresh, 30_000);
   });
   onCleanup(() => {
-    updateActivationRequested(false);
+    // The toolbar is going away too, so report the end of recording without refitting it.
+    if (activationRequested()) props.onActivationChange?.(false);
     unsubscribe();
     if (pending) clearTimeout(pending.timer);
     clearInterval(refreshTimer);
@@ -145,7 +163,7 @@ export function DictationButton(props: {
   });
 
   return (
-    <Show when={available() && !props.remote}>
+    <Show when={visible()}>
       <Tooltip content={tooltip()}>
         <button
           type="button"

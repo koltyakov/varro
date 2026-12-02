@@ -586,6 +586,8 @@ Global config refresh rechecks the fallback before reloading OpenCode. For exter
 
 Define primary agents in OpenCode configuration. Varro lists them in the agent picker and uses the selected agent for the main conversation.
 
+New chats start with the last agent you picked, or Build if there is none. Ask and Plan apply only to the chat where you pick them and are never remembered for new chats. Resending an edited message changes the agent for new chats only if you picked a different agent while editing.
+
 Varro automatically adds its read-only `Ask` primary agent to the managed OpenCode runtime. This does not modify `opencode.json`; if inherited, global, or project OpenCode configuration already defines an agent named `ask` (case-insensitive), Varro uses that definition instead.
 
 Runtime injection requires Varro to launch the server itself. If an OpenCode upgrade replaces a Varro-managed service without its runtime config, Varro detects the missing Ask agent and safely relaunches the owned server with that config. Startup restores it before publishing the agent catalog when the server is idle. Active sessions, pending questions, and pending approvals defer recovery until work finishes. User-defined Ask agents and caller-provided configuration are preserved; global and project config files are not modified.

@@ -5,6 +5,7 @@ import {
   currentDraftKey,
   finishNewChatDraft,
   getPersistedSelectedAgent,
+  getSelectedAgentForSession,
   readLatestDraftText,
   isSessionAwaitingInput,
   persistActiveSessionId,
@@ -16,6 +17,7 @@ import {
   setShowModelPicker,
   setShowModels,
   setState,
+  showSessionPicker,
   state,
   stopLoading,
 } from './state';
@@ -51,6 +53,28 @@ export function detachDiscardableActiveBlankSession(): string | false {
 }
 
 /**
+ * The list draft and the covered chat share the visible composer selection.
+ * A fresh list uses the default; an open list revealed by resizing keeps its pick.
+ */
+export function restoreComposerSelectionForView(
+  sessionId: string,
+  sessionListVisible: boolean,
+  draftAgent: string | null
+) {
+  if (!sessionListVisible) {
+    const sessionAgent = getSelectedAgentForSession(sessionId);
+    if (sessionAgent) setSelectedAgent(sessionAgent, { persistGlobal: false });
+    // Closing the picker already restores the destination model. Widening leaves it open.
+    if (showSessionPicker()) restoreSelectedModelForComposer(sessionId);
+    return;
+  }
+  const agent = getDefaultPrimaryAgentName(state.agents, draftAgent ?? getPersistedSelectedAgent());
+  if (!agent) return;
+  setSelectedAgent(agent, { persistGlobal: false });
+  restoreSelectedModelForComposer(null, agent);
+}
+
+/**
  * Switches the UI to a blank "New Chat" draft without creating a session on
  * the server; the session is created lazily when the first message is sent.
  * An untouched blank active session is reused instead of being abandoned.
@@ -80,12 +104,11 @@ export function startNewChatDraft() {
   stopLoading();
   setPersistentShowSessionPicker(false);
   finishNewChatDraft(sourceKey, craftedText);
-  setSelectedAgent(getDefaultPrimaryAgentName(state.agents, getPersistedSelectedAgent()), {
-    sessionId: blankSessionId || null,
-    persistGlobal: false,
-  });
+  const agent = getDefaultPrimaryAgentName(state.agents, getPersistedSelectedAgent());
+  setSelectedAgent(agent, { sessionId: blankSessionId || null, persistGlobal: false });
   // The new chat model follows the default agent, as in OpenCode.
-  restoreSelectedModelForComposer(null);
+  // Pass the agent because state still holds the previous one in this tick.
+  restoreSelectedModelForComposer(null, agent);
   requestComposerFocus();
 
   if (deferTranscriptClear) {

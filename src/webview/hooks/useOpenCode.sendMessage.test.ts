@@ -1011,15 +1011,18 @@ describe('sendMessage', () => {
   });
 
   it.each([
+    ['ask', 'ask'],
     ['plan', 'plan'],
     ['missing', 'build'],
-  ])('creates new sessions using persisted %s as %s', async (savedAgent, expectedAgent) => {
+  ])('creates new sessions from composer agent %s as %s', async (composerAgent, expectedAgent) => {
     const { stateModule, hookModule } = await loadModules();
     flushSolid();
 
-    stateModule.setState(storePath('agents', [primaryAgent('build'), primaryAgent('plan')]));
+    stateModule.setState(
+      storePath('agents', [primaryAgent('build'), primaryAgent('ask'), primaryAgent('plan')])
+    );
     flushSolid();
-    stateModule.setSelectedAgent(savedAgent);
+    stateModule.setSelectedAgent(composerAgent);
     flushSolid();
 
     clientMocks.sessionCreate.mockResolvedValue(session('session-2'));
@@ -1030,7 +1033,6 @@ describe('sendMessage', () => {
     expect(stateModule.state.activeSessionId).toBe('session-2');
     expect(stateModule.state.selectedAgent).toBe(expectedAgent);
     expect(stateModule.getSelectedAgentForSession('session-2')).toBe(expectedAgent);
-    expect(stateModule.getPersistedSelectedAgent()).toBe(savedAgent);
   });
 
   it('sends the first message of a new chat with the selected agent', async () => {
@@ -1573,7 +1575,7 @@ describe('sendMessage', () => {
     flushSolid();
     stateModule.setState(storePath('agents', [primaryAgent('build'), primaryAgent('plan')]));
     flushSolid();
-    stateModule.setSelectedAgent('plan');
+    stateModule.setSelectedAgent('custom');
     flushSolid();
     stateModule.setSelectedAgent('plan', { sessionId: 'session-1', persistGlobal: false });
     flushSolid();
@@ -1601,7 +1603,7 @@ describe('sendMessage', () => {
 
     expect(stateModule.state.selectedAgent).toBe('build');
     expect(stateModule.getSelectedAgentForSession('session-1')).toBe('build');
-    expect(stateModule.getPersistedSelectedAgent()).toBe('plan');
+    expect(stateModule.getPersistedSelectedAgent()).toBe('custom');
     expect(clientMocks.sessionSendAsync).toHaveBeenCalledWith(
       'session-1',
       {
