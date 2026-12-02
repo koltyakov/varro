@@ -2,7 +2,8 @@ import { createSignal, flush as flushSolid } from 'solid-js';
 import { render } from '@solidjs/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PromptCacheActivity } from './ContextPopup';
-import { PromptCacheWarning } from './PromptCacheWarning';
+import type { PromptCacheWarningInput } from './prompt-cache-warning';
+import { ProviderQuotaWarning } from './ProviderQuotaWarning';
 
 const THRESHOLD = 100_000;
 const LIFETIME = {
@@ -16,7 +17,25 @@ let container: HTMLDivElement;
 let cleanup: (() => void) | undefined;
 
 function warning() {
-  return container.querySelector('.chat-prompt-cache-warning');
+  return container.querySelector('.chat-quota-warning');
+}
+
+function PromptCacheWarning(props: PromptCacheWarningInput) {
+  return (
+    <ProviderQuotaWarning
+      limit={null}
+      modelID={null}
+      modelName=""
+      providerName=""
+      promptCache={{
+        sessionId: props.sessionId,
+        activity: props.activity,
+        contextTokens: props.contextTokens,
+        thresholdTokens: props.thresholdTokens,
+      }}
+      onRefresh={() => {}}
+    />
+  );
 }
 
 beforeEach(() => {
@@ -34,7 +53,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('PromptCacheWarning', () => {
+describe('prompt cache warning', () => {
   it('appears when a large idle session reaches the estimated expiry', async () => {
     cleanup = render(
       () => (

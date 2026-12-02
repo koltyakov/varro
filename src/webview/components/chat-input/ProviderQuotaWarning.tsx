@@ -1,5 +1,14 @@
 import { ariaBoolean } from '../../lib/aria';
-import { createEffect, createMemo, createSignal, onSettled, Show, untrack } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  Match,
+  onSettled,
+  Show,
+  Switch,
+  untrack,
+} from 'solid-js';
 import type { ProviderLimitStatus, ProviderLimitWindow } from '../../../shared/protocol';
 import { DEFAULT_RESET_WARNING_DAYS } from '../../../shared/provider-limit-config';
 import { useSecondClock } from '../../lib/clock';
@@ -9,11 +18,13 @@ import {
   getProviderLimitWindowRemainingPercent,
 } from '../../lib/format';
 import { STORAGE_KEYS } from '../../lib/state-storage';
+import { formatTokenCount } from '../../lib/message-metrics';
 import { formatDuration } from '../../lib/time-format';
 import { xmarkIcon } from '../../lib/ui-icons';
 import { UiIcon } from '../UiIcon';
 import { CodexLoginWarning } from './CodexLoginWarning';
 import { ProviderLimitPopup } from './ProviderLimitPopup';
+import { createPromptCacheWarning, type PromptCacheWarningInput } from './prompt-cache-warning';
 import {
   getLowQuotaWindows,
   isQuotaWarningDismissed,
@@ -23,6 +34,10 @@ import {
 
 const WARNING_ROTATION_MS = 15_000;
 
+/**
+ * Composer warnings in one row that rotates between an expired prompt cache, low quota windows and
+ * an expiring usage reset. The cache warning comes first because it concerns the next message.
+ */
 export function ProviderQuotaWarning(props: {
   limit: ProviderLimitStatus | null;
   modelID: string | null;
@@ -30,8 +45,11 @@ export function ProviderQuotaWarning(props: {
   providerName: string;
   forceShow?: boolean;
   resetWarningDays?: number;
+  promptCache?: PromptCacheWarningInput;
   onRefresh: () => void;
 }) {
+  const promptCache = createPromptCacheWarning(() => props.promptCache);
+  const cacheCount = createMemo(() => Number(promptCache.key() !== null));
   const lowWindows = createMemo(() =>
     getLowQuotaWindows(props.limit, props.modelID, props.modelName, props.forceShow)
   );
@@ -85,7 +103,7 @@ export function ProviderQuotaWarning(props: {
   );
   const resetExpiration = createMemo(() => expiringResets()[0]?.[0]);
   const warningCount = createMemo(
-    () => visibleWindows().length + Number(resetExpiration() !== undefined)
+    () => cacheCount() + visibleWindows().length + Number(resetExpiration() !== undefined)
   );
   const availableResets = createMemo(() => {
     const limit = props.limit;
@@ -93,11 +111,26 @@ export function ProviderQuotaWarning(props: {
   });
   const resetNoun = () => (availableResets() === 1 ? 'reset' : 'resets');
   const resetLabel = () => `${availableResets()} ${resetNoun()} available`;
+  const [warningIndex, setWarningIndex] = createSignal(0);
+  // Restart from the first warning when the set changes or another session's cache expires.
+  createEffect(
+    () => ({ count: warningCount(), cacheKey: promptCache.key() }),
+    ({ count }) => {
+      setWarningIndex(0);
+      if (count < 2) return;
+      const timer = window.setInterval(
+        () => setWarningIndex((index) => (index + 1) % count),
+        WARNING_ROTATION_MS
+      );
+      return () => window.clearInterval(timer);
+    }
+  );
+  const activeIsCache = createMemo(() => warningIndex() < cacheCount());
   const [showResetPopup, setShowResetPopup] = createSignal(false);
   let resetPopupAnchor: HTMLDivElement | undefined;
   let resetPopupButton: HTMLButtonElement | undefined;
   createEffect(
-    () => availableResets() === 0 || warningCount() === 0,
+    () => availableResets() === 0 || warningCount() === 0 || activeIsCache(),
     (empty) => {
       if (empty) setShowResetPopup(false);
     }
@@ -125,17 +158,7 @@ export function ProviderQuotaWarning(props: {
   const isCritical = createMemo(() =>
     visibleWindows().some((window) => getProviderLimitTone(props.limit, window) === 'error')
   );
-  const [warningIndex, setWarningIndex] = createSignal(0);
-  createEffect(warningCount, (count) => {
-    setWarningIndex(0);
-    if (count < 2) return;
-    const timer = window.setInterval(
-      () => setWarningIndex((index) => (index + 1) % count),
-      WARNING_ROTATION_MS
-    );
-    return () => window.clearInterval(timer);
-  });
-  const activeQuota = createMemo(() => visibleWindows()[warningIndex()]);
+  const activeQuota = createMemo(() => visibleWindows()[warningIndex() - cacheCount()]);
   const activeQuotaLabel = createMemo(() => {
     const quota = activeQuota();
     return quota ? formatQuotaWarning(quota) : '';
@@ -145,7 +168,18 @@ export function ProviderQuotaWarning(props: {
     const end = quota ? quota.resetAt : resetExpiration();
     return end == null ? '' : formatQuotaReset(end, now());
   });
+  const activeTitle = () => {
+    if (activeIsCache()) {
+      const activity = props.promptCache?.activity;
+      return `No request has used the prompt cache for over ${formatDuration(activity?.likelyMs)}, so the provider has likely dropped it. The next message re-sends the whole context at the uncached rate. This is an estimate: ${activity?.description ?? ''}`;
+    }
+    if (!activeQuota()) return `Reset expires in ${activeCountdown()}`;
+    return activeCountdown()
+      ? `${activeQuotaLabel()} · resets in ${activeCountdown()}`
+      : activeQuotaLabel();
+  };
   const activeIsCritical = createMemo(() => {
+    if (activeIsCache()) return false;
     const quota = activeQuota();
     return quota
       ? getProviderLimitTone(props.limit, quota) === 'error'
@@ -205,18 +239,8 @@ export function ProviderQuotaWarning(props: {
           class={['chat-quota-warning chat-provider-quota-warning', { error: activeIsCritical() }]}
         >
           <div class="chat-quota-warning-copy" role="status" aria-live="polite">
-            <div
-              class="chat-quota-warning-row"
-              title={
-                activeQuota()
-                  ? activeCountdown()
-                    ? `${activeQuotaLabel()} · resets in ${activeCountdown()}`
-                    : activeQuotaLabel()
-                  : `Reset expires in ${activeCountdown()}`
-              }
-            >
-              <Show
-                when={activeQuota()}
+            <div class="chat-quota-warning-row" title={activeTitle()}>
+              <Switch
                 fallback={
                   <span>
                     Reset expires in{' '}
@@ -224,15 +248,25 @@ export function ProviderQuotaWarning(props: {
                   </span>
                 }
               >
-                <span>{activeQuotaLabel()}</span>
-                <Show when={activeCountdown()}>
-                  <span class="chat-quota-warning-reset"> · resets in {activeCountdown()}</span>
-                </Show>
-              </Show>
+                <Match when={activeIsCache()}>
+                  <span>Prompt cache likely expired</span>
+                  <span class="chat-quota-warning-reset">
+                    {' '}
+                    · next message re-sends{' '}
+                    {formatTokenCount(props.promptCache?.contextTokens ?? 0)} tokens uncached
+                  </span>
+                </Match>
+                <Match when={activeQuota()}>
+                  <span>{activeQuotaLabel()}</span>
+                  <Show when={activeCountdown()}>
+                    <span class="chat-quota-warning-reset"> · resets in {activeCountdown()}</span>
+                  </Show>
+                </Match>
+              </Switch>
             </div>
           </div>
           <div class="chat-quota-warning-actions">
-            <Show when={availableResets() > 0}>
+            <Show when={availableResets() > 0 && !activeIsCache()}>
               <div ref={(el) => (resetPopupAnchor = el)} class="chat-quota-warning-resets">
                 <button
                   ref={(el) => (resetPopupButton = el)}
@@ -260,18 +294,25 @@ export function ProviderQuotaWarning(props: {
             <button
               type="button"
               class="chat-quota-warning-close"
-              aria-label={`Dismiss ${props.providerName} quota warning`}
+              aria-label={
+                activeIsCache()
+                  ? 'Dismiss prompt cache warning'
+                  : `Dismiss ${props.providerName} quota warning`
+              }
               title={
-                props.forceShow
-                  ? 'Dismiss debug preview'
-                  : expiringResets().length > 0
-                    ? 'Snooze reset reminders until the next milestone and dismiss current quota warnings'
-                    : isCritical()
-                      ? 'Dismiss until quota resets (1 hour if unknown)'
-                      : 'Dismiss until quota becomes critical or resets (1 hour if reset unknown)'
+                activeIsCache()
+                  ? 'Dismiss until the cache is used again'
+                  : props.forceShow
+                    ? 'Dismiss debug preview'
+                    : expiringResets().length > 0
+                      ? 'Snooze reset reminders until the next milestone and dismiss current quota warnings'
+                      : isCritical()
+                        ? 'Dismiss until quota resets (1 hour if unknown)'
+                        : 'Dismiss until quota becomes critical or resets (1 hour if reset unknown)'
               }
               onClick={() => {
-                if (props.forceShow) setDebugDismissed(true);
+                if (activeIsCache()) promptCache.dismiss();
+                else if (props.forceShow) setDebugDismissed(true);
                 else {
                   const providerID = props.limit!.providerID;
                   const windows = visibleWindows();

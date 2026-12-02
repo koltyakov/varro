@@ -3,6 +3,7 @@ import { render } from '@solidjs/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderLimitStatus, ProviderLimitWindow } from '../../../shared/protocol';
 import { STORAGE_KEYS, writeStored } from '../../lib/state-storage';
+import type { PromptCacheWarningInput } from './prompt-cache-warning';
 import { ProviderQuotaWarning } from './ProviderQuotaWarning';
 import {
   getLowQuotaWindows,
@@ -60,11 +61,31 @@ afterEach(() => {
   flushSolid();
 });
 
-function mount(initial: ProviderLimitStatus, modelID = 'gpt-6') {
+function expiredCache(sessionId: string): PromptCacheWarningInput {
+  return {
+    sessionId,
+    activity: {
+      lastUsedAt: NOW - HOUR,
+      inUse: false,
+      ttlMs: 5 * 60_000,
+      likelyMs: 5 * 60_000,
+      description: 'Claude keeps the cache 5 min.',
+    },
+    contextTokens: 440_400,
+    thresholdTokens: 300_000,
+  };
+}
+
+function mount(
+  initial: ProviderLimitStatus,
+  modelID = 'gpt-6',
+  initialCache?: PromptCacheWarningInput
+) {
   const [limit, setLimit] = createSignal<ProviderLimitStatus | null>(initial);
   const [model, setModel] = createSignal(modelID);
   const [forceShow, setForceShow] = createSignal(false);
   const [resetWarningDays, setResetWarningDays] = createSignal<number>();
+  const [promptCache, setPromptCache] = createSignal(initialCache);
   const onRefresh = vi.fn();
   const mountBanner = () => {
     dispose = render(
@@ -76,6 +97,7 @@ function mount(initial: ProviderLimitStatus, modelID = 'gpt-6') {
           providerName={limit()?.providerID ?? ''}
           forceShow={forceShow()}
           resetWarningDays={resetWarningDays()}
+          promptCache={promptCache()}
           onRefresh={onRefresh}
         />
       ),
@@ -88,6 +110,7 @@ function mount(initial: ProviderLimitStatus, modelID = 'gpt-6') {
     setModel,
     setForceShow,
     setResetWarningDays,
+    setPromptCache,
     onRefresh,
     remount: () => {
       dispose?.();
@@ -308,6 +331,70 @@ describe('ProviderQuotaWarning', () => {
     flushSolid();
     expect(banner()?.textContent).toContain('weekly: 0% left');
     expect(banner()?.classList.contains('error')).toBe(true);
+  });
+
+  it('shows an expired prompt cache first, then rotates it with quota warnings', () => {
+    const { remount } = mount(
+      {
+        ...snapshot([quota('weekly', 17)]),
+        usageLimitResets: { availableCount: 1, credits: null },
+      },
+      'gpt-6',
+      expiredCache('ses_rotate')
+    );
+    flushSolid();
+    const resetsButton = () => container.querySelector('.chat-quota-warning-usage');
+    expect(container.querySelectorAll('.chat-quota-warning')).toHaveLength(1);
+    expect(banner()?.textContent).toContain(
+      'Prompt cache likely expired · next message re-sends 440.4K tokens uncached'
+    );
+    expect(banner()?.textContent).not.toContain('weekly:');
+    expect(resetsButton()).toBeNull();
+    vi.advanceTimersByTime(15_000);
+    flushSolid();
+    expect(banner()?.textContent).toContain('weekly: 17% left');
+    expect(banner()?.textContent).not.toContain('Prompt cache');
+    expect(resetsButton()).not.toBeNull();
+    vi.advanceTimersByTime(15_000);
+    flushSolid();
+    expect(banner()?.textContent).toContain('Prompt cache likely expired');
+
+    vi.advanceTimersByTime(15_000);
+    flushSolid();
+    remount();
+    expect(banner()?.textContent).toContain('Prompt cache likely expired');
+  });
+
+  it('dismisses only the prompt cache warning from its phase', () => {
+    mount(snapshot([quota('weekly', 17)]), 'gpt-6', expiredCache('ses_dismiss_phase'));
+    flushSolid();
+    const close = container.querySelector('.chat-quota-warning-close');
+    expect(close?.getAttribute('aria-label')).toBe('Dismiss prompt cache warning');
+    dismiss();
+    expect(container.querySelectorAll('.chat-quota-warning')).toHaveLength(1);
+    expect(banner()?.textContent).toContain('weekly: 17% left');
+    expect(quotaWarningDismissals.read()).toEqual([]);
+    vi.advanceTimersByTime(30_000);
+    flushSolid();
+    expect(banner()?.textContent).not.toContain('Prompt cache');
+  });
+
+  it('restarts the rotation with the cache warning for another session', () => {
+    const { setPromptCache } = mount(
+      snapshot([quota('weekly', 17), quota('five_hour', 20)]),
+      'gpt-6',
+      expiredCache('ses_first')
+    );
+    flushSolid();
+    vi.advanceTimersByTime(15_000);
+    flushSolid();
+    expect(banner()?.textContent).toContain('weekly: 17% left');
+    setPromptCache(expiredCache('ses_second'));
+    flushSolid();
+    expect(banner()?.textContent).toContain('Prompt cache likely expired');
+    setPromptCache(undefined);
+    flushSolid();
+    expect(banner()?.textContent).toContain('weekly: 17% left');
   });
 
   it.each([

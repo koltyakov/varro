@@ -299,7 +299,6 @@ import { SessionRewindRow } from './chat-input/SessionRewindRow';
 import { captureSessionStatusSnapshotTime, sessionStore } from '../lib/stores/session-store';
 import { hasUserMessageContent, parseUserMessageContent } from './message/UserMessageContent';
 import { UsageLimitBanner } from './chat-input/UsageLimitBanner';
-import { PromptCacheWarning } from './chat-input/PromptCacheWarning';
 import { ProviderQuotaWarning } from './chat-input/ProviderQuotaWarning';
 import {
   combineContextCharacters,
@@ -7431,12 +7430,6 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
       </Show>
 
       <Show when={!hasExpandedDiffOverlay() && !visibleUsageLimit() && !composerEditingMessage()}>
-        <PromptCacheWarning
-          sessionId={composerSessionId()}
-          activity={promptCacheActivity()}
-          contextTokens={contextUsage()?.used ?? 0}
-          thresholdTokens={state.promptCacheWarningTokens}
-        />
         <ProviderQuotaWarning
           limit={currentProviderLimit()}
           forceShow={state.debugShowQuotaWarning}
@@ -7444,6 +7437,12 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
           modelID={currentModel().modelID}
           modelName={currentModel().modelName}
           providerName={currentModel().providerName}
+          promptCache={{
+            sessionId: composerSessionId(),
+            activity: promptCacheActivity(),
+            contextTokens: contextUsage()?.used ?? 0,
+            thresholdTokens: state.promptCacheWarningTokens,
+          }}
           onRefresh={() => {
             const model = currentModel();
             if (model.providerID) void refreshProviderLimit(model.providerID, model.modelID);
