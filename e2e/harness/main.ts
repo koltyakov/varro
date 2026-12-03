@@ -1,5 +1,6 @@
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/no-runtime-typeof, anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type -- This E2E harness decodes and synthesizes extension-host protocol payloads at the browser boundary. */
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: Harness assertions bridge controlled scenario fixtures and browser globals to their protocol-owned shapes. */
+import packageJson from '../../package.json';
 import type {
   EditorContext,
   InitialWebviewState,
@@ -7107,6 +7108,13 @@ function setUpHarness() {
   if (shouldResetStorage) {
     window.sessionStorage.removeItem(PERSISTED_MESSAGE_STATE_KEY);
     window.localStorage.clear();
+    // Fixtures default to V1, so hide its upgrade recommendation unless a spec asks for it.
+    if (new URLSearchParams(window.location.search).get('v1Migration') !== '1') {
+      window.localStorage.setItem(
+        'varro.v1MigrationWarningDismissal',
+        JSON.stringify(packageJson.version.split('.').slice(0, 2).join('.'))
+      );
+    }
     if (scenarioState.persistedActiveSessionId && !scenarioState.storedState.lastOpenedView) {
       persistRecentSessionView(scenarioState);
     }

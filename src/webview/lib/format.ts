@@ -226,7 +226,7 @@ export function getProviderLimitCompactBadges(
           })
           .slice(0, fallbackCount);
 
-  const badges = visible.flatMap((window) => {
+  return visible.flatMap((window) => {
     const value = formatProviderLimitCompact(limit, window);
     if (!value) return [];
     const prefix = formatProviderLimitCompactPrefix(limit, window);
@@ -237,8 +237,10 @@ export function getProviderLimitCompactBadges(
       },
     ];
   });
-  if (limit.stale) badges.push({ label: 'Stale', tone: 'warning' });
-  return badges;
+}
+
+export function isProviderLimitStale(limit: ProviderLimitStatus | null | undefined) {
+  return limit?.status === 'available' && limit.stale === true;
 }
 
 function formatRemainingPercent(value: number) {

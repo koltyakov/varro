@@ -622,6 +622,11 @@
   white-space: nowrap;
 }
 
+.ralph-dashboard-provider-limits-stale {
+  margin-right: 2px;
+  color: color-mix(in srgb, var(--color-vscode-warning) 75%, transparent);
+}
+
 .ralph-dashboard-provider-limits-label {
   color: inherit;
 }

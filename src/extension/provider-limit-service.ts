@@ -4,10 +4,16 @@ import * as fs from 'fs/promises';
 import { createHash } from 'crypto';
 import type { ProviderLimitStatus, ProviderLimitUpdate, ServerStatus } from '../shared/protocol';
 import { PROVIDER_LIMIT_STALE_RETENTION_MS } from '../shared/provider-limit-config';
-import { LAST_SUCCESSFUL_QUOTA_SNAPSHOT_NOTE } from '../shared/provider-limit-summary';
+import {
+  getProviderLimitRetentionMs,
+  getRetainedProviderLimit,
+  isZaiProvider,
+  LAST_SUCCESSFUL_QUOTA_SNAPSHOT_NOTE,
+} from '../shared/provider-limit-summary';
 import { asRecord } from '../shared/type-utils';
 import { withStartupDeadline } from '../shared/startup';
 import { fetchProviderLimitFromAdapter } from './provider-limits';
+import { resolveZaiAuthToken } from './provider-limits/adapters/zai';
 import { ProviderQuotaCoordinator } from './provider-quota-coordinator';
 import { readOpenCodeV2AuthStore } from './provider-v2-auth-store';
 import { projectOpenCodeUsageLimits } from './opencode-usage-limits';
@@ -21,6 +27,18 @@ import {
   type ProviderMetadata,
 } from './util/provider-limit';
 
+type LastKnownGood = { status: AvailableProviderLimitStatus; credentialFingerprint?: string };
+
+/**
+ * Z.ai quotas belong to the account, not to a model, workspace, or server run. Snapshots are keyed
+ * by the polled credential, so they stay valid when those change and caches are cleared.
+ */
+class ZaiAccountState {
+  readonly snapshots = new Map<string, LastKnownGood>();
+  /** The last catalog entry and verified credential per directory and provider. */
+  readonly providers = new Map<string, { provider: ProviderMetadata; fingerprint?: string }>();
+}
+
 export class ProviderLimitService {
   private static readonly PROVIDER_LIMIT_CACHE_TTL_MS = {
     available: 30_000,
@@ -31,6 +49,10 @@ export class ProviderLimitService {
   private static readonly MAX_RATE_LIMIT_ERROR_CACHE_TTL_MS = 60 * 60_000;
   private static readonly AUTH_FAILURE_BACKOFF_MS = 5 * 60_000;
   private static readonly MAX_AUTH_FAILURE_BACKOFF_MS = 60 * 60_000;
+  // Z.ai also rejects and throttles valid credentials briefly, so it must be asked again soon.
+  private static readonly ZAI_INITIAL_BACKOFF_MS = 60_000;
+  private static readonly ZAI_MAX_BACKOFF_MS = 5 * 60_000;
+  private static readonly ZAI_CATALOG_TIMEOUT_MS = 1_500;
   private static readonly PROVIDER_LIMIT_TIMEOUT_MS = 12_000;
   private static readonly CACHE_TTL_MS = 60_000;
 
@@ -42,10 +64,7 @@ export class ProviderLimitService {
     string,
     { credentialFingerprint: string; note: string; retryAt: number; backoffMs: number }
   >();
-  private readonly providerLastKnownGoodCache = new Map<
-    string,
-    { status: AvailableProviderLimitStatus; credentialFingerprint?: string }
-  >();
+  private readonly providerLastKnownGoodCache = new Map<string, LastKnownGood>();
   private readonly providerRateLimitBackoff = new Map<string, number>();
   private providerMetadataPromise: Promise<ProviderMetadata[]> | null = null;
   private providerMetadataFetchedAt = 0;
@@ -62,7 +81,8 @@ export class ProviderLimitService {
       Partial<Pick<OpenCodeServer, 'apiVersion' | 'url' | 'isAttachOnly'>>,
     private readonly coordinator = new ProviderQuotaCoordinator(),
     private readonly directory?: string,
-    private readonly onUpdate?: (update: ProviderLimitUpdate) => void
+    private readonly onUpdate?: (update: ProviderLimitUpdate) => void,
+    private readonly zaiAccount = new ZaiAccountState()
   ) {}
 
   clearCache() {
@@ -105,7 +125,13 @@ export class ProviderLimitService {
     if (directory && directory !== this.directory) {
       let service = this.workspaceServices.get(directory);
       if (!service) {
-        service = new ProviderLimitService(this.server, this.coordinator, directory, this.onUpdate);
+        service = new ProviderLimitService(
+          this.server,
+          this.coordinator,
+          directory,
+          this.onUpdate,
+          this.zaiAccount
+        );
         this.workspaceServices.set(directory, service);
       }
       return service.get(providerID, modelID);
@@ -139,7 +165,7 @@ export class ProviderLimitService {
           checkedAt: Date.now(),
           note: `Provider quota lookup failed: ${error instanceof Error ? error.message : String(error)}`,
         },
-        resolvedCredentialFingerprint
+        resolvedCredentialFingerprint ?? this.getLastZaiFingerprint(providerID)
       )
     );
     const promise = loadPromise
@@ -153,7 +179,7 @@ export class ProviderLimitService {
         if (result.status.status === 'available' && result.ttlStatus.status === 'error') {
           cachedEntry.expiresAt = Math.min(
             cachedEntry.expiresAt,
-            result.status.checkedAt + PROVIDER_LIMIT_STALE_RETENTION_MS
+            result.status.checkedAt + getProviderLimitRetentionMs(providerID)
           );
         }
         if (
@@ -171,13 +197,13 @@ export class ProviderLimitService {
           const authFailure = this.providerAuthFailureCache.get(providerID);
           status = {
             ...status,
-            retryAt: isAuthFailureProviderStatus(status)
+            retryAt: isAuthFailureProviderStatus(result.ttlStatus)
               ? (authFailure?.retryAt ?? retryAt)
               : retryAt,
           };
         }
         if (result.rememberLastKnownGood && status.status === 'available') {
-          this.providerLastKnownGoodCache.set(cacheKey, {
+          this.rememberLastKnownGood(cacheKey, {
             status,
             credentialFingerprint: result.credentialFingerprint,
           });
@@ -213,7 +239,12 @@ export class ProviderLimitService {
 
     const previousBackoff = this.providerRateLimitBackoff.get(cacheKey);
     const nextBackoff = previousBackoff
-      ? Math.min(previousBackoff * 2, ProviderLimitService.MAX_RATE_LIMIT_ERROR_CACHE_TTL_MS)
+      ? Math.min(
+          previousBackoff * 2,
+          isZaiProvider(status.providerID)
+            ? ProviderLimitService.ZAI_MAX_BACKOFF_MS
+            : ProviderLimitService.MAX_RATE_LIMIT_ERROR_CACHE_TTL_MS
+        )
       : ProviderLimitService.RATE_LIMIT_ERROR_CACHE_TTL_MS;
     this.providerRateLimitBackoff.set(cacheKey, nextBackoff);
     return nextBackoff;
@@ -225,11 +256,62 @@ export class ProviderLimitService {
         this.providerLastKnownGoodCache.delete(key);
       }
     }
+    for (const [key, { status }] of this.zaiAccount.snapshots) {
+      if (!getRetainedProviderLimit(status, now)) this.zaiAccount.snapshots.delete(key);
+    }
     for (const [key, entry] of this.providerLimitCache.entries()) {
       if (entry.expiresAt <= now) {
         this.providerLimitCache.delete(key);
       }
     }
+  }
+
+  private rememberLastKnownGood(cacheKey: string, snapshot: LastKnownGood) {
+    const { providerID, checkedAt } = snapshot.status;
+    if (!isZaiProvider(providerID)) {
+      this.providerLastKnownGoodCache.set(cacheKey, snapshot);
+      return;
+    }
+    const fingerprint = snapshot.credentialFingerprint;
+    if (!fingerprint) return;
+    // Models poll separately, so an older poll can finish last.
+    const previous = this.zaiAccount.snapshots.get(fingerprint);
+    if (previous && previous.status.checkedAt > checkedAt) return;
+    this.zaiAccount.snapshots.set(fingerprint, snapshot);
+  }
+
+  private getZaiProviderKey(providerID: string) {
+    return JSON.stringify([this.directory ?? null, providerID]);
+  }
+
+  private getLastZaiFingerprint(providerID: string) {
+    return this.zaiAccount.providers.get(this.getZaiProviderKey(providerID))?.fingerprint;
+  }
+
+  /** Quota polls need only credentials, so a stalled OpenCode catalog must not stop them. */
+  private async getZaiProviders(providerID: string, signal: AbortSignal) {
+    const key = this.getZaiProviderKey(providerID);
+    const known = this.zaiAccount.providers.get(key);
+    let providers: ProviderMetadata[];
+    try {
+      providers = known
+        ? await withStartupDeadline(
+            (catalogSignal) => this.getProviderMetadata(true, catalogSignal),
+            ProviderLimitService.ZAI_CATALOG_TIMEOUT_MS,
+            'Provider catalog',
+            signal
+          )
+        : await this.getProviderMetadata(true, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!known) throw error;
+      return [known.provider];
+    }
+    signal.throwIfAborted();
+    const provider = providers.find((item) => item.id === providerID);
+    if (provider) this.zaiAccount.providers.set(key, { ...known, provider });
+    else this.zaiAccount.providers.delete(key);
+    return providers;
   }
 
   private async load(
@@ -270,10 +352,9 @@ export class ProviderLimitService {
       'varro-claude',
     ].includes(providerID);
     try {
-      providers = await this.getProviderMetadata(
-        canCoordinate || isZaiProvider(providerID),
-        signal
-      );
+      providers = isZaiProvider(providerID)
+        ? await this.getZaiProviders(providerID, signal)
+        : await this.getProviderMetadata(canCoordinate, signal);
       signal.throwIfAborted();
     } catch (err) {
       signal.throwIfAborted();
@@ -365,14 +446,17 @@ export class ProviderLimitService {
       signal.throwIfAborted();
     } catch {
       signal.throwIfAborted();
-      return createProviderLimitLoadResult({
+      const status: ProviderLimitStatus = {
         providerID,
         modelID,
         status: 'error',
         source: 'provider',
         checkedAt,
         note: 'Failed to read active OpenCode provider credentials',
-      });
+      };
+      return isZaiProvider(providerID)
+        ? this.withLastKnownGoodFallback(cacheKey, status, this.getLastZaiFingerprint(providerID))
+        : createProviderLimitLoadResult(status);
     }
     if (attachedOpenAI && authStore.openai?.type !== 'oauth') {
       return createProviderLimitLoadResult({
@@ -384,8 +468,16 @@ export class ProviderLimitService {
         note: 'OpenAI subscription limits require an active Codex OAuth connection on the OpenCode server.',
       });
     }
-    const credentialFingerprint = getProviderCredentialFingerprint(provider, authStore);
+    const credentialFingerprint = isZaiProvider(providerID)
+      ? getZaiCredentialFingerprint(provider, authStore)
+      : getProviderCredentialFingerprint(provider, authStore);
     onIdentityResolved(credentialFingerprint);
+    if (isZaiProvider(providerID)) {
+      this.zaiAccount.providers.set(this.getZaiProviderKey(providerID), {
+        provider,
+        fingerprint: credentialFingerprint,
+      });
+    }
     if (!canCoordinate && cachedAuthFailure) {
       if (
         cachedAuthFailure.credentialFingerprint === credentialFingerprint &&
@@ -399,6 +491,7 @@ export class ProviderLimitService {
         );
         if (isZaiProvider(providerID)) {
           status.failureKind = 'authentication';
+          return this.withLastKnownGoodFallback(cacheKey, status, credentialFingerprint);
         }
         return createProviderLimitLoadResult(status);
       }
@@ -518,31 +611,35 @@ export class ProviderLimitService {
         currentAuthFailure !== cachedAuthFailure &&
         currentAuthFailure.credentialFingerprint === credentialFingerprint
       ) {
-        return createProviderLimitLoadResult({
-          ...unsupportedProviderStatus(provider.id, modelID, checkedAt, currentAuthFailure.note),
-          failureKind: 'authentication',
-          retryAt: currentAuthFailure.retryAt,
-        });
+        return this.withLastKnownGoodFallback(
+          cacheKey,
+          {
+            ...unsupportedProviderStatus(provider.id, modelID, checkedAt, currentAuthFailure.note),
+            failureKind: 'authentication',
+            retryAt: currentAuthFailure.retryAt,
+          },
+          credentialFingerprint
+        );
       }
       if (isAuthFailureProviderStatus(providerLimit)) {
         if (isZaiProvider(providerID)) {
           providerLimit = { ...providerLimit, failureKind: 'authentication' };
-          for (const key of this.providerLastKnownGoodCache.keys()) {
-            if (key.startsWith(`${providerID}:`)) this.providerLastKnownGoodCache.delete(key);
-          }
           for (const key of this.providerLimitCache.keys()) {
             if (key !== cacheKey && key.startsWith(`${providerID}:`)) {
               this.providerLimitCache.delete(key);
             }
           }
         }
+        const [initialBackoffMs, maxBackoffMs] = isZaiProvider(providerID)
+          ? [ProviderLimitService.ZAI_INITIAL_BACKOFF_MS, ProviderLimitService.ZAI_MAX_BACKOFF_MS]
+          : [
+              ProviderLimitService.AUTH_FAILURE_BACKOFF_MS,
+              ProviderLimitService.MAX_AUTH_FAILURE_BACKOFF_MS,
+            ];
         const backoffMs =
           currentAuthFailure?.credentialFingerprint === credentialFingerprint
-            ? Math.min(
-                currentAuthFailure.backoffMs * 2,
-                ProviderLimitService.MAX_AUTH_FAILURE_BACKOFF_MS
-              )
-            : ProviderLimitService.AUTH_FAILURE_BACKOFF_MS;
+            ? Math.min(currentAuthFailure.backoffMs * 2, maxBackoffMs)
+            : initialBackoffMs;
         this.providerAuthFailureCache.set(provider.id, {
           credentialFingerprint,
           note: providerLimit.note,
@@ -594,7 +691,10 @@ export class ProviderLimitService {
     status: ProviderLimitStatus,
     credentialFingerprint?: string
   ): ProviderLimitLoadResult {
-    const previous = this.providerLastKnownGoodCache.get(cacheKey);
+    const zai = isZaiProvider(status.providerID);
+    const previous = zai
+      ? this.zaiAccount.snapshots.get(credentialFingerprint ?? '')
+      : this.providerLastKnownGoodCache.get(cacheKey);
     const resets = previous?.status.usageLimitResets;
     const resetCheckedAt = resets?.checkedAt ?? previous?.status.checkedAt;
     const retainedResets =
@@ -616,25 +716,28 @@ export class ProviderLimitService {
       }
       return { ...createProviderLimitLoadResult(status, true), credentialFingerprint };
     }
-    if (status.status !== 'error' || status.source !== 'provider') {
+    if (
+      (status.status !== 'error' || status.source !== 'provider') &&
+      !(zai && isAuthFailureProviderStatus(status))
+    ) {
       return createProviderLimitLoadResult(status);
     }
 
-    const lastKnownGood = previous?.status;
+    let lastKnownGood = previous?.status;
+    if (lastKnownGood && zai)
+      lastKnownGood = getRetainedProviderLimit(lastKnownGood, Date.now()) ?? undefined;
     if (
       !lastKnownGood ||
-      Date.now() - lastKnownGood.checkedAt >= PROVIDER_LIMIT_STALE_RETENTION_MS ||
-      (isZaiProvider(status.providerID) &&
-        (credentialFingerprint === undefined ||
-          credentialFingerprint !== previous?.credentialFingerprint))
+      Date.now() - lastKnownGood.checkedAt >= getProviderLimitRetentionMs(status.providerID)
     )
       return createProviderLimitLoadResult(status);
 
     const fallback = {
       ...lastKnownGood,
+      modelID: status.modelID,
       note: formatLastKnownGoodNote(lastKnownGood.note, status.note),
     };
-    if (isZaiProvider(status.providerID)) fallback.stale = true;
+    if (zai) fallback.stale = true;
     if (retainedResets) fallback.usageLimitResets = retainedResets;
     else delete fallback.usageLimitResets;
     return {
@@ -798,10 +901,6 @@ function isAuthFailureProviderStatus(
   );
 }
 
-function isZaiProvider(providerID: string) {
-  return providerID === 'zai' || providerID === 'zai-coding-plan';
-}
-
 function unsupportedProviderStatus(
   providerID: string,
   modelID: string | null,
@@ -853,6 +952,17 @@ function getProviderCredentialFingerprint(
     authStore: JSON.parse(serializeProviderAuthStore(authStore)) as unknown,
     apiKey: fingerprintSecret(getProviderApiKey(provider)),
   });
+}
+
+/** Only the polled token matters. Other providers rotating theirs must not discard Z.ai quotas. */
+function getZaiCredentialFingerprint(
+  provider: ProviderMetadata,
+  authStore: Record<string, ProviderAuthRecord>
+) {
+  return JSON.stringify([
+    provider.id,
+    fingerprintSecret(resolveZaiAuthToken(provider, authStore) ?? ''),
+  ]);
 }
 
 function fingerprintSecret(value: string) {

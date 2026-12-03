@@ -3449,7 +3449,10 @@ describe('ChatInput', () => {
           note: 'Z.ai quota endpoint returned invalid quota data',
         },
       });
-      expect(container?.querySelector('.toolbar-limit-chip')?.textContent).toContain('Stale');
+      const staleChip = container?.querySelector('.toolbar-limit-chip');
+      expect(staleChip?.firstElementChild?.classList).toContain('toolbar-limit-chip-stale');
+      expect(staleChip?.textContent).not.toContain('Stale');
+      expect(staleChip?.getAttribute('aria-label')).toContain('Quota data is stale');
       expect(container?.querySelector('.provider-limit-popup')?.textContent).toContain(
         'Quota data is stale'
       );
@@ -3474,7 +3477,7 @@ describe('ChatInput', () => {
       expect(container?.querySelector('.toolbar-limit-chip')?.textContent).not.toContain(
         'Unavailable'
       );
-      expect(container?.querySelector('.toolbar-limit-chip')?.textContent).not.toContain('Stale');
+      expect(container?.querySelector('.toolbar-limit-chip-stale')).toBeNull();
       expect(container?.querySelector('.toolbar-limit-chip')?.getAttribute('aria-expanded')).toBe(
         'false'
       );
@@ -11310,6 +11313,25 @@ describe('ChatInput', () => {
     expect(sendMessageMock).not.toHaveBeenCalled();
     expect(abortSessionMock).not.toHaveBeenCalled();
     expect(runSlashCommandByNameMock).not.toHaveBeenCalled();
+  });
+
+  it('recommends OpenCode v2 above the composer only for a connected v1 server', async () => {
+    const recommendation = () => container?.querySelector('.chat-provider-quota-warning');
+    setStateAndFlush('serverStatus', {
+      state: 'running',
+      url: 'http://localhost:4096',
+      apiVersion: 1,
+    });
+    renderChatInput();
+    await settle();
+    expect(recommendation()?.textContent).toContain('Update to OpenCode v2');
+    setStateAndFlush('serverStatus', {
+      state: 'running',
+      url: 'http://localhost:4096',
+      apiVersion: 2,
+    });
+    await settle();
+    expect(recommendation()).toBeNull();
   });
 
   it('does not offer a busy-menu side question on OpenCode V1', async () => {

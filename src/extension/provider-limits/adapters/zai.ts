@@ -27,6 +27,10 @@ import {
 const ZAI_QUOTA_ENDPOINT = 'https://api.z.ai/api/monitor/usage/quota/limit';
 const ZAI_RESET_CARDS_ENDPOINT =
   'https://api.z.ai/api/biz/customer-package-reset/list?targetType=PERSONAL';
+const ZAI_QUOTA_TIMEOUT_MS = 8_000;
+// Reset cards are optional. Together with the quota request they must finish inside the service's
+// 12-second deadline, or a slow card request would discard quotas that already loaded.
+const ZAI_RESET_CARDS_TIMEOUT_MS = 2_000;
 const ZAI_PROVIDER_IDS = new Set(['zai', 'zai-coding-plan']);
 const ZAI_MCP_MODELS = new Set(['search-prime', 'web-reader', 'zread']);
 
@@ -59,7 +63,7 @@ export function createZaiAdapter(): ProviderLimitAdapter {
             Authorization: token,
             'User-Agent': VARRO_USER_AGENT,
           },
-          signal: AbortSignal.timeout(10_000),
+          signal: AbortSignal.timeout(ZAI_QUOTA_TIMEOUT_MS),
         });
 
         if (response.status === 401 || response.status === 403) {
@@ -137,7 +141,7 @@ async function fetchZaiResetCredits(token: string): Promise<ZaiResetCreditsResul
         'Content-Type': 'application/json',
         'User-Agent': VARRO_USER_AGENT,
       },
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(ZAI_RESET_CARDS_TIMEOUT_MS),
     });
     // Access denial must not opt in to reuse of the previous balance.
     if (response.status === 401 || response.status === 403) return { kind: 'denied' };
@@ -282,7 +286,7 @@ function buildZaiWindow(
   return window;
 }
 
-function resolveZaiAuthToken(
+export function resolveZaiAuthToken(
   provider: ProviderMetadata,
   authStore: Record<string, ProviderAuthRecord>
 ) {

@@ -21,6 +21,7 @@ import {
   searchIcon,
   settingsIcon,
   sparksIcon,
+  warningTriangleIcon,
   xmarkIcon,
 } from '../../lib/ui-icons';
 import { setAgentPinned, state } from '../../lib/state';
@@ -1374,6 +1375,7 @@ export function FormattedModelName(props: {
 export function ProviderLimitChip(props: {
   buttonRef?: HTMLButtonElement | ((el: HTMLButtonElement) => void);
   badges: Array<{ label: string; tone: string }>;
+  stale?: boolean;
   title: string | null;
   ariaLabel?: string | null;
   expanded?: boolean;
@@ -1400,6 +1402,14 @@ export function ProviderLimitChip(props: {
           aria-label={props.ariaLabel ?? props.title ?? 'Provider limits'}
           aria-expanded={ariaBoolean(props.expanded)}
         >
+          <Show when={props.stale}>
+            <UiIcon
+              source={warningTriangleIcon}
+              class="toolbar-limit-chip-stale"
+              width={11}
+              height={11}
+            />
+          </Show>
           <span class="toolbar-limit-chip-label">
             <span class="toolbar-meta-full-label">Limits:</span>
             <span class="toolbar-meta-compact-label" aria-hidden="true">

@@ -15,6 +15,7 @@ export const STORAGE_KEYS = {
   quotaWarningDismissals: 'varro.quotaWarningDismissals',
   resetWarningDismissals: 'varro.resetWarningDismissals',
   codexLoginWarningDismissal: 'varro.codexLoginWarningDismissal',
+  v1MigrationWarningDismissal: 'varro.v1MigrationWarningDismissal',
   modelOrder: 'varro.modelOrder',
   draftPermissionMode: 'varro.draftPermissionMode',
   sessionPermissionModes: 'varro.sessionPermissionModes',

@@ -99,12 +99,9 @@ describe('format helpers', () => {
       stale: true,
       note: 'Invalid quota data',
     };
-    expect(getProviderLimitCompactBadges(limit)).toEqual([
-      { label: '75%', tone: 'default' },
-      { label: 'Stale', tone: 'warning' },
-    ]);
+    expect(getProviderLimitCompactBadges(limit)).toEqual([{ label: '75%', tone: 'default' }]);
     expect(formatProviderLimitTitle(limit)).toContain('Quota data is stale');
-    const expired = { ...limit, checkedAt: Date.now() - 15 * 60_000 };
+    const expired = { ...limit, checkedAt: Date.now() - 24 * 60 * 60_000 };
     expect(getProviderLimitCompactBadges(expired)).toEqual([]);
     expect(getOrderedProviderLimitWindows(expired)).toEqual([]);
     expect(formatProviderLimitTitle(expired)).toContain('Cached quota snapshot expired');

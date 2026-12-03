@@ -654,7 +654,11 @@ export function setProviderLimit(
         return current;
       }
 
-      if (current[key] && current[key].checkedAt > limit.checkedAt) return current;
+      // A retained snapshot keeps its original time, so it may be older than the error it replaces.
+      const replacesFailure =
+        limit.status === 'available' && limit.stale && current[key]?.status !== 'available';
+      if (!replacesFailure && current[key] && current[key].checkedAt > limit.checkedAt)
+        return current;
       current[key] = limit;
 
       return current;

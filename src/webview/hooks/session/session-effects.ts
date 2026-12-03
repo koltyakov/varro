@@ -435,6 +435,7 @@ export function registerProviderLimitRefreshEffect(deps: {
 
     let cancelled = false;
     let inFlight = false;
+    let retryTimer: number | undefined;
     const refresh = async (completion = false) => {
       if (
         cancelled ||
@@ -448,6 +449,18 @@ export function registerProviderLimitRefreshEffect(deps: {
         const limit = await deps.loadProviderLimit(target.providerID, target.modelID);
         if (!cancelled && target.scope === deps.getRequestScope()) {
           deps.setProviderLimit(target.providerID, target.modelID, limit);
+          // Recover from a failed poll as soon as the provider allows, not at the next idle tick.
+          if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+          retryTimer =
+            limit?.retryAt === undefined
+              ? undefined
+              : window.setTimeout(
+                  () => {
+                    retryTimer = undefined;
+                    void refresh();
+                  },
+                  Math.max(ACTIVE_PROVIDER_LIMIT_POLL_INTERVAL_MS, limit.retryAt - Date.now())
+                );
         }
       } catch (err) {
         deps.logError('loadProviderLimit', err);
@@ -473,6 +486,7 @@ export function registerProviderLimitRefreshEffect(deps: {
       cancelled = true;
       refreshCurrent = undefined;
       if (completionTimer !== undefined) window.clearTimeout(completionTimer);
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
     };
   });
   createEffect(

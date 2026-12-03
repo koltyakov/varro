@@ -232,7 +232,7 @@ describe('ProviderLimitPopup', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-17T10:00:00Z'));
     flushSolid();
-    const checkedAt = Date.now() - 15 * 60_000 + 1_000;
+    const checkedAt = Date.now() - 24 * 60 * 60_000 + 1_000;
     container = document.createElement('div');
     document.body.append(container);
     dispose = render(

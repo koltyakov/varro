@@ -29,7 +29,7 @@ import {
   MAX_PASTED_TEXT_BYTES,
   MAX_PASTED_TEXT_TOTAL_BYTES,
 } from '../../shared/pasted-text';
-import { captureExtensionContexts } from '../host/extensions';
+import { captureExtensionContexts, hostMetadata } from '../host/extensions';
 import { getFollowupActionTitle } from '../../shared/followups';
 import { createRecordSnapshots } from '../lib/record-snapshots';
 import type { ExtensionContext } from '../../shared/extension-context';
@@ -205,6 +205,7 @@ import {
   formatVariantInitial,
   formatVariantLabel,
   getProviderLimitCompactBadges,
+  isProviderLimitStale,
 } from '../lib/format';
 import { createProviderLimitDisplay } from '../lib/provider-limit-display';
 import { getVariantsForModel } from '../lib/model-variants';
@@ -6714,6 +6715,7 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
     providerLimit: currentProviderLimitBadges()
       .map((badge) => badge.label)
       .join('|'),
+    providerLimitStale: isProviderLimitStale(currentCompactProviderLimit()),
     variant: effectiveVariant(),
     selectionCostWarning: selectionCostWarning(),
     hasPromptCompletionError: !!promptCompletion.error(),
@@ -7469,6 +7471,8 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
             contextTokens: contextUsage()?.used ?? 0,
             thresholdTokens: state.promptCacheWarningTokens,
           }}
+          openCodeV1={state.serverStatus.state === 'running' && state.serverStatus.apiVersion === 1}
+          varroVersion={hostMetadata().version}
           onRefresh={() => {
             const model = currentModel();
             if (model.providerID) void refreshProviderLimit(model.providerID, model.modelID);

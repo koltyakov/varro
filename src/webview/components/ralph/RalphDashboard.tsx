@@ -8,11 +8,12 @@ import {
   formatProviderLimitTitle,
   formatVariantLabel,
   getProviderLimitCompactBadges,
+  isProviderLimitStale,
 } from '../../lib/format';
 import { getLeafPathName } from '../../lib/path-display';
 import { getProviderLimit } from '../../lib/state';
 import { ralphStore } from '../../lib/stores/ralph-store';
-import { pauseSolidIcon, playSolidIcon } from '../../lib/ui-icons';
+import { pauseSolidIcon, playSolidIcon, warningTriangleIcon } from '../../lib/ui-icons';
 import { UiIcon } from '../UiIcon';
 import { filterCompactProviderLimitForModel } from '../chat-input/toolbar-compact';
 import { ralphRunner } from './ralph-runner';
@@ -214,6 +215,16 @@ export function RalphDashboard(props: { sessionId: string }) {
                       class="ralph-dashboard-provider-limits"
                       title={providerLimitTitle() || undefined}
                     >
+                      <Show when={isProviderLimitStale(providerLimit())}>
+                        <UiIcon
+                          source={warningTriangleIcon}
+                          class="ralph-dashboard-provider-limits-stale"
+                          width={11}
+                          height={11}
+                          role="img"
+                          aria-label="Quota data is stale"
+                        />
+                      </Show>
                       <span class="ralph-dashboard-provider-limits-label">Limits:</span>
                       <For each={providerLimitBadges()}>
                         {(badge, index) => (

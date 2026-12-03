@@ -1,7 +1,34 @@
 import type { ProviderLimitStatus, ProviderLimitWindow } from './protocol';
+import {
+  PROVIDER_LIMIT_STALE_RETENTION_MS,
+  ZAI_LIMIT_STALE_RETENTION_MS,
+} from './provider-limit-config';
 
 /** Starts the note on a quota snapshot kept after a failed refresh. */
 export const LAST_SUCCESSFUL_QUOTA_SNAPSHOT_NOTE = 'Showing the last successful quota snapshot';
+
+type AvailableProviderLimit = Extract<ProviderLimitStatus, { status: 'available' }>;
+
+export function isZaiProvider(providerID: string) {
+  return providerID === 'zai' || providerID === 'zai-coding-plan';
+}
+
+export function getProviderLimitRetentionMs(providerID: string) {
+  return isZaiProvider(providerID)
+    ? ZAI_LIMIT_STALE_RETENTION_MS
+    : PROVIDER_LIMIT_STALE_RETENTION_MS;
+}
+
+/** The part of a quota snapshot that still applies: a window's usage means nothing once it resets. */
+export function getRetainedProviderLimit(
+  limit: AvailableProviderLimit,
+  now: number
+): AvailableProviderLimit | null {
+  if (now >= limit.checkedAt + getProviderLimitRetentionMs(limit.providerID)) return null;
+  const windows = limit.windows.filter((window) => window.resetAt === null || window.resetAt > now);
+  if (windows.length === limit.windows.length) return limit;
+  return windows.length > 0 ? { ...limit, windows } : null;
+}
 
 // Model-scoped windows stay in the limits popover but out of inline summaries.
 const POPOVER_ONLY_WINDOW_IDS = new Set(['seven_day_fable']);

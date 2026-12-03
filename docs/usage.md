@@ -751,6 +751,8 @@ When an applicable provider quota has 25% or less remaining, a warning above the
 
 Closing a yellow warning hides each displayed quota until it becomes critical at 10% remaining or resets. Closing a red warning hides critical quotas until they reset. Each window is tracked independently, including when yellow and red quotas appear together. Dismissals persist across session switches and reloads, with a one-hour fallback when the reset time is unknown. A newly low window can still warn independently.
 
+While Varro is connected to an OpenCode v1 server, the same row also recommends updating to v2 and links to the [migration guide](https://opencode.ai/docs/migrate-v1/). Opening the guide or closing the recommendation hides it until the next major or minor Varro release; patch releases do not bring it back.
+
 For UI debugging, set `varro.debug.showQuotaWarning` to `true` to show available quotas regardless of remaining allowance or saved dismissals. The setting updates live. Closing the debug preview does not save a dismissal; toggle the setting off and on to show it again.
 
 If a provider or model hits a usage limit, Varro shows a usage-limit banner above the composer. It replaces quota warnings and names the limited model.
@@ -809,6 +811,8 @@ Provider-limit polling is enabled. Varro polls every `120` seconds while visible
 On macOS and Linux, OpenAI/Codex subscriptions, Anthropic OAuth, Claude Code IPC, and OpenRouter share quota snapshots and retry cooldowns between extension hosts using the same OS user and local filesystem. Matching credentials and endpoints share polling across models. Other windows receive shared snapshot updates within about two seconds without extra provider requests. Different accounts or endpoint identities remain separate. Anthropic local statusline/proxy results remain local, and native Windows uses process-local caching.
 
 Successful snapshots are cached for `30` seconds; provider errors and rate limits apply separate retry cooldowns. When a refresh fails, the limits tooltip includes the last successful snapshot's age and a stale-data note. Last-good fallback data expires after `15` minutes. Provider-side reporting delays can still make quota changes appear later than streamed usage.
+
+Z.ai keeps its last known quotas for up to `24` hours, marked with a warning icon before **Limits**, and drops each window once it resets. They apply to the whole account, so they stay visible across model switches, workspaces, and OpenCode restarts while the same credential is in use. Reloading the VS Code window clears them. Retries after rejected credentials or rate limits start at one minute and are never more than five minutes apart, so a restart is not needed to recover.
 
 Adapter coverage currently includes Antigravity, Anthropic, OpenAI/Codex, OpenCode Go, GitHub Copilot, Gemini, OpenRouter, Z.AI, MiniMax, Kimi, Ollama Cloud, and xAI SuperGrok, plus metadata-header probes for compatible OpenAI, GitHub Copilot, and xAI API-key configurations. Availability depends on the provider and credential type; unsupported providers simply do not show quota details.
 

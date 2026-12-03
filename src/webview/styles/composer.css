@@ -879,6 +879,15 @@
   outline: none;
 }
 
+.toolbar-limit-chip-stale {
+  margin-right: 2px;
+  color: color-mix(in srgb, var(--color-vscode-warning) 60%, transparent);
+}
+
+.toolbar-limit-chip:hover .toolbar-limit-chip-stale {
+  color: var(--color-vscode-warning);
+}
+
 .toolbar-limit-chip-label {
   color: color-mix(in srgb, var(--color-vscode-fg-soft) 34%, transparent);
   font-weight: 400;

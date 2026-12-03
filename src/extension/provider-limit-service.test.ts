@@ -980,7 +980,7 @@ describe('ProviderLimitService', () => {
     it('never extends the original quota retention deadline', async () => {
       const snapshot = await seed();
       await service.get(providerID, modelID);
-      await vi.advanceTimersByTimeAsync(15 * 60_000 - 31_000);
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60_000 - 31_000);
       await expect(service.get(providerID, modelID)).resolves.toMatchObject({
         status: 'available',
         checkedAt: snapshot.checkedAt,
@@ -993,16 +993,28 @@ describe('ProviderLimitService', () => {
       expect(expired).not.toHaveProperty('stale');
     });
 
+    it('drops each retained window when it resets', async () => {
+      const snapshot = available();
+      const [fiveHour] = snapshot.windows;
+      const weekly = { ...fiveHour!, id: 'weekly', resetAt: Date.now() + 3 * 60 * 60_000 };
+      mocks.fetchProviderLimitFromAdapterMock.mockResolvedValueOnce({
+        ...snapshot,
+        windows: [{ ...fiveHour!, resetAt: Date.now() + 60 * 60_000 }, weekly],
+      });
+      await service.get(providerID, modelID);
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      await expect(service.get(providerID, modelID)).resolves.toMatchObject({
+        stale: true,
+        windows: [weekly],
+      });
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+      await expect(service.get(providerID, modelID)).resolves.toMatchObject({ status: 'error' });
+    });
+
     it.each([401, 403])(
-      'keeps %s explicit and invalidates old quotas across model keys',
+      'keeps the last known quotas through a %s and recovers without a restart',
       async (code) => {
-        await seed();
-        const snapshot = available();
-        mocks.fetchProviderLimitFromAdapterMock.mockResolvedValueOnce({
-          ...snapshot,
-          modelID: 'glm-4.7',
-        });
-        await service.get(providerID, 'glm-4.7');
+        const snapshot = await seed();
         mocks.fetchProviderLimitFromAdapterMock.mockResolvedValueOnce({
           providerID,
           modelID,
@@ -1012,23 +1024,59 @@ describe('ProviderLimitService', () => {
           note: `Z.ai quota endpoint rejected credentials (${code})`,
         });
         const rejectedAt = Date.now();
-        const rejection = await service.get(providerID, modelID);
-        expect(rejection).toMatchObject({
-          status: 'unsupported',
-          failureKind: 'authentication',
-          note: `Z.ai quota endpoint rejected credentials (${code})`,
-          retryAt: rejectedAt + 5 * 60_000,
-        });
-        expect(rejection).not.toHaveProperty('windows');
-        await vi.advanceTimersByTimeAsync(60_000);
+        const retained = {
+          status: 'available',
+          stale: true,
+          checkedAt: snapshot.checkedAt,
+          windows: snapshot.windows,
+          retryAt: rejectedAt + 60_000,
+          note: expect.stringContaining(`rejected credentials (${code})`),
+        };
+        await expect(service.get(providerID, modelID)).resolves.toMatchObject(retained);
+        // The cooldown belongs to the credential, so another model waits for the same retry.
+        await vi.advanceTimersByTimeAsync(30_000);
         await expect(service.get(providerID, 'glm-4.7')).resolves.toMatchObject({
-          failureKind: 'authentication',
-          retryAt: rejectedAt + 5 * 60_000,
+          ...retained,
+          modelID: 'glm-4.7',
         });
-        await vi.advanceTimersByTimeAsync(4 * 60_000);
-        expect(await service.get(providerID, 'glm-4.7')).toMatchObject({ status: 'error' });
+        expect(mocks.fetchProviderLimitFromAdapterMock).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(30_000);
+        const fresh = available();
+        mocks.fetchProviderLimitFromAdapterMock.mockResolvedValueOnce(fresh);
+        expect(await service.get(providerID, modelID)).toEqual(fresh);
       }
     );
+
+    it('keeps the last known quotas through rate limiting and retries within five minutes', async () => {
+      const snapshot = await seed();
+      mocks.fetchProviderLimitFromAdapterMock.mockImplementation(async () => ({
+        ...error(),
+        note: 'Z.ai quota endpoint returned 429',
+      }));
+      for (const minutes of [1, 2, 4, 5, 5, 5]) {
+        await expect(service.get(providerID, modelID)).resolves.toMatchObject({
+          stale: true,
+          windows: snapshot.windows,
+          retryAt: Date.now() + minutes * 60_000,
+        });
+        await vi.advanceTimersByTimeAsync(minutes * 60_000);
+      }
+      const fresh = available();
+      mocks.fetchProviderLimitFromAdapterMock.mockResolvedValueOnce(fresh);
+      expect(await service.get(providerID, modelID)).toEqual(fresh);
+    });
+
+    it('retains quotas when another provider rotates its token', async () => {
+      const snapshot = await seed();
+      mocks.parseProviderAuthStoreMock.mockReturnValue({
+        [providerID]: { type: 'api', key: 'original-token' },
+        openai: { type: 'oauth', access: 'rotated' },
+      });
+      await expect(service.get(providerID, modelID)).resolves.toMatchObject({
+        stale: true,
+        windows: snapshot.windows,
+      });
+    });
 
     it('does not retain quotas after credentials change within the old auth cache TTL', async () => {
       await seed();
@@ -1042,6 +1090,10 @@ describe('ProviderLimitService', () => {
     });
 
     it('does not retain quotas after configured provider credentials change', async () => {
+      mocks.parseProviderAuthStoreMock.mockReturnValue({});
+      server.request.mockResolvedValueOnce({
+        providers: [{ id: providerID, models: {}, options: { apiKey: 'original-token' } }],
+      });
       await seed();
       server.request.mockResolvedValueOnce({
         providers: [{ id: providerID, models: {}, options: { apiKey: 'different-token' } }],
@@ -1049,53 +1101,79 @@ describe('ProviderLimitService', () => {
       expect(await service.get(providerID, modelID)).toMatchObject({ status: 'error' });
     });
 
-    it('does not retain quotas when provider identity cannot be checked', async () => {
+    it('keeps polling with the known provider while the OpenCode catalog is unavailable', async () => {
       await seed();
       server.request.mockRejectedValueOnce(new Error('catalog unavailable'));
-      const status = await service.get(providerID, modelID);
-      expect(status).toMatchObject({
-        status: 'error',
-        note: expect.stringContaining('catalog unavailable'),
-        retryAt: Date.now() + 15_000,
-      });
-      expect(status).not.toHaveProperty('windows');
+      const afterFailure = available();
+      mocks.fetchProviderLimitFromAdapterMock.mockResolvedValueOnce(afterFailure);
+      expect(await service.get(providerID, modelID)).toEqual(afterFailure);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      server.request.mockReturnValueOnce(deferred<unknown>().promise);
+      mocks.fetchProviderLimitFromAdapterMock.mockImplementationOnce(async () => available());
+      const stalled = service.get(providerID, modelID);
+      await vi.advanceTimersByTimeAsync(1_500);
+      const status = await stalled;
+      expect(status).toMatchObject({ status: 'available' });
+      expect(status).not.toHaveProperty('stale');
     });
 
-    it.each([false, true])(
-      'bounds timeouts with identity resolved=%s',
-      async (identityResolved) => {
-        const snapshot = await seed();
-        const pending = deferred<unknown>();
-        if (identityResolved) {
-          mocks.fetchProviderLimitFromAdapterMock.mockReturnValueOnce(pending.promise);
-        } else {
-          server.request.mockReturnValueOnce(pending.promise);
-        }
-        const loading = service.get(providerID, modelID);
-        await vi.advanceTimersByTimeAsync(12_000);
-        const status = await loading;
-        if (identityResolved) {
-          expect(status).toMatchObject({
-            status: 'available',
-            checkedAt: snapshot.checkedAt,
-            stale: true,
-            retryAt: Date.now() + 15_000,
-          });
-        } else {
-          expect(status).toMatchObject({ status: 'error', retryAt: Date.now() + 15_000 });
-          expect(status).not.toHaveProperty('windows');
-        }
-      }
-    );
-
-    it('does not reuse another model, workspace, or cleared snapshot', async () => {
+    it('does not use another credential while the catalog is unavailable', async () => {
       await seed();
-      expect(await service.get(providerID, 'glm-4.7')).toMatchObject({ status: 'error' });
-      expect(await service.get(providerID, modelID, '/different-workspace')).toMatchObject({
-        status: 'error',
+      server.request.mockRejectedValueOnce(new Error('catalog unavailable'));
+      mocks.parseProviderAuthStoreMock.mockReturnValue({
+        [providerID]: { type: 'api', key: 'different-token' },
       });
-      service.clearCache();
       expect(await service.get(providerID, modelID)).toMatchObject({ status: 'error' });
+    });
+
+    it('shows the last known quotas when the credential store cannot be read', async () => {
+      const v2Service = new ProviderLimitService({
+        ...server,
+        apiVersion: 2,
+        url: 'http://127.0.0.1:4096',
+      });
+      mocks.readV2AuthStoreMock.mockResolvedValueOnce({
+        [providerID]: { type: 'api', key: 'original-token' },
+      });
+      const snapshot = available();
+      mocks.fetchProviderLimitFromAdapterMock.mockResolvedValueOnce(snapshot);
+      await v2Service.get(providerID, modelID);
+      await vi.advanceTimersByTimeAsync(30_000);
+      mocks.readV2AuthStoreMock.mockRejectedValueOnce(new Error('database is locked'));
+      await expect(v2Service.get(providerID, modelID)).resolves.toMatchObject({
+        stale: true,
+        windows: snapshot.windows,
+        retryAt: Date.now() + 15_000,
+      });
+      v2Service.dispose();
+    });
+
+    it('bounds a stalled poll and shows the last known quotas', async () => {
+      const snapshot = await seed();
+      mocks.fetchProviderLimitFromAdapterMock.mockReturnValueOnce(deferred<unknown>().promise);
+      const loading = service.get(providerID, modelID);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(await loading).toMatchObject({
+        status: 'available',
+        checkedAt: snapshot.checkedAt,
+        stale: true,
+        retryAt: Date.now() + 15_000,
+      });
+    });
+
+    it('shares the account snapshot across models, workspaces, and cache clears', async () => {
+      const snapshot = await seed();
+      const retained = { stale: true, windows: snapshot.windows };
+      expect(await service.get(providerID, 'glm-4.7')).toMatchObject(retained);
+      expect(await service.get(providerID, modelID, '/different-workspace')).toMatchObject(
+        retained
+      );
+      service.clearCache();
+      expect(await service.get(providerID, modelID)).toMatchObject(retained);
+      expect(await service.get(providerID, modelID, '/different-workspace')).toMatchObject(
+        retained
+      );
     });
   });
 
@@ -1226,10 +1304,11 @@ describe('ProviderLimitService', () => {
       expect(status).not.toHaveProperty('usageLimitResets');
     });
 
-    it('does not retain credits across a cache reset or a different model key', async () => {
-      expect(await service.get(providerID, 'glm-4.7')).not.toHaveProperty('usageLimitResets');
+    it('retains account credits across a cache reset and a different model key', async () => {
+      const retained = { usageLimitResets: { ...resetCredits(), stale: true } };
+      expect(await service.get(providerID, 'glm-4.7')).toMatchObject(retained);
       service.clearCache();
-      expect(await service.get(providerID, modelID)).not.toHaveProperty('usageLimitResets');
+      expect(await service.get(providerID, modelID)).toMatchObject(retained);
     });
   });
 
@@ -1328,7 +1407,7 @@ describe('ProviderLimitService', () => {
     }
 
     it.each([401, 403])(
-      'recovers from %s at five minutes without extending cooldown on cache hits or model switches',
+      'recovers from %s after one minute without extending cooldown on cache hits or model switches',
       async (code) => {
         mocks.fetchProviderLimitFromAdapterMock
           .mockResolvedValueOnce(rejection(code))
@@ -1339,13 +1418,13 @@ describe('ProviderLimitService', () => {
           status: 'unsupported',
           note: rejection(code).note,
         });
-        await vi.advanceTimersByTimeAsync(60_000);
+        await vi.advanceTimersByTimeAsync(30_000);
         await expect(service.get(providerID, 'glm-4.7')).resolves.toMatchObject({
           modelID: 'glm-4.7',
           status: 'unsupported',
           note: rejection(code).note,
         });
-        await vi.advanceTimersByTimeAsync(4 * 60_000 - 1);
+        await vi.advanceTimersByTimeAsync(30_000 - 1);
         await service.get(providerID, 'glm-4.5');
         expect(mocks.fetchProviderLimitFromAdapterMock).toHaveBeenCalledTimes(1);
 
@@ -1367,7 +1446,7 @@ describe('ProviderLimitService', () => {
           .mockImplementation(async () => available());
 
         await service.get(providerID, 'glm-4.5');
-        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await vi.advanceTimersByTimeAsync(60_000);
         const retry = service.get(providerID, 'glm-4.5');
         await vi.waitFor(() =>
           expect(mocks.fetchProviderLimitFromAdapterMock).toHaveBeenCalledTimes(2)
@@ -1376,7 +1455,7 @@ describe('ProviderLimitService', () => {
         retriedAdapter.resolve(rejection(code));
         await expect(retry).resolves.toMatchObject({ status: 'unsupported' });
 
-        await vi.advanceTimersByTimeAsync(10 * 60_000 - 1);
+        await vi.advanceTimersByTimeAsync(2 * 60_000 - 1);
         await service.get(providerID, 'glm-4.5');
         expect(mocks.fetchProviderLimitFromAdapterMock).toHaveBeenCalledTimes(2);
 
@@ -1389,13 +1468,13 @@ describe('ProviderLimitService', () => {
     );
 
     it.each([401, 403])(
-      'backs off %s rejections through 5, 10, 20, 40, and capped 60 minute intervals',
+      'backs off %s rejections through 1, 2, 4, and capped 5 minute intervals',
       async (code) => {
         mocks.fetchProviderLimitFromAdapterMock.mockImplementation(async () => rejection(code));
         await service.get(providerID, 'glm-4.5');
         let polls = 1;
 
-        for (const minutes of [5, 10, 20, 40, 60, 60]) {
+        for (const minutes of [1, 2, 4, 5, 5]) {
           const halfIntervalMs = (minutes * 60_000) / 2;
           await vi.advanceTimersByTimeAsync(halfIntervalMs);
           await service.get(providerID, 'glm-4.5');
@@ -1421,9 +1500,9 @@ describe('ProviderLimitService', () => {
         .mockImplementation(async () => available());
 
       await service.get(providerID, 'glm-4.5');
-      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.advanceTimersByTimeAsync(60_000);
       await service.get(providerID, 'glm-4.5');
-      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
       await expect(service.get(providerID, 'glm-4.5')).resolves.toMatchObject({
         status: 'available',
       });
@@ -1431,7 +1510,7 @@ describe('ProviderLimitService', () => {
       await vi.advanceTimersByTimeAsync(30_000);
       await service.get(providerID, 'glm-4.5');
       expect(mocks.fetchProviderLimitFromAdapterMock).toHaveBeenCalledTimes(4);
-      await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+      await vi.advanceTimersByTimeAsync(60_000 - 1);
       await service.get(providerID, 'glm-4.5');
       expect(mocks.fetchProviderLimitFromAdapterMock).toHaveBeenCalledTimes(4);
 
@@ -1445,7 +1524,7 @@ describe('ProviderLimitService', () => {
     it.each([401, 403])('resets an increased %s backoff when credentials change', async (code) => {
       mocks.fetchProviderLimitFromAdapterMock.mockImplementation(async () => rejection(code));
       await service.get(providerID, 'glm-4.5');
-      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.advanceTimersByTimeAsync(60_000);
       await service.get(providerID, 'glm-4.5');
 
       mocks.parseProviderAuthStoreMock.mockReturnValue({
@@ -1459,7 +1538,7 @@ describe('ProviderLimitService', () => {
         })
       );
 
-      await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+      await vi.advanceTimersByTimeAsync(60_000 - 1);
       await service.get(providerID, 'glm-4.5');
       expect(mocks.fetchProviderLimitFromAdapterMock).toHaveBeenCalledTimes(3);
       await vi.advanceTimersByTimeAsync(1);
@@ -1482,7 +1561,7 @@ describe('ProviderLimitService', () => {
           .mockImplementation(async () => available());
 
         await service.get(providerID, 'glm-4.5');
-        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await vi.advanceTimersByTimeAsync(60_000);
         await expect(service.get(providerID, 'glm-4.5')).resolves.toMatchObject({
           status: 'error',
         });
@@ -1490,7 +1569,7 @@ describe('ProviderLimitService', () => {
         await service.get(providerID, 'glm-4.5');
         expect(mocks.fetchProviderLimitFromAdapterMock).toHaveBeenCalledTimes(3);
 
-        await vi.advanceTimersByTimeAsync(10 * 60_000 - 1);
+        await vi.advanceTimersByTimeAsync(2 * 60_000 - 1);
         await service.get(providerID, 'glm-4.5');
         expect(mocks.fetchProviderLimitFromAdapterMock).toHaveBeenCalledTimes(3);
         await vi.advanceTimersByTimeAsync(1);
@@ -1509,7 +1588,7 @@ describe('ProviderLimitService', () => {
         .mockResolvedValueOnce(rejection(403));
 
       await service.get(providerID, 'glm-4.5');
-      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.advanceTimersByTimeAsync(60_000);
       const stale = service.get(providerID, 'glm-4.5');
       await vi.waitFor(() =>
         expect(mocks.fetchProviderLimitFromAdapterMock).toHaveBeenCalledTimes(2)

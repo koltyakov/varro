@@ -21,6 +21,7 @@ export type OpenCodeUpgradeFailureKind =
   | 'unknown';
 
 export const OPENCODE_INSTALL_DOCS_URL = 'https://opencode.ai/v2/docs/';
+export const OPENCODE_V1_MIGRATION_DOCS_URL = 'https://opencode.ai/docs/migrate-v1/';
 
 /** The command Varro offers when OpenCode is not installed at all. */
 export const OPENCODE_INSTALL_COMMAND = 'npm i -g @opencode/cli';

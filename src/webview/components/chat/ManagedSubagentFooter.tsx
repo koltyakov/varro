@@ -4,6 +4,7 @@ import {
   formatProviderLimitTitle,
   formatVariantLabel,
   getProviderLimitCompactBadges,
+  isProviderLimitStale,
 } from '../../lib/format';
 import { createProviderLimitDisplay } from '../../lib/provider-limit-display';
 import { getContextWindow } from '../../lib/message-metrics';
@@ -267,6 +268,7 @@ export function ManagedSubagentFooter(props: {
                 <div class="provider-limit-anchor" style={{ position: 'relative' }}>
                   <ProviderLimitChip
                     badges={providerLimitBadges()}
+                    stale={isProviderLimitStale(compactProviderLimit())}
                     title={showProviderLimitPopup() ? null : providerLimitTitle()}
                     ariaLabel={providerLimitTitle()}
                     expanded={showProviderLimitPopup()}

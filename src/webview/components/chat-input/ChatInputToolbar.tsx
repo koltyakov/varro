@@ -10,6 +10,7 @@ import type {
   WorkspaceFolderContext,
 } from '../../../shared/protocol';
 import { postMessage } from '../../lib/bridge';
+import { isProviderLimitStale } from '../../lib/format';
 import { formatTurnDuration } from '../../lib/time-format';
 import { useSecondClock } from '../../lib/clock';
 import { dollarIcon, runningIcon, warningTriangleIcon } from '../../lib/ui-icons';
@@ -518,6 +519,7 @@ export function ChatInputMetaToolbar(props: ChatInputMetaToolbarProps) {
               <ProviderLimitChip
                 buttonRef={props.providerLimitButtonRef}
                 badges={props.providerLimitBadges}
+                stale={isProviderLimitStale(props.providerLimit)}
                 title={props.showProviderLimitPopup ? null : props.providerLimitTitle}
                 ariaLabel={props.providerLimitTitle}
                 expanded={props.showProviderLimitPopup}

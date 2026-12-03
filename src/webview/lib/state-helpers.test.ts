@@ -2568,6 +2568,32 @@ describe('state helpers', () => {
     expect(stateModule.getVisibleProviders([refreshed])).toEqual([]);
   });
 
+  it('replaces a quota failure with an older retained snapshot', async () => {
+    const stateModule = await loadState();
+    const failure = {
+      providerID: 'zai',
+      modelID: 'glm-5.3',
+      status: 'error' as const,
+      source: 'opencode' as const,
+      checkedAt: 2,
+      note: 'Catalog unavailable',
+    };
+    const retained = {
+      providerID: 'zai',
+      modelID: 'glm-5.3',
+      status: 'available' as const,
+      source: 'provider' as const,
+      checkedAt: 1,
+      stale: true,
+      windows: [],
+    };
+    stateModule.setProviderLimit('zai', 'glm-5.3', failure);
+    flushSolid();
+    stateModule.setProviderLimit('zai', 'glm-5.3', retained);
+    flushSolid();
+    expect(stateModule.getProviderLimit('zai', 'glm-5.3')).toEqual(retained);
+  });
+
   it('tracks provider limits independently per provider and model', async () => {
     const stateModule = await loadState();
     flushSolid();

@@ -8,6 +8,7 @@ import {
   registerVisibleRunningSessionSyncEffect,
 } from './session/session-effects';
 import { deferred } from '../test-fixtures';
+import type { ProviderLimitStatus } from '../../shared/protocol';
 
 describe('session effect helpers', () => {
   it.each([
@@ -1213,6 +1214,67 @@ describe('session effect helpers', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    { retryInMs: 15_000, expectedDelayMs: 30_000 },
+    { retryInMs: 60_000, expectedDelayMs: 60_000 },
+  ])(
+    'retries a failed idle quota poll before the next tick: %j',
+    async ({ retryInMs, expectedDelayMs }) => {
+      vi.useFakeTimers();
+      const failure = (): ProviderLimitStatus => ({
+        providerID: 'zai',
+        modelID: 'glm-5.3',
+        status: 'error',
+        source: 'provider',
+        checkedAt: Date.now(),
+        retryAt: Date.now() + retryInMs,
+        note: 'Failed to poll the Z.ai quota endpoint',
+      });
+      const recovered: ProviderLimitStatus = {
+        providerID: 'zai',
+        modelID: 'glm-5.3',
+        status: 'available',
+        source: 'provider',
+        checkedAt: Date.now(),
+        windows: [],
+      };
+      const loadProviderLimit = vi
+        .fn<() => Promise<ProviderLimitStatus>>()
+        .mockResolvedValue(recovered)
+        .mockResolvedValueOnce(failure());
+      const setProviderLimit = vi.fn();
+      const dispose = createRoot((cleanup) => {
+        registerProviderLimitRefreshEffect({
+          getServerState: () => 'running',
+          areProvidersLoaded: () => true,
+          isDocumentVisible: () => true,
+          isProviderWorking: () => false,
+          getRequestScope: () => 0,
+          getActiveProviderSelection: () => ({ providerID: 'zai', modelID: 'glm-5.3' }),
+          getProviderLimit: () => null,
+          loadProviderLimit,
+          setProviderLimit,
+          getPollIntervalMs: () => 120_000,
+          logError: vi.fn(),
+        });
+        return cleanup;
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(expectedDelayMs - 1);
+        expect(loadProviderLimit).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(loadProviderLimit).toHaveBeenCalledTimes(2);
+        expect(setProviderLimit).toHaveBeenLastCalledWith('zai', 'glm-5.3', recovered);
+        // A successful poll returns to the normal interval.
+        await vi.advanceTimersByTimeAsync(120_000 - expectedDelayMs - 1);
+        expect(loadProviderLimit).toHaveBeenCalledTimes(2);
+      } finally {
+        dispose();
+        vi.useRealTimers();
+      }
+    }
+  );
 
   it('keeps a custom provider-limit refresh interval even while sessions are active', async () => {
     vi.useFakeTimers();
