@@ -63,6 +63,22 @@ describe('ServerStatus', () => {
     expect(container?.querySelectorAll('.loading-dot')).toHaveLength(3);
   });
 
+  it('says when another window is starting the server', () => {
+    setState(storePath('serverStatus', { state: 'starting', waitingForWindow: true }));
+
+    renderServerStatus();
+
+    expect(container?.textContent).toContain(
+      'Waiting for another Varro window to start OpenCode...'
+    );
+    expect(container?.textContent).toContain('close or reload the other window');
+    expect(container?.textContent).not.toContain('Connecting to OpenCode...');
+    Array.from(container?.querySelectorAll('button') || [])
+      .find((button) => button.textContent?.trim() === 'Show Output')
+      ?.click();
+    expect(postMessageMock).toHaveBeenCalledWith({ type: 'vscode/show-output' });
+  });
+
   it('shows a pulsing Varro logo while server detection is pending', () => {
     setState(storePath('serverStatus', { state: 'stopped' }));
     setState(storePath('emptyStateLogoUri', 'https://example.test/varro.png'));

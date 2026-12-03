@@ -14,7 +14,7 @@ import { findListeningPids, inspectLocalServerAccount } from './process-inspecti
 import { getVarroStateDirectory } from './varro-state-paths';
 import { completeTestCleanup, IsolatedProcessTree } from './isolated-process.test-support';
 
-const editor = vi.hoisted(() => ({ directory: '' }));
+const editor = vi.hoisted(() => ({ directory: '', autoRestart: true }));
 const logs = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 const prompts = vi.hoisted(() => ({ warning: vi.fn() }));
 vi.mock('./logger', () => ({ logger: logs }));
@@ -24,7 +24,10 @@ vi.mock('vscode', () => ({
       return [{ uri: { fsPath: editor.directory } }];
     },
     getConfiguration: () => ({
-      get: <T>(key: string, fallback?: T) => (key === 'server.autoUpdate' ? false : fallback),
+      get: <T>(key: string, fallback?: T) => {
+        if (key === 'server.autoUpdate') return false;
+        return key === 'server.autoRestart' ? editor.autoRestart : fallback;
+      },
     }),
   },
   window: {
@@ -688,7 +691,7 @@ describe.skipIf(!process.env.VARRO_OPENCODE_TEST_BINARY)('released managed start
 describe.skipIf(!process.env.VARRO_OPENCODE_TEST_BINARY)('released multi-window recovery', () => {
   it(
     'reattaches a second window after the shared server is killed or restarted, without consent prompts',
-    { timeout: 90000 },
+    { timeout: 240000 },
     async () => {
       const binary = process.env.VARRO_OPENCODE_TEST_BINARY!;
       diagnosticTimeline.clear();
@@ -788,26 +791,82 @@ describe.skipIf(!process.env.VARRO_OPENCODE_TEST_BINARY)('released multi-window 
         const restarted = await waitForReplacement(replaced.pid);
         expect((await follower.readServerInfo()).health.healthy).toBe(true);
 
+        phase = 'killed server with automatic restart off';
+        editor.autoRestart = false;
+        process.kill(restarted.pid, 'SIGKILL');
+        await vi.waitFor(
+          () => {
+            for (const window of [owner, follower])
+              expect(window.status).toMatchObject({
+                state: 'error',
+                message: expect.stringMatching(
+                  /^OpenCode server stopped unexpectedly.*Automatic restart is turned off\.$/
+                ),
+              });
+          },
+          { timeout: 30000, interval: 100 }
+        );
+        await expect(follower.start()).rejects.toThrow('Automatic restart is turned off');
+        await new Promise<void>((done) => setTimeout(done, 5000));
+        expect(await findListeningPids(address.port)).toEqual([]);
+
+        phase = 'user restart with automatic restart off';
+        expect(await owner.restart()).toBe(url);
+        const userRestarted = await waitForReplacement(restarted.pid);
+
+        phase = 'second user restart with automatic restart off';
+        expect(await owner.restart()).toBe(url);
+        const followed = await waitForReplacement(userRestarted.pid);
+        // Another window's deliberate restart is not a crash.
+        expect(
+          timeline.filter((entry) => entry.phase === phase && entry.state === 'error')
+        ).toEqual([]);
+        editor.autoRestart = true;
+
         phase = 'killed server without a live owner';
         await owner.disconnect();
-        process.kill(restarted.pid, 'SIGKILL');
+        process.kill(followed.pid, 'SIGKILL');
         const deadline = Date.now() + 30000;
         let relaunched: { pid: number; host: string } | null = null;
         while (Date.now() < deadline) {
           relaunched = await readLease().catch(() => null);
           if (
             relaunched &&
-            relaunched.pid !== restarted.pid &&
+            relaunched.pid !== followed.pid &&
             follower.status.state === 'running' &&
             follower.status.eventStream === 'healthy'
           )
             break;
           await new Promise<void>((done) => setTimeout(done, 100));
         }
-        expect(relaunched?.pid).not.toBe(restarted.pid);
+        expect(relaunched?.pid).not.toBe(followed.pid);
         const adopted = await follower.readServerInfo();
         expect(adopted.health.healthy).toBe(true);
         expect(adopted.managedProcess).toBe(true);
+
+        // Thirty stable seconds restore the restart attempts spent by the earlier phases.
+        phase = 'stability window';
+        await new Promise<void>((done) => setTimeout(done, 31000));
+
+        phase = 'launch claim held longer than the former limit';
+        const otherWindow = new OpenCodeProcess(address.port, true, binary, false, leasePath);
+        const release = await otherWindow.acquireManagedServerLaunchClaim(
+          new AbortController().signal
+        );
+        const heldPid = (await readLease()).pid;
+        process.kill(heldPid, 'SIGKILL');
+        await vi.waitFor(
+          () => expect(follower.status).toEqual({ state: 'starting', waitingForWindow: true }),
+          { timeout: 30000, interval: 100 }
+        );
+        await new Promise<void>((done) => setTimeout(done, 35000));
+        expect(follower.status).toEqual({ state: 'starting', waitingForWindow: true });
+        await release();
+        await vi.waitFor(() => expect(follower.status.state).toBe('running'), {
+          timeout: 30000,
+          interval: 100,
+        });
+        expect((await readLease()).pid).not.toBe(heldPid);
         expect(prompts.warning).not.toHaveBeenCalled();
       } catch (error) {
         await writeFile(
@@ -834,6 +893,9 @@ describe.skipIf(!process.env.VARRO_OPENCODE_TEST_BINARY)('released multi-window 
         );
       } finally {
         await completeTestCleanup([
+          () => {
+            editor.autoRestart = true;
+          },
           () => follower.dispose(),
           () => owner.dispose(),
           () => {

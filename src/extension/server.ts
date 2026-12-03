@@ -28,6 +28,7 @@ import {
   measureStartupPhase,
   STARTUP_CREDENTIAL_TIMEOUT_MS,
   STARTUP_HEALTH_TIMEOUT_MS,
+  StartupDeadlineError,
   withStartupDeadline,
 } from '../shared/startup';
 import type { StartupPhase } from '../shared/startup';
@@ -43,6 +44,12 @@ import {
   type OpenCodeRescopeResult,
 } from './open-code-transport';
 import { logger } from './logger';
+import {
+  AutomaticRestartDisabledError,
+  describeServerCrash,
+  RetryableStartupError,
+  ServerCrashOutput,
+} from './server-crash';
 import { diagnosticTimeline } from './diagnostics';
 import { ServerLifecycleStateMachine } from './server-lifecycle';
 import {
@@ -232,6 +239,30 @@ class SeparateAutomaticServerRequested extends Error {
   override readonly name = 'SeparateAutomaticServerRequested';
 }
 
+/** One unexpected stop, from its detection until a server runs again or the user restarts it. */
+type CrashRecovery = {
+  describe(): string;
+  startAttemptId: number;
+  disposeGeneration: number;
+  delayOffsetMs: number;
+  /**
+   * Attempts to only attach, with automatic restart off. They cannot cause a crash loop,
+   * so another window's repeated restarts must not spend the launch budget.
+   */
+  attachAttempts: number;
+  /** Registered launch that recovery already tried to attach to. */
+  attemptedOwner?: string;
+  /** Shared by implicit starts that arrive while a restart is scheduled or running. */
+  outcome?: Promise<string>;
+};
+
+type ServerExit = {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  output?: ServerCrashOutput;
+  drained?: Promise<void>;
+};
+
 export class OpenCodeServer extends EventEmitter {
   private static readonly START_DISPOSED_MESSAGE = 'Server start was cancelled';
   private static readonly MAX_RETRIES = 3;
@@ -239,6 +270,8 @@ export class OpenCodeServer extends EventEmitter {
   private static readonly CRASH_STABILITY_WINDOW_MS = 30_000;
   /** Lets the owning window relaunch first; followers then reuse its new registration. */
   private static readonly FOLLOWER_RECOVERY_DELAY_MS = 1000;
+  /** Reads one registration file, so a stopped window can follow another window's restart. */
+  private static readonly REPLACEMENT_CHECK_INTERVAL_MS = 3000;
   private static readonly OWNERSHIP_CONFIRMATION_FAILED_MESSAGE =
     'Could not confirm ownership of the OpenCode server started by Varro';
 
@@ -268,6 +301,8 @@ export class OpenCodeServer extends EventEmitter {
   }
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private retryResetTimer: ReturnType<typeof setTimeout> | null = null;
+  private replacementTimer: ReturnType<typeof setTimeout> | null = null;
+  private crashRecovery: CrashRecovery | null = null;
   private retryCount = 0;
   private restartReadyToStart = false;
   private pendingTerminalCliUpgrades = 0;
@@ -499,6 +534,7 @@ export class OpenCodeServer extends EventEmitter {
     this._status = nextStatus;
     if (nextStatus.state !== 'running') this.connectionMonitor.reset();
     if (nextStatus.state === 'running') {
+      this.clearCrashRecovery();
       this.startMaintenanceLoop();
     } else if (previousStatus.state === 'running') {
       this.stopMaintenanceLoop();
@@ -557,8 +593,7 @@ export class OpenCodeServer extends EventEmitter {
     this.admission.reset();
     this.stopEventStream();
     this.handleRuntimeProcessExit(
-      null,
-      null,
+      { code: null, signal: null },
       this.startAttemptId,
       this.disposeGeneration,
       Promise.resolve(),
@@ -593,7 +628,12 @@ export class OpenCodeServer extends EventEmitter {
 
     logger.warn('Adopted OpenCode server became unavailable; scheduling managed recovery');
     this.stopEventStream();
-    this.handleRuntimeProcessExit(null, null, startAttemptId, disposeGeneration, Promise.resolve());
+    this.handleRuntimeProcessExit(
+      { code: null, signal: null },
+      startAttemptId,
+      disposeGeneration,
+      Promise.resolve()
+    );
   }
 
   private async waitForAdoptedServerRecovery() {
@@ -651,6 +691,15 @@ export class OpenCodeServer extends EventEmitter {
     if (!this.restartReadyToStart) {
       const restartPromise = this.lifecycle.getRestartPromise<string>();
       if (restartPromise) return restartPromise;
+      const recovery = this.crashRecovery;
+      if (recovery) {
+        // Showing the view and webview requests start the server implicitly. They must
+        // not bypass the opt-out, skip the restart delay, or renew a crash loop's budget.
+        if (this._status.state !== 'error') return this.waitForCrashRecovery(recovery);
+        if (!this.processManager.isAutoRestartEnabled)
+          return Promise.reject(this.automaticRestartDisabledError(recovery));
+        this.clearCrashRecovery();
+      }
     }
     return this.startOperation(false);
   }
@@ -882,7 +931,8 @@ export class OpenCodeServer extends EventEmitter {
         }
 
         if (registered)
-          throw new Error(
+          throw this.unusableRegistrationError(
+            health,
             'The registered OpenCode process is still running but unavailable; it was left untouched.'
           );
 
@@ -926,9 +976,14 @@ export class OpenCodeServer extends EventEmitter {
   ): Promise<string> {
     this.throwIfStartCancelled(disposeGeneration, signal);
     const release = await this.measureStartup('claim', () =>
-      this.processManager.acquireManagedServerLaunchClaim(signal)
+      this.processManager.acquireManagedServerLaunchClaim(signal, () => {
+        logger.info('Waiting for another Varro window to start OpenCode');
+        this.setStatus({ state: 'starting', waitingForWindow: true });
+      })
     );
     try {
+      if (this._status.state === 'starting' && this._status.waitingForWindow)
+        this.setStatus({ state: 'starting' });
       // Another window may have published a server while this window waited.
       const registered = await this.processManager.refreshStartupRegistration(signal);
       this.registeredEndpoint = registered;
@@ -938,7 +993,8 @@ export class OpenCodeServer extends EventEmitter {
         const health = await this.measureStartup('health', () => this.readHealthInfo(signal));
         this.throwIfStartCancelled(disposeGeneration, signal);
         if (!health.healthy || !isSupportedOpenCodeVersion(health.version))
-          throw new Error(
+          throw this.unusableRegistrationError(
+            health,
             'The registered OpenCode process could not be reused and was left untouched'
           );
         await release();
@@ -955,9 +1011,11 @@ export class OpenCodeServer extends EventEmitter {
       }
       // Recheck registration under the launch claim before any CLI update. A
       // window that lost the startup race must reuse the winner without updating it.
-      await this.measureStartup('cli', () =>
-        this.ensureCompatibleCliForLaunch(undefined, disposeGeneration, signal)
-      );
+      const crash = this.processManager.isAutoRestartEnabled ? null : this.crashRecovery;
+      if (!crash)
+        await this.measureStartup('cli', () =>
+          this.ensureCompatibleCliForLaunch(undefined, disposeGeneration, signal)
+        );
       this.throwIfStartCancelled(disposeGeneration, signal);
       const sharedServer = this.processManager.discoverSharedServer();
       if (sharedServer && (await sharedServer)) {
@@ -970,7 +1028,10 @@ export class OpenCodeServer extends EventEmitter {
         const health = await this.measureStartup('health', () => this.readHealthInfo(signal));
         this.throwIfStartCancelled(disposeGeneration, signal);
         if (!health.healthy || !isSupportedOpenCodeVersion(health.version)) {
-          throw new Error('The registered OpenCode service is unavailable or unsupported');
+          throw this.unusableRegistrationError(
+            health,
+            'The registered OpenCode service is unavailable or unsupported'
+          );
         }
         logger.info(`Found shared OpenCode service at ${this.url}`);
         await release();
@@ -985,6 +1046,8 @@ export class OpenCodeServer extends EventEmitter {
         this.startExistingServerPreparation(disposeGeneration, signal);
         return this.url;
       }
+      // With automatic restart off, recovery only follows a server that is already running.
+      if (crash) throw this.automaticRestartDisabledError(crash);
       this.processManager.selectAutomaticPort();
       this.preserveExistingProcess = false;
       this.externalEndpoint = false;
@@ -1085,6 +1148,8 @@ export class OpenCodeServer extends EventEmitter {
       await release();
     }
     this.throwIfStartCancelled(disposeGeneration, signal);
+    // This stop was deliberate, so an earlier crash must not block its relaunch.
+    this.clearCrashRecovery();
     return this.launchManagedServer(disposeGeneration, false, signal);
   }
 
@@ -1101,6 +1166,7 @@ export class OpenCodeServer extends EventEmitter {
 
       const attemptId = this.lifecycle.beginStartAttempt();
       const stderrLines: string[] = [];
+      const crashOutput = new ServerCrashOutput();
       let attemptFinished = false;
       let operationSettled = false;
       let awaitedBoundaries = 0;
@@ -1490,6 +1556,7 @@ export class OpenCodeServer extends EventEmitter {
             );
           },
           onStderr: (data) => {
+            crashOutput.write(data);
             const shouldLog = processOutputLogAvailable();
             const availableDiagnosticChars = Math.max(
               0,
@@ -1550,8 +1617,12 @@ export class OpenCodeServer extends EventEmitter {
                 return;
               }
               this.handleRuntimeProcessExit(
-                code,
-                exitSignal,
+                {
+                  code,
+                  signal: exitSignal,
+                  output: crashOutput,
+                  drained: crashOutput.drainAfterExit(proc),
+                },
                 attemptId,
                 disposeGeneration,
                 processCleanup
@@ -1594,8 +1665,7 @@ export class OpenCodeServer extends EventEmitter {
               if (this._status.state === 'running') {
                 this.stopEventStream();
                 this.handleRuntimeProcessExit(
-                  null,
-                  null,
+                  { code: null, signal: null, output: crashOutput },
                   attemptId,
                   disposeGeneration,
                   processCleanup
@@ -1671,8 +1741,7 @@ export class OpenCodeServer extends EventEmitter {
   }
 
   private handleRuntimeProcessExit(
-    code: number | null,
-    signal: NodeJS.Signals | null,
+    exit: ServerExit,
     startAttemptId: number,
     disposeGeneration: number,
     processCleanup: Promise<void>,
@@ -1681,37 +1750,199 @@ export class OpenCodeServer extends EventEmitter {
     this.transport.clearPendingAttentionRequests();
     this.transport.abortRequests();
     this.clearRetryResetTimer();
+    this.clearCrashRecovery();
     this.setStatus({ state: 'stopped' });
-    if (this.retryCount >= OpenCodeServer.MAX_RETRIES) {
-      const runtimeFailure = `OpenCode server stopped unexpectedly${signal ? ` (${signal})` : code !== null ? ` (code ${code})` : ''}. Restart attempts (${OpenCodeServer.MAX_RETRIES}) were exhausted.`;
-      this.setStatus({ state: 'error', message: runtimeFailure });
+    const recovery: CrashRecovery = {
+      describe: () => describeServerCrash(exit.code, exit.signal, exit.output?.lastError()),
+      startAttemptId,
+      disposeGeneration,
+      delayOffsetMs,
+      attachAttempts: 0,
+    };
+    this.crashRecovery = recovery;
+    const output = exit.drained ?? Promise.resolve();
+    if (exit.output) void output.then(() => logger.warn(recovery.describe()));
+    this.scheduleCrashRecovery(
+      recovery,
+      Promise.all([processCleanup, this.transport.waitForRequestsToSettle()]),
+      output
+    );
+  }
+
+  private scheduleCrashRecovery(
+    recovery: CrashRecovery,
+    ready: Promise<unknown>,
+    output: Promise<void> = Promise.resolve(),
+    lastFailure?: string
+  ) {
+    const autoRestart = this.processManager.isAutoRestartEnabled;
+    const attempts = autoRestart ? this.retryCount : recovery.attachAttempts;
+    if (attempts >= OpenCodeServer.MAX_RETRIES) {
+      const report = () => {
+        const outcome = autoRestart
+          ? `Restart attempts (${OpenCodeServer.MAX_RETRIES}) were exhausted.`
+          : 'Automatic restart is turned off.';
+        const message = `${recovery.describe()} ${outcome}${lastFailure ? ` Last failure: ${lastFailure}` : ''}`;
+        if (this._status.state === 'error' && this._status.message === message) return;
+        this.setStatus({ state: 'error', message });
+      };
+      report();
+      // The final output can arrive just after the exit.
+      void output.then(() => {
+        if (this.crashRecovery === recovery && this._status.state === 'error') report();
+      });
+      this.watchForReplacementServer(recovery);
       return;
     }
 
-    const retryAttempt = ++this.retryCount;
-    const delay = this.getRestartDelay(retryAttempt) + delayOffsetMs;
-    logger.info(`Restarting server in ${delay}ms (attempt ${retryAttempt})`);
-    void Promise.all([processCleanup, this.transport.waitForRequestsToSettle()]).then(
+    const attempt = attempts + 1;
+    if (autoRestart) this.retryCount = attempt;
+    else recovery.attachAttempts = attempt;
+    const delay = this.getRestartDelay(attempt) + recovery.delayOffsetMs;
+    logger.info(
+      autoRestart
+        ? `Restarting server in ${delay}ms (attempt ${attempt})`
+        : 'Automatic restart is off; checking whether another window restarted OpenCode'
+    );
+    void ready.then(
       () => {
-        if (!this.lifecycle.isCurrentStartAttempt(startAttemptId, disposeGeneration)) return;
+        if (!this.isCurrentCrashRecovery(recovery)) return;
         this.restartTimer = setTimeout(() => {
           this.restartTimer = null;
-          if (!this.lifecycle.isCurrentStartAttempt(startAttemptId, disposeGeneration)) return;
-          void this.startOperation(true).then(
-            // Reattaching to a registered replacement does not pass through a
-            // launch, so restore the crash budget once the connection is stable.
-            () => this.scheduleRetryBudgetReset(this.startAttemptId, this.disposeGeneration),
-            () => {
-              // Startup reports its own error status; this catch only owns the background promise.
-            }
-          );
+          if (!this.isCurrentCrashRecovery(recovery)) return;
+          this.runCrashRecovery(recovery).catch(() => {
+            // Startup and recovery report their own status; this only owns the background promise.
+          });
         }, delay);
       },
       (err: unknown) => {
+        if (!this.isCurrentCrashRecovery(recovery)) return;
         const message = `Failed to clean up the stopped OpenCode server: ${err instanceof Error ? err.message : String(err)}`;
         this.setStatus({ state: 'error', message });
       }
     );
+  }
+
+  private isCurrentCrashRecovery(recovery: CrashRecovery): boolean {
+    return (
+      this.crashRecovery === recovery &&
+      this.lifecycle.isCurrentStartAttempt(recovery.startAttemptId, recovery.disposeGeneration)
+    );
+  }
+
+  private waitForCrashRecovery(recovery: CrashRecovery): Promise<string> {
+    recovery.outcome ??= new Promise<string>((resolve, reject) => {
+      const settle = (status: ServerStatus) => {
+        if (status.state === 'running') resolve(status.url);
+        else if (status.state === 'error')
+          reject(this.crashRecoveryError(recovery, status.message));
+        else if (this.crashRecovery !== recovery)
+          reject(new Error(OpenCodeServer.START_DISPOSED_MESSAGE));
+        else return;
+        this.off('status', settle);
+        recovery.outcome = undefined;
+      };
+      this.on('status', settle);
+    });
+    return recovery.outcome;
+  }
+
+  private crashRecoveryError(recovery: CrashRecovery, message: string): Error {
+    return this.processManager.isAutoRestartEnabled
+      ? new Error(message)
+      : this.automaticRestartDisabledError(recovery);
+  }
+
+  private async runCrashRecovery(recovery: CrashRecovery): Promise<string> {
+    this.clearRestartTimer();
+    try {
+      const url = await this.startOperation(true);
+      // Reattaching to a registered replacement does not pass through a launch,
+      // so restore the crash budget once the connection is stable.
+      this.scheduleRetryBudgetReset(this.startAttemptId, this.disposeGeneration);
+      return url;
+    } catch (err) {
+      this.handleCrashRecoveryFailure(recovery, err);
+      throw err;
+    }
+  }
+
+  private handleCrashRecoveryFailure(recovery: CrashRecovery, err: unknown) {
+    if (
+      this.crashRecovery !== recovery ||
+      this.isDisposing ||
+      this.disposeGeneration !== recovery.disposeGeneration
+    )
+      return;
+    // The failed attempt can have launched a process under a newer attempt ID.
+    recovery.startAttemptId = this.startAttemptId;
+    // Authentication, version, missing CLI, and port errors need the user. Only
+    // failures that can pass on their own use the remaining attempts.
+    if (
+      err instanceof RetryableStartupError ||
+      err instanceof StartupDeadlineError ||
+      err instanceof ProcessInspectionTimeoutError
+    ) {
+      logger.warn(`OpenCode restart attempt failed: ${err.message}`);
+      this.setStatus({ state: 'stopped' });
+      this.scheduleCrashRecovery(recovery, Promise.resolve(), undefined, err.message);
+      return;
+    }
+    this.watchForReplacementServer(recovery);
+  }
+
+  /** Reattach when another window, or a late launch, publishes a running server. */
+  private watchForReplacementServer(recovery: CrashRecovery) {
+    this.clearReplacementTimer();
+    this.replacementTimer = setTimeout(() => {
+      this.replacementTimer = null;
+      void this.checkForReplacementServer(recovery);
+    }, OpenCodeServer.REPLACEMENT_CHECK_INTERVAL_MS);
+    this.replacementTimer.unref?.();
+  }
+
+  private async checkForReplacementServer(recovery: CrashRecovery) {
+    let owner: string | null = null;
+    try {
+      owner = await this.processManager.readLiveRegistrationOwner();
+    } catch {
+      // An unreadable registration is not a replacement; the next check reads it again.
+    }
+    if (!this.isCurrentCrashRecovery(recovery) || this._status.state !== 'error') return;
+    if (!owner || owner === recovery.attemptedOwner) {
+      this.watchForReplacementServer(recovery);
+      return;
+    }
+    recovery.attemptedOwner = owner;
+    logger.info('Another Varro window restarted OpenCode; reconnecting');
+    this.runCrashRecovery(recovery).catch(() => {
+      // Startup and recovery report their own status.
+    });
+  }
+
+  private clearReplacementTimer() {
+    if (!this.replacementTimer) return;
+    clearTimeout(this.replacementTimer);
+    this.replacementTimer = null;
+  }
+
+  private clearCrashRecovery() {
+    this.crashRecovery = null;
+    this.clearReplacementTimer();
+  }
+
+  private automaticRestartDisabledError(recovery: CrashRecovery) {
+    return new AutomaticRestartDisabledError(
+      `${recovery.describe()} Automatic restart is turned off.`
+    );
+  }
+
+  private unusableRegistrationError(health: { healthy: boolean }, message: string): Error {
+    // A busy or starting process can become healthy. Versions and credentials do not.
+    return health.healthy ||
+      /authentication|^Unsupported OpenCode/i.test(this.transport.healthError ?? '')
+      ? new Error(message)
+      : new RetryableStartupError(message);
   }
 
   private pollHealth(
@@ -1742,7 +1973,11 @@ export class OpenCodeServer extends EventEmitter {
     if (performance.now() >= deadline) {
       this.cancelPollHealth();
       this.setStatus({ state: 'error', message: 'Server failed to start within timeout' });
-      reject(new Error(`Server health check timed out after ${STARTUP_HEALTH_TIMEOUT_MS}ms`));
+      reject(
+        new RetryableStartupError(
+          `Server health check timed out after ${STARTUP_HEALTH_TIMEOUT_MS}ms`
+        )
+      );
       return;
     }
 
@@ -1750,7 +1985,11 @@ export class OpenCodeServer extends EventEmitter {
       this.pollHealthTimer = null;
       if (rejectIfCancelled()) return;
       if (performance.now() >= deadline) {
-        reject(new Error(`Server health check timed out after ${STARTUP_HEALTH_TIMEOUT_MS}ms`));
+        reject(
+          new RetryableStartupError(
+            `Server health check timed out after ${STARTUP_HEALTH_TIMEOUT_MS}ms`
+          )
+        );
         return;
       }
       let health: { healthy: boolean; version?: string };
@@ -2494,6 +2733,7 @@ export class OpenCodeServer extends EventEmitter {
     try {
       this.clearRestartTimer();
       this.clearRetryResetTimer();
+      this.clearCrashRecovery();
       this.cancelPollHealth();
       this.stopEventStream();
       this.transport.abortRequests();
@@ -2972,6 +3212,11 @@ export class OpenCodeServer extends EventEmitter {
   }
 
   restart(options: { force?: boolean } = {}): Promise<string> {
+    // An explicit restart replaces automatic recovery, including its opt-out.
+    if (this.crashRecovery) {
+      this.clearRestartTimer();
+      this.clearCrashRecovery();
+    }
     if (this.isAttachOnly && this.existingServerPreparationOperation) {
       return this.existingServerPreparationOperation.then(() => this.restart(options));
     }
@@ -3113,6 +3358,7 @@ export class OpenCodeServer extends EventEmitter {
     this.lifecycle.beginDispose(OpenCodeServer.START_DISPOSED_MESSAGE);
     this.clearRestartTimer();
     this.clearRetryResetTimer();
+    this.clearCrashRecovery();
     this.stopMaintenanceLoop();
     this.cancelPollHealth();
     this.stopEventStream();

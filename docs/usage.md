@@ -1174,6 +1174,7 @@ OpenCode CLI and Server:
 - `varro.server.command` - optional path to the OpenCode CLI executable. Empty prefers `opencode2`, then `opencode`; use your v1 executable's path to keep v1 selected. Read from user or remote settings only; workspace and folder values are ignored
 - `varro.server.autoUpdate` - automatically install updates within the installed CLI family in the background: v2 on Windows, macOS, and Linux; v1 on macOS and Linux. V1 stays on v1; v2 stays on v2. Native Windows v2 runs `update <latest-version>` through the resolved CLI and verifies the installed version without stopping the server first. Server restarts still wait for active work and require Varro ownership. Native Windows v1 uses an upgrade prompt instead because a running server can lock `opencode.exe`. Before opening a prompted Windows update command, Varro waits for active work and stops its managed server; stop a manually launched server yourself. Failed automatic updates show tailored recovery guidance. Defaults to `true`
 - `varro.server.autoStart` - auto-start `opencode serve` when Varro first needs it; defaults to `true`
+- `varro.server.autoRestart` - restart OpenCode if it stops unexpectedly; defaults to `true`. Varro tries up to three times, waiting longer before each attempt, and then shows the exit code and the last error output. When off, Varro shows that message right away and waits for **Restart Server**; a window still reconnects if another window restarts the server. Varro never launches a server while `varro.server.autoStart` is off
 - `varro.server.port` - leave empty to select and remember a local port automatically, or set an integer from 1 through 65535 for a fixed endpoint without fallback. An existing `"auto"` value still selects automatically. Reload the VS Code window after changing it
 
 ### Advanced and debug settings
@@ -1206,6 +1207,8 @@ Other settings were renamed or removed without backward compatibility. Varro no 
 - CLI not on `PATH`: set `varro.server.command` to the executable path.
 - Windows host mismatch: install OpenCode in Windows for a native VS Code window, or inside the distribution for a VS Code WSL window. Run `Varro: About` and check `Platform` if the active extension host is unclear.
 - Windows update reports a locked file: finish active sessions and close the OpenCode update terminal before retrying. Stop any OpenCode server not managed by Varro yourself.
+- OpenCode stops unexpectedly: the message in the chat view includes the exit code or signal and the last error OpenCode printed. If Varro restarted it successfully, find the same line with **Show Output**.
+- Waiting for another Varro window to start OpenCode: windows share one server, and only one window starts it. The others connect when it is ready. If the wait does not end, close or reload the window that is starting it.
 - OpenCode already running on another port: update `varro.server.port` and optionally disable `varro.server.autoStart`.
 - No models available: connect a provider from the Models view, run `/connect`, or run `opencode auth login`, then reload providers or reopen Varro.
 - Provider authentication failed: use `Re-authenticate` on the failed response or provider row, complete the API-key or OAuth flow, then send a new prompt. Use terminal setup if the embedded method is unavailable.

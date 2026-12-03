@@ -444,6 +444,34 @@ still block restart. Invalid location lists and failed loaded-location reads blo
 restart rather than treating missing evidence as idle. V1 retains historical
 directory probing because its session status is location-scoped.
 
+### Unexpected stops
+
+A stop is unexpected only with process evidence: the launching window's exit or error event,
+an exited registered PID after the event stream degrades, or a closed or replaced registered
+listener. A dropped or stalled stream alone only reconnects, and a live but unresponsive process
+is never killed. Deliberate stops detach the exit listener first.
+
+Recovery waits 1, 2, then 4 seconds. Attempts that fail for a reason that can pass (launch-claim
+wait, health timeout, inspection timeout, unhealthy registered process) use the remaining budget.
+Authentication, version, missing CLI, and port errors stop at once. Thirty stable seconds restore
+the budget. Implicit starts from webview requests and view visibility wait for the scheduled
+attempt; they do not skip its delay or renew the budget.
+
+With `varro.server.autoRestart` off, the same path may only attach. It rereads the registration
+under the launch claim, so another window's deliberate restart is still followed, and then
+reports the stop instead of launching or updating the CLI. Implicit starts are refused until the
+user restarts the server. After any final recovery error, a window reads the registration file
+every three seconds and tries each newly published live launch once.
+
+The launch claim is held through CLI updates, health checks, and startup retries, which can take
+minutes. Other windows report the wait after one second and keep waiting for up to ten minutes.
+A claim whose host process exited is reclaimed at once. The previous 30-second limit could expire
+while the owning window was still starting normally, leaving the waiting window on an error that
+nothing retried.
+
+Crash messages use the end of stderr from the last ten seconds, including output that arrives
+just after the exit event. It is bounded, decoded only when a crash is described, and redacted.
+
 ## Verification
 
 `src/extension/open-code-process.test.ts` covers competing windows, host crashes,

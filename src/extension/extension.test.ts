@@ -1743,6 +1743,7 @@ describe('extension manifest', () => {
         'varro.server.command',
         'varro.server.autoUpdate',
         'varro.server.autoStart',
+        'varro.server.autoRestart',
         'varro.server.port',
       ],
       Debug: [

@@ -69,7 +69,11 @@ export function createMountBridgeOperations(deps: {
     handleExtensionMessageWithDependencies(
       {
         ...deps,
-        setServerStatus: (payload) => appStore.setState(storePath('serverStatus', payload)),
+        setServerStatus: (payload) =>
+          // storePath would merge, leaving an earlier status's optional fields behind.
+          appStore.setState((draft) => {
+            draft.serverStatus = payload;
+          }),
         setServerReconnecting: (reconnecting) =>
           appStore.setState(storePath('serverReconnecting', reconnecting)),
         setRestartBlocked: (payload) => {

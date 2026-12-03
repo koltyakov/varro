@@ -952,6 +952,7 @@ function isServerStatus(value: UnknownRecord | null): value is ServerStatus {
   if (!value) return false;
   switch (value.state) {
     case 'starting':
+      return value.waitingForWindow === undefined || isBoolean(value.waitingForWindow);
     case 'stopped':
       return true;
     case 'running':

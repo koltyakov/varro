@@ -212,6 +212,11 @@ export function ServerStatus() {
     defaultAppState.state.providersLoaded &&
     defaultAppState.state.providers.length === 0;
 
+  const waitingForWindow = () => {
+    const currentStatus = serverStatus();
+    return currentStatus.state === 'starting' && currentStatus.waitingForWindow === true;
+  };
+
   const errorMessage = () => {
     const currentStatus = serverStatus();
     return currentStatus.state === 'error' ? currentStatus.message.trim() : '';
@@ -234,8 +239,18 @@ export function ServerStatus() {
           <span class="loading-dot" style={{ 'animation-delay': '0.6s' }} />
         </div>
         <div>
-          <p class="text-[13px] font-medium text-vscode-fg">Connecting to OpenCode...</p>
+          <p class="text-[13px] font-medium text-vscode-fg">
+            {waitingForWindow()
+              ? 'Waiting for another Varro window to start OpenCode...'
+              : 'Connecting to OpenCode...'}
+          </p>
         </div>
+        <Show when={waitingForWindow()}>
+          <p class="text-[12px] leading-normal text-vscode-muted">
+            If this takes too long, close or reload the other window.
+          </p>
+          <ServiceButton label="Show Output" onClick={showOutput} />
+        </Show>
       </Show>
 
       <Show when={serverStatus().state === 'stopped'}>

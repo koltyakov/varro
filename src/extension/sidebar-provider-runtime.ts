@@ -2,6 +2,7 @@ import type { ServerEvent, ServerStatus } from '../shared/protocol';
 import { errorHub } from './error-hub';
 import { logger } from './logger';
 import type { OpenCodeServer } from './server';
+import { AutomaticRestartDisabledError } from './server-crash';
 import type { SessionStateManager } from './session-state-manager';
 import type { SessionTrashManager } from './session-trash-manager';
 import { getSessionIdsForEvent } from './sidebar-provider-utils';
@@ -36,6 +37,8 @@ export class SidebarProviderRuntime {
       this.serverStartErrorMessage = null;
       return url;
     } catch (err) {
+      // The chat view already shows this state. Implicit starts must not repeat it as an error.
+      if (err instanceof AutomaticRestartDisabledError) throw err;
       const rawMessage = err instanceof Error ? err.message : String(err);
       const message = `Failed to start OpenCode server: ${rawMessage}`;
       if (this.serverStartErrorMessage !== message) {

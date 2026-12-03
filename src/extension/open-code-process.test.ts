@@ -3451,6 +3451,49 @@ describe('OpenCodeProcess server ownership leases', () => {
     }
   });
 
+  it('waits past 30 seconds for a live window and reclaims the claim once it is released', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'varro-launch-claim-wait-'));
+    const path = join(root, 'lease.json');
+    const first = new OpenCodeProcess('auto', true, '', false, path);
+    const second = new OpenCodeProcess('auto', true, '', false, path);
+    mockLinuxLeaseProcess();
+    const startedAt = Date.now();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+    try {
+      const releaseFirst = await first.acquireManagedServerLaunchClaim(
+        new AbortController().signal
+      );
+      let waiting!: () => void;
+      const reportedWaiting = new Promise<void>((resolve) => {
+        waiting = resolve;
+      });
+      const onWaiting = vi.fn(() => waiting());
+      const pending = second.acquireManagedServerLaunchClaim(
+        new AbortController().signal,
+        onWaiting
+      );
+      now.mockReturnValue(startedAt + 60_000);
+      await reportedWaiting;
+      now.mockReturnValue(startedAt + 5 * 60_000);
+      await releaseFirst();
+      await (
+        await pending
+      )();
+      expect(onWaiting).toHaveBeenCalledOnce();
+
+      const releaseAgain = await first.acquireManagedServerLaunchClaim(
+        new AbortController().signal
+      );
+      const expired = second.acquireManagedServerLaunchClaim(new AbortController().signal);
+      now.mockReturnValue(startedAt + 20 * 60_000);
+      await expect(expired).rejects.toThrow('Another Varro window is still starting OpenCode');
+      await releaseAgain();
+    } finally {
+      now.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('keeps automatic selection stable through retries and bounds collision recovery', () => {
     const manager = new OpenCodeProcess(
       'auto',

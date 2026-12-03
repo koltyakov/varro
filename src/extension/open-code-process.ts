@@ -49,6 +49,7 @@ import {
   openCodeApiVersion,
 } from './opencode-connection';
 import { spawnOpenCodeCli } from './opencode-cli-spawn';
+import { RetryableStartupError } from './server-crash';
 import {
   compareVersions,
   delay,
@@ -343,6 +344,12 @@ const INJECTED_CONFIG_OWNER_FILE = 'owner.json';
 const STALE_INJECTED_CONFIG_AGE_MS = 7 * 24 * 60 * 60_000;
 const STALE_INJECTED_CONFIG_SWEEP_INTERVAL_MS = 5 * 60_000;
 const LEGACY_OWNERSHIP_CLAIM_STALE_AGE_MS = 30_000;
+/**
+ * The claim owner can be updating the CLI (up to five minutes), waiting for health,
+ * or retrying. A claim whose window exits is reclaimed without waiting for this limit.
+ */
+const LAUNCH_CLAIM_TIMEOUT_MS = 10 * 60_000;
+const LAUNCH_CLAIM_WAIT_NOTICE_MS = 1000;
 const SERVER_OWNER_ENV = 'VARRO_SERVER_OWNER';
 const MAX_SERVER_PORT = 65_535;
 let staleConfigSweep: Promise<void> | null = null;
@@ -1941,12 +1948,16 @@ export class OpenCodeProcess {
     this.credentialUrl = this.url;
   }
 
-  async acquireManagedServerLaunchClaim(signal: AbortSignal): Promise<() => Promise<void>> {
+  async acquireManagedServerLaunchClaim(
+    signal: AbortSignal,
+    onWaiting?: () => void
+  ): Promise<() => Promise<void>> {
     signal.throwIfAborted();
     // Recursive startup retries borrow the outer claim rather than deadlocking
     // while their parent waits for the retry to finish.
     if (this.restartOwnershipClaim || this.startupOwnershipClaim) return async () => {};
-    const deadline = Date.now() + 30_000;
+    const startedAt = Date.now();
+    let reportedWaiting = false;
     for (;;) {
       signal.throwIfAborted();
       const claim = await this.acquireOwnershipClaim();
@@ -1964,9 +1975,18 @@ export class OpenCodeProcess {
           await this.releaseOwnershipClaim(claim);
         };
       }
-      if (Date.now() >= deadline)
-        throw new Error('Another Varro window is starting OpenCode; retry when startup finishes');
-      await delay(100);
+      const waitedMs = Date.now() - startedAt;
+      if (waitedMs >= LAUNCH_CLAIM_TIMEOUT_MS)
+        throw new RetryableStartupError(
+          'Another Varro window is still starting OpenCode. Close or reload that window, then retry.'
+        );
+      if (!reportedWaiting && waitedMs >= LAUNCH_CLAIM_WAIT_NOTICE_MS) {
+        reportedWaiting = true;
+        signal.throwIfAborted();
+        onWaiting?.();
+      }
+      // Each check can inspect the owning process, so a long wait polls less often.
+      await delay(reportedWaiting ? 500 : 100);
     }
   }
 
@@ -2002,6 +2022,16 @@ export class OpenCodeProcess {
 
   get isAutoUpdateEnabled(): boolean {
     return vscode.workspace.getConfiguration('varro').get<boolean>('server.autoUpdate', true);
+  }
+
+  get isAutoRestartEnabled(): boolean {
+    return vscode.workspace.getConfiguration('varro').get<boolean>('server.autoRestart', true);
+  }
+
+  /** Launch token of the registered server while its process exists. Grants no connection rights. */
+  async readLiveRegistrationOwner(): Promise<string | null> {
+    const lease = await this.readOwnershipLease();
+    return lease && isProcessAlive(lease.pid) ? lease.owner : null;
   }
 
   get isSimulatingMissingCli(): boolean {

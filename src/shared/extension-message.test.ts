@@ -408,6 +408,18 @@ describe('parseExtensionMessage', () => {
       type: 'server/status',
       payload: { state: 'starting' },
     });
+    expect(
+      parseExtensionMessage({
+        type: 'server/status',
+        payload: { state: 'starting', waitingForWindow: true },
+      })
+    ).toEqual({ type: 'server/status', payload: { state: 'starting', waitingForWindow: true } });
+    expect(
+      parseExtensionMessage({
+        type: 'server/status',
+        payload: { state: 'starting', waitingForWindow: 'yes' },
+      })
+    ).toBeNull();
     expect(parseExtensionMessage({ type: 'server/status', payload: { state: 'stopped' } })).toEqual(
       {
         type: 'server/status',

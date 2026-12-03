@@ -481,7 +481,11 @@ export type ServerErrorDetail = {
 };
 
 export type ServerStatus =
-  | { state: 'starting' }
+  | {
+      state: 'starting';
+      /** Another Varro window holds the launch claim. */
+      waitingForWindow?: boolean;
+    }
   | { state: 'running'; url: string; apiVersion?: 1 | 2; eventStream?: 'healthy' | 'degraded' }
   | { state: 'stopped' }
   | { state: 'error'; message: string; detail?: ServerErrorDetail };

@@ -747,6 +747,16 @@ describe('mount bridge helpers', () => {
     });
     operations.handleExtensionMessage({
       type: 'server/status',
+      payload: { state: 'starting', waitingForWindow: true },
+    });
+    flushSolid();
+    operations.handleExtensionMessage({ type: 'server/status', payload: { state: 'starting' } });
+    flushSolid();
+    // Each status replaces the previous one, including its optional fields.
+    expect({ ...state.serverStatus }).toEqual({ state: 'starting' });
+    setError.mockClear();
+    operations.handleExtensionMessage({
+      type: 'server/status',
       payload: { state: 'running', url: 'http://127.0.0.1:4096' },
     });
     operations.handleExtensionMessage({

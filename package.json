@@ -884,8 +884,14 @@
             "default": true,
             "description": "Start the OpenCode server when Varro needs it. Turn off if you run the server yourself, for example in Docker or through a tunnel. Some CLI and server configuration actions are then unavailable."
           },
-          "varro.server.port": {
+          "varro.server.autoRestart": {
             "order": 4,
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "Restart the OpenCode server if it stops unexpectedly. Turn off to restart it yourself. Varro never starts a server while `#varro.server.autoStart#` is off."
+          },
+          "varro.server.port": {
+            "order": 5,
             "type": [
               "integer",
               "null"
