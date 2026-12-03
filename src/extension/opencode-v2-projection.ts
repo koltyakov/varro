@@ -94,7 +94,7 @@ export function projectV2Permission(request: PermissionRequest): UnknownRecord {
     ...request,
     permission: v1Action(request.action),
     patterns: request.resources,
-    always: request.save ?? request.resources,
+    always: request.save ?? [],
     metadata: request.metadata ?? {},
     tool: source ? { messageID: source.messageID, callID: source.callID ?? source.id } : undefined,
   };

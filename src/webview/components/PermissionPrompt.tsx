@@ -64,6 +64,13 @@ export function PermissionPrompt(props: {
   const rejectHintId = createUniqueId();
   const nativeServer = () =>
     state.serverStatus.state === 'running' && state.serverStatus.apiVersion === 2;
+  const canSave = () => !nativeServer() || Boolean(props.permission.always?.length);
+  createEffect(canSave, (allowed) => {
+    if (!allowed) {
+      setReviewScope(undefined);
+      setAlwaysMenuOpen(false);
+    }
+  });
   const reviewedPatterns = () => [
     ...new Set(
       patternDraft()
@@ -169,7 +176,7 @@ export function PermissionPrompt(props: {
     patterns?: string[]
   ) => {
     const permissionId = props.permission.id;
-    if (respondingPermissionIds.has(permissionId)) return;
+    if (!canSave() || respondingPermissionIds.has(permissionId)) return;
     setResponseError(undefined);
     setAlwaysMenuOpen(false);
     respondingPermissionIds.add(permissionId);
@@ -350,7 +357,7 @@ export function PermissionPrompt(props: {
         </div>
       </Show>
 
-      <Show when={props.permission.recoveredIncomplete || isAutoApproveMode()}>
+      <Show when={props.permission.recoveredIncomplete || (canSave() && isAutoApproveMode())}>
         <div class="permission-prompt-scope-note">
           <Show
             when={!props.permission.recoveredIncomplete}
@@ -530,43 +537,47 @@ export function PermissionPrompt(props: {
               Once
             </span>
           </button>
-          <button
-            ref={(element) => (alwaysMenuButton = element)}
-            class="question-btn question-btn-secondary permission-always-main"
-            type="button"
-            aria-label="Allow always"
-            aria-haspopup="menu"
-            aria-expanded={ariaBoolean(alwaysMenuOpen())}
-            title="Choose where to allow matching requests"
-            disabled={responding() || props.permission.recoveredIncomplete}
-            onClick={() => {
-              if (!alwaysMenuOpen() && alwaysMenuButton) {
-                const rect = alwaysMenuButton.getBoundingClientRect();
-                setAlwaysMenuPosition({ left: rect.right, top: rect.top - 4 });
-              }
-              setAlwaysMenuOpen((open) => !open);
-            }}
-          >
-            <span class="permission-always-label" aria-hidden="true">
-              <span class="permission-action-label permission-action-label-full">Allow always</span>
-              <span class="permission-action-label permission-action-label-short">Always</span>
-            </span>
-            <svg
-              class="permission-always-chevron"
-              width="12"
-              height="12"
-              viewBox="0 0 15 15"
-              fill="none"
-              aria-hidden="true"
+          <Show when={canSave()}>
+            <button
+              ref={(element) => (alwaysMenuButton = element)}
+              class="question-btn question-btn-secondary permission-always-main"
+              type="button"
+              aria-label="Allow always"
+              aria-haspopup="menu"
+              aria-expanded={ariaBoolean(alwaysMenuOpen())}
+              title="Choose where to allow matching requests"
+              disabled={responding() || props.permission.recoveredIncomplete}
+              onClick={() => {
+                if (!alwaysMenuOpen() && alwaysMenuButton) {
+                  const rect = alwaysMenuButton.getBoundingClientRect();
+                  setAlwaysMenuPosition({ left: rect.right, top: rect.top - 4 });
+                }
+                setAlwaysMenuOpen((open) => !open);
+              }}
             >
-              <path
-                d="m4 6 3.5 3.5L11 6"
-                stroke="currentColor"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </button>
+              <span class="permission-always-label" aria-hidden="true">
+                <span class="permission-action-label permission-action-label-full">
+                  Allow always
+                </span>
+                <span class="permission-action-label permission-action-label-short">Always</span>
+              </span>
+              <svg
+                class="permission-always-chevron"
+                width="12"
+                height="12"
+                viewBox="0 0 15 15"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="m4 6 3.5 3.5L11 6"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
+          </Show>
           <div class="permission-reject-split">
             <button
               class="question-btn question-btn-danger permission-reject-main"

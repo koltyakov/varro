@@ -1117,6 +1117,7 @@ function sanitizeHtml(
     FORBID_ATTR: ['style'],
     RETURN_DOM_FRAGMENT: true,
   });
+  if (!fragment) throw new Error('Markdown sanitization returned no document fragment');
 
   // Restore KaTeX's layout styles from TeX after sanitization, without allowing
   // model-authored style attributes through the general Markdown sanitizer.
@@ -2335,11 +2336,13 @@ function sanitizeMermaidSvg(svg: string) {
 }
 
 function createSanitizedMermaidFragment(svg: string) {
-  return DOMPurify.sanitize(svg, {
-    USE_PROFILES: { svg: true, svgFilters: true },
-    FORBID_TAGS: ['script', 'foreignObject', 'iframe'],
-    RETURN_DOM_FRAGMENT: true,
-  });
+  return (
+    DOMPurify.sanitize(svg, {
+      USE_PROFILES: { svg: true, svgFilters: true },
+      FORBID_TAGS: ['script', 'foreignObject', 'iframe'],
+      RETURN_DOM_FRAGMENT: true,
+    }) ?? document.createDocumentFragment()
+  );
 }
 
 function mountMermaidSvg(diagram: HTMLElement, svg: string) {

@@ -1,7 +1,7 @@
 {
   "name": "varro",
   "displayName": "Varro: OpenCode Workbench",
-  "version": "0.38.8",
+  "version": "0.38.9",
   "description": "OpenCode agent workbench with project-aware chat, parallel sessions, plan and change review, model and permission controls, commit messages, and usage insights.",
   "categories": [
     "AI",
@@ -84,7 +84,7 @@
   "dependencies": {
     "@imagemagick/magick-wasm": "0.0.46",
     "@opencode-ai/sdk": "^1.19.6",
-    "@opencode/client": "^2.4.3",
+    "@opencode/client": "^2.4.4",
     "@solidjs/signals": "2.0.4",
     "@solidjs/web": "2.0.4",
     "cross-spawn": "8.0.0",
@@ -773,11 +773,8 @@
           "varro.chat.fallbackTitle": {
             "order": 8,
             "type": "boolean",
-            "default": false,
-            "markdownDescription": "Have Varro generate a title when OpenCode leaves a session untitled.",
-            "tags": [
-              "advanced"
-            ]
+            "default": true,
+            "markdownDescription": "Generate a title if the chat goes idle and OpenCode has left it untitled. This uses an additional model request."
           }
         }
       },

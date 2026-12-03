@@ -40,7 +40,11 @@ export function registerApprovalEventHandlers(deps: ApprovalEventDependencies): 
   let disposed = false;
 
   function handleKnownPermission(permission: Permission) {
-    if (permission.recoveredIncomplete || deps.isPermissionAutomationOwner?.() === false) {
+    if (
+      permission.metadata?.required === true ||
+      permission.recoveredIncomplete ||
+      deps.isPermissionAutomationOwner?.() === false
+    ) {
       permissionsStore.addPermission(permission);
       deps.permissionVisible?.(permission.id);
       return;

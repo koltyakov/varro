@@ -123,6 +123,14 @@ describe('groupPermissions', () => {
     expect(grouped.map((entry) => entry.id)).toEqual(['perm-1', 'perm-2']);
   });
 
+  it('keeps a one-time request separate from a request offering a standing approval', () => {
+    const grouped = groupPermissions([
+      permission({ id: 'once', always: [] }),
+      permission({ id: 'save', always: ['ls *'] }),
+    ]);
+    expect(grouped.map((entry) => entry.id)).toEqual(['once', 'save']);
+  });
+
   it('returns an empty list for no permissions', () => {
     expect(groupPermissions([])).toEqual([]);
   });

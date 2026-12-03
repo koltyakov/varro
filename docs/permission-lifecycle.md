@@ -23,6 +23,10 @@ and `Full access`.
 | `auto` | Ask by default with known read-only and subagent-launch allowances | Hide briefly while Varro judges; reply or fall back to a prompt |
 | `full` | Allow every permission, including unknown permission names | Reply `once` to any already-pending request and resync |
 
+OpenCode v2.4.4 can mark a request `metadata.required: true`. That request needs a user
+decision in every mode, including Full access and normally automatic `question` and
+`todowrite` requests. V2 offers standing approval only when the server supplies `save` patterns.
+
 `Default` is the OpenCode-managed mode. New sessions omit a session-level permission override, and
 switching an existing session to default clears Varro's prior mode rules. OpenCode's global, project,
 and agent configuration determines whether an action is allowed, denied, or asked. If OpenCode asks
@@ -412,7 +416,7 @@ retain the draft and do not replace project/session rules or resolve pending ask
   pending request for manual approval instead of denying it.
 
 Equivalent pending requests may be grouped for display. Group identity includes type, pattern,
-session ID, title, and metadata, so requests from different sessions are not grouped together.
+session ID, title, metadata, and standing approval patterns.
 
 - `Once` removes only the answered group member and leaves later members actionable.
 - `Reject` explicitly responds to every member represented by the grouped prompt.

@@ -71,7 +71,7 @@ For WSL, open the project in a VS Code WSL window, then install and authenticate
 
 | Version | Minimum supported | Tested with this release | npm package |
 | --- | --- | --- | --- |
-| v2, recommended | 2.0.6 | 2.4.3 | `@opencode/cli` |
+| v2, recommended | 2.0.6 | 2.4.4 | `@opencode/cli` |
 | v1, still supported | 1.16.0 | 1.19.6 | `opencode-ai` |
 
 OpenCode v2.0.5 lacks the API Varro uses to reload global configuration. If you're still using it, let active sessions finish and update OpenCode before reconnecting.
@@ -654,7 +654,7 @@ Set `icon` directly on the agent in `opencode.json` or `opencode.jsonc`. This v1
 
 Keep the singular `agent` key and v1-format fields such as `prompt` and `permission` for these definitions, including when running v2. Native v2 `agents` entries do not preserve arbitrary top-level fields such as `icon`.
 
-On v1, v2.0.6, and v2.4.3, Varro shows Markdown agents by filename when no `name` is set and reads the top-level `icon` from frontmatter. Save this example as `.opencode/agents/reviewer.md` to create an agent named `reviewer`:
+On v1 and v2, Varro shows Markdown agents by filename when no `name` is set and reads the top-level `icon` from frontmatter. Save this example as `.opencode/agents/reviewer.md` to create an agent named `reviewer`:
 
 ```yaml
 ---
@@ -666,7 +666,7 @@ icon: binocular
 Review the code for correctness and regressions.
 ```
 
-On v2.4.3, `name` in frontmatter overrides the filename. For example, replacing the frontmatter above with the following makes the same file appear as `code-reviewer` and sets its icon using the native v2 `request.body.icon` field:
+Starting with v2.4.3, `name` in frontmatter overrides the filename. For example, replacing the frontmatter above with the following makes the same file appear as `code-reviewer` and sets its icon using the native v2 `request.body.icon` field:
 
 ```yaml
 ---
@@ -1177,7 +1177,7 @@ OpenCode CLI and Server:
 These settings are tagged as advanced, so the Settings editor hides them unless you search for the exact setting ID or turn on **Advanced** in the Settings filter:
 
 - `varro.promptCompletion.model` (Utilities) - optional provider/model for inline prompt suggestions; empty turns them off. Choose an eligible model with **Use for prompt completion** in Varro's Models view
-- `varro.chat.fallbackTitle` (Utilities) - generate a title in Varro when OpenCode leaves a session untitled; defaults to `false`, which relies on OpenCode's own session naming
+- `varro.chat.fallbackTitle` (Utilities) - enabled by default. If a chat goes idle and still has a placeholder title, Varro asks the model to name it. Set this to `false` to rely on OpenCode alone.
 - `varro.debug.simulateMissingCli`, `varro.debug.simulateNoProviders`, `varro.debug.simulateUpgradeFailure`, `varro.debug.showQuotaWarning`, `varro.debug.resetWarningDays`, and `varro.debug.showDecisionModels` (Debug) - development and recovery testing only
 
 ### Renamed settings
@@ -1196,7 +1196,7 @@ Other settings were renamed or removed without backward compatibility. Varro no 
 ## Troubleshooting
 
 - OpenCode CLI missing: install v2 with `npm install -g @opencode/cli` on macOS, Linux, or WSL, or download the native Windows CLI from the [v2 install page](https://opencode.ai/v2/docs/). V1 remains available with `npm install -g opencode-ai`.
-- OpenCode CLI incompatible: Varro supports the v1 API from `1.16.0` and the v2 API from `2.0.6`. This release was tested with v1 `1.19.6` and v2 `2.4.3`. Varro selects the API automatically, including when `varro.server.command` points to a custom binary such as `opencode2`. Updates use the installed CLI's package family.
+- OpenCode CLI incompatible: Varro supports the v1 API from `1.16.0` and the v2 API from `2.0.6`. This release was tested with v1 `1.19.6` and v2 `2.4.4`. Varro selects the API automatically, including when `varro.server.command` points to a custom binary such as `opencode2`. Updates use the installed CLI's package family.
 - OpenCode v2 authentication: Varro captures managed-server credentials automatically and redacts them from output. Existing local services use their registered credentials. An externally managed server can also use `OPENCODE_SERVER_PASSWORD` and `OPENCODE_SERVER_USERNAME` from the extension host's environment.
 - OpenCode v2 session settings: Varro stores mutable session annotations locally because the released v2 API cannot update session metadata. Session sharing is unavailable through this API, so its menu action is disabled. Existing v1-format configuration remains supported.
 - CLI not on `PATH`: set `varro.server.command` to the executable path.

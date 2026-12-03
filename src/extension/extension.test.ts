@@ -1843,12 +1843,13 @@ describe('extension manifest', () => {
     const advanced = Object.entries(configurationProperties())
       .filter(([key, property]) => !key.startsWith('varro.debug.') && property.tags !== undefined)
       .map(([key, property]) => [key, property.tags]);
-    expect(advanced).toEqual([
-      ['varro.promptCompletion.model', ['advanced']],
-      ['varro.chat.fallbackTitle', ['advanced']],
-    ]);
+    expect(advanced).toEqual([['varro.promptCompletion.model', ['advanced']]]);
     // Decision review, including TypeSafe's Jev, is a supported setting, not an experiment.
     expect(configurationProperties()['varro.permissions.decisionModel']).not.toHaveProperty('tags');
+  });
+
+  it('enables automatic title fallback by default', () => {
+    expect(configurationProperties()['varro.chat.fallbackTitle']).toHaveProperty('default', true);
   });
 
   it('hides debug settings as advanced instead of marking them deprecated', () => {

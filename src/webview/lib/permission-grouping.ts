@@ -78,6 +78,7 @@ export function getPermissionSignature(permission: Permission): string {
   return stableSerializePermissionValue({
     type: permission.type,
     pattern,
+    always: permission.always,
     sessionID: permission.sessionID,
     title: permission.title,
     metadata: permission.metadata,

@@ -81,6 +81,15 @@ afterEach(() => {
 });
 
 describe('PermissionPrompt', () => {
+  it('offers only one-time decisions when v2 provides no save scope', () => {
+    applyState(storePath('serverStatus', { state: 'running', apiVersion: 2 }));
+    mountView(() => PermissionPrompt({ permission: createPermission({ always: [] }) }));
+
+    expect(container?.querySelector('[aria-label="Allow always"]')).toBeNull();
+    expect(container?.querySelector('[aria-label="Allow once"]')).not.toBeNull();
+    expect(container?.querySelector('[aria-label="Reject"]')).not.toBeNull();
+  });
+
   it('shows the owning subagent and updates when its identity arrives', () => {
     applyState(
       storePath('sessions', [

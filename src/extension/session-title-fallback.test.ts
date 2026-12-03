@@ -390,6 +390,35 @@ describe('SessionTitleFallback', () => {
     expect(hiddenSessions.registerPendingTitle).not.toHaveBeenCalled();
   });
 
+  it('skips generation when OpenCode already supplied a title', async () => {
+    const request = vi.fn().mockResolvedValue({ id: 'session-1', title: 'Fix parser errors' });
+    const fallback = new SessionTitleFallback({ request }, createHiddenSessions(), () => true);
+
+    await expect(fallback.renameIfUntitled('session-1')).resolves.toBeNull();
+    expect(request.mock.calls).toEqual([['GET', '/session/session-1']]);
+  });
+
+  it('counts only generation attempts toward the two-attempt limit', async () => {
+    let enabled = false;
+    const request = vi.fn(async (method: string, path: string) => {
+      if (path === '/session/session-1') return { id: 'session-1', title: 'New session' };
+      if (path.endsWith('/message?limit=20'))
+        return [{ info: { role: 'user' }, parts: [{ type: 'text', text: 'Fix parser errors' }] }];
+      if (path === '/session' && method === 'POST') throw new Error('Generation unavailable');
+      throw new Error(`Unexpected request ${method} ${path}`);
+    });
+    const fallback = new SessionTitleFallback({ request }, createHiddenSessions(), () => enabled);
+
+    await fallback.renameIfUntitled('session-1');
+    await fallback.renameIfUntitled('session-1');
+    enabled = true;
+    await fallback.renameIfUntitled('session-1');
+    await fallback.renameIfUntitled('session-1');
+    await fallback.renameIfUntitled('session-1');
+
+    expect(request.mock.calls.filter(([method]) => method === 'POST')).toHaveLength(2);
+  });
+
   it('does not let a timed-out title generation PATCH over a retry', async () => {
     vi.useFakeTimers();
     try {

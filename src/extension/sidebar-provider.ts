@@ -465,7 +465,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       nativeDecisions
     );
     this.sessionTitleFallback = new SessionTitleFallback(server, this.hiddenSessions, () =>
-      vscode.workspace.getConfiguration('varro').get<boolean>('chat.fallbackTitle', false)
+      vscode.workspace.getConfiguration('varro').get<boolean>('chat.fallbackTitle', true)
     );
     this.generatedDependencyTreeGuard = new GeneratedDependencyTreeGuard();
     this.sessionState = new SessionStateManager(

@@ -145,9 +145,13 @@ export async function autoApprovePermissionsForSessionWithDependencies(
   permissions: Permission[]
 ) {
   await Promise.all(
-    permissions.map((permission) =>
-      deps.respondPermission(permission.sessionID, permission.id, 'once').catch(() => {})
-    )
+    permissions
+      .filter(
+        (permission) => permission.metadata?.required !== true && !permission.recoveredIncomplete
+      )
+      .map((permission) =>
+        deps.respondPermission(permission.sessionID, permission.id, 'once').catch(() => {})
+      )
   );
 }
 

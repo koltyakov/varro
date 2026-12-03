@@ -66,6 +66,38 @@ async function mountRuntimeInAutoMode() {
 }
 
 describe('useOpenCode permission and config flows', () => {
+  it.each(['default', 'auto', 'full'] as const)(
+    'leaves required asks actionable on both events and snapshots in %s mode',
+    async (mode) => {
+      const handlers = captureServerEventHandlers();
+      configureReconciliationMocks();
+      const pending = {
+        ...permissionListItem(),
+        permission: 'question',
+        metadata: { required: true },
+      };
+      clientMocks.permissionList.mockResolvedValue([pending]);
+      const { stateModule, hookModule } = await loadModules();
+      stateModule.setPermissionModeForSession('session-1', mode);
+      flushSolid();
+      const dispose = mountUseOpenCode(hookModule);
+      flushSolid();
+      try {
+        handlers.get('server.connected')?.({});
+        await vi.waitFor(() => expect(stateModule.state.permissions[0]?.id).toBe(pending.id));
+        handlers.get('permission.asked')?.({
+          properties: { ...pending, id: 'perm-event', patterns: 'distinct request' },
+        });
+        await vi.waitFor(() => expect(stateModule.state.permissions).toHaveLength(2));
+        expect(clientMocks.varroJudgePermission).not.toHaveBeenCalled();
+        expect(clientMocks.sessionRespondPermission).not.toHaveBeenCalled();
+      } finally {
+        dispose();
+        flushSolid();
+      }
+    }
+  );
+
   it('saves reviewed global patterns before replying once and keeps grouped peers pending', async () => {
     const { stateModule, hookModule } = await loadModules();
     flushSolid();

@@ -434,7 +434,7 @@ describe('sendMessage', () => {
     expect(stateModule.getStoredVariantForModel('openai', 'gpt-4o')).toBeUndefined();
   });
 
-  it('starts title fallback as soon as OpenCode accepts the prompt', async () => {
+  it('leaves the title to OpenCode when the prompt is accepted', async () => {
     const { stateModule, hookModule } = await loadModules();
     flushSolid();
 
@@ -450,9 +450,8 @@ describe('sendMessage', () => {
     await hookModule.sendMessage('Fix the delayed session title');
     flushSolid();
 
-    expect(clientMocks.varroSessionRenameIfUntitled).toHaveBeenCalledWith('session-1', {
-      directory: '/repo',
-    });
+    expect(clientMocks.sessionSendAsync).toHaveBeenCalled();
+    expect(clientMocks.varroSessionRenameIfUntitled).not.toHaveBeenCalled();
   });
 
   it('sends a valid OpenCode ID for exact optimistic reconciliation', async () => {

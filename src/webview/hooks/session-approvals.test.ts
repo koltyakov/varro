@@ -406,18 +406,23 @@ describe('session-approvals helpers', () => {
     ).rejects.toBe(rejectFailure);
   });
 
-  it('auto-approves all pending permissions for a session', async () => {
+  it('auto-approves pending permissions except those requiring a manual decision', async () => {
     const respondPermission = vi.fn(async () => {});
 
     await autoApprovePermissionsForSessionWithDependencies(
       {
         respondPermission,
       },
-      [permission('perm-1'), permission('perm-2')]
+      [
+        permission('perm-1'),
+        permission('perm-2'),
+        { ...permission('perm-required'), metadata: { required: true } },
+      ]
     );
 
     expect(respondPermission).toHaveBeenCalledWith('session-1', 'perm-1', 'once');
     expect(respondPermission).toHaveBeenCalledWith('session-1', 'perm-2', 'once');
+    expect(respondPermission).toHaveBeenCalledTimes(2);
   });
 
   it('updates permission mode and auto-approves full-access sessions', async () => {

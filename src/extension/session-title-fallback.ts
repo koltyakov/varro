@@ -52,6 +52,7 @@ const MAX_PROMPT_CHARS = 8_000;
 
 export class SessionTitleFallback {
   private readonly inFlight = new Map<string, RenameAttempt>();
+  private readonly generationAttempts = new Map<string, number>();
 
   constructor(
     private readonly server: OpenCodeRequest,
@@ -64,6 +65,7 @@ export class SessionTitleFallback {
     workspaceDirectory?: string
   ): Promise<SessionRecord | null> {
     if (!this.isEnabled() || !sessionID || this.inFlight.has(sessionID)) return null;
+    if ((this.generationAttempts.get(sessionID) ?? 0) >= 2) return null;
     const attempt: RenameAttempt = {
       controller: new AbortController(),
       workspaceDirectory,
@@ -111,20 +113,24 @@ export class SessionTitleFallback {
     );
     if (!this.isCurrentAttempt(sessionID, attempt)) return null;
     const transcript = buildTranscript(messages);
-    if (!transcript) return null;
+    if (!transcript || !this.isEnabled()) return null;
 
+    this.generationAttempts.set(sessionID, (this.generationAttempts.get(sessionID) ?? 0) + 1);
     const title = await this.generateTitle(sessionID, transcript, messages, attempt);
     if (!title || !this.isEnabled() || !this.isCurrentAttempt(sessionID, attempt)) return null;
 
     const latest = normalizeSession(
       await this.request('GET', sessionPath(sessionID), undefined, attempt.workspaceDirectory)
     );
-    if (!this.isCurrentAttempt(sessionID, attempt)) return null;
+    if (!this.isCurrentAttempt(sessionID, attempt) || !this.isEnabled()) return null;
     if (!latest || !isPlaceholderSessionTitle(latest.title)) return null;
 
-    return normalizeSession(
+    const renamed = normalizeSession(
       await this.request('PATCH', sessionPath(sessionID), { title }, attempt.workspaceDirectory)
     );
+    if (renamed && this.isCurrentAttempt(sessionID, attempt))
+      this.generationAttempts.delete(sessionID);
+    return renamed;
   }
 
   private async generateTitle(

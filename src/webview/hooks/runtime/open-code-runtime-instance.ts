@@ -1404,7 +1404,6 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     clearSessionMessageWindowState(id);
     for (const sessionId of getSessionTreeIds(id)) sessionMessageSyncCoordinator.forget(sessionId);
   }
-  const sessionTitleFallbackAttempts = new Map<string, number>();
   const sessionTitleFallbacks = new Map<string, Promise<void>>();
   const deferredMessageRemovals = new DeferredMessageRemovals();
 
@@ -1421,9 +1420,6 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     if (inFlight) return inFlight;
     const existing = appStore.state.sessions.find((session) => session.id === sessionId);
     if (existing && !isPlaceholderSessionTitle(existing.title)) return Promise.resolve();
-    const attempts = sessionTitleFallbackAttempts.get(sessionId) ?? 0;
-    if (attempts >= 2) return Promise.resolve();
-    sessionTitleFallbackAttempts.set(sessionId, attempts + 1);
 
     const fallback = (async () => {
       const renamed = await client.varro.session.renameIfUntitled(sessionId, {
@@ -1987,6 +1983,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
                   reconciliation.changedPermissionIds.has(permission.id) ||
                   !isPermissionSessionKnown(permission.sessionID) ||
                   !permissionAutomationOwner ||
+                  permission.metadata?.required === true ||
                   permissionsStore.isSessionPermissionModePending(permission.sessionID) ||
                   permissionsStore.isPermissionModeRecoveryPending(permission.sessionID)
                 )
@@ -2005,7 +2002,12 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         const modeRecovering = permissionsStore.isPermissionModeRecoveryPending(
           permission.sessionID
         );
-        if (permissionAutomationOwner && !modePending && !modeRecovering && mode === 'full') {
+        const canAutomate =
+          permission.metadata?.required !== true &&
+          permissionAutomationOwner &&
+          !modePending &&
+          !modeRecovering;
+        if (canAutomate && mode === 'full') {
           // After its retries ran out, a full-access request stays a visible prompt.
           if (fullAccessReplyRetries.get(permission.id)?.exhausted) {
             visiblePermissions.push(permission);
@@ -2014,7 +2016,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
           pendingPermissionHandlers.push(respondFull(permission));
           continue;
         }
-        if (permissionAutomationOwner && !modePending && !modeRecovering && mode === 'auto') {
+        if (canAutomate && mode === 'auto') {
           const attempt = permissionJudgeAttempts.get(permission.id);
           if (attempt?.status === 'visible') visiblePermissions.push(attempt.permission);
           else pendingPermissionHandlers.push(judgeAndRespondPermission(permission));
@@ -2061,8 +2063,9 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     );
     const restoredPermissions = appStore.state.permissions.filter(
       (permission) =>
-        (!isPermissionSessionKnown(permission.sessionID) && hasStoredAutomaticMode) ||
-        permissionsStore.getPermissionModeForSession(permission.sessionID) !== 'default'
+        permission.metadata?.required !== true &&
+        ((!isPermissionSessionKnown(permission.sessionID) && hasStoredAutomaticMode) ||
+          permissionsStore.getPermissionModeForSession(permission.sessionID) !== 'default')
     );
     const workspacePath = normalizeProjectPath(initialWebviewState.editorContext?.workspacePath);
     for (const permission of restoredPermissions) {
@@ -2604,7 +2607,6 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     sessionMcpOperations.invalidate();
     pendingAbortRetryAttempts.clear();
     stuckSessionTimers.clear();
-    sessionTitleFallbackAttempts.clear();
     sessionTitleFallbacks.clear();
     fullHistoryLoads.clear();
     historyPageLoads.clear();
@@ -2857,13 +2859,11 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     clearPendingAbort,
     resetTodoSync,
     syncSessionMcps,
-    sendAsync: async (sessionId, body, options) => {
+    sendAsync: (sessionId, body, options) => {
       const directory = options?.directory ?? getSessionDirectory(sessionId);
-      const response = directory
-        ? await client.session.sendAsync(sessionId, body, { ...options, directory })
-        : await client.session.sendAsync(sessionId, body);
-      void repairSessionTitle(sessionId).catch((err) => logError('repairSessionTitle', err));
-      return response;
+      return directory
+        ? client.session.sendAsync(sessionId, body, { ...options, directory })
+        : client.session.sendAsync(sessionId, body);
     },
     syncSession,
     syncSessionMessages,

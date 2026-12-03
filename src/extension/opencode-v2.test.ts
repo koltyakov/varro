@@ -2712,6 +2712,7 @@ describe('v2 transcript and permission projection', () => {
       id: 'perm_one',
       sessionID: 'ses_child',
       permission: 'bash',
+      always: [],
       tool: { messageID: 'msg_child', callID: 'call_child' },
     });
     expect(() => v2Rules([{ permission: '*', pattern: '*', action: 'invalid' }])).toThrow(
