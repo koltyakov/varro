@@ -109,7 +109,7 @@
     "esbuild": "0.28.2",
     "iconoir": "7.12.2",
     "jsdom": "31.0.1",
-    "material-icon-theme": "5.40.0",
+    "material-icon-theme": "5.41.0",
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",
     "oxlint-plugin-anti-slop": "github:dmmulroy/anti-slop#63dbb09",
