@@ -105,6 +105,9 @@ describe('native V2 side questions', () => {
     'not a thread',
     [{ question: 'Why?' }],
     [{ question: 'Why?', answer: '', model: 'other' }],
+    [{ question: 'Why?', answer: 'Because', model: 'other' }],
+    [{ question: 'Why?', context: 42, answer: 'Because' }],
+    [{ question: 'x'.repeat(MAX_SIDE_QUESTION_LENGTH + 1), answer: 'Because' }],
     Array.from({ length: MAX_SIDE_QUESTION_TURNS }, () => ({
       question: 'Why?',
       answer: 'Because',
@@ -134,6 +137,75 @@ describe('native V2 side questions', () => {
     ).rejects.toThrow('full');
     expect(wire).not.toHaveBeenCalled();
   });
+
+  it('limits the typed question separately from its context', async () => {
+    const wire = fixtureWire();
+    const adapter = new OpenCodeV2Adapter(wire);
+    const context = 'c'.repeat(MAX_SIDE_QUESTION_LENGTH * 2);
+    await expect(
+      adapter.request('POST', '/session/ses_side/side-question', {
+        question: 'q'.repeat(MAX_SIDE_QUESTION_LENGTH + 1),
+        context,
+      })
+    ).rejects.toThrow('The question is 8,001 characters; the limit is 8,000. Shorten it.');
+    expect(wire).not.toHaveBeenCalled();
+    const question = 'q'.repeat(MAX_SIDE_QUESTION_LENGTH);
+    await adapter.request('POST', '/session/ses_side/side-question', { question, context });
+    expect(wire).toHaveBeenLastCalledWith(
+      'POST',
+      '/api/session/ses_side/generate',
+      { prompt: expect.stringContaining(`\n\n${question}\n\n${context}`) },
+      expect.anything()
+    );
+  });
+
+  it('accepts exactly the total budget and explains how to fix one character more', async () => {
+    const wire = fixtureWire();
+    const adapter = new OpenCodeV2Adapter(wire);
+    const context = 'c'.repeat(MAX_SIDE_QUESTION_CONTEXT_LENGTH - 'Why?\n\n'.length);
+    await expect(
+      adapter.request('POST', '/session/ses_side/side-question', {
+        question: 'Why?',
+        context: `${context}c`,
+      })
+    ).rejects.toThrow(
+      'The question and its context are 128,001 characters; the limit is 128,000. Remove large attachments or turn off the current file in the composer.'
+    );
+    expect(wire).not.toHaveBeenCalled();
+    await expect(
+      adapter.request('POST', '/session/ses_side/side-question', { question: 'Why?', context })
+    ).resolves.toEqual({ text: '**Because** the default was missing.' });
+  });
+
+  it('counts context from earlier turns toward the same budget', async () => {
+    const wire = fixtureWire();
+    const adapter = new OpenCodeV2Adapter(wire);
+    const used = 'More?'.length + 'Why?\n\n'.length + 'Because'.length;
+    const turn = {
+      question: 'Why?',
+      context: 'c'.repeat(MAX_SIDE_QUESTION_CONTEXT_LENGTH - used),
+      answer: 'Because',
+    };
+    await adapter.request('POST', '/session/ses_side/side-question', {
+      question: 'More?',
+      history: [turn],
+    });
+    expect(wire).toHaveBeenLastCalledWith(
+      'POST',
+      '/api/session/ses_side/generate',
+      { prompt: expect.stringContaining(JSON.stringify([turn])) },
+      expect.anything()
+    );
+    wire.mockClear();
+    await expect(
+      adapter.request('POST', '/session/ses_side/side-question', {
+        question: 'More?',
+        history: [{ ...turn, context: `${turn.context}c` }],
+      })
+    ).rejects.toThrow('This side conversation is full at 128,000 characters.');
+    expect(wire).not.toHaveBeenCalled();
+  });
+
   it('uses current context without changing model, agent, instructions, history, or inbox', async () => {
     const wire = fixtureWire();
     const adapter = new OpenCodeV2Adapter(wire);
@@ -186,7 +258,7 @@ describe('native V2 side questions', () => {
     {},
     { question: '' },
     { question: ' ' },
-    { question: 'x'.repeat(MAX_SIDE_QUESTION_LENGTH + 1) },
+    { question: 'Why?', context: 42 },
     { question: 'Why?', model: 'other' },
   ])('rejects invalid or extra input before any wire request', async (body) => {
     const wire = fixtureWire();

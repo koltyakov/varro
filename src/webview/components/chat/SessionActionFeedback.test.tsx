@@ -33,6 +33,18 @@ describe('SessionActionFeedback compact copy', () => {
     );
   });
 
+  it('wraps only messages that ask for it', () => {
+    cleanup = render(() => <SessionActionFeedback />, document.body);
+    const wrapped = () =>
+      document.body.querySelector('.session-action-feedback')?.classList.contains('is-wrapped');
+    showSessionActionFeedback('Long instructions', 'warning', undefined, true);
+    flushSolid();
+    expect(wrapped()).toBe(true);
+    showSessionActionFeedback('Session renamed');
+    flushSolid();
+    expect(wrapped()).toBe(false);
+  });
+
   it('updates compact copy without losing retry or dismissal', () => {
     const [error, setError] = createSignal('Permission automation ownership changed');
     const retry = vi.fn();

@@ -16,6 +16,8 @@ import {
   setState,
   state,
 } from '../lib/state';
+import { MAX_SIDE_QUESTION_CONTEXT_LENGTH } from '../../shared/side-question';
+import type { SideQuestionContextSource } from '../../shared/side-question';
 import { closeSideQuestion } from '../lib/side-question';
 import { flushInputDraft } from '../lib/input-draft-persistence';
 import type { Session } from '../types';
@@ -29,7 +31,7 @@ async function settle() {
   for (let index = 0; index < 8; index++) await Promise.resolve();
 }
 
-function mount(question = '', context?: string) {
+function mount(question = '', context?: string, largestContext?: SideQuestionContextSource) {
   const onClose = vi.fn(() => {
     cleanup?.();
     cleanup = undefined;
@@ -41,6 +43,7 @@ function mount(question = '', context?: string) {
         directory="/repo"
         question={question}
         context={context}
+        largestContext={largestContext}
         onClose={onClose}
       />
     ),
@@ -209,7 +212,8 @@ describe('SideQuestionDialog', () => {
     await settle();
     flushSolid();
     expect(vi.mocked(bridge.apiCall).mock.calls[0]![2]).toEqual({
-      question: `Explain these\n\n${context}`,
+      question: 'Explain these',
+      context,
     });
     expect(dialog().querySelector('.message-attachment-chip')).not.toBeNull();
     expect(dialog().querySelector('.side-question-question')?.textContent).toContain('file.ts');
@@ -221,7 +225,7 @@ describe('SideQuestionDialog', () => {
     expect(vi.mocked(bridge.apiCall).mock.calls[1]![2]).toEqual({
       question: 'And why?',
       history: [
-        { question: `Explain these\n\n${context}`, answer: '**Because** the default was missing.' },
+        { question: 'Explain these', context, answer: '**Because** the default was missing.' },
       ],
     });
   });
@@ -238,8 +242,53 @@ describe('SideQuestionDialog', () => {
     await settle();
     flushSolid();
     expect(vi.mocked(bridge.apiCall).mock.calls[1]![2]).toEqual({
-      question: 'Explain\n\n[Attached file: src/file.ts]',
+      question: 'Explain',
+      context: '[Attached file: src/file.ts]',
     });
+  });
+
+  it('sends a question and context that exactly fill the budget, then reports a full thread', async () => {
+    const context = 'x'.repeat(MAX_SIDE_QUESTION_CONTEXT_LENGTH - 'Why?\n\n'.length);
+    mount('Why?', context, { label: 'big.txt', length: context.length, removal: 'Remove it.' });
+    flushSolid();
+    await settle();
+    flushSolid();
+    expect(bridge.apiCall).toHaveBeenCalledOnce();
+    expect(dialog().querySelector('[role="alert"]')).toBeNull();
+    edit('More?');
+    button('Send (Enter)').click();
+    flushSolid();
+    await settle();
+    flushSolid();
+    expect(bridge.apiCall).toHaveBeenCalledOnce();
+    expect(dialog().querySelector('[role="alert"]')?.textContent?.trim()).toBe(
+      'This side conversation is full at 128,000 characters. Close it and start another. Most of it is big.txt (127,994 characters). Remove it.'
+    );
+    expect(dialog().querySelector('.rich-composer')?.textContent).toBe('More?');
+  });
+
+  it('explains which captured item leaves no room for a question typed in the dialog', async () => {
+    const context = 'x'.repeat(MAX_SIDE_QUESTION_CONTEXT_LENGTH - 'Why?\n\n'.length);
+    mount('', context, { label: 'big.txt', length: context.length, removal: 'Remove it.' });
+    flushSolid();
+    await settle();
+    flushSolid();
+    edit('Why??');
+    button('Send (Enter)').click();
+    flushSolid();
+    await settle();
+    flushSolid();
+    expect(bridge.apiCall).not.toHaveBeenCalled();
+    expect(dialog().querySelector('[role="alert"]')?.textContent?.trim()).toBe(
+      'The question and its context are 128,001 characters; the limit is 128,000. The largest item is big.txt (127,994 characters). Remove it. Then reopen the side question.'
+    );
+    expect(dialog().querySelector('.rich-composer')?.textContent).toBe('Why??');
+    edit('Why?');
+    button('Retry').click();
+    flushSolid();
+    await settle();
+    flushSolid();
+    expect(bridge.apiCall).toHaveBeenCalledOnce();
   });
 
   it('blocks unsupported inline skills in follow-ups instead of sending them as plain text', async () => {
@@ -618,7 +667,8 @@ describe('SideQuestionDialog', () => {
     expect(signal.aborted).toBe(false);
     expect(dialog().querySelector('[role="status"]')).not.toBeNull();
     expect(vi.mocked(bridge.apiCall).mock.calls[0]![2]).toEqual({
-      question: 'Explain\n\n[Attached file: src/file.ts]',
+      question: 'Explain',
+      context: '[Attached file: src/file.ts]',
     });
   });
 

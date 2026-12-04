@@ -1,8 +1,11 @@
 import { createSignal } from 'solid-js';
-import { MAX_SIDE_QUESTION_LENGTH, getSideQuestionText } from '../../shared/side-question';
+import { getSideQuestionLimitError, getSideQuestionText } from '../../shared/side-question';
+import type { SideQuestionContextSource } from '../../shared/side-question';
 import { readPastedTextDataUrl } from '../../shared/pasted-text';
 import { getSkillReferences } from '../../shared/skill-reference';
+import { EXTENSION_CONTEXT_MARKER } from '../../shared/extension-context';
 import { buildSessionSendBody } from '../hooks/session/session-send';
+import type { SessionSendBody } from '../hooks/session/session-send';
 import { showSessionActionFeedback } from '../components/chat/SessionActionFeedback';
 import { getCurrentDocumentEnabled, inputText, state } from './state';
 import { PROBLEMS_REFERENCE, problemReferenceMarker } from './editor-problems';
@@ -17,6 +20,7 @@ type SideQuestionView = {
   serverURL: string;
   question: string;
   context?: string;
+  largestContext?: SideQuestionContextSource;
 };
 
 const [sideQuestionView, setSideQuestionView] = createSignal<SideQuestionView | null>(null);
@@ -60,7 +64,42 @@ export function sideQuestionUnavailableReason(
   return null;
 }
 
-function captureSideQuestionContext(question: string, sessionID: string): string {
+function describeContextSource(
+  text: string,
+  filename?: string
+): Omit<SideQuestionContextSource, 'length'> {
+  if (filename) {
+    return { label: filename, removal: 'Remove the attachment from the composer.' };
+  }
+  const editorText = state.editorContext.editorText;
+  if (editorText && text.startsWith('[Unsaved ')) {
+    return {
+      label: `unsaved text from ${editorText.relativePath}`,
+      removal: 'Save the file, or click its chip above the composer to exclude it.',
+    };
+  }
+  if (state.terminalSelection && text.startsWith('[Selection from terminal ')) {
+    return {
+      label: `the ${state.terminalSelection.terminalName} terminal selection`,
+      removal: 'Remove the attachment from the composer.',
+    };
+  }
+  if (text.startsWith(EXTENSION_CONTEXT_MARKER) || text.startsWith('[Database context]')) {
+    return {
+      label: 'the current editor context',
+      removal: 'Click its chip above the composer to exclude it.',
+    };
+  }
+  return {
+    label: text.split('\n', 1)[0]!.slice(0, 80),
+    removal: 'Remove it from the composer.',
+  };
+}
+
+function captureSideQuestionContext(
+  question: string,
+  sessionID: string
+): Pick<SideQuestionView, 'context' | 'largestContext'> {
   const sourcePrompt = question || (getSideQuestionText(inputText()) ?? inputText());
   // Reuse attachment formatting, not model/agent routing or main-send side effects.
   const payload = buildSessionSendBody(
@@ -87,20 +126,31 @@ function captureSideQuestionContext(question: string, sessionID: string): string
   );
   // The question remains editable; opening from the title menu must not copy the main draft.
   const parts = payload?.body.parts.slice(sourcePrompt.trim() ? 1 : 0) ?? [];
-  return parts
-    .map((part) => {
-      if (part.type === 'text' && part.text !== undefined) return part.text;
-      const text =
-        part.type === 'file' && part.mime === 'text/plain' && part.url
-          ? readPastedTextDataUrl(part.url)
-          : null;
-      if (text === null) throw new Error('This attachment cannot be used in a side question');
-      const fence = '`'.repeat(
-        Math.max(3, ...Array.from(text.matchAll(/`{3,}/g), (match) => match[0].length + 1))
-      );
-      return `[Unsaved buffer from ${part.filename ?? 'pasted-text.txt'} lines 1-${text.split(/\r?\n/).length}]\n${fence}text\n${text}\n${fence}`;
-    })
-    .join('\n\n');
+  let largestContext: SideQuestionContextSource | undefined;
+  const blocks = parts.map((part) => {
+    const text = formatContextPart(part);
+    if (text.length > (largestContext?.length ?? 0)) {
+      largestContext = {
+        ...describeContextSource(text, part.type === 'file' ? part.filename : undefined),
+        length: text.length,
+      };
+    }
+    return text;
+  });
+  return blocks.length ? { context: blocks.join('\n\n'), largestContext } : {};
+}
+
+function formatContextPart(part: SessionSendBody['parts'][number]): string {
+  if (part.type === 'text' && part.text !== undefined) return part.text;
+  const text =
+    part.type === 'file' && part.mime === 'text/plain' && part.url
+      ? readPastedTextDataUrl(part.url)
+      : null;
+  if (text === null) throw new Error('This attachment cannot be used in a side question');
+  const fence = '`'.repeat(
+    Math.max(3, ...Array.from(text.matchAll(/`{3,}/g), (match) => match[0].length + 1))
+  );
+  return `[Unsaved buffer from ${part.filename ?? 'pasted-text.txt'} lines 1-${text.split(/\r?\n/).length}]\n${fence}text\n${text}\n${fence}`;
 }
 
 export function openSideQuestion(question = '', draft = inputText()): boolean {
@@ -110,24 +160,28 @@ export function openSideQuestion(question = '', draft = inputText()): boolean {
   if (reason || state.serverStatus.state !== 'running') return false;
   const session = state.sessions.find((entry) => entry.id === state.activeSessionId);
   if (!session) return false;
-  let context: string;
+  let captured: ReturnType<typeof captureSideQuestionContext>;
   try {
-    context = captureSideQuestionContext(prompt, session.id);
-    if ([prompt, context].filter(Boolean).join('\n\n').length > MAX_SIDE_QUESTION_LENGTH) {
-      throw new Error('Question and context exceed the side-question limit');
+    captured = captureSideQuestionContext(prompt, session.id);
+    const limitError = getSideQuestionLimitError(
+      { question: prompt, context: captured.context },
+      captured.largestContext
+    );
+    if (limitError) {
+      showSessionActionFeedback(limitError, 'warning', undefined, true);
+      return false;
     }
   } catch (cause) {
     showSessionActionFeedback(cause instanceof Error ? cause.message : String(cause), 'warning');
     return false;
   }
-  const view: SideQuestionView = {
+  setSideQuestionView({
     sessionID: session.id,
     directory: session.directory,
     serverURL: state.serverStatus.url,
     question: prompt,
-  };
-  if (context) view.context = context;
-  setSideQuestionView(view);
+    ...captured,
+  });
   return true;
 }
 

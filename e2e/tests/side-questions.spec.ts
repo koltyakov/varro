@@ -298,9 +298,12 @@ for (const width of [390, 1100]) {
       // SAFETY: Reads only the isolated harness's captured request.
       return (window as SideQuestionHarnessWindow).sideQuestionRequests?.at(-1)?.body;
     });
-    expect(body).toMatchObject({ question: expect.stringContaining('const snapshotValue = 47;') });
     expect(body).toMatchObject({
-      question: expect.stringContaining('[Attached file: src/extra.ts]'),
+      question: 'Explain @src/extra.ts with the selected code',
+      context: expect.stringContaining('const snapshotValue = 47;'),
+    });
+    expect(body).toMatchObject({
+      context: expect.stringContaining('[Attached file: src/extra.ts]'),
     });
     await answer(page);
     await dialog.getByLabel('Follow-up question').fill('Why that line?');
@@ -314,7 +317,7 @@ for (const width of [390, 1100]) {
       question: 'Why that line?',
       history: [
         {
-          question: expect.stringContaining('const snapshotValue = 47;'),
+          context: expect.stringContaining('const snapshotValue = 47;'),
           answer: expect.any(String),
         },
       ],
@@ -332,6 +335,63 @@ for (const width of [390, 1100]) {
     });
     expect(writes).toHaveLength(2);
     expect(writes!.every((requestPath) => requestPath.includes('/side-question'))).toBe(true);
+  });
+
+  test(`oversized side-question context explains the fix in full at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await prepare(page);
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: 'context/update',
+            payload: {
+              workspacePath: '/workspace/varro',
+              activeFile: {
+                path: '/workspace/varro/src/big.ts',
+                relativePath: 'src/big.ts',
+                language: 'typescript',
+              },
+              selection: null,
+              editorText: {
+                kind: 'dirty-buffer',
+                path: '/workspace/varro/src/big.ts',
+                relativePath: 'src/big.ts',
+                language: 'typescript',
+                range: { startLine: 1, endLine: 300 },
+                text: 'x'.repeat(128_000),
+                truncated: false,
+              },
+              diagnostics: [],
+            },
+          } satisfies ExtensionMessage,
+        })
+      );
+    });
+    const composer = page.locator('.rich-composer').first();
+    await composer.fill('/btw Why?');
+    await composer.press('Enter');
+    const message = page.locator('.session-action-feedback.is-wrapped');
+    await expect(message).toContainText('unsaved text from src/big.ts');
+    await expect(message).toContainText('Save the file, or click its chip');
+    const layout = await message.evaluate(async (element) => {
+      await Promise.all(element.getAnimations().map((animation) => animation.finished));
+      const text = element.querySelector('.session-action-feedback-message')!;
+      const box = element.getBoundingClientRect();
+      return {
+        clipped: text.scrollWidth > text.clientWidth || text.scrollHeight > text.clientHeight,
+        left: box.left,
+        right: box.right,
+      };
+    });
+    expect(layout.clipped).toBe(false);
+    expect(layout.left).toBeGreaterThanOrEqual(0);
+    expect(layout.right).toBeLessThanOrEqual(width);
+    await page.screenshot({ path: test.info().outputPath(`side-question-overflow-${width}.png`) });
+    await expect(composer).toContainText('/btw Why?');
+    await expect(page.getByRole('dialog', { name: 'Side question' })).toHaveCount(0);
   });
 
   test(`incompatible inline content disables side questions at ${width}px`, async ({ page }) => {

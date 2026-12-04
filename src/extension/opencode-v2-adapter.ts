@@ -48,9 +48,10 @@ import {
   MAX_SIDE_QUESTION_LENGTH,
   MAX_SIDE_QUESTION_ANSWER_LENGTH,
   MAX_SIDE_QUESTION_TURNS,
-  MAX_SIDE_QUESTION_CONTEXT_LENGTH,
+  formatSideQuestion,
+  getSideQuestionLimitError,
 } from '../shared/side-question';
-import type { SideQuestionTurn } from '../shared/side-question';
+import type { SideQuestionRequest, SideQuestionTurn } from '../shared/side-question';
 import { tracePrompt } from './prompt-trace';
 import { readSessionFollowupUsage } from './followup-usage';
 import {
@@ -991,10 +992,10 @@ export class OpenCodeV2Adapter {
       }
       if (action === 'side-question' && method === 'POST') {
         if (
-          Object.keys(input).some((key) => key !== 'question' && key !== 'history') ||
+          Object.keys(input).some((key) => !['question', 'context', 'history'].includes(key)) ||
           !isString(input.question) ||
           !input.question.trim() ||
-          input.question.length > MAX_SIDE_QUESTION_LENGTH
+          (input.context !== undefined && !isString(input.context))
         ) {
           throw new Error('Invalid side question');
         }
@@ -1003,27 +1004,30 @@ export class OpenCodeV2Adapter {
           throw new Error('Invalid side-question history');
         }
         const turns: SideQuestionTurn[] = [];
-        let contextLength = input.question.length;
         for (const value of history) {
           const turn = asRecord(value);
           if (
             !turn ||
-            Object.keys(turn).length !== 2 ||
+            Object.keys(turn).some((key) => !['question', 'context', 'answer'].includes(key)) ||
             !isString(turn.question) ||
             !turn.question.trim() ||
             turn.question.length > MAX_SIDE_QUESTION_LENGTH ||
+            (turn.context !== undefined && !isString(turn.context)) ||
             !isString(turn.answer) ||
             !turn.answer.trim() ||
             turn.answer.length > MAX_SIDE_QUESTION_ANSWER_LENGTH
           ) {
             throw new Error('Invalid side-question history');
           }
-          contextLength += turn.question.length + turn.answer.length;
-          turns.push({ question: turn.question, answer: turn.answer });
+          turns.push({ question: turn.question, context: turn.context, answer: turn.answer });
         }
-        if (contextLength > MAX_SIDE_QUESTION_CONTEXT_LENGTH) {
-          throw new Error('This side conversation is full. Close it and start another.');
-        }
+        const request: SideQuestionRequest = {
+          question: input.question,
+          context: input.context,
+          history: turns,
+        };
+        const limitError = getSideQuestionLimitError(request);
+        if (limitError) throw new Error(limitError);
         const canonical = await data<unknown>('GET', endpoint);
         const session = asRecord(canonical);
         const sessionDirectory = asRecord(session?.location)?.directory;
@@ -1055,7 +1059,7 @@ export class OpenCodeV2Adapter {
                   ]
                 : []),
               '',
-              input.question.trim(),
+              formatSideQuestion(request).trim(),
             ].join('\n'),
           }),
         });

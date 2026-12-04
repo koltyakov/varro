@@ -15,13 +15,15 @@ import {
   MAX_SIDE_QUESTION_LENGTH,
   MAX_SIDE_QUESTION_ANSWER_LENGTH,
   SIDE_QUESTION_TIMEOUT_MS,
-  MAX_SIDE_QUESTION_TURNS,
-  MAX_SIDE_QUESTION_CONTEXT_LENGTH,
+  formatSideQuestion,
+  getSideQuestionLimitError,
 } from '../../shared/side-question';
 import { asRecord, isString } from '../../shared/type-utils';
 import type {
   SideQuestionAnswer,
+  SideQuestionContextSource,
   SideQuestionTurn,
+  SideQuestionPrompt,
   SideQuestionRequest,
 } from '../../shared/side-question';
 import { apiCall } from '../lib/bridge';
@@ -52,6 +54,7 @@ export function SideQuestionDialog(props: {
   directory: string;
   question: string;
   context?: string;
+  largestContext?: SideQuestionContextSource;
   onClose: () => void;
 }) {
   const titleID = createUniqueId();
@@ -179,10 +182,9 @@ export function SideQuestionDialog(props: {
     const draft = question().trim();
     if (!draft || controller) return;
     const promptReason = sideQuestionPromptUnavailableReason(draft);
-    const text = [draft, contextSent() ? '' : props.context].filter(Boolean).join('\n\n');
-    if (promptReason || text.length > MAX_SIDE_QUESTION_LENGTH) {
+    if (promptReason) {
       showSessionActionFeedback(
-        promptReason ?? 'Question and context exceed the side-question limit',
+        promptReason,
         'warning',
         inputRef?.closest<HTMLElement>('.chat-input-container') ?? undefined
       );
@@ -194,14 +196,16 @@ export function SideQuestionDialog(props: {
       return;
     }
     const history = turns();
-    if (
-      history.length >= MAX_SIDE_QUESTION_TURNS ||
-      history.reduce(
-        (length, turn) => length + turn.question.length + turn.answer.length,
-        text.length
-      ) > MAX_SIDE_QUESTION_CONTEXT_LENGTH
-    ) {
-      setError('This side conversation is full. Close it and start another.');
+    const prompt: SideQuestionPrompt = { question: draft };
+    if (props.context && !contextSent()) prompt.context = props.context;
+    const body: SideQuestionRequest = { ...prompt };
+    if (history.length) {
+      body.history = history.map(({ durationMs: _, ...turn }) => turn);
+    }
+    const limitError = getSideQuestionLimitError(body, props.largestContext);
+    if (limitError) {
+      // Context was captured on open, so removing an attachment needs a new dialog.
+      setError(prompt.context ? `${limitError} Then reopen the side question.` : limitError);
       return;
     }
     rememberWelcomeHeight();
@@ -210,7 +214,7 @@ export function SideQuestionDialog(props: {
     controller = request;
     setPending(true);
     setError('');
-    setSubmittedQuestion(text);
+    setSubmittedQuestion(formatSideQuestion(prompt));
     setSubmittedDraft(draft);
     resetDraft('');
     revealLatest();
@@ -219,10 +223,6 @@ export function SideQuestionDialog(props: {
       focusInput();
     }
     try {
-      const body: SideQuestionRequest = { question: text };
-      if (history.length) {
-        body.history = history.map((turn) => ({ question: turn.question, answer: turn.answer }));
-      }
       const result = asRecord(
         await apiCall<SideQuestionAnswer>(
           'POST',
@@ -243,7 +243,7 @@ export function SideQuestionDialog(props: {
         !bodyRef || bodyRef.scrollHeight - bodyRef.clientHeight - bodyRef.scrollTop <= 24;
       setTurns([
         ...history,
-        { question: text, answer: result.text, durationMs: performance.now() - startedAt },
+        { ...prompt, answer: result.text, durationMs: performance.now() - startedAt },
       ]);
       setContextSent(true);
       setSubmittedQuestion('');
@@ -337,7 +337,7 @@ export function SideQuestionDialog(props: {
             <For each={turns()}>
               {(turn, index) => (
                 <article class="side-question-turn">
-                  <SideQuestionPrompt text={turn.question} />
+                  <SideQuestionBubble text={formatSideQuestion(turn)} />
                   <div
                     class="chat-turn chat-turn-assistant side-question-answer"
                     aria-label="Assistant response"
@@ -388,7 +388,7 @@ export function SideQuestionDialog(props: {
               )}
             </For>
             <Show when={submittedQuestion()}>
-              <SideQuestionPrompt text={submittedQuestion()} />
+              <SideQuestionBubble text={submittedQuestion()} />
             </Show>
             <Show when={pending()}>
               <div
@@ -488,7 +488,7 @@ export function SideQuestionDialog(props: {
   );
 }
 
-function SideQuestionPrompt(props: { text: string }) {
+function SideQuestionBubble(props: { text: string }) {
   const id = createUniqueId();
   return (
     <div

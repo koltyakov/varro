@@ -1294,6 +1294,7 @@ export function Chat() {
             directory={view.directory}
             question={view.question}
             context={view.context}
+            largestContext={view.largestContext}
             onClose={closeSideQuestion}
           />
         )}

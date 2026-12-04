@@ -333,8 +333,13 @@ text or the existing conversation provides them.
 
 Images, PDFs, inline subagent/skill directives, commands, and other-conversation
 directives disable side-question sending instead of silently dropping prompt content.
-The question and serialized context must fit the 8,000-character request limit;
-oversized context is rejected without clearing the main draft or attachments.
+The typed question is limited to 8,000 characters. Captured context does not count
+toward that limit: the question, its context, and earlier side questions and answers
+share a 128,000-character budget. Unsaved text from the current file is captured
+automatically and counts toward the budget. If a question does not fit, Varro keeps the
+main draft and attachments and names the largest item with a way to remove it, such as
+saving the file, clicking its chip to exclude it, or removing the attachment. Context is
+captured when the dialog opens, so reopen the dialog after changing attachments.
 
 While the first answer is pending, the dialog shows just the question and animated
 Thinking indicator, without an input or Stop button. Close with X to cancel.
@@ -345,7 +350,8 @@ guarantee that the provider stopped generation or billing.
 
 Side questions use the conversation's current native model and context. They cannot
 run tools or edit files. Each question is a normal model request and may incur usage.
-Threads are bounded to 12 answers and 128,000 characters of side-conversation context;
+Threads are bounded to 12 answers and the 128,000-character budget, which is separate
+from the main conversation's context window;
 when full, start another side conversation instead of silently losing earlier context.
 
 The menu preserves your composer draft and attachments. The slash action consumes

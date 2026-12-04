@@ -5,7 +5,11 @@ import type { Agent, Session } from '../types';
 import type { ClipboardImage, NativePdfAttachment } from './app-state-types';
 import { fixture } from '../test-fixtures';
 import * as feedback from '../components/chat/SessionActionFeedback';
-import { MAX_SIDE_QUESTION_LENGTH } from '../../shared/side-question';
+import {
+  MAX_SIDE_QUESTION_CONTEXT_LENGTH,
+  MAX_SIDE_QUESTION_LENGTH,
+  formatSideQuestion,
+} from '../../shared/side-question';
 import {
   closeSideQuestion,
   openSideQuestion,
@@ -16,6 +20,8 @@ import { inputText, resetDefaultAppState, setInputText, setState, state } from '
 
 beforeEach(() => {
   resetDefaultAppState();
+  flushSolid();
+  setInputText('');
   flushSolid();
   closeSideQuestion();
   flushSolid();
@@ -239,28 +245,105 @@ describe('side-question prompt compatibility and context', () => {
     expect(inputText()).toBe('/btw [Problems] Explain');
   });
 
-  it('does not silently truncate oversized attached context', () => {
-    setInputText('/btw Explain');
-    flushSolid();
+  function setUnsavedText(text: string) {
     setState(
-      storePath('droppedFiles', [
-        {
-          path: 'varro-paste:one',
-          relativePath: 'pasted.txt',
-          type: 'file',
-          pastedText: 'x'.repeat(MAX_SIDE_QUESTION_LENGTH),
-        },
-      ])
+      storePath('editorContext', 'editorText', {
+        kind: 'dirty-buffer',
+        path: '/repo/big.ts',
+        relativePath: 'big.ts',
+        language: 'typescript',
+        range: { startLine: 1, endLine: 300 },
+        text,
+        truncated: true,
+      })
     );
+    flushSolid();
+  }
+
+  it.each([16 * 1024, 32 * 1024])(
+    'opens with %i characters of automatically attached unsaved text',
+    (length) => {
+      setUnsavedText('x'.repeat(length));
+      expect(openSideQuestion('Why?')).toBe(true);
+      flushSolid();
+      expect(sideQuestionView()?.question).toBe('Why?');
+      expect(sideQuestionView()?.context).toContain('x'.repeat(length));
+      expect(feedback.showSessionActionFeedback).not.toHaveBeenCalled();
+    }
+  );
+
+  it('limits only the typed question to 8,000 characters', () => {
+    setUnsavedText('x'.repeat(16 * 1024));
+    expect(openSideQuestion('q'.repeat(MAX_SIDE_QUESTION_LENGTH))).toBe(true);
+    flushSolid();
+    closeSideQuestion();
+    flushSolid();
+    expect(openSideQuestion('q'.repeat(MAX_SIDE_QUESTION_LENGTH + 1))).toBe(false);
+    flushSolid();
+    expect(sideQuestionView()).toBeNull();
+    expect(feedback.showSessionActionFeedback).toHaveBeenCalledExactlyOnceWith(
+      'The question is 8,001 characters; the limit is 8,000. Shorten it.',
+      'warning',
+      undefined,
+      true
+    );
+  });
+
+  it('accepts exactly 128,000 characters and rejects one more without losing the draft', () => {
+    setUnsavedText('x');
+    expect(openSideQuestion('Why?')).toBe(true);
+    flushSolid();
+    const overhead = formatSideQuestion(sideQuestionView()!).length - 1;
+    closeSideQuestion();
+    flushSolid();
+
+    setUnsavedText('x'.repeat(MAX_SIDE_QUESTION_CONTEXT_LENGTH - overhead));
+    expect(openSideQuestion('Why?')).toBe(true);
+    flushSolid();
+    closeSideQuestion();
+    flushSolid();
+
+    setInputText('/btw Why?');
+    setUnsavedText('x'.repeat(MAX_SIDE_QUESTION_CONTEXT_LENGTH - overhead + 1));
+    expect(openSideQuestion('Why?')).toBe(false);
+    flushSolid();
+    expect(sideQuestionView()).toBeNull();
+    expect(inputText()).toBe('/btw Why?');
+    const message = vi.mocked(feedback.showSessionActionFeedback).mock.calls[0]![0];
+    expect(message).toContain('128,001 characters; the limit is 128,000');
+    expect(message).toContain('unsaved text from big.ts');
+    expect(message).toContain('Save the file, or click its chip');
+  });
+
+  it('names the largest attachment when several exceed the budget together', () => {
+    setUnsavedText('x'.repeat(16 * 1024));
+    const files = [30_000, 60_000, 40_000].map((length, index) => ({
+      path: `varro-paste:${index}`,
+      relativePath: `pasted-${index}.txt`,
+      type: 'file' as const,
+      pastedText: 'x'.repeat(length),
+    }));
+    setState(storePath('droppedFiles', files));
     flushSolid();
     expect(openSideQuestion('Explain')).toBe(false);
     flushSolid();
-    expect(sideQuestionView()).toBeNull();
-    expect(inputText()).toBe('/btw Explain');
-    expect(state.droppedFiles[0]?.pastedText).toHaveLength(MAX_SIDE_QUESTION_LENGTH);
-    expect(feedback.showSessionActionFeedback).toHaveBeenCalledWith(
-      'Question and context exceed the side-question limit',
-      'warning'
+    expect(state.droppedFiles).toHaveLength(3);
+    const message = vi.mocked(feedback.showSessionActionFeedback).mock.calls[0]![0];
+    expect(message).toContain('The largest item is pasted-1.txt (60,');
+    expect(message).toContain('Remove the attachment from the composer.');
+  });
+
+  it('names an oversized terminal selection', () => {
+    setState(
+      storePath('terminalSelection', {
+        terminalName: 'Tests',
+        text: 'x'.repeat(MAX_SIDE_QUESTION_CONTEXT_LENGTH),
+      })
+    );
+    flushSolid();
+    expect(openSideQuestion('Explain')).toBe(false);
+    expect(vi.mocked(feedback.showSessionActionFeedback).mock.calls[0]![0]).toContain(
+      'the Tests terminal selection'
     );
   });
 });

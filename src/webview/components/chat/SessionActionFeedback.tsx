@@ -40,6 +40,7 @@ const COMPACT_MESSAGES = new Map<string, string>([
 const [message, setMessage] = createSignal<string | null>(null);
 const [kind, setKind] = createSignal<'success' | 'warning'>('success');
 const [anchor, setAnchor] = createSignal<HTMLElement | undefined>();
+const [wrapped, setWrapped] = createSignal(false);
 const [leaving, setLeaving] = createSignal(false);
 let leaveTimeout: ReturnType<typeof setTimeout> | undefined;
 let clearTimeoutHandle: ReturnType<typeof setTimeout> | undefined;
@@ -53,12 +54,15 @@ function reset() {
 export function showSessionActionFeedback(
   nextMessage: string,
   nextKind: 'success' | 'warning' = 'success',
-  nextAnchor?: HTMLElement
+  nextAnchor?: HTMLElement,
+  /** Shows multi-sentence instructions in full instead of cutting them to one line. */
+  wrap = false
 ) {
   reset();
   (() => {
     setKind(nextKind);
     setAnchor(nextAnchor);
+    setWrapped(wrap);
     setMessage(nextMessage);
   })();
   const visibleMs = nextKind === 'warning' ? WARNING_VISIBLE_MS : SUCCESS_VISIBLE_MS;
@@ -100,7 +104,7 @@ export function SessionActionFeedback(props: SessionActionFeedbackProps = {}) {
       {(visibleMessage) => (
         <Portal mount={currentAnchor()}>
           <div
-            class={`session-action-feedback ${currentAnchor() ? 'is-input-anchored' : ''} ${currentError() ? 'is-error' : hasWarningTone() ? 'is-warning' : ''} ${!currentError() && leaving() ? 'is-leaving' : ''}`.trim()}
+            class={`session-action-feedback ${currentAnchor() ? 'is-input-anchored' : ''} ${currentError() ? 'is-error' : hasWarningTone() ? 'is-warning' : ''} ${!currentError() && message() !== null && wrapped() ? 'is-wrapped' : ''} ${!currentError() && leaving() ? 'is-leaving' : ''}`.trim()}
             role={currentError() ? 'alert' : 'status'}
             aria-live={currentError() ? 'assertive' : 'polite'}
           >
