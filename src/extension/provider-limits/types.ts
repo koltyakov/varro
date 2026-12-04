@@ -18,6 +18,8 @@ export interface ProviderLimitAdapterContext {
     poll: () => Promise<ProviderLimitStatus>,
     observation?: {
       enabled?: boolean;
+      /** Plan from the local login, added to observed updates because snapshots omit it. */
+      planName?: string;
       isIdentityCurrent?(authStore: Record<string, ProviderAuthRecord>): Promise<boolean>;
     }
   ): Promise<ProviderLimitStatus>;

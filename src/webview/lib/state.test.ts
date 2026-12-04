@@ -207,6 +207,27 @@ describe('state streaming deltas', () => {
     expect(state.streamingText).toBe('Streaming');
   });
 
+  it('commits streamed reasoning once, when it first becomes visible', async () => {
+    upsertMessage({ info: assistantMessage(), parts: [reasoningPart('')] });
+    flushSolid();
+    const stream = async (delta: string) => {
+      applyMessagePartDelta('message-1', 'reason-1', delta, 'session-1', 'text', 'reasoning');
+      flushSolid();
+      await nextFrame();
+      flushSolid();
+      const part = state.messages[0]?.parts[0];
+      return part?.type === 'reasoning' ? part.text : undefined;
+    };
+
+    expect(await stream('<!')).toBe('');
+    expect(await stream('-- hidden --')).toBe('');
+    expect(await stream('>')).toBe('');
+    expect(await stream('**Planning**')).toBe('<!-- hidden -->**Planning**');
+    expect(await stream('\n\nRead the source.')).toBe('<!-- hidden -->**Planning**');
+    expect(state.streamingPartId).toBe('reason-1');
+    expect(state.streamingText).toBe('<!-- hidden -->**Planning**\n\nRead the source.');
+  });
+
   it('commits reasoning deltas superseded by text in the same frame', async () => {
     upsertMessage({
       info: assistantMessage(),

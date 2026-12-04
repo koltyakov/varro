@@ -28,6 +28,7 @@ function writeEntry<T>(store: Map<string, T>, key: string, value: T) {
 
 const toolCallExpansionState = new Map<string, boolean>();
 const messageBlockExpansionState = new Map<string, boolean>();
+const messageBlockHeights = new Map<string, number>();
 const [messageBlockExpansionVersion, setMessageBlockExpansionVersion] = createSignal(0);
 const toolDiffPreviewState = new Map<
   string,
@@ -62,6 +63,15 @@ export function setMessageBlockExpanded(key: string, expanded: boolean) {
   setMessageBlockExpansionVersion((version) => version + 1);
 }
 
+/** The painted height of an open block, so a remount can hold it while deferred content reloads. */
+export function getMessageBlockHeight(key: string) {
+  return readEntry(messageBlockHeights, key);
+}
+
+export function setMessageBlockHeight(key: string, height: number) {
+  writeEntry(messageBlockHeights, key, height);
+}
+
 export function trackMessageBlockExpansionState() {
   messageBlockExpansionVersion();
 }
@@ -80,6 +90,7 @@ export function setToolDiffPreviewState(
 export function resetToolCallExpansionState() {
   toolCallExpansionState.clear();
   messageBlockExpansionState.clear();
+  messageBlockHeights.clear();
   toolDiffPreviewState.clear();
   setMessageBlockExpansionVersion((version) => version + 1);
 }

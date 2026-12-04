@@ -17,6 +17,7 @@ import { BACKGROUND_OUTPUT_CHUNK_BYTES } from '../../src/shared/background-proce
 import type { BackgroundProcess } from '../../src/shared/background-process';
 import type { SessionGoal } from '../../src/shared/session-goal';
 import type { FollowupSuggestionSet } from '../../src/shared/followups';
+import { projectDeferredPart } from '../../src/extension/message-content';
 import { getSessionPermissionRulesForMode } from '../../src/shared/permission-rules';
 import { normalizeWorkspaceIdentity } from '../../src/shared/workspace-path';
 import { isAbsolutePath, normalizePath } from '../../src/shared/path-display';
@@ -264,6 +265,8 @@ type HarnessWindow = Window & {
 };
 
 const NO_PROJECT = new URLSearchParams(window.location.search).get('noProject') === '1';
+// Milliseconds before a deferred part's details load. Enables the extension's history projection.
+const DEFER_PARTS_MS = new URLSearchParams(window.location.search).get('deferParts');
 const WORKSPACE_PATH = NO_PROJECT ? '/varro/scratch' : '/workspace/varro';
 const TMP_WORKSPACE_PATH = '/workspace/varro/tmp/e2e-workspace';
 const BASE_TIME = Date.now();
@@ -6426,6 +6429,17 @@ async function handleApiRequest(
     return true;
   }
 
+  const partMatch = path.match(/^\/session\/([^/]+)\/message\/([^/]+)\/part\/([^/]+)$/);
+  if (DEFER_PARTS_MS !== null && partMatch && method === 'GET') {
+    const [sessionId, messageId, partId] = partMatch.slice(1).map(decodeURIComponent);
+    await new Promise((resolve) => setTimeout(resolve, Number(DEFER_PARTS_MS)));
+    return structuredClone(
+      state.messagesBySessionId[sessionId!]
+        ?.find((entry) => entry.info.id === messageId)
+        ?.parts.find((part) => part.id === partId)
+    );
+  }
+
   const messageMatch = path.match(/^\/session\/([^/]+)\/message$/);
   if (messageMatch && method === 'GET') {
     const sessionId = decodeURIComponent(messageMatch[1]!);
@@ -6436,7 +6450,13 @@ async function handleApiRequest(
       messages = stalePromptSnapshot;
     }
     const windowed = new URLSearchParams(window.location.search).get('windowed') === '1';
-    if (!windowed) return messages;
+    if (!windowed) {
+      if (DEFER_PARTS_MS === null) return messages;
+      return messages.map((entry) => ({
+        ...entry,
+        parts: entry.parts.map((part) => projectDeferredPart({ ...part })),
+      }));
+    }
 
     const configuredPageSize = Number(
       new URLSearchParams(window.location.search).get('messagePageSize')

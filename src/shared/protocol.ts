@@ -456,6 +456,12 @@ export type ServerErrorKind =
   | 'update-required'
   | 'update-blocked'
   | 'update-failed'
+  /** A running OpenCode process stopped. */
+  | 'server-crashed'
+  /** A launched OpenCode process exited or never became ready. */
+  | 'server-not-starting'
+  /** A registered OpenCode process is alive but does not answer. */
+  | 'server-unresponsive'
   | 'generic';
 
 export type ServerErrorBlockedBy =
@@ -478,6 +484,8 @@ export type ServerErrorDetail = {
   observed?: string;
   required?: string;
   cause?: string;
+  /** Varro keeps trying to restart OpenCode while this error is shown. */
+  retrying?: boolean;
 };
 
 export type ServerStatus =

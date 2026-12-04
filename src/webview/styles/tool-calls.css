@@ -349,6 +349,7 @@
   padding: 0;
   max-height: 180px;
   overflow-y: auto;
+  overflow-anchor: none;
   overscroll-behavior: contain;
   --scrollbar-thumb-color: color-mix(in srgb, var(--color-vscode-fg) 8%, transparent);
 }

@@ -1044,6 +1044,7 @@ export type ServerEventPropertiesByName = {
     output?: string;
   };
   'session.next.step.started': {
+    executionContinues?: boolean;
     timestamp?: number;
     sessionID: string;
     assistantMessageID?: string;

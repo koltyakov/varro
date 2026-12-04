@@ -3378,14 +3378,9 @@ describe('MessageList compact activity', () => {
     await Promise.resolve();
     flushSolid();
 
-    expect(container?.querySelector('.thinking-content')).toBeNull();
-    expect(container?.textContent).not.toContain('Active details');
+    expect(container?.querySelectorAll('.thinking-content')).toHaveLength(1);
+    expect(container?.textContent).toContain('Active details');
     expect(container?.querySelectorAll('.chat-thinking-box')).toHaveLength(2);
-    expect(
-      [...(container?.querySelectorAll('.thinking-header') || [])].every(
-        (header) => header.getAttribute('aria-expanded') === 'false'
-      )
-    ).toBe(true);
 
     const nextThought: Extract<Part, { type: 'reasoning' }> = {
       id: 'reasoning-next',
@@ -3400,13 +3395,13 @@ describe('MessageList compact activity', () => {
     await Promise.resolve();
     flushSolid();
 
-    expect(container?.querySelector('.thinking-content')).toBeNull();
+    expect(container?.querySelectorAll('.thinking-content')).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1_999);
     flushSolid();
-    expect(container?.querySelector('.thinking-content')).toBeNull();
+    expect(container?.querySelectorAll('.thinking-content')).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
     flushSolid();
-    expect(container?.querySelectorAll('.thinking-content')).toHaveLength(1);
+    expect(container?.querySelectorAll('.thinking-content')).toHaveLength(2);
     expect(container?.textContent).toContain('Next active details');
 
     upsertPart({ ...nextThought, time: { start: 2_004, end: 4_004 } });
@@ -3414,7 +3409,7 @@ describe('MessageList compact activity', () => {
     await Promise.resolve();
     flushSolid();
 
-    expect(container?.querySelector('.thinking-content')).toBeNull();
+    expect(container?.querySelectorAll('.thinking-content')).toHaveLength(2);
 
     setStateRecord('sessionStatus', { 'session-1': { type: 'idle' } });
     flushSolid();
@@ -3422,7 +3417,7 @@ describe('MessageList compact activity', () => {
     flushSolid();
 
     expect(container?.querySelectorAll('.chat-thinking-box')).toHaveLength(3);
-    expect(container?.querySelector('.thinking-content')).toBeNull();
+    expect(container?.querySelectorAll('.thinking-content')).toHaveLength(2);
 
     replaceMessages([
       { info: userMessage('user-history'), parts: [textPart('prompt-history', 'Earlier')] },

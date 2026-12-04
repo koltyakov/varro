@@ -1,5 +1,4 @@
 // One Varro window: a separate process hosting the real server lifecycle and implicit-start code.
-import { errorHub } from '../../src/extension/error-hub';
 import { OpenCodeServer } from '../../src/extension/server';
 import { SidebarProviderRuntime } from '../../src/extension/sidebar-provider-runtime';
 import { editor } from './vscode-stub.mjs';
@@ -22,13 +21,12 @@ const runtime = new SidebarProviderRuntime(
   { cleanupExpired: async () => [], isHidden: () => false, list: () => [] },
   60_000
 );
-void errorHub;
 server.on('status', (status) => send({ type: 'status', status }));
 
 // The webview keeps polling while it is open, and every request starts the server if needed.
-let polling = false;
+const requests = { enabled: false };
 async function poll() {
-  while (polling) {
+  while (requests.enabled) {
     try {
       if (server.status.state !== 'running') await runtime.ensureServerStarted();
       await server.request('GET', '/session');
@@ -45,10 +43,9 @@ const operations = {
   restart: () => server.restart(),
   disconnect: () => server.disconnect(),
   poll: async (enabled) => {
-    if (enabled && !polling) {
-      polling = true;
-      void poll();
-    } else polling = enabled;
+    const start = enabled && !requests.enabled;
+    requests.enabled = enabled;
+    if (start) void poll();
   },
   setting: async ({ key, value }) => {
     editor.settings[key] = value;
@@ -64,13 +61,14 @@ const operations = {
     setTimeout(() => process.exit(0), 50);
   },
 };
-process.on('message', async ({ id, operation, value }) => {
+async function answer({ id, operation, value }) {
   try {
     send({ type: 'result', id, result: (await operations[operation](value)) ?? null });
   } catch (error) {
     send({ type: 'result', id, error: String(error?.message ?? error) });
   }
-});
+}
+process.on('message', (message) => void answer(message));
 process.on('unhandledRejection', (error) =>
   send({ type: 'unhandled', message: String(error?.stack ?? error) })
 );

@@ -282,6 +282,15 @@ export function ServerStatus() {
           >
             <UpdateState message={errorMessage()} detail={errorDetail()} />
           </Match>
+          <Match
+            when={
+              errorKind() === 'server-crashed' ||
+              errorKind() === 'server-not-starting' ||
+              errorKind() === 'server-unresponsive'
+            }
+          >
+            <OpenCodeFailedState message={errorMessage()} detail={errorDetail()} />
+          </Match>
         </Switch>
       </Show>
 
@@ -446,18 +455,49 @@ function UpdateState(props: { message: string; detail: ServerErrorDetail }) {
   );
 }
 
+/** The process failed, not the extension. Say so before showing what OpenCode reported. */
+function OpenCodeFailedState(props: { message: string; detail: ServerErrorDetail }) {
+  const title = () =>
+    props.detail.kind === 'server-crashed'
+      ? 'OpenCode stopped working'
+      : props.detail.kind === 'server-unresponsive'
+        ? 'OpenCode is not responding'
+        : 'OpenCode is not starting';
+  const nextStep = () => {
+    if (!props.detail.retrying) return '';
+    return props.detail.kind === 'server-unresponsive'
+      ? ' Varro reconnects as soon as it answers.'
+      : ' Varro keeps trying to restart it.';
+  };
+  return (
+    <div class="server-status-content">
+      <ServiceHeading
+        icon={<ErrorIcon />}
+        title={title()}
+        description={`The problem is in the OpenCode process, not in the Varro extension.${nextStep()}`}
+      />
+      <pre class="server-status-reason">{props.message}</pre>
+      <RecoveryActions settingId="varro.server" showOutput />
+    </div>
+  );
+}
+
+function ErrorIcon() {
+  return (
+    <UiIcon
+      source={statusIcons.warningCircle}
+      class="h-6 w-6 shrink-0 text-vscode-error"
+      width={24}
+      height={24}
+    />
+  );
+}
+
 function GenericErrorState(props: { message: string }) {
   return (
     <div class="server-status-content">
       <ServiceHeading
-        icon={
-          <UiIcon
-            source={statusIcons.warningCircle}
-            class="h-6 w-6 shrink-0 text-vscode-error"
-            width={24}
-            height={24}
-          />
-        }
+        icon={<ErrorIcon />}
         title="OpenCode is unavailable"
         description={props.message.replace('. The server', '.\nThe server')}
       />

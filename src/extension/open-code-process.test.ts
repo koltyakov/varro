@@ -1,6 +1,8 @@
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/no-known-value-widening, anti-slop/no-module-mocking, anti-slop/no-runtime-typeof, anti-slop/no-unsafe-dictionary-type, anti-slop/require-safety-comment-for-type-assertion -- These process-boundary tests deliberately model malformed config, OS results, child processes, and private lease state. */
 import type { ChildProcess } from 'child_process';
-import { EventEmitter } from 'events';
+import type * as ChildProcessModule from 'child_process';
+import { createHash } from 'crypto';
+import { EventEmitter, once } from 'events';
 import type * as FsPromises from 'fs/promises';
 import {
   chmod,
@@ -18,6 +20,7 @@ import {
   utimes,
   writeFile,
 } from 'fs/promises';
+import { createServer, type AddressInfo } from 'net';
 import { homedir, tmpdir } from 'os';
 import type * as OsModule from 'os';
 import { dirname, join, resolve as resolvePath } from 'path';
@@ -3070,9 +3073,11 @@ describe('OpenCodeProcess server ownership leases', () => {
           await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
         } else if (state === 'uncertain') {
           mockLinuxLeaseProcess({ port: lease.port, birthIdentity: () => '' });
+          const alive = vi.spyOn(process, 'kill').mockReturnValue(true);
           await expect(manager.refreshStartupRegistration()).rejects.toThrow(
             'Cannot verify process start identity'
           );
+          alive.mockRestore();
         } else {
           await writeFile(path, '{corrupt replacement');
           await expect(manager.refreshStartupRegistration()).rejects.toThrow('left untouched');
@@ -3378,10 +3383,14 @@ describe('OpenCodeProcess server ownership leases', () => {
       };
       await writeFile(path, JSON.stringify(lease));
       mockLinuxLeaseProcess({ birthIdentity: () => '' });
+      const alive = vi.spyOn(process, 'kill').mockReturnValue(true);
       await expect(manager.refreshStartupRegistration()).rejects.toThrow(
         'Cannot verify process start identity'
       );
       expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
+      alive.mockRestore();
+      // The same failed read for a process that is gone is an answer, not an error.
+      await expect(manager.refreshStartupRegistration()).resolves.toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -3446,6 +3455,444 @@ describe('OpenCodeProcess server ownership leases', () => {
       expect(acquired).toBe(true);
       await releaseSecond();
       await expect(stat(`${path}.claim`)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  describe.skipIf(process.platform === 'win32')('launches of a dead window', () => {
+    type LaunchFixture = {
+      owner: string;
+      port: number;
+      terminated?: boolean;
+      terminationStarted?: boolean;
+    };
+    const orphans: ChildProcess[] = [];
+    let root: string;
+    let path: string;
+
+    beforeEach(async () => {
+      const { spawn: realSpawn } =
+        await vi.importActual<typeof ChildProcessModule>('child_process');
+      spawnMock.mockImplementation(realSpawn);
+      root = await mkdtemp(join(tmpdir(), 'varro-orphan-launch-'));
+      path = join(root, 'lease.json');
+    });
+
+    afterEach(async () => {
+      for (const child of orphans.splice(0)) child.kill('SIGKILL');
+      await chmod(root, 0o700);
+      await rm(root, { recursive: true, force: true });
+    });
+
+    async function launchOrphan(options: { birthIdentity?: string; ageMs?: number } = {}) {
+      const child: ChildProcess = spawnMock(
+        process.execPath,
+        ['-e', 'setInterval(() => {}, 1000)'],
+        { detached: true, stdio: 'ignore' }
+      );
+      orphans.push(child);
+      await once(child, 'spawn');
+      const birthIdentity =
+        options.birthIdentity ?? (await processInspection.readProcessBirthIdentity(child.pid!));
+      // A PID that cannot exist stands for the window that died while launching.
+      await writeFile(
+        `${path}.claim`,
+        JSON.stringify({
+          version: 1,
+          host: 'dead-window',
+          hostPid: 2_147_483_000,
+          createdAt: Date.now() - (options.ageMs ?? 0),
+          launch: { owner: 'launch-token', port: 1, pid: child.pid, birthIdentity },
+        })
+      );
+      return child;
+    }
+
+    function lease(child: ChildProcess, owner: string) {
+      return JSON.stringify({
+        version: 1,
+        pid: child.pid,
+        port: 50_000,
+        executable: process.execPath,
+        birthIdentity: 'published',
+        owner,
+        host: 'dead-window',
+        state: 'active',
+        // An adjusted clock must not make a published server look unpublished.
+        createdAt: 1,
+      });
+    }
+
+    const isRunning = (child: ChildProcess) => child.exitCode === null && child.signalCode === null;
+    const claimOnce = async () => {
+      const manager = new OpenCodeProcess('auto', true, '', false, path);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new Error('still deferred')), 1500);
+      try {
+        await (
+          await manager.acquireManagedServerLaunchClaim(controller.signal)
+        )();
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    it('stops one that was never published', async () => {
+      const orphan = await launchOrphan();
+      const exited = once(orphan, 'exit');
+      await claimOnce();
+      await exited;
+    });
+
+    it.each(['lease.json', 'lease.json.managed', 'lease.json.credentials'])(
+      'leaves one running that was published in %s',
+      async (file) => {
+        const orphan = await launchOrphan();
+        const record = {
+          ...JSON.parse(lease(orphan, 'launch-token')),
+          password: 'fixture',
+        };
+        await writeFile(join(root, file), JSON.stringify(record));
+        await claimOnce();
+        expect(isRunning(orphan)).toBe(true);
+      }
+    );
+
+    it('signals nothing and waits while a publication cannot be read', async () => {
+      const orphan = await launchOrphan();
+      await writeFile(`${path}.credentials`, '{"version":1,');
+      await expect(claimOnce()).rejects.toThrow('still deferred');
+      expect(isRunning(orphan)).toBe(true);
+    });
+
+    it('ignores records of an earlier server', async () => {
+      const orphan = await launchOrphan();
+      const exited = once(orphan, 'exit');
+      await writeFile(path, lease({ pid: 2_147_483_001 } as ChildProcess, 'earlier-token'));
+      await claimOnce();
+      await exited;
+    });
+
+    it('stops a launch whose own window could not, before another one is launched', async () => {
+      const orphan = await launchOrphan();
+      const exited = once(orphan, 'exit');
+      const record = await readFile(`${path}.claim`, 'utf8');
+      await rm(`${path}.claim`);
+      await writeFile(`${path}.unresolved`, record, { mode: 0o600 });
+      const manager = new OpenCodeProcess('auto', true, '', false, path);
+      await manager.settleUnresolvedLaunch();
+      await exited;
+      expect(await readdir(root)).toEqual([]);
+      await manager.settleUnresolvedLaunch();
+    });
+
+    const launchListener = async (port: number, owner?: string) => {
+      const listener: ChildProcess = spawnMock(
+        process.execPath,
+        [
+          '-e',
+          `require('net').createServer().listen(${port}, '127.0.0.1', () => process.stdout.write('ready'))`,
+        ],
+        {
+          detached: true,
+          stdio: ['ignore', 'pipe', 'ignore'],
+          env: owner ? { ...process.env, VARRO_SERVER_OWNER: owner } : process.env,
+        }
+      );
+      orphans.push(listener);
+      await once(listener.stdout!, 'data');
+      return listener;
+    };
+    /** By default, the process that started it is gone, and so is its group. */
+    const recordUnresolved = async (
+      createdAt: number,
+      launch: { pid?: number; birthIdentity?: string } = { pid: 2_147_483_000 }
+    ) => {
+      const port = await new Promise<number>((resolve) => {
+        const probe = createServer().listen(0, '127.0.0.1', () => {
+          const address = probe.address();
+          probe.close(() => resolve((address as AddressInfo).port));
+        });
+      });
+      await writeFile(
+        `${path}.unresolved`,
+        JSON.stringify({
+          version: 1,
+          host: 'other-window',
+          hostPid: process.pid,
+          createdAt,
+          launch: { owner: 'launch-token', port, ...launch },
+        }),
+        { mode: 0o600 }
+      );
+      return port;
+    };
+
+    it('stops a verified listener that left the group of its exited launch', async () => {
+      const listener = await launchListener(await recordUnresolved(Date.now()), 'launch-token');
+      const exited = once(listener, 'exit');
+      await new OpenCodeProcess('auto', true, '', false, path).settleUnresolvedLaunch();
+      await exited;
+      expect(await readdir(root)).toEqual([]);
+    });
+
+    it('postpones a launch beside an unidentified listener, for a bounded time', async () => {
+      const manager = new OpenCodeProcess('auto', true, '', false, path);
+      const recent = await launchListener(await recordUnresolved(Date.now()));
+      await expect(manager.settleUnresolvedLaunch()).rejects.toThrow('has not stopped yet');
+      await expect(manager.settleUnresolvedLaunch()).rejects.toThrow('has not stopped yet');
+      expect(await readdir(root)).toHaveLength(1);
+      const unrelated = await launchListener(await recordUnresolved(Date.now() - 120_000));
+      await manager.settleUnresolvedLaunch();
+      expect(await readdir(root)).toEqual([]);
+      expect([isRunning(recent), isRunning(unrelated)]).toEqual([true, true]);
+    });
+
+    it('keeps the record when a listener outlives the launch process it stopped', async () => {
+      const orphan = await launchOrphan();
+      await rm(`${path}.claim`);
+      const exited = once(orphan, 'exit');
+      const listener = await launchListener(
+        await recordUnresolved(Date.now(), {
+          pid: orphan.pid,
+          birthIdentity: await processInspection.readProcessBirthIdentity(orphan.pid!),
+        })
+      );
+      const manager = new OpenCodeProcess('auto', true, '', false, path);
+      await expect(manager.settleUnresolvedLaunch()).rejects.toThrow('has not stopped yet');
+      await exited;
+      expect(await readdir(root)).toHaveLength(1);
+      expect(isRunning(listener)).toBe(true);
+    });
+
+    it.each(['shared', 'symlink'])(
+      'never signals on the word of a launch record that is %s',
+      async (kind) => {
+        const orphan = await launchOrphan();
+        const record = await readFile(`${path}.claim`, 'utf8');
+        await rm(`${path}.claim`);
+        if (kind === 'shared') {
+          await writeFile(`${path}.unresolved`, record);
+          await chmod(`${path}.unresolved`, 0o644);
+        } else {
+          await writeFile(join(root, 'elsewhere'), record, { mode: 0o600 });
+          await symlink(join(root, 'elsewhere'), `${path}.unresolved`);
+        }
+        await new OpenCodeProcess('auto', true, '', false, path).settleUnresolvedLaunch();
+        expect(isRunning(orphan)).toBe(true);
+      }
+    );
+
+    it('postpones a launch beside a damaged launch record, for a bounded time', async () => {
+      const manager = new OpenCodeProcess('auto', true, '', false, path);
+      await writeFile(`${path}.unresolved`, '{"version":', { mode: 0o600 });
+      await expect(manager.settleUnresolvedLaunch()).rejects.toThrow('may not have stopped');
+      const old = new Date(Date.now() - 120_000);
+      await utimes(`${path}.unresolved`, old, old);
+      await manager.settleUnresolvedLaunch();
+      expect(await readdir(root)).toEqual([]);
+    });
+
+    it('stops a surviving listener outside the original group when the stop is repeated', async () => {
+      const manager = new OpenCodeProcess('auto', true, process.execPath, false, path);
+      manager.selectAutomaticPort();
+      const child = manager.launchServer(launchCallbacks(root));
+      orphans.push(child);
+      if (child.exitCode === null && child.signalCode === null) await once(child, 'exit');
+      await manager.releaseExitedProcess(child);
+      const internals = manager as unknown as {
+        processLaunches: Map<ChildProcess, LaunchFixture>;
+        terminateLaunchOnce(proc: ChildProcess, launch: LaunchFixture): Promise<void>;
+        hasLaunchToken(pid: number, owner: string): Promise<boolean>;
+      };
+      const launch = internals.processLaunches.get(child)!;
+      const survivor = await launchListener(launch.port, launch.owner);
+      const exited = once(survivor, 'exit');
+      // The first stop failed, for example because process inspection was overloaded.
+      launch.terminated = false;
+      launch.terminationStarted = true;
+      // Its token becomes unreadable after it was identified, so it is not signalled.
+      const token = vi
+        .spyOn(internals, 'hasLaunchToken')
+        .mockResolvedValue(false)
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(true);
+      for (let attempt = 0; attempt < 2; attempt += 1)
+        await expect(internals.terminateLaunchOnce(child, launch)).rejects.toThrow('still listens');
+      token.mockResolvedValueOnce(true);
+      await expect(internals.terminateLaunchOnce(child, launch)).rejects.toThrow('still listens');
+      expect(isRunning(survivor)).toBe(true);
+      token.mockRestore();
+      await internals.terminateLaunchOnce(child, launch);
+      await exited;
+    });
+
+    it('does not signal a finished process group again when file cleanup is repeated', async () => {
+      const manager = new OpenCodeProcess('auto', true, process.execPath, false, path);
+      manager.selectAutomaticPort();
+      const child = manager.launchServer(launchCallbacks(root));
+      orphans.push(child);
+      if (child.exitCode === null && child.signalCode === null) await once(child, 'exit');
+      const internals = manager as unknown as {
+        cleanupLaunchResources(proc: ChildProcess): Promise<void>;
+      };
+      const files = vi
+        .spyOn(internals, 'cleanupLaunchResources')
+        .mockRejectedValue(new Error('read-only file system'));
+      await expect(manager.releaseExitedProcess(child)).rejects.toThrow('read-only');
+      const kill = vi.spyOn(process, 'kill');
+      await expect(manager.releaseExitedProcess(child)).rejects.toThrow('read-only');
+      files.mockResolvedValue(undefined);
+      await manager.releaseExitedProcess(child);
+      expect(kill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([]);
+      kill.mockRestore();
+    });
+
+    it('signals nothing for a live PID without verified birth or launch token', async () => {
+      const unproven = await launchOrphan({ birthIdentity: '' });
+      await expect(claimOnce()).rejects.toThrow('still deferred');
+      expect(isRunning(unproven)).toBe(true);
+    });
+
+    it('succeeds a reclaiming window that died, without deleting a lock that is held', async () => {
+      const claim = JSON.stringify({
+        version: 1,
+        host: 'dead-window',
+        hostPid: 2_147_483_000,
+        createdAt: Date.now(),
+      });
+      await writeFile(`${path}.claim`, claim);
+      const name = createHash('sha256').update(claim).digest('hex').slice(0, 16);
+      const lock = `${path}.claim.reclaim-${name}`;
+      await writeFile(`${lock}-0`, claim);
+      const live = JSON.stringify({ ...JSON.parse(claim), host: 'live', hostPid: process.pid });
+      await writeFile(`${lock}-1`, live);
+      await expect(claimOnce()).rejects.toThrow('still deferred');
+      expect(await readFile(`${lock}-1`, 'utf8')).toBe(live);
+
+      await rm(`${lock}-1`);
+      await claimOnce();
+      expect(await readdir(root)).toEqual([]);
+    });
+
+    it('does not signal a process that reused the PID', async () => {
+      const unrelated = await launchOrphan({ birthIdentity: 'someone-else' });
+      await claimOnce();
+      expect(isRunning(unrelated)).toBe(true);
+    });
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'reports an unwritable state directory instead of blaming another window',
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'varro-unwritable-claim-'));
+      const manager = new OpenCodeProcess('auto', true, '', false, join(root, 'lease.json'));
+      mockLinuxLeaseProcess();
+      const onWaiting = vi.fn();
+      try {
+        await chmod(root, 0o500);
+        await expect(
+          manager.acquireManagedServerLaunchClaim(new AbortController().signal, onWaiting)
+        ).rejects.toThrow(/cannot create .*lease\.json\.claim: .*EACCES/);
+        expect(onWaiting).not.toHaveBeenCalled();
+      } finally {
+        await chmod(root, 0o700);
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it('lets only one of many windows reclaim the claim of a dead window', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'varro-reclaim-race-'));
+    const path = join(root, 'lease.json');
+    mockLinuxLeaseProcess();
+    try {
+      for (let round = 0; round < 25; round += 1) {
+        await writeFile(
+          `${path}.claim`,
+          JSON.stringify({
+            version: 1,
+            host: `dead-window-${round}`,
+            hostPid: 2_147_483_000,
+            createdAt: Date.now(),
+          })
+        );
+        let holders = 0;
+        let most = 0;
+        await Promise.all(
+          Array.from({ length: 6 }, async () => {
+            const manager = new OpenCodeProcess('auto', true, '', false, path);
+            const release = await manager.acquireManagedServerLaunchClaim(
+              new AbortController().signal
+            );
+            holders += 1;
+            most = Math.max(most, holders);
+            await new Promise<void>((resolve) => setTimeout(resolve, 1));
+            await manager.assertLaunchClaimHeld();
+            holders -= 1;
+            await release();
+          })
+        );
+        expect(most).toBe(1);
+      }
+      expect(await readdir(root)).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('reclaims its own claim after the release failed', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'varro-failed-release-'));
+    const path = join(root, 'lease.json');
+    const manager = new OpenCodeProcess('auto', true, '', false, path);
+    mockLinuxLeaseProcess();
+    try {
+      const release = await manager.acquireManagedServerLaunchClaim(new AbortController().signal);
+      const claim = await readFile(`${path}.claim`, 'utf8');
+      await release();
+      await writeFile(`${path}.claim`, claim);
+      const again = await manager.acquireManagedServerLaunchClaim(new AbortController().signal);
+      await again();
+      expect(await readdir(root)).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('shares launch failures between windows and ignores damaged or old ones', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'varro-launch-failure-'));
+    const path = join(root, 'lease.json');
+    const first = new OpenCodeProcess('auto', true, '', false, path);
+    const second = new OpenCodeProcess('auto', true, '', false, path);
+    try {
+      expect(await second.readLaunchFailure()).toBeNull();
+      await first.recordLaunchFailure(2, 'fatal: disk is full');
+      expect(await second.readLaunchFailure()).toMatchObject({
+        count: 2,
+        reason: 'fatal: disk is full',
+      });
+      if (process.platform !== 'win32')
+        expect((await stat(`${path}.failure`)).mode & 0o077).toBe(0);
+      await writeFile(
+        `${path}.failure`,
+        JSON.stringify({ count: 2, reason: 'old', at: Date.now() - 60 * 60_000 })
+      );
+      expect(await second.readLaunchFailure()).toBeNull();
+      await writeFile(`${path}.failure`, 'not json');
+      expect(await second.readLaunchFailure()).toBeNull();
+      // A report delayed past the user's restart must not bring the old count back.
+      const crashedAt = Date.now();
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+      await second.clearLaunchFailure();
+      expect(await first.readLaunchFailure()).toBeNull();
+      await first.recordLaunchFailure(3, 'fatal: late report', crashedAt);
+      expect(await first.readLaunchFailure()).toBeNull();
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+      await first.recordLaunchFailure(1, 'fatal: new failure');
+      expect(await second.readLaunchFailure()).toMatchObject({ count: 1 });
+      await second.recordLaunchFailure(3, 'fatal: another late report', crashedAt);
+      expect(await second.readLaunchFailure()).toMatchObject({ count: 1 });
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -3843,11 +4290,13 @@ describe('OpenCodeProcess server ownership leases', () => {
     const lease = linuxLease({ owner: 'same-server', host: 'old-host', state: 'relinquished' });
     await writeFile(path, JSON.stringify(lease));
     mockLinuxLeaseProcess({ birthIdentity: () => '' });
+    const alive = vi.spyOn(process, 'kill').mockReturnValue(true);
     try {
       const manager = new OpenCodeProcess(4096, true, '', false, path, join(root, 'proc'));
       await expect(manager.recoverManagedServerOwnership()).rejects.toThrow(
         'Cannot verify process start identity'
       );
+      alive.mockRestore();
       expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
       expect(manager.hasOwnershipLeaseCandidate).toBe(true);
       mockLinuxLeaseProcess();
@@ -3942,9 +4391,11 @@ describe('OpenCodeProcess server ownership leases', () => {
       });
       try {
         const manager = new OpenCodeProcess(4096, true, '', false, path);
+        const alive = vi.spyOn(process, 'kill').mockReturnValue(true);
         const verification = manager.verifyManagedServerConnection(true);
         if (failure) await expect(verification).rejects.toThrow(failure);
         else await expect(verification).resolves.toBeUndefined();
+        alive.mockRestore();
         expect(inspections).toBe(2);
         expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
         expect(manager.hasOwnershipLeaseCandidate).toBe(true);
@@ -4015,7 +4466,7 @@ describe('OpenCodeProcess server ownership leases', () => {
 
     expect(manager.isAdoptedManagedServer).toBe(false);
     expect(manager.managedProcess).toBe(false);
-    expect(kill).not.toHaveBeenCalled();
+    expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
     await expect(stat(leasePath)).rejects.toMatchObject({ code: 'ENOENT' });
     kill.mockRestore();
     await rm(directory, { recursive: true, force: true });
@@ -4189,13 +4640,24 @@ describe('OpenCodeProcess server ownership leases', () => {
     expect(second.hasForeignActiveOwnership).toBe(false);
     expect(second.managedProcessId).toBe(MOCK_WINDOWS_PID);
 
-    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+    // It closes its port at once and needs a moment longer to exit.
+    let exited = false;
+    const kill = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+      if (signal === 0) {
+        if (exited) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+        return true;
+      }
       listening = false;
+      setTimeout(() => {
+        exited = true;
+      }, 250);
       return true;
     });
     await second.stopServerForRestart();
 
+    expect(exited).toBe(true);
     expect(kill).toHaveBeenCalledWith(MOCK_WINDOWS_PID, 'SIGTERM');
+    expect(kill).not.toHaveBeenCalledWith(MOCK_WINDOWS_PID, 'SIGKILL');
     await expect(stat(leasePath)).rejects.toThrow();
     await expect(stat(`${leasePath}.managed`)).rejects.toThrow();
     kill.mockRestore();
@@ -4699,7 +5161,7 @@ describe('OpenCodeProcess server ownership leases', () => {
       'ownership lease no longer matches'
     );
 
-    expect(kill).not.toHaveBeenCalled();
+    expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
     kill.mockRestore();
     await rm(directory, { recursive: true, force: true });
   });

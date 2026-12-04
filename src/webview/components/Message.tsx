@@ -15,6 +15,7 @@ import {
   isAssistantActivityPart,
   isAssistantActivityPartRunning,
   isAssistantEditActivityPart,
+  shouldCompactAssistantActivityPart,
   type AssistantActivityGroupInfo,
 } from '../lib/assistant-activity';
 import { client } from '../lib/client';
@@ -464,6 +465,12 @@ export function Message(props: {
         isAssistantActiveInlineToolPart(part) ||
         // A live message keeps edits inline; they never enter the activity preview lifecycle.
         (isAssistantEditActivityPart(part) && keepsEditsInline()) ||
+        // Auto-expanded thinking stays inline too, and can be a step's only output.
+        (part.type === 'reasoning' &&
+          !shouldCompactAssistantActivityPart(part, {
+            keepEditInline: keepsEditsInline(),
+            keepReasoningInline: !!props.keepReasoningInline,
+          })) ||
         (part.type === 'tool' &&
           (props.questionRequestForTool?.(part) || props.permissionMatchForTool?.(part)))
       ) {

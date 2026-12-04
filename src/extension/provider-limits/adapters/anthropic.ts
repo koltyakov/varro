@@ -248,6 +248,7 @@ export function createAnthropicAdapter(): ProviderLimitAdapter {
               poll,
               {
                 enabled: !combinedStatus && !localProxyBaseUrl,
+                planName: credentials.planName,
                 isIdentityCurrent: async (currentAuth) =>
                   (await resolveAnthropicCredentials(currentAuth, provider.id))?.accessToken ===
                   accessToken,

@@ -449,28 +449,64 @@ directory probing because its session status is location-scoped.
 A stop is unexpected only with process evidence: the launching window's exit or error event,
 an exited registered PID after the event stream degrades, or a closed or replaced registered
 listener. A dropped or stalled stream alone only reconnects, and a live but unresponsive process
-is never killed. Deliberate stops detach the exit listener first.
+is never killed automatically. Deliberate stops detach the exit listener first.
 
-Recovery waits 1, 2, then 4 seconds. Attempts that fail for a reason that can pass (launch-claim
-wait, health timeout, inspection timeout, unhealthy registered process) use the remaining budget.
-Authentication, version, missing CLI, and port errors stop at once. Thirty stable seconds restore
-the budget. Implicit starts from webview requests and view visibility wait for the scheduled
-attempt; they do not skip its delay or renew the budget.
+Each window supervises one outage at a time. Every caller that needs a server joins that outage
+and receives its final result, so a failed intermediate attempt reaches neither a request nor the
+chat view. The view keeps showing progress, and the transcript stays mounted, until a server runs
+or recovery gives up. Attempts wait 1, 2, then 4 seconds. Failures that can pass on their own
+(claim wait, health timeout, inspection timeout, unresponsive registered process) are repeated for
+up to two minutes. A first start uses the same path. Each health timeout doubles the next launch's
+health budget, up to two minutes, so a slow disk does not cause a relaunch loop. Authentication,
+version, missing CLI, and permission errors stop at once because they need the user.
 
-With `varro.server.autoRestart` off, the same path may only attach. It rereads the registration
-under the launch claim, so another window's deliberate restart is still followed, and then
-reports the stop instead of launching or updating the CLI. Implicit starts are refused until the
-user restarts the server. After any final recovery error, a window reads the registration file
-every three seconds and tries each newly published live launch once.
+Restarts are counted when a window commits to launching. Following another window is free. Windows
+share the count and the reason through a private `.failure` record beside the lease, so several open
+windows make one set of three restarts, and each can explain why OpenCode stopped even though only
+the launching window saw its output. A window ignores failures from before a connection that stayed
+up for thirty seconds, or before the last explicit restart, whose time has its own record so that a
+delayed failure report cannot undo it.
 
-The launch claim is held through CLI updates, health checks, and startup retries, which can take
-minutes. Other windows report the wait after one second and keep waiting for up to ten minutes.
-A claim whose host process exited is reclaimed at once. The previous 30-second limit could expire
-while the owning window was still starting normally, leaving the waiting window on an error that
-nothing retried.
+After recovery gives up, the view names OpenCode as the failing process, shows its last error, and
+stays unchanged while healing continues in the background. Healing reads the registration files every
+three seconds and attaches to a server that another window published. It also relaunches after 30
+seconds, then 1, 2, and 5 minutes, unless another window tried more recently. It never opens a
+credential or consent prompt. Implicit starts from webview requests and view visibility are refused
+during this phase, so they cannot renew a crash loop. A restart by the user takes over the outage in
+every window, and requests that were already waiting receive its result.
 
-Crash messages use the end of stderr from the last ten seconds, including output that arrives
-just after the exit event. It is bounded, decoded only when a crash is described, and redacted.
+With `varro.server.autoRestart` off, the same path may only attach. The setting is read again right
+before a launch. Another window's deliberate restart is still followed without reporting a crash.
+
+### Launch claims
+
+The claim is held through CLI updates, health checks, and startup retries, which can take minutes.
+Other windows report the wait after one second and keep waiting for up to ten minutes. The previous
+30-second limit could expire while the owner was starting normally, leaving the waiting window on an
+error that nothing retried. Only an existing claim file means contention. Other file errors are
+reported with their cause.
+
+A claim whose host process exited is reclaimed at once, under a short lock named after that exact
+claim. A lock whose holder died is succeeded by the next numbered name instead of being deleted, so no
+window can remove a lock or claim that another one just took.
+
+The claim also records the launch token and port before OpenCode is spawned, then its PID and birth
+identity. If the window died before publishing a lease, marker, or credential record with that token,
+the next claimant identifies the orphan again before each signal and stops it. Otherwise it would finish
+starting later, next to its replacement. Identification needs the recorded birth identity or, on POSIX,
+the launch token in the listener's environment. When a record is unreadable or the process cannot be
+identified, nothing is signalled and the next launch waits, for at most a minute. A published server is
+never stopped this way. Claims from older builds carry no launch identity and are only reclaimed.
+
+A window that cannot stop its own failed launch leaves the same identity in a private `.unresolved`
+record, which outlives the claim. Every window settles that record before it launches. After a failed
+cleanup, only the unfinished step is repeated: a PID or group ID of an exited process is never signalled
+again without its launch token. Healing rechecks such an uncertain stop every ten seconds, so it needs
+no restart by the user.
+
+Crash reasons use the end of stderr from the last ten seconds, including output that arrives just
+after the exit event. That output passes the same credential filter as running output. It is bounded,
+decoded only when a crash is described, and redacted.
 
 ## Verification
 
@@ -540,3 +576,16 @@ home/temp resolution. A macOS source-level contention check also ran two writers
 from revision `06a9a611` alongside two current writers and preserved all 100 fields.
 Evidence is in `artifacts/ai-test-data/mixed-version-locks-brIMTg/result.json`.
 These checks do not establish native editor-distribution or Windows/Linux coverage.
+
+Multi-window recovery runs against a real OpenCode V2 executable with one process per window:
+
+```sh
+node scripts/server-recovery/run.mjs --binary /absolute/path/to/native/opencode [scenario ...]
+```
+
+Each scenario uses its own home, database, registrations, and copy of the executable, and signals only
+processes started from that directory. It injects crashes, slow starts, hangs, dead windows, taken
+ports, and random combinations (`--seed`), then requires every window to share one live server without
+having shown an error for a recoverable fault. `--pack DIR` writes a self-contained copy that needs only
+Node.js on another machine. Native Windows omits the two scenarios that need POSIX signals other than
+termination. The suite hosts the extension's lifecycle code, not VS Code itself.

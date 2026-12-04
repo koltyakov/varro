@@ -13,6 +13,7 @@ import {
   formatReasoningHeader,
   splitReasoningText,
 } from './MessagePart';
+import { captureResizeObserverCallbacks, notifyResizeObservers } from './MessageList.test-utils';
 import { toCssUrl } from './UiIcon';
 import * as bridge from '../lib/bridge';
 import { citationPathChecks } from '../lib/citation-path-checks';
@@ -387,22 +388,47 @@ describe('MessagePart', () => {
     );
   });
 
-  it('collapses auto-expanded reasoning when that reasoning finishes', () => {
+  it('keeps auto-expanded reasoning open when it finishes and after a remount', () => {
     const [part, setPart] = createStore(
       reasoningPart('**Planning**\n\nStep one', { time: { start: 0 } })
     );
     cleanup = render(() => MessagePart({ part, expandReasoning: true }), container!);
     flushSolid();
-
-    expect(container?.querySelector('.thinking-content')?.textContent).toContain('Step one');
+    const content = container?.querySelector('.thinking-content');
+    expect(content?.textContent).toContain('Step one');
 
     setPart(storePath('time', 'end', 1_000));
     flushSolid();
+    expect(container?.querySelector('.thinking-content')).toBe(content);
 
-    expect(container?.querySelector('.thinking-content')).toBeNull();
-    expect(container?.querySelector('.thinking-header')?.getAttribute('aria-expanded')).toBe(
-      'false'
+    cleanup();
+    container!.innerHTML = '';
+    cleanup = render(() => MessagePart({ part, expandReasoning: false }), container!);
+    flushSolid();
+    expect(container?.querySelector('.thinking-content')?.textContent).toContain('Step one');
+  });
+
+  it('does not reopen auto-expanded reasoning the reader closed', () => {
+    const [expandReasoning, setExpandReasoning] = createSignal(true);
+    const part = reasoningPart('**Planning**\n\nStep one', { time: { start: 0 } });
+    cleanup = render(
+      () =>
+        MessagePart({
+          part,
+          get expandReasoning() {
+            return expandReasoning();
+          },
+        }),
+      container!
     );
+    flushSolid();
+    container?.querySelector<HTMLButtonElement>('.thinking-header')?.click();
+    flushSolid();
+    setExpandReasoning(false);
+    flushSolid();
+    setExpandReasoning(true);
+    flushSolid();
+    expect(container?.querySelector('.thinking-content')).toBeNull();
   });
 
   it('keeps configured completed reasoning collapsed', () => {
@@ -468,104 +494,142 @@ describe('MessagePart', () => {
     );
   });
 
-  it('follows streaming reasoning at the bottom until the user scrolls away', async () => {
-    const scrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
-    const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
-    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
-      configurable: true,
-      get(this: HTMLElement) {
-        if (this.classList.contains('thinking-content') && this.textContent?.includes('Step two')) {
-          return 600;
-        }
-        return 500;
-      },
-    });
-    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
-      configurable: true,
-      get: () => 200,
+  describe('expanded reasoning viewport', () => {
+    let contentHeight = 500;
+    let resizeCallbacks: ResizeObserverCallback[] = [];
+    const originalResizeObserver = globalThis.ResizeObserver;
+
+    beforeEach(() => {
+      contentHeight = 500;
+      resizeCallbacks = captureResizeObserverCallbacks();
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(
+        () => contentHeight
+      );
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(200);
     });
 
-    try {
-      const [part, setPart] = createStore(reasoningPart('Step one', { time: { start: 0 } }));
-      cleanup = render(() => MessagePart({ part }), container!);
-      flushSolid();
+    afterEach(() => {
+      globalThis.ResizeObserver = originalResizeObserver;
+    });
 
-      container?.querySelector<HTMLButtonElement>('.thinking-header')?.click();
+    function openReasoning(time: ReasoningPart['time'], messageInfo?: AssistantMessage) {
+      const [part, setPart] = createStore(reasoningPart('Step one', { time }));
+      cleanup = render(() => MessagePart({ part, messageInfo }), container!);
       flushSolid();
-      const content = container?.querySelector<HTMLDivElement>('.thinking-content');
-      expect(content?.scrollTop).toBe(0);
-
-      await nextFrame();
+      container!.querySelector<HTMLButtonElement>('.thinking-header')!.click();
       flushSolid();
-      const initialAutoScrollTop = content!.scrollTop;
-      expect(initialAutoScrollTop).toBeGreaterThan(0);
-      expect(initialAutoScrollTop).toBeLessThan(300);
-
-      setPart(storePath('text', 'Step one\nStep two'));
-      flushSolid();
-      await nextFrame();
-      flushSolid();
-      expect(content!.scrollTop).toBeGreaterThan(initialAutoScrollTop);
-      expect(content!.scrollTop).toBeLessThan(400);
-
-      content!.scrollTop = 100;
-      content?.dispatchEvent(new Event('scroll'));
-      flushSolid();
-      setPart(storePath('text', 'Step one\nStep two\nStep three'));
-      flushSolid();
-      await nextFrame();
-      flushSolid();
-      expect(content?.scrollTop).toBe(100);
-
-      setPart(storePath('time', 'end', 1000));
-      flushSolid();
-      await nextFrame();
-      flushSolid();
-      expect(content?.scrollTop).toBe(100);
-    } finally {
-      if (scrollHeight) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeight);
-      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight');
-      flushSolid();
-      if (clientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeight);
-      else Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
-      flushSolid();
+      return {
+        viewport: container!.querySelector<HTMLDivElement>('.thinking-content')!,
+        finish: () => {
+          setPart(storePath('time', 'end', 1000));
+          flushSolid();
+        },
+      };
     }
-  });
 
-  it('returns auto-followed reasoning to the top when streaming completes', async () => {
-    const scrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
-    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
-      configurable: true,
-      get: () => 500,
+    function growTo(height: number) {
+      contentHeight = height;
+      notifyResizeObservers(resizeCallbacks);
+    }
+
+    function scrollTo(viewport: HTMLDivElement, top: number) {
+      viewport.scrollTop = top;
+      viewport.dispatchEvent(new Event('scroll'));
+    }
+
+    it('opens live reasoning at the latest line and eases toward new text', async () => {
+      const { viewport } = openReasoning({ start: 0 });
+      expect(viewport.scrollTop).toBe(300);
+
+      growTo(540);
+      expect(viewport.scrollTop).toBe(300);
+      await nextFrame();
+      expect(viewport.scrollTop).toBeGreaterThan(300);
+      expect(viewport.scrollTop).toBeLessThan(340);
+      await vi.waitFor(() => expect(viewport.scrollTop).toBe(340));
     });
 
-    try {
-      const [part, setPart] = createStore(reasoningPart('Step one', { time: { start: 0 } }));
-      cleanup = render(() => MessagePart({ part }), container!);
-      flushSolid();
-
-      container?.querySelector<HTMLButtonElement>('.thinking-header')?.click();
-      flushSolid();
-      const content = container?.querySelector<HTMLDivElement>('.thinking-content');
+    it('stops following when the reader scrolls up and resumes at the bottom', async () => {
+      const { viewport, finish } = openReasoning({ start: 0 });
+      scrollTo(viewport, 290);
+      growTo(600);
       await nextFrame();
-      flushSolid();
-      expect(content!.scrollTop).toBeGreaterThan(0);
+      await nextFrame();
+      expect(viewport.scrollTop).toBe(290);
 
-      setPart(storePath('time', 'end', 1000));
-      flushSolid();
-      expect(content?.scrollTop).toBe(0);
+      scrollTo(viewport, 400);
+      growTo(640);
+      await vi.waitFor(() => expect(viewport.scrollTop).toBe(440));
 
-      content!.scrollTop = 120;
-      container?.querySelector<HTMLButtonElement>('.thinking-header')?.click();
+      scrollTo(viewport, 100);
+      finish();
+      expect(viewport.scrollTop).toBe(100);
+    });
+
+    it('moves directly to new text with reduced motion', () => {
+      vi.stubGlobal('matchMedia', () => ({ matches: true }));
+      try {
+        const { viewport } = openReasoning({ start: 0 });
+        growTo(540);
+        expect(viewport.scrollTop).toBe(340);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('keeps the reading position when a part snapshot replaces live reasoning', async () => {
+      const [part, setPart] = createSignal<Part>(reasoningPart('Step one', { time: { start: 0 } }));
+      cleanup = render(
+        () =>
+          MessagePart({
+            get part() {
+              return part();
+            },
+          }),
+        container!
+      );
       flushSolid();
-      container?.querySelector<HTMLButtonElement>('.thinking-header')?.click();
+      container!.querySelector<HTMLButtonElement>('.thinking-header')!.click();
       flushSolid();
-      expect(container?.querySelector<HTMLDivElement>('.thinking-content')?.scrollTop).toBe(0);
-    } finally {
-      if (scrollHeight) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeight);
-      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight');
+      const viewport = container!.querySelector<HTMLDivElement>('.thinking-content')!;
+      scrollTo(viewport, 100);
+      setPart(() => reasoningPart('Step one\n\nStep two', { time: { start: 0 } }));
       flushSolid();
-    }
+      await vi.waitFor(() => expect(viewport.textContent).toContain('Step two'));
+      expect(container!.querySelector('.thinking-content')).toBe(viewport);
+      expect(viewport.scrollTop).toBe(100);
+    });
+
+    it('keeps following when shrinking text clamps the scroll position', async () => {
+      const { viewport } = openReasoning({ start: 0 });
+      contentHeight = 480;
+      scrollTo(viewport, 280);
+      growTo(560);
+      await vi.waitFor(() => expect(viewport.scrollTop).toBe(360));
+    });
+
+    it('returns followed reasoning to the top when it completes', () => {
+      const { viewport, finish } = openReasoning({ start: 0 });
+      expect(viewport.scrollTop).toBe(300);
+      finish();
+      expect(viewport.scrollTop).toBe(0);
+    });
+
+    it('opens completed reasoning at the top without following', async () => {
+      const { viewport } = openReasoning({ start: 0, end: 1 });
+      expect(viewport.scrollTop).toBe(0);
+      growTo(700);
+      await nextFrame();
+      expect(viewport.scrollTop).toBe(0);
+    });
+
+    it('opens interrupted reasoning in a finished message at the top', () => {
+      const { viewport } = openReasoning(
+        { start: 0 },
+        assistantMessage('message-1', { time: { created: 0, completed: 2 } })
+      );
+      expect(viewport.scrollTop).toBe(0);
+    });
   });
 
   it('marks additional reasoning content above and below the viewport', () => {

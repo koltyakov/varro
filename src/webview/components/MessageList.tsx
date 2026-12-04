@@ -5580,6 +5580,10 @@ export function MessageList() {
   }
 
   function reserveActivityExitSpace(key: string) {
+    if (isDetachedReader()) {
+      reserveCollapsedActivityTraySpace(new Set([key]));
+      return;
+    }
     if (
       !containerRef ||
       containerRef.scrollTop <= 0 ||
@@ -5704,6 +5708,15 @@ export function MessageList() {
       lastAutoScrolledTrackHeight = trackRef?.getBoundingClientRect().height ?? lastTrackHeight;
       lastAutoScrolledBottomScrollTop = activityExitBottomTarget ?? lastAutoScrolledBottomScrollTop;
     });
+  }
+
+  function isDetachedReader() {
+    return (
+      !untrack(autoScroll) &&
+      !pointerScrollOwnershipActive &&
+      !diffFocusPauseActive &&
+      !untrack(editingMessage)
+    );
   }
 
   function hasActivityTrayBeforeSummary(summary: HTMLElement) {
@@ -6055,24 +6068,29 @@ export function MessageList() {
   function reserveCollapsedActivityTraySpace(keys: ReadonlySet<string>, animated = false) {
     // Detached thumbs need the same pre-removal reservation as bottom-follow. ResizeObserver
     // runs after native scrollbar geometry has already seen the shorter range.
+    const detached = isDetachedReader();
     if (
       keys.size === 0 ||
       !containerRef ||
       containerRef.scrollTop <= 0 ||
-      (!pointerScrollOwnershipActive &&
+      (!detached &&
+        !pointerScrollOwnershipActive &&
         (!autoScroll() || (!pinnedToBottom && getDistanceFromBottom(containerRef) > 2))) ||
       stickyNavigationOwnsScroll()
     ) {
       return;
     }
 
+    const containerTop = containerRef.getBoundingClientRect().top;
     const partIds = new Set([...keys].map((key) => key.slice(key.lastIndexOf('\u0000') + 1)));
     const trays = new Set<HTMLElement>();
     for (const item of containerRef.querySelectorAll<HTMLElement>('[data-activity-part-id]')) {
       if (!partIds.has(item.dataset.activityPartId || '')) continue;
       if (item.getClientRects().length === 0) continue;
       const tray = item.closest<HTMLElement>('.assistant-active-activity-tray');
-      if (tray) trays.add(tray);
+      // A tray above the reader is compensated by scroll anchoring, not by space below.
+      if (!tray || (detached && tray.getBoundingClientRect().bottom <= containerTop)) continue;
+      trays.add(tray);
     }
     let reserve = 0;
     const collapsingTrays: Array<{
@@ -6160,6 +6178,9 @@ export function MessageList() {
       }
     }
     if (pointerScrollOwnershipActive) reserveHeldScrollbarRange(reserve);
+    // Keep the reader's position reachable without arming an owner that could undo their next
+    // movement. Otherwise the browser clamps them down as the tray shrinks.
+    else if (detached) reserveDisclosureCollapse(Math.ceil(reserve));
     else if (animated) {
       activityExitBottomTarget ??= containerRef.scrollTop;
       captureActivityExitSummaryAnchor();

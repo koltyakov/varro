@@ -1,4 +1,5 @@
 import type { AppStateInstance } from './app-state';
+import { hasVisibleReasoningContent } from './reasoning-content';
 import { isFunction } from './runtime-values';
 
 type StreamingDelta = {
@@ -111,8 +112,14 @@ export function flushPendingStreamingDeltasFor(appState: AppStateInstance) {
       const location = appState.messageIndex.findPartLocation(draft.messages, item.partId, msgIdx);
       if (location) {
         const currentPart = draft.messages[location.msgIdx]?.parts[location.partIdx];
+        // Row projection reads committed text, while live text streams beside it. Native reasoning
+        // starts empty, so commit its first visible text or the thought stays hidden until it ends.
+        const revealsReasoning =
+          currentPart?.type === 'reasoning' &&
+          !hasVisibleReasoningContent(currentPart.text, true) &&
+          hasVisibleReasoningContent(item.text, true);
         if (
-          item.partId !== latest.partId &&
+          (item.partId !== latest.partId || revealsReasoning) &&
           (currentPart?.type === 'text' || currentPart?.type === 'reasoning') &&
           currentPart.text !== item.text &&
           shouldUseStreamingText(currentPart.text, item.text)
@@ -122,6 +129,7 @@ export function flushPendingStreamingDeltasFor(appState: AppStateInstance) {
             text: item.text,
           };
           committedPreviousStreamingPart = true;
+          if (revealsReasoning) appState.messageIndex.notifyPartContentChange();
         }
         continue;
       }

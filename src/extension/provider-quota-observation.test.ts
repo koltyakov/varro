@@ -161,6 +161,49 @@ describe.skipIf(process.platform === 'win32')('shared quota observation', () => 
     }
   );
 
+  it('keeps the Claude plan name when another host publishes new usage', async () => {
+    await fs.mkdir(join(root, '.claude'));
+    await fs.writeFile(
+      join(root, '.claude', '.credentials.json'),
+      JSON.stringify({
+        claudeAiOauth: {
+          accessToken: 'account-a',
+          subscriptionType: 'max',
+          rateLimitTier: 'default_claude_max_5x',
+        },
+      })
+    );
+    const fetchMock = vi.fn(async () => Response.json({ seven_day: { utilization: 16 } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const notify = vi.fn();
+    const first = service(notify, 'anthropic');
+    expect(await first.service.get('anthropic', 'a')).toMatchObject({ planName: 'Max 5x' });
+
+    now += 30_001;
+    fetchMock.mockImplementation(async () => Response.json({ seven_day: { utilization: 24 } }));
+    await service(undefined, 'anthropic').service.get('anthropic', 'remote');
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce());
+
+    expect(notify.mock.calls[0]?.[0].status).toMatchObject({
+      status: 'available',
+      planName: 'Max 5x',
+      windows: [{ id: 'seven_day', percent: 24 }],
+    });
+    // The plan belongs to the local login, so it is never written to the shared snapshot.
+    const key = createHash('sha256')
+      .update('anthropic\0')
+      .update(
+        JSON.stringify([
+          'anthropic-usage-v2',
+          'https://api.anthropic.com/api/oauth/usage',
+          'account-a',
+        ])
+      )
+      .digest('hex');
+    expect(await fs.readFile(join(root, key, 'snapshot.json'), 'utf8')).not.toContain('Max');
+  });
+
   it('drops raw API observation when Anthropic starts merging a local statusline', async () => {
     await fs.writeFile(
       auth.path,

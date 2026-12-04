@@ -307,7 +307,16 @@ function compareProviderLimitDisplayWindows(a: ProviderLimitWindow, b: ProviderL
   const aPeriod = getWindowPeriodPriority(a);
   const bPeriod = getWindowPeriodPriority(b);
   if (aPeriod !== bPeriod) return aPeriod - bPeriod;
+  // Scoped weekly windows follow the all-model one in provider order, so rows don't swap with usage.
+  const aScoped = isScopedWeeklyWindow(a);
+  const bScoped = isScopedWeeklyWindow(b);
+  if (aScoped || bScoped) return Number(aScoped) - Number(bScoped);
   return compareProviderLimitWindows(a, b);
+}
+
+/** Whether a weekly window covers one model or app, such as `seven_day_fable`. */
+function isScopedWeeklyWindow(window: ProviderLimitWindow) {
+  return window.id.startsWith('seven_day_');
 }
 
 function getWindowPeriodPriority(window: ProviderLimitWindow) {

@@ -23,6 +23,7 @@ import { markSessionResponseCompleted, markSessionSeen } from './state-session-l
 import { flushPendingStreamingDeltasFor, shouldUseStreamingText } from './streaming-deltas';
 import { isTodoToolName, isTodoToolTitle } from './tool-normalization';
 import { isString, type UnknownRecord, isObject } from './runtime-values';
+import { isReasoningPartVisible } from './reasoning-content';
 
 const EMPTY_CHILD_RUNS_BY_PARENT_ID = new Map<string, Array<MessageEntry<AssistantMessage>>>();
 const OPTIMISTIC_USER_MESSAGE_ID_PREFIX = 'optimistic-user-';
@@ -282,9 +283,7 @@ function isPartRenderVisibilityChanged(previous: Part | undefined, current: Part
 function isPartPotentiallyVisible(part: Part | undefined) {
   if (!part) return false;
   if (part.type === 'text') return part.text.trim().length > 0;
-  if (part.type === 'reasoning') {
-    return part.text.replace(/<!--[\s\S]*?-->/g, '').trim().length > 0;
-  }
+  if (part.type === 'reasoning') return isReasoningPartVisible(part);
   if (part.type === 'tool') {
     if (isTodoToolName(part.tool)) return false;
     const title = 'title' in part.state ? part.state.title : undefined;

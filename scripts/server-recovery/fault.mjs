@@ -13,7 +13,8 @@ if (root && args[0] === 'serve') {
   } catch {
     // No fault is injected.
   }
-  if (fault?.count > 0) writeFileSync(faultPath, JSON.stringify({ ...fault, count: fault.count - 1 }));
+  if (fault?.count > 0)
+    writeFileSync(faultPath, JSON.stringify({ ...fault, count: fault.count - 1 }));
   const active = fault && fault.count !== 0 ? fault : null;
   appendFileSync(
     path.join(root, 'launches.jsonl'),

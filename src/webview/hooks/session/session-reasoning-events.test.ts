@@ -373,3 +373,38 @@ describe('reasoning message resolution', () => {
     expect(upsertPart).not.toHaveBeenCalled();
   });
 });
+
+describe('late reasoning completion', () => {
+  it.each([
+    { name: 'settles a live thought in a finished message', end: undefined, updates: 1 },
+    { name: 'ignores an already finished thought', end: 5, updates: 0 },
+  ])('$name without marking progress', ({ end, updates }) => {
+    const part: Part = {
+      id: REASONING_ID,
+      sessionID: SESSION_ID,
+      messageID: MESSAGE_ID,
+      type: 'reasoning',
+      text: '**Planning**',
+      time: { start: 1, end },
+    };
+    const harness = install({
+      messages: [entry(MESSAGE_ID, {}, [part])],
+      ignoreCompleted: true,
+    });
+    harness.emit('session.next.reasoning.ended', {
+      sessionID: SESSION_ID,
+      reasoningID: REASONING_ID,
+      assistantMessageID: MESSAGE_ID,
+      text: '**Planning**',
+      timestamp: 9,
+    });
+
+    expect(upsertPart).toHaveBeenCalledTimes(updates);
+    if (updates)
+      expect(upsertPart).toHaveBeenCalledWith(
+        expect.objectContaining({ id: REASONING_ID, time: { start: 1, end: 9 } })
+      );
+    expect(harness.markSessionProgress).not.toHaveBeenCalled();
+    expect(markLoadingActivity).not.toHaveBeenCalled();
+  });
+});

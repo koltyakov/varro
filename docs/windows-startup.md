@@ -124,7 +124,8 @@ Credential fallback reads have a five-second deadline and honor startup cancella
 The redundant SecretStorage copy after a managed launch runs in the background with
 the same bounded wait. Its owner-bound payload cannot change runtime connection state.
 Health polling has a thirty-second elapsed-time budget, including endpoint probe time;
-its cancellation reaches the underlying transport. Ownership confirmation and cleanup
+its cancellation reaches the underlying transport. An automatic retry after a health
+timeout doubles that budget, up to two minutes. Ownership confirmation and cleanup
 still settle independently before another mutating launch is allowed.
 
 The October 2026 investigation also found a false connection-failure path: a slow

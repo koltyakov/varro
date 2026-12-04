@@ -452,6 +452,22 @@ body.vscode-light .question-custom-input {
   gap: 8px;
 }
 
+.server-status-reason {
+  width: 100%;
+  max-height: 160px;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--color-vscode-border);
+  border-radius: var(--radius-chip);
+  color: var(--color-vscode-muted);
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .server-status-command {
   width: 100%;
   max-width: 340px;

@@ -1,6 +1,9 @@
 // The editor surface used by the server lifecycle. Prompts are recorded and never accepted.
 export const editor = {
-  settings: { 'server.autoUpdate': false, ...JSON.parse(process.env.VARRO_RECOVERY_SETTINGS || '{}') },
+  settings: {
+    'server.autoUpdate': false,
+    ...JSON.parse(process.env.VARRO_RECOVERY_SETTINGS || '{}'),
+  },
   notify: () => {},
   log: () => {},
 };
@@ -10,7 +13,18 @@ const show = (level) => async (message) => {
 };
 const channel = () => {
   const line = (value) => editor.log(String(value));
-  return { appendLine: line, append: line, info: line, warn: line, error: line, debug: line, trace: line, show() {}, dispose() {}, clear() {} };
+  return {
+    appendLine: line,
+    append: line,
+    info: line,
+    warn: line,
+    error: line,
+    debug: line,
+    trace: line,
+    show() {},
+    dispose() {},
+    clear() {},
+  };
 };
 export const window = {
   activeTextEditor: undefined,

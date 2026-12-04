@@ -246,3 +246,53 @@ test('preserves composer input when startup recovers after a race', async ({ pag
   await expect(composer).toHaveText('Keep this draft through startup recovery');
   await expect(composer).toBeEditable();
 });
+
+test('keeps the transcript while OpenCode recovers, then names OpenCode if it cannot', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 430, height: 520 });
+  await page.goto('/e2e/harness/index.html?scenario=mcp-pickers');
+  const composer = page.locator('[role="textbox"][aria-multiline="true"]').first();
+  await expect(composer).toBeVisible();
+
+  // A short outage keeps the chat on screen, without letting it be used.
+  await postWebviewMessage(page, { type: 'server/status', payload: { state: 'starting' } });
+  await expect(composer).toBeVisible();
+  await expect(page.locator('[inert]')).toHaveCount(1);
+  await page.screenshot({ path: test.info().outputPath('recovering.png') });
+
+  await postWebviewMessage(page, {
+    type: 'server/status',
+    payload: {
+      state: 'error',
+      message:
+        'OpenCode server stopped unexpectedly (code 134): panic(main thread): Segmentation fault at address 0x0. Varro restarted it 3 times.',
+      detail: { kind: 'server-crashed', retrying: true },
+    },
+  });
+  await expect(page.getByText('OpenCode stopped working')).toBeVisible();
+  await expect(
+    page.getByText(
+      'The problem is in the OpenCode process, not in the Varro extension. Varro keeps trying to restart it.'
+    )
+  ).toBeVisible();
+  await expect(page.getByText(/Segmentation fault at address 0x0/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Restart Server' })).toBeInViewport();
+  await page.screenshot({ path: test.info().outputPath('crashed.png') });
+
+  // Waiting for another window replaces every field of the previous status.
+  await postWebviewMessage(page, {
+    type: 'server/status',
+    payload: { state: 'starting', waitingForWindow: true },
+  });
+  await expect(page.getByText('Waiting for another Varro window to start')).toBeVisible();
+  await expect(page.getByText('OpenCode stopped working')).toHaveCount(0);
+  await page.screenshot({ path: test.info().outputPath('waiting.png') });
+
+  await postWebviewMessage(page, {
+    type: 'server/status',
+    payload: { state: 'running', url: 'mock://opencode', eventStream: 'healthy' },
+  });
+  await expect(composer).toBeVisible();
+  await expect(page.locator('[inert]')).toHaveCount(0);
+});

@@ -557,7 +557,11 @@ export class ProviderLimitService {
                     getProviderCredentialFingerprint(currentProvider, currentAuth)
                 )
                   return false;
-                this.onUpdate?.({ directory: this.directory ?? null, status: next });
+                const planName = observation?.planName;
+                this.onUpdate?.({
+                  directory: this.directory ?? null,
+                  status: next.status === 'available' && planName ? { ...next, planName } : next,
+                });
                 return true;
               }
             );

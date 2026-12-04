@@ -1,6 +1,7 @@
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/no-known-value-widening, anti-slop/no-module-mocking, anti-slop/no-runtime-typeof, anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/require-safety-comment-for-type-assertion -- These server integration tests deliberately model malformed health data, partial child processes, and private lifecycle state. */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { EventEmitter } from 'events';
+import { createServer } from 'net';
 import { stat } from 'fs/promises';
 import type * as vscode from 'vscode';
 import type * as FsModule from 'fs';
@@ -114,7 +115,7 @@ import {
   ServerNotListeningError,
 } from './process-inspection-error';
 import { readLocalServerConnectionInfo } from './server-connection-info';
-import { AutomaticRestartDisabledError, RetryableStartupError } from './server-crash';
+import { OpenCodeDownError, RestartInProgressError, RetryableStartupError } from './server-crash';
 import type { ServerConnectionAdmission } from './server-connection-admission';
 import type * as ProcessInspection from './process-inspection';
 import { getVarroStateDirectory } from './varro-state-paths';
@@ -151,6 +152,11 @@ class OpenCodeServer extends RealOpenCodeServer {
     const { processManager } = this as unknown as { processManager: OpenCodeProcess };
     vi.spyOn(processManager, 'refreshStartupRegistration').mockResolvedValue(false);
     vi.spyOn(processManager, 'acquireManagedServerLaunchClaim').mockResolvedValue(async () => {});
+    vi.spyOn(processManager, 'readLaunchFailure').mockResolvedValue(null);
+    vi.spyOn(processManager, 'recordLaunchFailure').mockResolvedValue(undefined);
+    vi.spyOn(processManager, 'clearLaunchFailure').mockResolvedValue(undefined);
+    vi.spyOn(processManager, 'readReplacementEvidence').mockResolvedValue(null);
+    vi.spyOn(processManager, 'settleUnresolvedLaunch').mockResolvedValue(undefined);
     fixtureServers.push(this);
   }
 }
@@ -163,7 +169,7 @@ function nextPatchVersion(version: string) {
 }
 
 async function flushMicrotasks() {
-  for (let index = 0; index < 30; index += 1) await Promise.resolve();
+  for (let index = 0; index < 60; index += 1) await Promise.resolve();
 }
 
 describe('OpenCodeServer port validation', () => {
@@ -353,7 +359,9 @@ describe('startup wait bounds', () => {
       expect(read).toHaveBeenCalledOnce();
       expect(read.mock.calls[0]?.[0]?.aborted).toBe(true);
       expect(rejected).toHaveBeenCalledOnce();
-      expect(rejected.mock.calls[0]?.[0].message).toContain('Server health check timed out');
+      expect(rejected.mock.calls[0]?.[0].message).toContain(
+        'OpenCode did not answer within 30 seconds'
+      );
       expect(resolved).not.toHaveBeenCalled();
     } finally {
       await server.disconnect();
@@ -1279,7 +1287,7 @@ describe('automatic-port migration and admission', () => {
         await flushMicrotasks();
         expect(server.status).toEqual({ state: 'error', message: 'Credential endpoint changed' });
         await expect(server.restart({ force: true })).resolves.toBe(server.url);
-        expect(start).toHaveBeenCalledOnce();
+        expect(start).not.toHaveBeenCalled();
         expect(api.startEventStream).toHaveBeenCalledTimes(2);
       } else {
         stream.resolve();
@@ -1345,7 +1353,11 @@ describe('automatic-port migration and admission', () => {
     expect(fetch).not.toHaveBeenCalled();
     expect(api.startEventStream).not.toHaveBeenCalled();
     pending.reject(new ManagedServerConnectionChangedError('registration changed'));
-    await Promise.all([start, request]);
+    await request;
+    // The start is repeated a few times first. None of the attempts may send anything.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await start;
+    expect(verify.mock.calls.length).toBeGreaterThan(1);
     expect(fetch).not.toHaveBeenCalled();
     expect(api.startEventStream).not.toHaveBeenCalled();
     expect(vscodeMock.window.showWarningMessage).not.toHaveBeenCalled();
@@ -1718,9 +1730,24 @@ describe('automatic-port migration and admission', () => {
     const { processManager } = server as unknown as { processManager: OpenCodeProcess };
     vi.mocked(processManager.refreshStartupRegistration).mockResolvedValue(true);
     vi.mocked(api.readHealthInfo).mockResolvedValue({ healthy: false });
-    await expect(server.start()).rejects.toThrow('left untouched');
+    const start = expect(server.start()).rejects.toThrow('left untouched');
+    await vi.advanceTimersByTimeAsync(10_000);
+    await start;
+    expect(server.status).toMatchObject({
+      state: 'error',
+      detail: { kind: 'server-unresponsive', retrying: true },
+    });
     expect(children).toHaveLength(0);
     expect(spawnMock).not.toHaveBeenCalled();
+
+    // It reconnects by itself once the process answers again.
+    vi.mocked(processManager.readReplacementEvidence).mockResolvedValue('lease:same-process');
+    vi.spyOn(processManager, 'prepareForHealthyExistingServer').mockResolvedValue(undefined);
+    vi.mocked(api.readHealthInfo).mockResolvedValue({ healthy: true, version: '1.18.33' });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(server.status.state).toBe('running');
+    expect(children).toHaveLength(0);
+    await server.disconnect();
   });
 
   it('keeps business requests blocked while foreign-user consent is pending or dismissed', async () => {
@@ -3923,14 +3950,14 @@ describe('OpenCodeServer compatibility gate', () => {
     const server = new OpenCodeServer(4096, false);
     const api = server as unknown as {
       _status: ServerStatus;
-      start: () => Promise<string>;
+      startOperation: () => Promise<string>;
       processManager: { takeOwnershipOfExistingServer: () => Promise<boolean> };
     };
     api._status = { state: 'error', message: 'connection refused' };
-    api.start = vi.fn().mockResolvedValue(server.url);
+    api.startOperation = vi.fn().mockResolvedValue(server.url);
     api.processManager.takeOwnershipOfExistingServer = vi.fn();
     await expect(server.restart()).resolves.toBe(server.url);
-    expect(api.start).toHaveBeenCalledOnce();
+    expect(api.startOperation).toHaveBeenCalledOnce();
     expect(api.processManager.takeOwnershipOfExistingServer).not.toHaveBeenCalled();
   });
 
@@ -5090,14 +5117,15 @@ describe('OpenCodeServer registered server follow recovery', () => {
 
     expect(vscodeMock.window.showWarningMessage).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
-    expect(server.status.state).toBe('stopped');
+    expect(server.status.state).toBe('starting');
     // Followers give the owning window a head start to publish its replacement.
     await vi.advanceTimersByTimeAsync(1000);
     expect(startOperation).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1000);
     expect(startOperation).toHaveBeenCalledExactlyOnceWith(true);
     expect(server.status.state).toBe('running');
-    expect(api.retryCount).toBe(1);
+    // Following another window's server does not spend this window's restarts.
+    expect(api.retryCount).toBe(0);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(api.retryCount).toBe(0);
     await server.disconnect();
@@ -5114,7 +5142,7 @@ describe('OpenCodeServer registered server follow recovery', () => {
     await flushMicrotasks();
 
     expect(vscodeMock.window.showWarningMessage).not.toHaveBeenCalled();
-    expect(server.status.state).toBe('stopped');
+    expect(server.status.state).toBe('starting');
     await vi.advanceTimersByTimeAsync(2000);
     expect(startOperation).toHaveBeenCalledExactlyOnceWith(true);
     await server.disconnect();
@@ -5129,7 +5157,7 @@ describe('OpenCodeServer registered server follow recovery', () => {
 
     await expect(server.request('GET', '/config')).rejects.toThrow('listener changed');
 
-    expect(server.status.state).toBe('stopped');
+    expect(server.status.state).toBe('starting');
     await vi.advanceTimersByTimeAsync(2000);
     expect(startOperation).toHaveBeenCalledExactlyOnceWith(true);
     await server.disconnect();
@@ -5163,7 +5191,7 @@ describe('OpenCodeServer registered server follow recovery', () => {
 
     api.updateEventStreamState('degraded');
 
-    expect(server.status.state).toBe('stopped');
+    expect(server.status.state).toBe('starting');
     expect(verify).not.toHaveBeenCalled();
     expect(inspectLocalServerAccount).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(2000);
@@ -5248,7 +5276,7 @@ describe('OpenCodeServer adopted process recovery', () => {
     api.updateEventStreamState('degraded');
     await flushMicrotasks();
 
-    expect(server.status.state).toBe('stopped');
+    expect(server.status.state).toBe('starting');
     await vi.advanceTimersByTimeAsync(1_000);
     expect(startOperation).toHaveBeenCalledWith(true);
   });
@@ -5404,7 +5432,8 @@ describe('OpenCodeServer managed process lifecycle', () => {
       'Could not confirm ownership of the OpenCode server started by Varro'
     );
     await flushMicrotasks();
-    await vi.advanceTimersByTimeAsync(200);
+    // A live process that cannot be confirmed is not a crash to repeat.
+    await vi.advanceTimersByTimeAsync(700);
     await startResult;
 
     expect(server.status).toEqual(
@@ -5500,7 +5529,7 @@ describe('OpenCodeServer managed process lifecycle', () => {
 
     children[0]!.emit('exit', 1, null);
 
-    expect(server.status.state).toBe('stopped');
+    expect(server.status.state).toBe('starting');
     expect(transport.hasPendingAttentionRequests()).toBe(false);
     await vi.advanceTimersByTimeAsync(1_000);
     await flushMicrotasks();
@@ -5771,14 +5800,14 @@ describe('OpenCodeServer managed process lifecycle', () => {
     });
 
     const startPromise = server.start();
-    const startResult = expect(startPromise).rejects.toThrow('Server start was cancelled');
     await flushMicrotasks();
     await flushMicrotasks();
     expect(children).toHaveLength(1);
 
     const restartPromise = server.restart();
 
-    await startResult;
+    // Callers that wanted a running server receive the one from the restart.
+    await expect(startPromise).resolves.toBe(server.url);
     await expect(restartPromise).resolves.toBe(server.url);
     expect(processManager.stopServerForRestart).toHaveBeenCalledTimes(1);
     expect(children).toHaveLength(2);
@@ -5824,10 +5853,8 @@ describe('OpenCodeServer managed process lifecycle', () => {
 
     upgradeWork.resolve();
 
-    expect(await startResult).toEqual(
-      expect.objectContaining({ message: 'Server start was cancelled' })
-    );
     await expect(restartPromise).resolves.toBe(server.url);
+    expect(await startResult).toBeNull();
     expect(stopServerForRestart).toHaveBeenCalledTimes(1);
     expect(children).toHaveLength(1);
     expect(server.status.state).toBe('running');
@@ -6083,18 +6110,19 @@ describe('OpenCodeServer managed process lifecycle', () => {
 
     for (const delay of [1_000, 2_000, 4_000]) {
       children[children.length - 1]!.emit('exit', 1, null);
-      expect(server.status.state).toBe('stopped');
+      expect(server.status.state).toBe('starting');
       await vi.advanceTimersByTimeAsync(delay);
       await flushMicrotasks();
       expect(server.status.state).toBe('running');
     }
 
     children[children.length - 1]!.emit('exit', 1, null);
+    await vi.advanceTimersByTimeAsync(250);
 
     expect(server.status).toEqual({
       state: 'error',
-      message:
-        'OpenCode server stopped unexpectedly (code 1). Restart attempts (3) were exhausted.',
+      message: 'OpenCode server stopped unexpectedly (code 1). Varro restarted it 3 times.',
+      detail: { kind: 'server-crashed', retrying: true },
     });
     expect(children).toHaveLength(4);
   });
@@ -6108,13 +6136,59 @@ describe('OpenCodeServer crash recovery', () => {
   async function crash(child: MockChildProcess, stderr = 'panic: out of memory\n') {
     child.stderr.emit('data', Buffer.from(stderr));
     child.emit('exit', 134, null);
+    child.emit('close', 134, null);
     await vi.advanceTimersByTimeAsync(0);
   }
 
-  it('explains an exhausted crash loop with the exit code and last error output', async () => {
+  function observeStatuses(server: OpenCodeServer) {
+    const statuses: ServerStatus[] = [];
+    server.on('status', (status: ServerStatus) => statuses.push(status));
+    return statuses;
+  }
+
+  /** Four crashes without a stable period: the first server and its three restarts. */
+  async function exhaust(server: OpenCodeServer, children: MockChildProcess[]) {
+    for (const delay of [1_000, 2_000, 4_000]) {
+      await crash(children.at(-1)!);
+      await vi.advanceTimersByTimeAsync(delay);
+    }
+    await crash(children.at(-1)!);
+    await flushMicrotasks();
+    expect(server.status.state).toBe('error');
+    expect(children).toHaveLength(4);
+  }
+
+  const crashMessage = 'OpenCode server stopped unexpectedly (code 134): panic: out of memory.';
+
+  it('shows loading during a recoverable outage and answers the requests that waited', async () => {
     const server = new OpenCodeServer(4096, true);
     const { children } = configureManagedStartup(server);
     await server.start();
+    const statuses = observeStatuses(server);
+    vi.mocked(processManagerOf(server).acquireManagedServerLaunchClaim)
+      .mockRejectedValueOnce(new RetryableStartupError('Another window took over'))
+      .mockResolvedValue(async () => {});
+
+    await crash(children[0]!);
+    const waiting = Promise.all([server.start(), server.start()]);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(children).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    // The first attempt failed, and neither the user nor the waiting requests see it.
+    expect(children).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    await expect(waiting).resolves.toEqual([server.url, server.url]);
+    expect(children).toHaveLength(2);
+    expect(new Set(statuses.map(({ state }) => state))).toEqual(new Set(['starting', 'running']));
+    await server.disconnect();
+  });
+
+  it('explains an exhausted crash loop with output that arrives after the exit', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    const record = vi.mocked(processManagerOf(server).recordLaunchFailure);
 
     for (const delay of [1_000, 2_000, 4_000]) {
       await crash(children.at(-1)!);
@@ -6122,8 +6196,6 @@ describe('OpenCodeServer crash recovery', () => {
     }
     const last = children.at(-1)!;
     last.emit('exit', 134, null);
-    expect(server.status).toMatchObject({ state: 'error' });
-    // Pipes can deliver the reason after the exit event.
     last.stderr.emit('data', Buffer.from('panic: late reason\n'));
     last.emit('close', 134, null);
     await flushMicrotasks();
@@ -6131,60 +6203,126 @@ describe('OpenCodeServer crash recovery', () => {
     expect(server.status).toEqual({
       state: 'error',
       message:
-        'OpenCode server stopped unexpectedly (code 134): panic: late reason. Restart attempts (3) were exhausted.',
+        'OpenCode server stopped unexpectedly (code 134): panic: late reason. Varro restarted it 3 times.',
+      detail: { kind: 'server-crashed', retrying: true },
     });
-    expect(loggerMock.warn).toHaveBeenCalledWith(
-      'OpenCode server stopped unexpectedly (code 134): panic: out of memory.'
+    expect(loggerMock.warn).toHaveBeenCalledWith(crashMessage);
+    // Other windows read the reason that only this one saw.
+    expect(record).toHaveBeenLastCalledWith(
+      3,
+      'OpenCode server stopped unexpectedly (code 134): panic: late reason.',
+      expect.any(Number)
     );
+    await server.disconnect();
+  });
+
+  it('keeps a startup password out of the crash reason when it spans the exit', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    const child = children[0]!;
+    child.stderr.emit('data', Buffer.from('server password'));
+    child.emit('exit', 1, null);
+    child.stderr.emit('data', Buffer.from(' synthetic-secret\n'));
+    child.emit('close', 1, null);
+    await flushMicrotasks();
+
+    const logged = JSON.stringify([
+      loggerMock.info.mock.calls,
+      loggerMock.warn.mock.calls,
+      loggerMock.error.mock.calls,
+      vi.mocked(processManagerOf(server).recordLaunchFailure).mock.calls,
+    ]);
+    expect(logged).not.toContain('synthetic-secret');
+    expect(loggerMock.warn).toHaveBeenCalledWith('OpenCode server stopped unexpectedly (code 1).');
+    await server.disconnect();
+  });
+
+  it('does not let implicit starts renew an exhausted crash loop', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    await exhaust(server, children);
+
+    for (let request = 0; request < 20; request += 1) {
+      await expect(server.start()).rejects.toThrow(OpenCodeDownError);
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+
     expect(children).toHaveLength(4);
     await server.disconnect();
   });
 
-  it('makes implicit starts wait for the scheduled restart without renewing its budget', async () => {
+  it('relaunches quietly at growing intervals until OpenCode works again', async () => {
     const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
+    const { api, children } = configureManagedStartup(server);
     await server.start();
+    await exhaust(server, children);
+    const statuses = observeStatuses(server);
+    const poll = api.pollHealth;
+    api.pollHealth = () => {};
 
-    await crash(children[0]!);
-    const implicit = Promise.all([server.start(), server.start()]);
-    await vi.advanceTimersByTimeAsync(999);
-    expect(children).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(33_000);
+    expect(children).toHaveLength(5);
+    await crash(children.at(-1)!);
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(children).toHaveLength(5);
+    api.pollHealth = poll;
+    await vi.advanceTimersByTimeAsync(30_000);
 
-    await expect(implicit).resolves.toEqual([server.url, server.url]);
-    expect(children).toHaveLength(2);
-    expect((server as unknown as { retryCount: number }).retryCount).toBe(1);
-    await server.disconnect();
-  });
-
-  it('settles implicit starts when the window disconnects during recovery', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
-    await crash(children[0]!);
-    const implicit = expect(server.start()).rejects.toThrow('Server start was cancelled');
-    await server.disconnect();
-    await implicit;
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(children).toHaveLength(1);
-  });
-
-  it('uses the remaining attempts after a transient restart failure', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
-    vi.mocked(processManagerOf(server).acquireManagedServerLaunchClaim)
-      .mockRejectedValueOnce(new RetryableStartupError('Another Varro window is still starting'))
-      .mockResolvedValue(async () => {});
-
-    await crash(children[0]!);
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(server.status.state).toBe('stopped');
-    expect(children).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(2_000);
-
+    expect(children).toHaveLength(6);
     expect(server.status.state).toBe('running');
+    // The explanation stayed on screen. It never flickered to loading and back.
+    expect(new Set(statuses.map(({ state }) => state))).toEqual(new Set(['error', 'running']));
+    await server.disconnect();
+  });
+
+  it('shares the restart budget and the reason with other windows', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    vi.mocked(processManagerOf(server).readLaunchFailure).mockResolvedValue({
+      count: 3,
+      at: Date.now(),
+      reason: crashMessage,
+    });
+
+    await expect(server.start()).rejects.toThrow('panic: out of memory');
+
+    expect(children).toHaveLength(0);
+    expect(server.status).toMatchObject({
+      message: `${crashMessage} Varro restarted it 3 times.`,
+      detail: { kind: 'server-crashed', retrying: true },
+    });
+    // The user can always ask for another attempt.
+    vi.spyOn(processManagerOf(server), 'takeOwnershipOfExistingServer').mockResolvedValue(false);
+    await expect(server.restart()).resolves.toBe(server.url);
+    expect(children).toHaveLength(1);
+    await server.disconnect();
+  });
+
+  it('retries a transient first start and gives a slow OpenCode more time', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server, false);
+    const statuses = observeStatuses(server);
+    const start = server.start();
+    await vi.advanceTimersByTimeAsync(30_000);
+    children[0]!.emit('exit', null, 'SIGTERM');
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(children).toHaveLength(2);
+    (
+      server as unknown as { readHealthInfo: () => Promise<{ healthy: boolean; version: string }> }
+    ).readHealthInfo = vi.fn().mockImplementation(async () => ({
+      healthy: Date.now() >= readyAt,
+      version: MINIMUM_SUPPORTED_OPENCODE_VERSION,
+    }));
+    const readyAt = Date.now() + 40_000;
+    vi.spyOn(processManagerOf(server), 'confirmManagedServerConnection').mockResolvedValue(true);
+    vi.spyOn(processManagerOf(server), 'prepareManagedServerHealth').mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(41_000);
+
+    await expect(start).resolves.toBe(server.url);
+    expect(children).toHaveLength(2);
+    expect(statuses.some(({ state }) => state === 'error')).toBe(false);
     await server.disconnect();
   });
 
@@ -6198,7 +6336,7 @@ describe('OpenCodeServer crash recovery', () => {
       .mockRejectedValue(new Error('Unsupported OpenCode server version'));
 
     await crash(children[0]!);
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(120_000);
 
     expect(claim).toHaveBeenCalledOnce();
     expect(server.status).toEqual({
@@ -6208,11 +6346,514 @@ describe('OpenCodeServer crash recovery', () => {
     await server.disconnect();
   });
 
+  it('never launches beside a process whose cleanup failed, and recovers once it succeeds', async () => {
+    const server = new OpenCodeServer(4096, true);
+    configureManagedStartup(server);
+    const launches = () =>
+      spawnMock.mock.calls.filter(([, args]) => (args as string[])[0] === 'serve').length;
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    const cleanup = vi
+      .spyOn(processManagerOf(server), 'releaseExitedProcess')
+      .mockRejectedValue(new Error('inspection failed'));
+
+    await crash(children[0]!);
+    await vi.advanceTimersByTimeAsync(400_000);
+
+    expect(launches()).toBe(1);
+    expect(server.status).toMatchObject({
+      state: 'error',
+      message: expect.stringContaining('inspection failed'),
+    });
+    // A request or a visible view is not permission to launch either.
+    await expect(server.start()).rejects.toThrow('inspection failed');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(launches()).toBe(1);
+
+    const attempts = cleanup.mock.calls.length;
+    expect(attempts).toBeGreaterThan(2);
+    cleanup.mockImplementation(async () => {
+      processManagerOf(server).process = null;
+    });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(server.status.state).toBe('running');
+    expect(launches()).toBe(2);
+    await server.disconnect();
+  });
+
+  it('keeps a quiet attach-only check attach-only when a request joins it', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    const processManager = processManagerOf(server);
+    await server.start();
+    vi.mocked(processManager.acquireManagedServerLaunchClaim).mockRejectedValueOnce(
+      new Error('Unsupported OpenCode server version')
+    );
+    await crash(children[0]!);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(server.status.state).toBe('error');
+
+    const claim = deferred<() => Promise<void>>();
+    vi.mocked(processManager.acquireManagedServerLaunchClaim)
+      .mockClear()
+      .mockReturnValueOnce(claim.promise);
+    vi.mocked(processManager.readReplacementEvidence).mockResolvedValue('lease:replacement');
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(processManager.acquireManagedServerLaunchClaim).toHaveBeenCalledOnce();
+    const request = server.start();
+    await flushMicrotasks();
+    claim.resolve(async () => {});
+    await flushMicrotasks();
+
+    // The check ended without launching. The request then ran a start of its own.
+    expect(processManager.acquireManagedServerLaunchClaim).toHaveBeenCalledTimes(2);
+    await expect(request).resolves.toBe(server.url);
+    expect(children).toHaveLength(2);
+    await server.disconnect();
+  });
+
+  it('joins overlapping explicit restarts from the first one on', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    await exhaust(server, children);
+    const discovery = deferred<boolean>();
+    const discover = vi
+      .spyOn(processManagerOf(server), 'takeOwnershipOfExistingServer')
+      .mockReturnValue(discovery.promise);
+
+    const first = server.restart();
+    const second = server.restart();
+    const implicit = server.start();
+    await flushMicrotasks();
+    discovery.resolve(false);
+
+    await expect(Promise.all([first, second, implicit])).resolves.toEqual([
+      server.url,
+      server.url,
+      server.url,
+    ]);
+    expect(discover).toHaveBeenCalledOnce();
+    expect(children).toHaveLength(5);
+    await server.disconnect();
+  });
+
+  it('settles waiting requests on disconnect while cleanup is still pending', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    const requests = deferred<void>();
+    const { transport } = server as unknown as {
+      transport: { waitForRequestsToSettle(): Promise<void> };
+    };
+    vi.spyOn(transport, 'waitForRequestsToSettle').mockReturnValue(requests.promise);
+    await crash(children[0]!);
+    const waiting = expect(server.start()).rejects.toThrow('Server start was cancelled');
+
+    const disconnected = server.disconnect();
+    await waiting;
+    requests.resolve();
+    await disconnected;
+  });
+
+  it('recovers when the server stops after a restart was refused', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    vi.spyOn(
+      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
+      'ensureSafeToStopLiveServer'
+    ).mockRejectedValueOnce(new Error('OpenCode has active sessions'));
+    await expect(server.restart()).rejects.toThrow('active sessions');
+    expect(server.status.state).toBe('running');
+
+    await crash(children[0]!);
+    expect(server.status.state).toBe('starting');
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(server.status.state).toBe('running');
+    expect(children).toHaveLength(2);
+    await server.disconnect();
+  });
+
+  it('recovers a server that stops while a refused restart was being checked', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    const check = deferred<void>();
+    vi.spyOn(
+      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
+      'ensureSafeToStopLiveServer'
+    ).mockReturnValueOnce(check.promise);
+    const restart = expect(server.restart()).rejects.toThrow('could not check');
+    await flushMicrotasks();
+    await crash(children[0]!);
+    check.reject(new Error('could not check'));
+    await restart;
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(server.status.state).toBe('running');
+    expect(children).toHaveLength(2);
+    await server.disconnect();
+  });
+
+  it('heals after maintenance stopped the server and could not start it again', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    const processManager = processManagerOf(server);
+    vi.spyOn(
+      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
+      'ensureSafeToStopLiveServer'
+    ).mockResolvedValue(undefined);
+    vi.spyOn(processManager, 'stopServerForRestart').mockImplementation(async () => {
+      processManager.process = null;
+    });
+    vi.mocked(processManager.acquireManagedServerLaunchClaim).mockRejectedValueOnce(
+      new RetryableStartupError('Another window took over')
+    );
+
+    await expect(server.withStoppedServer(async () => 'compacted')).rejects.toThrow('took over');
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(server.status.state).toBe('running');
+    expect(children).toHaveLength(2);
+    await server.disconnect();
+  });
+
+  it('never records credentials from a failing startup', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { api, children } = configureManagedStartup(server);
+    api.pollHealth = () => {};
+    const start = expect(server.start()).rejects.toThrow('[redacted]');
+    await flushMicrotasks();
+    for (const delay of [1_000, 2_000, 4_000, 0]) {
+      const child = children.at(-1)!;
+      child.stderr.emit('data', Buffer.from('Error: plugin failed with api_key='));
+      crashDuringStartup(child, 'synthetic-secret');
+      await settleRecovery();
+      await vi.advanceTimersByTimeAsync(delay);
+    }
+    await start;
+
+    expect(
+      JSON.stringify([
+        server.status,
+        vi.mocked(processManagerOf(server).recordLaunchFailure).mock.calls,
+      ])
+    ).not.toContain('synthetic-secret');
+    await server.disconnect();
+  });
+
+  it('recovers a replacement that stops while its restart is still finishing', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    const processManager = processManagerOf(server);
+    vi.spyOn(
+      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
+      'ensureSafeToStopLiveServer'
+    ).mockResolvedValue(undefined);
+    vi.spyOn(processManager, 'stopServerForRestart').mockImplementation(async () => {
+      processManager.process = null;
+    });
+    const releasing = deferred<void>();
+    vi.spyOn(processManager, 'acquireManagedServerRestartOwnership').mockResolvedValue(
+      () => releasing.promise
+    );
+    const restart = server.restart();
+    await flushMicrotasks();
+    expect(children).toHaveLength(2);
+
+    await crash(children[1]!);
+    const restarted = vi.fn();
+    void restart.then(restarted);
+    vi.mocked(fetch).mockImplementation(async () => new Response('{}'));
+    const request = server.request('GET', '/session');
+    releasing.resolve();
+    await flushMicrotasks();
+    expect(server.status.state).toBe('starting');
+    expect(restarted).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    await expect(restart).resolves.toBe(server.url);
+    expect(server.status.state).toBe('running');
+    // A request that waited for the restart was sent only to the server that works.
+    await expect(request).resolves.toEqual({});
+    expect(children).toHaveLength(3);
+    await server.disconnect();
+  });
+
+  it('does not treat the exit of the server being replaced as a crash', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    const processManager = processManagerOf(server);
+    vi.spyOn(
+      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
+      'ensureSafeToStopLiveServer'
+    ).mockResolvedValue(undefined);
+    vi.spyOn(processManager, 'stopServerForRestart').mockImplementation(async () => {
+      processManager.process = null;
+    });
+    const ownership = deferred<() => Promise<void>>();
+    vi.spyOn(processManager, 'acquireManagedServerRestartOwnership').mockReturnValue(
+      ownership.promise
+    );
+    const restart = server.restart();
+    await flushMicrotasks();
+    await crash(children[0]!);
+    ownership.resolve(async () => {});
+    await restart;
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(server.status.state).toBe('running');
+    expect(children).toHaveLength(2);
+    await server.disconnect();
+  });
+
+  it('keeps the opt-out when a replacement needed the user and then disappeared', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    setAutoRestart(false);
+    vi.mocked(processManagerOf(server).acquireManagedServerLaunchClaim).mockRejectedValueOnce(
+      new Error('OpenCode server authentication failed')
+    );
+    await crash(children[0]!);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(server.status).toEqual({
+      state: 'error',
+      message: 'OpenCode server authentication failed',
+    });
+
+    await expect(server.start()).rejects.toThrow('Automatic restart is turned off');
+    expect(children).toHaveLength(1);
+    await server.disconnect();
+  });
+
+  it('ignores failures from before a connection that proved stable', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    const read = vi.mocked(processManagerOf(server).readLaunchFailure);
+    const before = { count: 3, at: Date.now() - 60_000, reason: crashMessage };
+    read.mockResolvedValue(before);
+    await server.start();
+    await vi.advanceTimersByTimeAsync(31_000);
+    await crash(children[0]!);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(server.status.state).toBe('running');
+    expect(children).toHaveLength(2);
+    expect(processManagerOf(server).clearLaunchFailure).not.toHaveBeenCalled();
+    await server.disconnect();
+  });
+
+  it('waits for a closed port after a failed credential check, then relaunches', async () => {
+    const listener = createServer();
+    await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve));
+    const address = listener.address();
+    if (!address || typeof address === 'string') throw new Error('No fixture port');
+    const server = new OpenCodeServer(address.port, true);
+    const { children } = configureManagedStartup(server);
+    const processManager = processManagerOf(server);
+    await server.start();
+    processManager.process = null;
+    processManager.managedProcess = false;
+    vi.useRealTimers();
+    (
+      server as unknown as {
+        recoverLostRegisteredServer(reason: string, unverifiedPort?: number): void;
+      }
+    ).recoverLostRegisteredServer('credentials changed', address.port);
+    const resolveUncertainStop = () =>
+      (server as unknown as { resolveUncertainStop(): Promise<void> }).resolveUncertainStop();
+    const refusal = () =>
+      (server as unknown as { launchRefusal(): Error | null }).launchRefusal()?.message;
+    await resolveUncertainStop();
+    expect(refusal()).toContain('no longer accepts the saved credentials');
+
+    await new Promise<void>((resolve) => listener.close(() => resolve()));
+    await resolveUncertainStop();
+    expect(refusal()).toBeUndefined();
+    expect(children).toHaveLength(1);
+    vi.useFakeTimers();
+    await server.disconnect();
+  });
+
+  it('notices that its server stopped after background checks dropped the identity', async () => {
+    const server = new OpenCodeServer('auto', true);
+    const { api } = configureManagedStartup(server);
+    const processManager = processManagerOf(server);
+    vi.mocked(processManager.refreshStartupRegistration).mockResolvedValue(true);
+    vi.spyOn(processManager, 'prepareForHealthyExistingServer').mockResolvedValue(undefined);
+    vi.mocked(api.readHealthInfo).mockResolvedValue({
+      healthy: true,
+      version: MINIMUM_SUPPORTED_OPENCODE_VERSION,
+    });
+    const identity = vi.spyOn(processManager, 'connectionIdentity', 'get').mockReturnValue({
+      port: 4096,
+      pid: 2_147_483_000,
+      birthIdentity: 'fixture',
+      executable: '/fixture',
+    });
+    await server.start();
+    identity.mockReturnValue(undefined);
+
+    (
+      server as unknown as { updateEventStreamState(state: 'degraded'): void }
+    ).updateEventStreamState('degraded');
+
+    expect(server.status.state).toBe('starting');
+    await server.disconnect();
+  });
+
+  it('repeats a start whose server vanished while this window connected to it', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    const statuses = observeStatuses(server);
+    vi.mocked(processManagerOf(server).acquireManagedServerLaunchClaim)
+      .mockRejectedValueOnce(new ServerNotListeningError('No OpenCode server is listening'))
+      .mockRejectedValueOnce(new ManagedServerConnectionChangedError('The listener changed'));
+    const start = server.start();
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    await expect(start).resolves.toBe(server.url);
+    expect(children).toHaveLength(1);
+    expect(statuses.some(({ state }) => state === 'error')).toBe(false);
+    await server.disconnect();
+  });
+
+  it('lets one window relaunch when several decided to at the same time', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    const processManager = processManagerOf(server);
+    await server.start();
+    await exhaust(server, children);
+    const claim = deferred<() => Promise<void>>();
+    vi.mocked(processManager.acquireManagedServerLaunchClaim).mockReturnValueOnce(claim.promise);
+    await vi.advanceTimersByTimeAsync(33_000);
+    vi.mocked(processManager.readLaunchFailure).mockResolvedValue({
+      count: 3,
+      at: Date.now(),
+      reason: crashMessage,
+    });
+    claim.resolve(async () => {});
+    await flushMicrotasks();
+
+    expect(children).toHaveLength(4);
+    expect(server.status.state).toBe('error');
+    await server.disconnect();
+  });
+
+  it('settles waiting requests when the window disconnects during recovery', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    await crash(children[0]!);
+    const waiting = expect(server.start()).rejects.toThrow('Server start was cancelled');
+    await server.disconnect();
+    await waiting;
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(children).toHaveLength(1);
+  });
+
+  it('keeps recovering when an explicit restart loses to another window', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    vi.spyOn(processManagerOf(server), 'acquireManagedServerRestartOwnership').mockRejectedValue(
+      new RestartInProgressError('Another Varro window is already restarting the OpenCode server')
+    );
+
+    await crash(children[0]!);
+    const waiting = server.start();
+    const restart = server.restart();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    await expect(Promise.all([waiting, restart])).resolves.toEqual([server.url, server.url]);
+    expect(children).toHaveLength(2);
+    await server.disconnect();
+  });
+
+  it('connects to a server that another window replaced during the restart preflight', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { api, children } = configureManagedStartup(server);
+    await server.start();
+    const processManager = processManagerOf(server);
+    const stop = vi.spyOn(processManager, 'stopServerForRestart').mockResolvedValue(undefined);
+    vi.spyOn(
+      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
+      'ensureSafeToStopLiveServer'
+    ).mockResolvedValue(undefined);
+    // The replaced launch exited when the other window stopped it.
+    processManager.process = null;
+    processManager.managedProcess = false;
+    let pid = 100;
+    vi.spyOn(processManager, 'connectionIdentity', 'get').mockImplementation(() => ({
+      port: 4096,
+      pid,
+      birthIdentity: 'fixture',
+      executable: '/fixture',
+    }));
+    vi.spyOn(processManager, 'acquireManagedServerRestartOwnership').mockImplementation(
+      async () => {
+        pid = 200;
+        return async () => {};
+      }
+    );
+    vi.mocked(processManager.refreshStartupRegistration).mockResolvedValue(true);
+    vi.spyOn(processManager, 'prepareForHealthyExistingServer').mockResolvedValue(undefined);
+    vi.mocked(api.readHealthInfo).mockResolvedValue({
+      healthy: true,
+      version: MINIMUM_SUPPORTED_OPENCODE_VERSION,
+    });
+
+    await expect(server.restart()).resolves.toBe(server.url);
+
+    expect(stop).not.toHaveBeenCalled();
+    expect(children).toHaveLength(1);
+    await server.disconnect();
+  });
+
+  it('connects the event stream when its admission finishes before the restart does', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    const processManager = processManagerOf(server);
+    vi.spyOn(
+      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
+      'ensureSafeToStopLiveServer'
+    ).mockResolvedValue(undefined);
+    vi.spyOn(processManager, 'stopServerForRestart').mockImplementation(async () => {
+      processManager.process = null;
+    });
+    const releasing = deferred<void>();
+    vi.spyOn(processManager, 'acquireManagedServerRestartOwnership').mockResolvedValue(
+      () => releasing.promise
+    );
+    const { transport } = server as unknown as {
+      transport: { options: { isDisposing(): boolean } };
+    };
+
+    const restart = server.restart();
+    await flushMicrotasks();
+
+    expect(children.length).toBeGreaterThan(0);
+    expect(server.status.state).toBe('running');
+    expect((server as unknown as { isDisposing: boolean }).isDisposing).toBe(true);
+    expect(transport.options.isDisposing()).toBe(false);
+    releasing.resolve();
+    await restart;
+    const disconnected = server.disconnect();
+    expect(transport.options.isDisposing()).toBe(true);
+    await disconnected;
+  });
+
   it('shows that another window holds the launch claim, then continues', async () => {
     const server = new OpenCodeServer(4096, true);
     configureManagedStartup(server);
-    const statuses: ServerStatus[] = [];
-    server.on('status', (status) => statuses.push(status));
+    const statuses = observeStatuses(server);
     vi.mocked(processManagerOf(server).acquireManagedServerLaunchClaim).mockImplementation(
       async (_signal, onWaiting) => {
         onWaiting?.();
@@ -6231,31 +6872,67 @@ describe('OpenCodeServer crash recovery', () => {
     await server.disconnect();
   });
 
+  it('does not launch when automatic restart is turned off while it waits', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    const claim = deferred<() => Promise<void>>();
+    vi.mocked(processManagerOf(server).acquireManagedServerLaunchClaim).mockReturnValue(
+      claim.promise
+    );
+    await crash(children[0]!);
+    await vi.advanceTimersByTimeAsync(1_000);
+    setAutoRestart(false);
+    claim.resolve(async () => {});
+    await flushMicrotasks();
+
+    expect(children).toHaveLength(1);
+    expect(server.status).toMatchObject({
+      state: 'error',
+      message: `${crashMessage} Automatic restart is turned off.`,
+    });
+    await server.disconnect();
+  });
+
   describe('with automatic restart off', () => {
     async function crashed() {
       const server = new OpenCodeServer(4096, true);
       const startup = configureManagedStartup(server);
-      const owner = vi
-        .spyOn(processManagerOf(server), 'readLiveRegistrationOwner')
-        .mockResolvedValue(null);
+      const evidence = vi.mocked(processManagerOf(server).readReplacementEvidence);
       await server.start();
       setAutoRestart(false);
       await crash(startup.children[0]!);
       await vi.advanceTimersByTimeAsync(1_000);
-      return { server, owner, ...startup };
+      return { server, evidence, ...startup };
     }
 
-    const message =
-      'OpenCode server stopped unexpectedly (code 134): panic: out of memory. Automatic restart is turned off.';
+    function publishReplacement(server: OpenCodeServer) {
+      const processManager = processManagerOf(server);
+      vi.mocked(processManager.refreshStartupRegistration).mockResolvedValue(true);
+      vi.spyOn(processManager, 'prepareForHealthyExistingServer').mockResolvedValue(undefined);
+      (
+        server as unknown as {
+          readHealthInfo: () => Promise<{ healthy: boolean; version: string }>;
+        }
+      ).readHealthInfo = vi
+        .fn()
+        .mockResolvedValue({ healthy: true, version: MINIMUM_SUPPORTED_OPENCODE_VERSION });
+    }
+
+    const failure = {
+      state: 'error',
+      message: `${crashMessage} Automatic restart is turned off.`,
+      detail: { kind: 'server-crashed', retrying: false },
+    };
 
     it('reports the crash and does not let implicit starts relaunch', async () => {
       const { server, children } = await crashed();
 
-      expect(server.status).toEqual({ state: 'error', message });
-      await expect(server.start()).rejects.toThrow(AutomaticRestartDisabledError);
-      await vi.advanceTimersByTimeAsync(60_000);
+      expect(server.status).toEqual(failure);
+      await expect(server.start()).rejects.toThrow(OpenCodeDownError);
+      await vi.advanceTimersByTimeAsync(600_000);
       expect(children).toHaveLength(1);
-      expect(server.status).toEqual({ state: 'error', message });
+      expect(server.status).toEqual(failure);
       await server.disconnect();
     });
 
@@ -6269,25 +6946,20 @@ describe('OpenCodeServer crash recovery', () => {
       await server.disconnect();
     });
 
-    it('lets an implicit start relaunch once the setting is turned back on', async () => {
+    it('heals by itself once the setting is turned back on', async () => {
       const { server, children } = await crashed();
       setAutoRestart(true);
+      await vi.advanceTimersByTimeAsync(33_000);
 
-      await expect(server.start()).resolves.toBe(server.url);
       expect(children).toHaveLength(2);
+      expect(server.status.state).toBe('running');
       await server.disconnect();
     });
 
     it('reconnects without launching when another window restarts the server', async () => {
-      const { server, owner, api, children } = await crashed();
-      const processManager = processManagerOf(server);
-      vi.mocked(processManager.refreshStartupRegistration).mockResolvedValue(true);
-      vi.spyOn(processManager, 'prepareForHealthyExistingServer').mockResolvedValue(undefined);
-      vi.mocked(api.readHealthInfo).mockResolvedValue({
-        healthy: true,
-        version: MINIMUM_SUPPORTED_OPENCODE_VERSION,
-      });
-      owner.mockResolvedValue('replacement-launch');
+      const { server, evidence, children } = await crashed();
+      publishReplacement(server);
+      evidence.mockResolvedValue('lease:replacement');
 
       await vi.advanceTimersByTimeAsync(3_000);
       await flushMicrotasks();
@@ -6297,41 +6969,38 @@ describe('OpenCodeServer crash recovery', () => {
       await server.disconnect();
     });
 
-    it("follows another window's restart even after earlier restarts spent the budget", async () => {
+    it("follows another window's restart without reporting a crash", async () => {
       const server = new OpenCodeServer(4096, true);
-      const { api, children } = configureManagedStartup(server);
+      const { children } = configureManagedStartup(server);
       await server.start();
       setAutoRestart(false);
-      (server as unknown as { retryCount: number }).retryCount = 3;
-      const statuses: string[] = [];
-      server.on('status', (status: ServerStatus) => statuses.push(status.state));
-      const processManager = processManagerOf(server);
-      vi.mocked(processManager.refreshStartupRegistration).mockResolvedValue(true);
-      vi.spyOn(processManager, 'prepareForHealthyExistingServer').mockResolvedValue(undefined);
-      vi.mocked(api.readHealthInfo).mockResolvedValue({
-        healthy: true,
-        version: MINIMUM_SUPPORTED_OPENCODE_VERSION,
-      });
+      (server as unknown as { retryCount: number }).retryCount = 2;
+      const statuses = observeStatuses(server);
+      publishReplacement(server);
 
       await crash(children[0]!);
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(4_000);
 
       expect(server.status.state).toBe('running');
-      expect(statuses).not.toContain('error');
+      expect(statuses.some(({ state }) => state === 'error')).toBe(false);
       expect(children).toHaveLength(1);
       await server.disconnect();
     });
 
-    it('tries each replacement once instead of looping on one it cannot use', async () => {
-      const { server, owner, children } = await crashed();
-      owner.mockResolvedValue('unusable-launch');
+    it('retries an unchanged registration slowly until it becomes usable', async () => {
+      const { server, evidence, children } = await crashed();
+      evidence.mockResolvedValue('lease:busy');
       const claim = vi.mocked(processManagerOf(server).acquireManagedServerLaunchClaim).mockClear();
 
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(30_000);
+      // Ten seconds apart, rounded up to the three-second check.
+      expect(claim).toHaveBeenCalledTimes(3);
+      publishReplacement(server);
+      await vi.advanceTimersByTimeAsync(12_000);
+      await flushMicrotasks();
 
-      expect(claim).toHaveBeenCalledOnce();
+      expect(server.status.state).toBe('running');
       expect(children).toHaveLength(1);
-      expect(server.status).toEqual({ state: 'error', message });
       await server.disconnect();
     });
   });
@@ -6535,6 +7204,7 @@ describe('OpenCodeServer startup recovery', () => {
     await settleRecovery();
 
     await expect(startResult).rejects.toThrow(/varro\.server\.port.*1.*65535/i);
+    expect(server.status).not.toHaveProperty('detail');
     expect(children).toHaveLength(1);
     expect(getProcessManager(server).port).toBe(65_535);
     expect(
@@ -6588,6 +7258,7 @@ describe('OpenCodeServer startup recovery', () => {
       state: 'error',
       message:
         'OpenCode server exited during startup (code 1): fatal: missing provider credentials',
+      detail: { kind: 'server-not-starting', retrying: true },
     });
     expect(children).toHaveLength(4);
   });

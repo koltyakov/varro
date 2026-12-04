@@ -425,6 +425,20 @@ the shared invariants below remain true.
 - Expansion ownership is bounded and yields to direct outer wheel, transcript-scrolling keyboard, touch,
   scrollbar, or pointer movement. A stale expansion owner must not suppress a later view-change anchor.
   Wheel events consumed by a nested scroller do not transfer outer expansion ownership.
+- Expanded reasoning is a nested scroller with its own follow state. Live reasoning opens at its latest
+  line, eases toward growth with `BottomFollowMotion`, detaches on upward movement, and reattaches at
+  its bottom. Completed reasoning opens at the top, and a followed block returns there on completion.
+  Part snapshots must update the mounted block; recreating it loses the reader's position.
+  A history refresh defers completed text to a bounded summary. An open block keeps the text it shows
+  until its details load; replacing it with a loading label moves the transcript when a step starts.
+  Live text streams beside the committed part, while row projection reads only committed text. Commit
+  reasoning when it first becomes visible, or it stays hidden until it ends. An inline thought counts as
+  output even when it is its step's only part. With automatic expansion, every thought of the current
+  turn keeps its own row, title-only ones included, and an expanded one stays open when it finishes.
+  Collapsing or regrouping it would either move the transcript or leave reserved blank space. A remounted
+  open block holds its last painted height while its details reload.
+  `reasoning-follow.spec.ts` covers opening, growth, native wheel handoff, width reflow, history
+  refreshes, automatic expansion, virtual remounts, and the next prompt.
 - A structural anchor correction is allowed during a slow user gesture. It preserves the result of
   that gesture; it does not replace it. An intervening user-owned movement epoch cancels the queued
   correction.
@@ -684,7 +698,9 @@ Direct input acquires ownership only when it can affect the transcript:
   replace space lost from trays, todo collapse, external panels, or local container changes. Real
   appended growth consumes it while its original bottom target remains fixed.
 - Removing a message block below a detached reader must reserve any scroll-range shortfall before
-  removal, without arming a bottom-follow or collapse scroll owner. Dismissing follow-ups near the
+  removal, without arming a bottom-follow or collapse scroll owner. Activity trays follow the same rule:
+  a finishing tool otherwise clamps a reader just above the bottom, and the later reserve and anchor
+  corrections move them again. `reasoning-follow.spec.ts` checks every frame of three tool completions. Dismissing follow-ups near the
   bottom otherwise clamps the already-painted answer backward. `followups.spec.ts` checks both
   viewport preservation and subsequent native upward movement at narrow and wide widths.
 - Reserve consumption accounts for pending row-rounding reductions. A queued tool entering a freed

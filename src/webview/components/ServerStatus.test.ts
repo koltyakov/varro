@@ -99,6 +99,36 @@ describe('ServerStatus', () => {
     ).toBeUndefined();
   });
 
+  it.each([
+    ['server-crashed', true, 'OpenCode stopped working', 'Varro keeps trying to restart it.'],
+    ['server-not-starting', true, 'OpenCode is not starting', 'Varro keeps trying to restart it.'],
+    ['server-unresponsive', true, 'OpenCode is not responding', 'Varro reconnects as soon as'],
+    ['server-crashed', false, 'OpenCode stopped working', 'not in the Varro extension.'],
+  ] as const)(
+    'attributes a %s failure to OpenCode (retrying: %s)',
+    (kind, retrying, title, next) => {
+      const message = 'OpenCode server stopped unexpectedly (code 70): fatal: disk is full.';
+      setState(storePath('serverStatus', { state: 'error', message, detail: { kind, retrying } }));
+
+      renderServerStatus();
+
+      expect(container?.textContent).toContain(title);
+      expect(container?.textContent).toContain(
+        'The problem is in the OpenCode process, not in the Varro extension.'
+      );
+      expect(container?.textContent).toContain(next);
+      expect(container?.querySelector('.server-status-reason')?.textContent).toBe(message);
+      expect(container?.textContent?.includes('keeps trying')).toBe(
+        retrying && kind !== 'server-unresponsive'
+      );
+      expect(
+        Array.from(container?.querySelectorAll('button') || []).map((button) =>
+          button.textContent?.trim()
+        )
+      ).toEqual(['Restart Server', 'Open Settings', 'Show Output']);
+    }
+  );
+
   it('renders trimmed generic errors', () => {
     setState(storePath('serverStatus', { state: 'error', message: '  failed to bind port  ' }));
 

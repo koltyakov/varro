@@ -142,9 +142,20 @@ export function registerReasoningEventHandlers(ctx: ReasoningEventContext): Arra
       const sessionID = getEventString(p, 'sessionID');
       const reasoningID = getEventString(p, 'reasoningID');
       const assistantMessageID = getEventString(p, 'assistantMessageID');
-      if (!sessionID || !acceptSessionProgress(sessionID, assistantMessageID)) return;
+      if (!sessionID) return;
+      const accepted = acceptSessionProgress(sessionID, assistantMessageID);
       if (!reasoningID || !ctx.isSessionInActiveTree(sessionID)) return;
-      uiStore.markLoadingActivity();
+      // The message can finish before its thought does. Settle that thought without reviving the
+      // session, or it stays in its live presentation.
+      if (
+        !accepted &&
+        !findReasoningMessage(sessionID, assistantMessageID)?.parts.some(
+          (part) =>
+            part.id === reasoningID && part.type === 'reasoning' && part.time.end === undefined
+        )
+      )
+        return;
+      if (accepted) uiStore.markLoadingActivity();
       const text = getEventString(p, 'text');
       withReasoningMessage(
         sessionID,

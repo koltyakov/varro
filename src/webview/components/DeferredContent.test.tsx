@@ -171,6 +171,55 @@ it('loads thinking only when expanded, reports failures, and retries without sho
   expect(part.text).toBe('**Checking**\n\nSummary');
 });
 
+it.each(['loads', 'fails'] as const)(
+  'keeps open thinking on screen when a history refresh defers it and the request %s',
+  async (outcome) => {
+    const streamed: ReasoningPart = {
+      id: 'p1',
+      sessionID: 's1',
+      messageID: 'm1',
+      type: 'reasoning',
+      text: 'The thinking already on screen.',
+      time: { start: 1, end: 2 },
+    };
+    const [part, setPart] = createSignal(streamed);
+    dispose = render(() => <MessagePart part={part()} />, container);
+    flushSolid();
+    container.querySelector<HTMLButtonElement>('.thinking-header')!.click();
+    flushSolid();
+    const viewport = container.querySelector('.thinking-content')!;
+    const paragraph = viewport.querySelector('p');
+    expect(paragraph?.textContent).toBe(streamed.text);
+
+    setPart({ ...streamed, text: 'The thinking', deferred: path });
+    flushSolid();
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    flushSolid();
+    expect(container.querySelector('.thinking-content')).toBe(viewport);
+    expect(viewport.querySelector('p')).toBe(paragraph);
+    expect(viewport.textContent?.trim()).toBe(streamed.text);
+
+    if (outcome === 'fails') {
+      respond(requests[0]!, undefined, 'Detail request failed');
+      await vi.waitFor(() => expect(viewport.querySelector('[role="alert"]')).not.toBeNull());
+      expect(viewport.querySelector('p')).toBe(paragraph);
+      viewport.querySelector<HTMLButtonElement>('[role="alert"] button')!.click();
+      flushSolid();
+      expect(requests).toHaveLength(2);
+      expect(viewport.querySelector('p')).toBe(paragraph);
+      respond(requests[1]!, { ...streamed, text: 'The authoritative thinking.' });
+      await vi.waitFor(() =>
+        expect(viewport.textContent?.trim()).toBe('The authoritative thinking.')
+      );
+      return;
+    }
+    respond(requests[0]!, { ...streamed, text: 'The authoritative thinking.' });
+    await vi.waitFor(() =>
+      expect(viewport.textContent?.trim()).toBe('The authoritative thinking.')
+    );
+  }
+);
+
 it('requests the completed path once when a running tool becomes deferred with no further update', async () => {
   const running: ToolPart = {
     id: 'p1',

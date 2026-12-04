@@ -6,11 +6,8 @@ import {
 } from '../../lib/assistant-activity';
 import { isAbortedAssistantError } from '../../../shared/error-classification';
 import { isAssistantMessage } from '../../lib/message-metrics';
-import {
-  hasVisibleReasoningContent,
-  isWorkspaceDirectoryText,
-  shouldShowAssistantPartInline,
-} from '../../lib/part-utils';
+import { isWorkspaceDirectoryText, shouldShowAssistantPartInline } from '../../lib/part-utils';
+import { isReasoningPartVisible } from '../../lib/reasoning-content';
 import {
   getToolFileChangeSignature,
   getToolInlineFileChangesLayoutSignature,
@@ -357,7 +354,7 @@ export function getThinkingLayoutSignatures(
   for (const message of messages) {
     if (message.info.role !== 'assistant') continue;
     const reasoningPartIds = message.parts.flatMap((part) =>
-      part.type === 'reasoning' && hasVisibleReasoningContent(part.text) ? [part.id] : []
+      part.type === 'reasoning' && isReasoningPartVisible(part) ? [part.id] : []
     );
     if (reasoningPartIds.length > 0) {
       const expansionState = expandedMessageIds.has(message.info.id) ? 'expanded' : 'collapsed';

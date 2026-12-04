@@ -71,6 +71,11 @@ export class ServerLifecycleStateMachine {
     }
   }
 
+  /** Cancels a start whose caller was replaced, without invalidating a running server. */
+  cancelStart(cancellationMessage: string) {
+    this.abortOperation(this.startOperation, cancellationMessage);
+  }
+
   getRestartPromise<T>(): Promise<T> | null {
     return this.restartOperation?.promise as Promise<T> | null;
   }

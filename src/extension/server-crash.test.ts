@@ -1,4 +1,3 @@
-import { spawn } from 'child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { describeServerCrash, ServerCrashOutput } from './server-crash';
 
@@ -44,31 +43,21 @@ describe('ServerCrashOutput', () => {
     expect(output.lastError()).toBeUndefined();
   });
 
+  it('drops a line whose start was lost, because its credential label can be gone', () => {
+    const output = new ServerCrashOutput();
+    output.write(Buffer.from(`api_key=${'s'.repeat(20 * 1024)}`));
+    output.write(Buffer.from('ecret\n'));
+    expect(output.lastError()).toBeUndefined();
+    output.write(Buffer.from('Error: request failed\n'));
+    expect(output.lastError()).toBe('Error: request failed');
+  });
+
   it('keeps only the end of a large output', () => {
     const output = new ServerCrashOutput();
     output.write(Buffer.from('Error: early\n'));
     for (let index = 0; index < 50; index += 1) output.write(Buffer.alloc(64 * 1024, 'x\n'));
     output.write(Buffer.from('fatal: final\n'));
     expect(output.lastError()).toBe('fatal: final');
-  });
-
-  it('reads a real process that writes its reason right before it exits', async () => {
-    const output = new ServerCrashOutput();
-    const proc = spawn(process.execPath, [
-      '-e',
-      'process.stderr.write("fatal: database is locked\\n", () => process.exit(7))',
-    ]);
-    proc.stderr.on('data', output.write);
-    const code = await new Promise<number | null>((resolve) => {
-      proc.once('exit', (exitCode) => {
-        // The process manager detaches its listeners as soon as the process exits.
-        proc.stderr.off('data', output.write);
-        void output.drainAfterExit(proc).then(() => resolve(exitCode));
-      });
-    });
-    expect(describeServerCrash(code, null, output.lastError())).toBe(
-      'OpenCode server stopped unexpectedly (code 7): fatal: database is locked.'
-    );
   });
 });
 

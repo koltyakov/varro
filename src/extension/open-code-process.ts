@@ -1,11 +1,18 @@
 /* oxlint-disable anti-slop/no-runtime-typeof, anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type -- Process, filesystem, and JSON boundaries are validated before ownership data is used. */
 /* oxlint-disable anti-slop/no-known-value-widening, anti-slop/require-safety-comment-for-type-assertion -- SAFETY: Ownership assertions follow complete PID, port, executable, and birth-identity checks. */
 import type { ChildProcess, SpawnOptions } from 'child_process';
-import { randomBytes, randomInt } from 'crypto';
+import { createHash, randomBytes, randomInt } from 'crypto';
 import { Service } from '@opencode/client/service';
 import type { Endpoint } from '@opencode/client/service';
 import type { Dirent, Stats } from 'fs';
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'fs';
+import {
+  existsSync,
+  ftruncateSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+  writeSync,
+} from 'fs';
 import {
   access,
   lstat,
@@ -49,7 +56,7 @@ import {
   openCodeApiVersion,
 } from './opencode-connection';
 import { spawnOpenCodeCli } from './opencode-cli-spawn';
-import { RetryableStartupError } from './server-crash';
+import { RestartInProgressError, RetryableStartupError } from './server-crash';
 import {
   compareVersions,
   delay,
@@ -71,6 +78,7 @@ import {
   readProcessEnvironmentValue,
   readProcessExecutable,
   readProcessGroupId,
+  readWindowsBirthTime,
   readWindowsProcessIdentity,
   runProcess,
   signalProcessGroup,
@@ -270,6 +278,13 @@ interface ProcessLaunch {
   ownershipMarkerWritten: boolean;
   port: number;
   processGroupId: number | null;
+  startedAt: number;
+  birthIdentity?: string;
+  /** Signals were sent once. A later retry cannot trust the PID or group ID of an exited child. */
+  terminationStarted?: boolean;
+  /** A listener once identified as this launch. It counts as running until it is gone. */
+  survivorPid?: number;
+  terminated?: boolean;
 }
 
 type ConnectionCredentials = Pick<ManagedServerOwnershipLease, 'port' | 'password' | 'username'>;
@@ -327,6 +342,22 @@ interface ManagedServerOwnershipClaim {
   hostPid: number;
   hostBirthIdentity?: string;
   createdAt: number;
+  /** Server being launched under this claim, whose registration names the same owner token. */
+  launch?: ClaimedLaunch;
+}
+
+interface ClaimedLaunch {
+  owner: string;
+  port: number;
+  pid?: number;
+  birthIdentity?: string;
+}
+
+/** Consecutive failed launches of the shared server, whichever window made them. */
+export interface LaunchFailureRecord {
+  count: number;
+  at: number;
+  reason: string;
 }
 
 interface ManagedServerOwnershipClaimHandle {
@@ -350,6 +381,15 @@ const LEGACY_OWNERSHIP_CLAIM_STALE_AGE_MS = 30_000;
  */
 const LAUNCH_CLAIM_TIMEOUT_MS = 10 * 60_000;
 const LAUNCH_CLAIM_WAIT_NOTICE_MS = 1000;
+/** Windows can briefly refuse to create a file whose predecessor is still being deleted. */
+const WINDOWS_CLAIM_ERROR_GRACE_MS = 5000;
+const LAUNCH_CLOCK_TOLERANCE_MS = 5000;
+const RECLAIM_LOCK_STALE_AGE_MS = 10_000;
+/** How long an unverifiable process of a dead window postpones the next launch. */
+const UNCERTAIN_ORPHAN_WAIT_MS = 60_000;
+const LAUNCH_FAILURE_LIFETIME_MS = 10 * 60_000;
+/** Pipes can deliver their last output after the exit event. */
+const EXIT_OUTPUT_DRAIN_MS = 250;
 const SERVER_OWNER_ENV = 'VARRO_SERVER_OWNER';
 const MAX_SERVER_PORT = 65_535;
 let staleConfigSweep: Promise<void> | null = null;
@@ -436,7 +476,46 @@ function parseManagedServerOwnershipClaim(value: unknown): ManagedServerOwnershi
     createdAt: record.createdAt,
   };
   if (record.hostBirthIdentity) claim.hostBirthIdentity = record.hostBirthIdentity as string;
+  const launch = asRecord(record.launch);
+  if (typeof launch?.owner === 'string' && launch.owner && Number.isSafeInteger(launch.port)) {
+    claim.launch = { owner: launch.owner, port: launch.port as number };
+    if (Number.isSafeInteger(launch.pid) && (launch.pid as number) > 0)
+      claim.launch.pid = launch.pid as number;
+    if (typeof launch.birthIdentity === 'string' && launch.birthIdentity)
+      claim.launch.birthIdentity = launch.birthIdentity;
+  }
   return claim;
+}
+
+function isSameOwnershipClaim(
+  current: ManagedServerOwnershipClaim,
+  expected: ManagedServerOwnershipClaim
+): boolean {
+  return (
+    current.host === expected.host &&
+    current.hostPid === expected.hostPid &&
+    current.hostBirthIdentity === expected.hostBirthIdentity &&
+    current.createdAt === expected.createdAt
+  );
+}
+
+async function removeOwnershipFile(path: string): Promise<void> {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    try {
+      await rm(path, { force: true });
+      return;
+    } catch (error) {
+      if (!isTransientWindowsFileError(error)) return;
+      await delay(25 * (attempt + 1));
+    }
+  }
+}
+
+function isTransientWindowsFileError(error: unknown): boolean {
+  const code = asRecord(error)?.code;
+  return (
+    process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')
+  );
 }
 
 // Missing, unreadable, malformed, and invalid files all read as absent.
@@ -654,6 +733,10 @@ export class OpenCodeProcess {
   private restartOwnershipClaim: ManagedServerOwnershipClaimHandle | null = null;
   private foreignActiveOwnership = false;
   private readonly hostOwner = randomBytes(16).toString('hex');
+  private hostBirthIdentity: string | null | undefined;
+  private readonly activeClaims = new Set<ManagedServerOwnershipClaimHandle>();
+  private readonly activeReclaimLocks = new Set<string>();
+  private readonly stderrReaders = new WeakMap<ChildProcess, (data: Buffer) => void>();
   private ownershipLeasePath: string;
   private serverPassword: string | undefined;
   private serverUsername: string | undefined;
@@ -1958,9 +2041,10 @@ export class OpenCodeProcess {
     if (this.restartOwnershipClaim || this.startupOwnershipClaim) return async () => {};
     const startedAt = Date.now();
     let reportedWaiting = false;
+    let failingSince: number | undefined;
     for (;;) {
       signal.throwIfAborted();
-      const claim = await this.acquireOwnershipClaim();
+      const { claim, error } = await this.tryOwnershipClaim();
       if (claim) {
         if (signal.aborted) {
           await this.releaseOwnershipClaim(claim);
@@ -1975,12 +2059,19 @@ export class OpenCodeProcess {
           await this.releaseOwnershipClaim(claim);
         };
       }
+      // Only an existing claim means that another window is busy.
+      failingSince = error ? (failingSince ?? Date.now()) : undefined;
+      if (
+        error &&
+        (process.platform !== 'win32' || Date.now() - failingSince! >= WINDOWS_CLAIM_ERROR_GRACE_MS)
+      )
+        throw this.claimAccessError(error);
       const waitedMs = Date.now() - startedAt;
       if (waitedMs >= LAUNCH_CLAIM_TIMEOUT_MS)
         throw new RetryableStartupError(
           'Another Varro window is still starting OpenCode. Close or reload that window, then retry.'
         );
-      if (!reportedWaiting && waitedMs >= LAUNCH_CLAIM_WAIT_NOTICE_MS) {
+      if (!reportedWaiting && !error && waitedMs >= LAUNCH_CLAIM_WAIT_NOTICE_MS) {
         reportedWaiting = true;
         signal.throwIfAborted();
         onWaiting?.();
@@ -1988,6 +2079,13 @@ export class OpenCodeProcess {
       // Each check can inspect the owning process, so a long wait polls less often.
       await delay(reportedWaiting ? 500 : 100);
     }
+  }
+
+  private claimAccessError(cause: Error): Error {
+    return new Error(
+      `Varro cannot coordinate OpenCode between windows because it cannot create ${this.ownershipLeasePath}.claim: ${cause.message}`,
+      { cause }
+    );
   }
 
   selectAutomaticPort(force = false) {
@@ -2028,10 +2126,63 @@ export class OpenCodeProcess {
     return vscode.workspace.getConfiguration('varro').get<boolean>('server.autoRestart', true);
   }
 
-  /** Launch token of the registered server while its process exists. Grants no connection rights. */
-  async readLiveRegistrationOwner(): Promise<string | null> {
+  /**
+   * Identifies a published server that a stopped window could attach to. It grants no
+   * rights: attaching still verifies the registration and its credentials.
+   */
+  async readReplacementEvidence(): Promise<string | null> {
     const lease = await this.readOwnershipLease();
-    return lease && isProcessAlive(lease.pid) ? lease.owner : null;
+    if (lease && isProcessAlive(lease.pid)) return `lease:${lease.owner}`;
+    const connection = await this.readManagedConnectionRecord();
+    return connection ? `connection:${connection.owner}:${connection.createdAt}` : null;
+  }
+
+  private get launchFailurePath(): string {
+    return `${this.ownershipLeasePath}.failure`;
+  }
+
+  /**
+   * Lets every window share one restart budget and the reason only the launching window saw.
+   * `at` is when the failure happened, because its report can be delayed.
+   */
+  async recordLaunchFailure(count: number, reason: string, at = Date.now()): Promise<void> {
+    try {
+      const current = await readJsonFile(this.launchFailurePath, asRecord);
+      if (typeof current?.at === 'number' && current.at > at && current.at <= Date.now()) return;
+      await this.writeOwnershipFile(this.launchFailurePath, { count, reason, at });
+    } catch {
+      // Other windows then use their own budget and a message without the reason.
+    }
+  }
+
+  async readLaunchFailure(): Promise<LaunchFailureRecord | null> {
+    const [record, reset] = await Promise.all([
+      readJsonFile(this.launchFailurePath, asRecord),
+      readJsonFile(`${this.launchFailurePath}-reset`, asRecord),
+    ]);
+    if (
+      !record ||
+      !Number.isSafeInteger(record.count) ||
+      typeof record.at !== 'number' ||
+      typeof record.reason !== 'string' ||
+      record.at > Date.now() ||
+      Date.now() - record.at > LAUNCH_FAILURE_LIFETIME_MS ||
+      (typeof reset?.at === 'number' && reset.at >= record.at && reset.at <= Date.now())
+    )
+      return null;
+    return { count: record.count as number, at: record.at, reason: record.reason.slice(0, 1000) };
+  }
+
+  /**
+   * The reset has its own file, so a delayed failure report can never replace it. Call this only
+   * while holding the launch claim, before the launch that the user asked for.
+   */
+  async clearLaunchFailure(): Promise<void> {
+    try {
+      await this.writeOwnershipFile(`${this.launchFailurePath}-reset`, { at: Date.now() });
+    } catch {
+      // The explicit restart itself does not use the budget.
+    }
   }
 
   get isSimulatingMissingCli(): boolean {
@@ -2178,6 +2329,9 @@ export class OpenCodeProcess {
     if (!lease) return false;
     if (await this.matchesOwnershipLease(lease)) return true;
     if (!this.isAdoptedManagedServer || this.ownershipLease !== lease) return false;
+    // One empty listener observation is not proof that the live process retired.
+    if (!(await this.isRegisteredProcessRetired(lease))) return true;
+    if (!this.isAdoptedManagedServer || this.ownershipLease !== lease) return false;
 
     await Promise.all([
       this.clearManagedServerOwnership(lease.owner, lease.host),
@@ -2241,9 +2395,12 @@ export class OpenCodeProcess {
   }
 
   private async runManagedServerRestartOwnershipAcquisition(): Promise<() => Promise<void>> {
-    const claim = await this.acquireOwnershipClaim();
+    const { claim, error } = await this.tryOwnershipClaim();
+    if (error) throw this.claimAccessError(error);
     if (!claim) {
-      throw new Error('Another Varro window is already restarting the OpenCode server');
+      throw new RestartInProgressError(
+        'Another Varro window is already restarting the OpenCode server'
+      );
     }
 
     this.restartOwnershipClaim = claim;
@@ -2261,6 +2418,11 @@ export class OpenCodeProcess {
         return release;
       }
       if (!(await this.matchesOwnershipLease(lease))) {
+        // Never start a second server beside one that only could not be verified.
+        if (!(await this.isRegisteredProcessRetired(lease)))
+          throw new Error(
+            `OpenCode PID ${lease.pid} is still running but does not listen on port ${lease.port}, so it was left untouched. If it does not exit, stop that process and restart the server.`
+          );
         await this.removeOwnershipLease(lease.owner, lease.host);
         return release;
       }
@@ -2908,8 +3070,12 @@ export class OpenCodeProcess {
     const useProcessGroup = process.platform !== 'win32';
     this.ownershipOwner = owner;
     this.foreignActiveOwnership = false;
+    // Attach-only rules of an earlier server must not decide how this process is cleaned up.
+    this.credentialRegistration = null;
+    const claim = this.restartOwnershipClaim ?? this.startupOwnershipClaim;
     let proc: ChildProcess;
     try {
+      this.recordClaimedLaunch(claim, { owner, port: launchPort });
       const spawnOptions: SpawnOptions = {
         stdio: ['ignore', 'pipe', 'pipe'],
         // Keep POSIX wrappers and descendants in a group that survives the wrapper PID.
@@ -2945,6 +3111,7 @@ export class OpenCodeProcess {
       ownershipMarkerWritten: false,
       port: launchPort,
       processGroupId: useProcessGroup ? (proc.pid ?? null) : null,
+      startedAt: Date.now(),
     });
     let bindError: Error | null = null;
     try {
@@ -2975,6 +3142,9 @@ export class OpenCodeProcess {
       error: (err) => callbacks.onError(proc, err),
     };
     this.processListeners.set(proc, listeners);
+    this.stderrReaders.set(proc, listeners.stderr);
+    if (proc.pid && claim)
+      void this.completeClaimedLaunch(claim, proc, { owner, port: launchPort });
     this._processStdoutHandler = listeners.stdout;
     this._processStderrHandler = listeners.stderr;
     this._processExitHandler = listeners.exit;
@@ -2992,6 +3162,190 @@ export class OpenCodeProcess {
     proc.on('error', listeners.error);
     if (bindError) queueMicrotask(() => listeners.error(bindError));
     return proc;
+  }
+
+  /**
+   * Reads output still in the pipe after the exit, for a bounded time. It continues the
+   * launch's credential filter, so a password split across the exit stays out of the output.
+   */
+  drainExitedStderr(proc: ChildProcess): Promise<void> {
+    const { stderr } = proc;
+    const read = this.stderrReaders.get(proc);
+    if (!stderr || !read || stderr.readableEnded || stderr.destroyed) return Promise.resolve();
+    stderr.on('data', read);
+    return new Promise((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        proc.off('close', finish);
+        // A surviving descendant can hold the pipe open and keep writing to it.
+        stderr.off('data', read);
+        resolve();
+      };
+      const timer = setTimeout(finish, EXIT_OUTPUT_DRAIN_MS);
+      proc.once('close', finish);
+    });
+  }
+
+  /**
+   * A window can die after spawning OpenCode and before registering it. Its claim then
+   * names the orphan, so the next window can stop it instead of running a second server.
+   * Written synchronously around the spawn, so no crash can separate the two for long.
+   */
+  private recordClaimedLaunch(
+    claim: ManagedServerOwnershipClaimHandle | null,
+    launch: ClaimedLaunch
+  ): void {
+    if (!claim || !this.activeClaims.has(claim)) return;
+    const content = Buffer.from(`${JSON.stringify({ ...claim.claim, launch })}\n`);
+    writeSync(claim.handle.fd, content, 0, content.length, 0);
+    ftruncateSync(claim.handle.fd, content.length);
+    claim.claim.launch = launch;
+  }
+
+  private async completeClaimedLaunch(
+    claim: ManagedServerOwnershipClaimHandle,
+    proc: ChildProcess,
+    launch: ClaimedLaunch
+  ): Promise<void> {
+    const pid = proc.pid!;
+    try {
+      this.recordClaimedLaunch(claim, { ...launch, pid });
+      const birthIdentity = await readProcessBirthIdentity(pid, this.linuxProcRoot);
+      // The OS cannot reuse the PID before Node reports the exit, so this is the child's birth.
+      if (!birthIdentity || proc.exitCode !== null || proc.signalCode !== null) return;
+      const tracked = this.processLaunches.get(proc);
+      if (tracked) tracked.birthIdentity = birthIdentity;
+      if (claim.claim.launch?.owner === launch.owner)
+        this.recordClaimedLaunch(claim, { ...launch, pid, birthIdentity });
+    } catch (error) {
+      // Without it, the next window needs the launch token to identify an orphan.
+      logger.warn(
+        `Could not complete the OpenCode launch record: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+
+  /**
+   * Whether the dead window published its server. An unreadable or damaged record is
+   * indeterminate, because another window can already be using that server.
+   */
+  private async readLaunchPublication(
+    launch: ClaimedLaunch
+  ): Promise<'absent' | 'published' | 'indeterminate'> {
+    let result: 'absent' | 'published' | 'indeterminate' = 'absent';
+    for (const [path, parseRecord] of [
+      [this.ownershipLeasePath, parseManagedServerOwnershipLease],
+      [this.ownershipMarkerPath, parseInjectedConfigOwner],
+      [`${this.ownershipLeasePath}.credentials`, parseManagedConnectionRecord],
+    ] as const) {
+      let content: string;
+      try {
+        content = await readFile(path, 'utf-8');
+      } catch (error) {
+        if (!isMissingPathError(error)) result = 'indeterminate';
+        continue;
+      }
+      let record: { owner: string; pid?: number } | null = null;
+      try {
+        record = parseRecord(JSON.parse(content));
+      } catch {
+        // Judged as indeterminate below.
+      }
+      if (!record) result = 'indeterminate';
+      else if (record.owner === launch.owner || (launch.pid && record.pid === launch.pid))
+        return 'published';
+    }
+    return result;
+  }
+
+  /**
+   * Stops a launch that its dead window never published. Returns false while that is
+   * uncertain, and then signals nothing. Call it only under the reclaim lock.
+   */
+  private async stopOrphanedLaunch(claim: ManagedServerOwnershipClaim): Promise<boolean> {
+    const { launch } = claim;
+    if (!launch) return true;
+    const publication = await this.readLaunchPublication(launch);
+    if (publication === 'published') return true;
+    const mayWait = Date.now() - claim.createdAt < UNCERTAIN_ORPHAN_WAIT_MS;
+    const listeners = await findListeningPids(launch.port, this.linuxProcRoot);
+    // Never launch beside a listener on the port that only this launch was given.
+    if (publication === 'indeterminate') return !mayWait && listeners.length === 0;
+    // The launch token in its environment proves provenance. Windows cannot read it.
+    const launchToken =
+      listeners.length === 1
+        ? await readProcessEnvironmentValue(listeners[0]!, SERVER_OWNER_ENV, this.linuxProcRoot)
+        : '';
+    const { pid } = launch;
+    // A verified listener is stopped even if it left the group of the process that started it.
+    if (
+      launchToken === launch.owner &&
+      !(await this.stopVerifiedListener(listeners[0]!, launch.owner, pid))
+    )
+      return false;
+    // The window died around the spawn, so its child may exist without listening yet.
+    if (!pid) return !mayWait && listeners.length === 0;
+
+    /** Verified, proven to be another process, or neither. */
+    const isLaunch = async () => {
+      if (isProcessAlive(pid) && launch.birthIdentity) {
+        const birthIdentity = await readProcessBirthIdentity(pid, this.linuxProcRoot);
+        if (birthIdentity)
+          return matchesBirthIdentity(launch.birthIdentity, birthIdentity, claim.createdAt);
+      }
+      if (process.platform === 'win32' || launchToken !== launch.owner) return undefined;
+      const [listener, ...others] = await findListeningPids(launch.port, this.linuxProcRoot);
+      if (!listener || others.length) return undefined;
+      const [token, group] = await Promise.all([
+        readProcessEnvironmentValue(listener, SERVER_OWNER_ENV, this.linuxProcRoot),
+        readProcessGroupId(listener),
+      ]);
+      return token === launch.owner && group === pid ? true : undefined;
+    };
+    const isRetired = async () => {
+      if (isProcessAlive(pid)) return false;
+      // Windows has no process group, so a surviving child shows only as the port's listener.
+      return process.platform === 'win32'
+        ? (await findListeningPids(launch.port, this.linuxProcRoot)).length === 0
+        : !isProcessGroupAlive(pid);
+    };
+
+    // A survivor outside the group may be unidentifiable for now. The wait is bounded, because
+    // an unrelated program can have taken the port since.
+    const isPortSettled = async () =>
+      !mayWait || (await findListeningPids(launch.port, this.linuxProcRoot)).length === 0;
+
+    if (await isRetired()) return isPortSettled();
+    const confirmed = await isLaunch();
+    if (confirmed === false) return isPortSettled();
+    if (confirmed === undefined) return !mayWait && listeners.length === 0;
+    logger.warn(`Stopping OpenCode PID ${pid}: its Varro window exited before registering it`);
+    for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
+      // Time passed since the last check, so identify the process again before each signal.
+      if (await isRetired()) return isPortSettled();
+      // A group that outlives its verified leader is still that launch: its ID is not reused.
+      const leaderless =
+        signal === 'SIGKILL' && process.platform !== 'win32' && !isProcessAlive(pid);
+      if (!leaderless && (await isLaunch()) !== true)
+        return (await isRetired()) && (await isPortSettled());
+      if (process.platform === 'win32') {
+        await runProcess('taskkill.exe', ['/PID', String(pid), '/T', '/F']);
+      } else if ((await readProcessGroupId(pid)) === pid || !isProcessAlive(pid)) {
+        signalProcessGroup(pid, signal);
+      } else return false;
+      const deadline = Date.now() + PROCESS_STOP_TIMEOUT_MS;
+      while (!(await isRetired()) && Date.now() < deadline) await delay(50);
+    }
+    return (await isRetired()) && (await isPortSettled());
+  }
+
+  /** A claim can be lost only to a mistaken reclamation. Never launch beside its new owner. */
+  async assertLaunchClaimHeld(): Promise<void> {
+    const held = this.restartOwnershipClaim ?? this.startupOwnershipClaim;
+    if (!held) return;
+    const current = await readJsonFile(held.path, parseManagedServerOwnershipClaim);
+    if (!current || !isSameOwnershipClaim(current, held.claim))
+      throw new RetryableStartupError('Another Varro window took over starting OpenCode');
   }
 
   async prepareManagedServerHealth(proc: ChildProcess, signal?: AbortSignal): Promise<boolean> {
@@ -3075,7 +3429,7 @@ export class OpenCodeProcess {
         this.clearLocalOwnership(launch.owner, this.hostOwner);
         return;
       }
-      await this.terminateManagedProcess(proc, launch);
+      await this.terminateLaunchOnce(proc, launch);
       await this.cleanupLaunchResources(proc);
       if (this._process === proc) {
         this._process = null;
@@ -3089,6 +3443,167 @@ export class OpenCodeProcess {
       }
     });
     return operation;
+  }
+
+  /** Cleanup is repeated after a failure, but only its unfinished part. */
+  private async terminateLaunchOnce(proc: ChildProcess, launch?: ProcessLaunch): Promise<void> {
+    if (launch?.terminated) return;
+    const exited = proc.exitCode !== null || proc.signalCode !== null;
+    try {
+      if (launch?.terminationStarted && exited) await this.confirmLaunchStopped(proc, launch);
+      else {
+        if (launch) launch.terminationStarted = true;
+        await this.terminateManagedProcess(proc, launch);
+      }
+    } catch (error) {
+      if (launch && !launch.ownershipConfirmed) await this.recordUnresolvedLaunch(proc, launch);
+      throw error;
+    }
+    if (launch) launch.terminated = true;
+  }
+
+  /**
+   * Finishes a stop that failed before. The child has exited, so its numeric IDs prove nothing.
+   * A survivor is identified by its launch token, or by the birth identity in its lease.
+   */
+  private async confirmLaunchStopped(proc: ChildProcess, launch: ProcessLaunch): Promise<void> {
+    const lease = this.ownershipLease?.owner === launch.owner ? this.ownershipLease : null;
+    /** Undefined when the leased process is there but cannot be identified right now. */
+    const hasLeasedBirth = async (pid: number) => {
+      if (lease?.pid !== pid) return false;
+      const birthIdentity = await readProcessBirthIdentity(pid, this.linuxProcRoot);
+      return birthIdentity
+        ? matchesBirthIdentity(lease.birthIdentity, birthIdentity, lease.createdAt)
+        : undefined;
+    };
+    const isSurvivor = async (pid: number) =>
+      (await this.hasLaunchToken(pid, launch.owner)) || hasLeasedBirth(pid);
+    for (const pid of await findListeningPids(launch.port, this.linuxProcRoot)) {
+      if (!(await isSurvivor(pid))) continue;
+      launch.survivorPid = pid;
+      if (await this.hasLaunchToken(pid, launch.owner)) {
+        await this.stopVerifiedListener(pid, launch.owner, launch.processGroupId ?? undefined);
+        continue;
+      }
+      if (!(await hasLeasedBirth(pid))) continue;
+      if (process.platform === 'win32')
+        await runProcess(
+          'taskkill.exe',
+          ['/PID', String(pid), '/T', '/F'],
+          PROCESS_STOP_TIMEOUT_MS
+        );
+      else {
+        try {
+          process.kill(pid, 'SIGTERM');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+        }
+      }
+      const deadline = Date.now() + PROCESS_STOP_TIMEOUT_MS;
+      while (isProcessAlive(pid) && Date.now() < deadline) await delay(50);
+    }
+    for (const pid of await findListeningPids(launch.port, this.linuxProcRoot)) {
+      if (process.platform === 'win32') {
+        const bornAt = readWindowsBirthTime(await readProcessBirthIdentity(pid));
+        if (bornAt !== undefined && bornAt < launch.startedAt - LAUNCH_CLOCK_TOLERANCE_MS) continue;
+      } else if (pid !== launch.survivorPid && (await isSurvivor(pid)) === false) continue;
+      throw new Error(`PID ${pid} still listens on port ${launch.port}`);
+    }
+    if (launch.processGroupId && isProcessGroupAlive(launch.processGroupId))
+      throw new Error(`Processes of OpenCode PID ${proc.pid} may still be running`);
+  }
+
+  /** The token is unique to one launch and inherited by its processes. Windows cannot read it. */
+  private async hasLaunchToken(pid: number, owner: string): Promise<boolean> {
+    return (
+      process.platform !== 'win32' &&
+      (await readProcessEnvironmentValue(pid, SERVER_OWNER_ENV, this.linuxProcRoot)) === owner
+    );
+  }
+
+  /** Checks the launch token again before each signal. */
+  private async stopVerifiedListener(
+    pid: number,
+    owner: string,
+    launchGroup: number | undefined
+  ): Promise<boolean> {
+    for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
+      if (!isProcessAlive(pid)) return true;
+      if (!(await this.hasLaunchToken(pid, owner))) return !isProcessAlive(pid);
+      if (launchGroup && (await readProcessGroupId(pid)) === launchGroup)
+        signalProcessGroup(launchGroup, signal);
+      else {
+        try {
+          process.kill(pid, signal);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+        }
+      }
+      const deadline = Date.now() + PROCESS_STOP_TIMEOUT_MS;
+      while (isProcessAlive(pid) && Date.now() < deadline) await delay(50);
+    }
+    return !isProcessAlive(pid);
+  }
+
+  private get unresolvedLaunchPath(): string {
+    return `${this.ownershipLeasePath}.unresolved`;
+  }
+
+  /** Outlives the launch claim, so no window starts a server beside one that did not stop. */
+  private async recordUnresolvedLaunch(proc: ChildProcess, launch: ProcessLaunch): Promise<void> {
+    const record: ManagedServerOwnershipClaim = {
+      version: 1,
+      host: this.hostOwner,
+      hostPid: process.pid,
+      createdAt: Date.now(),
+      launch: { owner: launch.owner, port: launch.port },
+    };
+    if (proc.pid) record.launch!.pid = proc.pid;
+    if (launch.birthIdentity) record.launch!.birthIdentity = launch.birthIdentity;
+    try {
+      await this.writeOwnershipFile(this.unresolvedLaunchPath, record);
+    } catch (error) {
+      logger.warn(
+        `Could not record an OpenCode process that did not stop: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+
+  /** Call it while holding the launch claim, before launching. */
+  async settleUnresolvedLaunch(): Promise<void> {
+    const path = this.unresolvedLaunchPath;
+    let record: ManagedServerOwnershipClaim | null = null;
+    try {
+      const info = await lstat(path);
+      // This record can lead to a signal, so it must come from this OS user alone.
+      if (
+        !info.isFile() ||
+        (process.platform !== 'win32' &&
+          (info.uid !== process.geteuid?.() || (info.mode & 0o077) !== 0))
+      ) {
+        logger.warn(`Ignoring an OpenCode launch record that is not private to this user: ${path}`);
+        return;
+      }
+      record = parseManagedServerOwnershipClaim(JSON.parse(await readFile(path, 'utf-8')));
+    } catch (error) {
+      if (isMissingPathError(error)) return;
+      // Judged as damaged below.
+    }
+    if (!record?.launch) {
+      const age = await readStat(path).then(
+        ({ mtimeMs }) => Date.now() - mtimeMs,
+        () => 0
+      );
+      if (age < UNCERTAIN_ORPHAN_WAIT_MS)
+        throw new RetryableStartupError('An earlier OpenCode process may not have stopped yet');
+      await removeOwnershipFile(path);
+      return;
+    }
+    if (!(await this.stopOrphanedLaunch(record)))
+      throw new RetryableStartupError(
+        `An earlier OpenCode process on port ${record.launch.port} has not stopped yet`
+      );
+    await removeOwnershipFile(path);
   }
 
   private cleanupLaunchResources(proc: ChildProcess): Promise<void> {
@@ -3249,6 +3764,17 @@ export class OpenCodeProcess {
         `Managed OpenCode listener on port ${launch?.port ?? this._port} did not exit after taskkill`
       );
     }
+    // An ancestry lookup that failed looks like a foreign process. Only this launch knew its
+    // random port, so a younger listener there is its child until proven otherwise.
+    if (this.isAutomaticPort && launch && !launch.ownershipConfirmed) {
+      for (const pid of await findListeningPids(launch.port)) {
+        const bornAt = readWindowsBirthTime(await readProcessBirthIdentity(pid));
+        if (bornAt === undefined || bornAt >= launch.startedAt - LAUNCH_CLOCK_TOLERANCE_MS)
+          throw new Error(
+            `PID ${pid} still listens on port ${launch.port} after OpenCode was stopped`
+          );
+      }
+    }
   }
 
   private async waitForManagedProcessTreeExit(
@@ -3296,6 +3822,14 @@ export class OpenCodeProcess {
         managed = (await readProcessGroupId(pid)) === launch.processGroupId;
       }
       if (!managed && proc.pid) {
+        // Walking the ancestry of an exited launch takes many seconds on Windows, and cleanup
+        // asks repeatedly. A listener that is older than the launch cannot descend from it.
+        const bornAt =
+          launch && process.platform === 'win32'
+            ? readWindowsBirthTime(await readProcessBirthIdentity(pid))
+            : undefined;
+        if (bornAt !== undefined && bornAt < launch!.startedAt - LAUNCH_CLOCK_TOLERANCE_MS)
+          continue;
         managed = await isProcessOrDescendant(pid, proc.pid, this.linuxProcRoot);
       }
       if (!managed) continue;
@@ -3307,6 +3841,10 @@ export class OpenCodeProcess {
 
   private async terminateOwnedLease(lease: ManagedServerOwnershipLease): Promise<boolean> {
     if (!(await this.matchesOwnershipLease(lease))) {
+      if (!(await this.isRegisteredProcessRetired(lease)))
+        throw new Error(
+          `OpenCode PID ${lease.pid} is still running but could not be verified, so it was left untouched`
+        );
       await this.removeOwnershipLease(lease.owner, lease.host);
       return false;
     }
@@ -3335,25 +3873,35 @@ export class OpenCodeProcess {
         throw error;
       }
     };
-    const deadline = Date.now() + PROCESS_STOP_TIMEOUT_MS;
-    while (Date.now() < deadline && (await stillOwned())) {
-      await delay(100);
-    }
-    if (await stillOwned()) {
-      if (process.platform === 'win32') {
-        throw new Error(`Port ${lease.port} is still occupied after stopping managed OpenCode`);
+    // A server closes its port before it finishes shutting down. Its database and sessions are
+    // free only once the process itself is gone.
+    const waitUntilStopped = async () => {
+      const deadline = Date.now() + PROCESS_STOP_TIMEOUT_MS;
+      for (;;) {
+        if (!(await stillOwned()) && (await this.isRegisteredProcessRetired(lease))) return true;
+        if (Date.now() >= deadline) return false;
+        await delay(100);
       }
+    };
+    if (!(await waitUntilStopped())) {
+      const notStopped = () =>
+        new Error(
+          `OpenCode PID ${lease.pid} on port ${lease.port} is still running after it was stopped`
+        );
+      if (process.platform === 'win32') throw notStopped();
       // Revalidate immediately before escalating so a reused PID is never signalled.
-      if (await stillOwned()) {
-        try {
-          process.kill(lease.pid, 'SIGKILL');
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException)?.code !== 'ESRCH') throw err;
-        }
+      const birthIdentity = await readProcessBirthIdentity(lease.pid, this.linuxProcRoot);
+      if (
+        !birthIdentity ||
+        !matchesBirthIdentity(lease.birthIdentity, birthIdentity, lease.createdAt)
+      )
+        throw notStopped();
+      try {
+        process.kill(lease.pid, 'SIGKILL');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ESRCH') throw err;
       }
-      if (await stillOwned()) {
-        throw new Error(`Port ${lease.port} is still occupied after stopping managed OpenCode`);
-      }
+      if (!(await waitUntilStopped())) throw notStopped();
     }
 
     await this.clearManagedServerOwnership(lease.owner, lease.host);
@@ -3405,8 +3953,17 @@ export class OpenCodeProcess {
     const executable = windowsIdentity
       ? windowsIdentity.executable
       : await readProcessExecutable(lease.pid, this.linuxProcRoot);
-    if (!executable)
-      throw new Error(`Cannot verify executable identity for managed OpenCode PID ${lease.pid}`);
+    // The listener can exit between these reads. That is an answer, not a failed inspection.
+    const exited = {
+      matches: false as const,
+      reason: `PID ${lease.pid} on port ${lease.port} exited during inspection.`,
+    };
+    if (!executable) {
+      if (!isProcessAlive(lease.pid)) return exited;
+      throw new RetryableStartupError(
+        `Cannot verify executable identity for managed OpenCode PID ${lease.pid}`
+      );
+    }
     if (!(await this.matchesExecutableIdentity(lease.executable, executable))) {
       return {
         matches: false,
@@ -3416,8 +3973,12 @@ export class OpenCodeProcess {
     const birthIdentity = windowsIdentity
       ? windowsIdentity.birthIdentity
       : await readProcessBirthIdentity(lease.pid, this.linuxProcRoot);
-    if (!birthIdentity)
-      throw new Error(`Cannot verify process start identity for managed OpenCode PID ${lease.pid}`);
+    if (!birthIdentity) {
+      if (!isProcessAlive(lease.pid)) return exited;
+      throw new RetryableStartupError(
+        `Cannot verify process start identity for managed OpenCode PID ${lease.pid}`
+      );
+    }
     if (!matchesBirthIdentity(lease.birthIdentity, birthIdentity, lease.createdAt))
       return {
         matches: false,
@@ -3427,7 +3988,9 @@ export class OpenCodeProcess {
   }
 
   private async readOwnershipHostIdentity() {
-    const hostBirthIdentity = await readProcessBirthIdentity(process.pid, this.linuxProcRoot);
+    // This process's own birth never changes, and contended claims are polled.
+    this.hostBirthIdentity ??= await readProcessBirthIdentity(process.pid, this.linuxProcRoot);
+    const { hostBirthIdentity } = this;
     return hostBirthIdentity ? { hostPid: process.pid, hostBirthIdentity } : {};
   }
 
@@ -3655,7 +4218,13 @@ export class OpenCodeProcess {
 
   private async writeOwnershipFile(
     path: string,
-    value: ManagedServerOwnershipLease | InjectedConfigOwner | ManagedConnectionRecord
+    value:
+      | ManagedServerOwnershipLease
+      | ManagedServerOwnershipClaim
+      | InjectedConfigOwner
+      | ManagedConnectionRecord
+      | LaunchFailureRecord
+      | Pick<LaunchFailureRecord, 'at'>
   ) {
     await this.ensureOwnershipDirectory();
     const temporaryPath = `${path}.${this.hostOwner}.${randomBytes(8).toString('hex')}.tmp`;
@@ -3688,25 +4257,28 @@ export class OpenCodeProcess {
   private async acquireOwnershipClaim(
     knownHostIdentity?: Pick<ManagedServerOwnershipLease, 'hostPid' | 'hostBirthIdentity'>
   ): Promise<ManagedServerOwnershipClaimHandle | null> {
+    return (await this.tryOwnershipClaim(knownHostIdentity)).claim;
+  }
+
+  private async tryOwnershipClaim(
+    knownHostIdentity?: Pick<ManagedServerOwnershipLease, 'hostPid' | 'hostBirthIdentity'>
+  ): Promise<{ claim: ManagedServerOwnershipClaimHandle | null; error?: Error }> {
     await this.ensureOwnershipDirectory();
     const path = `${this.ownershipLeasePath}.claim`;
+    // Read the identity first: a claim must not stay empty while a slow inspection runs.
+    const hostIdentity = knownHostIdentity ?? (await this.readOwnershipHostIdentity());
     for (let attempt = 0; attempt < 2; attempt += 1) {
       let handle: Awaited<ReturnType<typeof openFile>>;
       try {
         handle = await openFile(path, 'wx', 0o600);
       } catch (err) {
-        if (
-          attempt > 0 ||
-          (err as NodeJS.ErrnoException)?.code !== 'EEXIST' ||
-          !(await this.removeStaleOwnershipClaim(path))
-        ) {
-          return null;
-        }
+        if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST')
+          return { claim: null, error: err instanceof Error ? err : new Error(String(err)) };
+        if (attempt > 0 || !(await this.removeStaleOwnershipClaim(path))) return { claim: null };
         continue;
       }
 
       try {
-        const hostIdentity = knownHostIdentity ?? (await this.readOwnershipHostIdentity());
         const claim: ManagedServerOwnershipClaim = {
           version: 1,
           host: this.hostOwner,
@@ -3717,23 +4289,35 @@ export class OpenCodeProcess {
           claim.hostBirthIdentity = hostIdentity.hostBirthIdentity;
         }
         await handle.writeFile(`${JSON.stringify(claim)}\n`, { encoding: 'utf-8' });
-        return { path, handle, claim };
+        const held = { path, handle, claim };
+        this.activeClaims.add(held);
+        return { claim: held };
       } catch (err) {
         await handle.close().catch(() => {});
         await rm(path, { force: true }).catch(() => {});
         throw err;
       }
     }
-    return null;
+    return { claim: null };
   }
 
   private async removeStaleOwnershipClaim(path: string): Promise<boolean> {
     await this.validateOwnershipRecord(path);
-    const claim = await readJsonFile(path, parseManagedServerOwnershipClaim);
+    const readClaim = () => readFile(path, 'utf-8').catch(() => null);
+    const observed = await readClaim();
+    let claim: ManagedServerOwnershipClaim | null = null;
+    try {
+      claim = observed === null ? null : parseManagedServerOwnershipClaim(JSON.parse(observed));
+    } catch {
+      // An empty or damaged claim is judged by its age below.
+    }
 
     if (claim) {
-      if (claim.host === this.hostOwner) return false;
-      if (isProcessAlive(claim.hostPid)) {
+      if (claim.host === this.hostOwner) {
+        // A failed release leaves this window's own claim behind with nobody using it.
+        for (const held of this.activeClaims)
+          if (isSameOwnershipClaim(claim, held.claim)) return false;
+      } else if (isProcessAlive(claim.hostPid)) {
         if (claim.hostBirthIdentity) {
           const birthIdentity = await readProcessBirthIdentity(claim.hostPid, this.linuxProcRoot);
           if (
@@ -3755,30 +4339,108 @@ export class OpenCodeProcess {
       }
     }
 
+    // Several windows can judge the same claim stale. Only the holder of this lock may stop its
+    // orphan and delete it, so a slower window cannot act on the claim that replaced it.
+    if (observed === null) return true;
+    const release = await this.acquireReclaimLock(path, observed);
+    if (!release) return false;
     try {
+      const current = await readClaim();
+      if (current === null) return true;
+      if (current !== observed) return false;
+      if (claim && !(await this.stopOrphanedLaunch(claim))) return false;
+      if ((await readClaim()) !== observed) return false;
       await rm(path);
       logger.info('Removed stale OpenCode server ownership claim');
       return true;
     } catch (err) {
       return (err as NodeJS.ErrnoException)?.code === 'ENOENT';
+    } finally {
+      await release();
     }
+  }
+
+  /**
+   * The lock names the exact claim it may reclaim, and a dead holder is succeeded by a new
+   * name instead of being deleted. So no window can remove a lock that another one just took,
+   * and a live holder keeps its lock however long it is suspended.
+   */
+  private async acquireReclaimLock(
+    path: string,
+    observed: string
+  ): Promise<(() => Promise<void>) | null> {
+    const holder: ManagedServerOwnershipClaim = {
+      version: 1,
+      host: this.hostOwner,
+      hostPid: process.pid,
+      createdAt: Date.now(),
+    };
+    const { hostBirthIdentity } = await this.readOwnershipHostIdentity();
+    if (hostBirthIdentity) holder.hostBirthIdentity = hostBirthIdentity;
+    const prefix = `${path}.reclaim-${createHash('sha256').update(observed).digest('hex').slice(0, 16)}`;
+    const locks: string[] = [];
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      const lock = `${prefix}-${attempt}`;
+      locks.push(lock);
+      try {
+        await writeFile(lock, `${JSON.stringify(holder)}\n`, { flag: 'wx', mode: 0o600 });
+        this.activeReclaimLocks.add(lock);
+      } catch (error) {
+        if (asRecord(error)?.code !== 'EEXIST') return null;
+        if (await this.isReclaimLockHeld(lock)) return null;
+        continue;
+      }
+      return async () => {
+        // Locks for a claim that is gone protect nothing. Otherwise later windows still
+        // need the dead ones in their place to agree on the next name.
+        const finished = (await readFile(path, 'utf-8').catch(() => null)) !== observed;
+        this.activeReclaimLocks.delete(lock);
+        for (const name of finished ? locks.toReversed() : [lock]) await removeOwnershipFile(name);
+      };
+    }
+    return null;
+  }
+
+  private async isReclaimLockHeld(lock: string): Promise<boolean> {
+    const holder = await readJsonFile(lock, parseManagedServerOwnershipClaim);
+    if (!holder) {
+      // Its writer died between creating and filling it, or is doing so right now.
+      const age = await readStat(lock).then(
+        ({ mtimeMs }) => Date.now() - mtimeMs,
+        () => 0
+      );
+      return age <= RECLAIM_LOCK_STALE_AGE_MS;
+    }
+    // A failed release leaves this window's own lock behind with nobody using it.
+    if (holder.host === this.hostOwner) return this.activeReclaimLocks.has(lock);
+    if (!isProcessAlive(holder.hostPid)) return false;
+    const birthIdentity = await readProcessBirthIdentity(holder.hostPid, this.linuxProcRoot);
+    return (
+      !birthIdentity ||
+      !holder.hostBirthIdentity ||
+      matchesBirthIdentity(holder.hostBirthIdentity, birthIdentity, holder.createdAt)
+    );
   }
 
   private async releaseOwnershipClaim(claim: ManagedServerOwnershipClaimHandle) {
     await claim.handle.close().catch(() => {});
-    try {
-      const current = parseManagedServerOwnershipClaim(
-        JSON.parse(await readFile(claim.path, 'utf-8'))
-      );
-      if (
-        current?.host === claim.claim.host &&
-        current.hostPid === claim.claim.hostPid &&
-        current.hostBirthIdentity === claim.claim.hostBirthIdentity &&
-        current.createdAt === claim.claim.createdAt
-      ) {
+    this.activeClaims.delete(claim);
+    // No other window reclaims the claim of a live host, so one failed unlink, which
+    // Windows reports while a scanner has the file open, would block every later start.
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      try {
+        const current = parseManagedServerOwnershipClaim(
+          JSON.parse(await readFile(claim.path, 'utf-8'))
+        );
+        if (!current || !isSameOwnershipClaim(current, claim.claim)) return;
         await rm(claim.path, { force: true });
+        return;
+      } catch (err) {
+        if (!isTransientWindowsFileError(err)) return;
+        await delay(25 * (attempt + 1));
       }
-    } catch {}
+    }
+    logger.warn('Could not remove the OpenCode server ownership claim');
   }
 
   private async claimAvailableOwnershipLease(

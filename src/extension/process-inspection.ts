@@ -111,7 +111,7 @@ export async function inspectLocalServerAccount(port: number): Promise<LocalServ
   }
 }
 
-function isLoopbackPortRefusing(port: number): Promise<boolean> {
+export function isLoopbackPortRefusing(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = connect({ host: '127.0.0.1', port });
     const finish = (refused: boolean) => {
@@ -464,6 +464,10 @@ async function findListeningPidsOnce(port: number, procRoot: string): Promise<nu
       ['-NoProfile', '-Command', script],
       WINDOWS_PROCESS_INSPECTION_TIMEOUT_MS
     );
+    if (result.timedOut)
+      throw new ProcessInspectionTimeoutError(
+        `Cannot inspect the listener on port ${port}: ${result.stderr}. Retry when local process inspection recovers; the server was left untouched.`
+      );
     if (result.code !== 0) {
       throw new Error(
         `Cannot inspect the listener on port ${port}: Windows PowerShell failed (${result.stderr.trim() || `exit code ${String(result.code)}`})`
@@ -782,6 +786,12 @@ export async function isProcessOrDescendant(pid: number, ancestorPid: number, pr
   return false;
 }
 
+/** Milliseconds since the Unix epoch, from the .NET ticks of a Windows birth identity. */
+export function readWindowsBirthTime(birthIdentity: string): number | undefined {
+  const ticks = /^win32:(\d+)$/.exec(birthIdentity)?.[1];
+  return ticks ? Number((BigInt(ticks) - 621_355_968_000_000_000n) / 10_000n) : undefined;
+}
+
 export async function readProcessGroupId(pid: number) {
   if (process.platform === 'win32') return null;
   const value = (await runProcess('ps', ['-p', String(pid), '-o', 'pgid='])).stdout.trim();
@@ -804,7 +814,9 @@ export function signalProcessGroup(processGroupId: number, signal: NodeJS.Signal
     process.kill(-processGroupId, signal);
   } catch (err) {
     // SAFETY: Node.js process errors expose their errno name as an optional code field.
-    if ((err as NodeJS.ErrnoException)?.code !== 'ESRCH') throw err;
+    const code = (err as NodeJS.ErrnoException)?.code;
+    // macOS reports EPERM, not ESRCH, for a group whose last members are exiting.
+    if (code !== 'ESRCH' && !(code === 'EPERM' && process.platform === 'darwin')) throw err;
   }
 }
 

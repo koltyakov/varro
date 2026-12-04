@@ -3,7 +3,7 @@ import {
   isPermissionRejectedToolError,
 } from '../../shared/error-classification';
 import type { AssistantMessage, MessageEntry, Part } from '../types';
-import { hasExpandableReasoningContent, isFileEditPart, isFileReadPart } from './part-utils';
+import { isFileEditPart, isFileReadPart } from './part-utils';
 import { getToolFileChanges } from './tool-file-change';
 import { getToolKind, isApplyPatchTool } from './tool-normalization';
 
@@ -139,13 +139,8 @@ export function shouldCompactAssistantActivityPart(
   ) {
     return false;
   }
-  if (
-    part.type === 'reasoning' &&
-    options.keepReasoningInline &&
-    hasExpandableReasoningContent(part.text)
-  ) {
-    return false;
-  }
+  // Moving a thought out of its row, even one with only a title, would shift the transcript.
+  if (part.type === 'reasoning' && options.keepReasoningInline) return false;
   return !isAssistantEditActivityPart(part) || !options.keepEditInline;
 }
 

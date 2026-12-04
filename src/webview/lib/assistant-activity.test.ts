@@ -223,16 +223,19 @@ describe('assistant activity summaries', () => {
     ).toBe(true);
   });
 
-  it('keeps subject-only active reasoning in compact activity', () => {
-    const thought = { ...reasoning('reasoning-1', 2), text: '**Planning**' };
+  it.each([undefined, 2])(
+    'keeps subject-only reasoning inline when configured (end: %s)',
+    (end) => {
+      const thought = { ...reasoning('reasoning-1', end), text: '**Planning**' };
 
-    expect(
-      shouldCompactAssistantActivityPart(thought, {
-        keepEditInline: false,
-        keepReasoningInline: true,
-      })
-    ).toBe(true);
-  });
+      expect(
+        shouldCompactAssistantActivityPart(thought, {
+          keepEditInline: false,
+          keepReasoningInline: true,
+        })
+      ).toBe(false);
+    }
+  );
 
   it('keeps active apply_patch calls outside compact activity', () => {
     const patch: ToolPart = {

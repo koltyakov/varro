@@ -1,7 +1,17 @@
 // Multi-window recovery against a real OpenCode binary. See docs/server-ownership.md#unexpected-stops.
 import { execFile, fork } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, link, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  constants,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,7 +62,10 @@ if (packTo) {
   process.stdout.write(`${packTo}\n`);
   process.exit(0);
 }
-if (!binary) throw new Error('Pass --binary or set VARRO_OPENCODE_TEST_BINARY to a native OpenCode V2 executable');
+if (!binary)
+  throw new Error(
+    'Pass --binary or set VARRO_OPENCODE_TEST_BINARY to a native OpenCode V2 executable'
+  );
 
 await mkdir(output, { recursive: true });
 const suite = await realpath(await mkdtemp(path.join(output, 'server-recovery-')));
@@ -81,12 +94,20 @@ class Window {
       this.exited = true;
       for (const { reject } of this.pending.values()) reject(new Error(`${name} exited`));
     });
-    this.ready = new Promise((resolve) => {
+    this.ready = new Promise((resolve, fail) => {
+      setTimeout(() => fail(new Error(`${name} did not become ready`)), 30_000).unref();
+      this.child.once('error', fail);
+      this.child.once('exit', () => fail(new Error(`${name} exited`)));
       this.child.on('message', (message) => {
         if (message.type === 'ready') resolve();
         else if (message.type === 'status') {
           this.statuses.push({ at: message.at, ...message.status });
-          world.record(name, message.status.state, message.status.message);
+          world.record(
+            name,
+            message.status.state,
+            message.status.message,
+            message.status.detail?.kind
+          );
         } else if (message.type === 'notification') {
           this.notifications.push(message);
           world.record(name, `notification:${message.level}`, message.message);
@@ -103,12 +124,24 @@ class Window {
     });
   }
 
-  async call(operation, value) {
+  async call(operation, value, timeoutMs = 120_000) {
     await this.ready;
     const id = ++this.nextId;
-    const result = new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+    let timer;
+    const result = new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      timer = setTimeout(
+        () => reject(new Error(`${this.name} did not answer ${operation} in ${timeoutMs}ms`)),
+        timeoutMs
+      );
+    });
     this.child.send({ id, operation, value });
-    return result;
+    try {
+      return await result;
+    } finally {
+      clearTimeout(timer);
+      this.pending.delete(id);
+    }
   }
 
   get status() {
@@ -133,7 +166,17 @@ class World {
     world.name = name;
     world.root = path.join(suite, name);
     const directory = (value) => path.join(world.root, value);
-    for (const value of ['home', 'data', 'state', 'cache', 'config', 'tmp', 'bin', 'workspace', 'local'])
+    for (const value of [
+      'home',
+      'data',
+      'state',
+      'cache',
+      'config',
+      'tmp',
+      'bin',
+      'workspace',
+      'local',
+    ])
       await mkdir(directory(value), { recursive: true, mode: 0o700 });
     await execute('git', ['init', '--quiet'], { cwd: directory('workspace') });
     await writeFile(
@@ -141,10 +184,10 @@ class World {
       JSON.stringify({ enabled_providers: [] })
     );
     world.binary = directory(`bin/oc-recovery${windows ? '.exe' : ''}`);
-    await link(await realpath(binary), world.binary).catch(async () => {
-      await copyFile(binary, world.binary);
-      if (!windows) await chmod(world.binary, 0o755);
-    });
+    // Never hard-link it. macOS can report any of a file's links as the executable of every
+    // process that runs it, including a production server on this machine.
+    await copyFile(await realpath(binary), world.binary, constants.COPYFILE_FICLONE);
+    if (!windows) await chmod(world.binary, 0o755);
     const fault = path.join(here, 'fault.mjs');
     world.command = directory(`bin/opencode2${windows ? '.cmd' : ''}`);
     await writeFile(
@@ -156,7 +199,8 @@ class World {
     if (!windows) await chmod(world.command, 0o755);
     const environment = Object.fromEntries(
       Object.entries(process.env).filter(
-        ([key]) => !/^(?:OPENCODE|VARRO|XDG)_|_API_KEY$|_TOKEN$|^(?:AWS|AZURE|GOOGLE|ANTHROPIC)_/i.test(key)
+        ([key]) =>
+          !/^(?:OPENCODE|VARRO|XDG)_|_API_KEY$|_TOKEN$|^(?:AWS|AZURE|GOOGLE|ANTHROPIC)_/i.test(key)
       )
     );
     world.env = {
@@ -179,13 +223,16 @@ class World {
       VARRO_RECOVERY_ROOT: world.root,
       VARRO_RECOVERY_COMMAND: world.command,
       VARRO_RECOVERY_SETTINGS: JSON.stringify(options.settings ?? {}),
-      ...(options.port ? { VARRO_RECOVERY_PORT: String(options.port) } : {}),
     };
+    if (options.port) world.env.VARRO_RECOVERY_PORT = String(options.port);
     return world;
   }
 
-  record(window, state, message) {
-    this.timeline.push({ at: Date.now() - this.started, window, state, ...(message ? { message } : {}) });
+  record(window, state, message, kind) {
+    const entry = { at: Date.now() - this.started, window, state };
+    if (message) entry.message = message;
+    if (kind) entry.kind = kind;
+    this.timeline.push(entry);
   }
 
   open(count = 1) {
@@ -201,13 +248,16 @@ class World {
     return this.windows.filter((window) => !window.exited);
   }
 
-  /** Starts windows the way visible chat views do: one start, then continuous requests. */
-  async show(list) {
+  /**
+   * Starts windows the way visible chat views do: one start, then continuous requests. An idle
+   * window sends no requests, so only its own recovery can reconnect it.
+   */
+  async show(list, { idle = false } = {}) {
     await Promise.all(
       list.map(async (window) => {
         await window.ready;
         void window.call('start').catch(() => {});
-        await window.call('poll', true);
+        if (!idle) await window.call('poll', true);
       })
     );
   }
@@ -218,7 +268,12 @@ class World {
 
   async launches() {
     const text = await readFile(path.join(this.root, 'launches.jsonl'), 'utf8').catch(() => '');
-    return text.trim() ? text.trim().split('\n').map((line) => JSON.parse(line)) : [];
+    return text.trim()
+      ? text
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line))
+      : [];
   }
 
   get leasePath() {
@@ -229,41 +284,71 @@ class World {
     return JSON.parse(await readFile(this.leasePath, 'utf8'));
   }
 
-  /** Every process started from this world's private binary or directory. */
+  /**
+   * Processes whose own executable or script lies in this world's random directory. A path in
+   * some other process's arguments, such as a viewer of these files, never qualifies.
+   */
   async processes() {
+    const inside = (value) => value?.startsWith(`${this.root}${path.sep}`) ?? false;
     if (windows) {
-      const script = `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${path.basename(suite)}*${this.name}*' } | Select-Object ProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress`;
-      const { stdout } = await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]);
+      const script =
+        "Get-CimInstance Win32_Process | Select-Object ProcessId,ExecutablePath,CommandLine,@{n='Birth';e={$_.CreationDate.Ticks}} | ConvertTo-Json -Compress";
+      const { stdout } = await execute(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        { maxBuffer: 64 * 1024 * 1024 }
+      );
       return [JSON.parse(stdout.trim() || '[]')]
         .flat()
-        .filter((entry) => !/powershell/i.test(entry.ExecutablePath ?? ''))
-        .map((entry) => ({ pid: entry.ProcessId, command: entry.CommandLine ?? '' }));
+        .filter(
+          ({ ExecutablePath, CommandLine }) =>
+            inside(ExecutablePath) ||
+            (/\\cmd\.exe$/i.test(ExecutablePath ?? '') &&
+              CommandLine?.includes(`/c ""${this.command}" `))
+        )
+        .map(({ ProcessId, CommandLine, Birth }) => ({
+          pid: ProcessId,
+          birth: String(Birth),
+          command: CommandLine ?? '',
+        }));
     }
-    const { stdout } = await execute('ps', ['-axo', 'pid=,command='], { maxBuffer: 16 * 1024 * 1024 });
+    const { stdout } = await execute('ps', ['-axo', 'pid=,lstart=,command='], {
+      maxBuffer: 16 * 1024 * 1024,
+      env: { ...process.env, LC_ALL: 'C' },
+    });
     return stdout
       .split('\n')
-      .map((line) => /^\s*(\d+)\s+(.*)$/.exec(line))
-      .filter((match) => match?.[2].includes(`${this.root}${path.sep}`))
-      .map((match) => ({ pid: Number(match[1]), command: match[2] }));
+      .map((line) => /^\s*(\d+)\s+(\S+\s+\S+\s+\d+\s+[\d:]+\s+\d+)\s+(.*)$/.exec(line))
+      .filter((match) => inside(match?.[3].replace(/^\/bin\/sh /, '')))
+      .map((match) => ({ pid: Number(match[1]), birth: match[2], command: match[3] }));
   }
 
   async servers() {
     return (await this.processes()).filter(
       // Windows quotes each argument, and its cmd.exe wrapper names the script instead.
-      ({ command }) => command.includes(path.basename(this.binary)) && /\s"?serve"?(?:\s|$)/.test(command)
+      ({ command }) =>
+        command.includes(path.basename(this.binary)) && /\s"?serve"?(?:\s|$)/.test(command)
     );
   }
 
-  async killServer(signal = 'SIGKILL') {
-    const servers = await this.servers();
-    this.record('server', `signal:${signal}`, servers.map(({ pid }) => pid).join(','));
-    for (const { pid } of servers) {
+  /** Signals only processes that still match after the caller selected them. */
+  async signal(selected, signal) {
+    const current = new Map((await this.processes()).map((entry) => [entry.pid, entry]));
+    for (const { pid, birth, command } of selected) {
+      const entry = current.get(pid);
+      if (entry?.command !== command || entry.birth !== birth) continue;
       try {
         process.kill(pid, signal);
       } catch (error) {
         if (error.code !== 'ESRCH') throw error;
       }
     }
+  }
+
+  async killServer(signal = 'SIGKILL') {
+    const servers = await this.servers();
+    this.record('server', `signal:${signal}`, servers.map(({ pid }) => pid).join(','));
+    await this.signal(servers, signal);
     return servers;
   }
 
@@ -291,21 +376,38 @@ class World {
         ({ status, requests }) =>
           status.state === 'running' &&
           status.eventStream === 'healthy' &&
-          (!since || requests.findLast((request) => request.ok)?.at > since)
+          (!since || !requests.length || requests.findLast((request) => request.ok)?.at > since)
       )
     );
     const infos = await Promise.all(this.live.map((window) => window.call('info')));
     if (new Set(infos.map(({ url }) => url)).size !== 1)
       throw new Error(`Windows use different servers: ${JSON.stringify(infos)}`);
     const servers = await this.servers();
-    if (servers.length !== 1) throw new Error(`Expected one server, found ${JSON.stringify(servers)}`);
+    if (servers.length !== 1)
+      throw new Error(`Expected one server, found ${JSON.stringify(servers)}`);
+    // A window that still shows an earlier connection reports the process it was admitted to.
+    const stale = infos.filter(({ pid }) => pid !== null && pid !== servers[0].pid);
+    if (stale.length) throw new Error(`Windows report an earlier server: ${JSON.stringify(infos)}`);
     const owners = infos.filter(({ ownership }) => ownership === 'current-host');
-    if (owners.length > 1) throw new Error(`Several windows own the server: ${JSON.stringify(infos)}`);
+    if (owners.length > 1)
+      throw new Error(`Several windows own the server: ${JSON.stringify(infos)}`);
     return { url: infos[0].url, pid: servers[0].pid, owners: owners.length };
   }
 
+  async ownerAndFollower() {
+    const infos = await Promise.all(
+      this.live.map(async (window) => ({ window, info: await window.call('info') }))
+    );
+    const owner = infos.find(({ info }) => info.ownership === 'current-host')?.window;
+    return { owner, follower: infos.find(({ window }) => window !== owner).window };
+  }
+
   errorsSince(at = 0) {
-    return this.timeline.filter((entry) => entry.at >= at && (entry.state === 'error' || entry.state.startsWith('notification')));
+    return this.timeline.filter(
+      (entry) =>
+        entry.at >= at &&
+        (entry.state === 'error' || /^notification:(?:error|warning|input)$/.test(entry.state))
+    );
   }
 
   elapsed() {
@@ -318,13 +420,7 @@ class World {
     const deadline = Date.now() + 15_000;
     let remaining = await this.processes();
     while (remaining.length && Date.now() < deadline) {
-      for (const { pid } of remaining) {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {
-          // It exited between the inventory and the signal.
-        }
-      }
+      await this.signal(remaining, 'SIGKILL');
       await sleep(300);
       remaining = await this.processes();
     }
@@ -334,7 +430,9 @@ class World {
         {
           timeline: this.timeline,
           launches: await this.launches(),
-          unhandled: this.windows.flatMap(({ name, unhandled }) => unhandled.map((message) => [name, message])),
+          unhandled: this.windows.flatMap(({ name, unhandled }) =>
+            unhandled.map((message) => [name, message])
+          ),
           failedRequests: this.windows.map(({ name, requests }) => [
             name,
             requests.filter(({ ok }) => !ok).map(({ at, message }) => [at - this.started, message]),
@@ -345,9 +443,15 @@ class World {
         2
       )
     );
-    if (remaining.length) throw new Error(`Fixture processes survived cleanup: ${JSON.stringify(remaining)}`);
+    if (remaining.length)
+      throw new Error(`Fixture processes survived cleanup: ${JSON.stringify(remaining)}`);
     for (const directory of ['bin', 'data', 'cache', 'home', 'tmp'])
-      await rm(path.join(this.root, directory), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
+      await rm(path.join(this.root, directory), {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 200,
+      }).catch(() => {});
   }
 }
 
@@ -365,16 +469,20 @@ async function heals(world, fault, { timeoutMs = 60_000, allowErrors = false } =
   const result = await world.converged(timeoutMs, since + 1500);
   const errors = world.errorsSince(at);
   if (!allowErrors)
-    expect(errors.length === 0, `The user saw errors during automatic recovery: ${JSON.stringify(errors)}`);
+    expect(
+      errors.length === 0,
+      `The user saw errors during automatic recovery: ${JSON.stringify(errors)}`
+    );
   return { ...result, healedMs: world.elapsed() - at };
 }
 
 async function started(name, count, options) {
   const world = await World.create(name, options);
-  return { world, run: async () => {
-    await world.show(world.open(count));
+  const run = async () => {
+    await world.show(world.open(count), options);
     return world.converged();
-  } };
+  };
+  return { world, run };
 }
 
 function occupy(port) {
@@ -405,7 +513,10 @@ const scenarios = {
       body: async () => {
         await world.show(world.open(6));
         const result = await world.converged();
-        expect((await world.launches()).length === 1, 'Racing windows launched more than one server');
+        expect(
+          (await world.launches()).length === 1,
+          'Racing windows launched more than one server'
+        );
         expect(world.errorsSince().length === 0, `Errors: ${JSON.stringify(world.errorsSince())}`);
         return result;
       },
@@ -417,7 +528,9 @@ const scenarios = {
     expect((await world.launches()).length === 2, 'Recovery launched more than one replacement');
     return result;
   }),
-  'server-terminated-gracefully': simple(3, async (world) => heals(world, () => world.killServer('SIGTERM'))),
+  'server-terminated-gracefully': simple(3, async (world) =>
+    heals(world, () => world.killServer('SIGTERM'))
+  ),
   'server-killed-repeatedly': simple(3, async (world) => {
     const healed = [];
     for (let round = 0; round < 3; round += 1)
@@ -433,16 +546,14 @@ const scenarios = {
     return { healed };
   }),
   'owner-window-killed': simple(4, async (world, before) => {
-    const infos = await Promise.all(world.live.map(async (window) => ({ window, info: await window.call('info') })));
-    const owner = infos.find(({ info }) => info.ownership === 'current-host').window;
+    const { owner } = await world.ownerAndFollower();
     const result = await heals(world, () => owner.kill());
     expect(result.pid === before.pid, 'A closed window must not take the shared server with it');
     const after = await heals(world, () => world.killServer());
     return { afterServerKill: after.healedMs };
   }),
   'owner-window-and-server-killed-together': simple(4, async (world) => {
-    const infos = await Promise.all(world.live.map(async (window) => ({ window, info: await window.call('info') })));
-    const owner = infos.find(({ info }) => info.ownership === 'current-host').window;
+    const { owner } = await world.ownerAndFollower();
     return heals(world, () => Promise.all([owner.kill(), world.killServer()]));
   }),
   'owner-window-closed-then-server-killed': simple(3, async (world) => {
@@ -473,7 +584,11 @@ const scenarios = {
         await world.fault({ mode: 'slow', ms: 6000, count: 1 });
         const [first] = world.open(1);
         await world.show([first]);
-        await world.until('the first launch', 15_000, async () => (await world.launches()).length === 1);
+        await world.until(
+          'the first launch',
+          15_000,
+          async () => (await world.launches()).length === 1
+        );
         await world.show(world.open(3));
         await sleep(1500);
         await first.kill();
@@ -494,9 +609,15 @@ const scenarios = {
       const launches = await world.launches();
       return launches.length === 2 && launches;
     });
-    const starting = world.live.filter(({ status }) => status.state === 'starting' && !status.waitingForWindow);
+    const starting = world.live.filter(
+      ({ status }) => status.state === 'starting' && !status.waitingForWindow
+    );
     const launcher = await world.until('the launching window', 5000, async () =>
-      world.live.find(({ logs }) => logs.findLast((line) => /Starting OpenCode server|stopped unexpectedly/.test(line))?.includes('Starting OpenCode server'))
+      world.live.find(({ logs }) =>
+        logs
+          .findLast((line) => /Starting OpenCode server|stopped unexpectedly/.test(line))
+          ?.includes('Starting OpenCode server')
+      )
     );
     await launcher.kill();
     await world.converged(90_000);
@@ -518,7 +639,10 @@ const scenarios = {
         expect((await world.launches()).length === 1, 'A slow start was launched again');
         expect(world.errorsSince().length === 0, `Errors: ${JSON.stringify(world.errorsSince())}`);
         expect(
-          world.timeline.length && world.windows.some(({ statuses }) => statuses.some((status) => status.waitingForWindow)),
+          world.timeline.length &&
+            world.windows.some(({ statuses }) =>
+              statuses.some((status) => status.waitingForWindow)
+            ),
           'Waiting windows did not say why they wait'
         );
         return { ...result, readyMs: world.elapsed() };
@@ -557,51 +681,139 @@ const scenarios = {
     await world.fault({ mode: 'crash', count: 2 });
     return heals(world, () => world.killServer());
   }),
-  'persistent-crash-explains-opencode': simple(3, async (world) => {
-    await world.fault({ mode: 'crash', count: -1, stderr: 'fatal: database disk image is malformed\n', code: 70 });
+  'persistent-crash-explains-opencode': simple(4, async (world) => {
+    await world.fault({
+      mode: 'crash',
+      count: -1,
+      stderr: 'fatal: database disk image is malformed\n',
+      code: 70,
+    });
     const at = world.elapsed();
     await world.killServer();
-    await world.until('every window to explain the failure', 120_000, () =>
+    await world.until('every window to explain the failure', 60_000, () =>
       world.live.every(({ status }) => status.state === 'error')
     );
     const reportedMs = world.elapsed() - at;
-    const messages = [...new Set(world.live.map(({ status }) => status.message))];
-    for (const message of messages) {
-      expect(/OpenCode/.test(message), `The message does not name OpenCode: ${message}`);
-      expect(/database disk image is malformed/.test(message), `The message hides the reason: ${message}`);
+    const explained = world.live.map(({ status }) => status);
+    for (const { message, detail } of explained) {
+      expect(/database disk image is malformed/.test(message), `No reason: ${message}`);
+      expect(
+        detail?.retrying && detail.kind.startsWith('server-'),
+        `Not attributed: ${JSON.stringify(detail)}`
+      );
     }
     const launched = (await world.launches()).length;
+    // One original launch and one shared set of restarts, however many windows are open.
+    expect(launched <= 5, `The windows launched a failing OpenCode ${launched} times`);
+    const flickers = world.timeline.length;
     await sleep(15_000);
-    const extra = (await world.launches()).length - launched;
-    // The fault is repaired outside Varro; one window restarts and the others follow.
+    expect((await world.launches()).length === launched, 'Requests renewed the crash loop');
+    expect(world.timeline.length === flickers, 'The explanation did not stay on screen');
+    // The fault is repaired outside Varro. Nobody presses Restart.
     await world.fault(null);
+    const repaired = world.elapsed();
+    const result = await world.converged(120_000);
+    const states = new Set(world.timeline.slice(flickers).map(({ state }) => state));
+    states.delete('error');
+    expect([...states].join() === 'running', `Healing was visible as ${[...states].join()}`);
+    return {
+      ...result,
+      reportedMs,
+      launched,
+      healedAfterRepairMs: world.elapsed() - repaired,
+      messages: [...new Set(explained.map(({ message }) => message))],
+    };
+  }),
+  'persistent-crash-user-restart': simple(4, async (world) => {
+    await world.fault({ mode: 'crash', count: -1 });
+    await world.killServer();
+    await world.until('every window to explain the failure', 60_000, () =>
+      world.live.every(({ status }) => status.state === 'error')
+    );
+    await world.fault(null);
+    const at = world.elapsed();
     await world.live[0].call('restart');
+    const result = await world.converged(30_000);
+    return { ...result, healedMs: world.elapsed() - at };
+  }),
+  'broken-from-the-start': async (name) => {
+    const world = await World.create(name);
+    return {
+      world,
+      body: async () => {
+        await world.fault({ mode: 'crash', count: -1, stderr: 'fatal: config is broken\n' });
+        await world.show(world.open(5));
+        await world.until('every window to explain the failure', 60_000, () =>
+          world.live.every(({ status }) => status.state === 'error')
+        );
+        const launched = (await world.launches()).length;
+        expect(launched <= 4, `Launched ${launched} times`);
+        for (const { status } of world.live)
+          expect(/config is broken/.test(status.message), status.message);
+        await world.fault(null);
+        return { launched, ...(await world.converged(120_000)) };
+      },
+    };
+  },
+  'idle-windows-recover': simple(
+    4,
+    async (world) => {
+      const healed = [];
+      for (let round = 0; round < 2; round += 1)
+        healed.push((await heals(world, () => world.killServer())).healedMs);
+      return { healed };
+    },
+    { idle: true }
+  ),
+  'restart-from-a-window-that-did-not-launch': simple(
+    4,
+    async (world, before) => {
+      const { follower } = await world.ownerAndFollower();
+      const first = await heals(world, () => follower.call('restart'));
+      expect(first.pid !== before.pid, 'The server was not restarted');
+      const second = await heals(world, () => world.killServer());
+      return { restartedMs: first.healedMs, killedMs: second.healedMs };
+    },
+    { idle: true }
+  ),
+  'new-window-while-server-hangs': simple(2, async (world, before) => {
+    const servers = await world.killServer('SIGSTOP');
+    const [late] = world.open(1);
+    await world.show([late]);
+    await world.until(
+      'the new window to explain the hang',
+      60_000,
+      () => late.status.state === 'error'
+    );
+    const { message, detail } = late.status;
+    expect(detail?.kind === 'server-unresponsive', `${message} ${JSON.stringify(detail)}`);
+    await world.signal(servers, 'SIGCONT');
     const result = await world.converged(60_000);
-    return { ...result, reportedMs, launched, launchesWhileFailed: extra, messages };
+    expect(result.pid === before.pid, 'A hung server was replaced without the user');
+    return { ...result, message };
   }),
   'hung-server-resumes': simple(3, async (world, before) => {
     const servers = await world.killServer('SIGSTOP');
     await sleep(20_000);
-    for (const { pid } of servers) process.kill(pid, 'SIGCONT');
+    await world.signal(servers, 'SIGCONT');
     const result = await world.converged(90_000, Date.now());
     expect(result.pid === before.pid, 'A busy server was replaced');
     expect(world.errorsSince().length === 0, `Errors: ${JSON.stringify(world.errorsSince())}`);
     return result;
   }),
-  'user-restarts-from-two-windows-at-once': simple(4, async (world) => {
-    const outcomes = [];
-    const result = await heals(
-      world,
-      async () => {
-        outcomes.push(
-          ...(await Promise.allSettled(world.live.slice(0, 2).map((window) => window.call('restart'))))
-        );
-      },
-      { allowErrors: true }
+  'user-restarts-from-two-windows-at-once': simple(4, async (world, before) => {
+    let outcomes = [];
+    const result = await heals(world, async () => {
+      outcomes = await Promise.allSettled(
+        world.live.slice(0, 2).map((window) => window.call('restart'))
+      );
+    });
+    expect(result.pid !== before.pid, 'The server was not restarted');
+    expect(
+      outcomes.every(({ status }) => status === 'fulfilled'),
+      `A restart failed: ${outcomes.map(({ reason }) => reason?.message)}`
     );
-    const errors = world.errorsSince();
-    expect(errors.length === 0, `Errors: ${JSON.stringify(errors)}`);
-    return { ...result, outcomes: outcomes.map(({ status, reason }) => reason?.message ?? status) };
+    return result;
   }),
   'user-restart-is-followed': simple(4, async (world, before) => {
     const result = await heals(world, () => world.windows[0].call('restart'));
@@ -616,7 +828,12 @@ const scenarios = {
         world.live.every(({ status }) => status.state === 'error')
       );
       for (const { status } of world.live)
-        expect(/OpenCode server stopped unexpectedly.*Automatic restart is turned off/.test(status.message), status.message);
+        expect(
+          /OpenCode server stopped unexpectedly.*Automatic restart is turned off/.test(
+            status.message
+          ),
+          status.message
+        );
       await sleep(8000);
       expect((await world.servers()).length === 0, 'A server was relaunched despite the setting');
       await world.live[1].call('restart');
@@ -633,12 +850,20 @@ const scenarios = {
         await run();
         await world.killServer();
         const blocker = await world.until('the port to be free', 5000, () => occupy(port));
-        await world.until('an explanation', 60_000, () => world.live.every(({ status }) => status.state === 'error'));
-        const messages = [...new Set(world.live.map(({ status }) => status.message))];
-        await new Promise((resolve) => blocker.close(resolve));
-        await world.live[0].call('restart');
-        const result = await world.converged(60_000);
-        return { ...result, messages };
+        let messages;
+        try {
+          await world.until('an explanation', 60_000, () =>
+            world.live.every(({ status }) => status.state === 'error')
+          );
+          messages = [...new Set(world.live.map(({ status }) => status.message))];
+          for (const message of messages)
+            expect(/Port \d+ is already in use/.test(message), message);
+        } finally {
+          await new Promise((resolve) => blocker.close(resolve));
+        }
+        const freed = world.elapsed();
+        const result = await world.converged(120_000);
+        return { ...result, messages, healedMs: world.elapsed() - freed };
       },
     };
   },
@@ -663,12 +888,21 @@ const scenarios = {
     const actions = [];
     const deadline = Date.now() + 120_000;
     while (Date.now() < deadline) {
-      const action = ['kill-server', 'kill-window', 'open-window', 'close-window', 'restart', 'crash-start', 'slow-start'][random(7)];
+      const action = [
+        'kill-server',
+        'kill-window',
+        'open-window',
+        'close-window',
+        'restart',
+        'crash-start',
+        'slow-start',
+      ][random(7)];
       const window = world.live[random(Math.max(1, world.live.length))];
       actions.push([world.elapsed(), action]);
       if (action === 'kill-server') await world.killServer();
       else if (action === 'kill-window' && world.live.length > 2) await window.kill();
-      else if (action === 'close-window' && world.live.length > 2) await window.call('exit').catch(() => {});
+      else if (action === 'close-window' && world.live.length > 2)
+        await window.call('exit').catch(() => {});
       else if (action === 'open-window' && world.live.length < 7) await world.show(world.open(1));
       else if (action === 'restart') void window.call('restart').catch(() => {});
       else if (action === 'crash-start') await world.fault({ mode: 'crash', count: 1 });
@@ -679,15 +913,32 @@ const scenarios = {
     const at = world.elapsed();
     const result = await world.converged(120_000, Date.now());
     const errors = world.errorsSince();
-    return { seed, actions: actions.length, settledMs: world.elapsed() - at, ...result, errors };
+    // Faults can follow each other faster than the restart budget recovers. Giving up is then
+    // correct, as long as the explanation names OpenCode and the windows healed afterwards.
+    const misleading = errors.filter(({ kind }) => !kind?.startsWith('server-'));
+    expect(misleading.length === 0, `Seed ${seed}: ${JSON.stringify(misleading)}`);
+    return {
+      seed,
+      actions: actions.length,
+      settledMs: world.elapsed() - at,
+      explained: errors.length,
+      ...result,
+    };
   }),
 };
-const unsupported = windows ? ['hung-server-resumes', 'server-terminated-gracefully'] : [];
+// Windows has neither stop signals nor a graceful external termination.
+const unsupported = windows
+  ? ['hung-server-resumes', 'new-window-while-server-hangs', 'server-terminated-gracefully']
+  : [];
 
-const names = requested.length ? requested : Object.keys(scenarios).filter((name) => !unsupported.includes(name));
+const names = requested.length
+  ? requested
+  : Object.keys(scenarios).filter((name) => !unsupported.includes(name));
 const results = [];
 const version = (await execute(binary, ['--version'])).stdout.trim();
-process.stdout.write(`${os.type()} ${os.release()} ${os.arch()} node ${process.version} ${version}\n${suite}\n`);
+process.stdout.write(
+  `${os.type()} ${os.release()} ${os.arch()} node ${process.version} ${version}\n${suite}\n`
+);
 for (const name of names) {
   if (!scenarios[name]) throw new Error(`Unknown scenario: ${name}`);
   const began = Date.now();
@@ -711,6 +962,9 @@ for (const name of names) {
   outcome.seconds = Math.round((Date.now() - began) / 1000);
   results.push(outcome);
   process.stdout.write(`${outcome.ok ? 'PASS' : 'FAIL'} ${JSON.stringify(outcome)}\n`);
-  await writeFile(path.join(suite, 'results.json'), JSON.stringify({ platform: process.platform, arch: os.arch(), version, seed, results }, null, 2));
+  await writeFile(
+    path.join(suite, 'results.json'),
+    JSON.stringify({ platform: process.platform, arch: os.arch(), version, seed, results }, null, 2)
+  );
 }
 process.exitCode = results.every(({ ok }) => ok) ? 0 : 1;

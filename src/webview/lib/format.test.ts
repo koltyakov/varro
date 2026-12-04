@@ -438,6 +438,34 @@ describe('format helpers', () => {
     );
   });
 
+  it.each([
+    { allModel: 16, sonnet: 10, fable: 24 },
+    { allModel: 76, sonnet: 60, fable: 54 },
+  ])('orders scoped weekly limits after the all-model limit at any usage: %o', (used) => {
+    const window = (id: string, percent: number): ProviderLimitWindow => ({
+      id,
+      label: id,
+      unit: 'unknown',
+      remaining: 100 - percent,
+      limit: 100,
+      resetAt: null,
+      percent,
+    });
+    const limit = availableLimit([
+      window('seven_day_sonnet', used.sonnet),
+      window('seven_day_fable', used.fable),
+      window('seven_day', used.allModel),
+      window('five_hour', 40),
+    ]);
+
+    expect(getOrderedProviderLimitWindows(limit).map((item) => item.id)).toEqual([
+      'five_hour',
+      'seven_day',
+      'seven_day_sonnet',
+      'seven_day_fable',
+    ]);
+  });
+
   it('orders Ollama Cloud session before weekly and includes both compact badges', () => {
     const limit = availableLimit([
       {

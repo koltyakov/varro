@@ -1,6 +1,7 @@
 import { isAbortedToolError } from '../../shared/error-classification';
 import type { Part, ToolPart } from '../types';
 import { getToolFileChange, getToolReadPath } from './tool-file-change';
+import { isReasoningPartVisible } from './reasoning-content';
 import { showThinking } from './state';
 import {
   getToolKind,
@@ -13,24 +14,8 @@ export function isWorkspaceDirectoryText(text: string) {
   return text.startsWith('[Working directory:');
 }
 
-export function hasVisibleReasoningContent(text: string) {
-  return text.replace(/<!--[\s\S]*?-->/g, '').trim().length > 0;
-}
-
-export function hasExpandableReasoningContent(text: string) {
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  let firstContentLine = 0;
-  while (firstContentLine < lines.length && !lines[firstContentLine]!.trim()) {
-    firstContentLine += 1;
-  }
-
-  const hasSubject = /^\*\*(.+?)\*\*$/.test(lines[firstContentLine]?.trim() ?? '');
-  const body = hasSubject ? lines.slice(firstContentLine + 1).join('\n') : text;
-  return hasVisibleReasoningContent(body);
-}
-
 export function shouldShowAssistantPartInHighlightedCard(part: Part) {
-  if (part.type === 'reasoning') return hasVisibleReasoningContent(part.text);
+  if (part.type === 'reasoning') return isReasoningPartVisible(part);
   if (part.type === 'text') {
     return part.text.trim().length > 0 && !isWorkspaceDirectoryText(part.text);
   }
@@ -94,7 +79,7 @@ export function shouldShowAssistantPartInline(part: Part, respectThinkingToggle 
     case 'text':
       return part.text.trim().length > 0;
     case 'reasoning':
-      return respectThinkingToggle ? showThinking() && hasVisibleReasoningContent(part.text) : true;
+      return respectThinkingToggle ? showThinking() && isReasoningPartVisible(part) : true;
     case 'agent':
     case 'retry':
     case 'compaction':

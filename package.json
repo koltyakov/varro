@@ -576,7 +576,7 @@
             "order": 4,
             "type": "boolean",
             "default": false,
-            "description": "Expand the model's thinking while it reasons. It collapses again when the turn finishes."
+            "description": "Expand the model's thinking while it reasons and keep it open until the next prompt."
           },
           "varro.chat.remoteImages": {
             "order": 5,

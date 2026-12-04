@@ -15,7 +15,7 @@ vi.mock('./error-hub', () => ({ errorHub: mocks.errorHub }));
 vi.mock('./logger', () => ({ logger: mocks.logger }));
 
 import type { RecycleBinEntry, ServerEvent, ServerStatus } from '../shared/protocol';
-import { AutomaticRestartDisabledError } from './server-crash';
+import { OpenCodeDownError } from './server-crash';
 import { SidebarProviderRuntime } from './sidebar-provider-runtime';
 
 const RUNNING_STATUS: ServerStatus = { state: 'running', url: 'http://127.0.0.1:4096' };
@@ -165,10 +165,21 @@ describe('SidebarProviderRuntime', () => {
 
   it('leaves a crash with automatic restart off to the chat view', async () => {
     const { runtime } = createRuntime({
-      start: () => Promise.reject(new AutomaticRestartDisabledError('OpenCode stopped')),
+      start: () => Promise.reject(new OpenCodeDownError('OpenCode stopped')),
     });
 
     await expect(runtime.ensureServerStarted()).rejects.toThrow('OpenCode stopped');
+
+    expect(mocks.errorHub.report).not.toHaveBeenCalled();
+    expect(mocks.logger.error).not.toHaveBeenCalled();
+  });
+
+  it('does not report a start that a closing window cancelled', async () => {
+    const { runtime } = createRuntime({
+      start: () => Promise.reject(new Error('Server start was cancelled')),
+    });
+
+    await expect(runtime.ensureServerStarted()).rejects.toThrow('cancelled');
 
     expect(mocks.errorHub.report).not.toHaveBeenCalled();
     expect(mocks.logger.error).not.toHaveBeenCalled();

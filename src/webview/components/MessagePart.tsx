@@ -1,4 +1,13 @@
-import { createEffect, Show, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
+import {
+  createEffect,
+  Show,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onSettled,
+  untrack,
+} from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { ariaBoolean } from '../lib/aria';
 import { getMessageById, state, showThinking } from '../lib/state';
 import { formatAgentLabel, formatModelName, formatVariantLabel } from '../lib/format';
@@ -19,8 +28,13 @@ import { ToolCall } from './ToolCall';
 import { formatDisplayPath } from '../lib/path-display';
 import { modelSupportsReasoning } from '../lib/model-capabilities';
 import { parseUsageLimitNotice, shouldDisplayUsageLimitNotice } from '../lib/usage-limit';
-import { hasVisibleReasoningContent } from '../lib/part-utils';
-import { getMessageBlockExpanded, setMessageBlockExpanded } from '../lib/tool-call-expansion-state';
+import { hasVisibleReasoningContent } from '../lib/reasoning-content';
+import {
+  getMessageBlockExpanded,
+  getMessageBlockHeight,
+  setMessageBlockExpanded,
+  setMessageBlockHeight,
+} from '../lib/tool-call-expansion-state';
 import { AgentChip } from './message/AgentChip';
 import { InlineMessageImage } from './InlineMessageImage';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -28,6 +42,7 @@ import { lightBulbIcon, navArrowRightIcon } from '../lib/ui-icons';
 import { UiIcon } from './UiIcon';
 import { FormattedModelName } from './chat-input/ToolbarPickers';
 import { createDeferredPart, deferredFilePath } from '../lib/deferred-content';
+import { BottomFollowMotion, getDistanceFromBottom } from './message-list/scrolling';
 
 export function MessagePart(props: {
   part: Part;
@@ -47,21 +62,26 @@ export function MessagePart(props: {
     () => !!props.messageInfo?.time.completed && !props.streaming
   );
 
+  const isReasoning = createMemo(() => p().type === 'reasoning');
+
   const render = () => {
+    if (isReasoning()) {
+      return (
+        <Show when={showThinking()}>
+          <ReasoningBlock
+            // SAFETY: This branch only renders reasoning parts. Read the current snapshot so
+            // updates keep the block, and the reader's scroll position, mounted.
+            part={p() as ReasoningPart}
+            messageInfo={props.messageInfo}
+            streamedText={props.streamedText}
+            streaming={props.streaming}
+            expandedByDefault={props.expandReasoning}
+          />
+        </Show>
+      );
+    }
     const part = p();
     switch (part.type) {
-      case 'reasoning':
-        return (
-          <Show when={showThinking()}>
-            <ReasoningBlock
-              part={part}
-              messageInfo={props.messageInfo}
-              streamedText={props.streamedText}
-              streaming={props.streaming}
-              expandedByDefault={props.expandReasoning}
-            />
-          </Show>
-        );
       case 'agent':
         return <AgentChip part={part} />;
       case 'patch':
@@ -148,39 +168,39 @@ function ReasoningBlock(props: {
   streaming?: boolean;
   expandedByDefault?: boolean;
 }) {
-  const scrollBottomThreshold = 8;
-  const streamingScrollSpeed = 42;
   const expansionKey = () =>
     `reasoning\u0000${props.part.sessionID}\u0000${props.part.messageID}\u0000${props.part.id}`;
   const isStreaming = () => !!props.streaming || props.part.time.end === undefined;
+  // An interrupted block never receives an end time, but its finished message cannot stream.
+  const isLive = () =>
+    !!props.streaming || (isStreaming() && props.messageInfo?.time.completed === undefined);
   const isAutoExpansionRequested = () => !!props.expandedByDefault && isStreaming();
-  // Baselines only: the effects below track key, streaming and auto-expansion changes against them.
-  const initial = untrack(() => ({
-    expansionKey: expansionKey(),
-    streaming: isStreaming(),
-    autoExpansion: isAutoExpansionRequested(),
-  }));
-  let currentExpansionKey = initial.expansionKey;
-  let contentElement: HTMLDivElement | undefined;
-  let autoFollow = true;
-  let wasExpanded = false;
-  let wasStreaming = initial.streaming;
-  let wasAutoExpansionRequested = initial.autoExpansion;
-  let followFrameRequest = 0;
-  let previousFollowTime: number | null = null;
-  let lastAutoScrollTop: number | null = null;
-  const [expanded, setExpanded] = createSignal(
-    initial.autoExpansion || (getMessageBlockExpanded(initial.expansionKey) ?? false)
+  const initialExpanded = untrack(
+    () => getMessageBlockExpanded(expansionKey()) ?? isAutoExpansionRequested()
   );
+  let currentExpansionKey = untrack(expansionKey);
+  const [expanded, setExpanded] = createSignal(initialExpanded);
   const detail = createDeferredPart(() => props.part, expanded);
+  // A history refresh replaces finished thinking with a bounded summary. Keep the text an open
+  // block already shows until its details load: swapping in a loading label changes the block's
+  // height and moves the whole transcript at the start of the next step.
+  const shownText = createMemo<{ key: string; text: string } | undefined>((previous) => {
+    if (!expanded()) return undefined;
+    const key = expansionKey();
+    if (!props.part.deferred) return { key, text: props.streamedText ?? props.part.text };
+    return previous?.key === key ? previous : undefined;
+  });
   const reasoningText = createMemo(() =>
-    detail.part() !== props.part ? detail.part().text : (props.streamedText ?? props.part.text)
+    detail.part() !== props.part
+      ? detail.part().text
+      : (shownText()?.text ?? props.streamedText ?? props.part.text)
   );
   const subjectLabel = createMemo(() => getReasoningSubject(reasoningText()));
   const reasoningBody = createMemo(() => splitReasoningText(reasoningText()).body);
   const reasoningDescription = createMemo(() => reasoningBody().replace(/\s+/g, ' ').trim());
   const bodyText = createMemo(() => (expanded() ? reasoningBody() : ''));
-  const hasBody = () => !!props.part.deferred || hasVisibleReasoningContent(reasoningBody());
+  const hasBody = () =>
+    !!props.part.deferred || hasVisibleReasoningContent(reasoningBody(), isStreaming());
   const detailLabel = () => getReasoningDetailLabel(props.messageInfo);
   const headerLabel = () =>
     formatReasoningHeader(
@@ -188,130 +208,23 @@ function ReasoningBlock(props: {
     );
   const durationLabel = () => formatReasoningDuration(props.part.time);
 
-  createEffect(
-    () => {
-      const nextExpansionKey = expansionKey();
-      return nextExpansionKey === currentExpansionKey
-        ? null
-        : { nextExpansionKey, autoExpansion: isAutoExpansionRequested() };
-    },
-    (change) => {
-      if (!change) return;
-      const { nextExpansionKey, autoExpansion } = change;
-      currentExpansionKey = nextExpansionKey;
-      wasExpanded = false;
-      autoFollow = true;
-      wasAutoExpansionRequested = autoExpansion;
-      setExpanded(autoExpansion || (getMessageBlockExpanded(nextExpansionKey) ?? false));
-    }
-  );
+  createEffect(expansionKey, (key) => {
+    if (key === currentExpansionKey) return;
+    currentExpansionKey = key;
+    setExpanded(getMessageBlockExpanded(key) ?? false);
+  });
 
-  createEffect(isAutoExpansionRequested, (autoExpansionRequested) => {
-    if (autoExpansionRequested && !wasAutoExpansionRequested) {
+  // Record an automatic expansion like a click, so the block stays open when its thought finishes
+  // and after a remount. Collapsing it would either jump the transcript or leave blank space below.
+  // A block the reader has already toggled keeps their choice.
+  createEffect(
+    () => (isAutoExpansionRequested() ? expansionKey() : null),
+    (key) => {
+      if (key === null || getMessageBlockExpanded(key) !== undefined) return;
+      setMessageBlockExpanded(key, true);
       setExpanded(true);
-    } else if (!autoExpansionRequested && wasAutoExpansionRequested) {
-      setExpanded(getMessageBlockExpanded(currentExpansionKey) ?? false);
-    }
-    wasAutoExpansionRequested = autoExpansionRequested;
-  });
-
-  const updateOverflowFades = () => {
-    const element = contentElement;
-    if (!element) return;
-    const maxScrollTop = element.scrollHeight - element.clientHeight;
-    element.classList.toggle('has-more-above', element.scrollTop > 1);
-    element.classList.toggle('has-more-below', element.scrollTop < maxScrollTop - 1);
-  };
-
-  const stopStreamingFollow = () => {
-    if (followFrameRequest) cancelAnimationFrame(followFrameRequest);
-    followFrameRequest = 0;
-    previousFollowTime = null;
-  };
-
-  const followStreamingBottom = () => {
-    if (followFrameRequest) return;
-    const advance = (time: number) => {
-      followFrameRequest = 0;
-      const element = contentElement;
-      if (!autoFollow || !isStreaming() || !element?.isConnected) {
-        previousFollowTime = null;
-        updateOverflowFades();
-        return;
-      }
-
-      const maxScrollTop = Math.max(0, element.scrollHeight - element.clientHeight);
-      if (element.scrollTop >= maxScrollTop - 1) {
-        previousFollowTime = null;
-        updateOverflowFades();
-        return;
-      }
-
-      const elapsed = previousFollowTime === null ? 16 : Math.min(50, time - previousFollowTime);
-      const nextScrollTop = Math.min(
-        maxScrollTop,
-        element.scrollTop + (streamingScrollSpeed * elapsed) / 1000
-      );
-      previousFollowTime = time;
-      lastAutoScrollTop = nextScrollTop;
-      element.scrollTop = nextScrollTop;
-      updateOverflowFades();
-      followFrameRequest = requestAnimationFrame(advance);
-    };
-    followFrameRequest = requestAnimationFrame(advance);
-  };
-
-  onCleanup(() => {
-    stopStreamingFollow();
-  });
-
-  createEffect(
-    () => ({ nextExpanded: expanded(), nextStreaming: isStreaming(), body: reasoningBody() }),
-    ({ nextExpanded, nextStreaming }) => {
-      if (!nextExpanded || !contentElement) {
-        stopStreamingFollow();
-        wasExpanded = nextExpanded;
-        wasStreaming = nextStreaming;
-        return;
-      }
-
-      if (!wasExpanded) {
-        autoFollow = nextStreaming;
-        contentElement.scrollTop = 0;
-        updateOverflowFades();
-        if (nextStreaming) followStreamingBottom();
-      } else if (wasStreaming && !nextStreaming) {
-        stopStreamingFollow();
-        if (autoFollow) contentElement.scrollTop = 0;
-        autoFollow = false;
-        updateOverflowFades();
-      } else if (nextStreaming && autoFollow) {
-        followStreamingBottom();
-        requestAnimationFrame(updateOverflowFades);
-      } else {
-        requestAnimationFrame(updateOverflowFades);
-      }
-
-      wasExpanded = nextExpanded;
-      wasStreaming = nextStreaming;
     }
   );
-
-  const handleContentScroll = () => {
-    if (!contentElement) return;
-    updateOverflowFades();
-    if (!isStreaming()) return;
-    if (lastAutoScrollTop !== null && Math.abs(contentElement.scrollTop - lastAutoScrollTop) <= 1) {
-      lastAutoScrollTop = null;
-      return;
-    }
-    lastAutoScrollTop = null;
-    const distanceFromBottom =
-      contentElement.scrollHeight - contentElement.clientHeight - contentElement.scrollTop;
-    autoFollow = distanceFromBottom <= scrollBottomThreshold;
-    if (autoFollow) followStreamingBottom();
-    else stopStreamingFollow();
-  };
 
   const toggleExpanded = () => {
     const nextExpanded = !expanded();
@@ -353,37 +266,205 @@ function ReasoningBlock(props: {
           />
         </Show>
       </button>
-      <Show when={expanded() && hasBody()}>
-        <div
-          class="thinking-content"
-          ref={(element) => (contentElement = element)}
-          onScroll={handleContentScroll}
+      <Show when={expanded() && hasBody() && expansionKey()} keyed>
+        <ReasoningViewport
+          live={isLive()}
+          heightKey={expansionKey()}
+          loading={!shownText() && detail.loading()}
         >
-          <div class="thinking-item">
-            <Show when={detail.loading()}>
-              <span role="status">Loading thinking…</span>
-            </Show>
-            <Show when={detail.error()}>
-              <div role="alert">
-                {detail.error()}{' '}
-                <button type="button" onClick={detail.retry}>
-                  Retry
-                </button>
-              </div>
-            </Show>
-            <Show when={!detail.loading() && !detail.error()}>
-              <MarkdownRenderer
-                sessionID={props.part.sessionID}
-                directory={props.messageInfo?.path.cwd}
-                content={bodyText()}
-                cacheByContent={!isStreaming()}
-                forceStreaming={isStreaming()}
-                class="thinking-text"
-              />
-            </Show>
-          </div>
-        </div>
+          <Show when={!shownText() && detail.loading()}>
+            <span role="status">Loading thinking…</span>
+          </Show>
+          <Show when={!!shownText() || (!detail.loading() && !detail.error())}>
+            <MarkdownRenderer
+              sessionID={props.part.sessionID}
+              directory={props.messageInfo?.path.cwd}
+              content={bodyText()}
+              cacheByContent={!isStreaming()}
+              forceStreaming={isStreaming()}
+              class="thinking-text"
+            />
+          </Show>
+          <Show when={detail.error()}>
+            <div role="alert">
+              {detail.error()}{' '}
+              <button type="button" onClick={detail.retry}>
+                Retry
+              </button>
+            </div>
+          </Show>
+        </ReasoningViewport>
       </Show>
+    </div>
+  );
+}
+
+// Slightly over one line, so a line arriving mid-gesture does not prevent reattachment.
+const REASONING_REATTACH_THRESHOLD_PX = 24;
+const REASONING_FOLLOW_MAX_LAG_PX = 64;
+
+/**
+ * Scrolls expanded reasoning like the transcript. A live block opens at its latest line and
+ * follows it until the reader scrolls up; scrolling back to the bottom resumes following.
+ * A finished block opens at the top.
+ */
+function ReasoningViewport(props: {
+  live: boolean;
+  heightKey: string;
+  loading: boolean;
+  children: JSX.Element;
+}) {
+  let viewport: HTMLDivElement | undefined;
+  let content: HTMLDivElement | undefined;
+  const motion = new BottomFollowMotion();
+  let wasLive = untrack(() => props.live);
+  let following = wasLive;
+  let followFrame = 0;
+  let previousFrameTime: number | null = null;
+  let observedTop = 0;
+  let observedBottom = 0;
+  let observedWidth = 0;
+
+  // A remounted block reloads its text. Hold its last height, or it shrinks and grows on screen.
+  const reservedHeight = () => {
+    const height = props.loading ? getMessageBlockHeight(props.heightKey) : undefined;
+    return height === undefined ? undefined : `${height}px`;
+  };
+
+  const recordPosition = (element: HTMLDivElement) => {
+    observedTop = element.scrollTop;
+    observedBottom = Math.max(0, element.scrollHeight - element.clientHeight);
+    element.classList.toggle('has-more-above', observedTop > 1);
+    element.classList.toggle('has-more-below', observedTop < observedBottom - 1);
+  };
+
+  const cancelFollowFrame = () => {
+    if (followFrame) cancelAnimationFrame(followFrame);
+    followFrame = 0;
+    previousFrameTime = null;
+    motion.reset();
+  };
+
+  const jumpToLatest = (element: HTMLDivElement) => {
+    cancelFollowFrame();
+    element.scrollTop = Math.max(0, element.scrollHeight - element.clientHeight);
+    recordPosition(element);
+  };
+
+  const advanceFollow = (time: number) => {
+    followFrame = 0;
+    if (!following || !viewport?.isConnected) return;
+    const target = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+    const elapsed = previousFrameTime === null ? 16 : time - previousFrameTime;
+    const next = motion.next(viewport.scrollTop, target, elapsed, REASONING_FOLLOW_MAX_LAG_PX);
+    previousFrameTime = time;
+    viewport.scrollTop = next;
+    recordPosition(viewport);
+    if (next < target) followFrame = requestAnimationFrame(advanceFollow);
+    else previousFrameTime = null;
+  };
+
+  const followLatest = (element: HTMLDivElement) => {
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) jumpToLatest(element);
+    else if (!followFrame) followFrame = requestAnimationFrame(advanceFollow);
+  };
+
+  const detach = () => {
+    following = false;
+    cancelFollowFrame();
+  };
+
+  const resumeFollow = (element: HTMLDivElement) => {
+    following = true;
+    followLatest(element);
+  };
+
+  const handleResize = () => {
+    if (!viewport?.isConnected) return;
+    // The outer width excludes the scrollbar, which appears as the text first overflows.
+    const reflowed = viewport.offsetWidth !== observedWidth;
+    observedWidth = viewport.offsetWidth;
+    if (!props.loading) setMessageBlockHeight(props.heightKey, viewport.offsetHeight);
+    if (following && reflowed) {
+      jumpToLatest(viewport);
+      return;
+    }
+    recordPosition(viewport);
+    if (following) followLatest(viewport);
+  };
+
+  const handleScroll = () => {
+    if (!viewport) return;
+    const previousTop = observedTop;
+    const previousBottom = observedBottom;
+    recordPosition(viewport);
+    if (!props.live) return;
+    // Follow writes are already recorded. Shrinking content clamps the position without input.
+    if (observedTop < previousTop - 0.5 && observedBottom >= previousBottom) detach();
+    else if (
+      !following &&
+      observedTop > previousTop + 0.5 &&
+      observedBottom - observedTop <= REASONING_REATTACH_THRESHOLD_PX
+    )
+      resumeFollow(viewport);
+  };
+
+  const handleWheel = (event: WheelEvent) => {
+    if (!viewport || !props.live || event.ctrlKey) return;
+    // Release before the next follow frame can compete with the gesture's first step.
+    if (event.deltaY < 0 && viewport.scrollTop > 0) detach();
+    // At the physical bottom the browser has no movement to report.
+    else if (event.deltaY > 0 && !following && getDistanceFromBottom(viewport) <= 1)
+      resumeFollow(viewport);
+  };
+
+  onSettled(() => {
+    if (!viewport || !content) return undefined;
+    observedWidth = viewport.offsetWidth;
+    if (following) jumpToLatest(viewport);
+    else recordPosition(viewport);
+    if (globalThis.ResizeObserver === undefined) return undefined;
+    const observer = new ResizeObserver(handleResize);
+    observer.observe(viewport);
+    observer.observe(content);
+    return () => observer.disconnect();
+  });
+
+  createEffect(
+    () => props.live,
+    (live) => {
+      if (live === wasLive || !viewport) return;
+      wasLive = live;
+      if (live) {
+        if (getDistanceFromBottom(viewport) <= REASONING_REATTACH_THRESHOLD_PX)
+          resumeFollow(viewport);
+        return;
+      }
+      if (!following) return;
+      detach();
+      viewport.scrollTop = 0;
+      recordPosition(viewport);
+    }
+  );
+
+  onCleanup(() => {
+    cancelFollowFrame();
+    // A closed block must not keep its rendered Markdown alive.
+    viewport = undefined;
+    content = undefined;
+  });
+
+  return (
+    <div
+      class="thinking-content"
+      ref={(element) => (viewport = element)}
+      style={{ 'min-height': reservedHeight() }}
+      onScroll={handleScroll}
+      onWheel={handleWheel}
+    >
+      <div class="thinking-item" ref={(element) => (content = element)}>
+        {props.children}
+      </div>
     </div>
   );
 }
