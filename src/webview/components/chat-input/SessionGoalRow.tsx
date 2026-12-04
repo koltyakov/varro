@@ -113,9 +113,9 @@ export function SessionGoalRow(props: {
 
   const measureObjective = (element: HTMLElement) => {
     const label = element.querySelector<HTMLElement>('.chat-queue-label');
-    setObjectiveClipped(
-      !!label && (label.scrollWidth > label.clientWidth || label.scrollHeight > label.clientHeight)
-    );
+    // The label is a single line. Its scroll height also exceeds its tight line box when the
+    // font is taller than 1.2em, as Linux UI fonts are, so only the width shows clipping.
+    setObjectiveClipped(!!label && label.scrollWidth > label.clientWidth);
   };
 
   return (

@@ -490,6 +490,42 @@ describe('MessageList prompt numbers', () => {
     expect(labels()).toEqual(allLabels);
   });
 
+  it('stages, clears and commits a rewind between the copied messages of a fork', () => {
+    const history = [
+      { info: userMessage('msg_0a_9'), parts: [textPart('p9', 'Kept prompt')] },
+      { info: assistantMessage('msg_0a_10'), parts: [textPart('p10', 'Kept answer')] },
+      { info: userMessage('msg_0a_20'), parts: [textPart('p20', 'Rewound prompt')] },
+      { info: assistantMessage('msg_0a_100'), parts: [textPart('p100', 'Rewound answer')] },
+      { info: userMessage('msg_0b'), parts: [textPart('p0b', 'Rewound new prompt')] },
+    ];
+    const shown = () =>
+      history
+        .map(({ info }) => info.id)
+        .filter((id) => container?.querySelector(`[data-msg-id="${id}"]`));
+    setState(storePath('activeSessionId', 'session-1'));
+    setSessions([session('session-1')]);
+    replaceMessages(history);
+    flushSolid();
+    mountList();
+    expect(shown()).toEqual(history.map(({ info }) => info.id));
+
+    const staged = session('session-1', { revert: { messageID: 'msg_0a_20' } });
+    setSessions([staged]);
+    flushSolid();
+    expect(shown()).toEqual(['msg_0a_9', 'msg_0a_10']);
+
+    setSessions([session('session-1')]);
+    flushSolid();
+    expect(shown()).toEqual(history.map(({ info }) => info.id));
+
+    setSessions([staged]);
+    flushSolid();
+    replaceMessages(history.slice(0, 2));
+    setSessions([session('session-1')]);
+    flushSolid();
+    expect(shown()).toEqual(['msg_0a_9', 'msg_0a_10']);
+  });
+
   it('shares numbers and one navigation target across consecutive user bubbles', async () => {
     setState(storePath('activeSessionId', 'session-1'));
     flushSolid();

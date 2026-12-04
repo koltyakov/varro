@@ -235,10 +235,7 @@ for (const width of [360, 1100]) {
         .toBeLessThanOrEqual(1);
       const clipped = await row
         .locator('.chat-queue-label')
-        .evaluate(
-          (label) =>
-            label.scrollWidth > label.clientWidth || label.scrollHeight > label.clientHeight
-        );
+        .evaluate((label) => label.scrollWidth > label.clientWidth);
       expect(clipped).toBe(width === 360);
       if (clipped) await expect(tooltip).toContainText(goal.objective);
       else await expect(tooltip).not.toContainText(goal.objective);

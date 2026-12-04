@@ -1,3 +1,4 @@
+import { isMessageAtOrAfter } from '../../../shared/message-order';
 import { state } from '../../lib/state';
 import { collectSessionTreeIds } from '../../lib/session-tree-index';
 import { shouldShowAssistantPartInline } from '../../lib/part-utils';
@@ -37,7 +38,7 @@ export function getRenderedMessages(
  * own clients, show only messages ordered before the boundary.
  */
 export function isMessageBehindStagedRevert(messageID: string, boundary: string | undefined) {
-  return boundary !== undefined && messageID >= boundary;
+  return boundary !== undefined && isMessageAtOrAfter(messageID, boundary);
 }
 
 function getStagedRevertBoundaries(

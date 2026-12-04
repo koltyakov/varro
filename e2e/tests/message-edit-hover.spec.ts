@@ -194,14 +194,30 @@ test('keeps inline edit controls clear of the preceding sticky prompt', async ({
   const list = page.locator('.interactive-list');
   await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
   await list.hover();
-  await page.mouse.wheel(0, -1500);
   const sticky = page.locator('[data-sticky-msg-id]');
-  // A fixed delta can stop with the next prompt inside the sticky collision zone, which
-  // correctly hides the preview. Nudge upward until a prompt is pinned.
-  await expect(async () => {
-    if (!(await sticky.isVisible())) await page.mouse.wheel(0, -120);
-    await expect(sticky).toBeVisible({ timeout: 500 });
-  }).toPass({ timeout: 10_000 });
+  // Wait out each wheel: a preview seen while one is still applied can be gone before the click.
+  const wheelAndSettle = async (deltaY: number) => {
+    const before = await list.evaluate((element) => element.scrollTop);
+    await page.mouse.wheel(0, deltaY);
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeLessThan(before);
+    await list.evaluate(async (element) => {
+      let top = element.scrollTop;
+      for (let stable = 0; stable < 12; stable += 1) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        if (element.scrollTop === top) continue;
+        top = element.scrollTop;
+        stable = -1;
+      }
+    });
+  };
+  await wheelAndSettle(-1500);
+  // Row heights depend on the native font, so the first wheel can stop with the next prompt inside
+  // the sticky collision zone, which correctly hides the preview. The steps are smaller than the
+  // range that shows it and cover more than one turn.
+  for (let step = 0; step < 10 && !(await sticky.isVisible()); step += 1) {
+    await wheelAndSettle(-40);
+  }
+  await expect(sticky).toBeVisible();
   const messageId = await sticky.getAttribute('data-sticky-msg-id');
   await sticky.click();
   const card = page.locator(`[data-msg-id="${messageId}"] .user-message-card`);

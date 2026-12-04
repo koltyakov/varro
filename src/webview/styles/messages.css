@@ -2337,6 +2337,9 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
 
   display: inline-block;
   vertical-align: baseline;
+  /* Fitting can round the artwork 1/64px smaller than its box. Centered, it then ends just above
+     the baseline and paints a whole pixel high when the baseline falls on a half pixel. */
+  object-position: center bottom;
   margin-right: 0.125em;
 }
 

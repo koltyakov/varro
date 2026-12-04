@@ -354,7 +354,8 @@ export function createSidebarProviderActions(
           payload.sessionID && payload.directory
             ? await getAuthorizedSessionDirectory(payload.sessionID, payload.directory)
             : undefined;
-        if (payload.view === 'diff' && sessionDirectory && !isAbsolute(fallbackPath)) {
+        const workspaceView = payload.view === 'workspace-diff' ? 'diff' : payload.view;
+        if (workspaceView === 'diff' && sessionDirectory && !isAbsolute(fallbackPath)) {
           fallbackPath = resolve(sessionDirectory, fallbackPath);
         }
         const status = await deps.contextProvider.openPath(fallbackPath, {
@@ -362,7 +363,7 @@ export function createSidebarProviderActions(
           endLine: payload.endLine,
           fragment: payload.fragment,
           kind: payload.kind,
-          view: payload.view,
+          view: workspaceView,
           workspaceDirectory,
           sessionDirectory,
           exact: payload.exact,

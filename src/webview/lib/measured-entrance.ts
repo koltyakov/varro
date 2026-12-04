@@ -7,6 +7,21 @@ type MeasuredEntranceOptions = {
 };
 
 const ACTIVE_CLASS = 'measured-entrance-active';
+const PENDING_ATTRIBUTE = 'data-measured-entrance-pending';
+
+/** Marks a mounting element whose entrance will start from zero height before the next paint. */
+export function markMeasuredEntrancePending(element: HTMLElement): void {
+  element.setAttribute(PENDING_ATTRIBUTE, '');
+}
+
+/** Height below `root` that layout still counts but a starting entrance is about to remove. */
+export function getPendingMeasuredEntranceHeight(root: HTMLElement): number {
+  let height = 0;
+  for (const element of root.querySelectorAll(`[${PENDING_ATTRIBUTE}]`)) {
+    height += element.getBoundingClientRect().height;
+  }
+  return height;
+}
 
 export function prepareMeasuredEntrance(
   element: HTMLElement,
@@ -20,6 +35,7 @@ export function prepareMeasuredEntrance(
   const cleanup = () => {
     if (cleanedUp) return;
     cleanedUp = true;
+    element.removeAttribute(PENDING_ATTRIBUTE);
     observer?.disconnect();
     observer = null;
     if (resizeFrame) cancelAnimationFrame(resizeFrame);
@@ -34,6 +50,7 @@ export function prepareMeasuredEntrance(
 
   queueMicrotask(() => {
     if (cleanedUp) return;
+    element.removeAttribute(PENDING_ATTRIBUTE);
     if (!element.isConnected || (options.skipWithin && element.closest(options.skipWithin))) {
       cleanedUp = true;
       return;

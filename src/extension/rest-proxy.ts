@@ -55,11 +55,21 @@ import {
 import type { LocalSessionSummaryData } from './local-session-summary';
 import { sessionSummary } from './session-summary';
 import { FOLLOWUP_USAGE_MAX_BYTES } from './followup-usage';
+import { addOwnSteps } from './session-own-steps';
 import {
   combineSessionStepFiles,
+  createStepFilesBudget,
+  isStepFilesBudgetSpent,
   readV1SessionStepRecord,
-  STEP_FILES_MAX_BYTES,
+  reserveDiscoveryBudget,
+  splitStepFilesBudget,
+  STEP_FILES_API_STOP_MS,
+  STEP_FILES_MAX_API_CHILD_ROWS,
+  STEP_FILES_MAX_API_SESSIONS,
+  STEP_FILES_SMALL_CHILD_PAGE,
   type SessionStepRecord,
+  type StepSession,
+  type StepFilesBudget,
 } from './session-step-files';
 import { logger } from './logger';
 import { diagnosticTimeline } from './diagnostics';
@@ -4278,48 +4288,215 @@ export class RestProxy {
     const local = await this.callbacks.readLocalSessionStepRecords?.(sessionID);
     if (local) {
       // Varro's hidden helper sessions are not subagents of the chat.
-      return combineSessionStepFiles(
-        sessionID,
-        local.filter((record) => record.id === sessionID || !this.isHiddenSession(record.id))
+      const visible = local.filter(
+        (record) => record.id === sessionID || !this.isHiddenSession(record.id)
       );
+      return addOwnSteps(sessionID, visible, await combineSessionStepFiles(sessionID, visible));
     }
-    const descendants = collectDescendantSessions(
-      await this.readSessionListForSummary(),
-      sessionID
+    const budget = createStepFilesBudget();
+    const discovery = reserveDiscoveryBudget(budget);
+    const stop = AbortSignal.timeout(STEP_FILES_API_STOP_MS);
+    const readSignal = signal ? AbortSignal.any([signal, stop]) : stop;
+    const unread = (id: string): SessionStepRecord => ({ id, unread: true });
+    const [root, tree] = await Promise.all([
+      readUntilStopped(stop, unread(sessionID), () =>
+        this.requestSessionStepRecord({ id: sessionID }, budget, readSignal)
+      ),
+      this.readStepFilesDescendants(sessionID, discovery, readSignal).then((found) => {
+        // Most chats have few subagents, so the root can still use the rest of this part.
+        budget.bytes += discovery.bytes;
+        return found;
+      }),
+    ]);
+    if (tree.truncated) root.truncated = true;
+    // Without the list, the root can have subagents even though it ran no shell command.
+    if (tree.unknown && !root.ranShell) delete root.ranShell;
+    // Each reader owns a share, so concurrent reads stay within one budget for the whole tree.
+    const readers = splitStepFilesBudget(
+      budget,
+      Math.min(SESSION_SUMMARY_DESCENDANT_CONCURRENCY, Math.max(1, tree.sessions.length))
     );
-    const records = await mapWithConcurrency(
-      [sessionID, ...descendants.map((session) => session.id)],
-      SESSION_SUMMARY_DESCENDANT_CONCURRENCY,
-      (id) => this.withSessionSummaryDescendantSlot(() => this.requestSessionStepRecord(id, signal))
+    const records: SessionStepRecord[] = [];
+    let next = 0;
+    await Promise.all(
+      readers.map(async (share) => {
+        while (next < tree.sessions.length) {
+          const index = next++;
+          const session = tree.sessions[index]!;
+          const record = isStepFilesBudgetSpent(share)
+            ? unread(session.id)
+            : await readUntilStopped(stop, unread(session.id), () =>
+                this.requestSessionStepRecord(session, share, readSignal)
+              );
+          records[index] = {
+            ...record,
+            parentID: session.parentID,
+            createdAt: session.createdAt,
+          };
+        }
+      })
     );
-    return combineSessionStepFiles(sessionID, records);
+    const all = [root, ...records];
+    const result = await combineSessionStepFiles(
+      sessionID,
+      all,
+      // An attach-only server keeps its snapshots elsewhere, even if this host has a similar store.
+      this.callbacks.server.isAttachOnly ? null : undefined
+    );
+    return addOwnSteps(sessionID, all, result);
+  }
+
+  /** Lists children by parent because a subagent can run in another folder than its parent. */
+  private async readStepFilesDescendants(
+    rootID: string,
+    budget: StepFilesBudget,
+    signal: AbortSignal
+  ): Promise<{ sessions: StepSession[]; truncated: boolean; unknown: boolean }> {
+    // One hanging list must not use the time for reading the subagents that were found.
+    const stop = AbortSignal.timeout(Math.max(0, Math.round(budget.deadline - Date.now())));
+    const readSignal = AbortSignal.any([signal, stop]);
+    const canPage = this.callbacks.server.apiVersion === 2;
+    const sessions: StepSession[] = [];
+    const seen = new Set([rootID]);
+    const unfinished = new Set<string>();
+    let rows = STEP_FILES_MAX_API_CHILD_ROWS;
+    let queue: Array<{ id: string; cursor?: string; limit: number }> = [
+      { id: rootID, limit: Infinity },
+    ];
+    while (queue.length > 0) {
+      const free = Math.min(STEP_FILES_MAX_API_SESSIONS - sessions.length, rows);
+      if (free <= 0 || budget.bytes <= 0 || Date.now() >= budget.deadline) break;
+      // Concurrent parents split what is left, so one with many children cannot use it all.
+      const batch = queue.splice(0, Math.min(SESSION_SUMMARY_DESCENDANT_CONCURRENCY, free));
+      const shares = splitStepFilesBudget(budget, batch.length);
+      const pages = await Promise.all(
+        batch.map((parent, index) =>
+          readUntilStopped(stop, null, () =>
+            this.requestStepFilesChildren(
+              parent.id,
+              Math.min(parent.limit, Math.floor(free / batch.length)),
+              parent.cursor,
+              shares[index]!,
+              readSignal
+            )
+          )
+        )
+      );
+      budget.bytes = shares.reduce((bytes, share) => bytes + share.bytes, 0);
+      const unfinishedParents: typeof queue = [];
+      for (const [index, page] of pages.entries()) {
+        const parent = batch[index]!;
+        if (page === 'too-large' && canPage && parent.limit > STEP_FILES_SMALL_CHILD_PAGE) {
+          unfinishedParents.push({ ...parent, limit: STEP_FILES_SMALL_CHILD_PAGE });
+          continue;
+        }
+        if (page === null || page === 'too-large') {
+          unfinished.add(parent.id);
+          continue;
+        }
+        rows -= page.data.length;
+        this.observeInternalHelperSessions(page.data);
+        for (const value of page.data) {
+          const session = parseStepSession(value);
+          // Varro's hidden helper sessions are not subagents of the chat.
+          if (!session || seen.has(session.id) || this.isHiddenSession(session.id)) continue;
+          // V1 returns all children at once.
+          if (sessions.length >= STEP_FILES_MAX_API_SESSIONS) {
+            unfinished.add(parent.id);
+            break;
+          }
+          seen.add(session.id);
+          sessions.push({ ...session, parentID: parent.id });
+          queue.push({ id: session.id, limit: Infinity });
+        }
+        if (page.nextCursor) unfinishedParents.push({ ...parent, cursor: page.nextCursor });
+      }
+      // Direct children come before their own subagents.
+      queue = [...unfinishedParents, ...queue];
+    }
+    for (const parent of queue) unfinished.add(parent.id);
+    return { sessions, truncated: unfinished.size > 0, unknown: unfinished.has(rootID) };
+  }
+
+  private async requestStepFilesChildren(
+    parentID: string,
+    limit: number,
+    cursor: string | undefined,
+    budget: StepFilesBudget,
+    signal: AbortSignal
+  ): Promise<{ data: unknown[]; nextCursor?: string } | 'too-large'> {
+    let path = `/session/${encodeURIComponent(parentID)}/children`;
+    let maxResponseBytes = budget.bytes;
+    if (this.callbacks.server.apiVersion === 2) {
+      const query = new URLSearchParams({ limit: String(limit) });
+      if (cursor) query.set('cursor', cursor);
+      path += `?${query}`;
+      // Keep enough for a smaller page when this one is too large.
+      if (limit > STEP_FILES_SMALL_CHILD_PAGE) maxResponseBytes = Math.ceil(budget.bytes / 2);
+    }
+    let response: unknown;
+    try {
+      response = await this.requestServer('GET', path, undefined, {
+        captureNextCursor: true,
+        maxResponseBytes,
+        // Annotations are added to what was received.
+        maxProjectedResponseBytes: Infinity,
+        stepFilesBudget: budget,
+        signal,
+      });
+    } catch (error) {
+      if (error instanceof OpenCodeResponseTooLargeError) return 'too-large';
+      throw error;
+    }
+    const page = asRecord(response);
+    if (!Array.isArray(page?.data)) throw new Error('Invalid OpenCode child session list');
+    return {
+      data: page.data,
+      nextCursor: typeof page.nextCursor === 'string' ? page.nextCursor : undefined,
+    };
   }
 
   private async requestSessionStepRecord(
-    id: string,
-    signal?: AbortSignal
+    session: StepSession,
+    budget: StepFilesBudget,
+    signal: AbortSignal
   ): Promise<SessionStepRecord> {
-    const path = `/session/${encodeURIComponent(id)}`;
-    if (this.callbacks.server.apiVersion === 2) {
-      return (await this.requestServer('GET', `${path}/step-files`, undefined, {
-        maxResponseBytes: STEP_FILES_MAX_BYTES,
-        signal,
-      })) as SessionStepRecord;
-    }
+    const path = `/session/${encodeURIComponent(session.id)}`;
+    const options = { stepFilesBudget: budget, signal };
+    let current: StepSession | null;
     try {
-      return readV1SessionStepRecord(
-        id,
-        await this.requestServer('GET', `${path}/message`, undefined, {
-          maxResponseBytes: SESSION_MESSAGE_FALLBACK_MAX_BYTES,
-          maxProjectedResponseBytes: SESSION_MESSAGE_RESPONSE_MAX_BYTES,
-          stripSummaryDiffs: true,
-          signal,
-        })
-      );
+      if (this.callbacks.server.apiVersion === 2) {
+        return (await this.requestServer('GET', `${path}/step-files`, undefined, {
+          ...options,
+          // The budget limits what is read; absolute paths can make the record larger than that.
+          maxProjectedResponseBytes: Infinity,
+        })) as SessionStepRecord;
+      }
+      // The child list can be older than a rewind.
+      current = parseStepSession(await this.requestServer('GET', path, undefined, options));
     } catch (error) {
       if (!(error instanceof OpenCodeResponseTooLargeError)) throw error;
-      return { id, files: [], ranShell: false, truncated: true };
+      // What is left cannot even hold the session itself.
+      return { id: session.id, unread: true };
     }
+    return readV1SessionStepRecord(
+      current ?? session,
+      async (cursor, limit, maxResponseBytes) => {
+        const query = new URLSearchParams({ limit: String(limit) });
+        if (cursor) query.set('before', cursor);
+        const response = await this.requestServer('GET', `${path}/message?${query}`, undefined, {
+          ...options,
+          captureNextCursor: true,
+          maxResponseBytes,
+        });
+        const page = asRecord(response);
+        return {
+          data: page?.data,
+          nextCursor: typeof page?.nextCursor === 'string' ? page.nextCursor : undefined,
+        };
+      },
+      budget
+    );
   }
 
   private async readSessionDiffSummary(sessionID: string): Promise<SessionDiffSummary> {
@@ -5940,6 +6117,39 @@ export class RestProxy {
     );
     return { path: fileUri.fsPath };
   }
+}
+
+/** Resolves with `fallback` once `stop` fires, even if the request does not react to its signal. */
+async function readUntilStopped<T>(
+  stop: AbortSignal,
+  fallback: T,
+  read: () => Promise<T>
+): Promise<T> {
+  if (stop.aborted) return fallback;
+  let onStop = () => {};
+  const stopped = new Promise<T>((resolve) => {
+    onStop = () => resolve(fallback);
+    stop.addEventListener('abort', onStop, { once: true });
+  });
+  try {
+    return await Promise.race([read(), stopped]);
+  } catch (error) {
+    if (stop.aborted) return fallback;
+    throw error;
+  } finally {
+    stop.removeEventListener('abort', onStop);
+  }
+}
+
+function parseStepSession(value: unknown): StepSession | null {
+  const info = asRecord(value);
+  if (typeof info?.id !== 'string') return null;
+  const session: StepSession = { id: info.id };
+  const created = asRecord(info.time)?.created;
+  const revertID = asRecord(info.revert)?.messageID;
+  if (typeof created === 'number') session.createdAt = created;
+  if (typeof revertID === 'string') session.revertID = revertID;
+  return session;
 }
 
 function collectDescendantSessions(value: unknown, rootSessionID: string) {

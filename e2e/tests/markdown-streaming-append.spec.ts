@@ -805,7 +805,12 @@ test('paints screenshot icons with a clear gap before digits and at a consistent
 
   const samples = [];
   // Different line positions exercise the raster rounding that DOM rectangles don't capture.
-  for (const padding of [0, 0.25, 0.5, 0.75]) {
+  // Fonts decide where each line lands, so also put every baseline exactly on a half pixel, where
+  // the icon and the digits are most likely to round apart.
+  const halfPixelPaddings = await icons.evaluateAll((images) =>
+    images.map((image) => (1.5 - (image.getBoundingClientRect().bottom % 1)) % 1)
+  );
+  for (const padding of new Set([0, 0.25, 0.5, 0.75, ...halfPixelPaddings])) {
     await markdown.evaluate((element, top) => {
       if (!(element instanceof HTMLElement)) throw new Error('Missing Markdown element');
       element.style.paddingTop = `${top}px`;
@@ -830,7 +835,9 @@ test('paints screenshot icons with a clear gap before digits and at a consistent
         let left = Infinity;
         let right = -Infinity;
         let bottom = -Infinity;
-        for (let y = Math.floor(box.top * scale); y < Math.ceil(box.bottom * scale); y++) {
+        // Images paint into a box snapped to whole CSS pixels, which can end below the DOM box.
+        const end = Math.max(Math.ceil(box.bottom * scale), Math.round(box.bottom) * scale);
+        for (let y = Math.floor(box.top * scale); y < end; y++) {
           for (let x = Math.floor(box.left * scale); x < Math.ceil(box.right * scale); x++) {
             // The screenshot uses the dark theme; both the blue label and teal icon have
             // a brighter green channel than the background or border.

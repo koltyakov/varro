@@ -219,6 +219,26 @@ describe('SessionGoalRow', () => {
       vi.useRealTimers();
     }
   });
+
+  it('does not repeat a fitting objective when the font is taller than its line', async () => {
+    vi.mocked(client.session.goal).mockResolvedValue({
+      ...goal,
+      status: 'complete',
+      reason: 'Verified the result',
+    });
+    cleanup = render(() => <SessionGoalRow sessionID="ses_one" />, container);
+    await settle();
+    Object.defineProperties(container.querySelector('.chat-queue-label')!, {
+      scrollWidth: { value: 100 },
+      clientWidth: { value: 100 },
+      scrollHeight: { value: 15 },
+      clientHeight: { value: 14 },
+    });
+    expect(await hoverText(container.querySelector('.chat-queue-body'))).toBe(
+      'Verified the result'
+    );
+  });
+
   it('keeps reasons in tooltips without adding a second row', async () => {
     cleanup = render(() => <SessionGoalRow sessionID="ses_one" />, container);
     await settle();

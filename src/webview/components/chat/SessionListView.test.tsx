@@ -1661,6 +1661,37 @@ describe('SessionListView queued messages', () => {
 });
 
 describe('SessionListView diff summaries', () => {
+  it('does not let an old request settle a new request for the same revision after a reset', async () => {
+    const old = deferred<SessionDiffSummary>();
+    const current = deferred<SessionDiffSummary>();
+    const load = vi
+      .spyOn(client.varro.session, 'diffSummary')
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(current.promise);
+    seedSessions([session('pending', Date.now())]);
+    renderSessionList();
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    unmount();
+    resetSessionDiffSummaryStateForTests();
+    renderSessionList();
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    const summary = {
+      files: 1,
+      additions: 4,
+      deletions: 0,
+      tokens: 100,
+      durationMs: 0,
+      activeStartedAt: null,
+    };
+    old.resolve(summary);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    flushSolid();
+    expect(getSessionDiffSummaryStateForTests().active).toBe(1);
+    expect(container.querySelector('.session-item-meta-skeleton')).not.toBeNull();
+    current.resolve(summary);
+    await vi.waitFor(() => expect(getSessionDiffSummaryStateForTests().active).toBe(0));
+  });
+
   it('does not reread settled row statistics when another summary resolves', async () => {
     const pending = deferred<SessionDiffSummary>();
     let settledTokenReads = 0;

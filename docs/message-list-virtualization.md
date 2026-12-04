@@ -285,7 +285,7 @@ the shared invariants below remain true.
   toward that growth. Details push the step's row down and are placed at once; growth of the step
   alone is left to its motion, even in the frames that follow the last details. While this owner only
   waits for details, other growth uses the ordinary follower.
-  `scroll-diff-preview.spec.ts` covers all four arrival orders.
+  `scroll-diff-preview.spec.ts` covers these arrival orders.
   Mounted overscan rows retain loaded
   inline diffs when entering lightweight mode; core membership must not collapse and refetch them.
   When an unloaded diff remounts, reserve its last measured row height until details replace the
@@ -961,6 +961,10 @@ Direct input acquires ownership only when it can affect the transcript:
 - The single-item exit path must reserve the outer flow gap when a separate Explored summary survives
   the tray. Reserving only the item height lets removal clamp the scroll range before a later anchor
   correction.
+- A card that mounts in the same update as a tray collapse is measured at its final height, but its
+  measured entrance starts at zero before paint. Exclude marked pending entrances from the range that
+  can absorb the collapse, or the viewport clamps. The reserve shrinks as the card grows.
+  `scroll-activity-edit-entrance.spec.ts` checks every frame for edit stacks and early Editing cards.
 - Flow spacing includes the summary margin after a bordered block. A tray removed above its Explored
   summary also removes that margin; the October 2 v1 replay clamped by 4 px when the next step's text
   grouped such a tray. The margin is the `--assistant-summary-after-bordered-gap` custom property so

@@ -1,5 +1,5 @@
 /* oxlint-disable anti-slop/no-module-mocking, anti-slop/no-object-parameters, anti-slop/no-unknown-parameters, anti-slop/require-safety-comment-for-type-assertion -- This support module supplies extension-host import fakes and protocol-shaped fixtures shared by sidebar tests. */
-import { beforeEach, vi } from 'vitest';
+import { beforeAll, beforeEach, vi } from 'vitest';
 import type * as FsPromises from 'fs/promises';
 import type * as ChildProcessModule from 'child_process';
 import type { EditorContext } from '../shared/protocol';
@@ -328,6 +328,13 @@ export async function createSidebarProviderInstance(
 
   return { SidebarProvider, provider, workspaceState, globalState, contextProvider, server };
 }
+
+beforeAll(async () => {
+  // The first import also reads and transforms the provider's whole module graph, which took ten
+  // seconds on a Windows host with cold files. Imports after the reset below reuse that work, so
+  // test deadlines measure only the provider.
+  await loadSidebarProvider();
+}, 30_000);
 
 beforeEach(async () => {
   vi.resetModules();

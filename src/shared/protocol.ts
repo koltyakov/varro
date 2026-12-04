@@ -334,22 +334,79 @@ export type SessionDiffSummary = {
 export type SessionStepFile = {
   /** Absolute path with forward slashes. */
   path: string;
-  /** Net change between the first and last recorded snapshots; absent when they are unreadable. */
+  /**
+   * Net change between the first and last snapshots that captured this file. Absent when they are
+   * unreadable or do not span every recorded change; the path is then all that is known.
+   */
   status?: 'added' | 'edited' | 'removed';
   additions?: number;
   deletions?: number;
+  /**
+   * Without `status`: when the session's own steps that recorded this file started, as message
+   * times. Absent when a subagent also recorded it or history is missing, so the session's own edits
+   * are not known to be the whole change.
+   */
+  ownSteps?: number[];
 };
 
-/** Files changed by the recorded steps of a session and its subagents. */
+/** Consecutive steps of the session's own history that each recorded their changed files. */
+export type SessionStepCoverage = {
+  /** Start of the first step and completion of the last, as message times. */
+  from: number;
+  through: number;
+  /** The session's folder during these steps: the captured scope, and the base of relative paths. */
+  directory: string;
+};
+
+/** One run of the session's own messages in the same folder, as message times. */
+export type SessionStepPlacement = {
+  from: number;
+  through: number;
+  /** Absent when the folder is unknown. */
+  directory?: string;
+};
+
+/** The snapshots between which a file's net change was compared, as message times. */
+export type SessionStepComparison = { path: string; from: number; through: number };
+
+/**
+ * Files changed by the recorded steps of a session and its subagents. Steps behind a staged rewind,
+ * and subagents they started, are left out.
+ */
 export type SessionStepFiles = {
-  /** The session has subagents or ran shell commands, whose edits have no file-edit tool call. */
+  /**
+   * The session has subagents or ran shell commands, whose edits have no file-edit tool call.
+   * Also true, with no files and `truncated`, when unread history could contain such work.
+   */
   applies: boolean;
   files: SessionStepFile[];
   /**
-   * The session's own edits that completed by `through` inside these directories are already in
-   * `files`, or have no lasting change. Absent when the net change could not be read.
+   * The session's own edits that `files` already accounts for, or that left no lasting change.
+   * An edit is covered only when one range contains its whole message and its resolved path is
+   * inside that range's `directory` or `scratch`. Absent when no net change could be read.
    */
-  covered?: { through: number; directories: string[] };
+  covered?: {
+    /** Latest end of `ranges`. Earlier edits can still be outside every range. */
+    through: number;
+    /** Every range's directory, then `scratch`. */
+    directories: string[];
+    /** Oldest first. A step without a complete recording separates two ranges. */
+    ranges: SessionStepCoverage[];
+    /** Temporary folders, which never belong to the checkout. */
+    scratch: string[];
+  };
+  /**
+   * Files whose comparison also spans own steps outside `covered.ranges`, including files without a
+   * net change. An own edit of the file is already counted when its message is inside `from` and
+   * `through`. When the message only overlaps them, whether it is counted is unknown.
+   */
+  compared?: SessionStepComparison[];
+  /**
+   * Where the session's own messages ran, oldest first, whether or not snapshots exist. Present only
+   * when the session has moved, also when `applies` is false.
+   */
+  placements?: SessionStepPlacement[];
+  /** Some history, subagents or files are missing from `files`. */
   truncated?: boolean;
 };
 
@@ -1387,7 +1444,7 @@ export type WebviewMessage =
       type: 'vscode/open';
       payload: FileReference & {
         kind?: 'auto' | 'file' | 'directory';
-        view?: 'diff';
+        view?: 'diff' | 'workspace-diff';
         sessionID?: string;
         directory?: string;
         requestId?: number;

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { projectDeferredPart } from './message-content';
-import { getToolFileChanges } from '../shared/tool-file-change';
+import { getBoundedMessageFileChanges, getToolFileChanges } from '../shared/tool-file-change';
 import type { FilePart, ToolPart } from '../shared/opencode-types';
 import { getSearchResultCount } from '../shared/tool-summary';
 import { createChatAnnotation } from '../shared/chat-annotation';
@@ -307,5 +307,64 @@ describe('deferred history content', () => {
     expect(JSON.stringify(projected).length).toBeLessThan(2000);
     expect(projected.state.input.command).toBe('npm test');
     expect(projected.deferred).toBeTruthy();
+  });
+
+  it('keeps enough of a large write to report its result after the content is deferred', () => {
+    const tool = { id: 'p', sessionID: 's', messageID: 'm', callID: 'c', type: 'tool' as const };
+    const input = { path: '/repo/new.ts', content: 'line of text\n'.repeat(200) };
+    const running = projectDeferredPart<ToolPart>({
+      ...tool,
+      tool: 'write',
+      state: { status: 'running', input, metadata: {}, time: { start: 1 } },
+    });
+    expect(running.state.deferredFiles).toHaveLength(1);
+    const finish = (output: string, deferredFiles = running.state.deferredFiles) =>
+      getBoundedMessageFileChanges(
+        [
+          {
+            parts: [
+              {
+                ...tool,
+                tool: 'write',
+                state: {
+                  // The live completion event has no input, so the running summary is kept.
+                  status: 'completed',
+                  input: running.state.input,
+                  output,
+                  title: 'write',
+                  metadata: {},
+                  time: { start: 1, end: 2 },
+                  deferredFiles,
+                },
+              },
+            ],
+          },
+        ],
+        100
+      ).changes;
+
+    expect(finish('Created file successfully: new.ts')).toMatchObject([
+      { path: '/repo/new.ts', kind: 'added', additions: 200, deletions: 0 },
+    ]);
+    expect(finish('Wrote file successfully: new.ts')).toMatchObject([
+      { kind: 'edited', countsUnknown: true },
+    ]);
+
+    // V1 diagnostics can exhaust the metadata summary before `exists`.
+    const history = projectDeferredPart<ToolPart>({
+      ...tool,
+      tool: 'write',
+      state: {
+        status: 'completed',
+        input,
+        output: 'Wrote file successfully.',
+        title: 'new.ts',
+        metadata: { diagnostics: { file: 'x'.repeat(100_000) }, exists: false },
+        time: { start: 1, end: 2 },
+      },
+    });
+    expect(finish('Wrote file successfully.', history.state.deferredFiles)).toMatchObject([
+      { kind: 'added', additions: 200, deletions: 0 },
+    ]);
   });
 });

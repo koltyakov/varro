@@ -29,10 +29,9 @@ function getDiffSummaryKey(sessionId: string, updated: number): string {
 const [cache, setCache] = createSignal<Record<string, SessionDiffSummaryCacheEntry | undefined>>(
   {}
 );
-let activeDiffSummaryRequests = 0;
 const diffSummaryQueue: SessionDiffSummaryRequest[] = [];
 const queuedDiffSummaryKeys = new Set<string>();
-const activeDiffSummaryKeys = new Set<string>();
+let activeDiffSummaryKeys = new Set<string>();
 const diffSummaryCacheOrder: string[] = [];
 const relevantDiffSummarySessionsByOwner = new Map<symbol, Set<string>>();
 let relevantDiffSummarySessionIds = new Set<string>();
@@ -156,7 +155,7 @@ function enqueue(request: SessionDiffSummaryRequest) {
 
 function pumpDiffSummaryQueue() {
   while (
-    activeDiffSummaryRequests < SESSION_DIFF_SUMMARY_CONCURRENCY &&
+    activeDiffSummaryKeys.size < SESSION_DIFF_SUMMARY_CONCURRENCY &&
     diffSummaryQueue.length > 0
   ) {
     const request = diffSummaryQueue.shift()!;
@@ -165,12 +164,12 @@ function pumpDiffSummaryQueue() {
 
     if (!isCurrentDiffSummaryRequest(request)) continue;
 
-    activeDiffSummaryRequests += 1;
-    activeDiffSummaryKeys.add(requestKey);
+    const active = activeDiffSummaryKeys;
+    active.add(requestKey);
     void client.varro.session
       .diffSummary(request.sessionId, request.updated, { directory: request.directory })
       .then((summary) => {
-        if (!isCurrentDiffSummaryRequest(request)) return;
+        if (active !== activeDiffSummaryKeys || !isCurrentDiffSummaryRequest(request)) return;
         setDiffSummaryCacheEntry(request.sessionId, {
           status: 'ready',
           updated: request.updated,
@@ -178,7 +177,7 @@ function pumpDiffSummaryQueue() {
         });
       })
       .catch(() => {
-        if (!isCurrentDiffSummaryRequest(request)) return;
+        if (active !== activeDiffSummaryKeys || !isCurrentDiffSummaryRequest(request)) return;
         setDiffSummaryCacheEntry(request.sessionId, {
           status: 'error',
           updated: request.updated,
@@ -186,8 +185,7 @@ function pumpDiffSummaryQueue() {
         });
       })
       .finally(() => {
-        activeDiffSummaryRequests -= 1;
-        activeDiffSummaryKeys.delete(requestKey);
+        active.delete(requestKey);
         pumpDiffSummaryQueue();
       });
   }
@@ -195,7 +193,7 @@ function pumpDiffSummaryQueue() {
 
 function getStateForTests() {
   return {
-    active: activeDiffSummaryRequests,
+    active: activeDiffSummaryKeys.size,
     queued: diffSummaryQueue.length,
     cached: Object.keys(cache()).length,
     queueLimit: SESSION_DIFF_SUMMARY_QUEUE_LIMIT,
@@ -204,10 +202,9 @@ function getStateForTests() {
 }
 
 function resetForTests() {
-  activeDiffSummaryRequests = 0;
   diffSummaryQueue.length = 0;
   queuedDiffSummaryKeys.clear();
-  activeDiffSummaryKeys.clear();
+  activeDiffSummaryKeys = new Set();
   diffSummaryCacheOrder.length = 0;
   relevantDiffSummarySessionsByOwner.clear();
   relevantDiffSummarySessionIds.clear();

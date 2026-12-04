@@ -919,7 +919,7 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
       if (payload?.directory !== undefined && !directory) return null;
       if (kind !== undefined && kind !== 'auto' && kind !== 'file' && kind !== 'directory')
         return null;
-      if (view !== undefined && view !== 'diff') return null;
+      if (view !== undefined && view !== 'diff' && view !== 'workspace-diff') return null;
       if (
         payload?.fragment !== undefined &&
         (!fragment ||

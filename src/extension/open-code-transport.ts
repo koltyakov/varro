@@ -15,6 +15,7 @@ import { getOpenCodeDirectoryHeaders, scopeOpenCodeRequest } from './util/openco
 import { OpenCodePathAliases } from './util/opencode-path-aliases';
 import { asRecord, findSseChunkBoundary, getString } from './server-utils';
 import { OpenCodeV2Adapter } from './opencode-v2-adapter';
+import type { StepFilesBudget } from './session-step-files';
 import { OpenCodeV2SessionState } from './opencode-v2-session-state';
 import { OpenCodeV2GenerationTiming } from './opencode-v2-generation-timing';
 import { projectV2Event } from './opencode-v2-events';
@@ -47,6 +48,8 @@ export type OpenCodeRequestOptions = {
   unscoped?: boolean;
   directory?: string;
   signal?: AbortSignal;
+  /** Limits the response and is charged for every byte of it that was received. */
+  stepFilesBudget?: StepFilesBudget;
 };
 
 export type OpenCodeRescopeResult = {
@@ -281,6 +284,12 @@ export class OpenCodeTransport {
     if (this.testServerUrl && new URL(scoped.url).origin !== this.testServerUrl) {
       throw new Error('AI test transport refused a request outside its verified server');
     }
+    const budget = options?.stepFilesBudget;
+    const maxResponseBytes = Math.min(
+      options?.maxResponseBytes ?? OpenCodeTransport.RESPONSE_MAX_BYTES,
+      budget?.bytes ?? Infinity
+    );
+    if (budget && maxResponseBytes <= 0) throw new OpenCodeResponseTooLargeError(0);
     const controller = new AbortController();
     const operationId = diagnosticTimeline.nextId('request');
     let responseStatus: number | undefined;
@@ -307,11 +316,14 @@ export class OpenCodeTransport {
       responseStatus = res.status;
       const text = await readResponseText(
         res,
-        options?.maxResponseBytes ?? OpenCodeTransport.RESPONSE_MAX_BYTES,
+        maxResponseBytes,
         options?.stripSummaryDiffs === true,
         options?.maxProjectedResponseBytes,
         options?.stripMessageParts === true,
-        options?.stripToolAttachments === true
+        options?.stripToolAttachments === true,
+        (bytes) => {
+          if (budget) budget.bytes -= bytes;
+        }
       );
       let data: unknown = text;
       try {
@@ -1098,7 +1110,8 @@ async function readResponseText(
   stripSummaryDiffs = false,
   maxProjectedBytes = maxBytes,
   stripMessageParts = false,
-  stripToolAttachments = false
+  stripToolAttachments = false,
+  onReceived?: (bytes: number) => void
 ): Promise<string> {
   if (!maxBytes) return response.text();
 
@@ -1111,6 +1124,7 @@ async function readResponseText(
   }
   if (!response.body) {
     const text = await response.text();
+    onReceived?.(Buffer.byteLength(text, 'utf8'));
     if (Buffer.byteLength(text, 'utf8') > maxBytes) {
       throw new OpenCodeResponseTooLargeError(maxBytes);
     }
@@ -1138,6 +1152,7 @@ async function readResponseText(
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
+      onReceived?.(value.byteLength);
       if (bytes > maxBytes) {
         await reader.cancel();
         throw new OpenCodeResponseTooLargeError(maxBytes);

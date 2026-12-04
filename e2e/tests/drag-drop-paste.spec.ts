@@ -106,7 +106,8 @@ for (const { name, value, resource, icon } of [
     await page.goto('/e2e/harness/index.html?scenario=message-rendering');
     const link = page.getByRole('link', { name, exact: true });
     await expect(link).toBeVisible();
-    await link.scrollIntoViewIfNeeded();
+    // The nearest edge can leave the link in view but underneath the sticky prompt.
+    await link.evaluate((element) => element.scrollIntoView({ block: 'center' }));
 
     await page.evaluate(() => {
       // Observe the payload after MarkdownRenderer's delegated dragstart handler.
@@ -317,7 +318,24 @@ test('delivers a native external folder drop without Shift after crossing the ch
     await cdp.send('Input.dispatchDragEvent', { type: 'drop', x, y, data, modifiers: 0 });
     await expect
       .poll(() =>
-        page.evaluate(() => (window as Window & { attachmentDrops?: unknown[] }).attachmentDrops)
+        page.evaluate(() => {
+          const drops = (
+            window as Window & {
+              attachmentDrops?: Array<{ payload: { directory?: { directories: string[] } } }>;
+            }
+          ).attachmentDrops;
+          // Sibling folders arrive in file system order, which is not alphabetical on ext4.
+          return drops?.map(({ payload, ...drop }) => ({
+            ...drop,
+            payload: {
+              ...payload,
+              directory: payload.directory && {
+                ...payload.directory,
+                directories: payload.directory.directories.toSorted(),
+              },
+            },
+          }));
+        })
       )
       .toEqual([
         {

@@ -103,6 +103,7 @@ import {
   mergeOlderHistory,
 } from '../lib/message-window';
 import { loadOlderSessionHistoryPage, loadOlderSessionPrompts } from '../hooks/useOpenCode';
+import { getPendingMeasuredEntranceHeight } from '../lib/measured-entrance';
 import { modelSupportsReasoning } from '../lib/model-capabilities';
 import { createRecordSnapshots } from '../lib/record-snapshots';
 import { navArrowDownIcon, xmarkIcon } from '../lib/ui-icons';
@@ -5926,9 +5927,15 @@ export function MessageList() {
     appendBottomReserveTarget = collapseTarget;
     // Replacement trays may grow and collapse without a painted reconciliation between them.
     // Keep only the range this collapse would remove below the existing target, not its full height.
+    // A replacement card mounted in this update still has its final height here, but its measured
+    // entrance starts at zero before paint, so it cannot hold the range yet.
     const shortfall = Math.max(
       0,
-      collapseTarget - (containerRef.scrollHeight - containerRef.clientHeight - reserve)
+      collapseTarget -
+        (containerRef.scrollHeight -
+          containerRef.clientHeight -
+          reserve -
+          getPendingMeasuredEntranceHeight(containerRef))
     );
     if (shortfall > 0.5) setAppendBottomReserve((current) => current + shortfall);
     activityExitBottomTarget = collapseTarget;

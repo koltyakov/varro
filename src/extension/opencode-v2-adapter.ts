@@ -53,7 +53,12 @@ import {
 import type { SideQuestionTurn } from '../shared/side-question';
 import { tracePrompt } from './prompt-trace';
 import { readSessionFollowupUsage } from './followup-usage';
-import { readV2SessionStepRecord } from './session-step-files';
+import {
+  isCopiedMessage,
+  readPlacementBeforeNextMove,
+  resolveMessageDirectories,
+} from './session-placement';
+import { getBusySince, readV2SessionStepRecord } from './session-step-files';
 import type {
   ProviderAuthMethod,
   ProviderAuthPromptCondition,
@@ -519,16 +524,22 @@ export class OpenCodeV2Adapter {
       if (location && directory) target.searchParams.set('location[directory]', directory);
       return target.pathname + target.search;
     };
-    const raw = (verb: string, targetPath: string, payload?: unknown) => {
+    const raw = (
+      verb: string,
+      targetPath: string,
+      payload?: unknown,
+      maxResponseBytes = options.maxResponseBytes
+    ) => {
       options.signal?.throwIfAborted();
       return this.wire(verb, targetPath, payload, {
         ...options,
+        maxResponseBytes,
         unscoped: true,
         captureNextCursor: false,
         stripMessageParts: false,
         stripSummaryDiffs: false,
         // Native v2 content is projected below; enforce its wire budget here.
-        maxProjectedResponseBytes: options.maxResponseBytes,
+        maxProjectedResponseBytes: maxResponseBytes,
         stripToolAttachments: false,
       });
     };
@@ -1216,12 +1227,42 @@ export class OpenCodeV2Adapter {
           return this.session(await data<SessionInfo>('GET', endpoint), options);
         }
       }
-      if (action === 'children') {
-        const result = (await raw(
+      if (action === 'children' && options.captureNextCursor) {
+        // One page for a caller with its own limit on how many children it can use.
+        const limit = Number(url.searchParams.get('limit')) || 1000;
+        const cursor = url.searchParams.get('cursor');
+        const page = (await raw(
           'GET',
-          `/api/session?parentID=${encodeURIComponent(sessionID)}&limit=1000`
+          `/api/session?parentID=${encodeURIComponent(sessionID)}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
         )) as SessionsResponse;
-        return Promise.all(result.data.map((session) => this.session(session, options)));
+        return {
+          data: await Promise.all(
+            // The API description that this can load is shared, not part of the caller's read.
+            page.data.map((session) =>
+              this.session(session, { ...options, stepFilesBudget: undefined })
+            )
+          ),
+          nextCursor: page.data.length < limit ? undefined : (page.cursor?.next ?? undefined),
+        };
+      }
+      if (action === 'children') {
+        const limit = 1000;
+        const children: SessionInfo[] = [];
+        const seen = new Set<string>();
+        let cursor: string | undefined;
+        do {
+          const page = (await raw(
+            'GET',
+            `/api/session?parentID=${encodeURIComponent(sessionID)}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+          )) as SessionsResponse;
+          children.push(...page.data);
+          // OpenCode returns a next cursor with every non-empty page.
+          cursor = page.data.length < limit ? undefined : (page.cursor?.next ?? undefined);
+          if (cursor && seen.has(cursor))
+            throw new Error('OpenCode repeated a session pagination cursor');
+          if (cursor) seen.add(cursor);
+        } while (cursor);
+        return Promise.all(children.map((session) => this.session(session, options)));
       }
       if (action === 'followup-usage' && method === 'GET') {
         if (body !== undefined) throw new Error('Follow-up usage does not accept a body');
@@ -1244,16 +1285,31 @@ export class OpenCodeV2Adapter {
         return readV2SessionStepRecord(
           {
             id: sessionID,
+            parentID: session.parentID,
+            createdAt: session.time.created,
+            revertID: session.revert?.messageID,
+            forkID: session.fork?.sessionID,
+            busySince: getBusySince(session.time.busy, session.time.idle),
             projectID: session.projectID,
             directory: session.location.directory,
             subpath: session.subpath,
           },
-          async (cursor, limit) =>
+          async (cursor, limit, maxBytes) =>
             (await raw(
               'GET',
               cursor
                 ? `${endpoint}/message?limit=${limit}&cursor=${encodeURIComponent(cursor)}`
-                : `${endpoint}/message?limit=${limit}&order=desc`
+                : `${endpoint}/message?limit=${limit}&order=desc`,
+              undefined,
+              maxBytes
+            )) as SessionMessagesResponse,
+          options.stepFilesBudget,
+          async (sourceID, filter, maxBytes) =>
+            (await raw(
+              'GET',
+              `/api/session/${encodeURIComponent(sourceID)}/message?${filter}`,
+              undefined,
+              maxBytes
             )) as SessionMessagesResponse
         );
       }
@@ -1337,6 +1393,13 @@ export class OpenCodeV2Adapter {
             contextCursor = context.cursor?.next ?? undefined;
           }
         }
+        const directories = await this.readMessageDirectories(
+          sessionID,
+          records,
+          directory ?? '',
+          url.searchParams.has('before'),
+          (resource) => raw('GET', resource)
+        );
         const context = { ...this.contexts.get(sessionID) };
         if (!options.stripMessageParts) await restoreGenerationTiming(ordered);
         const messages = ordered.flatMap((message) => {
@@ -1347,7 +1410,7 @@ export class OpenCodeV2Adapter {
           const projected = projectV2Message(
             message,
             sessionID,
-            directory,
+            directories.get(message.id),
             parent,
             { ...context, ...this.failures.get(message.id) },
             options
@@ -2125,6 +2188,61 @@ export class OpenCodeV2Adapter {
         throw error;
       });
     return this.apiCapabilities;
+  }
+
+  /**
+   * Finds where each message of a page ran, because recorded tool paths are relative to that folder.
+   * `records` are newest first. Moves outside the page matter when it is not the newest page, or
+   * when it contains messages that a fork copied before its source moved.
+   */
+  private async readMessageDirectories(
+    sessionID: string,
+    records: readonly SessionMessageInfo[],
+    directory: string,
+    older: boolean,
+    read: (path: string) => Promise<unknown>
+  ): Promise<Map<string, string>> {
+    const readDirectory = async (id: string, startedAt: number) =>
+      (
+        await readPlacementBeforeNextMove(
+          async (query) =>
+            (await read(
+              `/api/session/${encodeURIComponent(id)}/message?${query}`
+            )) as SessionMessagesResponse,
+          startedAt
+        )
+      )?.directory;
+    const newest = records.find((message) => message.type === 'assistant');
+    const copied = records.find(
+      (message) => message.type === 'assistant' && isCopiedMessage(message)
+    );
+    let pageDirectory: string | undefined;
+    let ownDirectory: string | undefined;
+    let copiedDirectory: string | undefined;
+    try {
+      if (older && newest) pageDirectory = await readDirectory(sessionID, newest.time.created);
+      if (copied) {
+        const session = asRecord(await read(`/api/session/${encodeURIComponent(sessionID)}`));
+        const info = asRecord(session?.data);
+        const sourceID = asRecord(info?.fork)?.sessionID;
+        // Its source's copied moves do not say where the fork itself runs.
+        const own = asRecord(info?.location)?.directory;
+        if (isString(own)) ownDirectory = own;
+        if (isString(sourceID)) {
+          copiedDirectory = await readDirectory(sourceID, copied.time.created);
+        }
+      }
+    } catch (error) {
+      // A deleted fork source, or a server that cannot list moves, must not hide the messages.
+      logger.warn(
+        `Could not read where older messages of ${sessionID} ran: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+    return resolveMessageDirectories(
+      records,
+      pageDirectory ?? ownDirectory ?? directory,
+      copiedDirectory
+    );
   }
 
   private async session(

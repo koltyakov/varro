@@ -50,12 +50,13 @@ import {
   resolveOpenCodeProjectConfigPaths,
   scopeOpenCodeRequest,
 } from './rest-proxy';
+import { createStepFilesBudget } from './session-step-files';
 import type { RestProxyCallbacks } from './rest-proxy';
 import { SharedThumbnailClient } from './image-thumbnail-shared-client';
 import { RemoteImages } from './remote-images';
 import { LocalImages } from './local-images';
 import * as workspaceProblems from './workspace-problems';
-import { OpenCodeResponseTooLargeError } from './open-code-transport';
+import { OpenCodeResponseTooLargeError, type OpenCodeRequestOptions } from './open-code-transport';
 import { OpenCodeV2Adapter } from './opencode-v2-adapter';
 import { OpenCodeV2SessionState } from './opencode-v2-session-state';
 import { HiddenSessionManager } from './hidden-session-manager';
@@ -67,7 +68,7 @@ import { ServerMemoryPermissionStore } from './server-memory-permission-store';
 import { fixture as testFixture } from '../webview/test-fixtures';
 import type { OpenCodeServerMemoryPermission, Session } from '../shared/opencode-types';
 import type { Persistence } from '../shared/persistence';
-import type { RecycleBinEntry } from '../shared/protocol';
+import type { RecycleBinEntry, SessionStepFiles } from '../shared/protocol';
 import { asRecord, isString } from '../shared/type-utils';
 import { readLocalSessionSummary as readLocalSummary } from './local-session-summary';
 
@@ -354,13 +355,18 @@ describe('cross-project session references', () => {
 
 describe('step files', () => {
   const path = '/varro/session/root/step-files';
+  const stepRecord = (id: string, files: string[]) => ({
+    id,
+    ranShell: false,
+    steps: [{ startedAt: 1, completedAt: 9, files }],
+  });
 
   it('combines local records for the chat and its subagents without reading the API', async () => {
     const request = vi.fn<RestProxyCallbacks['server']['request']>(async () => []);
     const { proxy, callbacks } = createProxy({
       readLocalSessionStepRecords: vi.fn(async () => [
-        { id: 'root', files: ['/repo/a.ts'], ranShell: false },
-        { id: 'child', files: ['/repo/a.ts', '/repo/b.ts'], ranShell: false },
+        stepRecord('root', ['/repo/a.ts']),
+        stepRecord('child', ['/repo/a.ts', '/repo/b.ts']),
       ]),
       server: serverWith(request),
     });
@@ -377,8 +383,8 @@ describe('step files', () => {
   it('does not treat a hidden helper session as a subagent', async () => {
     const { proxy, callbacks } = createProxy({
       readLocalSessionStepRecords: vi.fn(async () => [
-        { id: 'root', files: ['/repo/manual.ts'], ranShell: false },
-        { id: 'helper', files: ['/repo/manual.ts'], ranShell: false },
+        stepRecord('root', ['/repo/manual.ts']),
+        stepRecord('helper', ['/repo/manual.ts']),
       ]),
     });
     vi.mocked(callbacks.hiddenSessions.isHidden).mockImplementation((id) => id === 'helper');
@@ -391,31 +397,187 @@ describe('step files', () => {
     });
   });
 
-  it.each([1, 2] as const)('reads the v%s session tree from the API as a fallback', async (api) => {
-    const request = vi.fn(async (_method: string, target: string) => {
-      if (target.startsWith('/session?')) {
-        return [
-          { id: 'root', directory: '/repo' },
-          { id: 'child', parentID: 'root', directory: '/repo' },
-          { id: 'other', directory: '/repo' },
-        ];
+  function createApiTree(
+    children: Record<string, object[]>,
+    read: (id: string, options: OpenCodeRequestOptions) => unknown
+  ) {
+    return vi.fn(
+      async (
+        _method: string,
+        target: string,
+        _body?: unknown,
+        options?: OpenCodeRequestOptions
+      ) => {
+        const [, , id, action] = target.split('/');
+        if (action?.startsWith('children')) return { data: children[id!] ?? [] };
+        if (!action) return { id, time: { created: 1 } };
+        return read(id!, options ?? {});
       }
-      const id = target.split('/')[2]!;
-      return api === 2
-        ? { id, files: [`/repo/${id}.ts`], ranShell: false }
-        : [{ info: {}, parts: [{ type: 'patch', files: [`/repo/${id}.ts`] }] }];
-    });
+    );
+  }
+
+  it.each([1, 2] as const)('reads the v%s session tree from the API as a fallback', async (api) => {
+    // Subagents are listed by parent, whatever folder they run in.
+    const request = createApiTree(
+      {
+        root: [{ id: 'child', parentID: 'root', directory: '/repo/sub' }, { id: 'helper' }],
+        child: [{ id: 'grandchild', parentID: 'child', directory: '/elsewhere' }],
+        helper: [{ id: 'nested-helper' }],
+      },
+      (id) =>
+        api === 2
+          ? stepRecord(id, [`/repo/${id}.ts`])
+          : {
+              data: [
+                {
+                  info: { id: 'msg_1', role: 'assistant', time: { created: 1, completed: 9 } },
+                  parts: [{ type: 'patch', files: [`/repo/${id}.ts`] }],
+                },
+              ],
+            }
+    );
     const { proxy, callbacks } = createProxy({
       readLocalSessionStepRecords: vi.fn(async () => null),
       server: { ...createCallbacks().server, apiVersion: api, request } as never,
+    });
+    vi.mocked(callbacks.hiddenSessions.isHidden).mockImplementation((id) => id === 'helper');
+
+    await proxy.handleRequest(makePayload(1, 'GET', path));
+
+    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      id: 1,
+      data: {
+        applies: true,
+        files: [
+          // The panel uses these to check that the chat's own edits are the whole change.
+          { path: '/repo/root.ts', ownSteps: [1] },
+          { path: '/repo/child.ts' },
+          { path: '/repo/grandchild.ts' },
+        ],
+      },
+    });
+  });
+
+  it('shares one read budget between all sessions and returns what fits', async () => {
+    const children = Array.from({ length: 12 }, (_, index) => ({ id: `child-${index}` }));
+    let allowed = createStepFilesBudget().bytes;
+    const request = createApiTree({ root: children }, (id, { stepFilesBudget: budget }) => {
+      // The root uses half; every child uses all that its reader has left.
+      const bytes = id === 'root' ? budget!.bytes / 2 : budget!.bytes;
+      budget!.bytes -= bytes;
+      allowed -= bytes;
+      return stepRecord(id, [`/repo/${id}.ts`]);
+    });
+    const { proxy, callbacks } = createProxy({
+      readLocalSessionStepRecords: vi.fn(async () => null),
+      server: { ...createCallbacks().server, apiVersion: 2, request } as never,
+    });
+
+    await proxy.handleRequest(makePayload(1, 'GET', path));
+
+    const reads = request.mock.calls.filter(([, target]) => target.endsWith('/step-files'));
+    expect(reads).toHaveLength(5);
+    expect(allowed).toBeGreaterThanOrEqual(0);
+    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      id: 1,
+      data: {
+        applies: true,
+        files: ['root', 'child-0', 'child-1', 'child-2', 'child-3'].map((id) => ({
+          path: `/repo/${id}.ts`,
+        })),
+        truncated: true,
+      },
+    });
+  });
+
+  it('reports an oversized v1 history as unknown instead of edit-only', async () => {
+    const request = createApiTree({}, () => {
+      throw new OpenCodeResponseTooLargeError(1);
+    });
+    const { proxy, callbacks } = createProxy({
+      readLocalSessionStepRecords: vi.fn(async () => null),
+      server: { ...createCallbacks().server, apiVersion: 1, request } as never,
     });
 
     await proxy.handleRequest(makePayload(1, 'GET', path));
 
     expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
       id: 1,
-      data: { applies: true, files: [{ path: '/repo/root.ts' }, { path: '/repo/child.ts' }] },
+      data: { applies: true, files: [], truncated: true },
     });
+  });
+
+  it.each([
+    [true, undefined],
+    [false, [{ from: 1, through: 2, directory: '/repo' }]],
+  ])('when attach-only is %s, reports covered ranges %j', async (isAttachOnly, ranges) => {
+    const tree = 'a'.repeat(40);
+    const request = createApiTree({}, (id) => ({
+      id,
+      ranShell: true,
+      steps: [
+        {
+          location: { projectID: 'project', directory: '/repo', checkout: '/repo' },
+          startedAt: 1,
+          completedAt: 2,
+          start: tree,
+          end: tree,
+          files: [],
+        },
+      ],
+    }));
+    const { proxy, callbacks } = createProxy({
+      readLocalSessionStepRecords: vi.fn(async () => null),
+      server: { ...createCallbacks().server, apiVersion: 2, isAttachOnly, request } as never,
+    });
+
+    await proxy.handleRequest(makePayload(1, 'GET', path));
+
+    const response = vi.mocked(callbacks.postApiResponse).mock.calls[0]![1] as {
+      data: SessionStepFiles;
+    };
+    expect(response.data.applies).toBe(true);
+    expect(response.data.covered?.ranges).toEqual(ranges);
+  });
+
+  it.each([
+    ['the history of the root', 'step-files'],
+    ['the list of its subagents', 'children'],
+  ])('answers before the panel gives up when %s hangs', async (_name, hanging) => {
+    vi.useFakeTimers();
+    // Node's timeout signal does not use the fake clock.
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((delay) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new Error('timeout')), delay);
+      return controller.signal;
+    });
+    try {
+      const request = vi.fn((_method: string, target: string) =>
+        target.includes(`/${hanging}`)
+          ? new Promise(() => {})
+          : Promise.resolve(
+              target.includes('/children')
+                ? { data: [] }
+                : stepRecord(target.split('/')[2]!, [`/repo/${target.split('/')[2]}.ts`])
+            )
+      );
+      const { proxy, callbacks } = createProxy({
+        readLocalSessionStepRecords: vi.fn(async () => null),
+        server: { ...createCallbacks().server, apiVersion: 2, request } as never,
+      });
+
+      const handled = proxy.handleRequest(makePayload(1, 'GET', path));
+      await vi.advanceTimersByTimeAsync(15_000);
+      await handled;
+
+      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+        id: 1,
+        data: { applies: true, files: [], truncated: true },
+      });
+    } finally {
+      timeout.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it('rejects hidden and out-of-workspace sessions before reading records', async () => {

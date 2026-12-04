@@ -544,6 +544,25 @@ describe('createSidebarProviderActions', () => {
     expect(contextProvider.openPath).not.toHaveBeenCalled();
   });
 
+  it('opens a Files row in the current workspace without using the newest session turn', async () => {
+    const { actions, contextProvider, deps, restProxy } = createActionFixture();
+    restProxy.authorizeSessionDirectory.mockResolvedValue(true);
+
+    await actions.openPath({
+      path: 'src/earlier-turn.ts',
+      kind: 'file',
+      view: 'workspace-diff',
+      sessionID: 'nested-session',
+      directory: NESTED_SESSION_DIRECTORY,
+    });
+
+    expect(deps.sessionDiffProvider.open).not.toHaveBeenCalled();
+    expect(contextProvider.openPath).toHaveBeenCalledWith(
+      resolve(NESTED_SESSION_DIRECTORY, 'src/earlier-turn.ts'),
+      expect.objectContaining({ kind: 'file', view: 'diff' })
+    );
+  });
+
   it('falls back from an unavailable native diff within the exact session directory', async () => {
     const { actions, contextProvider, deps, restProxy } = createActionFixture();
     deps.sessionDiffProvider.open.mockResolvedValue('unavailable');

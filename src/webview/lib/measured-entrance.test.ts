@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { prepareMeasuredEntrance } from './measured-entrance';
+import {
+  getPendingMeasuredEntranceHeight,
+  markMeasuredEntrancePending,
+  prepareMeasuredEntrance,
+} from './measured-entrance';
 
 describe('prepareMeasuredEntrance', () => {
   afterEach(() => {
@@ -48,6 +52,35 @@ describe('prepareMeasuredEntrance', () => {
 
     expect(disconnect).toHaveBeenCalledOnce();
     expect(onFinish).toHaveBeenCalledOnce();
+  });
+
+  it('counts a marked element as pending only until its entrance starts or is abandoned', async () => {
+    const options = { animationName: 'test-entrance', heightProperty: '--test-entrance-height' };
+    const mount = (height: number) => {
+      const element = document.createElement('div');
+      element.getBoundingClientRect = () => new DOMRect(0, 0, 100, height);
+      document.body.appendChild(element);
+      markMeasuredEntrancePending(element);
+      return element;
+    };
+    const started = mount(33);
+    const skipped = mount(20);
+    skipped.classList.add('entering');
+    const disposed = mount(7);
+    expect(getPendingMeasuredEntranceHeight(document.body)).toBe(60);
+
+    prepareMeasuredEntrance(disposed, options)();
+    expect(getPendingMeasuredEntranceHeight(document.body)).toBe(53);
+
+    const dispose = prepareMeasuredEntrance(started, options);
+    prepareMeasuredEntrance(skipped, { ...options, skipWithin: '.entering' });
+    expect(getPendingMeasuredEntranceHeight(document.body)).toBe(53);
+    await Promise.resolve();
+
+    expect(getPendingMeasuredEntranceHeight(document.body)).toBe(0);
+    expect(started.classList).toContain('measured-entrance-active');
+    expect(skipped.classList).not.toContain('measured-entrance-active');
+    dispose();
   });
 
   it('can be disposed idempotently before deferred setup', async () => {

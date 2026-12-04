@@ -52,7 +52,13 @@ export default defineConfig(({ mode }) => ({
     mode === 'e2e'
       ? resolve(projectRoot, 'node_modules/.vite-e2e', process.env.VARRO_E2E_PORT ?? '4174')
       : undefined,
-  plugins: [solid(), tailwindcss(), webviewAssetVersionPlugin],
+  plugins: [
+    // Solid's Performance panel tracks record every recomputation. In E2E they took most of the
+    // update time during tool streams, so slower machines ran out of test time. Builds omit them.
+    solid({ performanceTracks: mode !== 'e2e' }),
+    tailwindcss(),
+    webviewAssetVersionPlugin,
+  ],
   worker: { format: 'iife' },
   optimizeDeps: {
     // Workers are loaded after startup; discover their CJS dependencies before serving tests.

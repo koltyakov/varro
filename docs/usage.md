@@ -1068,17 +1068,20 @@ Editable user messages expose an edit action. Sending the replacement removes th
 
 Turn on `varro.chat.showChangedFiles` to list the files a chat changed above the chat input. Each file appears once, however many steps or subagents changed it. The panel chooses its source per chat:
 
-- **Chats without subagents or shell commands** count only the files changed by the chat's own file-edit tools, with line counts.
+- **Chats without subagents or shell commands** count only the files changed by the chat's own file-edit tools, with line counts. An edit counts once it is applied, so failed, rejected, and waiting edits are left out. OpenCode does not report what a `write` replaced in an existing file, so that file has no line counts and the panel hides its line total.
 - **Chats with subagents, or that ran a shell command,** use the files OpenCode recorded as changed during each step of the chat and its subagents. This covers edits made by scripts and by subagents. Varro compares OpenCode's first and last workspace snapshots for those files, so the list shows the net change: added, modified, or deleted, with line counts. Files that were restored, or created and then deleted, are left out, as are scratch files in the system's temporary folder. Edit-tool changes in other folders outside the checkout still count.
 
 If OpenCode recorded no snapshots, for example outside a Git repository or with snapshots turned off, the panel counts only the chat's own file-edit tools.
+
+Click a file to open its current Git diff, or the current file if it has no Git change. The row's counts describe the chat history, so they can differ from the diff you open.
 
 Recorded steps have limits:
 
 - **They can include unrelated changes.** OpenCode compares the workspace before and after each step, not who made each change. Files that you, another chat, or a background process change while a step runs are counted too. Long steps and parallel subagents make this more likely. Line counts also include your own edits to a listed file between steps. Review the Git diff before treating the list as the chat's own work.
 - **They can differ from Git's current status.** The comparison starts when the chat started, not at the last commit. Files stay listed after you commit them, and changes made before the chat are not counted. Changes made after the last recorded step do not appear.
 - **They skip some files.** OpenCode leaves out files ignored by Git and new files over 2 MB. Subagent and shell changes appear after their step ends.
-- **Status and line counts need local OpenCode v2 snapshots.** With OpenCode v1 or a remote server, files known only from step records show no status or line counts, the panel hides its line total, and files that were later restored stay listed.
+- **Applying a rewind can hide the totals.** OpenCode can keep a subagent after **Apply** removes the prompt that started it. If the remaining history does not identify that subagent's parent step, the panel leaves its files out and shows **Details omitted**.
+- **Status and line counts need local OpenCode v2 snapshots.** With OpenCode v1 or a remote server, files known only from step records show no status or line counts. That includes a file that the chat's own edit tools changed if a subagent, a shell command, or another tool could have changed it too. The panel then hides its line total, and files that were later restored usually stay listed. Remote v2 chats leave a restored file out only when the first and last snapshots that cover it are identical, because that needs no access to the server's files.
 
 ## VS Code Commands And Keybindings
 

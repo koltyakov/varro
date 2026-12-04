@@ -1,7 +1,13 @@
 import type { FileDiff, Part, ToolPart, ToolState } from './opencode-types';
-import type { SessionStepFiles } from './protocol';
+import type { SessionStepComparison, SessionStepCoverage, SessionStepFiles } from './protocol';
 import { getWorkspaceRelativePath, isAbsolutePath, normalizePath } from './path-display';
-import { getToolKind, isApplyPatchTool, normalizeToolName } from './tool-normalization';
+import { normalizeWorkspaceIdentity } from './workspace-path';
+import {
+  getToolKind,
+  isApplyPatchTool,
+  normalizeToolName,
+  type ToolKind,
+} from './tool-normalization';
 import { asRecord, isNumber, isObject, isRecord, isString, type UnknownRecord } from './type-utils';
 
 export type FileChangeKind = 'added' | 'edited' | 'removed' | 'moved';
@@ -22,6 +28,13 @@ export type FileChange = {
   isSummary?: boolean;
   /** Only the path was recorded, so `kind` is a placeholder. */
   kindUnknown?: boolean;
+  /** An applied change has no line counts, so any total that includes this file is incomplete. */
+  countsUnknown?: boolean;
+  /**
+   * Set when a tool replaced the whole file, which reports neither a status nor line counts.
+   * `existed` is absent until the tool's result says whether the file was there before.
+   */
+  written?: { lines: number; existed?: boolean };
   dedupeKey: string;
 };
 
@@ -82,6 +95,24 @@ const TARGET_PATH_KEYS = [
   'dest',
 ];
 const OPERATION_KEYS = ['operation', 'action', 'changeType', 'change_type', 'status', 'type'];
+const WHOLE_FILE_WRITE_TOOLS = new Set(['write', 'file_write']);
+// These reject folders, so an applied change names a file even without an extension or line counts.
+// A step that used only these changed files only through its reported edits.
+const REPORTED_CHANGE_TOOL_KINDS: ReadonlySet<ToolKind> = new Set([
+  'edit',
+  'read',
+  'search',
+  'todo',
+  'question',
+  'skill',
+]);
+const FILE_CONTENT_TOOLS = new Set([
+  ...WHOLE_FILE_WRITE_TOOLS,
+  'edit',
+  'file_edit',
+  'apply_patch',
+  'patch',
+]);
 const MAX_LAYOUT_CONTENT_SCAN_CHARS = 256 * 1024;
 const MAX_PATCH_FILE_CHANGES = 64;
 const FILE_EDITS_OMITTED_MESSAGE = `Additional file edits were omitted after ${MAX_PATCH_FILE_CHANGES} files`;
@@ -191,6 +222,7 @@ function withDedupeKey(change: Omit<FileChange, 'dedupeKey'>): FileChange {
   if (change.previewStatus !== undefined) result.previewStatus = change.previewStatus;
   if (change.previewMessage !== undefined) result.previewMessage = change.previewMessage;
   if (change.isSummary !== undefined) result.isSummary = change.isSummary;
+  if (change.written !== undefined) result.written = change.written;
   return result;
 }
 
@@ -866,10 +898,12 @@ function computeToolFileChange(toolName: string, toolState: ToolState): FileChan
   const patch = firstString(source, ['patch', 'diff']);
   const normalizedToolName = normalizeToolName(toolName);
   const titleChange = parseTitleFileChange(title);
-  const inferredKind =
+  const reportedKind =
     (fromPath && toPath && normalizePath(fromPath) !== normalizePath(toPath) ? 'moved' : null) ||
     kindFromText(firstString(source, OPERATION_KEYS)) ||
-    titleChange?.kind ||
+    titleChange?.kind;
+  const inferredKind =
+    reportedKind ||
     kindFromText(normalizedToolName) ||
     (getToolKind(normalizedToolName) === 'edit' ? 'edited' : null);
 
@@ -901,6 +935,7 @@ function computeToolFileChange(toolName: string, toolState: ToolState): FileChan
     if (!titleChange || titleChange.kind === 'moved') return null;
     return withDedupeKey({ ...titleChange, additions, deletions });
   }
+  const content = stringValue(source, ['content']);
   return withDedupeKey({
     kind: inferredKind,
     path,
@@ -909,6 +944,70 @@ function computeToolFileChange(toolName: string, toolState: ToolState): FileChan
     before,
     after,
     patch,
+    written:
+      !reportedKind && content !== undefined && WHOLE_FILE_WRITE_TOOLS.has(normalizedToolName)
+        ? { lines: countLines(content), existed: getWriteTargetExisted(toolState) }
+        : undefined,
+  });
+}
+
+/** Counts lines like Git: a final newline ends the last line. */
+function countLines(content: string) {
+  let lines = content === '' || content.endsWith('\n') ? 0 : 1;
+  for (let index = content.indexOf('\n'); index !== -1; index = content.indexOf('\n', index + 1)) {
+    lines += 1;
+  }
+  return lines;
+}
+
+/** V1 records `exists`; v2 reports it only in the result text. Undefined when neither says. */
+function getWriteTargetExisted(state: ToolState): boolean | undefined {
+  if (state.status !== 'completed') return undefined;
+  const exists = state.metadata?.exists;
+  if (exists === true || exists === false) return exists;
+  // V1's `Wrote file successfully.` covers new files too, so the colon matters.
+  const result = /^(Created|Wrote) file successfully: /.exec(state.output ?? '')?.[1];
+  return result === undefined ? undefined : result === 'Wrote';
+}
+
+/**
+ * Narrows a tool's file changes to what its result shows was applied. Transcript cards also show
+ * requested edits, so they read `getToolFileChanges` directly.
+ */
+function getAppliedFileChanges(
+  tool: string,
+  state: ToolState,
+  isSameFile: (change: FileChange, path: string) => boolean
+): FileChange[] {
+  if (state.status === 'error') {
+    // A patch changes files one by one and names the finished ones when a later one fails.
+    const finished = isApplyPatchTool(tool)
+      ? /\. Completed before failure: (.+)$/s.exec(state.error ?? '')?.[1]?.split(', ')
+      : undefined;
+    if (!finished) return [];
+    return getToolFileChanges(tool, state).filter(
+      (change) => !change.isSummary && finished.some((path) => isSameFile(change, path))
+    );
+  }
+  // A pending or running edit can still wait for approval, be rejected, or fail.
+  if (state.status !== 'completed') return [];
+  return getToolFileChanges(tool, state).flatMap((change) => {
+    if (change.isSummary) return [];
+    const applied = { ...change };
+    if (change.written) {
+      // A summary made before the tool finished does not know the result yet.
+      const existed = change.written.existed ?? getWriteTargetExisted(state);
+      if (existed === undefined) applied.kindUnknown = true;
+      if (existed === false) {
+        applied.kind = 'added';
+        applied.additions ??= change.written.lines;
+        applied.deletions ??= 0;
+      }
+    }
+    if (applied.additions === undefined && applied.deletions === undefined) {
+      applied.countsUnknown = true;
+    }
+    return [applied];
   });
 }
 
@@ -930,6 +1029,8 @@ function diffKind(diff: FileDiff): FileChangeKind {
   const record = asRecord(diff);
   const before = record?.before;
   const after = record?.after;
+  if (record?.status === 'added') return 'added';
+  if (record?.status === 'deleted') return 'removed';
   if (before === '' && isString(after) && after !== '') return 'added';
   if (after === '' && isString(before) && before !== '') return 'removed';
   return 'edited';
@@ -986,6 +1087,26 @@ function pathSuffixes(path: string): string[] {
   return segments.map((_, index) => segments.slice(index).join('/'));
 }
 
+/** Resolves a reported path lexically, or returns null when its base directory is unknown. */
+function resolveAbsolutePath(path: string, base: string | null | undefined): string | null {
+  const normalized = normalizePath(path);
+  let absolute = normalized;
+  if (!isAbsolutePath(normalized)) {
+    if (!base || !isAbsolutePath(base)) return null;
+    absolute = `${normalizePath(base).replace(/\/$/, '')}/${normalized}`;
+  }
+  if (!/\/(?:\.{0,2})(?:\/|$)/.test(absolute)) return absolute;
+  // Keep a drive, UNC share, or POSIX root when `..` goes above it.
+  const root =
+    /^(?:\/\/\?\/UNC\/[^/]+\/[^/]+|\/\/[^/]+\/[^/]+|[A-Za-z]:|)(?:\/|$)/i.exec(absolute)?.[0] ?? '';
+  const segments: string[] = [];
+  for (const segment of absolute.slice(root.length).split('/')) {
+    if (segment === '..') segments.pop();
+    else if (segment && segment !== '.') segments.push(segment);
+  }
+  return `${root.replace(/\/$/, '')}/${segments.join('/')}`;
+}
+
 function hasExtension(path: string): boolean {
   // A dot in the final segment signals a file (extension, e.g. `app.ts`, or a
   // dotfile, e.g. `.gitignore`); bare segments like `src/extension` are dirs.
@@ -997,51 +1118,120 @@ type SummaryMessage = {
   info?: {
     summary?: { diffs?: readonly FileDiff[] } | unknown;
     time?: { created?: number; completed?: number };
+    path?: { cwd?: string; root?: string };
   };
   parts: readonly Part[];
 };
 
 /**
  * Collect the deduplicated set of file changes across a session's messages, in
- * the order each file was first touched. This is the single enumeration shared
- * by the session list count and the in-chat Files block, so the two agree.
+ * the order each file was first touched.
  *
- * It folds together message-level diff summaries, file-changing tool calls, and
- * patch parts. The same file is merged across absolute (tool) and relative
- * (patch) path forms, line counts accumulate, and directory entries (no
- * extension and no line counts) are dropped without consuming the budget. Once
- * the budget is full the scan stops: changes to already-collected entries that
- * arrive after the truncation point are intentionally not merged so the scan
- * stays bounded.
+ * It folds together file-changing tool calls, patch parts, and message-level diff
+ * summaries. A file is identified by its absolute path. Relative paths resolve
+ * against the directory their message ran in; only a path whose directory is
+ * unknown is matched to an absolute path by suffix. Line counts accumulate, and
+ * directory entries (no extension and no line counts) are dropped without
+ * consuming the budget. Once the budget is full the scan stops: changes to
+ * already-collected entries that arrive after the truncation point are
+ * intentionally not merged so the scan stays bounded.
  */
 type CollectedMessageFileChanges = { changes: FileChange[]; truncated: boolean };
+
+type FileChangeScanOptions = {
+  /** Base for relative paths when their message does not record its own directory. */
+  directory?: string | null;
+  /**
+   * Patch parts and message diff summaries compare the whole workspace around a step or turn, so
+   * they can contain files the chat never touched. Defaults to including them.
+   */
+  includeWorkspaceChanges?: boolean;
+  /** Folders the chat ran in before it moved; its messages can all name the current one. */
+  placements?: SessionStepFiles['placements'];
+};
+
+type FileChangeEntry = {
+  change: FileChange;
+  key: string;
+  /**
+   * Set for recorded step files, which are never directories. A `net` change already includes the
+   * edits its range covers; a `path` only says that the file changed.
+   */
+  recorded?: 'net' | 'path';
+  /** The tool that changed it only works on files. */
+  file?: boolean;
+  /** For a recorded `path`: the steps that can have changed more than the chat's own edits. */
+  unexplained?: ReadonlySet<number> | 'unknown';
+  /** One of the chat's own edits was added to a recorded file. */
+  edited?: boolean;
+};
+
+type RecordOptions = Pick<FileChangeEntry, 'recorded' | 'file' | 'unexplained'> & {
+  base?: string | null;
+  /** The step whose reported edits are everything it changed. */
+  explains?: number;
+};
+
+type FileChangeIdentity = {
+  key: string;
+  /** Null when the path is relative to an unknown directory. */
+  absolutePath: string | null;
+};
+
+function hasLineCounts(change: FileChange) {
+  return (change.additions ?? 0) > 0 || (change.deletions ?? 0) > 0;
+}
+
+function isFileEntry({ change, key, recorded, file }: FileChangeEntry) {
+  return !!recorded || !!file || hasExtension(key) || hasLineCounts(change);
+}
+
+/**
+ * The chat's own edits are only part of a file that something else also changed, so neither their
+ * status nor their counts describe it.
+ */
+function getListedChange({ change, recorded, edited, unexplained }: FileChangeEntry): FileChange {
+  if (recorded !== 'path' || !edited) return change;
+  if (unexplained instanceof Set && unexplained.size === 0) return change;
+  const { additions: _additions, deletions: _deletions, ...rest } = change;
+  return { ...rest, kindUnknown: true, countsUnknown: true };
+}
+
+/** A removed file can share its path with a new directory, and the reverse. */
+function canBeDirectory(entry: FileChangeEntry) {
+  return !entry.recorded && entry.change.kind !== 'removed';
+}
 
 /**
  * Resumable collection state, so a settled history prefix can be scanned once and continued with
  * newer messages. Continuing copies the prefix state; it never mutates the scan it resumes.
  */
 export class MessageFileChangeScan {
-  private readonly result: FileChange[] = [];
-  private readonly exactEntries = new Map<string, FileChange>();
-  private readonly relativeEntries = new Map<string, FileChange>();
-  private readonly absoluteAliases = new Map<string, FileChange>();
-  // Recorded step files are never directories, even without an extension or line counts.
-  private readonly recordedFiles = new Set<FileChange>();
+  private readonly result: FileChangeEntry[] = [];
+  private readonly exactEntries = new Map<string, FileChangeEntry>();
+  // Entries whose directory is unknown, until an absolute path claims them.
+  private readonly relativeEntries = new Map<string, FileChangeEntry>();
+  private readonly absoluteAliases = new Map<string, FileChangeEntry>();
   private covered: SessionStepFiles['covered'];
+  private compared = new Map<string, SessionStepComparison>();
   private truncated = false;
+  // A change whose folder is unknown was left out. Unlike a spent budget, this does not stop the scan.
+  private incomplete = false;
 
   private constructor(
     private readonly workspacePath: string | null | undefined,
-    private readonly maxChanges: number
+    private readonly maxChanges: number,
+    private readonly options: FileChangeScanOptions = {}
   ) {}
 
   static scan(
     messages: readonly SummaryMessage[],
     maxChanges: number,
     workspacePath?: string | null,
-    previous?: MessageFileChangeScan
+    previous?: MessageFileChangeScan,
+    options?: FileChangeScanOptions
   ) {
-    const scan = new MessageFileChangeScan(workspacePath, Math.max(0, maxChanges));
+    const scan = new MessageFileChangeScan(workspacePath, Math.max(0, maxChanges), options);
     if (
       previous &&
       previous.workspacePath === scan.workspacePath &&
@@ -1055,7 +1245,7 @@ export class MessageFileChangeScan {
 
   /**
    * Seeds a scan with the files recorded for completed steps. Message edits those steps already
-   * cover are skipped, so only a step still running adds to them.
+   * cover are skipped, so only edits outside the recorded range add to them.
    */
   static fromStepFiles(
     stepFiles: SessionStepFiles,
@@ -1064,25 +1254,54 @@ export class MessageFileChangeScan {
   ) {
     const scan = new MessageFileChangeScan(workspacePath, Math.max(0, maxChanges));
     scan.covered = stepFiles.covered;
-    for (const { path, status, additions, deletions } of stepFiles.files) {
+    for (const comparison of stepFiles.compared ?? []) {
+      scan.compared.set(scan.identifyPath(comparison.path).key, comparison);
+    }
+    for (const { path, status, additions, deletions, ownSteps } of stepFiles.files) {
       const change = withDedupeKey({ kind: status ?? 'edited', path, additions, deletions });
       if (!status) change.kindUnknown = true;
-      if (!scan.record(change, true)) break;
+      if (
+        !scan.record(
+          change,
+          status
+            ? { recorded: 'net' }
+            : { recorded: 'path', unexplained: ownSteps ? new Set(ownSteps) : 'unknown' }
+        )
+      )
+        break;
     }
     return scan;
   }
 
-  private isCovered(change: FileChange, completed: number | undefined) {
-    if (!this.covered || completed === undefined || completed > this.covered.through) return false;
-    const path = change.toPath || change.path;
-    return (
-      !isAbsolutePath(path) ||
-      this.covered.directories.some((directory) => !!getWorkspaceRelativePath(path, directory))
+  private coveringRange(time: { created?: number; completed?: number } | undefined) {
+    const created = time?.created;
+    const completed = time?.completed;
+    if (created === undefined || completed === undefined) return undefined;
+    return this.covered?.ranges.find(
+      (range) => created >= range.from && completed <= range.through
     );
   }
 
+  private isCovered(change: FileChange, range: SessionStepCoverage | undefined) {
+    if (!range || !this.covered) return false;
+    const path = resolveAbsolutePath(change.toPath || change.path, range.directory);
+    if (
+      !path ||
+      ![range.directory, ...this.covered.scratch].some(
+        (directory) => getWorkspaceRelativePath(path, directory) !== null
+      )
+    ) {
+      return false;
+    }
+    // A recorded path without a net change still needs the edit's own kind and counts.
+    const { key } = this.identify(change, range.directory);
+    return this.exactEntries.get(key)?.recorded !== 'path';
+  }
+
   private copyFrom(previous: MessageFileChangeScan) {
-    const copies = new Map(previous.result.map((entry) => [entry, { ...entry }]));
+    const copies = new Map(
+      previous.result.map((entry) => [entry, { ...entry, change: { ...entry.change } }])
+    );
     this.result.push(...copies.values());
     for (const [source, target] of [
       [previous.exactEntries, this.exactEntries],
@@ -1091,116 +1310,280 @@ export class MessageFileChangeScan {
     ] as const) {
       for (const [key, entry] of source) target.set(key, copies.get(entry)!);
     }
-    for (const entry of previous.recordedFiles) this.recordedFiles.add(copies.get(entry)!);
     this.covered = previous.covered;
+    this.compared = previous.compared;
     this.truncated = previous.truncated;
+    this.incomplete = previous.incomplete;
   }
 
-  private keyFor(change: FileChange) {
-    const path = change.toPath || change.path;
-    return (getWorkspaceRelativePath(path, this.workspacePath) ?? normalizePath(path)).replace(
-      /^\.\//,
-      ''
-    );
+  /**
+   * Leaves out an edit that a recorded comparison already counts, and the counts of one that it
+   * could count in part.
+   */
+  private withoutCompared(
+    change: FileChange,
+    base: string | null | undefined,
+    time: { created?: number; completed?: number } | undefined
+  ): FileChange | null {
+    const compared = this.compared.get(this.identify(change, base).key);
+    const from = time?.created;
+    const through = time?.completed ?? Infinity;
+    if (!compared || from === undefined) return change;
+    if (from > compared.through || through < compared.from) return change;
+    if (from >= compared.from && through <= compared.through) return null;
+    const { additions: _additions, deletions: _deletions, written: _written, ...rest } = change;
+    return { ...rest, kindUnknown: true, countsUnknown: true };
   }
 
-  private record(change: FileChange, recordedFile = false) {
-    const { result, exactEntries, relativeEntries, absoluteAliases, maxChanges } = this;
-    const key = this.keyFor(change);
-    const absolute = isAbsolutePath(key);
-    let existing = exactEntries.get(key);
-    if (!existing && absolute) {
-      for (const suffix of pathSuffixes(key)) {
-        existing = relativeEntries.get(suffix);
-        if (existing) break;
-      }
-    } else if (!existing) {
-      existing = absoluteAliases.get(key);
+  private identify(change: FileChange, base?: string | null) {
+    return this.identifyPath(change.toPath || change.path, base);
+  }
+
+  private identifyPath(path: string, base?: string | null): FileChangeIdentity {
+    const absolutePath = resolveAbsolutePath(path, base);
+    // Without its own directory, a relative path most likely means the workspace.
+    const resolved = absolutePath ?? resolveAbsolutePath(path, this.workspacePath);
+    if (!resolved) return { key: normalizeChangePath(path), absolutePath };
+    // Identities fold case where the path's filesystem does.
+    const identity = normalizeWorkspaceIdentity(resolved) ?? resolved;
+    return {
+      key: getWorkspaceRelativePath(identity, this.workspacePath) ?? identity,
+      absolutePath,
+    };
+  }
+
+  private findEntry({ key, absolutePath }: FileChangeIdentity) {
+    const exact = this.exactEntries.get(key);
+    if (exact || !isAbsolutePath(key)) {
+      return exact ?? (absolutePath ? undefined : this.absoluteAliases.get(key));
     }
-    if (!existing) {
-      if (Number.isFinite(maxChanges)) {
-        const descendantAlreadyRecorded = result.some((entry) =>
-          this.keyFor(entry).startsWith(`${key}/`)
-        );
-        if (descendantAlreadyRecorded) return true;
-        for (let index = result.length - 1; index >= 0; index -= 1) {
-          const entry = result[index]!;
-          if (!key.startsWith(`${this.keyFor(entry)}/`)) continue;
-          result.splice(index, 1);
-          this.recordedFiles.delete(entry);
-          for (const entries of [exactEntries, relativeEntries, absoluteAliases]) {
-            for (const [entryKey, value] of entries) {
-              if (value === entry) entries.delete(entryKey);
-            }
-          }
-        }
+    if (!absolutePath) return undefined;
+    for (const suffix of pathSuffixes(absolutePath)) {
+      const entry = this.relativeEntries.get(suffix);
+      if (entry) return entry;
+    }
+    return undefined;
+  }
+
+  private index(entry: FileChangeEntry, { key, absolutePath }: FileChangeIdentity) {
+    this.exactEntries.set(key, entry);
+    if (!absolutePath) {
+      this.relativeEntries.set(key, entry);
+      return;
+    }
+    // The file is known now, so another absolute path with the same suffix is a different file.
+    this.relativeEntries.delete(entry.key);
+    if (!isAbsolutePath(key)) return;
+    for (const suffix of pathSuffixes(absolutePath)) {
+      if (!this.absoluteAliases.has(suffix)) this.absoluteAliases.set(suffix, entry);
+    }
+  }
+
+  private remove(entry: FileChangeEntry) {
+    this.result.splice(this.result.indexOf(entry), 1);
+    for (const entries of [this.exactEntries, this.relativeEntries, this.absoluteAliases]) {
+      for (const [entryKey, value] of entries) {
+        if (value === entry) entries.delete(entryKey);
       }
-      // Directory-ish entries (no extension, no line counts) are dropped after the scan
-      // anyway; skipping them here keeps them from consuming the change budget.
-      const hasCounts = (change.additions ?? 0) > 0 || (change.deletions ?? 0) > 0;
-      if (!recordedFile && !hasExtension(key) && !hasCounts) return true;
-      if (result.length >= maxChanges) {
-        this.truncated = true;
-        return false;
+    }
+  }
+
+  private record(
+    reported: FileChange,
+    { base, recorded, file, unexplained, explains }: RecordOptions = {}
+  ) {
+    const { result, maxChanges } = this;
+    const identity = this.identify(reported, base);
+    const change = this.withRowPath(reported, base, identity);
+    const { key, absolutePath } = identity;
+    const existing = this.findEntry(identity);
+    if (existing) {
+      if (absolutePath) this.index(existing, identity);
+      if (file) existing.file = true;
+      if (existing.recorded && !change.kindUnknown) existing.edited = true;
+      if (existing.unexplained instanceof Set && explains !== undefined) {
+        // Scans share this set with the scan that they resume.
+        const remaining = new Set(existing.unexplained);
+        remaining.delete(explains);
+        existing.unexplained = remaining;
       }
-      const entry = { ...change };
-      result.push(entry);
-      if (recordedFile) this.recordedFiles.add(entry);
-      exactEntries.set(key, entry);
-      if (absolute) {
-        for (const suffix of pathSuffixes(key)) {
-          if (!absoluteAliases.has(suffix)) absoluteAliases.set(suffix, entry);
-        }
-      } else {
-        relativeEntries.set(key, entry);
-      }
+      this.merge(existing, change);
       return true;
     }
-    // A recorded net change already knows that the file is new to this chat.
-    if (!this.recordedFiles.has(existing) || existing.kindUnknown || change.kind === 'removed') {
-      existing.kind = change.kind;
-      delete existing.kindUnknown;
+    const entry: FileChangeEntry = { change: { ...change }, key, recorded, file, unexplained };
+    if (Number.isFinite(maxChanges)) {
+      if (
+        canBeDirectory(entry) &&
+        result.some((other) => other.change.kind !== 'removed' && other.key.startsWith(`${key}/`))
+      ) {
+        return true;
+      }
+      if (change.kind !== 'removed') {
+        for (const other of result.filter(
+          (candidate) => canBeDirectory(candidate) && key.startsWith(`${candidate.key}/`)
+        )) {
+          this.remove(other);
+        }
+      }
     }
-    // Prefer the shorter (workspace-relative) path for display.
-    if ((change.toPath || change.path).length < (existing.toPath || existing.path).length) {
+    // Directory-ish entries (no extension, no line counts) are dropped after the scan
+    // anyway; skipping them here keeps them from consuming the change budget.
+    if (!isFileEntry(entry)) return true;
+    if (result.length >= maxChanges) {
+      this.truncated = true;
+      return false;
+    }
+    result.push(entry);
+    this.index(entry, identity);
+    return true;
+  }
+
+  /** Rows resolve relative paths against the chat's directory, so make any other base explicit. */
+  private withRowPath(
+    change: FileChange,
+    base: string | null | undefined,
+    { absolutePath }: FileChangeIdentity
+  ): FileChange {
+    const { directory } = this.options;
+    if (
+      !absolutePath ||
+      !directory ||
+      isAbsolutePath(change.toPath || change.path) ||
+      normalizeWorkspaceIdentity(base) === normalizeWorkspaceIdentity(directory)
+    ) {
+      return change;
+    }
+    const result = { ...change, path: absolutePath };
+    if (change.toPath !== undefined) result.toPath = absolutePath;
+    return result;
+  }
+
+  private merge(entry: FileChangeEntry, change: FileChange) {
+    const existing = entry.change;
+    if (existing.kindUnknown) {
+      if (!change.kindUnknown) {
+        existing.kind = change.kind;
+        delete existing.kindUnknown;
+      }
+    } else if (existing.kind === 'removed') {
+      // The file existed before the chat. Only an edit shows that it exists again.
+      if (change.kind !== 'removed' && (!change.kindUnknown || change.written)) {
+        existing.kind = 'edited';
+      }
+    } else if (change.kind === 'removed') {
+      existing.kind = 'removed';
+    } else if (existing.kind !== 'added' && entry.recorded !== 'net' && !change.kindUnknown) {
+      // A file that is new to this chat stays new when the chat edits it again.
+      existing.kind = change.kind;
+    }
+    // Prefer the shorter (workspace-relative) path for display, but keep recorded identities.
+    if (
+      !entry.recorded &&
+      (change.toPath || change.path).length < (existing.toPath || existing.path).length
+    ) {
       existing.path = change.path;
       if (change.fromPath !== undefined) existing.fromPath = change.fromPath;
       if (change.toPath !== undefined) existing.toPath = change.toPath;
     }
-    existing.dedupeKey = change.dedupeKey;
-    existing.additions = (existing.additions ?? 0) + (change.additions ?? 0);
-    existing.deletions = (existing.deletions ?? 0) + (change.deletions ?? 0);
-    return true;
+    if (change.written && existing.kind === 'added') {
+      // Nothing of the file predates this chat, so its latest whole content is the net change.
+      existing.additions = change.written.lines;
+      existing.deletions = 0;
+      delete existing.countsUnknown;
+    } else {
+      existing.additions = (existing.additions ?? 0) + (change.additions ?? 0);
+      existing.deletions = (existing.deletions ?? 0) + (change.deletions ?? 0);
+      if (change.countsUnknown) existing.countsUnknown = true;
+    }
+    existing.dedupeKey = withDedupeKey(existing).dedupeKey;
   }
 
   private scanMessages(messages: readonly SummaryMessage[]) {
     // The budget ran out earlier; later changes are intentionally not merged.
     if (this.truncated) return;
+    const includeWorkspaceChanges = this.options.includeWorkspaceChanges !== false;
     for (const message of messages) {
-      const completed = message.info?.time?.completed;
+      const time = message.info?.time;
+      const cwd = message.info?.path?.cwd;
+      const range = this.coveringRange(time);
+      const created = time?.created;
+      const placement =
+        created === undefined
+          ? undefined
+          : this.options.placements?.find(
+              ({ from, through }) => created >= from && created <= through
+            );
+      // The chat can have moved since, so prefer the folder recorded for these steps.
+      // An empty folder in a chat that moved means that OpenCode did not record it.
+      const unplaced = placement ? !placement.directory : cwd === '' && !!this.options.placements;
+      const directory =
+        range?.directory ??
+        placement?.directory ??
+        (unplaced ? undefined : cwd && isAbsolutePath(cwd) ? cwd : this.options.directory);
       const summary = message.info?.summary;
       const summaryDiffs =
         // SAFETY: The surrounding shape or discriminator check establishes the readonly contract used below.
         summary && isObject(summary) && 'diffs' in summary && Array.isArray(summary.diffs)
           ? (summary.diffs as readonly FileDiff[])
           : [];
-      for (const diff of summaryDiffs) {
+      for (const diff of includeWorkspaceChanges ? summaryDiffs : []) {
         const change = getDiffFileChange(diff);
-        if (change && !this.record(change)) return;
+        // These are relative to the project root, which user messages do not record. They repeat the
+        // edits of one turn, so they are not the net change of a recorded file either.
+        if (!change || this.findEntry(this.identify(change))?.recorded) continue;
+        if (!this.record(change)) return;
       }
 
+      const explains = message.parts.every(
+        (part) =>
+          part.type !== 'tool' ||
+          REPORTED_CHANGE_TOOL_KINDS.has(getToolKind(part.tool)) ||
+          normalizeToolName(part.tool) === 'webfetch'
+      )
+        ? created
+        : undefined;
       for (const part of message.parts) {
         if (part.type === 'tool') {
           // SAFETY: The surrounding shape or discriminator check establishes the ToolPart contract used below.
-          for (const change of getToolFileChanges(part.tool, (part as ToolPart).state)) {
-            if (change.isSummary || this.isCovered(change, completed)) continue;
-            if (!this.record(change)) return;
+          const { tool, state } = part as ToolPart;
+          // V1 reports completed patches relative to the project root, not the session directory.
+          const root = message.info?.path?.root;
+          const base =
+            !range &&
+            !placement &&
+            root &&
+            state.status === 'completed' &&
+            isApplyPatchTool(normalizeToolName(tool))
+              ? root
+              : directory;
+          const changes = getAppliedFileChanges(
+            tool,
+            state,
+            (change, path) =>
+              this.identify(change, base).key ===
+              this.identify({ ...change, path, toPath: path }, base).key
+          );
+          for (const change of changes) {
+            if (this.isCovered(change, range)) continue;
+            if (unplaced && !base && !isAbsolutePath(change.toPath || change.path)) {
+              // Any folder would be a guess, and could name another file.
+              this.incomplete = true;
+              continue;
+            }
+            const remaining = this.withoutCompared(change, base, time);
+            const file = FILE_CONTENT_TOOLS.has(normalizeToolName(tool));
+            if (remaining && !this.record(remaining, { base, file, explains })) return;
           }
           continue;
         }
-        if (part.type === 'patch') {
+        if (part.type === 'patch' && includeWorkspaceChanges) {
           for (const file of part.files) {
-            if (file && !this.record(withDedupeKey({ kind: 'edited', path: file }))) return;
+            if (!file) continue;
+            const change = withDedupeKey({ kind: 'edited', path: file });
+            // A patch records only paths; the file could be new or deleted.
+            change.kindUnknown = true;
+            if (this.isCovered(change, range)) continue;
+            if (!this.record(change, { base: directory })) return;
           }
         }
       }
@@ -1211,29 +1594,37 @@ export class MessageFileChangeScan {
     // Drop directory entries: paths that are an ancestor of another changed path,
     // or that have no file extension and no line counts. Real edited files keep an
     // extension or carry actual +/- counts.
-    const keys = this.result.map((change) => this.keyFor(change));
     const ancestorKeys = new Set<string>();
-    for (const key of keys) {
+    for (const { change, key } of this.result) {
+      if (change.kind === 'removed') continue;
       let separator = key.indexOf('/');
       while (separator !== -1) {
         ancestorKeys.add(key.slice(0, separator));
         separator = key.indexOf('/', separator + 1);
       }
     }
-    const changes = this.result.filter((change, index) => {
-      const key = keys[index]!;
-      if (ancestorKeys.has(key)) return false;
-      const hasCounts = (change.additions ?? 0) > 0 || (change.deletions ?? 0) > 0;
-      return this.recordedFiles.has(change) || hasExtension(key) || hasCounts;
-    });
-    return { changes, truncated: this.truncated };
+    const changes = this.result
+      .filter((entry) => {
+        if (entry.recorded) return true;
+        if (canBeDirectory(entry) && ancestorKeys.has(entry.key)) return false;
+        return isFileEntry(entry);
+      })
+      .map(getListedChange);
+    return { changes, truncated: this.truncated || this.incomplete };
   }
 }
 
 export function getBoundedMessageFileChanges(
   messages: readonly SummaryMessage[],
   maxChanges: number,
-  workspacePath?: string | null
+  workspacePath?: string | null,
+  options?: FileChangeScanOptions
 ): CollectedMessageFileChanges {
-  return MessageFileChangeScan.scan(messages, maxChanges, workspacePath).finish();
+  return MessageFileChangeScan.scan(
+    messages,
+    maxChanges,
+    workspacePath,
+    undefined,
+    options
+  ).finish();
 }

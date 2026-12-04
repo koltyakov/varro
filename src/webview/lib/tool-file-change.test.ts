@@ -12,6 +12,7 @@ import {
   MessageFileChangeScan,
 } from './tool-file-change';
 import type { UnknownRecord } from '../../shared/type-utils';
+import type { SessionStepFile, SessionStepFiles } from '../../shared/protocol';
 
 function toolPart(tool: string, state: ToolState): Part {
   // SAFETY: The fixture provides the Part fields read by this statement.
@@ -872,7 +873,7 @@ describe('tool file change helpers', () => {
             completedState({ path: 'src/app.ts', additions: 2, deletions: 1 }, { title: 'Edited' })
           ),
           toolPart('edit', completedState({ path: 'src/util.ts', additions: 3 })),
-          // A patch part for a real file (with an extension) is kept as an edit.
+          // A patch part records only the path, so the file could be new or deleted.
           { type: 'patch', files: ['src/touched.ts'] } as Part,
         ],
       },
@@ -880,11 +881,11 @@ describe('tool file change helpers', () => {
 
     expect(getBoundedMessageFileChanges(messages, Number.POSITIVE_INFINITY).changes).toEqual([
       {
-        kind: 'edited',
+        kind: 'added',
         path: 'src/app.ts',
         additions: 7,
         deletions: 1,
-        dedupeKey: 'edited:src/app.ts',
+        dedupeKey: 'added:src/app.ts',
       },
       {
         kind: 'edited',
@@ -895,6 +896,7 @@ describe('tool file change helpers', () => {
       {
         kind: 'edited',
         path: 'src/touched.ts',
+        kindUnknown: true,
         dedupeKey: 'edited:src/touched.ts',
       },
     ]);
@@ -930,6 +932,16 @@ describe('tool file change helpers', () => {
         dedupeKey: 'removed:src/gone.ts',
       },
     ]);
+  });
+
+  it('uses the recorded status of a diff summary that has no file content', () => {
+    expect(
+      getDiffFileChanges([
+        { file: 'src/new.ts', status: 'added', additions: 1, deletions: 0 },
+        { file: 'src/gone.ts', status: 'deleted', additions: 0, deletions: 3 },
+        { file: 'src/app.ts', status: 'modified', additions: 2, deletions: 2 },
+      ]).map((change) => change.kind)
+    ).toEqual(['added', 'removed', 'edited']);
   });
 
   it('merges absolute and relative paths and drops directory entries', () => {
@@ -1088,5 +1100,627 @@ describe('tool file change helpers', () => {
       'src/generated/a.ts',
       'cache.v1/b.ts',
     ]);
+  });
+
+  describe('applied edits', () => {
+    const failed = (tool: string, input: UnknownRecord, error: string) =>
+      toolPart(tool, { status: 'error', input, error, metadata: {}, time: { start: 0, end: 1 } });
+    const write = (path: string, content: string, output: string, metadata: UnknownRecord = {}) =>
+      toolPart('write', completedState({ path, content }, { output, metadata }));
+    const created = (path: string, content: string) =>
+      write(path, content, `Created file successfully: ${path}`);
+    const overwrote = (path: string, content: string) =>
+      write(path, content, `Wrote file successfully: ${path}`);
+    const collect = (...parts: Part[]) =>
+      getBoundedMessageFileChanges([{ parts }], 100, '/repo', { directory: '/repo' }).changes;
+
+    it('leaves out edits that failed, were rejected, or have not finished', () => {
+      const input = { path: 'a.ts', content: 'text' };
+
+      expect(
+        collect(
+          failed('edit', { path: 'a.ts', oldString: 'x', newString: 'y' }, 'oldString not found'),
+          failed('write', input, 'The user rejected permission to use this specific tool call.'),
+          toolPart('write', { status: 'pending', input, raw: '' }),
+          toolPart('write', { status: 'running', input, metadata: {}, time: { start: 0 } })
+        )
+      ).toEqual([]);
+    });
+
+    it('counts only the successful edit after a failed one', () => {
+      expect(
+        collect(
+          failed('edit', { path: 'a.ts', additions: 9 }, 'oldString not found'),
+          toolPart('edit', completedState({ path: 'a.ts', additions: 2, deletions: 1 }))
+        )
+      ).toMatchObject([{ path: 'a.ts', kind: 'edited', additions: 2, deletions: 1 }]);
+    });
+
+    it('keeps the files a failed patch had already changed', () => {
+      const input = {
+        patchText: `*** Begin Patch
+*** Add File: /repo/new.ts
++one
+*** Delete File: gone.ts
+*** Update File: locked.ts
+@@
+-a
++b
+*** End Patch`,
+      };
+
+      expect(
+        collect(
+          failed(
+            'patch',
+            input,
+            'Failed to write locked.ts: EACCES. Completed before failure: new.ts, gone.ts'
+          )
+        ).map(({ path, kind }) => [path, kind])
+      ).toEqual([
+        ['/repo/new.ts', 'added'],
+        ['gone.ts', 'removed'],
+      ]);
+      expect(collect(failed('patch', input, 'Failed to write /repo/new.ts: EACCES'))).toEqual([]);
+    });
+
+    it.each([
+      ['one\ntwo\n', 2],
+      ['one\ntwo', 2],
+      ['one\r\ntwo\r\n', 2],
+      ['\n', 1],
+      ['', 0],
+    ])('reports a v2 write that created %j as added', (content, additions) => {
+      const [change] = collect(created('new.ts', content));
+
+      expect(change).toMatchObject({ kind: 'added', additions, deletions: 0 });
+      expect(change!.kindUnknown).toBeUndefined();
+      expect(change!.countsUnknown).toBeUndefined();
+    });
+
+    it('uses the recorded `exists` of a v1 write', () => {
+      const output = 'Wrote file successfully.';
+
+      expect(
+        collect(
+          write('new.ts', 'one\n', output, { exists: false }),
+          write('old.ts', 'one\n', output, { exists: true })
+        )
+      ).toMatchObject([
+        { path: 'new.ts', kind: 'added', additions: 1, deletions: 0 },
+        { path: 'old.ts', kind: 'edited', countsUnknown: true },
+      ]);
+    });
+
+    it('does not guess the status or counts of a write whose result says neither', () => {
+      const [change] = collect(write('a.ts', 'one\n', 'Wrote file successfully.'));
+
+      expect(change).toMatchObject({ kindUnknown: true, countsUnknown: true });
+      expect(change!.additions).toBeUndefined();
+    });
+
+    it('does not count an overwrite of earlier content', () => {
+      const edit = toolPart('edit', completedState({ path: 'a.ts', additions: 3, deletions: 1 }));
+
+      for (const parts of [
+        [overwrote('a.ts', 'one\n')],
+        [edit, overwrote('a.ts', 'one\n')],
+        [overwrote('a.ts', 'one\n'), edit],
+      ]) {
+        expect(collect(...parts)).toMatchObject([{ kind: 'edited', countsUnknown: true }]);
+      }
+    });
+
+    it('keeps a file added when the chat rewrites or edits it', () => {
+      expect(collect(created('a.ts', 'one\n'), overwrote('a.ts', 'one\ntwo\n'))).toMatchObject([
+        { kind: 'added', additions: 2, deletions: 0 },
+      ]);
+      expect(
+        collect(
+          created('a.ts', 'one\n'),
+          toolPart('edit', completedState({ path: 'a.ts', additions: 1, deletions: 0 }))
+        )
+      ).toMatchObject([{ kind: 'added', additions: 2, deletions: 0 }]);
+    });
+
+    it.each(['Makefile', 'Dockerfile', 'docker/Dockerfile', 'LICENSE'])(
+      'keeps %s without an extension or line counts',
+      (path) => {
+        expect(collect(overwrote(path, 'all:\n'))).toMatchObject([
+          { path, kind: 'edited', countsUnknown: true },
+        ]);
+        expect(collect(created(path, ''))).toMatchObject([
+          { path, kind: 'added', additions: 0, deletions: 0 },
+        ]);
+        expect(collect(write(path, 'all:\n', 'Wrote file successfully.'))).toMatchObject([
+          { path, kindUnknown: true },
+        ]);
+      }
+    );
+
+    it('keeps an empty file that a patch added without an extension', () => {
+      const files = [{ file: 'EMPTY', status: 'added', patch: '', additions: 0, deletions: 0 }];
+
+      expect(collect(toolPart('patch', completedState({}, { metadata: { files } })))).toMatchObject(
+        [{ path: 'EMPTY', kind: 'added' }]
+      );
+    });
+
+    it('keeps that evidence when a scan resumes', () => {
+      const prefix = MessageFileChangeScan.scan(
+        [{ parts: [overwrote('Makefile', 'all:\n')] }],
+        100,
+        '/repo'
+      );
+      const resumed = MessageFileChangeScan.scan(
+        [{ parts: [overwrote('Makefile', 'test:\n')] }],
+        100,
+        '/repo',
+        prefix
+      );
+
+      expect(resumed.finish().changes.map((change) => change.path)).toEqual(['Makefile']);
+    });
+
+    it('does not change the identity a transcript card keeps while the write finishes', () => {
+      const input = { path: 'a.ts', content: 'one\n' };
+      const running: ToolState = { status: 'running', input, metadata: {}, time: { start: 0 } };
+      const finished = completedState(input, { output: 'Created file successfully: a.ts' });
+
+      expect(getToolFileChangeSignature('write', finished)).toBe(
+        getToolFileChangeSignature('write', running)
+      );
+      expect(getToolFileChange('write', running)).toMatchObject({ kind: 'edited', path: 'a.ts' });
+    });
+  });
+
+  describe('recorded files and path identity', () => {
+    const edit = (path: string, input: UnknownRecord = { additions: 3, deletions: 1 }) =>
+      toolPart('edit', completedState({ path, ...input }));
+    const message = (parts: Part[], created: number, completed: number, cwd?: string) => ({
+      info: { time: { created, completed }, path: cwd ? { cwd, root: cwd } : undefined },
+      parts,
+    });
+    const covered = (
+      ...ranges: Array<[from: number, through: number, directory: string]>
+    ): SessionStepFiles['covered'] => ({
+      through: Math.max(...ranges.map((range) => range[1])),
+      directories: [...ranges.map((range) => range[2]), '/tmp'],
+      ranges: ranges.map(([from, through, directory]) => ({ from, through, directory })),
+      scratch: ['/tmp'],
+    });
+    const collect = (
+      files: SessionStepFile[],
+      messages: Parameters<typeof MessageFileChangeScan.scan>[0] = [],
+      coverage?: SessionStepFiles['covered'],
+      directory = '/repo'
+    ) =>
+      MessageFileChangeScan.scan(
+        messages,
+        100,
+        '/repo',
+        MessageFileChangeScan.fromStepFiles(
+          { applies: true, files, covered: coverage },
+          100,
+          '/repo'
+        ),
+        { directory }
+      ).finish().changes;
+    const rows = (changes: ReturnType<typeof collect>) =>
+      changes.map(({ path, kind, additions = 0, deletions = 0 }) => [
+        path,
+        kind,
+        additions,
+        deletions,
+      ]);
+
+    it('keeps recorded files with the same name in different folders apart', () => {
+      const changes = collect([
+        { path: '/repo/foo.ts' },
+        { path: '/second/foo.ts' },
+        { path: '/third/foo.ts' },
+      ]);
+
+      expect(changes.map((change) => change.path)).toEqual([
+        '/repo/foo.ts',
+        '/second/foo.ts',
+        '/third/foo.ts',
+      ]);
+      expect(changes.every((change) => change.kindUnknown)).toBe(true);
+    });
+
+    it('does not merge a newer edit in another folder into a recorded file', () => {
+      expect(
+        rows(
+          collect(
+            [{ path: '/repo/sub/x.ts', status: 'added', additions: 10, deletions: 0 }],
+            [message([edit('/other/sub/x.ts')], 5, 6, '/repo')],
+            covered([1, 4, '/repo'])
+          )
+        )
+      ).toEqual([
+        ['/repo/sub/x.ts', 'added', 10, 0],
+        ['/other/sub/x.ts', 'edited', 3, 1],
+      ]);
+    });
+
+    it.each([
+      ['its message directory', '/repo/packages/app', '/repo'],
+      ['the chat directory', undefined, '/repo/packages/app'],
+    ])('resolves a relative edit against %s', (_name, cwd, directory) => {
+      const changes = collect(
+        [
+          { path: '/repo/x.ts', status: 'added', additions: 1, deletions: 0 },
+          { path: '/repo/packages/app/x.ts', status: 'added', additions: 5, deletions: 0 },
+        ],
+        [message([edit('./x.ts'), edit('../lib/y.ts')], 5, 6, cwd)],
+        covered([1, 4, '/repo']),
+        directory
+      );
+
+      expect(rows(changes).slice(0, 2)).toEqual([
+        ['/repo/x.ts', 'added', 1, 0],
+        ['/repo/packages/app/x.ts', 'added', 8, 1],
+      ]);
+      expect(changes).toHaveLength(3);
+      // A row opens relative to the chat, so another base must stay visible in its path.
+      expect(changes[2]!.path).toBe(cwd ? '/repo/packages/lib/y.ts' : '../lib/y.ts');
+    });
+
+    it('resolves completed v1 patches against the project root', () => {
+      const changes = getBoundedMessageFileChanges(
+        [
+          {
+            info: { path: { cwd: '/repo/packages/app', root: '/repo' } },
+            parts: [
+              edit('/repo/packages/app/x.ts'),
+              toolPart(
+                'apply_patch',
+                completedState(
+                  {},
+                  {
+                    metadata: {
+                      files: [{ type: 'update', relativePath: 'packages/app/x.ts', additions: 2 }],
+                    },
+                  }
+                )
+              ),
+            ],
+          },
+        ],
+        100,
+        '/repo',
+        { directory: '/repo/packages/app' }
+      ).changes;
+
+      // `packages/app/x.ts` would open a wrong file from the chat's own directory.
+      expect(changes).toMatchObject([
+        { path: '/repo/packages/app/x.ts', kind: 'edited', additions: 5 },
+      ]);
+    });
+
+    it('matches Windows files without regard to case and keeps drives apart', () => {
+      const changes = MessageFileChangeScan.scan(
+        [message([edit('SRC\\App.ts'), edit('D:\\repo\\src\\app.ts')], 5, 6)],
+        100,
+        'C:\\Repo',
+        MessageFileChangeScan.fromStepFiles(
+          { applies: true, files: [{ path: 'C:/Repo/src/app.ts', status: 'added', additions: 1 }] },
+          100,
+          'C:\\Repo'
+        ),
+        { directory: 'c:\\repo' }
+      ).finish().changes;
+
+      expect(changes.map((change) => [change.path, change.kind, change.additions])).toEqual([
+        ['C:/Repo/src/app.ts', 'added', 4],
+        ['D:\\repo\\src\\app.ts', 'edited', 3],
+      ]);
+    });
+
+    it('binds an unresolved relative path to only one absolute file', () => {
+      const changes = getBoundedMessageFileChanges(
+        [{ parts: [edit('src/a.ts'), edit('/one/src/a.ts'), edit('/two/src/a.ts')] }],
+        100
+      ).changes;
+
+      expect(changes.map((change) => [change.path, change.additions])).toEqual([
+        ['src/a.ts', 6],
+        ['/two/src/a.ts', 3],
+      ]);
+    });
+
+    it('shows both sides of a file that became a folder, and of a folder that became a file', () => {
+      const files: SessionStepFile[] = [
+        { path: '/repo/old', status: 'removed', additions: 0, deletions: 1 },
+        { path: '/repo/old/new.ts', status: 'added', additions: 2, deletions: 0 },
+        { path: '/repo/dir/a.ts', status: 'removed', additions: 0, deletions: 3 },
+        { path: '/repo/dir', status: 'added', additions: 4, deletions: 0 },
+        { path: '/repo/bare' },
+        { path: '/repo/bare/child' },
+      ];
+
+      for (const ordered of [files, files.toReversed()]) {
+        expect(collect(ordered).map((change) => change.path)).toEqual(
+          ordered.map((file) => file.path)
+        );
+      }
+    });
+
+    it('keeps those replacements when newer edits make them', () => {
+      expect(
+        rows(
+          collect(
+            [
+              { path: '/repo/old', status: 'removed', additions: 0, deletions: 1 },
+              { path: '/repo/dir/a.ts', status: 'removed', additions: 0, deletions: 3 },
+            ],
+            [message([edit('old/new.ts'), edit('dir')], 5, 6, '/repo')],
+            covered([1, 4, '/repo'])
+          )
+        )
+      ).toEqual([
+        ['/repo/old', 'removed', 0, 1],
+        ['/repo/dir/a.ts', 'removed', 0, 3],
+        ['old/new.ts', 'edited', 3, 1],
+        ['dir', 'edited', 3, 1],
+      ]);
+    });
+
+    it('skips only edits whose whole message and resolved path were recorded', () => {
+      const changes = collect(
+        [{ path: '/repo/src/net.ts', status: 'added', additions: 10, deletions: 0 }],
+        [
+          message([edit('before.ts')], 2, 3, '/repo'),
+          message([edit('overlap.ts')], 8, 10, '/repo'),
+          message(
+            [edit('undone.ts'), edit('src/net.ts'), edit('../other/a.ts'), edit('/tmp/scratch.md')],
+            9,
+            10,
+            '/repo'
+          ),
+          message([edit('gap.ts')], 11, 12, '/repo'),
+          message([edit('later.ts')], 21, 22, '/repo'),
+        ],
+        covered([9, 10, '/repo'], [20, 21, '/repo'])
+      );
+
+      expect(changes.map((change) => change.path)).toEqual([
+        '/repo/src/net.ts',
+        'before.ts',
+        'overlap.ts',
+        '../other/a.ts',
+        'gap.ts',
+        'later.ts',
+      ]);
+      expect(changes[0]).toMatchObject({ kind: 'added', additions: 10, deletions: 0 });
+    });
+
+    it('resolves covered edits against the folder the chat used at the time', () => {
+      expect(
+        rows(
+          collect(
+            [
+              { path: '/old/a.ts', ownSteps: [2] },
+              { path: '/repo/a.ts', status: 'added', additions: 1 },
+            ],
+            // V2 reports the current folder for every message.
+            [message([edit('a.ts')], 2, 3, '/repo'), message([edit('a.ts')], 6, 7, '/repo')],
+            covered([1, 4, '/old'], [5, 8, '/repo'])
+          )
+        )
+      ).toEqual([
+        ['/old/a.ts', 'edited', 3, 1],
+        ['/repo/a.ts', 'added', 1, 0],
+      ]);
+    });
+
+    describe('after the chat moved', () => {
+      // V2 projects the current folder onto every message.
+      const oldEdit = (path: string) => message([edit(path)], 2, 3, '/repo');
+      const scan = (
+        files: SessionStepFile[],
+        messages: ReturnType<typeof message>[],
+        placements: SessionStepFiles['placements'],
+        coverage?: SessionStepFiles['covered']
+      ) =>
+        MessageFileChangeScan.scan(
+          messages,
+          100,
+          '/repo',
+          MessageFileChangeScan.fromStepFiles(
+            { applies: true, files, covered: coverage },
+            100,
+            '/repo'
+          ),
+          { directory: '/repo', placements }
+        ).finish();
+      const moved = [
+        { from: 1, through: 4, directory: '/old' },
+        { from: 5, through: 8, directory: '/repo' },
+      ];
+
+      it('keeps an old edit in its own checkout when that checkout has no readable snapshots', () => {
+        expect(
+          rows(
+            scan([{ path: '/old/formerly.txt', ownSteps: [2] }], [oldEdit('formerly.txt')], moved)
+              .changes
+          )
+        ).toEqual([['/old/formerly.txt', 'edited', 3, 1]]);
+      });
+
+      it('does not add an old edit to the same file in the new checkout', () => {
+        const files: SessionStepFile[] = [
+          { path: '/repo/a.ts', status: 'edited', additions: 1, deletions: 0 },
+          { path: '/old/a.ts', ownSteps: [2] },
+        ];
+        const messages = [oldEdit('a.ts'), message([edit('a.ts')], 6, 7, '/repo')];
+
+        expect(rows(scan(files, messages, moved, covered([5, 8, '/repo'])).changes)).toEqual([
+          ['/repo/a.ts', 'edited', 1, 0],
+          ['/old/a.ts', 'edited', 3, 1],
+        ]);
+        // The old folder is all that an edit-only chat needs.
+        expect(
+          rows(
+            getBoundedMessageFileChanges(messages, 100, '/repo', {
+              directory: '/repo',
+              placements: moved,
+            }).changes
+          )
+        ).toEqual([
+          ['/old/a.ts', 'edited', 3, 1],
+          ['a.ts', 'edited', 3, 1],
+        ]);
+      });
+
+      it('leaves out a relative edit from an unknown folder and says so', () => {
+        const result = scan(
+          [{ path: '/repo/a.ts', status: 'edited', additions: 1, deletions: 0 }],
+          [
+            message([edit('a.ts'), edit('/old/b.ts')], 2, 3, '/repo'),
+            message([edit('later.ts')], 9, 10, '/repo'),
+          ],
+          [{ from: 1, through: 4 }]
+        );
+
+        expect(rows(result.changes)).toEqual([
+          ['/repo/a.ts', 'edited', 1, 0],
+          ['/old/b.ts', 'edited', 3, 1],
+          ['later.ts', 'edited', 3, 1],
+        ]);
+        expect(result.truncated).toBe(true);
+      });
+    });
+
+    it('uses a comparison that spans steps outside the covered ranges', () => {
+      const result = MessageFileChangeScan.scan(
+        [
+          message([edit('net.ts'), edit('undone.ts'), edit('other.ts')], 3, 4, '/repo'),
+          message([edit('net.ts')], 8, 12, '/repo'),
+          message([edit('undone.ts')], 11, 12, '/repo'),
+        ],
+        100,
+        '/repo',
+        MessageFileChangeScan.fromStepFiles(
+          {
+            applies: true,
+            files: [{ path: '/repo/net.ts', status: 'added', additions: 10, deletions: 0 }],
+            compared: [
+              { path: '/repo/net.ts', from: 1, through: 10 },
+              { path: '/repo/undone.ts', from: 1, through: 10 },
+            ],
+          },
+          100,
+          '/repo'
+        ),
+        { directory: '/repo' }
+      ).finish().changes;
+
+      expect(result).toMatchObject([
+        // The second edit only overlaps the comparison, so its share is unknown.
+        { path: '/repo/net.ts', kind: 'added', additions: 10, countsUnknown: true },
+        { path: 'other.ts', kind: 'edited', additions: 3 },
+        { path: 'undone.ts', kind: 'edited', additions: 3 },
+      ]);
+    });
+
+    it('adds every covered edit to a file recorded only by path', () => {
+      const [change] = collect(
+        [{ path: '/repo/a.ts', ownSteps: [2] }],
+        [message([edit('a.ts'), edit('a.ts')], 2, 3, '/repo')],
+        covered([1, 4, '/repo'])
+      );
+
+      expect(change).toMatchObject({ kind: 'edited', additions: 6, deletions: 2 });
+      expect(change!.kindUnknown).toBeUndefined();
+    });
+
+    describe('when a file recorded only by path was also changed by something else', () => {
+      const unknown = { path: '/repo/a.ts', kindUnknown: true, countsUnknown: true };
+      const own = message([edit('a.ts')], 2, 3, '/repo');
+      const tool = (name: string) => toolPart(name, completedState());
+
+      it.each([
+        ['a subagent or unread history', undefined, [own]],
+        ['a step with another tool', [2, 5], [own, message([tool('bash')], 5, 6)]],
+        ['an older message that is not loaded', [1, 2], [own]],
+        ['a shell command in the same step', [2], [message([edit('a.ts'), tool('bash')], 2, 3)]],
+        ['an unknown tool in the same step', [2], [message([edit('a.ts'), tool('render')], 2, 3)]],
+      ])('shows no status or counts for %s', (_name, ownSteps, messages) => {
+        const [change] = collect([{ path: '/repo/a.ts', ownSteps }], messages);
+
+        expect(change).toMatchObject(unknown);
+        expect(change!.additions).toBeUndefined();
+        expect(change!.deletions).toBeUndefined();
+      });
+
+      it('shows them once every recorded step is explained, also across resumed scans', () => {
+        const seed = MessageFileChangeScan.fromStepFiles(
+          { applies: true, files: [{ path: '/repo/a.ts', ownSteps: [2, 5] }] },
+          100,
+          '/repo'
+        );
+        const options = { directory: '/repo' };
+        const first = MessageFileChangeScan.scan([own], 100, '/repo', seed, options);
+        const second = MessageFileChangeScan.scan(
+          // A newer edit adds to them.
+          [message([edit('a.ts'), tool('read')], 5, 6), message([edit('a.ts')], 8, 9)],
+          100,
+          '/repo',
+          first,
+          options
+        );
+
+        expect(second.finish().changes).toMatchObject([{ kind: 'edited', additions: 9 }]);
+        expect(second.finish().changes[0]!.countsUnknown).toBeUndefined();
+        // The resumed scan is not changed.
+        expect(first.finish().changes).toMatchObject([unknown]);
+      });
+
+      it('does not take the counts of one turn as the net change', () => {
+        const summary = { diffs: [{ file: 'a.ts', status: 'added', additions: 4, deletions: 0 }] };
+
+        expect(collect([{ path: '/repo/a.ts' }], [{ info: { summary }, parts: [] }])).toEqual([
+          expect.objectContaining({ path: '/repo/a.ts', kindUnknown: true }),
+        ]);
+      });
+    });
+
+    it('lets edits, but not patch parts, decide the status of a recorded path', () => {
+      // SAFETY: The fixture provides the Part fields read by this statement.
+      const patch = { type: 'patch', files: ['/repo/added.ts'] } as Part;
+
+      expect(collect([{ path: '/repo/added.ts' }], [{ parts: [patch] }])).toMatchObject([
+        { path: '/repo/added.ts', kindUnknown: true },
+      ]);
+      for (const parts of [
+        [patch, edit('/repo/added.ts')],
+        [edit('/repo/added.ts'), patch],
+      ]) {
+        const [change] = collect(
+          [{ path: '/repo/added.ts', ownSteps: [2] }],
+          [message(parts, 2, 3)]
+        );
+        expect(change).toMatchObject({ kind: 'edited', additions: 3, deletions: 1 });
+        expect(change!.kindUnknown).toBeUndefined();
+      }
+    });
+
+    it('leaves out workspace-wide observations when only edit tools count', () => {
+      const messages = [
+        // SAFETY: The fixture provides the Part fields read by this statement.
+        {
+          info: { summary: { diffs: [{ file: 'manual.ts', additions: 1, deletions: 0 }] } },
+          parts: [{ type: 'patch', files: ['/repo/other.ts'] } as Part, edit('/repo/own.ts')],
+        },
+      ];
+
+      expect(
+        getBoundedMessageFileChanges(messages, 100, '/repo', {
+          includeWorkspaceChanges: false,
+        }).changes.map((change) => change.path)
+      ).toEqual(['/repo/own.ts']);
+    });
   });
 });

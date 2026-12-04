@@ -1583,6 +1583,7 @@ test.describe('diff preview anchoring', () => {
     'the step arrives just before them',
     'the step arrives just after them',
     'the rows of an earlier step arrive before them',
+    'the step grows in the frame after them',
   ] as const) {
     test(`positions late diff details at the bottom when ${arrival}`, async ({
       page,
@@ -1711,6 +1712,8 @@ test.describe('diff preview anchoring', () => {
           previews: list.querySelectorAll(
             `[data-msg-id="${patchMessageId}"] .file-change-inline-diffs`
           ).length,
+          stepHeight:
+            list.querySelector('[data-msg-id="late-step"]')?.getBoundingClientRect().height ?? 0,
         });
         // A late ResizeObserver reads each frame after its animation callbacks, just before paint.
         const probe = document.body.appendChild(document.createElement('div'));
@@ -1743,6 +1746,16 @@ test.describe('diff preview anchoring', () => {
           while (easing.length < 120 && !easing.some((frame) => frame.gap > 1))
             easing = [...easing, ...(await sample(1))];
           release();
+        } else if (order === 'the step grows in the frame after them') {
+          // Rows reach the page at their own pace. Size the empty step directly to hit this frame.
+          addStep('late-step', 60_000);
+          await nextPaint();
+          release();
+          const landing: Array<ReturnType<typeof read>> = [];
+          while (landing.length < 60 && landing.at(-1)?.previews !== 2)
+            landing.push(await nextPaint());
+          list.querySelector<HTMLElement>('[data-msg-id="late-step"]')!.style.paddingTop = '48px';
+          return { before, easing, combined: [...landing, ...(await sample(60))] };
         } else if (order === 'the step arrives just before them') {
           addStep('late-step');
           release();
@@ -1773,16 +1786,20 @@ test.describe('diff preview anchoring', () => {
       expect(details.every((frame) => frame.top >= detailsBottom - 1)).toBe(true);
       expect(result.combined.at(-1)).toMatchObject({ gap: 0, previews: 2 });
       // The step's own rows still ease in, before or after the details.
-      const easingIn = result.easing.length > 0;
-      const stepFrames = easingIn ? result.easing : details;
-      const stepGrowth =
-        stepFrames.at(-1)!.bottom - (easingIn ? result.before.bottom : detailsBottom);
-      expect(stepGrowth).toBeGreaterThan(20);
-      // Its first visible frame must not cover most of the distance at once.
-      expect(
-        Math.max(...stepFrames.map((frame) => frame.gap)),
-        JSON.stringify(stepFrames)
-      ).toBeGreaterThan(stepGrowth / 2);
+      const frames = [result.before, ...result.easing, ...result.combined];
+      const firstStepFrame = frames.findIndex((frame) => frame.stepHeight > 0);
+      expect(firstStepFrame).toBeGreaterThan(0);
+      const shown = frames[firstStepFrame]!;
+      const previous = frames[firstStepFrame - 1]!;
+      // On a busy machine the rows can share a frame with arriving details, which land at once.
+      const sharedWithDetails = shown.previews > previous.previews;
+      if (arrival !== 'the step arrives just before them') expect(sharedWithDetails).toBe(false);
+      if (!sharedWithDetails) {
+        const stepGrowth = shown.bottom - previous.bottom;
+        expect(stepGrowth).toBeGreaterThan(20);
+        // The first visible frame must not cover most of the distance at once.
+        expect(shown.gap, JSON.stringify(frames)).toBeGreaterThan(stepGrowth / 2);
+      }
       const tops = [...result.easing, ...result.combined].map((frame) => frame.top);
       expect(tops.every((top, index) => index === 0 || top >= tops[index - 1]!)).toBe(true);
     });
