@@ -751,7 +751,7 @@ When an applicable provider quota has 25% or less remaining, a warning above the
 
 Closing a yellow warning hides each displayed quota until it becomes critical at 10% remaining or resets. Closing a red warning hides critical quotas until they reset. Each window is tracked independently, including when yellow and red quotas appear together. Dismissals persist across session switches and reloads, with a one-hour fallback when the reset time is unknown. A newly low window can still warn independently.
 
-While Varro is connected to an OpenCode v1 server, the same row also recommends updating to v2 and links to the [migration guide](https://opencode.ai/docs/migrate-v1/). Opening the guide or closing the recommendation hides it until the next major or minor Varro release; patch releases do not bring it back.
+While Varro is connected to an OpenCode v1 server, the same row also recommends updating to v2 and links to the [migration guide](https://opencode.ai/docs/migrate-v1/). Closing the recommendation hides it until the next major or minor Varro release; patch releases do not bring it back.
 
 For UI debugging, set `varro.debug.showQuotaWarning` to `true` to show available quotas regardless of remaining allowance or saved dismissals. The setting updates live. Closing the debug preview does not save a dismissal; toggle the setting off and on to show it again.
 
@@ -1045,7 +1045,6 @@ Varro renders OpenCode output as structured UI instead of plain text only.
 - Permission-rejected tool calls remain visible with a `rejected` label; when rejection stops the
   turn, its summary says `Permission rejected`
 - Todo tracking from `todowrite` or related todo events
-- Diff summaries for changed files
 - Complete inline file-edit previews when `varro.chat.showFileDiffs` is enabled; filenames in the previews open the corresponding file
 - Session summaries with changed-file counts and line additions/deletions
 - Context compaction markers when OpenCode summarizes a session
@@ -1064,6 +1063,22 @@ Hold `Option`/`Alt` to show turn numbers and message timestamps. While the chat 
 Hold `Alt` or `Option` while viewing a sufficiently long final answer to reveal its read-mode action. Read mode opens the rendered answer in a focused dialog; close it with `Escape`, the close button, or a click outside the content.
 
 Editable user messages expose an edit action. Sending the replacement removes that user message and the later conversation history before resending, but it does not restore files changed in the workspace. Use session `/undo` or `/revert` when you need OpenCode's revert workflow instead.
+
+### Changed-Files Panel
+
+Turn on `varro.chat.showChangedFiles` to list the files a chat changed above the chat input. Each file appears once, however many steps or subagents changed it. The panel chooses its source per chat:
+
+- **Chats without subagents or shell commands** count only the files changed by the chat's own file-edit tools, with line counts.
+- **Chats with subagents, or that ran a shell command,** use the files OpenCode recorded as changed during each step of the chat and its subagents. This covers edits made by scripts and by subagents. Varro compares OpenCode's first and last workspace snapshots for those files, so the list shows the net change: added, modified, or deleted, with line counts. Files that were restored, or created and then deleted, are left out, as are scratch files in the system's temporary folder. Edit-tool changes in other folders outside the checkout still count.
+
+If OpenCode recorded no snapshots, for example outside a Git repository or with snapshots turned off, the panel counts only the chat's own file-edit tools.
+
+Recorded steps have limits:
+
+- **They can include unrelated changes.** OpenCode compares the workspace before and after each step, not who made each change. Files that you, another chat, or a background process change while a step runs are counted too. Long steps and parallel subagents make this more likely. Line counts also include your own edits to a listed file between steps. Review the Git diff before treating the list as the chat's own work.
+- **They can differ from Git's current status.** The comparison starts when the chat started, not at the last commit. Files stay listed after you commit them, and changes made before the chat are not counted. Changes made after the last recorded step do not appear.
+- **They skip some files.** OpenCode leaves out files ignored by Git and new files over 2 MB. Subagent and shell changes appear after their step ends.
+- **Status and line counts need local OpenCode v2 snapshots.** With OpenCode v1 or a remote server, files known only from step records show no status or line counts, the panel hides its line total, and files that were later restored stay listed.
 
 ## VS Code Commands And Keybindings
 
@@ -1133,7 +1148,7 @@ Chat:
 - `varro.chat.showFileDiffs` - show line-by-line edits in file-change tool cards; defaults to `false`
 - `varro.chat.expandThinking` - keep each thought in its own row and expand it after two seconds of active reasoning. Expanded thoughts stay open when they finish unless you close them. Like file edits, thoughts stay in place through later prompts and move to `Explored` when you reopen the chat. Defaults to `false`
 - `varro.chat.remoteImages` - `off`, `ask`, or `on` for HTTPS Markdown image previews; user settings only; defaults to `ask`
-- `varro.chat.showChangedFiles` - show the changed-files panel above the chat input; defaults to `false`
+- `varro.chat.showChangedFiles` - show the [changed-files panel](#changed-files-panel) above the chat input; defaults to `false`
 - `varro.chat.tabbedPanels` - show the queue, goal, todos, background services, and changed-files panels above the chat input as tabs, one at a time; tabs appear only when at least three panels are shown; defaults to `true`
 - `varro.chat.showTurnTimer` - show the elapsed duration of the active turn beside the chat input status controls; defaults to `true`
 - `varro.chat.sessionsPaneSide` - on large screens, show the sessions pane on the `left` or `right`; defaults to `right`

@@ -84,6 +84,23 @@ describe('MarkdownRenderer performance regressions', () => {
     expect(container.querySelector('.streaming-markdown-indicator')).not.toBeNull();
   });
 
+  it.each([
+    ['a trailing property access', '```typescript\nreturn values.reduce'],
+    ['a trailing comment slash', '```typescript\nconsole.log(total) /'],
+    ['a trailing heading-like comment', 'Run it:\n\n```shell\n#'],
+    ['a trailing URL', '~~~shell\ncurl https://example.test/pat'],
+    ['a trailing bullet', '```yaml\nitems:\n-'],
+    ['a trailing table row', '```text\n| a | b |\n|---|---|\n| 1'],
+    ['a file name in the info string', '```src/index.ts'],
+  ])('keeps code literal while an open fence streams %s', async (_label, content) => {
+    cleanup = render(() => MarkdownRenderer({ content, forceStreaming: true }), container);
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+
+    const [, ...code] = content.slice(content.search(/```|~~~/)).split('\n');
+    expect(container.innerHTML).not.toContain('VARROPENDING');
+    expect(container.querySelector('pre code')?.textContent.trimEnd()).toBe(code.join('\n'));
+  });
+
   it.each(['$$\\frac{x', 'Inline $\\frac{x', 'Docs: https://example.test/', 'File: docs/'])(
     'preserves indicator nodes without DOM mutations as hidden content grows: %s',
     async (initial) => {

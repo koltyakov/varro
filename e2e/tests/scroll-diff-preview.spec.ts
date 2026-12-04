@@ -37,6 +37,21 @@ type PartialDiffProbe = {
 
 type PartialDiffWindow = typeof window & { partialDiffProbe: PartialDiffProbe };
 
+type LateDiffStepWindow = typeof window & {
+  __sendToExtension: (message: WebviewMessage) => void;
+  __varroE2E: {
+    getSessionMessages: (sessionId: string) => Array<{ info: { id: string } }>;
+    updateMessageInfo: (info: unknown) => void;
+    updateMessagePart: (part: unknown) => void;
+  };
+  lateDiffStep: {
+    pending: Array<() => void>;
+    patchMessageId: string;
+    release: () => void;
+    addStep: (id: string, rowsDelayMs?: number) => void;
+  };
+};
+
 /** Posts the host configuration update that toggles inline file diff previews. */
 function setShowFileDiffs(page: Page, showFileDiffs: boolean) {
   return postWebviewMessage(page, {
@@ -1562,6 +1577,216 @@ test.describe('diff preview anchoring', () => {
       loadedHeight
     );
   });
+
+  for (const arrival of [
+    'the step is easing in',
+    'the step arrives just before them',
+    'the step arrives just after them',
+    'the rows of an earlier step arrive before them',
+  ] as const) {
+    test(`positions late diff details at the bottom when ${arrival}`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 486, height: 794 });
+      await page.goto(
+        '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1&diffPreviewTurns=60&diffPreviewInline=0&activeTurnCollapse=1'
+      );
+      await expect(page.locator('.interactive-list')).toBeVisible();
+      await waitForAnimationFrames(page, 60);
+      await page.evaluate(() => {
+        const host = window as LateDiffStepWindow;
+        const sessionID = 'session-diff-preview-large-transcript';
+        const source = host.__varroE2E.getSessionMessages(sessionID).at(-1)!.info;
+        const event = (type: string, properties: unknown) =>
+          window.postMessage({ type: 'server/event', payload: { type, properties } }, '*');
+        const addPart = (part: unknown) => {
+          host.__varroE2E.updateMessagePart(part);
+          event('message.part.updated', { part });
+        };
+        const patch = (n: number) => ({
+          id: `late-patch-${n}`,
+          sessionID,
+          messageID: source.id,
+          type: 'tool',
+          callID: `late-patch-${n}`,
+          tool: 'apply_patch',
+          deferred: `/late-diff-${n}`,
+          state: {
+            status: 'completed',
+            input: {},
+            output: 'Done',
+            title: 'apply_patch',
+            metadata: {
+              files: [{ filePath: `src/late-${n}.ts`, type: 'update', additions: 8, deletions: 1 }],
+            },
+            time: { start: 1, end: 2 },
+          },
+        });
+        const pending: Array<() => void> = [];
+        const original = host.__sendToExtension;
+        host.__sendToExtension = (rawMessage: unknown) => {
+          const message = rawMessage as WebviewMessage;
+          const match =
+            message.type === 'api/request' && /^\/late-diff-(\d)/.exec(message.payload.path);
+          if (!match || message.type !== 'api/request') return original(message);
+          const part = patch(Number(match[1]));
+          pending.push(() =>
+            window.postMessage(
+              {
+                type: 'api/response',
+                payload: {
+                  id: message.payload.id,
+                  data: {
+                    ...part,
+                    deferred: undefined,
+                    state: {
+                      ...part.state,
+                      input: {
+                        patchText: [
+                          '*** Begin Patch',
+                          `*** Update File: src/late-${match[1]}.ts`,
+                          '@@',
+                          '-const value = 0;',
+                          ...Array.from({ length: 8 }, (_, i) => `+const value${i} = ${i};`),
+                          '*** End Patch',
+                        ].join('\n'),
+                      },
+                      metadata: {},
+                    },
+                  },
+                },
+              },
+              '*'
+            )
+          );
+        };
+        host.lateDiffStep = {
+          pending,
+          patchMessageId: source.id,
+          release: () => pending.splice(0).forEach((deliver) => deliver()),
+          addStep: (id, rowsDelayMs = 0) => {
+            const info = { ...source, id, time: { created: Date.now() } };
+            host.__varroE2E.updateMessageInfo(info);
+            event('message.updated', { info });
+            const addRows = () => {
+              for (const n of [1, 2, 3])
+                addPart({
+                  id: `${id}-${n}`,
+                  sessionID,
+                  messageID: id,
+                  type: 'tool',
+                  callID: `${id}-${n}`,
+                  tool: 'read',
+                  state: {
+                    status: 'completed',
+                    input: { filePath: `src/read-${n}.ts` },
+                    output: 'ok',
+                    title: 'read',
+                    metadata: {},
+                    time: { start: 1, end: 2 },
+                  },
+                });
+            };
+            if (rowsDelayMs > 0) setTimeout(addRows, rowsDelayMs);
+            else addRows();
+          },
+        };
+        for (const n of [1, 2]) addPart(patch(n));
+      });
+      await waitForAnimationFrames(page, 20);
+      await setShowFileDiffs(page, true);
+      await expect
+        .poll(() => page.evaluate(() => (window as LateDiffStepWindow).lateDiffStep.pending.length))
+        .toBe(2);
+      // The view change has settled, so only the pending details still own the bottom.
+      await page.waitForTimeout(350);
+
+      const result = await page.evaluate(async (order) => {
+        const { addStep, patchMessageId, release } = (window as LateDiffStepWindow).lateDiffStep;
+        const list = document.querySelector<HTMLElement>('.interactive-list')!;
+        const read = () => ({
+          top: list.scrollTop,
+          bottom: list.scrollHeight - list.clientHeight,
+          gap: list.scrollHeight - list.clientHeight - list.scrollTop,
+          previews: list.querySelectorAll(
+            `[data-msg-id="${patchMessageId}"] .file-change-inline-diffs`
+          ).length,
+        });
+        // A late ResizeObserver reads each frame after its animation callbacks, just before paint.
+        const probe = document.body.appendChild(document.createElement('div'));
+        probe.style.cssText = 'position: fixed; width: 1px; height: 1px; visibility: hidden';
+        let painted: (frame: ReturnType<typeof read>) => void = () => {};
+        new ResizeObserver(() => painted(read())).observe(probe);
+        await new Promise((resolve) => (painted = resolve));
+        const nextPaint = () =>
+          new Promise<ReturnType<typeof read>>((resolve) => {
+            requestAnimationFrame(() => {
+              painted = resolve;
+              probe.style.width = probe.style.width === '1px' ? '2px' : '1px';
+            });
+          });
+        const sample = async (count: number) => {
+          const frames: Array<ReturnType<typeof read>> = [];
+          for (let frame = 0; frame < count; frame++) {
+            frames.push(await nextPaint());
+          }
+          return frames;
+        };
+        const before = read();
+        let easing: Array<ReturnType<typeof read>> = [];
+        if (
+          order === 'the step is easing in' ||
+          order === 'the rows of an earlier step arrive before them'
+        ) {
+          // The second case outlives the append transition while the details are still loading.
+          addStep('late-step', order === 'the step is easing in' ? 0 : 400);
+          while (easing.length < 120 && !easing.some((frame) => frame.gap > 1))
+            easing = [...easing, ...(await sample(1))];
+          release();
+        } else if (order === 'the step arrives just before them') {
+          addStep('late-step');
+          release();
+        } else {
+          release();
+          addStep('late-step');
+        }
+        return { before, easing, combined: await sample(60) };
+      }, arrival);
+      await testInfo.attach('late-details-with-step', {
+        body: JSON.stringify(result),
+        contentType: 'application/json',
+      });
+
+      expect(result.before).toMatchObject({ gap: 0, previews: 0 });
+      // The two responses can reach separate frames. Place each before its first paint.
+      const landed = result.combined.filter(
+        (frame, index) => frame.previews > (result.combined[index - 1]?.previews ?? 0)
+      );
+      expect(
+        landed.every((frame) => frame.gap <= 1),
+        JSON.stringify(result.combined)
+      ).toBe(true);
+      const details = result.combined.filter((frame) => frame.previews === 2);
+      const detailsBottom = details[0]!.bottom;
+      expect(detailsBottom).toBeGreaterThan(result.before.bottom + 150);
+      // Only growth after that may lag behind.
+      expect(details.every((frame) => frame.top >= detailsBottom - 1)).toBe(true);
+      expect(result.combined.at(-1)).toMatchObject({ gap: 0, previews: 2 });
+      // The step's own rows still ease in, before or after the details.
+      const easingIn = result.easing.length > 0;
+      const stepFrames = easingIn ? result.easing : details;
+      const stepGrowth =
+        stepFrames.at(-1)!.bottom - (easingIn ? result.before.bottom : detailsBottom);
+      expect(stepGrowth).toBeGreaterThan(20);
+      // Its first visible frame must not cover most of the distance at once.
+      expect(
+        Math.max(...stepFrames.map((frame) => frame.gap)),
+        JSON.stringify(stepFrames)
+      ).toBeGreaterThan(stepGrowth / 2);
+      const tops = [...result.easing, ...result.combined].map((frame) => frame.top);
+      expect(tops.every((top, index) => index === 0 || top >= tops[index - 1]!)).toBe(true);
+    });
+  }
 
   for (const turnCount of [1, 60]) {
     for (const enabled of [false, true]) {

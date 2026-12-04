@@ -2094,7 +2094,9 @@ export class OpenCodeServer extends EventEmitter {
         throw await this.failOutage(outage, this.restartBudgetError(outage.describeCrash!()));
       }
     }
-    const attempt = Math.max(this.retryCount, outage.waits) + 1;
+    // Background relaunches keep counting past the budget, which must not lengthen this wait.
+    const restarts = Math.min(this.retryCount, OpenCodeServer.MAX_RETRIES);
+    const attempt = Math.max(restarts, outage.waits) + 1;
     outage.waits += 1;
     const delayMs =
       this.getRestartDelay(attempt) + (firstAttempt ? (recovery?.delayOffsetMs ?? 0) : 0);
@@ -2107,6 +2109,8 @@ export class OpenCodeServer extends EventEmitter {
     )
       await this.waitForRestartTimer(1000, signal);
     if (signal.aborted) return this.settleSupersededSupervision(supervision);
+    // A restart that was already in progress can end the outage during this wait.
+    if (this._status.state === 'running') return this._status.url;
     if (!this.isCurrentOutage(outage)) throw new Error(OpenCodeServer.START_DISPOSED_MESSAGE);
     return undefined;
   }
@@ -2240,6 +2244,8 @@ export class OpenCodeServer extends EventEmitter {
       // Another window can have tried while this one waited for the claim.
       if (shared && Date.now() - shared.at < OpenCodeServer.RELAUNCH_DELAYS_MS[0]!)
         throw new LaunchNotAllowedError();
+      // A server that answers and stops again ends the outage, but not the growing intervals.
+      this.retryCount += 1;
       return;
     }
     if (this.retryCount >= OpenCodeServer.MAX_RETRIES)
@@ -2269,8 +2275,8 @@ export class OpenCodeServer extends EventEmitter {
     const failure = await this.describeOutageFailure(outage, error, status);
     if (!this.isCurrentOutage(outage)) return error;
     outage.failure = failure;
-    outage.nextLaunchAt = Date.now() + OpenCodeServer.RELAUNCH_DELAYS_MS[0]!;
     outage.attempts = 0;
+    outage.nextLaunchAt = Date.now() + this.getRelaunchDelay(outage);
     this.setStatus(failure);
     this.scheduleHealing(outage);
     return failure.detail && isOpenCodeFailure(failure.detail)
@@ -2323,6 +2329,13 @@ export class OpenCodeServer extends EventEmitter {
     };
   }
 
+  /** Relaunches past the restart budget are shared, so every window waits equally long. */
+  private getRelaunchDelay(outage: Outage, sharedCount = 0): number {
+    const relaunches = Math.max(this.retryCount, sharedCount) - OpenCodeServer.MAX_RETRIES;
+    const delays = OpenCodeServer.RELAUNCH_DELAYS_MS;
+    return delays[Math.min(Math.max(outage.attempts, relaunches), delays.length - 1)]!;
+  }
+
   private scheduleHealing(outage: Outage) {
     this.clearHealTimer();
     this.healTimer = setTimeout(() => {
@@ -2362,8 +2375,7 @@ export class OpenCodeServer extends EventEmitter {
       evidence !== undefined &&
       (evidence !== outage.evidence ||
         now - outage.evidenceAt >= OpenCodeServer.UNCHANGED_EVIDENCE_RETRY_MS);
-    const delays = OpenCodeServer.RELAUNCH_DELAYS_MS;
-    const relaunchDelay = delays[Math.min(outage.attempts, delays.length - 1)]!;
+    const relaunchDelay = this.getRelaunchDelay(outage, shared?.count);
     const relaunch =
       outage.canRelaunch &&
       !outage.uncertainStop &&
@@ -2390,7 +2402,7 @@ export class OpenCodeServer extends EventEmitter {
     if (!isIdle()) return;
     if (relaunch) {
       outage.attempts += 1;
-      outage.nextLaunchAt = Date.now() + delays[Math.min(outage.attempts, delays.length - 1)]!;
+      outage.nextLaunchAt = Date.now() + this.getRelaunchDelay(outage);
       logger.warn(`OpenCode is still unavailable: ${error.message}`);
       if (
         error instanceof ServerStartupExitError ||

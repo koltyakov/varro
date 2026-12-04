@@ -352,6 +352,92 @@ describe('cross-project session references', () => {
   });
 });
 
+describe('step files', () => {
+  const path = '/varro/session/root/step-files';
+
+  it('combines local records for the chat and its subagents without reading the API', async () => {
+    const request = vi.fn<RestProxyCallbacks['server']['request']>(async () => []);
+    const { proxy, callbacks } = createProxy({
+      readLocalSessionStepRecords: vi.fn(async () => [
+        { id: 'root', files: ['/repo/a.ts'], ranShell: false },
+        { id: 'child', files: ['/repo/a.ts', '/repo/b.ts'], ranShell: false },
+      ]),
+      server: serverWith(request),
+    });
+
+    await proxy.handleRequest(makePayload(1, 'GET', path));
+
+    expect(request).not.toHaveBeenCalled();
+    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      id: 1,
+      data: { applies: true, files: [{ path: '/repo/a.ts' }, { path: '/repo/b.ts' }] },
+    });
+  });
+
+  it('does not treat a hidden helper session as a subagent', async () => {
+    const { proxy, callbacks } = createProxy({
+      readLocalSessionStepRecords: vi.fn(async () => [
+        { id: 'root', files: ['/repo/manual.ts'], ranShell: false },
+        { id: 'helper', files: ['/repo/manual.ts'], ranShell: false },
+      ]),
+    });
+    vi.mocked(callbacks.hiddenSessions.isHidden).mockImplementation((id) => id === 'helper');
+
+    await proxy.handleRequest(makePayload(1, 'GET', path));
+
+    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      id: 1,
+      data: { applies: false, files: [] },
+    });
+  });
+
+  it.each([1, 2] as const)('reads the v%s session tree from the API as a fallback', async (api) => {
+    const request = vi.fn(async (_method: string, target: string) => {
+      if (target.startsWith('/session?')) {
+        return [
+          { id: 'root', directory: '/repo' },
+          { id: 'child', parentID: 'root', directory: '/repo' },
+          { id: 'other', directory: '/repo' },
+        ];
+      }
+      const id = target.split('/')[2]!;
+      return api === 2
+        ? { id, files: [`/repo/${id}.ts`], ranShell: false }
+        : [{ info: {}, parts: [{ type: 'patch', files: [`/repo/${id}.ts`] }] }];
+    });
+    const { proxy, callbacks } = createProxy({
+      readLocalSessionStepRecords: vi.fn(async () => null),
+      server: { ...createCallbacks().server, apiVersion: api, request } as never,
+    });
+
+    await proxy.handleRequest(makePayload(1, 'GET', path));
+
+    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      id: 1,
+      data: { applies: true, files: [{ path: '/repo/root.ts' }, { path: '/repo/child.ts' }] },
+    });
+  });
+
+  it('rejects hidden and out-of-workspace sessions before reading records', async () => {
+    const readLocalSessionStepRecords = vi.fn(async () => null);
+    const { proxy, callbacks } = createProxy({ readLocalSessionStepRecords });
+    vi.mocked(callbacks.hiddenSessions.isHidden).mockReturnValueOnce(true);
+    await proxy.handleRequest(makePayload(1, 'GET', path));
+
+    vi.mocked(callbacks.sessionState.isSessionInWorkspace).mockReturnValue(false);
+    vi.mocked(callbacks.server.request).mockResolvedValue({ id: 'root', directory: '/other' });
+    await proxy.handleRequest(makePayload(2, 'GET', path));
+
+    for (const id of [1, 2]) {
+      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+        id,
+        error: '404 Session not found',
+      });
+    }
+    expect(readLocalSessionStepRecords).not.toHaveBeenCalled();
+  });
+});
+
 describe('follow-up usage', () => {
   const summary = { supported: true, complete: true, intervals: [], pendingPromptIDs: ['p'] };
 

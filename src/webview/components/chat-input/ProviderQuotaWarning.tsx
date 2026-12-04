@@ -295,13 +295,12 @@ export function ProviderQuotaWarning(props: {
                 class="chat-quota-warning-usage"
                 aria-label="Migration guide"
                 title="Open the OpenCode v1 to v2 migration guide"
-                onClick={() => {
+                onClick={() =>
                   postMessage({
                     type: 'vscode/open-external',
                     payload: { url: OPENCODE_V1_MIGRATION_DOCS_URL },
-                  });
-                  v1MigrationDismissal.dismiss(varroVersion());
-                }}
+                  })
+                }
               >
                 <span class="chat-quota-warning-usage-full">Migration guide</span>
                 <span class="chat-quota-warning-usage-short">Guide</span>

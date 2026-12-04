@@ -598,37 +598,6 @@
   text-decoration-color: currentColor;
 }
 
-.diff-summary {
-  margin-top: 8px;
-  width: 100%;
-}
-
-.diff-summary .diff-summary-btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--color-vscode-fg);
-  opacity: 0.8;
-  border: none;
-  background: none;
-  cursor: pointer;
-  padding: 6px 4px;
-  border-radius: var(--radius-chip);
-  transition: opacity 0.1s;
-  user-select: none;
-  -webkit-user-select: none;
-  caret-color: transparent;
-}
-
-.diff-summary .diff-summary-btn:hover {
-  opacity: 1;
-}
-
-.diff-summary .diff-summary-content {
-  margin-top: 4px;
-}
-
 .change-set-omission {
   display: flex;
   flex-wrap: wrap;

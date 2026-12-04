@@ -28,7 +28,6 @@ for (const theme of ['dark', 'light']) {
         .screenshot({ path: testInfo.outputPath('v1-migration-warning.png') });
 
       await guide.click();
-      await expect(warning).toHaveCount(0);
       expect(
         await page.evaluate(() => {
           // SAFETY: The controlled E2E harness records external navigation requests here.
@@ -36,6 +35,9 @@ for (const theme of ['dark', 'light']) {
           return harness.__varroE2E?.externalUrls;
         })
       ).toEqual(['https://opencode.ai/docs/migrate-v1/']);
+      await expect(warning).toContainText('Update to OpenCode v2');
+      await warning.getByRole('button', { name: 'Dismiss OpenCode v2 recommendation' }).click();
+      await expect(warning).toHaveCount(0);
 
       await page.reload();
       await expect(page.locator('.rich-composer')).toBeVisible();

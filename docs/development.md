@@ -294,6 +294,7 @@ It also exposes the Varro extension-host API namespace, `/varro/*`. `VARRO_API_E
 - `POST /varro/permission/judge`
 - `GET /varro/permission/judge/model`
 - `GET /varro/session/:sessionID/diff-summary`
+- `GET /varro/session/:sessionID/step-files`
 - `POST /varro/session/:sessionID/pin`
 - `POST /varro/session/:sessionID/rename-if-untitled`
 - `POST /varro/session/:sessionID/activate`

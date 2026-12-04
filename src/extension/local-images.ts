@@ -1,4 +1,4 @@
-import { open, realpath } from 'node:fs/promises';
+import { lstat, open, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -68,11 +68,20 @@ export class LocalImages {
           : await this.resolveTemporary(path);
     signal.throwIfAborted();
     if (!target) throw new Error(OUTSIDE_ALLOWED_ROOTS);
+    // Windows does not implement O_NOFOLLOW. Pin the regular file's identity before opening it.
+    const expected = constants.O_NOFOLLOW ? null : await lstat(target.path, { bigint: true });
+    if (expected && (!expected.isFile() || expected.ino === 0n))
+      throw new Error(OUTSIDE_ALLOWED_ROOTS);
     const file = await open(
       target.path,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
     );
     try {
+      if (expected) {
+        const opened = await file.stat({ bigint: true });
+        if (opened.dev !== expected.dev || opened.ino !== expected.ino)
+          throw new Error(OUTSIDE_ALLOWED_ROOTS);
+      }
       const stat = await file.stat();
       // Shared temp folders accept files from any account, so only show the user's own.
       // Windows has no getuid, and its temp folder is already per-user.

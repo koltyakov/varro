@@ -1,4 +1,5 @@
 import type { FileDiff, Part, ToolPart, ToolState } from './opencode-types';
+import type { SessionStepFiles } from './protocol';
 import { getWorkspaceRelativePath, isAbsolutePath, normalizePath } from './path-display';
 import { getToolKind, isApplyPatchTool, normalizeToolName } from './tool-normalization';
 import { asRecord, isNumber, isObject, isRecord, isString, type UnknownRecord } from './type-utils';
@@ -19,6 +20,8 @@ export type FileChange = {
   previewStatus?: 'unavailable' | 'truncated';
   previewMessage?: string;
   isSummary?: boolean;
+  /** Only the path was recorded, so `kind` is a placeholder. */
+  kindUnknown?: boolean;
   dedupeKey: string;
 };
 
@@ -991,7 +994,10 @@ function hasExtension(path: string): boolean {
 }
 
 type SummaryMessage = {
-  info?: { summary?: { diffs?: readonly FileDiff[] } | unknown };
+  info?: {
+    summary?: { diffs?: readonly FileDiff[] } | unknown;
+    time?: { created?: number; completed?: number };
+  };
   parts: readonly Part[];
 };
 
@@ -1019,6 +1025,9 @@ export class MessageFileChangeScan {
   private readonly exactEntries = new Map<string, FileChange>();
   private readonly relativeEntries = new Map<string, FileChange>();
   private readonly absoluteAliases = new Map<string, FileChange>();
+  // Recorded step files are never directories, even without an extension or line counts.
+  private readonly recordedFiles = new Set<FileChange>();
+  private covered: SessionStepFiles['covered'];
   private truncated = false;
 
   private constructor(
@@ -1044,6 +1053,34 @@ export class MessageFileChangeScan {
     return scan;
   }
 
+  /**
+   * Seeds a scan with the files recorded for completed steps. Message edits those steps already
+   * cover are skipped, so only a step still running adds to them.
+   */
+  static fromStepFiles(
+    stepFiles: SessionStepFiles,
+    maxChanges: number,
+    workspacePath?: string | null
+  ) {
+    const scan = new MessageFileChangeScan(workspacePath, Math.max(0, maxChanges));
+    scan.covered = stepFiles.covered;
+    for (const { path, status, additions, deletions } of stepFiles.files) {
+      const change = withDedupeKey({ kind: status ?? 'edited', path, additions, deletions });
+      if (!status) change.kindUnknown = true;
+      if (!scan.record(change, true)) break;
+    }
+    return scan;
+  }
+
+  private isCovered(change: FileChange, completed: number | undefined) {
+    if (!this.covered || completed === undefined || completed > this.covered.through) return false;
+    const path = change.toPath || change.path;
+    return (
+      !isAbsolutePath(path) ||
+      this.covered.directories.some((directory) => !!getWorkspaceRelativePath(path, directory))
+    );
+  }
+
   private copyFrom(previous: MessageFileChangeScan) {
     const copies = new Map(previous.result.map((entry) => [entry, { ...entry }]));
     this.result.push(...copies.values());
@@ -1054,6 +1091,8 @@ export class MessageFileChangeScan {
     ] as const) {
       for (const [key, entry] of source) target.set(key, copies.get(entry)!);
     }
+    for (const entry of previous.recordedFiles) this.recordedFiles.add(copies.get(entry)!);
+    this.covered = previous.covered;
     this.truncated = previous.truncated;
   }
 
@@ -1065,7 +1104,7 @@ export class MessageFileChangeScan {
     );
   }
 
-  private record(change: FileChange) {
+  private record(change: FileChange, recordedFile = false) {
     const { result, exactEntries, relativeEntries, absoluteAliases, maxChanges } = this;
     const key = this.keyFor(change);
     const absolute = isAbsolutePath(key);
@@ -1088,6 +1127,7 @@ export class MessageFileChangeScan {
           const entry = result[index]!;
           if (!key.startsWith(`${this.keyFor(entry)}/`)) continue;
           result.splice(index, 1);
+          this.recordedFiles.delete(entry);
           for (const entries of [exactEntries, relativeEntries, absoluteAliases]) {
             for (const [entryKey, value] of entries) {
               if (value === entry) entries.delete(entryKey);
@@ -1098,13 +1138,14 @@ export class MessageFileChangeScan {
       // Directory-ish entries (no extension, no line counts) are dropped after the scan
       // anyway; skipping them here keeps them from consuming the change budget.
       const hasCounts = (change.additions ?? 0) > 0 || (change.deletions ?? 0) > 0;
-      if (!hasExtension(key) && !hasCounts) return true;
+      if (!recordedFile && !hasExtension(key) && !hasCounts) return true;
       if (result.length >= maxChanges) {
         this.truncated = true;
         return false;
       }
       const entry = { ...change };
       result.push(entry);
+      if (recordedFile) this.recordedFiles.add(entry);
       exactEntries.set(key, entry);
       if (absolute) {
         for (const suffix of pathSuffixes(key)) {
@@ -1115,7 +1156,11 @@ export class MessageFileChangeScan {
       }
       return true;
     }
-    existing.kind = change.kind;
+    // A recorded net change already knows that the file is new to this chat.
+    if (!this.recordedFiles.has(existing) || existing.kindUnknown || change.kind === 'removed') {
+      existing.kind = change.kind;
+      delete existing.kindUnknown;
+    }
     // Prefer the shorter (workspace-relative) path for display.
     if ((change.toPath || change.path).length < (existing.toPath || existing.path).length) {
       existing.path = change.path;
@@ -1132,6 +1177,7 @@ export class MessageFileChangeScan {
     // The budget ran out earlier; later changes are intentionally not merged.
     if (this.truncated) return;
     for (const message of messages) {
+      const completed = message.info?.time?.completed;
       const summary = message.info?.summary;
       const summaryDiffs =
         // SAFETY: The surrounding shape or discriminator check establishes the readonly contract used below.
@@ -1147,7 +1193,8 @@ export class MessageFileChangeScan {
         if (part.type === 'tool') {
           // SAFETY: The surrounding shape or discriminator check establishes the ToolPart contract used below.
           for (const change of getToolFileChanges(part.tool, (part as ToolPart).state)) {
-            if (!change.isSummary && !this.record(change)) return;
+            if (change.isSummary || this.isCovered(change, completed)) continue;
+            if (!this.record(change)) return;
           }
           continue;
         }
@@ -1177,7 +1224,7 @@ export class MessageFileChangeScan {
       const key = keys[index]!;
       if (ancestorKeys.has(key)) return false;
       const hasCounts = (change.additions ?? 0) > 0 || (change.deletions ?? 0) > 0;
-      return hasExtension(key) || hasCounts;
+      return this.recordedFiles.has(change) || hasExtension(key) || hasCounts;
     });
     return { changes, truncated: this.truncated };
   }

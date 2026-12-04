@@ -627,8 +627,9 @@ export function LoadingRow(props: {
   });
   const waitingLabel = () => {
     const kind = waitingClock()?.kind;
+    const subagentCount = props.waitingSubagents?.length ?? 0;
     return kind === 'subagent'
-      ? `Waiting for ${(props.waitingSubagents?.length ?? 0) > 1 ? 'subagents' : 'subagent'}`
+      ? `Waiting for ${subagentCount > 1 ? `${subagentCount} subagents` : 'subagent'}`
       : kind === 'task'
         ? 'Background task'
         : 'Background process';

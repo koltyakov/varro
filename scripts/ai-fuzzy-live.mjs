@@ -847,7 +847,7 @@ export class CdpController {
           overflowY: nestedStyle?.overflowY ?? '',
           hasRange: ['auto', 'scroll'].includes(nestedStyle?.overflowY ?? '') && nested.scrollHeight > nested.clientHeight + 1,
         } : null,
-        fileEdit: queryAll('.file-change-card, .file-change-inline-diffs, .diff-summary, .diff-view-file').length > 0,
+        fileEdit: queryAll('.file-change-card, .file-change-inline-diffs, .diff-view-file').length > 0,
         disclosure: queryAll('.assistant-activity-summary').length > 0,
         diffControl: queryAll('[aria-label^="Expand changes in"], [aria-label^="Collapse changes in"]').length > 0,
         jumpToLatest: !!document.querySelector('[aria-label="Scroll to latest message"]'),

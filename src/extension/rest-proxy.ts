@@ -28,6 +28,7 @@ import type {
   ServerStatus,
   SessionDiffSummary,
   SessionFollowupUsage,
+  SessionStepFiles,
   SessionLocation,
   SessionLookup,
   SessionHistoryScope,
@@ -54,6 +55,12 @@ import {
 import type { LocalSessionSummaryData } from './local-session-summary';
 import { sessionSummary } from './session-summary';
 import { FOLLOWUP_USAGE_MAX_BYTES } from './followup-usage';
+import {
+  combineSessionStepFiles,
+  readV1SessionStepRecord,
+  STEP_FILES_MAX_BYTES,
+  type SessionStepRecord,
+} from './session-step-files';
 import { logger } from './logger';
 import { diagnosticTimeline } from './diagnostics';
 import { projectDeferredPart, projectPartAttachments } from './message-content';
@@ -396,6 +403,7 @@ export interface RestProxyCallbacks {
   decisionProviders?: Pick<DecisionProviders, 'status' | 'handle'>;
   sessionTitleFallback: Pick<SessionTitleFallback, 'renameIfUntitled'>;
   readLocalSessionSummary?(sessionID: string): Promise<LocalSessionSummaryData | null>;
+  readLocalSessionStepRecords?(sessionID: string): Promise<SessionStepRecord[] | null>;
   simulateNoProviders: boolean;
   getRequestGeneration(): number;
   getStatus(): ServerStatus;
@@ -2320,7 +2328,24 @@ export class RestProxy {
         return;
       }
 
-      const followupUsageSessionID = this.parseSessionFollowupUsageRequest(method, payload.path);
+      const stepFilesSessionID = this.parseSessionReadAction(method, payload.path, 'step-files');
+      if (stepFilesSessionID) {
+        // Authorize before any history is read.
+        if (this.isHiddenSession(stepFilesSessionID)) throw new Error('404 Session not found');
+        const directory = explicitWorkspaceDirectory ?? this.getCurrentWorkspaceResolutionRoot();
+        await this.assertSessionInWorkspace(stepFilesSessionID, directory, directory);
+        const data = await this.requestWorkspaceDirectory.run(directory, () =>
+          this.readSessionStepFiles(stepFilesSessionID, requestSignal)
+        );
+        this.callbacks.postApiResponse(requestGeneration, { id: payload.id, data });
+        return;
+      }
+
+      const followupUsageSessionID = this.parseSessionReadAction(
+        method,
+        payload.path,
+        'followup-usage'
+      );
       if (followupUsageSessionID) {
         // Authorize every read before any history is requested.
         if (this.isHiddenSession(followupUsageSessionID)) {
@@ -4038,15 +4063,19 @@ export class RestProxy {
     };
   }
 
-  private parseSessionFollowupUsageRequest(method: string, path: string) {
+  private parseSessionReadAction(
+    method: string,
+    path: string,
+    action: 'followup-usage' | 'step-files'
+  ) {
     if (method !== 'GET') return null;
     const url = new URL(path, 'http://localhost');
     const prefix = `${VARRO_API_ENDPOINTS.session}/`;
     if (!url.pathname.startsWith(prefix)) return null;
-    const match = url.pathname.slice(prefix.length).match(/^([^/]+)\/followup-usage$/);
-    if (!match?.[1]) return null;
+    const [id, requested, ...rest] = url.pathname.slice(prefix.length).split('/');
+    if (!id || requested !== action || rest.length > 0) return null;
     if (Array.from(url.searchParams.keys()).some((key) => key !== 'directory')) return null;
-    return decodeURIComponent(match[1]);
+    return decodeURIComponent(id);
   }
 
   private parsePinRequest(method: string, path: string, body: unknown) {
@@ -4240,6 +4269,57 @@ export class RestProxy {
     // The action and owning request remain server-authoritative. Only an explicit
     // manual review may replace the suggested standing patterns.
     return { permission, patterns: request.patterns ?? patterns };
+  }
+
+  private async readSessionStepFiles(
+    sessionID: string,
+    signal?: AbortSignal
+  ): Promise<SessionStepFiles> {
+    const local = await this.callbacks.readLocalSessionStepRecords?.(sessionID);
+    if (local) {
+      // Varro's hidden helper sessions are not subagents of the chat.
+      return combineSessionStepFiles(
+        sessionID,
+        local.filter((record) => record.id === sessionID || !this.isHiddenSession(record.id))
+      );
+    }
+    const descendants = collectDescendantSessions(
+      await this.readSessionListForSummary(),
+      sessionID
+    );
+    const records = await mapWithConcurrency(
+      [sessionID, ...descendants.map((session) => session.id)],
+      SESSION_SUMMARY_DESCENDANT_CONCURRENCY,
+      (id) => this.withSessionSummaryDescendantSlot(() => this.requestSessionStepRecord(id, signal))
+    );
+    return combineSessionStepFiles(sessionID, records);
+  }
+
+  private async requestSessionStepRecord(
+    id: string,
+    signal?: AbortSignal
+  ): Promise<SessionStepRecord> {
+    const path = `/session/${encodeURIComponent(id)}`;
+    if (this.callbacks.server.apiVersion === 2) {
+      return (await this.requestServer('GET', `${path}/step-files`, undefined, {
+        maxResponseBytes: STEP_FILES_MAX_BYTES,
+        signal,
+      })) as SessionStepRecord;
+    }
+    try {
+      return readV1SessionStepRecord(
+        id,
+        await this.requestServer('GET', `${path}/message`, undefined, {
+          maxResponseBytes: SESSION_MESSAGE_FALLBACK_MAX_BYTES,
+          maxProjectedResponseBytes: SESSION_MESSAGE_RESPONSE_MAX_BYTES,
+          stripSummaryDiffs: true,
+          signal,
+        })
+      );
+    } catch (error) {
+      if (!(error instanceof OpenCodeResponseTooLargeError)) throw error;
+      return { id, files: [], ranShell: false, truncated: true };
+    }
   }
 
   private async readSessionDiffSummary(sessionID: string): Promise<SessionDiffSummary> {

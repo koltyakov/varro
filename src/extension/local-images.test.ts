@@ -92,15 +92,19 @@ describe('LocalImages', () => {
     const outside = await realpath(await mkdtemp(join(tmpdir(), 'varro-local-outside-')));
     roots.push(temp, outside);
     await writeFile(join(outside, 'secret.png'), png);
-    await symlink(join(outside, 'secret.png'), join(temp, 'link.png'));
+    await symlink(
+      outside,
+      join(temp, 'linked-folder'),
+      process.platform === 'win32' ? 'junction' : 'dir'
+    );
     await writeFile(join(temp, 'shot.png'), png);
     const resolvePath = vi.fn(async () => null);
     const images = new LocalImages({ resolvePath }, undefined, [temp]);
     services.push(images);
     const signal = new AbortController().signal;
-    await expect(images.load(join(temp, 'link.png'), '/workspace', signal, true)).rejects.toThrow(
-      'not in an open workspace'
-    );
+    await expect(
+      images.load(join(temp, 'linked-folder', 'secret.png'), '/workspace', signal, true)
+    ).rejects.toThrow('not in an open workspace');
     await expect(images.load('shot.png', '/workspace', signal, true)).rejects.toThrow(
       'not in an open workspace'
     );
@@ -134,11 +138,22 @@ describe('LocalImages', () => {
     expect(convert).not.toHaveBeenCalled();
   });
 
-  it('rejects a final symlink instead of following an unverified replacement', async () => {
+  it('rejects a final symlink instead of following an unverified replacement', async (context) => {
     const { root, path, images } = await fixture();
     await rm(path);
     await writeFile(join(root, 'replacement.png'), png);
-    await symlink(join(root, 'replacement.png'), path);
+    try {
+      await symlink(join(root, 'replacement.png'), path);
+    } catch (error) {
+      if (
+        process.platform === 'win32' &&
+        error instanceof Error &&
+        'code' in error &&
+        (error.code === 'EPERM' || error.code === 'EACCES')
+      )
+        context.skip('File symlinks require Windows Developer Mode or symlink privilege');
+      throw error;
+    }
     await expect(images.load(path, root, new AbortController().signal)).rejects.toThrow();
   });
 

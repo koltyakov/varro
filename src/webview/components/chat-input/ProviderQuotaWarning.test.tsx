@@ -419,44 +419,41 @@ describe('ProviderQuotaWarning', () => {
     expect(banner()).toBeNull();
   });
 
-  it.each(['link', 'close'])(
-    'hides the v2 recommendation after %s until the next minor release',
-    (action) => {
-      const { setOpenCodeV1, setVarroVersion, remount } = mount(snapshot([quota('weekly', 80)]));
-      setOpenCodeV1(true);
-      flushSolid();
-      if (action === 'close') dismiss();
-      else {
-        container.querySelector<HTMLButtonElement>('.chat-quota-warning-usage')!.click();
-        flushSolid();
-      }
-      expect(sendToExtension.mock.calls).toEqual(
-        action === 'close'
-          ? []
-          : [
-              [
-                {
-                  type: 'vscode/open-external',
-                  payload: { url: 'https://opencode.ai/docs/migrate-v1/' },
-                },
-              ],
-            ]
-      );
-      expect(banner()).toBeNull();
-      setVarroVersion('0.38.10');
-      flushSolid();
-      remount();
-      flushSolid();
-      expect(banner()).toBeNull();
-      setVarroVersion('0.39.0');
-      flushSolid();
-      expect(banner()?.textContent).toContain('Update to OpenCode v2');
-      dismiss();
-      setVarroVersion('1.39.0');
-      flushSolid();
-      expect(banner()?.textContent).toContain('Update to OpenCode v2');
-    }
-  );
+  it('keeps the v2 recommendation after opening the migration guide', () => {
+    const { setOpenCodeV1, remount } = mount(snapshot([quota('weekly', 80)]));
+    setOpenCodeV1(true);
+    flushSolid();
+    container.querySelector<HTMLButtonElement>('.chat-quota-warning-usage')!.click();
+    flushSolid();
+    expect(sendToExtension.mock.calls).toEqual([
+      [{ type: 'vscode/open-external', payload: { url: 'https://opencode.ai/docs/migrate-v1/' } }],
+    ]);
+    expect(banner()?.textContent).toContain('Update to OpenCode v2');
+    remount();
+    flushSolid();
+    expect(banner()?.textContent).toContain('Update to OpenCode v2');
+  });
+
+  it('hides a closed v2 recommendation until the next minor release', () => {
+    const { setOpenCodeV1, setVarroVersion, remount } = mount(snapshot([quota('weekly', 80)]));
+    setOpenCodeV1(true);
+    flushSolid();
+    dismiss();
+    expect(sendToExtension).not.toHaveBeenCalled();
+    expect(banner()).toBeNull();
+    setVarroVersion('0.38.10');
+    flushSolid();
+    remount();
+    flushSolid();
+    expect(banner()).toBeNull();
+    setVarroVersion('0.39.0');
+    flushSolid();
+    expect(banner()?.textContent).toContain('Update to OpenCode v2');
+    dismiss();
+    setVarroVersion('1.39.0');
+    flushSolid();
+    expect(banner()?.textContent).toContain('Update to OpenCode v2');
+  });
 
   it('rotates the v2 recommendation last and dismisses it separately from quotas', () => {
     const { setOpenCodeV1 } = mount({

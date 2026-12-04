@@ -1578,7 +1578,7 @@ test.describe('auto-scroll', () => {
     await page.evaluate(() => {
       const harness = window as Window & {
         __sendToExtension?: (message: unknown) => void | Promise<void>;
-        sendTransitionSamples?: Array<{ previousTop: number; entering: boolean }>;
+        sendTransitionSamples?: Array<{ previousTop: number; entering: boolean; time: number }>;
       };
       const originalSend = harness.__sendToExtension;
       harness.__sendToExtension = async (message) => {
@@ -1602,11 +1602,12 @@ test.describe('auto-scroll', () => {
           (row) => row.dataset.msgId
         )
       );
-      const samples: Array<{ previousTop: number; entering: boolean }> = [
+      const samples: Array<{ previousTop: number; entering: boolean; time: number }> = [
         {
           previousTop:
             previousMessage.getBoundingClientRect().top - container.getBoundingClientRect().top,
           entering: false,
+          time: 0,
         },
       ];
       const observer = new MutationObserver(() => {
@@ -1615,12 +1616,14 @@ test.describe('auto-scroll', () => {
         );
         if (!appended) return;
         observer.disconnect();
+        samples[0]!.time = performance.now();
 
-        const sample = () => {
+        const sample = (time: number) => {
           samples.push({
             previousTop:
               previousMessage.getBoundingClientRect().top - container.getBoundingClientRect().top,
             entering: appended.classList.contains('measured-entrance-active'),
+            time,
           });
           if (samples.length < 25) requestAnimationFrame(sample);
           else harness.sendTransitionSamples = samples;
@@ -1643,14 +1646,24 @@ test.describe('auto-scroll', () => {
       () =>
         (
           window as Window & {
-            sendTransitionSamples?: Array<{ previousTop: number; entering: boolean }>;
+            sendTransitionSamples?: Array<{ previousTop: number; entering: boolean; time: number }>;
           }
         ).sendTransitionSamples ?? []
     );
     const previousTops = samples.map((sample) => sample.previousTop);
     for (let index = 1; index < previousTops.length; index += 1) {
       expect(previousTops[index]!).toBeLessThanOrEqual(previousTops[index - 1]! + 1);
-      expect(previousTops[index - 1]! - previousTops[index]!).toBeLessThan(30);
+      // The transition has a constant speed, so a dropped frame doubles one step. This sampler runs
+      // before the transition in each frame and sees the step of the frame before.
+      const elapsed = Math.max(
+        samples[index]!.time - samples[index - 1]!.time,
+        index > 1 ? samples[index - 1]!.time - samples[index - 2]!.time : 0
+      );
+      const frames = Math.max(1, elapsed / (1000 / 60));
+      expect(
+        (previousTops[index - 1]! - previousTops[index]!) / frames,
+        JSON.stringify({ index, samples })
+      ).toBeLessThan(30);
     }
     expect(samples.every((sample) => !sample.entering)).toBe(true);
     await expect(page.locator('.chat-turn-user').last()).toContainText(
@@ -3340,6 +3353,16 @@ test.describe('auto-scroll', () => {
     page,
   }) => {
     await page.setViewportSize({ width: 486, height: 800 });
+    // Whether mounting shortens the range depends on font metrics. Fixed rows below the provisional
+    // height always do.
+    await page.addInitScript(() => {
+      addEventListener('DOMContentLoaded', () => {
+        const style = document.createElement('style');
+        style.textContent =
+          '.interactive-list [data-msg-id] { box-sizing: border-box; height: 60px; overflow: hidden; }';
+        document.head.append(style);
+      });
+    });
     await page.goto(
       '/e2e/harness/index.html?scenario=cold-large-history&windowed=1&deferHistory=1&omitReopenedLatestCursor=1'
     );

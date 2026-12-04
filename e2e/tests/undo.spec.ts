@@ -30,6 +30,6 @@ test('undo slash command reverts the latest assistant response', async ({ page }
   expect(revertRequest).toMatchObject({
     method: 'POST',
     path: '/session/session-undo/revert?directory=%2Fworkspace%2Fvarro',
-    body: { messageID: 'message-undo-assistant' },
+    body: { messageID: 'message-undo-user' },
   });
 });

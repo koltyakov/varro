@@ -78,6 +78,10 @@ installMessageListTestEnvironment({
   },
 });
 
+function textEntry(info: MessageEntry['info'], text: string): MessageEntry {
+  return { info, parts: [textPart(`text-${info.id}`, text)] };
+}
+
 /** Mounts MessageList into the test container and returns its scroll container. */
 function mountList(): HTMLDivElement {
   cleanup = render(() => MessageList(), container!);
@@ -1014,6 +1018,91 @@ describe('shouldShowStickyUserMessagePreview', () => {
     expect(container?.querySelector('.latest-user-message-sticky')).toBe(sticky);
     animationFrames.restore();
     flushSolid();
+  });
+
+  it('offers Retry without looping when history before a full rewind fails to load', async () => {
+    setSessions([session('session-1', { revert: { messageID: 'msg-03' } })]);
+    setState(storePath('activeSessionId', 'session-1'));
+    setSessionHistoryCursor('session-1', 'cursor-1');
+    const load = vi.spyOn(client.session, 'messages').mockRejectedValueOnce(new Error('offline'));
+    replaceMessages([textEntry(assistantMessage('msg-04', { parentID: 'msg-03' }), 'Undone step')]);
+    mountList();
+
+    const banner = () => container?.querySelector('.message-history-banner.is-error');
+    await vi.waitFor(() => expect(banner()).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(500);
+    flushSolid();
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(container?.querySelector('[data-msg-id]')).toBeNull();
+
+    load.mockResolvedValueOnce([
+      textEntry(userMessage('msg-01'), 'Kept prompt'),
+      textEntry(assistantMessage('msg-02'), 'Kept response'),
+      textEntry(userMessage('msg-03'), 'Undone prompt'),
+    ]);
+    container?.querySelector<HTMLButtonElement>('.message-history-banner-retry')?.click();
+    await vi.waitFor(() => {
+      flushSolid();
+      expect(
+        [...container!.querySelectorAll<HTMLElement>('[data-msg-id]')].map(
+          (row) => row.dataset.msgId
+        )
+      ).toEqual(['msg-01', 'msg-02']);
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(banner()).toBeNull();
+  });
+
+  it('stops a sticky jump when a rewind hides its unloaded prompt', async () => {
+    let releasePage: (() => void) | undefined;
+    const pagePending = new Promise<void>((resolve) => {
+      releasePage = resolve;
+    });
+    setSessions([session('session-1')]);
+    setState(storePath('activeSessionId', 'session-1'));
+    setSessionHistoryCursor('session-1', 'cursor-1');
+    setSessionHistoryPrompts('session-1', [textEntry(userMessage('msg-03'), 'Undone prompt')]);
+    const load = vi.spyOn(client.session, 'messages').mockImplementation(async (_id, options) => {
+      await pagePending;
+      const page = options?.before === 'cursor-1' ? ['msg-02', 'msg-03'] : [];
+      // A valid cursor remains, so only the jump's own stop condition can end its walk.
+      return Object.assign(
+        page.map((id) => textEntry(userMessage(id), id)),
+        { nextCursor: `${options?.before}-older` }
+      );
+    });
+    replaceMessages([textEntry(assistantMessage('msg-04', { parentID: 'msg-03' }), 'Undone step')]);
+    mockElementRects((element) => {
+      if (element.classList.contains('interactive-list')) return new DOMRect(0, 0, 500, 500);
+      if (element.dataset.msgId === 'msg-04') return new DOMRect(0, 20, 500, 320);
+      return new DOMRect(0, -600, 500, 40);
+    });
+    const animationFrames = installQueuedAnimationFrameMocks();
+    const list = mountList();
+    defineLayoutMetrics(list, { clientHeight: 500, scrollHeight: 1200 });
+    Object.defineProperty(list, 'scrollTop', { configurable: true, writable: true, value: 800 });
+    list.dispatchEvent(new Event('scroll'));
+    flushFrame(animationFrames);
+    await Promise.resolve();
+    flushSolid();
+    const sticky = () => container?.querySelector<HTMLElement>('.latest-user-message-sticky');
+    expect(sticky()?.textContent).toContain('Undone prompt');
+    sticky()!.click();
+    flushSolid();
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+
+    setSessions([session('session-1', { revert: { messageID: 'msg-03' } })]);
+    flushSolid();
+    expect(sticky()).toBeNull();
+
+    releasePage?.();
+    await vi.waitFor(() => {
+      flushSolid();
+      expect(container?.querySelector('[data-msg-id="msg-02"]')).not.toBeNull();
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(load).toHaveBeenCalledTimes(1);
+    animationFrames.restore();
   });
 
   it('keeps sticky navigation pending while history anchoring owns scroll', async () => {

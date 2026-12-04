@@ -1,4 +1,4 @@
-import { Show, createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
+import { Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import { ariaBoolean } from '../lib/aria';
 import {
   getProviderErrorDetailRows,
@@ -18,12 +18,11 @@ import {
   shouldCompactAssistantActivityPart,
   type AssistantActivityGroupInfo,
 } from '../lib/assistant-activity';
-import { client } from '../lib/client';
 import { postMessage } from '../lib/bridge';
 import { deferredFilePath, loadFileContent } from '../lib/deferred-content';
 import { editingMessageId, startEditingMessage } from '../lib/message-edit-state';
 import { collapseLeadingDuplicateFileEvents } from '../lib/message-event-collapse';
-import { getAssistantDiffRequest, isAssistantMessage } from '../lib/message-metrics';
+import { isAssistantMessage } from '../lib/message-metrics';
 import { formatMessageSentTime } from '../lib/message-time';
 import { isWorkspaceDirectoryText, shouldShowAssistantPartInline } from '../lib/part-utils';
 import {
@@ -42,7 +41,6 @@ import {
 import type {
   AssistantMessage,
   CompactionPart,
-  FileDiff,
   Message as MessageType,
   Part,
   QuestionRequest,
@@ -55,7 +53,6 @@ import {
   stripCompactionBoundaryMarkdown,
 } from './message/AssistantMessageContent';
 import { CompactionDivider } from './message/CompactionDivider';
-import { DiffSummary } from './message/DiffSummary';
 import {
   UserMessageContent,
   getAutomaticActionInfo,
@@ -132,11 +129,6 @@ export function Message(props: {
   onUserMessageHoverChange?: (messageId: string, hovering: boolean) => void;
   onTurnHoverChange?: (messageId: string, hovering: boolean) => void;
   onResponseHoverChange?: (messageId: string, hovering: boolean) => void;
-  onAssistantDiffSettledEmpty?: (messageId: string) => void;
-  // Returns a release callback when the list holds its reveal until this diff request settles.
-  onAssistantDiffLoadStart?: () => (() => void) | undefined;
-  // Runs `retire` when the list has reserved the summary's space for a bottom-anchored reader.
-  onAssistantDiffSummaryRetire?: (messageId: string, retire: () => void) => void;
   isLastAssistant?: boolean;
   hideErrorAction?: boolean;
   retryState?: AssistantRetryState;
@@ -494,75 +486,6 @@ export function Message(props: {
       return !group || group.ownerMessageId === props.info.id || isCompactActivityExpanded(group);
     });
   };
-  const diffRequest = createMemo(() => {
-    if (assistantErrorMessage()) return null;
-    const request = getAssistantDiffRequest(props.info, props.isLastAssistant ?? false);
-    return request ? `${request.sessionID}\u0000${request.messageID}` : null;
-  });
-
-  const [diffs, setDiffs] = createSignal<FileDiff[]>();
-  const [diffsLoading, setDiffsLoading] = createSignal(false);
-  const diffDirectory = createMemo(() => {
-    const sessionId = diffRequest()?.split('\u0000')[0];
-    return sessionId
-      ? state.sessions.find((session) => session.id === sessionId)?.directory
-      : undefined;
-  });
-  createEffect(
-    () => {
-      const key = diffRequest();
-      const [sessionID, messageID] = key?.split('\u0000') ?? [];
-      return {
-        sessionID,
-        messageID,
-        directory: diffDirectory(),
-      };
-    },
-    ({ sessionID, messageID, directory }) => {
-      if (!sessionID || !messageID) {
-        const retire = () => {
-          setDiffs(undefined);
-          setDiffsLoading(false);
-        };
-        const { messageId, retireSummary } = untrack(() => ({
-          messageId: props.info.id,
-          retireSummary: props.onAssistantDiffSummaryRetire,
-        }));
-        if (!retireSummary || !untrack(diffs)?.length) {
-          retire();
-          return;
-        }
-        // A newer reply takes over the summary. Keep this one painted for a microtask so the
-        // list can reserve its space before the removal, instead of clamping the viewport.
-        let current = true;
-        queueMicrotask(() => {
-          if (current) retireSummary(messageId, retire);
-        });
-        return () => {
-          current = false;
-        };
-      }
-      let cancelled = false;
-      setDiffsLoading(true);
-      // Opening a completed chat keeps the transcript hidden until this summary row is known,
-      // so the row does not land below the revealed bottom and ease the viewport after paint.
-      const releaseReveal = untrack(() => props.onAssistantDiffLoadStart?.());
-      const settle = (value: FileDiff[]) => {
-        if (cancelled) return;
-        setDiffs(value);
-        setDiffsLoading(false);
-        releaseReveal?.();
-      };
-      void client.session.diff(sessionID, messageID, { directory }).then(settle, () => settle([]));
-      return () => {
-        cancelled = true;
-        releaseReveal?.();
-      };
-    }
-  );
-  // Settled diffs stay until the request effect retires them, including after the request ends.
-  const visibleDiffs = createMemo(() => diffs() || []);
-  let emptyDiffSettlementEpoch = 0;
   const compactionDivider = createMemo<CompactionPart | null>(() => {
     const parts = normalizedParts();
     const compactions = parts.filter((part): part is CompactionPart => part.type === 'compaction');
@@ -578,35 +501,8 @@ export function Message(props: {
   const shouldRender = () => {
     if (compactionDivider()) return true;
     if (isUser()) return hasUserContent() || hasVisibleAutomaticActions() || hasOmittedDiffs();
-    return !!assistantErrorMessage() || hasVisibleAssistantOutput() || visibleDiffs().length > 0;
+    return !!assistantErrorMessage() || hasVisibleAssistantOutput();
   };
-  createEffect(
-    () => {
-      const requestKey = diffRequest();
-      if (!requestKey || diffsLoading()) return null;
-      const settledDiffs = diffs();
-      return !settledDiffs || settledDiffs.length > 0 || shouldRender() ? null : requestKey;
-    },
-    (requestKey) => {
-      const epoch = ++emptyDiffSettlementEpoch;
-      if (!requestKey) return;
-      queueMicrotask(() => {
-        if (
-          epoch !== emptyDiffSettlementEpoch ||
-          diffRequest() !== requestKey ||
-          diffsLoading() ||
-          diffs()?.length !== 0 ||
-          shouldRender()
-        ) {
-          return;
-        }
-        untrack(() => props.onAssistantDiffSettledEmpty?.(props.info.id));
-      });
-    }
-  );
-  onCleanup(() => {
-    emptyDiffSettlementEpoch += 1;
-  });
   const hasStructuredAssistantParts = () =>
     assistant()
       ? visibleAssistantParts().some((part) => part.type !== 'text' && part.type !== 'file')
@@ -620,7 +516,6 @@ export function Message(props: {
 
     return getAssistantContainerVariant({
       isUser: isUser(),
-      visibleDiffCount: visibleDiffs().length,
       isSubagent: isSubagent(),
       hasStructuredAssistantParts: hasStructuredAssistantParts(),
       layoutParts: layoutAssistantParts(),
@@ -939,12 +834,6 @@ export function Message(props: {
                 File-by-file events were omitted to keep this chat responsive.
               </span>
             </div>
-          </Show>
-          <Show when={assistant() && visibleDiffs().length > 0}>
-            <DiffSummary
-              diffs={visibleDiffs()}
-              stateKey={`diff-summary\u0000${props.info.sessionID}\u0000${props.info.id}`}
-            />
           </Show>
         </div>
       </Show>

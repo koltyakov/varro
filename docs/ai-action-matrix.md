@@ -45,7 +45,7 @@ full Cartesian product. Record the exact combinations tested and any omitted one
 | ACT-11 | Switch Default, Auto, and Full access; resolve an already-pending request through a mode change | Confirmed mode and rules agree; Auto remains ask-based; no stale automatic owner or orphaned request |
 | ACT-12 | Answer and skip a real question | Correct answer or rejection reaches the server once; continuation remains usable; no stale prompt returns |
 | ACT-13 | Stop active work and send a new turn | Server acknowledges cancellation, busy state clears, and the next marked turn completes normally |
-| ACT-14 | Switch sessions, hide/reveal or close an editor while work or a queue is active | Exact queue item IDs and ownership survive handoff; drafts remain session-scoped; wrong-route content never appears |
+| ACT-14 | Switch sessions, hide/reveal or close an editor while work or a queue is active | Exact queue item IDs and ownership survive handoff; unsent composer input stays shared across sessions; messages from another session never appear in the transcript |
 | ACT-15 | Reload during streaming and while a permission or queue is pending | Recreated view binds by stable viewId; history, pending requests, and queued work recover without duplicates |
 | ACT-16 | Change agent/model in idle and busy states where supported | Selection is visibly confirmed; the next admitted request uses the intended configuration; unsupported transitions are explicit |
 | ACT-17 | Fork, undo/redo, rename, and archive a disposable session where supported | Correct branch and history are retained; route/title/list state agrees with the server; capability differences are recorded |

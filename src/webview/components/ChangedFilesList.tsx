@@ -1,6 +1,7 @@
 import { ariaBoolean } from '../lib/aria';
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
-import { isActiveSessionWorking, showChangedFiles, state } from '../lib/state';
+import { getSessionTreeIds, isActiveSessionWorking, showChangedFiles, state } from '../lib/state';
+import { client, serverEvents } from '../lib/client';
 import { createRecordSnapshots } from '../lib/record-snapshots';
 import { postMessage } from '../lib/bridge';
 import {
@@ -17,6 +18,7 @@ import { navArrowDownIcon } from '../lib/ui-icons';
 import { FileTypeIcon } from './FileTypeIcon';
 import { UiIcon } from './UiIcon';
 import { isObject } from '../lib/runtime-values';
+import type { SessionStepFiles } from '../../shared/protocol';
 
 type FileChangeKindBadges = Record<FileChangeKind, { label: string; title: string; class: string }>;
 
@@ -27,9 +29,93 @@ const KIND_BADGE = {
   moved: { label: 'R', title: 'Renamed', class: 'is-moved' },
 } satisfies FileChangeKindBadges;
 const CHANGED_FILE_DISPLAY_LIMIT = 100;
+const STEP_FILES_REFRESH_MS = 2_000;
 
 function getActiveSession() {
   return state.sessions.find((session) => session.id === state.activeSessionId);
+}
+
+/**
+ * Subagent messages and shell edits never reach this transcript's edit tools, so read the files
+ * OpenCode recorded for every step of the chat and its subagents. Returns null until they are known
+ * or when they do not apply; the panel then counts only the chat's own edit tools.
+ */
+function createSessionStepFiles() {
+  const [result, setResult] = createSignal<{ sessionID: string; data: SessionStepFiles } | null>(
+    null,
+    {
+      // Most refreshes of a running chat change nothing; do not rescan its history for them.
+      equals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+    }
+  );
+  const directory = createMemo(() => getActiveSession()?.directory);
+  createEffect(
+    () => ({
+      sessionID: showChangedFiles() ? state.activeSessionId : null,
+      directory: directory(),
+    }),
+    ({ sessionID, directory: sessionDirectory }) => {
+      if (!sessionID) return;
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let loading = false;
+      let stale = false;
+      let delay = STEP_FILES_REFRESH_MS;
+      const load = async () => {
+        timer = undefined;
+        loading = true;
+        stale = false;
+        const startedAt = Date.now();
+        try {
+          const data = await client.varro.session.stepFiles(sessionID, {
+            directory: sessionDirectory,
+            signal: controller.signal,
+          });
+          if (!controller.signal.aborted) setResult({ sessionID, data });
+        } catch {
+          // Keep the last known files, or the chat's own edits, until the next step retries.
+        }
+        loading = false;
+        // Without local database access this reads whole histories; do not refresh back to back.
+        delay = Math.max(STEP_FILES_REFRESH_MS, (Date.now() - startedAt) * 5);
+        if (stale) refresh();
+      };
+      const refresh = () => {
+        stale = true;
+        if (loading || timer || controller.signal.aborted) return;
+        timer = setTimeout(() => void load(), delay);
+      };
+      const refreshTree = (eventSessionID: string | undefined) => {
+        if (!eventSessionID) return;
+        if (eventSessionID === sessionID || getSessionTreeIds(sessionID).includes(eventSessionID)) {
+          refresh();
+        }
+      };
+      const unsubscribe = [
+        serverEvents.on('server.connected', refresh),
+        ...(['session.next.step.ended', 'session.next.step.failed', 'session.idle'] as const).map(
+          (type) => serverEvents.on(type, (event) => refreshTree(event.properties?.sessionID))
+        ),
+        // V1 publishes a step's files as a patch part.
+        serverEvents.on('message.part.updated', (event) => {
+          const part = event.properties?.part;
+          if (part?.type === 'patch') refreshTree(part.sessionID);
+        }),
+      ];
+      void load();
+      return () => {
+        controller.abort();
+        clearTimeout(timer);
+        for (const stop of unsubscribe) stop();
+      };
+    }
+  );
+  return createMemo(() => {
+    const current = result();
+    return current?.sessionID === state.activeSessionId && current?.data.applies
+      ? current.data
+      : null;
+  });
 }
 
 export type ChangedFilesSummary = { files: number; truncated: boolean };
@@ -55,13 +141,26 @@ export function ChangedFilesList(props: {
     cachedChanges = [];
     cachedSummaryStats = null;
   };
+  const stepFiles = createSessionStepFiles();
+  const stepScan = createMemo(() => {
+    const data = stepFiles();
+    // Without recorded files or snapshots, such as outside Git, the chat's own edits are all we know.
+    return data && (data.files.length > 0 || data.covered)
+      ? MessageFileChangeScan.fromStepFiles(
+          data,
+          CHANGED_FILE_DISPLAY_LIMIT,
+          state.editorContext.workspacePath
+        )
+      : undefined;
+  });
   // Settled history is scanned once; streaming updates resume from its state.
   const history = createSettledHistoryRanges(activeMessages);
   const frozenScan = createMemo(() =>
     MessageFileChangeScan.scan(
       history.frozen(),
       CHANGED_FILE_DISPLAY_LIMIT,
-      state.editorContext.workspacePath
+      state.editorContext.workspacePath,
+      stepScan()
     )
   );
   const historyScan = createMemo(() =>
@@ -82,7 +181,9 @@ export function ChangedFilesList(props: {
   );
 
   // The file rows reflect what THIS session's agent changed - the file-changing
-  // tool calls and patch parts in its own messages. The backend session summary
+  // tool calls and patch parts in its own messages, plus recorded step files when
+  // it used subagents or shell commands. Step files can include unrelated edits
+  // made while a step ran, so other chats do not use them. The backend session summary
   // (`session.summary.diffs`) can describe workspace-wide git changes - files
   // edited by hand or by a sibling session - that a read-only session never
   // touched, so it is only used to bridge the brief gap before a running
@@ -153,7 +254,7 @@ export function ChangedFilesList(props: {
   });
   const total = () => summaryStats()?.files ?? changes().length;
   const truncated = () => {
-    if (messageFileChanges().truncated) return true;
+    if (messageFileChanges().truncated || stepFiles()?.truncated) return true;
     if (total() > CHANGED_FILE_DISPLAY_LIMIT || changes().length > CHANGED_FILE_DISPLAY_LIMIT) {
       return true;
     }
@@ -183,7 +284,10 @@ export function ChangedFilesList(props: {
   const deletions = () =>
     summaryStats()?.deletions ??
     changes().reduce((sum, change) => sum + (change.deletions ?? 0), 0);
-  const hasLineCounts = () => !truncated() && (additions() > 0 || deletions() > 0);
+  // Rows known only by path have no line counts, so a total over the others would be wrong.
+  const hasUncountedFiles = () => changes().some((change) => change.kindUnknown);
+  const hasLineCounts = () =>
+    !truncated() && !hasUncountedFiles() && (additions() > 0 || deletions() > 0);
   // The board always starts collapsed; the user opens it on demand.
   const [collapsed, setCollapsed] = createSignal(true);
   const visible = () => showChangedFiles() && (total() > 0 || truncated());
@@ -276,14 +380,16 @@ function ChangedFileItem(props: { change: FileChange }) {
           </Show>
         </span>
       </Show>
-      <span
-        class={`changed-files-badge ${badge().class}`}
-        role="img"
-        aria-label={badge().title}
-        title={badge().title}
-      >
-        {badge().label}
-      </span>
+      <Show when={!props.change.kindUnknown}>
+        <span
+          class={`changed-files-badge ${badge().class}`}
+          role="img"
+          aria-label={badge().title}
+          title={badge().title}
+        >
+          {badge().label}
+        </span>
+      </Show>
     </>
   );
 

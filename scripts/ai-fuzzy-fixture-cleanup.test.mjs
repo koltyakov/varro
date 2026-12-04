@@ -119,19 +119,30 @@ test('rejects incomplete, non-creation and outside-workspace patch evidence', as
   }
 });
 
-test('refuses symlinks and hardlinks without touching external files', async (t) => {
-  for (const kind of ['symlink', 'hardlink']) {
+for (const kind of ['symlink', 'hardlink']) {
+  test(`refuses a ${kind} without touching the external file`, async (t) => {
     const { options, file, directory } = await fixture(t);
     const external = path.join(directory, 'external.ts');
     await writeFile(external, 'external\n');
     await rm(file);
-    if (kind === 'symlink') await symlink(external, file);
-    else await link(external, file);
+    if (kind === 'hardlink') {
+      await link(external, file);
+    } else {
+      try {
+        await symlink(external, file);
+      } catch (error) {
+        if (process.platform === 'win32' && ['EPERM', 'EACCES'].includes(error.code)) {
+          t.skip('File symlinks require Windows Developer Mode or symlink privilege');
+          return;
+        }
+        throw error;
+      }
+    }
     options.exitEvidence.contents[relative] = hash('external\n');
     await assert.rejects(removeRunCreatedFiles(options), /symlinks, hardlinks/);
     assert.equal(await readFile(external, 'utf8'), 'external\n');
-  }
-});
+  });
+}
 
 test('requires evidence outside the fixture and saves it before unlinking', async (t) => {
   for (const kind of ['inside', 'unwritable']) {

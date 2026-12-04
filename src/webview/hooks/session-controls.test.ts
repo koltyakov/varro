@@ -296,14 +296,15 @@ describe('session-controls helpers', () => {
     }
   );
 
-  it('undos from the latest assistant message', async () => {
+  it('rewinds every assistant step of the latest response at its parent prompt', async () => {
     const revertSession = vi.fn(async () => {});
 
     await undoSessionWithDependencies({
       getActiveSessionId: () => 'session-1',
       getMessages: () => [
         { info: userMessage('user-1') },
-        { info: assistantMessage('assistant-1') },
+        { info: assistantMessage('assistant-tool-step') },
+        { info: assistantMessage('assistant-final-text') },
       ],
       startLoading: vi.fn(() => () => true),
       revertSession,
@@ -314,18 +315,17 @@ describe('session-controls helpers', () => {
     });
     flushSolid();
 
-    expect(revertSession).toHaveBeenCalledWith('session-1', 'assistant-1');
+    expect(revertSession).toHaveBeenCalledWith('session-1', 'user-1');
   });
 
-  it('undos from the latest assistant in the active session instead of a child session', async () => {
+  it('uses the active response parent even when the prompt is on an older page', async () => {
     const revertSession = vi.fn(async () => {});
 
     await undoSessionWithDependencies({
       getActiveSessionId: () => 'session-1',
       getMessages: () => [
-        { info: userMessage('user-1') },
         { info: assistantMessage('assistant-active') },
-        { info: assistantMessage('assistant-child', 'child-1') },
+        { info: { ...assistantMessage('assistant-child', 'child-1'), parentID: 'child-prompt' } },
       ],
       startLoading: vi.fn(() => () => true),
       revertSession,
@@ -336,7 +336,7 @@ describe('session-controls helpers', () => {
     });
     flushSolid();
 
-    expect(revertSession).toHaveBeenCalledWith('session-1', 'assistant-active');
+    expect(revertSession).toHaveBeenCalledWith('session-1', 'user-1');
   });
 
   it('edits a user message by deleting its history tail and resending the new text', async () => {

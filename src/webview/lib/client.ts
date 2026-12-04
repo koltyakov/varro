@@ -28,6 +28,7 @@ import type {
   ServerEventName,
   SessionDiffSummary,
   SessionFollowupUsage,
+  SessionStepFiles,
   SessionLocation,
   SessionLookup,
   SessionHistoryScope,
@@ -861,6 +862,17 @@ export const client = {
         return apiCall(
           'GET',
           withDirectory(buildVarroSessionEndpoint(sessionID, 'followup-usage'), options?.directory),
+          undefined,
+          { signal: options?.signal }
+        );
+      },
+      async stepFiles(
+        sessionID: string,
+        options?: { directory?: string; signal?: AbortSignal }
+      ): Promise<SessionStepFiles> {
+        return apiCall(
+          'GET',
+          withDirectory(buildVarroSessionEndpoint(sessionID, 'step-files'), options?.directory),
           undefined,
           { signal: options?.signal }
         );

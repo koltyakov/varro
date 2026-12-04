@@ -331,6 +331,28 @@ export type SessionDiffSummary = {
   activeStartedAt: number | null;
 };
 
+export type SessionStepFile = {
+  /** Absolute path with forward slashes. */
+  path: string;
+  /** Net change between the first and last recorded snapshots; absent when they are unreadable. */
+  status?: 'added' | 'edited' | 'removed';
+  additions?: number;
+  deletions?: number;
+};
+
+/** Files changed by the recorded steps of a session and its subagents. */
+export type SessionStepFiles = {
+  /** The session has subagents or ran shell commands, whose edits have no file-edit tool call. */
+  applies: boolean;
+  files: SessionStepFile[];
+  /**
+   * The session's own edits that completed by `through` inside these directories are already in
+   * `files`, or have no lasting change. Absent when the net change could not be read.
+   */
+  covered?: { through: number; directories: string[] };
+  truncated?: boolean;
+};
+
 /** Recorded usage of native assistant steps, not a provider bill. */
 export type SessionUsageTotals = {
   input: number;
@@ -609,6 +631,7 @@ export type VarroSessionEndpointAction =
   | 'delete'
   | 'diff-summary'
   | 'followup-usage'
+  | 'step-files'
   | 'permission-mode'
   | 'pin'
   | 'reorder-pin'

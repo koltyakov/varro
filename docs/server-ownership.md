@@ -470,10 +470,13 @@ delayed failure report cannot undo it.
 After recovery gives up, the view names OpenCode as the failing process, shows its last error, and
 stays unchanged while healing continues in the background. Healing reads the registration files every
 three seconds and attaches to a server that another window published. It also relaunches after 30
-seconds, then 1, 2, and 5 minutes, unless another window tried more recently. It never opens a
-credential or consent prompt. Implicit starts from webview requests and view visibility are refused
-during this phase, so they cannot renew a crash loop. A restart by the user takes over the outage in
-every window, and requests that were already waiting receive its result.
+seconds, then 1, 2, and 5 minutes, unless another window tried more recently. These relaunches add to
+the shared count, so a server that answers and soon stops again does not return any window to the
+shortest interval. Only a connection that stays up for thirty seconds, or a restart by the user in
+that window, does. Healing never opens a credential or consent prompt. Implicit starts from webview
+requests and view visibility are refused during this phase, so they cannot renew a crash loop. A
+restart by the user takes over the outage in every window, and requests that were already waiting
+receive its result.
 
 With `varro.server.autoRestart` off, the same path may only attach. The setting is read again right
 before a launch. Another window's deliberate restart is still followed without reporting a crash.

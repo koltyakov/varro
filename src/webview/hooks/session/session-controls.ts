@@ -146,14 +146,17 @@ export async function undoSessionWithDependencies(deps: {
   const sessionId = deps.getActiveSessionId();
   if (!sessionId) return;
 
-  const lastAssistant = [...deps.getMessages()]
-    .toReversed()
-    .find((entry) => entry.info.role === 'assistant' && entry.info.sessionID === sessionId);
-  if (!lastAssistant) return;
+  const lastAssistant = deps
+    .getMessages()
+    .findLast(
+      (entry) => entry.info.role === 'assistant' && entry.info.sessionID === sessionId
+    )?.info;
+  if (lastAssistant?.role !== 'assistant' || !lastAssistant.parentID) return;
 
   const isCurrent = deps.startLoading();
   try {
-    await deps.revertSession(sessionId, lastAssistant.info.id);
+    // All assistant steps in this turn share a prompt, even if it is on an older page.
+    await deps.revertSession(sessionId, lastAssistant.parentID);
     await Promise.all([deps.syncSession(sessionId), deps.syncSessionMessages(sessionId)]);
     if (isCurrent()) deps.stopLoading();
   } catch (err) {

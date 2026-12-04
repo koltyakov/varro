@@ -252,7 +252,7 @@ describe('MessageListChrome', () => {
       flushSolid();
     };
 
-    it('pluralizes the subagent wait and lists every running subagent', async () => {
+    it('counts multiple subagents in the wait and lists every running subagent', async () => {
       const [subagents, setSubagents] = createSignal<readonly string[]>([
         'Secret destination binding',
       ]);
@@ -261,7 +261,7 @@ describe('MessageListChrome', () => {
       expect(title()?.textContent).toBe('Waiting for subagent');
       setSubagents(['Directory transfers', 'Secret destination binding']);
       flushSolid();
-      expect(title()?.textContent).toBe('Waiting for subagents');
+      expect(title()?.textContent).toBe('Waiting for 2 subagents');
       const lines = [...((await hoverTooltip())?.querySelectorAll('div') ?? [])];
       expect(lines.map((line) => line.textContent)).toEqual([
         'Directory transfers',

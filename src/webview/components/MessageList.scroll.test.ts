@@ -48,7 +48,6 @@ import {
 import { fixture } from '../test-fixtures';
 import { navArrowDownIcon } from '../lib/ui-icons';
 import { toCssUrl } from './UiIcon';
-import { client } from '../lib/client';
 import { resetMessageEditState, startEditingMessage } from '../lib/message-edit-state';
 import { installOpenCodeRuntime } from '../hooks/runtime/useOpenCode.runtime';
 import type { OpenCodeRuntime } from '../hooks/runtime/useOpenCode.runtime';
@@ -3600,110 +3599,6 @@ describe('MessageList auto-scroll', () => {
     const remountedRow = container?.querySelector('[data-msg-id="assistant-30"]');
     expect(remountedRow).toBeInstanceOf(HTMLDivElement);
     expect(remountedRow?.textContent).toContain('The existing part is now visible');
-    animationFrames.restore();
-    flushSolid();
-  });
-
-  it('remounts an offscreen zero-height row when completion makes diffs eligible', async () => {
-    const animationFrames = installQueuedAnimationFrameMocks();
-    flushSolid();
-    let list: HTMLDivElement | null = null;
-    const scrollTop = { value: 0 };
-    let diffRequested = false;
-    vi.spyOn(client.session, 'diff').mockImplementation(async () => {
-      diffRequested = true;
-      return [
-        {
-          file: 'src/completed.ts',
-          before: 'old',
-          after: 'new',
-          additions: 1,
-          deletions: 1,
-        },
-      ];
-    });
-    mockElementRects((element) => {
-      if (element === list || element.classList.contains('interactive-list')) {
-        return new DOMRect(0, 0, 500, 400);
-      }
-      if (element.classList.contains('interactive-list-track')) {
-        return new DOMRect(0, 0, 500, diffRequested ? 5000 : 4900);
-      }
-      if (element.dataset.msgId) {
-        const index = Number(element.dataset.msgId.replace('message-', ''));
-        const height = index === 30 && !diffRequested ? 0 : 100;
-        const documentTop = index <= 30 ? index * 100 : index * 100 - (diffRequested ? 0 : 100);
-        return new DOMRect(0, documentTop - scrollTop.value, 500, height);
-      }
-      return new DOMRect(0, 0, 500, 40);
-    });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
-      Array.from({ length: 50 }, (_, index) => {
-        const messageId = `message-${index}`;
-        if (index === 30) {
-          return {
-            info: assistantMessage(messageId, { time: { created: 1 } }),
-            parts: [],
-          };
-        }
-        return {
-          info: userMessage(messageId),
-          parts: [{ ...textPart(`text-${index}`, `Prompt ${index}`), messageID: messageId }],
-        };
-      })
-    );
-    flushSolid();
-
-    list = mountList();
-    defineLayoutMetrics(
-      list,
-      { clientHeight: 400 },
-      { scrollHeight: () => (diffRequested ? 5000 : 4900) }
-    );
-    backScrollTop(list, scrollTop);
-
-    for (let frame = 0; frame < 4; frame += 1) {
-      await Promise.resolve();
-      flushFrame(animationFrames);
-    }
-    await measureTranscriptRows(list, animationFrames);
-    flushSolid();
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -50 }));
-    flushSolid();
-    scrollTop.value = 4450;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
-    await Promise.resolve();
-    flushFrame(animationFrames);
-    await Promise.resolve();
-    flushSolid();
-    expect(container?.querySelector('[data-msg-id="message-30"]')).toBeNull();
-    expect(client.session.diff).not.toHaveBeenCalled();
-
-    replaceMessages(
-      state.messages.map((message) =>
-        message.info.id === 'message-30'
-          ? {
-              ...message,
-              info: assistantMessage('message-30', { time: { created: 1, completed: 2 } }),
-            }
-          : message
-      )
-    );
-    flushSolid();
-    for (let frame = 0; frame < 4; frame += 1) {
-      await Promise.resolve();
-      flushFrame(animationFrames);
-    }
-
-    expect(client.session.diff).toHaveBeenCalledWith('session-1', 'message-30', {
-      directory: undefined,
-    });
-    const remountedRow = container?.querySelector('[data-msg-id="message-30"]');
-    expect(remountedRow).toBeInstanceOf(HTMLDivElement);
-    expect(remountedRow?.querySelector('.diff-summary')).toBeInstanceOf(HTMLDivElement);
     animationFrames.restore();
     flushSolid();
   });

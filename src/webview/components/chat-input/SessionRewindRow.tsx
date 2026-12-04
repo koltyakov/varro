@@ -30,7 +30,7 @@ export function SessionRewindRow(props: { sessionID: string | null; directory?: 
       (entry) =>
         entry.info.sessionID === sessionID &&
         entry.info.role === 'user' &&
-        isMessageBehindStagedRevert(entry, messageID)
+        isMessageBehindStagedRevert(entry.info.id, messageID)
     ).length;
   });
   const filesRolledBack = () => {

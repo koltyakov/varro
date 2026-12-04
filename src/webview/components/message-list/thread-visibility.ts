@@ -36,11 +36,8 @@ export function getRenderedMessages(
  * A staged rewind keeps its messages in OpenCode until it is committed or cleared. Like OpenCode's
  * own clients, show only messages ordered before the boundary.
  */
-export function isMessageBehindStagedRevert(
-  entry: Pick<MessageEntry, 'info'>,
-  boundary: string | undefined
-) {
-  return boundary !== undefined && entry.info.id >= boundary;
+export function isMessageBehindStagedRevert(messageID: string, boundary: string | undefined) {
+  return boundary !== undefined && messageID >= boundary;
 }
 
 function getStagedRevertBoundaries(
@@ -64,7 +61,8 @@ function shouldHideThreadMessage(
 ) {
   if (entry.info.role === 'user' && entry.info.pendingDelivery === 'steer') return true;
   if (!activeTreeIds.has(entry.info.sessionID)) return true;
-  if (isMessageBehindStagedRevert(entry, revertBoundaries.get(entry.info.sessionID))) return true;
+  if (isMessageBehindStagedRevert(entry.info.id, revertBoundaries.get(entry.info.sessionID)))
+    return true;
   if (entry.info.sessionID === activeSessionId) return false;
   return childSessionIds.has(entry.info.sessionID);
 }

@@ -121,6 +121,7 @@ import { ServerMemoryPermissionStore } from './server-memory-permission-store';
 import { SessionTransferCatalog } from './session-transfer-catalog';
 import { StreamingTextCache } from './streaming-text-cache';
 import { readLocalSessionSummary } from './local-session-summary';
+import { readLocalSessionStepRecords } from './session-step-files';
 import { OpenCodeV2SessionState } from './opencode-v2-session-state';
 import { logger } from './logger';
 import { openCodeApiVersion } from './opencode-connection';
@@ -948,6 +949,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
               this.server.apiVersion,
               new OpenCodeV2SessionState()
             ),
+      readLocalSessionStepRecords: (sessionId) =>
+        this.server.isAttachOnly
+          ? Promise.resolve(null)
+          : readLocalSessionStepRecords(sessionId, undefined, this.server.apiVersion),
       simulateNoProviders: this.simulateNoProviders,
       getRequestGeneration: () => webviewSession.getRequestGeneration(),
       getStatus: () => this.serverEventBridge.getStatus(),

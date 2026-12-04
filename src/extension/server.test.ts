@@ -6277,6 +6277,50 @@ describe('OpenCodeServer crash recovery', () => {
     await server.disconnect();
   });
 
+  it('keeps growing the intervals when each relaunch works briefly and stops again', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    await exhaust(server, children);
+
+    const launchedAt: number[] = [];
+    const since = Date.now();
+    while (Date.now() - since < 10 * 60_000) {
+      const launched = children.length;
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (children.length === launched) continue;
+      launchedAt.push(Math.round((Date.now() - since) / 1_000));
+      await crash(children.at(-1)!);
+    }
+
+    const gaps = launchedAt.map((at, index) => at - (launchedAt[index - 1] ?? 0));
+    expect(gaps).toHaveLength(4);
+    for (const [index, delay] of [30, 60, 120, 300].entries()) {
+      expect(gaps[index]).toBeGreaterThanOrEqual(delay);
+      expect(gaps[index]).toBeLessThanOrEqual(delay + 5);
+    }
+    await server.disconnect();
+  });
+
+  it('waits as long as the window whose relaunches keep failing', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    vi.mocked(processManagerOf(server).readLaunchFailure).mockResolvedValue({
+      count: 5,
+      at: Date.now(),
+      reason: crashMessage,
+    });
+    await expect(server.start()).rejects.toThrow(OpenCodeDownError);
+
+    await vi.advanceTimersByTimeAsync(115_000);
+    expect(children).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(children).toHaveLength(1);
+    expect(server.status.state).toBe('running');
+    await server.disconnect();
+  });
+
   it('shares the restart budget and the reason with other windows', async () => {
     const server = new OpenCodeServer(4096, true);
     const { children } = configureManagedStartup(server);
@@ -6352,6 +6396,14 @@ describe('OpenCodeServer crash recovery', () => {
     const launches = () =>
       spawnMock.mock.calls.filter(([, args]) => (args as string[])[0] === 'serve').length;
     const { children } = configureManagedStartup(server);
+    const launch = spawnMock.getMockImplementation()!;
+    // Without an answer, Linux falls back to the real /proc, which fake timers do not wait for.
+    spawnMock.mockImplementation((command: string, args: string[]) => {
+      if (command !== 'lsof') return launch(command, args);
+      const inspection = createMockChildProcess();
+      queueMicrotask(() => inspection.emit('close', 0, null));
+      return inspection;
+    });
     await server.start();
     const cleanup = vi
       .spyOn(processManagerOf(server), 'releaseExitedProcess')
@@ -6520,6 +6572,46 @@ describe('OpenCodeServer crash recovery', () => {
     await vi.advanceTimersByTimeAsync(5_500);
     await refused;
     expect(check).toHaveBeenCalledTimes(2);
+    expect(children).toHaveLength(2);
+    await server.disconnect();
+  });
+
+  it('reports a restart that finished before the recovery of a stop noticed during it', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    const processManager = processManagerOf(server);
+    // This window follows a server that another window launched.
+    processManager.process = null;
+    processManager.managedProcess = false;
+    vi.spyOn(processManager, 'connectionIdentity', 'get').mockReturnValue({
+      port: 4096,
+      pid: 2_147_483_000,
+      birthIdentity: 'fixture',
+      executable: '/fixture',
+    });
+    const check = deferred<void>();
+    vi.spyOn(
+      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
+      'ensureSafeToStopLiveServer'
+    ).mockReturnValueOnce(check.promise);
+    vi.spyOn(processManager, 'acquireManagedServerRestartOwnership').mockResolvedValue(
+      async () => {}
+    );
+    vi.spyOn(processManager, 'stopServerForRestart').mockResolvedValue(undefined);
+
+    const outcome = server.restart().catch((error: unknown) => error);
+    await flushMicrotasks();
+    (
+      server as unknown as { updateEventStreamState(state: 'degraded'): void }
+    ).updateEventStreamState('degraded');
+    const waiting = server.start().catch((error: unknown) => error);
+    check.resolve();
+    await flushMicrotasks();
+    expect(server.status.state).toBe('running');
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(await Promise.all([outcome, waiting])).toEqual([server.url, server.url]);
     expect(children).toHaveLength(2);
     await server.disconnect();
   });

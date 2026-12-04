@@ -279,7 +279,14 @@ the shared invariants below remain true.
   settling covers virtual row hydration and yields to direct input, session replacement, editing, and
   diff focus. Detached readers keep their visible anchor instead of returning to latest.
   Stable summary heights do not complete this transition while inline diff details are still loading.
-  Their arrival must position immediately before paint too. Mounted overscan rows retain loaded
+  Their arrival must position immediately before paint too, even while a newly appended step is
+  easing in. That append keeps its own motion, so the step's later growth still eases.
+  A step can arrive empty and get its rows much later. Time the append spends at rest does not count
+  toward that growth. Details push the step's row down and are placed at once; growth of the step
+  alone is left to its motion, even in the frames that follow the last details. While this owner only
+  waits for details, other growth uses the ordinary follower.
+  `scroll-diff-preview.spec.ts` covers all four arrival orders.
+  Mounted overscan rows retain loaded
   inline diffs when entering lightweight mode; core membership must not collapse and refetch them.
   When an unloaded diff remounts, reserve its last measured row height until details replace the
   summary. Unloading may save content, but must preserve exactly the same layout space; loading
@@ -474,6 +481,11 @@ the shared invariants below remain true.
 - A width correction can synchronously change the virtual core and reflow a remounted row. Recheck
   the same anchor in a bounded synchronous settle before yielding, rather than exposing the first
   correction until the next animation frame.
+  Range changes commit after the resize callback. They can unmount a rewrapped row whose new height is
+  not published, so its spacer restores the old height above the anchor. Settle the anchor once more
+  in a microtask after that commit. Keep it bounded and queue it only from resize delivery: the settle
+  can mount rows, and their measurement must not queue another one. `performance.spec.ts` covers the
+  jump with fixed row heights, and the inline-file-change reflow case in `layout.spec.ts` the loop.
 - A bottom-pinned activity exit may temporarily reserve the disappearing flow space and freeze its
   existing bottom target. The reserve is a bounded geometry owner, must not compete with bottom-follow,
   and yields immediately to direct user movement, session replacement, or transition cancellation.
@@ -847,15 +859,8 @@ Direct input acquires ownership only when it can affect the transcript:
   live-turn suggestions use normal smooth bottom-follow. Never re-hide an already-open transcript,
   snap to a late card, or reattach detached readers. `followups.spec.ts` samples from before startup to
   catch an answer-only frame followed by a layout shift, not just the card's arrival frames.
-  The last completed reply's "files changed" summary is fetched after its row mounts. Opening existing
-  history holds the same cover until that request settles, at most two seconds, so the summary is
-  part of the first revealed bottom instead of growing below it and easing the viewport. Once only
-  this hold remains, the settle loop parks instead of polling frames; the last release restarts it.
-  Requests that start after reveal take no hold. When a newer reply takes over the summary, the
-  previous reply keeps it for one microtask; the list then holds that row at its painted height,
-  removes the summary, and publishes the shortfall as bottom reserve before releasing the hold. A
-  bottom-followed reader therefore keeps its position instead of painting a clamp and easing back.
-  `diff-summary-retire.spec.ts` samples every frame of a follow-up send through the new reply.
+  Replies have no "files changed" summary. It was fetched after its row mounted, so it appeared late,
+  under interim replies, and moved the transcript. File edits show only in their own tool cards.
   Dismissal reserves disappearing space through the existing block removal handler. Clicking an action
   sends its prompt immediately without a confirmation dialog,
   using the normal session-targeted send path while preserving the main draft and attachments.
@@ -1163,6 +1168,9 @@ Direct input acquires ownership only when it can affect the transcript:
   sticky UI below the minimum supported viewport height.
 - A sticky prompt is a derived overlay for a real user message. Its message ID must remain the sole
   navigation identity.
+- A prompt at or after a staged rewind boundary cannot remain sticky, including an unloaded boundary
+  prompt that would otherwise survive a prompt refresh. Cancel a pending jump to it too: its row can
+  never mount, and the jump would page to the start of the session.
 - Automatic notices and child-session handoffs do not end that prompt. If one is the first visible
   row, retain the preceding real prompt; collision checks consider mounted turn-start cards only.
   Steering cards never hide the sticky prompt, even when they overlap it.
@@ -1279,6 +1287,13 @@ Direct input acquires ownership only when it can affect the transcript:
   behavior. Full-history and direct navigation are the only paths that intentionally walk all pages.
 - Prompt-boundary prefetch may share the matching in-flight cursor page with scroll pagination, but
   scroll pagination must not wait for prompt discovery to continue through later cursors.
+- A staged rewind can hide every loaded message when its prompt is on an older page. With no rows to
+  scroll, load older pages automatically through the ordinary history owner until rows before the
+  boundary fill the viewport or history ends. Start that walk once per session, window version, and
+  boundary. Route changes stop it, and a failed page shows Retry in the empty view instead of looping.
+  The empty view has no reading position, so its first returned rows open at the bottom even if the
+  user scrolled while waiting. Later movement and Restore keep normal detached ownership.
+  `undo-long-turn.spec.ts` covers page counts, held requests, route changes, and Restore.
 - Parent-session pagination and resync replace only that session's message subsequence. Loaded child
   messages and active parent or child streaming state must survive the operation.
 - Parent history insertion must preserve retained child entry and part references, not only equal IDs.

@@ -329,6 +329,7 @@ describe('webview message validation', () => {
     ).toBe(true);
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/diff-summary')).toBe(true);
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/followup-usage')).toBe(true);
+    expect(isAllowedApiRequest('GET', '/varro/session/session-1/step-files')).toBe(true);
     expect(
       isAllowedApiRequest('GET', '/varro/session/session-1/followup-usage?directory=%2Frepo')
     ).toBe(true);
@@ -445,6 +446,7 @@ describe('webview message validation', () => {
     );
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/diff-summary/extra')).toBe(false);
     expect(isAllowedApiRequest('POST', '/varro/session/session-1/followup-usage')).toBe(false);
+    expect(isAllowedApiRequest('POST', '/varro/session/session-1/step-files')).toBe(false);
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/followup-usage?revision=1')).toBe(
       false
     );

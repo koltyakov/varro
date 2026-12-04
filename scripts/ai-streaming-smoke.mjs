@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { controlRequest, runCapture } from './ai-streaming.mjs';
+import { CdpController } from './ai-fuzzy-live.mjs';
 import {
   ImageMagick,
   initializeImageMagick,
@@ -127,9 +128,9 @@ const run = runCapture({
   .finally(() => {
     finished = true;
   });
-let control;
-const waitFor = async (read, accept, label) => {
-  const deadline = Date.now() + 90_000;
+let control, editor;
+const waitFor = async (read, accept, label, timeoutMs = 90_000) => {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (finished)
       throw new Error(
@@ -174,8 +175,25 @@ try {
       `checkpoint ${count}`
     );
     assert.equal(state.progress.appliedEvents, count);
-    // Allow normal transport batching/painting to deliver events already emitted before the pause.
-    await sleep(500);
+    if (!editor) {
+      const runInfo = JSON.parse(await readFile(path.join(runDirectory, 'run.json'), 'utf8'));
+      const launch = JSON.parse(await readFile(runInfo.launchMetadataPath, 'utf8'));
+      editor = await CdpController.connect(launch.remoteDebuggingPort, {
+        surface: 'sidebar',
+        viewId: 'sidebar',
+        sessionId: state.sessionID,
+      });
+    }
+    // A decoded SVG placeholder also reports complete. Wait for the asynchronous WASM conversion
+    // before taking the checkpoint screenshot, then assert its dimensions and format below.
+    await waitFor(
+      () =>
+        editor.evaluate(`Array.from(document.querySelectorAll('[data-msg-id] .chat-image-img'),
+        image => image.complete && image.getAttribute('src')?.startsWith('data:image/webp;base64,'))`),
+      (ready) => ready.length === (count >= 6 ? 3 : 2) && ready.every(Boolean),
+      `decoded thumbnails at checkpoint ${count}`,
+      10_000
+    );
     const snapshot = await controlRequest(control, 'snapshot');
     const evidence = JSON.parse(await readFile(snapshot.evidence.json, 'utf8'));
     assert.equal(evidence.route.route.sessionId, state.sessionID);
@@ -212,6 +230,7 @@ try {
     'Infrastructure smoke only. This does not award an AI visual or performance verdict.\n'
   );
 } finally {
+  editor?.close();
   if (!finished && control) {
     await controlRequest(control, 'stop').catch(() => {
       // Best effort: setup failure can already have closed the control listener.

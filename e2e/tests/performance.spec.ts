@@ -229,11 +229,10 @@ test('appending a message does not remount the full transcript', async ({ page }
   expect(stats.finalMountedRows).toBeLessThan(90);
 });
 
-test('large transcripts keep rendered rows bounded while narrowing a detached chat', async ({
-  page,
-}) => {
+async function expectStableAnchorWhileNarrowing(page: Page, rowStyles?: string) {
   await page.setViewportSize({ width: 1100, height: 800 });
   await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+  if (rowStyles) await page.addStyleTag({ content: rowStyles });
   await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
   await expect.poll(() => getRenderedMessageRowCount(page)).toBeLessThan(90);
 
@@ -442,7 +441,33 @@ test('large transcripts keep rendered rows bounded while narrowing a detached ch
   expect(mountedSamples, JSON.stringify(geometry)).toHaveLength(resizeSamples.length);
   expect(geometry.finalWidth!, JSON.stringify(geometry)).toBeLessThan(geometry.initialWidth - 400);
   expect(geometry.maxDelta, JSON.stringify(geometry)).toBeLessThanOrEqual(3);
+}
+
+test('large transcripts keep rendered rows bounded while narrowing a detached chat', async ({
+  page,
+}) => {
+  await expectStableAnchorWhileNarrowing(page);
 });
+
+// Every prompt rewraps at one width, so the corrected position unmounts a row whose new height is
+// not published yet. Fixed heights reproduce this with any platform font.
+for (const responseHeight of [139, 140]) {
+  test(`narrowing keeps the anchor when a rewrapped row unmounts, ${responseHeight}px responses`, async ({
+    page,
+  }) => {
+    await expectStableAnchorWhileNarrowing(
+      page,
+      `.chat-main-column-shell { container-type: inline-size; }
+      .interactive-list [data-msg-id] { box-sizing: border-box; overflow: hidden; }
+      .interactive-list .interactive-request { height: 59px; }
+      .interactive-list .interactive-response { height: ${responseHeight}px; }
+      @container (max-width: 708px) {
+        .interactive-list .interactive-response { height: ${responseHeight + 21}px; }
+      }
+      @container (max-width: 552px) { .interactive-list .interactive-request { height: 80px; } }`
+    );
+  });
+}
 
 test('viewport narrowing preserves the first visible row through host-shaped reflow', async ({
   page,

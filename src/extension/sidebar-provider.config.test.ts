@@ -1,5 +1,5 @@
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/require-safety-comment-for-type-assertion -- SAFETY: These tests inspect controlled private configuration state on the provider fixture. */
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { parse } from 'jsonc-parser';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -83,7 +83,7 @@ describe('SidebarProvider local config routing', () => {
       const path =
         scope === 'project'
           ? '/repo/opencode.jsonc'
-          : getOpenCodeConfigPaths().find((candidate) => candidate.endsWith('/opencode.json'))!;
+          : getOpenCodeConfigPaths().find((candidate) => basename(candidate) === 'opencode.json')!;
       const baseline = '    { "action": "shell", "resource": "*", "effect": "ask" }';
       let raw = `{\n  // unrelated settings\n  "model": "fixture/existing",\n  "permissions": [\n    // baseline permission\n${baseline} // keep attached\n  ]\n}\n`;
       vscodeMock.workspace.fs.readFile.mockImplementation(async (uri: { fsPath: string }) => {
@@ -207,7 +207,7 @@ describe('SidebarProvider local config routing', () => {
   );
 
   it('saves reviewed global WebFetch patterns without touching project config or replying always', async () => {
-    const globalPath = getOpenCodeConfigPaths().find((path) => path.endsWith('/opencode.json'))!;
+    const globalPath = getOpenCodeConfigPaths().find((path) => basename(path) === 'opencode.json')!;
     let raw = '{\n // keep provider settings\n "model": "fixture/existing", "permissions": []\n}';
     vscodeMock.workspace.fs.readFile.mockImplementation(async (uri: { fsPath: string }) => {
       if (uri.fsPath !== globalPath) throw { code: 'FileNotFound' };

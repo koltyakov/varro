@@ -117,7 +117,6 @@ export function stripCompactionBoundaryMarkdown(text: string, preserveTrailingWh
 
 export function getAssistantContainerVariant(params: {
   isUser: boolean;
-  visibleDiffCount: number;
   isSubagent: boolean;
   hasStructuredAssistantParts: boolean;
   layoutParts: Part[];
@@ -135,7 +134,6 @@ export function getAssistantContainerVariant(params: {
     return 'plain';
   }
 
-  if (params.visibleDiffCount > 0) return 'plain';
   if (!params.highlightFinalAnswer) {
     return 'plain';
   }

@@ -53,6 +53,7 @@ import {
 import type { SideQuestionTurn } from '../shared/side-question';
 import { tracePrompt } from './prompt-trace';
 import { readSessionFollowupUsage } from './followup-usage';
+import { readV2SessionStepRecord } from './session-step-files';
 import type {
   ProviderAuthMethod,
   ProviderAuthPromptCondition,
@@ -1236,6 +1237,24 @@ export class OpenCodeV2Adapter {
               )) as SessionMessagesResponse,
           },
           { maxBytes: options.maxResponseBytes }
+        );
+      }
+      if (action === 'step-files' && method === 'GET') {
+        const session = await data<SessionInfo>('GET', endpoint);
+        return readV2SessionStepRecord(
+          {
+            id: sessionID,
+            projectID: session.projectID,
+            directory: session.location.directory,
+            subpath: session.subpath,
+          },
+          async (cursor, limit) =>
+            (await raw(
+              'GET',
+              cursor
+                ? `${endpoint}/message?limit=${limit}&cursor=${encodeURIComponent(cursor)}`
+                : `${endpoint}/message?limit=${limit}&order=desc`
+            )) as SessionMessagesResponse
         );
       }
       if (action === 'message' && method === 'GET') {

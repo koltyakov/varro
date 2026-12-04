@@ -1580,6 +1580,10 @@ function renderIncompleteStreamingMarkdown(
     ) {
       hiddenStarts.push(trailingLineStart);
       suppressedFenceSuffixStart = trailingLineStart;
+    } else {
+      // Code is literal. A marker inside it would also reach the copy payload, which comes first
+      // in the HTML, so the replacement would miss the visible marker.
+      return { content, marker: null, pendingText: null, hidePendingText: false };
     }
   }
   let pendingStart = hiddenStarts.length === 0 ? content.length : Math.min(...hiddenStarts);

@@ -390,7 +390,6 @@ describe('getAssistantContainerVariant', () => {
     expect(
       getAssistantContainerVariant({
         isUser: false,
-        visibleDiffCount: 0,
         isSubagent: false,
         hasStructuredAssistantParts: true,
         layoutParts: [
@@ -407,7 +406,6 @@ describe('getAssistantContainerVariant', () => {
     expect(
       getAssistantContainerVariant({
         isUser: false,
-        visibleDiffCount: 0,
         isSubagent: false,
         hasStructuredAssistantParts: false,
         layoutParts: [textPart('text-1', 'Updating the carousel layout.')],
@@ -421,7 +419,6 @@ describe('getAssistantContainerVariant', () => {
     expect(
       getAssistantContainerVariant({
         isUser: false,
-        visibleDiffCount: 0,
         isSubagent: false,
         hasStructuredAssistantParts: true,
         layoutParts: [reasoningPart('reason-1', 'Inspecting'), textPart('text-1', 'Final answer.')],
@@ -435,7 +432,6 @@ describe('getAssistantContainerVariant', () => {
     expect(
       getAssistantContainerVariant({
         isUser: false,
-        visibleDiffCount: 0,
         isSubagent: false,
         hasStructuredAssistantParts: false,
         layoutParts: [textPart('text-1', 'Plan summary.')],
@@ -449,7 +445,6 @@ describe('getAssistantContainerVariant', () => {
     expect(
       getAssistantContainerVariant({
         isUser: false,
-        visibleDiffCount: 0,
         isSubagent: false,
         hasStructuredAssistantParts: true,
         layoutParts: [
@@ -467,7 +462,6 @@ describe('getAssistantContainerVariant', () => {
     expect(
       getAssistantContainerVariant({
         isUser: false,
-        visibleDiffCount: 0,
         isSubagent: false,
         hasStructuredAssistantParts: true,
         layoutParts: [
@@ -484,7 +478,6 @@ describe('getAssistantContainerVariant', () => {
     expect(
       getAssistantContainerVariant({
         isUser: false,
-        visibleDiffCount: 0,
         isSubagent: false,
         hasStructuredAssistantParts: true,
         layoutParts: [
@@ -501,7 +494,6 @@ describe('getAssistantContainerVariant', () => {
     expect(
       getAssistantContainerVariant({
         isUser: false,
-        visibleDiffCount: 0,
         isSubagent: false,
         hasStructuredAssistantParts: false,
         layoutParts: [textPart('text-1', 'Final answer.')],
@@ -511,25 +503,10 @@ describe('getAssistantContainerVariant', () => {
     ).toBe('plain');
   });
 
-  it('keeps diff-bearing assistant responses plain before final highlighting', () => {
-    expect(
-      getAssistantContainerVariant({
-        isUser: false,
-        visibleDiffCount: 2,
-        isSubagent: false,
-        hasStructuredAssistantParts: false,
-        layoutParts: [textPart('text-1', 'Final answer with changed files.')],
-        highlightFinalAnswer: false,
-        hasError: false,
-      })
-    ).toBe('plain');
-  });
-
   it('renders errored assistant turns plain even without a final answer', () => {
     expect(
       getAssistantContainerVariant({
         isUser: false,
-        visibleDiffCount: 0,
         isSubagent: false,
         hasStructuredAssistantParts: true,
         layoutParts: [reasoningPart('reason-1', 'Inspecting')],
@@ -2962,40 +2939,26 @@ describe('Message assistant final answer rendering', () => {
     );
   });
 
-  it('renders changed files outside the assistant response block', async () => {
-    vi.spyOn(client.session, 'diff').mockResolvedValue([
-      {
-        file: 'src/webview/components/Chat.tsx',
-        before: '',
-        after: '',
-        additions: 71,
-        deletions: 80,
-      },
-    ]);
+  it('does not fetch or render a changed-files summary after the last reply', async () => {
+    const diff = vi
+      .spyOn(client.session, 'diff')
+      .mockResolvedValue([
+        { file: 'src/app.ts', before: '', after: '', additions: 71, deletions: 80 },
+      ]);
 
     mount(() =>
       Message({
         info: assistantMessage('message-with-diff'),
-        parts: [textPart('text-1', 'Hello\nworld')],
+        parts: [textPart('text-1', 'Hello')],
         isLastAssistant: true,
         highlightFinalAnswer: true,
       })
     );
-
-    await vi.waitFor(() => {
-      expect(container?.querySelector('.diff-summary')).toBeInstanceOf(HTMLDivElement);
-    });
+    await Promise.resolve();
     flushSolid();
 
-    const chatTurn = container?.querySelector('.chat-turn-assistant');
-    const responseBlock = container?.querySelector('.chat-turn-content');
-    const diffSummary = container?.querySelector('.diff-summary');
-
-    expect(chatTurn).toBeInstanceOf(HTMLDivElement);
-    expect(responseBlock).toBeInstanceOf(HTMLDivElement);
-    expect(diffSummary).toBeInstanceOf(HTMLDivElement);
-    expect(chatTurn?.lastElementChild).toBe(diffSummary);
-    expect(responseBlock?.contains(diffSummary!)).toBe(false);
+    expect(diff).not.toHaveBeenCalled();
+    expect(container?.textContent).not.toContain('file changed');
   });
 
   it('renders thinking outside highlighted planning cards and hides workspace text', () => {
@@ -3197,11 +3160,9 @@ describe('Message assistant final answer rendering', () => {
     );
 
     const errorText = container?.querySelector('.assistant-message-flow-item-error');
-    const diffSummary = container?.querySelector('.diff-summary');
 
     expect(errorText).toBeInstanceOf(HTMLDivElement);
     expect(errorText?.textContent).toContain('An error occurred while processing your request.');
-    expect(diffSummary).toBeNull();
   });
 
   it('keeps the provider explanation in the expanded error details', () => {

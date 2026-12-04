@@ -2039,6 +2039,10 @@ const API_ROUTES: ApiRoute[] = [
     `${VARRO_API_ENDPOINTS.session}/:id/followup-usage`,
     ({ method, url }) => method === 'GET' && optionalDirectoryQuery(url)
   ),
+  route(
+    `${VARRO_API_ENDPOINTS.session}/:id/step-files`,
+    ({ method, url }) => method === 'GET' && optionalDirectoryQuery(url)
+  ),
   route(`${VARRO_API_ENDPOINTS.session}/:id/activate`, methodsNoQuery('POST')),
   route(
     `${VARRO_API_ENDPOINTS.session}/:id/reference`,
