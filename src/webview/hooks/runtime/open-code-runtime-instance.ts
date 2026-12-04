@@ -3046,16 +3046,17 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     setSessionUsageLimit: sessionStore.setSessionUsageLimit,
     logError,
     getMessages: () => appStore.state.messages,
+    loadOlderSessionHistoryPage: (sessionId) => loadOlderSessionHistoryPage(sessionId),
     startLoading: () => {
       const sessionId = appStore.state.activeSessionId;
       const workspace = workspaceGeneration;
       const selection = sessionSelectionGeneration;
       const isLoadingCurrent = uiStore.startLoading();
-      return () =>
+      return (scope) =>
         appStore.state.activeSessionId === sessionId &&
         workspaceGeneration === workspace &&
         sessionSelectionGeneration === selection &&
-        isLoadingCurrent();
+        isLoadingCurrent(scope);
     },
     invalidateMessageSync: (sessionId) => messageSyncGenerations.invalidate(sessionId),
     deferMessageRemovals,

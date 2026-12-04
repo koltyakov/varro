@@ -1297,7 +1297,10 @@ Direct input acquires ownership only when it can affect the transcript:
   boundary. Route changes stop it, and a failed page shows Retry in the empty view instead of looping.
   The empty view has no reading position, so its first returned rows open at the bottom even if the
   user scrolled while waiting. Later movement and Restore keep normal detached ownership.
-  `undo-long-turn.spec.ts` covers page counts, held requests, route changes, and Restore.
+  A repeated `/undo` needs the turn before the boundary and shares the same page requests. It pages
+  only while no loaded answer precedes the boundary, and stops if the boundary changes meanwhile.
+  `undo-long-turn.spec.ts` covers page counts, held requests, route changes, repeated undo, and
+  Restore.
 - Parent-session pagination and resync replace only that session's message subsequence. Loaded child
   messages and active parent or child streaming state must survive the operation.
 - Parent history insertion must preserve retained child entry and part references, not only equal IDs.

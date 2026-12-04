@@ -18,6 +18,10 @@ any saving described here.
 - Time a production-mode harness build (`vite build --mode e2e` with `e2e/harness/index.html` as input)
   and attribute CPU profiles with an unminified build. The dev server is not representative: it skips
   minification, including the CSS minifier.
+- `vite.config.mts` turns Solid's Performance panel tracks off in `e2e` mode. They record every
+  recomputation, and during tool streams they cost more than the app's own updates. On Windows one
+  held-drag test fell behind its 250 ms event timer and needed 83 s for 30 frames. Use
+  `npm run preview:webview` when you want the tracks.
 - In the real editor, launch `node scripts/ai-streaming.mjs run --observer off`, pause at a checkpoint, and run
   `scripts/ai-performance.mjs`. It reports frame-target counters and per-process CPU.
 - Confirm findings in a realistic state. Deltas appended to a completed message in an idle session

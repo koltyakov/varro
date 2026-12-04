@@ -159,9 +159,16 @@ function localHistory(
     .prepare('INSERT INTO session_v2 VALUES (?, ?, NULL, NULL)')
     .run(f.session.id, f.session.updated);
   const insert = database.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)');
-  history.forEach((message, index) =>
-    insert.run(message.id, f.session.id, message.type, index, JSON.stringify(message))
-  );
+  database.exec('BEGIN');
+  try {
+    history.forEach((message, index) =>
+      insert.run(message.id, f.session.id, message.type, index, JSON.stringify(message))
+    );
+    database.exec('COMMIT');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
   return database;
 }
 

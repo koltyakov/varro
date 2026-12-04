@@ -138,6 +138,9 @@ async function fixture(versions: number[]) {
   vi.stubEnv('XDG_STATE_HOME', directory);
   vi.stubEnv('VARRO_TEST_STATE_ROOT', join(directory, 'varro-state'));
   const database = new DatabaseSync(path);
+  // Seed rows commit one by one. Flushing each commit let a busy Windows disk use up the test
+  // deadline before the report started. These settings apply only to this fixture connection.
+  database.exec('PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;');
   if (versions.includes(1)) {
     database.exec(`CREATE TABLE session (id TEXT PRIMARY KEY, time_updated INTEGER);
       CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT);

@@ -16,6 +16,7 @@ import {
 import { STORAGE_KEYS, writeStored } from './state-storage';
 
 let loadingGeneration = 0;
+let activeLoadingGeneration: number | undefined;
 
 const beforeShowThinkingPreferenceChangeListeners = new Set<() => void>();
 const beforeMessageListScrollToBottomListeners = new Set<(targetMessageId?: string) => void>();
@@ -43,9 +44,10 @@ export function setShowThinkingPreference(next: boolean) {
   writeStored(STORAGE_KEYS.showThinking, next);
 }
 
-// Async controls can retain this predicate to avoid clearing a later operation.
-export function startLoading(now = Date.now()): () => boolean {
+// The spinner can stop during an async control. A newer start supersedes both claims.
+export function startLoading(now = Date.now()): (scope?: 'latest-start') => boolean {
   const generation = ++loadingGeneration;
+  activeLoadingGeneration = generation;
   if (!isLoading()) {
     setLoadingStartedAt(now);
   } else if (loadingStartedAt() === null) {
@@ -53,11 +55,12 @@ export function startLoading(now = Date.now()): () => boolean {
   }
   setLoadingLastActivityAt(now);
   setIsLoading(true);
-  return () => generation === loadingGeneration;
+  return (scope) =>
+    generation === (scope === 'latest-start' ? loadingGeneration : activeLoadingGeneration);
 }
 
 export function stopLoading() {
-  loadingGeneration += 1;
+  activeLoadingGeneration = undefined;
   setIsLoading(false);
   setLoadingStartedAt(null);
   setLoadingLastActivityAt(null);

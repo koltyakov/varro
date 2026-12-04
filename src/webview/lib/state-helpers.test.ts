@@ -190,10 +190,12 @@ describe('state helpers', () => {
     const ownsSecond = stateModule.startLoading(100);
     flushSolid();
     expect(ownsFirst()).toBe(false);
+    expect(ownsFirst('latest-start')).toBe(false);
     expect(ownsSecond()).toBe(true);
     stateModule.stopLoading();
     flushSolid();
     expect(ownsSecond()).toBe(false);
+    expect(ownsSecond('latest-start')).toBe(true);
   });
 
   it('replaces queued messages without changing their position', async () => {

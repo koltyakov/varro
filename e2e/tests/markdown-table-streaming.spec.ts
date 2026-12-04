@@ -96,22 +96,29 @@ test('a streaming table keeps its horizontal scroll while rows arrive and settle
     stream,
     `Intro.\n\n${header}| High | Detached scroll | Anchored | Moved | Reserve |\n`
   );
-  const wrapper = page.locator('[data-msg-id="message-table-stream"] .markdown-table-scroll');
+  const message = page.locator('[data-msg-id="message-table-stream"]');
+  const wrapper = message.locator('.markdown-table-scroll');
   await expect(wrapper).toHaveCount(1);
+  // The header alone can overflow. Painting the first body row replaces that wrapper.
+  const bodyRows = wrapper.locator('tbody tr');
+  await expect(bodyRows).toHaveCount(1);
   await expect
     .poll(() => wrapper.evaluate((element) => element.scrollWidth > element.clientWidth))
     .toBe(true);
   const table = await wrapper.evaluateHandle((element) => element.querySelector('table')!);
-  await wrapper.evaluate((element) => {
+  const initialScrollLeft = await wrapper.evaluate((element) => {
     element.scrollLeft = 60;
+    return element.scrollLeft;
   });
+  expect(initialScrollLeft).toBe(60);
 
-  for (const row of [
+  for (const [index, row] of [
     '| Low | Header wrapping | One line | Wrapped | Keep words |\n',
     '| Mid | Remount | Stable | Same | None |\n',
-  ]) {
+  ].entries()) {
     await streamDelta(stream, row);
     await waitForAnimationFrames(page, 3);
+    await expect(bodyRows).toHaveCount(index + 2);
     await expect.poll(() => wrapper.evaluate((element) => element.scrollLeft)).toBe(60);
   }
   // The streamed table node is replaced on each row, so the preserved position is not incidental.
@@ -120,6 +127,7 @@ test('a streaming table keeps its horizontal scroll while rows arrive and settle
   // A following block settles the table into the stable segment, replacing it once more.
   await streamDelta(stream, '\nAfter the table.\n');
   await waitForAnimationFrames(page, 3);
+  await expect(message.locator('[data-markdown-segment="stable"] table')).toHaveCount(1);
   await expect.poll(() => wrapper.evaluate((element) => element.scrollLeft)).toBe(60);
   await completeStream(stream);
   await waitForAnimationFrames(page, 6);

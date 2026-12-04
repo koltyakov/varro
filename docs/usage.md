@@ -424,7 +424,7 @@ the server host for larger histories. They do not read an unrelated local databa
 
 Some commands only appear when they apply. `/ralph` appears before a session exists, `/export` appears after one exists, and `/init` appears when the workspace can be initialized.
 
-`/diagnostics`, `/fork`, `/abort`, `/stop`, `/undo`, `/revert`, and `/redo` can be submitted directly when applicable but are intentionally hidden from slash-command completion. `/undo` or `/revert` undoes the last assistant response, and `/redo` reapplies it. These session-level actions are separate from composer undo and redo. `/diagnostics` requires `varro.chat.autoAttachProblems`; when it is off, Varro reports that Problems context is disabled.
+`/diagnostics`, `/fork`, `/abort`, `/stop`, `/undo`, `/revert`, and `/redo` can be submitted directly when applicable but are intentionally hidden from slash-command completion. `/undo` or `/revert` undoes the last turn, meaning your prompt and all of its responses. Run it again to step back one more turn. `/redo` brings back everything that was undone. These session-level actions are separate from composer undo and redo. `/diagnostics` requires `varro.chat.autoAttachProblems`; when it is off, Varro reports that Problems context is disabled.
 
 OpenCode only stages a rewind until the next message, whether `/undo` ran in Varro, the OpenCode TUI, or another client. Varro hides the rewound messages and shows a **Rewound** row above the composer. **Restore** brings the messages back, along with any file changes the rewind rolled back. On v2, **Apply** removes them immediately; otherwise, your next message removes them.
 

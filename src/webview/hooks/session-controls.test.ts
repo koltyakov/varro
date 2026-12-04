@@ -306,6 +306,8 @@ describe('session-controls helpers', () => {
         { info: assistantMessage('assistant-tool-step') },
         { info: assistantMessage('assistant-final-text') },
       ],
+      getSession: () => undefined,
+      loadOlderSessionHistoryPage: vi.fn(async () => false),
       startLoading: vi.fn(() => () => true),
       revertSession,
       syncSession: vi.fn(async () => {}),
@@ -327,6 +329,8 @@ describe('session-controls helpers', () => {
         { info: assistantMessage('assistant-active') },
         { info: { ...assistantMessage('assistant-child', 'child-1'), parentID: 'child-prompt' } },
       ],
+      getSession: () => undefined,
+      loadOlderSessionHistoryPage: vi.fn(async () => false),
       startLoading: vi.fn(() => () => true),
       revertSession,
       syncSession: vi.fn(async () => {}),
@@ -337,6 +341,124 @@ describe('session-controls helpers', () => {
     flushSolid();
 
     expect(revertSession).toHaveBeenCalledWith('session-1', 'user-1');
+  });
+
+  describe('repeated undo', () => {
+    const answer = (id: string, parentID: string) => ({
+      info: { ...assistantMessage(id), parentID },
+    });
+
+    /** Stages and clears rewinds like the server, which keeps the rewound messages. */
+    function createChat(
+      loaded: Array<{ info: Message }>,
+      olderPages: Array<Array<{ info: Message }>> = []
+    ) {
+      let messages = loaded;
+      let current: Session = session('session-1');
+      const deps = {
+        getActiveSessionId: () => 'session-1',
+        getMessages: () => messages,
+        getSession: () => current,
+        loadOlderSessionHistoryPage: vi.fn(async () => {
+          const page = olderPages.shift();
+          if (page) messages = [...page, ...messages];
+          return !!page;
+        }),
+        startLoading: vi.fn(() => () => true),
+        revertSession: vi.fn(async (_sessionId: string, messageID: string) => {
+          current = { ...current, revert: { messageID } };
+        }),
+        unrevertSession: vi.fn(async () => session('session-1')),
+        upsertSession: (next: Session) => {
+          current = next;
+        },
+        syncSession: vi.fn(async () => {}),
+        syncSessionMessages: vi.fn(async () => {}),
+        stopLoading: vi.fn(),
+        setError: vi.fn(),
+      };
+      return {
+        deps,
+        boundary: () => current.revert?.messageID,
+        undo: () => undoSessionWithDependencies(deps),
+        restore: () => redoSessionWithDependencies(deps),
+      };
+    }
+
+    it('steps back one turn at a time, stops at the first, and starts over after Restore', async () => {
+      const chat = createChat([
+        { info: userMessage('msg_01') },
+        answer('msg_02', 'msg_01'),
+        answer('msg_03', 'msg_01'),
+        { info: userMessage('msg_04') },
+        answer('msg_05', 'msg_04'),
+      ]);
+
+      await chat.undo();
+      expect(chat.boundary()).toBe('msg_04');
+      await chat.undo();
+      expect(chat.boundary()).toBe('msg_01');
+      await chat.undo();
+      expect(chat.boundary()).toBe('msg_01');
+      expect(chat.deps.revertSession).toHaveBeenCalledTimes(2);
+      expect(chat.deps.stopLoading).toHaveBeenCalledTimes(3);
+      expect(chat.deps.setError).not.toHaveBeenCalled();
+
+      await chat.restore();
+      expect(chat.boundary()).toBeUndefined();
+      await chat.undo();
+      expect(chat.boundary()).toBe('msg_04');
+    });
+
+    it('orders the copied messages of a fork by their position', async () => {
+      const chat = createChat([
+        { info: userMessage('msg_0a_8') },
+        answer('msg_0a_9', 'msg_0a_8'),
+        { info: userMessage('msg_0a_10') },
+        answer('msg_0a_11', 'msg_0a_10'),
+        { info: userMessage('msg_0b') },
+        answer('msg_0c', 'msg_0b'),
+      ]);
+
+      const boundaries = [];
+      for (let count = 0; count < 3; count += 1) {
+        await chat.undo();
+        boundaries.push(chat.boundary());
+      }
+      expect(boundaries).toEqual(['msg_0b', 'msg_0a_10', 'msg_0a_8']);
+    });
+
+    it('loads older pages until one has a turn before the rewind', async () => {
+      const chat = createChat(
+        [answer('msg_09', 'msg_05')],
+        [
+          [{ info: userMessage('msg_05') }, answer('msg_06', 'msg_05')],
+          [answer('msg_04', 'msg_01')],
+          [{ info: userMessage('msg_01') }, answer('msg_02', 'msg_01')],
+        ]
+      );
+
+      await chat.undo();
+      expect(chat.boundary()).toBe('msg_05');
+      expect(chat.deps.loadOlderSessionHistoryPage).not.toHaveBeenCalled();
+      await chat.undo();
+      expect(chat.boundary()).toBe('msg_01');
+      expect(chat.deps.loadOlderSessionHistoryPage).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not rewind again when the rewind was restored while a page loaded', async () => {
+      const chat = createChat([answer('msg_09', 'msg_05')]);
+      await chat.undo();
+      chat.deps.loadOlderSessionHistoryPage.mockImplementationOnce(async () => {
+        await chat.restore();
+        return true;
+      });
+
+      await chat.undo();
+
+      expect(chat.boundary()).toBeUndefined();
+      expect(chat.deps.revertSession).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('edits a user message by deleting its history tail and resending the new text', async () => {
@@ -1338,6 +1460,8 @@ describe('session-controls helpers', () => {
     await undoSessionWithDependencies({
       getActiveSessionId: () => null,
       getMessages: vi.fn(),
+      getSession: () => undefined,
+      loadOlderSessionHistoryPage: vi.fn(async () => false),
       startLoading,
       revertSession: vi.fn(async () => {}),
       syncSession: vi.fn(async () => {}),
@@ -1356,6 +1480,8 @@ describe('session-controls helpers', () => {
     await undoSessionWithDependencies({
       getActiveSessionId: () => 'session-1',
       getMessages: () => [{ info: userMessage('user-1') }],
+      getSession: () => undefined,
+      loadOlderSessionHistoryPage: vi.fn(async () => false),
       startLoading,
       revertSession: vi.fn(async () => {}),
       syncSession: vi.fn(async () => {}),
@@ -1378,6 +1504,8 @@ describe('session-controls helpers', () => {
         { info: userMessage('user-1') },
         { info: assistantMessage('assistant-1') },
       ],
+      getSession: () => undefined,
+      loadOlderSessionHistoryPage: vi.fn(async () => false),
       startLoading: vi.fn(() => () => true),
       revertSession: vi.fn(async () => {
         throw new Error('revert failed');
@@ -1402,6 +1530,8 @@ describe('session-controls helpers', () => {
         { info: userMessage('user-1') },
         { info: assistantMessage('assistant-1') },
       ],
+      getSession: () => undefined,
+      loadOlderSessionHistoryPage: vi.fn(async () => false),
       startLoading: vi.fn(() => () => true),
       revertSession: vi.fn(async () => {
         throw 'something went wrong';

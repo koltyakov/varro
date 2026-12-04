@@ -1,11 +1,50 @@
 import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { describe, expect, it } from 'vitest';
+import { deferred } from '../test-fixtures';
+import type { MessageEntry } from '../types';
 import { assistantMessage, getClientMocks, loadModules, session } from './useOpenCode.test-support';
 
 const clientMocks = getClientMocks();
 
 describe('session control loading ownership', () => {
+  it.each(['idle', 'newer loading'] as const)(
+    'checks a pending undo after %s while waiting for history',
+    async (transition) => {
+      const { stateModule, hookModule } = await loadModules();
+      const messageWindow = await import('../lib/message-window');
+      const chat = { ...session(), revert: { messageID: 'msg_600' } };
+      stateModule.setSessions([chat]);
+      stateModule.setState(storePath('activeSessionId', chat.id));
+      messageWindow.setSessionHistoryCursor(chat.id, 'older');
+      flushSolid();
+
+      const page = deferred<MessageEntry[]>();
+      clientMocks.sessionMessages.mockResolvedValue([]).mockReturnValueOnce(page.promise);
+      clientMocks.sessionGet.mockResolvedValue(chat);
+      const undo = hookModule.undoSession();
+      expect(clientMocks.sessionMessages).toHaveBeenCalledWith(
+        chat.id,
+        expect.objectContaining({ before: 'older' })
+      );
+      stateModule.stopLoading();
+      if (transition === 'newer loading') stateModule.startLoading();
+      flushSolid();
+      page.resolve([{ info: assistantMessage('msg_599', 'msg_598'), parts: [] }]);
+      await undo;
+      flushSolid();
+
+      if (transition === 'idle') {
+        expect(clientMocks.sessionRevert).toHaveBeenCalledExactlyOnceWith(chat.id, 'msg_598', {
+          directory: chat.directory,
+        });
+      } else {
+        expect(clientMocks.sessionRevert).not.toHaveBeenCalled();
+        expect(stateModule.isLoading()).toBe(true);
+      }
+    }
+  );
+
   for (const control of ['undo', 'redo', 'compact'] as const) {
     for (const outcome of ['success', 'failure'] as const) {
       it.each(['other session', 'round trip', 'newer loading'] as const)(

@@ -12,9 +12,9 @@ const id = (index: number) => `message-${String(index).padStart(5, '0')}`;
 const row = (page: Page, index: number) =>
   page.locator(`.interactive-list [data-msg-id="${id(index)}"]`);
 
-function history(): MessageEntry[] {
+function history(lastIndex = LAST_INDEX): MessageEntry[] {
   let parentID = id(0);
-  return Array.from({ length: LAST_INDEX + 1 }, (_, index): MessageEntry => {
+  return Array.from({ length: lastIndex + 1 }, (_, index): MessageEntry => {
     const messageID = id(index);
     const time = created + index * 10;
     const text = (value: string) => [
@@ -61,7 +61,11 @@ function history(): MessageEntry[] {
   });
 }
 
-async function open(page: Page, options: { query?: string; revert?: Session['revert'] } = {}) {
+async function open(
+  page: Page,
+  options: { query?: string; revert?: Session['revert']; lastIndex?: number } = {}
+) {
+  const lastIndex = options.lastIndex ?? LAST_INDEX;
   await page.setViewportSize({ width: 486, height: 850 });
   const session: Session = {
     id: sessionId,
@@ -72,11 +76,11 @@ async function open(page: Page, options: { query?: string; revert?: Session['rev
     time: { created, updated: created + 1 },
   };
   if (options.revert) session.revert = options.revert;
-  await installPlaybackCapture(page, { session, initialMessages: history() });
+  await installPlaybackCapture(page, { session, initialMessages: history(lastIndex) });
   await page.goto(
     `/e2e/harness/index.html?scenario=session-playback&windowed=1${options.query ?? ''}`
   );
-  if (!options.revert) await expect(row(page, LAST_INDEX)).toBeVisible();
+  if (!options.revert) await expect(row(page, lastIndex)).toBeVisible();
 }
 
 async function undo(page: Page) {
@@ -85,6 +89,17 @@ async function undo(page: Page) {
   await composer.press('Enter');
   await expect(page.getByRole('group', { name: 'Staged rewind' })).toBeVisible();
 }
+
+const stagedBoundaries = (page: Page) =>
+  page.evaluate((sessionID) => {
+    // SAFETY: The isolated harness exposes its request log for rewind assertions.
+    const harness = window as typeof window & {
+      __varroE2E: { requests: Array<{ path: string; body?: { messageID?: string } }> };
+    };
+    return harness.__varroE2E.requests.flatMap((request) =>
+      request.path.startsWith(`/session/${sessionID}/revert`) ? [request.body?.messageID] : []
+    );
+  }, sessionId);
 
 const olderPages = (page: Page) =>
   page.evaluate((sessionID) => {
@@ -221,4 +236,71 @@ test('cold opening a chat with a staged long rewind shows the turn before it', a
   const pages = await olderPages(page);
   expect(new Set(pages).size).toBe(pages.length);
   expect(pages.length).toBeLessThanOrEqual(3);
+});
+
+test('repeated undo steps back one turn at a time and Restore returns all of them', async ({
+  page,
+}) => {
+  await open(page);
+  await undo(page);
+  await expectRewoundTranscript(page);
+
+  const rewind = page.getByRole('group', { name: 'Staged rewind' });
+  for (const count of [2, 3]) {
+    const prompt = PROMPT_INDEX - 2 * (count - 1);
+    await undo(page);
+    await expect(rewind).toContainText(`Rewound ${count} prompts`);
+    await expect(row(page, prompt)).toHaveCount(0);
+    await expect(row(page, prompt - 1)).toBeVisible();
+  }
+  expect(await stagedBoundaries(page)).toEqual([id(600), id(598), id(596)]);
+
+  await page.getByRole('button', { name: 'Restore rewound messages' }).click();
+  await expect(rewind).toHaveCount(0);
+  await expect(row(page, LAST_INDEX)).toBeVisible();
+
+  await undo(page);
+  await expectRewoundTranscript(page);
+  expect((await stagedBoundaries(page)).at(-1)).toBe(id(600));
+});
+
+test('a second undo waits for the page that holds the turn before the rewind', async ({ page }) => {
+  await open(page, { query: '&deferHistory=1' });
+  await undo(page);
+  await expect(page.locator('.interactive-list [data-msg-id]')).toHaveCount(0);
+  await undo(page);
+  await page.waitForTimeout(300);
+  expect(await stagedBoundaries(page)).toEqual([id(600)]);
+
+  await expect(async () => {
+    await releaseHistory(page);
+    await expect(page.getByRole('group', { name: 'Staged rewind' })).toContainText(
+      'Rewound 2 prompts',
+      { timeout: 100 }
+    );
+  }).toPass();
+  expect(await stagedBoundaries(page)).toEqual([id(600), id(598)]);
+  await expect(row(page, 597)).toBeVisible();
+  const pages = await olderPages(page);
+  expect(new Set(pages).size).toBe(pages.length);
+});
+
+test('undo at the beginning of the chat keeps the rewind and can still be restored', async ({
+  page,
+}) => {
+  await open(page, { lastIndex: 3 });
+  const rewind = page.getByRole('group', { name: 'Staged rewind' });
+  await undo(page);
+  await expect(rewind).toContainText('Rewound 1 prompt');
+  await undo(page);
+  await expect(rewind).toContainText('Rewound 2 prompts');
+  await undo(page);
+  await page.waitForTimeout(300);
+  await expect(rewind).toContainText('Rewound 2 prompts');
+  await expect(page.locator('.interactive-list [data-msg-id]')).toHaveCount(0);
+  expect(await stagedBoundaries(page)).toEqual([id(2), id(0)]);
+
+  await page.getByRole('button', { name: 'Restore rewound messages' }).click();
+  await expect(rewind).toHaveCount(0);
+  for (const index of [0, 1, 2, 3]) await expect(row(page, index)).toBeVisible();
 });

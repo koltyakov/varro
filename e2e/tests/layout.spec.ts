@@ -3771,7 +3771,7 @@ test('sticky and visible-row geometry survive inline-file-change values and widt
     { inline: false, width: 720 },
   ];
   for (const layout of layouts) {
-    await page.evaluate((nextLayout) => {
+    const samples = await list.evaluate(async (element, nextLayout) => {
       const initial = (
         window as Window & {
           __initialWebviewState?: {
@@ -3797,16 +3797,21 @@ test('sticky and visible-row geometry survive inline-file-change values and widt
       if (!shell) throw new Error('Chat shell is missing');
       shell.style.maxWidth = 'none';
       shell.style.width = `${nextLayout.width}px`;
-    }, layout);
 
-    const samples = await list.evaluate(async (element) => {
       const result: Array<{
         stickyTop: number | null;
         collisionGap: number | null;
         mountedRows: number;
       }> = [];
       for (let frame = 0; frame < 12; frame += 1) {
-        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        // The list restores its anchor in ResizeObserver, after animation callbacks and before paint.
+        await new Promise<void>((resolve) => {
+          const observer = new ResizeObserver(() => {
+            observer.disconnect();
+            resolve();
+          });
+          requestAnimationFrame(() => observer.observe(element));
+        });
         const listRect = element.getBoundingClientRect();
         const overlay = document.querySelector<HTMLElement>('.latest-user-message-sticky-overlay');
         const nextPrompt = [...element.querySelectorAll<HTMLElement>('.user-message-card')].find(
@@ -3822,7 +3827,7 @@ test('sticky and visible-row geometry survive inline-file-change values and widt
         });
       }
       return result;
-    });
+    }, layout);
 
     for (const sample of samples) {
       if (sample.stickyTop !== null) {

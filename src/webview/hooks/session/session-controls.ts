@@ -6,6 +6,7 @@ import { flushMessagePresentation } from '../../lib/message-list-layout';
 import { collectSteeringMessages } from '../../lib/message-steering';
 import { getSessionHistoryPromptEntries } from '../../lib/message-window';
 import type { ChildInterruptResult } from '../../../shared/child-task-controls';
+import { isMessageAtOrAfter } from '../../../shared/message-order';
 
 type ResolvedModel = { providerID: string; modelID: string; variant?: string };
 type SessionUsageLimitSnapshot =
@@ -136,7 +137,10 @@ export async function abortSessionWithDependencies(
 export async function undoSessionWithDependencies(deps: {
   getActiveSessionId(): string | null;
   getMessages(): Array<{ info: Message }>;
-  startLoading(): () => boolean;
+  getSession(sessionId: string): Pick<Session, 'revert'> | undefined;
+  /** Resolves to false at the start of history, after a failure, or once the session changes. */
+  loadOlderSessionHistoryPage(sessionId: string): Promise<boolean>;
+  startLoading(): (scope?: 'latest-start') => boolean;
   revertSession(sessionId: string, messageId: string): Promise<void | boolean | object>;
   syncSession(sessionId: string): Promise<void | boolean | object>;
   syncSessionMessages(sessionId: string): Promise<void | boolean | object>;
@@ -146,18 +150,36 @@ export async function undoSessionWithDependencies(deps: {
   const sessionId = deps.getActiveSessionId();
   if (!sessionId) return;
 
-  const lastAssistant = deps
-    .getMessages()
-    .findLast(
-      (entry) => entry.info.role === 'assistant' && entry.info.sessionID === sessionId
-    )?.info;
-  if (lastAssistant?.role !== 'assistant' || !lastAssistant.parentID) return;
+  const getBoundary = () => deps.getSession(sessionId)?.revert?.messageID;
+  const boundary = getBoundary();
+  // OpenCode keeps rewound messages until the rewind is committed. All assistant steps in a turn
+  // share a prompt, even if it is on an older page.
+  const findPrompt = () => {
+    const answer = deps
+      .getMessages()
+      .findLast(
+        ({ info }) =>
+          info.role === 'assistant' &&
+          info.sessionID === sessionId &&
+          (boundary === undefined || !isMessageAtOrAfter(info.id, boundary))
+      )?.info;
+    return answer?.role === 'assistant' ? answer.parentID : undefined;
+  };
+  let promptId = findPrompt();
+  if (!promptId && boundary === undefined) return;
 
   const isCurrent = deps.startLoading();
   try {
-    // All assistant steps in this turn share a prompt, even if it is on an older page.
-    await deps.revertSession(sessionId, lastAssistant.parentID);
-    await Promise.all([deps.syncSession(sessionId), deps.syncSessionMessages(sessionId)]);
+    // The rewound messages can fill every loaded page.
+    while (!promptId && (await deps.loadOlderSessionHistoryPage(sessionId))) {
+      // An idle reconciliation may have stopped the spinner while this page was in flight.
+      if (!isCurrent('latest-start') || getBoundary() !== boundary) break;
+      promptId = findPrompt();
+    }
+    if (promptId) {
+      await deps.revertSession(sessionId, promptId);
+      await Promise.all([deps.syncSession(sessionId), deps.syncSessionMessages(sessionId)]);
+    }
     if (isCurrent()) deps.stopLoading();
   } catch (err) {
     if (isCurrent()) {
@@ -568,7 +590,8 @@ type SessionControlDependencies = {
   setSessionUsageLimit(sessionId: string, notice: SessionUsageLimitSnapshot): void;
   logError(context: string, cause: unknown): void;
   getMessages(): Array<{ info: Message; parts?: Part[] }>;
-  startLoading(): () => boolean;
+  loadOlderSessionHistoryPage(sessionId: string): Promise<boolean>;
+  startLoading(): (scope?: 'latest-start') => boolean;
   revertSession(sessionId: string, messageId: string): Promise<void | boolean | object>;
   syncSession(sessionId: string): Promise<void | boolean | object>;
   syncSessionMessages(sessionId: string): Promise<void | boolean | object>;
