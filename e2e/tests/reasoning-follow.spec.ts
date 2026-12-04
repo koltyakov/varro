@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import type { ExtensionMessage, ServerEvent } from '../../src/shared/protocol';
 import type {
   AssistantMessage,
@@ -784,7 +784,12 @@ for (const virtualized of [false, true]) {
         .evaluateAll((rows) => rows.map((row) => row.getAttribute('data-msg-id')!));
       for (const id of ids) seen.add(id);
     }
-    expect([...seen].sort()).toEqual(['assistant-1', 'assistant-2', 'assistant-3', 'assistant-4']);
+    expect([...seen].toSorted()).toEqual([
+      'assistant-1',
+      'assistant-2',
+      'assistant-3',
+      'assistant-4',
+    ]);
 
     await list.click({ position: { x: 8, y: 8 } });
     await page.keyboard.press('End');
@@ -799,50 +804,92 @@ for (const virtualized of [false, true]) {
       properties: { sessionID: session.id, status: { type: 'idle' } },
     });
     await waitForAnimationFrames(page, 60);
-    // The next prompt returns the old turn to Explored. Nothing on screen may be pushed down.
-    const marker = page.getByText('Final answer 159.', { exact: true });
-    const tops = marker.evaluate(async (element) => {
-      const samples: number[] = [];
-      for (let frame = 0; frame < 150; frame += 1) {
-        samples.push(Math.round(element.getBoundingClientRect().top));
-        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-      }
-      return samples;
-    });
-    const prompt = {
-      id: 'user-2',
-      sessionID: session.id,
-      role: 'user' as const,
-      time: { created: Date.now() },
-      agent: 'build',
-      model: { providerID: 'openai', modelID: 'gpt-5' },
+    // Old thoughts stay in place, so a prompt changes nothing above it: neither for a reader at the
+    // bottom nor for one still reading an old thought while the next turn runs.
+    const opened = await page.locator('.thinking-content').count();
+    const sampleTops = (locator: Locator) =>
+      locator.evaluate(async (element) => {
+        const samples: number[] = [];
+        for (let frame = 0; frame < 150; frame += 1) {
+          samples.push(Math.round(element.getBoundingClientRect().top));
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        }
+        return samples;
+      });
+    const prompt = async (index: number) => {
+      const id = `user-${index}`;
+      await replay({
+        type: 'message.updated',
+        properties: {
+          info: {
+            id,
+            sessionID: session.id,
+            role: 'user',
+            time: { created: Date.now() },
+            agent: 'build',
+            model: { providerID: 'openai', modelID: 'gpt-5' },
+          },
+        },
+      });
+      await replay({
+        type: 'message.part.updated',
+        properties: {
+          part: {
+            id: `prompt-${index}`,
+            sessionID: session.id,
+            messageID: id,
+            type: 'text',
+            text: `Continue ${index}.`,
+          },
+        },
+      });
+      return id;
     };
-    await replay({ type: 'message.updated', properties: { info: prompt } });
+    const following = sampleTops(page.getByText('Final answer 159.', { exact: true }));
+    await prompt(2);
+    await expect(page.getByText('Continue 2.', { exact: true })).toBeVisible();
+    const tops = await following;
+    expect(
+      tops.every((top, index) => index === 0 || top <= tops[index - 1]!),
+      JSON.stringify([...new Set(tops)])
+    ).toBe(true);
+    await expect(page.locator('.thinking-content')).toHaveCount(opened);
+    await expect.poll(distance).toBeLessThanOrEqual(1);
+
+    const oldThought = page.locator('[data-msg-id="assistant-3"] .chat-thinking-box');
+    await page.mouse.move(5, 300);
+    const oldThoughtTop = async () =>
+      (await oldThought.count()) === 0
+        ? Number.NEGATIVE_INFINITY
+        : oldThought.evaluate((element) => element.getBoundingClientRect().top);
+    for (let index = 0; index < 120 && (await oldThoughtTop()) < 150; index += 1) {
+      await page.mouse.wheel(0, -120);
+      await waitForAnimationFrames(page, 3);
+    }
+    expect(await oldThoughtTop()).toBeGreaterThanOrEqual(150);
+    await waitForAnimationFrames(page, 40);
+    const reading = sampleTops(oldThought);
+    const parentID = await prompt(3);
+    const next = { ...assistant(60), parentID };
+    await replay({
+      type: 'session.status',
+      properties: { sessionID: session.id, status: { type: 'busy' } },
+    });
+    await replay({ type: 'message.updated', properties: { info: next } });
     await replay({
       type: 'message.part.updated',
       properties: {
         part: {
-          id: 'prompt-2',
+          id: 'next-thought',
           sessionID: session.id,
-          messageID: prompt.id,
-          type: 'text',
-          text: 'Continue.',
+          messageID: next.id,
+          type: 'reasoning',
+          text: paragraphs(20),
+          time: { start: Date.now() },
         },
       },
     });
-    await expect(page.getByText('Continue.', { exact: true })).toBeVisible();
-    const samples = await tops;
-    expect(
-      samples.every((top, index) => index === 0 || top <= samples[index - 1]!),
-      JSON.stringify([...new Set(samples)])
-    ).toBe(true);
-    await expect(page.locator('.thinking-content')).toHaveCount(0);
-    await expect.poll(distance).toBeLessThanOrEqual(1);
-    const gap = await list.evaluate((element) => {
-      const cards = element.querySelectorAll('.user-message-card');
-      const card = cards[cards.length - 1]!;
-      return element.getBoundingClientRect().bottom - card.getBoundingClientRect().bottom;
-    });
-    expect(gap).toBeLessThan(120);
+    expect([...new Set(await reading)]).toHaveLength(1);
+    await expect(oldThought.locator('.thinking-content')).toBeVisible();
   });
 }

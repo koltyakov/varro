@@ -3296,7 +3296,7 @@ describe('MessageList compact activity', () => {
     expect(summaries()[1]?.textContent).not.toContain('edit');
   });
 
-  it('retains sustained active-turn thinking until a new turn starts or the chat reopens', async () => {
+  it('retains sustained active-turn thinking through later turns until the chat reopens', async () => {
     const historicalThought: Extract<Part, { type: 'reasoning' }> = {
       id: 'reasoning-history',
       sessionID: 'session-1',
@@ -3436,7 +3436,9 @@ describe('MessageList compact activity', () => {
     await Promise.resolve();
     flushSolid();
 
-    expect(container?.querySelectorAll('.chat-thinking-box')).toHaveLength(0);
+    // Like file edits, thoughts that ran while the chat was open survive the next prompt.
+    expect(container?.querySelectorAll('.chat-thinking-box')).toHaveLength(2);
+    expect(container?.querySelectorAll('.thinking-content')).toHaveLength(1);
     expect(container?.textContent).toContain('Explored: 1 thought');
 
     replaceMessages([]);

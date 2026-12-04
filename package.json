@@ -576,7 +576,7 @@
             "order": 4,
             "type": "boolean",
             "default": false,
-            "description": "Expand the model's thinking while it reasons and keep it open until the next prompt."
+            "description": "Expand the model's thinking while it reasons and keep it open until you reopen the chat."
           },
           "varro.chat.remoteImages": {
             "order": 5,

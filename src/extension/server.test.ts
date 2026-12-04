@@ -6497,6 +6497,33 @@ describe('OpenCodeServer crash recovery', () => {
     await server.disconnect();
   });
 
+  it('follows a stop that only the idle check of a restart has noticed', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { children } = configureManagedStartup(server);
+    await server.start();
+    const check = vi
+      .spyOn(
+        server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
+        'ensureSafeToStopLiveServer'
+      )
+      .mockRejectedValue(new RetryableStartupError('could not verify: fetch failed'));
+    const restart = server.restart();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(server.status.state).toBe('running');
+    await crash(children[0]!);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(restart).resolves.toBe(server.url);
+    expect(children).toHaveLength(2);
+
+    // A server that keeps running was not restarted, so the user is told why.
+    const refused = expect(server.restart()).rejects.toThrow('could not verify');
+    await vi.advanceTimersByTimeAsync(5_500);
+    await refused;
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(children).toHaveLength(2);
+    await server.disconnect();
+  });
+
   it('heals after maintenance stopped the server and could not start it again', async () => {
     const server = new OpenCodeServer(4096, true);
     const { children } = configureManagedStartup(server);

@@ -357,6 +357,8 @@ export class OpenCodeServer extends EventEmitter {
   private static readonly FOLLOWER_RECOVERY_DELAY_MS = 1000;
   /** After this, the chat view explains the failure and healing continues in the background. */
   private static readonly MAX_LOADING_MS = 2 * 60_000;
+  /** How long a failed idle check may precede the notice that the server stopped. */
+  private static readonly STOP_NOTICE_MS = 5000;
   /** Reads registration files only, so a stopped window can follow another window's restart. */
   private static readonly HEAL_CHECK_INTERVAL_MS = 3000;
   private static readonly UNCHANGED_EVIDENCE_RETRY_MS = 10_000;
@@ -3782,6 +3784,9 @@ export class OpenCodeServer extends EventEmitter {
     if (this._status.state === 'running') {
       if (error instanceof RestartInProgressError)
         return this.followConcurrentRestart(error, epoch, signal);
+      // The idle check can notice a stopped server before the event stream does.
+      if (isTransientStartError(error))
+        return this.followConcurrentRestart(error, epoch, signal, supervision);
       throw error;
     }
     if (this.lifecycle.phase === 'disposing') throw error;
@@ -3798,14 +3803,28 @@ export class OpenCodeServer extends EventEmitter {
     });
   }
 
-  /** Another window is already doing what the user asked for, so report its result. */
+  /**
+   * Another window is already doing what the user asked for, so report its result.
+   * With `unconfirmed`, that is only suspected, and the stop must show within a short time.
+   */
   private async followConcurrentRestart(
     error: Error,
     epoch: number,
-    signal: AbortSignal
+    signal: AbortSignal,
+    unconfirmed?: Supervision
   ): Promise<string> {
-    const deadline = Date.now() + OpenCodeServer.MAX_LOADING_MS;
+    const startedAt = Date.now();
+    const deadline = startedAt + OpenCodeServer.MAX_LOADING_MS;
     while (!signal.aborted && Date.now() < deadline) {
+      if (unconfirmed) {
+        if (this.supervision && this.supervision !== unconfirmed) return this.supervision.promise;
+        if (
+          this._status.state === 'running' &&
+          this.connectionEpoch === epoch &&
+          Date.now() - startedAt >= OpenCodeServer.STOP_NOTICE_MS
+        )
+          break;
+      }
       await this.waitForRestartTimer(250, signal);
       if (this._status.state === 'running' && this.connectionEpoch !== epoch)
         return this._status.url;

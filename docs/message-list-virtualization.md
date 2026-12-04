@@ -433,8 +433,10 @@ the shared invariants below remain true.
   until its details load; replacing it with a loading label moves the transcript when a step starts.
   Live text streams beside the committed part, while row projection reads only committed text. Commit
   reasoning when it first becomes visible, or it stays hidden until it ends. An inline thought counts as
-  output even when it is its step's only part. With automatic expansion, every thought of the current
-  turn keeps its own row, title-only ones included, and an expanded one stays open when it finishes.
+  output even when it is its step's only part. With automatic expansion, thoughts share the
+  retention rule of inline file edits: each one that ran while the chat was open keeps its own row through
+  later prompts, title-only ones included, and folds into Explored when the chat is reopened. An expanded
+  thought stays open when it finishes.
   Collapsing or regrouping it would either move the transcript or leave reserved blank space. A remounted
   open block holds its last painted height while its details reload.
   `reasoning-follow.spec.ts` covers opening, growth, native wheel handoff, width reflow, history

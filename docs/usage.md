@@ -1131,7 +1131,7 @@ Chat:
 - `varro.chat.autoAttachActiveFile` - attach the active file or editor selection to chat automatically; defaults to `true`
 - `varro.chat.autoAttachProblems` - include VS Code Problems context in chat; defaults to `false`
 - `varro.chat.showFileDiffs` - show line-by-line edits in file-change tool cards; defaults to `false`
-- `varro.chat.expandThinking` - keep each thought in its own row and expand it after two seconds of active reasoning. Expanded thoughts stay open when they finish unless you close them. Thoughts stay visible after the turn finishes and move to `Explored` when you send the next prompt or reopen the chat. Defaults to `false`
+- `varro.chat.expandThinking` - keep each thought in its own row and expand it after two seconds of active reasoning. Expanded thoughts stay open when they finish unless you close them. Like file edits, thoughts stay in place through later prompts and move to `Explored` when you reopen the chat. Defaults to `false`
 - `varro.chat.remoteImages` - `off`, `ask`, or `on` for HTTPS Markdown image previews; user settings only; defaults to `ask`
 - `varro.chat.showChangedFiles` - show the changed-files panel above the chat input; defaults to `false`
 - `varro.chat.tabbedPanels` - show the queue, goal, todos, background services, and changed-files panels above the chat input as tabs, one at a time; tabs appear only when at least three panels are shown; defaults to `true`

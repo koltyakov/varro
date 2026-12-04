@@ -8619,7 +8619,7 @@ export function MessageList() {
           !isAssistantActivityPartRunning(part) ||
           !activeToolActivityMessageIds().has(part.messageID) ||
           !shouldCompactAssistantActivityPart(part, {
-            keepEditInline: keepTrailingTurnEditMessageIds().has(part.messageID),
+            keepEditInline: keepInlineActivityMessageIds().has(part.messageID),
             keepReasoningInline: inlineThinkingMessageIds().has(part.messageID),
           }) ||
           getQuestionRequestForTool(part)
@@ -9928,7 +9928,7 @@ export function MessageList() {
   );
   createEffect(fileEditTotals, (totals) => publishFileEditTotals(totals));
   onCleanup(() => publishFileEditTotals(null));
-  const trailingTurnInlineEditRetention = createMemo<{
+  const inlineActivityRetention = createMemo<{
     sessionId: string | null;
     userMessageId: string | null;
     messageIds: ReadonlySet<string>;
@@ -9975,52 +9975,13 @@ export function MessageList() {
         }
       : retained;
   });
-  const keepTrailingTurnEditMessageIds = createMemo(
-    () => trailingTurnInlineEditRetention().messageIds
+  const keepInlineActivityMessageIds = createMemo(() => inlineActivityRetention().messageIds);
+  // Thoughts follow the same rule as file edits: whatever ran while this chat was open stays in place
+  // through later prompts, and folds into Explored when the chat is reopened.
+  const noThinkingMessageIds: ReadonlySet<string> = new Set();
+  const inlineThinkingMessageIds = createMemo(() =>
+    expandThinking() ? keepInlineActivityMessageIds() : noThinkingMessageIds
   );
-  const inlineThinkingTurn = createMemo<{
-    sessionId: string | null;
-    userMessageId: string | null;
-    messageIds: ReadonlySet<string>;
-  }>((previous = { sessionId: null, userMessageId: null, messageIds: new Set<string>() }) => {
-    const sessionId = state.activeSessionId;
-    const turn = trailingAssistantTurn();
-    const empty = {
-      sessionId,
-      userMessageId: null,
-      messageIds: new Set<string>(),
-    };
-    if (!expandThinking() || !sessionId || messages().length === 0 || !turn) return empty;
-    if (turn.assistantMessageIds.size === 0) return empty;
-
-    const working = isSessionTreeStatusWorking(sessionId) || isSessionAwaitingInput(sessionId);
-    if (working) {
-      return {
-        sessionId,
-        userMessageId: turn.userMessageId,
-        messageIds: turn.assistantMessageIds,
-      };
-    }
-
-    const completedWhileOpen =
-      previous.sessionId === sessionId &&
-      previous.userMessageId === turn.userMessageId &&
-      previous.messageIds.size > 0 &&
-      !!turn.latestAssistant?.time.completed;
-    return completedWhileOpen
-      ? {
-          sessionId,
-          userMessageId: turn.userMessageId,
-          messageIds: turn.assistantMessageIds,
-        }
-      : empty;
-  });
-  const inlineThinkingTurnKey = createMemo(() => {
-    const turn = inlineThinkingTurn();
-    return turn.sessionId && turn.userMessageId
-      ? `${turn.sessionId}\u0000${turn.userMessageId}`
-      : null;
-  });
   const streamingThinkingTurnKey = createMemo(() => {
     const sessionId = state.activeSessionId;
     const turn = trailingAssistantTurn();
@@ -10048,15 +10009,11 @@ export function MessageList() {
     return () => window.clearTimeout(timer);
   });
   const expandedThinkingMessageIds = createMemo<ReadonlySet<string>>(() => {
-    const turn = inlineThinkingTurn();
-    if (!inlineThinkingTurnKey() || autoExpandedThinkingTurnKey() !== inlineThinkingTurnKey()) {
-      return new Set<string>();
-    }
-    return turn.messageIds;
+    const turnKey = streamingThinkingTurnKey();
+    return turnKey !== null && autoExpandedThinkingTurnKey() === turnKey
+      ? (trailingAssistantTurn()?.assistantMessageIds ?? noThinkingMessageIds)
+      : noThinkingMessageIds;
   });
-  const inlineThinkingMessageIds = createMemo<ReadonlySet<string>>(
-    () => inlineThinkingTurn().messageIds
-  );
   const historyThinkingLayoutSignatures = mergeHistorySegmentMaps(
     mapHistorySegments((segment) => {
       const expandedMessageIds = segment.restrictMessages(expandedThinkingMessageIds);
@@ -10295,14 +10252,14 @@ export function MessageList() {
       (part.type !== 'tool' ||
         (!getQuestionRequestForTool(part) && !getPermissionMatchForTool(part)));
   const canCompactActivityPart = createCanCompactActivityPart(
-    keepTrailingTurnEditMessageIds,
+    keepInlineActivityMessageIds,
     inlineThinkingMessageIds
   );
   const historySegmentActivity = mapHistorySegments((segment, index) => ({
     ...historySegmentPresentation[index]!,
     activeMessageIds: segment.restrictMessages(activeActivityMessageIds),
     canCompact: createCanCompactActivityPart(
-      segment.restrictMessages(keepTrailingTurnEditMessageIds),
+      segment.restrictMessages(keepInlineActivityMessageIds),
       segment.restrictMessages(inlineThinkingMessageIds)
     ),
   }));
