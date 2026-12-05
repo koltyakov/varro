@@ -25,7 +25,7 @@ import type { MessageEntry } from '../types';
 
 type FileChangeKindBadges = Record<FileChangeKind, { label: string; title: string; class: string }>;
 
-const KIND_BADGE = {
+export const KIND_BADGE = {
   added: { label: 'A', title: 'Added', class: 'is-added' },
   edited: { label: 'M', title: 'Modified', class: 'is-edited' },
   removed: { label: 'D', title: 'Removed', class: 'is-removed' },
@@ -34,7 +34,7 @@ const KIND_BADGE = {
 const CHANGED_FILE_DISPLAY_LIMIT = 100;
 const STEP_FILES_REFRESH_MS = 2_000;
 // These remove recorded steps, so a result read before them describes history that is gone.
-const HISTORY_REMOVAL_EVENTS = [
+export const HISTORY_REMOVAL_EVENTS = [
   'message.removed',
   'message.part.removed',
   'session.next.revert.staged',

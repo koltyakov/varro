@@ -1007,7 +1007,7 @@ function getWriteTargetExisted(state: ToolState): boolean | undefined {
  * Narrows a tool's file changes to what its result shows was applied. Transcript cards also show
  * requested edits, so they read `getToolFileChanges` directly.
  */
-function getAppliedFileChanges(
+export function getAppliedFileChanges(
   tool: string,
   state: ToolState,
   isSameFile: (change: FileChange, path: string) => boolean

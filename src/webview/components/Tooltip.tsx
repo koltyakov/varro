@@ -32,6 +32,11 @@ export function Tooltip(props: {
   anchor?: () => HTMLElement | undefined;
   delay?: number;
   disabled?: boolean;
+  /**
+   * Shows the tooltip without hover or focus, such as for an option a listbox selects with the
+   * keyboard while focus stays in its input. Pointer and focus still show and hide it as usual.
+   */
+  open?: boolean;
 }) {
   const resolvedChildren = children(() => props.children);
   const tooltipId = createUniqueId();
@@ -153,6 +158,14 @@ export function Tooltip(props: {
         window.removeEventListener('resize', reposition);
         window.removeEventListener('scroll', reposition, true);
       };
+    }
+  );
+
+  createEffect(
+    () => !!props.open,
+    (open, previous) => {
+      if (open) show();
+      else if (previous) hide();
     }
   );
 

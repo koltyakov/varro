@@ -44,6 +44,28 @@ describe('Tooltip', () => {
     expect(chip.hasAttribute('aria-describedby')).toBe(false);
     expect(document.querySelector('[role="tooltip"]')).toBeNull();
   });
+  it('shows and hides from the open prop without hover or focus', async () => {
+    const [open, setOpen] = createSignal(false);
+    cleanup = render(
+      () => (
+        <Tooltip content="Selected detail" open={open()} delay={100}>
+          <span>Icon</span>
+        </Tooltip>
+      ),
+      container
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    setOpen(true);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Selected detail');
+    setOpen(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  });
+
   it('does not install global composer-dismiss listeners while dormant', () => {
     const addEventListener = vi.spyOn(window, 'addEventListener');
     try {

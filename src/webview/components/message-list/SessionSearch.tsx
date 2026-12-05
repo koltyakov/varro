@@ -10,7 +10,9 @@ import {
 } from 'solid-js';
 import { ariaBoolean } from '../../lib/aria';
 import type { MessageEntry } from '../../types';
+import { openPathWithResult } from '../../lib/bridge';
 import { client } from '../../lib/client';
+import { state } from '../../lib/state';
 import {
   getSessionHistoryCursor,
   getSessionMessageWindowStateVersion,
@@ -18,17 +20,99 @@ import {
 } from '../../lib/message-window';
 import { getSessionSearchDocuments, searchSessionDocuments } from './session-search';
 import type { SessionSearchDocument } from './session-search';
+import {
+  filterChatFiles,
+  getChatFileEvents,
+  getChatFileSessionLinks,
+  getChatFiles,
+} from './chat-files';
+import { createSubagentChatFiles } from './chat-file-subagents';
+import { isMessageBehindStagedRevert } from './thread-visibility';
+import type { ChatFile, ChatFileEvent, ChatFileStatus } from './chat-files';
+import { KIND_BADGE } from '../ChangedFilesList';
+import { FileTypeIcon } from '../FileTypeIcon';
+import { Tooltip } from '../Tooltip';
 import { UiIcon } from '../UiIcon';
 import { ChatContentBottomFade } from './MessageListChrome';
 import {
+  attachmentIcon,
   chatBubbleQuestionIcon,
+  editPencilIcon,
   navArrowRightIcon,
+  pageIcon,
   searchIcon,
   sparksIcon,
+  warningCircleIcon,
   xmarkIcon,
 } from '../../lib/ui-icons';
 
 const RESULT_PAGE_SIZE = 200;
+
+type SearchMode = 'messages' | 'prompts' | 'files';
+
+/** Shown when only the path of a change was recorded, such as for files a shell command changed. */
+const UNKNOWN_CHANGE_BADGE = {
+  label: '?',
+  title: 'Changed; how it changed was not recorded',
+  class: 'is-unknown',
+};
+
+function lineCount(count: number, verb: string) {
+  return `${count} ${count === 1 ? 'line' : 'lines'} ${verb}`;
+}
+
+/** Counts are shown only when every change of the file recorded them and something changed. */
+function getStatusCounts(status: ChatFileStatus | undefined) {
+  if (!status || status.additions === undefined || status.deletions === undefined) return null;
+  if (status.additions === 0 && status.deletions === 0) return null;
+  return { additions: status.additions, deletions: status.deletions };
+}
+
+function getStatusLabel(status: ChatFileStatus | undefined) {
+  if (!status) return '';
+  const badge = status.kind ? KIND_BADGE[status.kind] : UNKNOWN_CHANGE_BADGE;
+  const counts = getStatusCounts(status);
+  if (!counts) return badge.title;
+  return [
+    badge.title,
+    counts.additions ? lineCount(counts.additions, 'added') : '',
+    counts.deletions ? lineCount(counts.deletions, 'removed') : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+}
+
+function getMissingHint(file: ChatFile, failed: boolean) {
+  if (failed) {
+    return `Could not open ${file.displayPath}. It may have been moved or deleted.`;
+  }
+  return `Deleted in this chat. ${file.displayPath} may no longer exist.`;
+}
+
+/** Splits `text` around the first case-insensitive occurrence of `query`. */
+function highlightText(text: string, query: string) {
+  const needle = query.replace(/\s+/g, ' ').trim();
+  const index = needle ? text.toLowerCase().indexOf(needle.toLowerCase()) : -1;
+  if (index < 0) return { before: text, match: '', after: '' };
+  return {
+    before: text.slice(0, index),
+    match: text.slice(index, index + needle.length),
+    after: text.slice(index + needle.length),
+  };
+}
+
+function HighlightedText(props: { text: string; query: string }) {
+  const parts = createMemo(() => highlightText(props.text, props.query));
+  return (
+    <>
+      {parts().before}
+      <Show when={parts().match}>
+        <mark>{parts().match}</mark>
+      </Show>
+      {parts().after}
+    </>
+  );
+}
 
 export function SessionSearch(props: {
   sessionId: string | null;
@@ -41,8 +125,26 @@ export function SessionSearch(props: {
   const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal('');
   const [searchQuery, setSearchQuery] = createSignal('');
-  const [allPrompts, setAllPrompts] = createSignal(false);
+  const [mode, setMode] = createSignal<SearchMode>('messages');
+  const allPrompts = () => mode() === 'prompts';
+  const chatFiles = () => mode() === 'files';
+  const toggleMode = (next: SearchMode) => {
+    setMode((value) => (value === next ? 'messages' : next));
+    input?.focus({ preventScroll: true });
+  };
   const [history, setHistory] = createSignal<SessionSearchDocument[]>([]);
+  // File uses read from older pages, keyed by message so loaded messages can replace them.
+  const [historyFiles, setHistoryFiles] = createSignal<ReadonlyMap<string, ChatFileEvent[]>>(
+    new Map()
+  );
+  // Subagents launched by older pages, keyed the same way.
+  const [historyLinks, setHistoryLinks] = createSignal<ReadonlyMap<string, string[]>>(new Map());
+  // Files that the editor could not open, with why, so their rows explain it without moving the list.
+  const [missingFiles, setMissingFiles] = createSignal<ReadonlyMap<string, string>>(new Map());
+  const [announcement, setAnnouncement] = createSignal('');
+  // The row whose hint is revealed without hover: keyboard selection or a failed open.
+  const [hintFileKey, setHintFileKey] = createSignal<string | null>(null);
+  const [openingFileKey, setOpeningFileKey] = createSignal<string | null>(null);
   const [searching, setSearching] = createSignal(false);
   const [error, setError] = createSignal('');
   const [navigationError, setNavigationError] = createSignal('');
@@ -61,10 +163,10 @@ export function SessionSearch(props: {
     | { sessionId: string; version: number; directory?: string; cursor?: string }
     | undefined;
   const hasQuery = createMemo(() => searchQuery().trim().length > 0);
-  const hasSearch = createMemo(() => hasQuery() || allPrompts());
+  const hasSearch = createMemo(() => hasQuery() || mode() !== 'messages');
 
   const documents = createMemo(() => {
-    if (!open() || !hasSearch() || !props.sessionId) return [];
+    if (!open() || !hasSearch() || chatFiles() || !props.sessionId) return [];
     const merged = new Map(history().map((document) => [document.id, document]));
     // Loaded messages own the latest text, including edits and streamed responses.
     for (const message of props.messages) merged.delete(message.info.id);
@@ -91,10 +193,88 @@ export function SessionSearch(props: {
     }));
   });
   const visibleResults = createMemo(() => results().slice(0, resultLimit()));
+  // Subagents the chat launched, from its loaded messages and older pages.
+  // The chat's own staged rewind. Loaded messages are already filtered; older pages are not.
+  const rootBoundary = () =>
+    state.sessions.find((session) => session.id === props.sessionId)?.revert?.messageID;
+  const rootLaunches = createMemo(() => {
+    const kept = new Set<string>();
+    const rewound = new Set<string>();
+    const sessionId = props.sessionId;
+    if (!open() || !chatFiles() || !sessionId) return { kept, rewound };
+    const boundary = rootBoundary();
+    const merged = new Map(historyLinks());
+    for (const message of props.messages) merged.delete(message.info.id);
+    for (const [messageId, ids] of getChatFileSessionLinks(props.messages, sessionId)) {
+      merged.set(messageId, ids);
+    }
+    if (boundary) {
+      // Rewound messages stay loaded but hidden; their subagents were rolled back with them.
+      const hidden = state.messages.filter(
+        (entry) =>
+          entry.info.sessionID === sessionId && isMessageBehindStagedRevert(entry.info.id, boundary)
+      );
+      for (const [messageId, ids] of getChatFileSessionLinks(hidden, sessionId)) {
+        merged.set(messageId, ids);
+      }
+    }
+    for (const [messageId, ids] of merged) {
+      const target = isMessageBehindStagedRevert(messageId, boundary) ? rewound : kept;
+      for (const id of ids) target.add(id);
+    }
+    return { kept, rewound };
+  });
+  // Subagents run in their own sessions, so their changes are read only while files are listed.
+  const subagents = createSubagentChatFiles({
+    enabled: () => open() && chatFiles(),
+    rootId: () => props.sessionId,
+    directory: () => props.directory,
+    rootLinks: () => rootLaunches().kept,
+    rootRevertedLinks: () => rootLaunches().rewound,
+  });
+  const files = createMemo(() => {
+    const sessionId = props.sessionId;
+    if (!open() || !chatFiles() || !sessionId) return [];
+    const boundary = rootBoundary();
+    const merged = new Map(historyFiles());
+    for (const message of props.messages) merged.delete(message.info.id);
+    for (const messageId of merged.keys()) {
+      if (isMessageBehindStagedRevert(messageId, boundary)) merged.delete(messageId);
+    }
+    const events = [...merged.values()].flat();
+    events.push(...getChatFileEvents(props.messages, sessionId));
+    events.push(...subagents.events());
+    return getChatFiles(events, props.directory || state.editorContext.workspacePath);
+  });
+  const fileResults = createMemo(() => filterChatFiles(files(), searchQuery()));
+  const visibleFiles = createMemo(() => fileResults().slice(0, resultLimit()));
+  const attachedFileCount = createMemo(() => fileResults().filter((file) => file.attached).length);
+  const attachedFiles = createMemo(() => visibleFiles().filter((file) => file.attached));
+  const touchedFiles = createMemo(() => visibleFiles().filter((file) => !file.attached));
+  const fileGroups = [
+    {
+      id: 'attached',
+      label: 'Attached files',
+      icon: attachmentIcon,
+      items: attachedFiles,
+      count: attachedFileCount,
+      offset: () => 0,
+    },
+    {
+      id: 'touched',
+      label: 'Touched files',
+      icon: editPencilIcon,
+      items: touchedFiles,
+      count: () => fileResults().length - attachedFileCount(),
+      offset: () => attachedFiles().length,
+    },
+  ] as const;
+  const itemCount = () => (chatFiles() ? visibleFiles().length : visibleResults().length);
+  const totalCount = () => (chatFiles() ? fileResults().length : results().length);
   const promptCount = createMemo(() => results().filter((result) => result.role === 'user').length);
   const resultSummary = createMemo(() => {
-    const count = results().length;
-    const noun = allPrompts() ? 'prompt' : 'message';
+    const count = totalCount();
+    const noun = chatFiles() ? 'file' : allPrompts() ? 'prompt' : 'message';
     const qualifier = hasQuery() ? 'matching ' : '';
     if (count > resultLimit()) return `Showing ${resultLimit()} of ${count} ${qualifier}${noun}s`;
     return `${count} ${qualifier}${noun}${count === 1 ? '' : 's'}`;
@@ -123,7 +303,7 @@ export function SessionSearch(props: {
       offset: () => promptResults().length,
     },
   ] as const;
-  const selectedIndex = () => Math.min(activeIndex(), Math.max(0, visibleResults().length - 1));
+  const selectedIndex = () => Math.min(activeIndex(), Math.max(0, itemCount() - 1));
 
   const selectResultWithPointer = (event: PointerEvent, index: number) => {
     if (event.pointerType === 'touch') return;
@@ -135,6 +315,8 @@ export function SessionSearch(props: {
     )
       return;
     lastResultPointerPosition = { x: event.clientX, y: event.clientY };
+    // The pointer can hover the icon itself, so a hint revealed for another row steps aside.
+    if (index !== selectedIndex()) setHintFileKey(null);
     setActiveIndex(index);
   };
 
@@ -149,9 +331,10 @@ export function SessionSearch(props: {
     };
   });
   createEffect(
-    () => [searchQuery(), allPrompts()] as const,
+    () => [searchQuery(), mode()] as const,
     () => {
       setActiveIndex(0);
+      setHintFileKey(null);
       setResultLimit(RESULT_PAGE_SIZE);
       resultsScrollTop = 0;
       if (resultsContainer) resultsContainer.scrollTop = 0;
@@ -163,9 +346,13 @@ export function SessionSearch(props: {
       setOpen(false);
       setQuery('');
       setSearchQuery('');
-      setAllPrompts(false);
+      setMode('messages');
       setError('');
       setNavigationError('');
+      setMissingFiles(new Map<string, string>());
+      setAnnouncement('');
+      setHintFileKey(null);
+      setOpeningFileKey(null);
       navigationEpoch += 1;
       resultsScrollTop = 0;
       previousFocus = null;
@@ -194,6 +381,8 @@ export function SessionSearch(props: {
       ) {
         historyCache = undefined;
         setHistory([]);
+        setHistoryFiles(new Map());
+        setHistoryLinks(new Map());
       }
       if (!isOpen || !searchEnabled || !sessionId || loading) {
         setSearching(false);
@@ -230,6 +419,8 @@ export function SessionSearch(props: {
       void (async () => {
         const seen = new Set<string>();
         const collected = new Map(untrack(history).map((document) => [document.id, document]));
+        const collectedFiles = new Map(untrack(historyFiles));
+        const collectedLinks = new Map(untrack(historyLinks));
         try {
           while (cache.cursor && isCurrent()) {
             if (seen.has(cache.cursor))
@@ -245,6 +436,14 @@ export function SessionSearch(props: {
             for (const document of getSessionSearchDocuments(page, sessionId))
               collected.set(document.id, document);
             setHistory([...collected.values()]);
+            for (const message of page) collectedFiles.set(message.info.id, []);
+            for (const event of getChatFileEvents(page, sessionId))
+              collectedFiles.get(event.messageId)?.push(event);
+            setHistoryFiles(new Map(collectedFiles));
+            for (const message of page) collectedLinks.delete(message.info.id);
+            for (const [messageId, ids] of getChatFileSessionLinks(page, sessionId))
+              collectedLinks.set(messageId, ids);
+            setHistoryLinks(new Map(collectedLinks));
             cache.cursor = page.nextCursor;
           }
         } catch (cause: unknown) {
@@ -301,6 +500,64 @@ export function SessionSearch(props: {
       }
     }
   };
+  const markMissing = (file: ChatFile, hint: string | null) => {
+    setMissingFiles((current) => {
+      const next = new Map(current);
+      if (hint === null) next.delete(file.key);
+      else next.set(file.key, hint);
+      return next;
+    });
+  };
+  /**
+   * The panel stays open until the editor answers, so a file that is gone only gains its row's
+   * warning icon instead of closing and reopening the panel.
+   */
+  const openFile = async (file: ChatFile) => {
+    if (openingFileKey()) return;
+    const epoch = ++navigationEpoch;
+    setError('');
+    setNavigationError('');
+    setAnnouncement('');
+    setOpeningFileKey(file.key);
+    let failure: string | null = null;
+    try {
+      // `exact` opens this file or nothing, never a namesake found by searching. The session and
+      // folder route a relative path to this chat's own workspace.
+      const status = await openPathWithResult({
+        path: file.target,
+        kind: 'file',
+        line: file.line,
+        sessionID: props.sessionId ?? undefined,
+        directory: props.directory,
+        exact: true,
+      });
+      if (epoch !== navigationEpoch) return;
+      if (status === 'opened') {
+        markMissing(file, null);
+        close();
+        return;
+      }
+      if (status === 'unavailable') failure = getMissingHint(file, true);
+    } catch (cause: unknown) {
+      if (epoch !== navigationEpoch) return;
+      failure = `Could not open ${file.displayPath}: ${cause instanceof Error ? cause.message : String(cause)}`;
+    } finally {
+      if (openingFileKey() === file.key) setOpeningFileKey(null);
+    }
+    if (!failure) return;
+    markMissing(file, failure);
+    setHintFileKey(file.key);
+    setAnnouncement(failure);
+  };
+  const activate = (index: number) => {
+    if (chatFiles()) {
+      const file = visibleFiles()[index];
+      if (file) void openFile(file);
+      return;
+    }
+    const result = visibleResults()[index];
+    if (result) void navigate(result.id);
+  };
   onSettled(() => {
     const cleanups: Array<() => void> = [];
 
@@ -351,20 +608,30 @@ export function SessionSearch(props: {
         >
           <div class="session-search-heading">
             <span>Search this session</span>
-            <button
-              type="button"
-              class="session-search-prompts-toggle"
-              aria-pressed={ariaBoolean(allPrompts())}
-              aria-controls={listId}
-              title="Browse all prompts in this session"
-              onClick={() => {
-                setAllPrompts((value) => !value);
-                input?.focus({ preventScroll: true });
-              }}
-            >
-              <UiIcon source={chatBubbleQuestionIcon} width={14} height={14} />
-              All prompts
-            </button>
+            <div class="session-search-modes">
+              <button
+                type="button"
+                class="session-search-mode-toggle session-search-files-toggle"
+                aria-pressed={ariaBoolean(chatFiles())}
+                aria-controls={listId}
+                title="Browse files attached to or touched in this session"
+                onClick={() => toggleMode('files')}
+              >
+                <UiIcon source={pageIcon} width={14} height={14} />
+                Chat files
+              </button>
+              <button
+                type="button"
+                class="session-search-mode-toggle session-search-prompts-toggle"
+                aria-pressed={ariaBoolean(allPrompts())}
+                aria-controls={listId}
+                title="Browse all prompts in this session"
+                onClick={() => toggleMode('prompts')}
+              >
+                <UiIcon source={chatBubbleQuestionIcon} width={14} height={14} />
+                All prompts
+              </button>
+            </div>
           </div>
           <div class="session-search-controls">
             <UiIcon source={searchIcon} width={16} height={16} />
@@ -377,29 +644,40 @@ export function SessionSearch(props: {
               role="combobox"
               aria-expanded="true"
               aria-autocomplete="list"
-              aria-label={allPrompts() ? 'Search prompts' : 'Search prompts and responses'}
-              placeholder={allPrompts() ? 'Search prompts' : 'Search this session'}
+              aria-label={
+                chatFiles()
+                  ? 'Filter chat files'
+                  : allPrompts()
+                    ? 'Search prompts'
+                    : 'Search prompts and responses'
+              }
+              placeholder={
+                chatFiles()
+                  ? 'Filter files by name or path'
+                  : allPrompts()
+                    ? 'Search prompts'
+                    : 'Search this session'
+              }
               value={query()}
               aria-controls={listId}
-              aria-activedescendant={
-                visibleResults().length ? `${listId}-${selectedIndex()}` : undefined
-              }
+              aria-activedescendant={itemCount() ? `${listId}-${selectedIndex()}` : undefined}
               onInput={(event) => setQuery(event.currentTarget.value)}
               onKeyDown={(event) => {
                 if (event.isComposing) return;
-                const items = visibleResults();
-                if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && items.length) {
+                const count = itemCount();
+                if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && count) {
                   event.preventDefault();
                   const index =
-                    (selectedIndex() + (event.key === 'ArrowDown' ? 1 : -1) + items.length) %
-                    items.length;
+                    (selectedIndex() + (event.key === 'ArrowDown' ? 1 : -1) + count) % count;
                   setActiveIndex(index);
+                  // Keyboard selection reveals the row's hint, the keyboard form of hovering its icon.
+                  setHintFileKey(chatFiles() ? (visibleFiles()[index]?.key ?? null) : null);
                   document
                     .getElementById(`${listId}-${index}`)
                     ?.scrollIntoView({ block: 'nearest' });
-                } else if (event.key === 'Enter' && items[selectedIndex()]) {
+                } else if (event.key === 'Enter' && count) {
                   event.preventDefault();
-                  void navigate(items[selectedIndex()]!.id);
+                  activate(selectedIndex());
                 }
               }}
             />
@@ -425,13 +703,29 @@ export function SessionSearch(props: {
               </button>
             </Show>
           </div>
-          <div class="session-search-status" role="status">
-            <Show when={hasSearch()} fallback="Search this conversation or browse all prompts.">
+          <div
+            class="session-search-status"
+            role="status"
+            title={
+              chatFiles() && subagents.missing().length ? subagents.missing().join('\n') : undefined
+            }
+          >
+            <Show
+              when={hasSearch()}
+              fallback="Search this conversation, or browse chat files or all prompts."
+            >
               {resultSummary()}
               {searching() || props.loading
                 ? hasQuery()
                   ? ' · Searching history…'
                   : ' · Loading history…'
+                : ''}
+              {chatFiles()
+                ? subagents.loading()
+                  ? ' · Loading subagent files…'
+                  : subagents.missing().length
+                    ? ' · Some subagent files could not be loaded'
+                    : ''
                 : ''}
             </Show>
           </div>
@@ -440,6 +734,10 @@ export function SessionSearch(props: {
               {visibleError()}
             </div>
           </Show>
+          {/* Failed opens are announced here and shown on their rows, never as a banner. */}
+          <div class="session-search-announcement" aria-live="polite">
+            {announcement()}
+          </div>
           <div
             class="session-search-results"
             ref={(element) => {
@@ -447,7 +745,9 @@ export function SessionSearch(props: {
             }}
             id={listId}
             role="listbox"
-            aria-label={allPrompts() ? 'Session prompts' : 'Matching messages'}
+            aria-label={
+              chatFiles() ? 'Chat files' : allPrompts() ? 'Session prompts' : 'Matching messages'
+            }
           >
             <For each={resultGroups}>
               {(group) => (
@@ -505,8 +805,149 @@ export function SessionSearch(props: {
                 </Show>
               )}
             </For>
+            <For each={fileGroups}>
+              {(group) => (
+                <Show when={group.items().length > 0}>
+                  <div class="session-search-result-group" role="group" aria-label={group.label}>
+                    <div class="session-search-group" role="presentation">
+                      <span class="session-search-group-label">
+                        <UiIcon source={group.icon} width={14} height={14} />
+                        {group.label}
+                      </span>
+                      <span class="session-search-group-count">{group.count()}</span>
+                    </div>
+                    <For each={group.items()}>
+                      {(file, index) => {
+                        const resultIndex = () => group.offset() + index();
+                        const selected = () => selectedIndex() === resultIndex();
+                        const failure = () => missingFiles().get(file.key);
+                        const deleted = () => file.status?.kind === 'removed';
+                        const hint = () =>
+                          failure() ?? (deleted() ? getMissingHint(file, false) : null);
+                        const badge = () =>
+                          file.status
+                            ? file.status.kind
+                              ? KIND_BADGE[file.status.kind]
+                              : UNKNOWN_CHANGE_BADGE
+                            : null;
+                        const counts = () => getStatusCounts(file.status);
+                        const revealed = () => selected() && hintFileKey() === file.key;
+                        const label = () =>
+                          [
+                            `File: ${file.displayPath}`,
+                            file.outside ? `outside project: ${file.target}` : '',
+                            getStatusLabel(file.status),
+                          ]
+                            .filter(Boolean)
+                            .join(', ') + (hint() ? `. ${hint()}` : '');
+                        return (
+                          <button
+                            id={`${listId}-${resultIndex()}`}
+                            type="button"
+                            role="option"
+                            class={[
+                              'session-search-result',
+                              'session-search-file',
+                              {
+                                'is-selected': selected(),
+                                'is-deleted': deleted(),
+                                'is-missing': !!failure(),
+                              },
+                            ]}
+                            aria-selected={ariaBoolean(selected())}
+                            aria-busy={ariaBoolean(openingFileKey() === file.key)}
+                            aria-label={label()}
+                            onPointerMove={(event) => selectResultWithPointer(event, resultIndex())}
+                            // The panel can stay open after a click, so keep keyboard focus in the filter.
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => {
+                              setActiveIndex(resultIndex());
+                              void openFile(file);
+                            }}
+                          >
+                            {/* The warning takes the file icon's fixed slot, so rows never shift. */}
+                            <span class="session-search-file-slot">
+                              <Show
+                                when={hint()}
+                                fallback={
+                                  <FileTypeIcon
+                                    path={file.target}
+                                    class="session-search-file-icon"
+                                  />
+                                }
+                              >
+                                {(text) => (
+                                  <Tooltip content={text()} open={revealed()} delay={400}>
+                                    <span
+                                      class="session-search-file-alert"
+                                      role="img"
+                                      aria-label={failure() ? 'Could not open' : 'Deleted'}
+                                    >
+                                      <UiIcon source={warningCircleIcon} width={16} height={16} />
+                                    </span>
+                                  </Tooltip>
+                                )}
+                              </Show>
+                            </span>
+                            <span
+                              class="session-search-file-path"
+                              title={file.outside ? undefined : file.target}
+                            >
+                              <span class="session-search-file-name">
+                                <HighlightedText text={file.name} query={searchQuery()} />
+                              </span>
+                              <Show when={file.dir}>
+                                <span class="session-search-file-dir">
+                                  <HighlightedText text={file.dir} query={searchQuery()} />
+                                </span>
+                              </Show>
+                            </span>
+                            <Show when={file.outside}>
+                              <Tooltip
+                                content={file.target}
+                                open={revealed() && !hint()}
+                                delay={400}
+                              >
+                                <span class="session-search-file-chip">Outside project</span>
+                              </Tooltip>
+                            </Show>
+                            <span class="session-search-file-status">
+                              <Show when={counts()}>
+                                {(value) => (
+                                  <span
+                                    class="session-search-file-lines"
+                                    title={getStatusLabel(file.status)}
+                                  >
+                                    <Show when={value().additions > 0}>
+                                      <span class="diff-lines-added">+{value().additions}</span>
+                                    </Show>
+                                    <Show when={value().deletions > 0}>
+                                      <span class="diff-lines-removed">-{value().deletions}</span>
+                                    </Show>
+                                  </span>
+                                )}
+                              </Show>
+                              <Show when={badge()}>
+                                {(value) => (
+                                  <span
+                                    class={`changed-files-badge ${value().class}`}
+                                    title={value().title}
+                                  >
+                                    {value().label}
+                                  </span>
+                                )}
+                              </Show>
+                            </span>
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </Show>
+              )}
+            </For>
           </div>
-          <Show when={results().length > resultLimit()}>
+          <Show when={totalCount() > resultLimit()}>
             <button
               class="session-search-more"
               type="button"
@@ -521,7 +962,7 @@ export function SessionSearch(props: {
               <kbd>↓</kbd> Select
             </span>
             <span>
-              <kbd>Enter</kbd> Open message
+              <kbd>Enter</kbd> {chatFiles() ? 'Open file' : 'Open message'}
             </span>
             <span>
               <kbd>Esc</kbd> Close

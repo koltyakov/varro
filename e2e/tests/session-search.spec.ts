@@ -2,6 +2,14 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { MessageEntry } from '../../src/webview/types';
 import { installPlaybackCapture } from './helpers';
+import {
+  claudeAgentStep,
+  claudeEdit,
+  claudeRead,
+  claudeShell,
+  claudeSubagent,
+  claudeWrite,
+} from '../../src/webview/components/message-list/chat-files.test-utils';
 
 const sessionId = 'session-search';
 const created = 1_780_000_000_000;
@@ -547,4 +555,852 @@ test('keyboard navigation removes the highlight under a stationary mouse until t
   for (let step = 0; step < 4; step += 1) await input.press('ArrowUp');
   await expect(page.getByRole('option').last()).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('option', { selected: true })).toHaveCount(1);
+});
+
+test('lists chat files beside all prompts without overflowing narrow panels', async ({
+  page,
+}, testInfo) => {
+  const turn = 131;
+  const toolTime = created + turn * 10 + 1;
+  const messages = [
+    ...mixedSearchHistory(),
+    {
+      info: {
+        id: 'files-prompt',
+        sessionID: sessionId,
+        role: 'user' as const,
+        agent: 'build',
+        model: { providerID: 'test', modelID: 'test' },
+        time: { created: created + turn * 10 },
+      },
+      parts: [
+        {
+          id: 'files-prompt-text',
+          messageID: 'files-prompt',
+          sessionID: sessionId,
+          type: 'text' as const,
+          text: 'Check the attached file',
+        },
+        {
+          id: 'files-prompt-attachment',
+          messageID: 'files-prompt',
+          sessionID: sessionId,
+          type: 'text' as const,
+          text: '[Attached file: src/webview/components/message-list/SessionSearch.tsx]',
+        },
+      ],
+    },
+    {
+      info: {
+        id: 'files-answer',
+        parentID: 'files-prompt',
+        sessionID: sessionId,
+        role: 'assistant' as const,
+        mode: 'build',
+        agent: 'build',
+        providerID: 'test',
+        modelID: 'test',
+        time: { created: toolTime, completed: toolTime + 2 },
+        finish: 'stop',
+        path: { cwd: '/workspace', root: '/workspace' },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+      parts: [
+        {
+          id: 'files-answer-edit',
+          messageID: 'files-answer',
+          sessionID: sessionId,
+          type: 'tool' as const,
+          callID: 'files-answer-edit',
+          tool: 'apply_patch',
+          state: {
+            status: 'completed' as const,
+            input: {},
+            output: 'Success',
+            title: '',
+            metadata: {
+              files: [
+                {
+                  filePath:
+                    '/workspace/src/a/deeply/nested/directory/structure/for/layout/checks/very-long-file-name-for-layout.ts',
+                  type: 'update',
+                  additions: 120,
+                  deletions: 48,
+                },
+              ],
+            },
+            time: { start: toolTime, end: toolTime + 1 },
+          },
+        },
+      ],
+    },
+  ];
+  await page.setViewportSize({ width: 360, height: 800 });
+  await loadSession(page, messages);
+  await page.locator('.rich-composer').first().focus();
+  await page.keyboard.press('Meta+f');
+  const panel = page.getByRole('search', { name: 'Search this session' });
+  const files = panel.getByRole('button', { name: 'Chat files', exact: true });
+  const prompts = panel.getByRole('button', { name: 'All prompts', exact: true });
+  for (const width of [360, 520]) {
+    await page.setViewportSize({ width, height: 800 });
+    const filesBox = (await files.boundingBox())!;
+    const promptsBox = (await prompts.boundingBox())!;
+    expect(filesBox.x + filesBox.width).toBeLessThanOrEqual(promptsBox.x);
+    expect(Math.abs(filesBox.y - promptsBox.y)).toBeLessThan(1);
+    expect(
+      await panel
+        .locator('.session-search-heading')
+        .evaluate((element) => element.scrollWidth - element.clientWidth)
+    ).toBeLessThanOrEqual(0);
+  }
+  await page.setViewportSize({ width: 360, height: 800 });
+  await files.click();
+  await expect(files).toHaveAttribute('aria-pressed', 'true');
+  await expect(prompts).toHaveAttribute('aria-pressed', 'false');
+  await expect(panel.getByRole('combobox', { name: 'Filter chat files' })).toBeFocused();
+  await expect(panel.getByRole('option')).toHaveCount(2);
+  await expect(panel.getByRole('option').first()).toHaveAccessibleName(
+    'File: src/webview/components/message-list/SessionSearch.tsx'
+  );
+  await expect(panel.getByRole('option').last()).toHaveAccessibleName(
+    /^File: .*very-long-file-name-for-layout\.ts, Modified, 120 lines added, 48 lines removed$/
+  );
+  await expect(panel.locator('.session-search-open-icon')).toHaveCount(0);
+  await expect(panel.locator('.session-search-footer')).toContainText('Open file');
+  for (const option of await panel.getByRole('option').all()) {
+    expect(
+      await option.evaluate((element) => element.scrollWidth - element.clientWidth)
+    ).toBeLessThanOrEqual(0);
+  }
+  await panel.screenshot({ path: testInfo.outputPath('chat-files-narrow.png') });
+  await panel.getByRole('combobox').fill('layout');
+  await expect(panel.getByRole('option')).toHaveCount(1);
+  await expect(panel.getByRole('group', { name: 'Touched files' })).toBeVisible();
+  await expect(panel.getByRole('group', { name: 'Attached files' })).toHaveCount(0);
+});
+
+function chatFilesPrompt(id: string, turn: number, texts: string[]): MessageEntry {
+  return {
+    info: {
+      id,
+      sessionID: sessionId,
+      role: 'user' as const,
+      agent: 'build',
+      model: { providerID: 'test', modelID: 'test' },
+      time: { created: created + turn * 10 },
+    },
+    parts: texts.map((text, index) => ({
+      id: `${id}-text-${index}`,
+      messageID: id,
+      sessionID: sessionId,
+      type: 'text' as const,
+      text,
+    })),
+  };
+}
+
+type ChatFilesTool = { tool: string; input?: Record<string, string>; output?: string } & (
+  | { files: Array<Record<string, string | number>> }
+  | { stepFiles: string[] }
+  | { read: true }
+);
+
+function chatFilesAnswer(id: string, turn: number, tools: ChatFilesTool[]): MessageEntry {
+  const start = created + turn * 10 + 1;
+  return {
+    info: {
+      id,
+      parentID: `${id}-parent`,
+      sessionID: sessionId,
+      role: 'assistant' as const,
+      mode: 'build',
+      agent: 'build',
+      providerID: 'test',
+      modelID: 'test',
+      time: { created: start, completed: start + tools.length + 1 },
+      finish: 'stop',
+      path: { cwd: '/workspace', root: '/workspace' },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    },
+    parts: tools.map((item, index) => ({
+      id: `${id}-tool-${index}`,
+      messageID: id,
+      sessionID: sessionId,
+      type: 'tool' as const,
+      callID: `${id}-tool-${index}`,
+      tool: item.tool,
+      state: {
+        status: 'completed' as const,
+        input: item.input ?? {},
+        output: item.output ?? 'Success',
+        title: '',
+        metadata:
+          'files' in item
+            ? { files: item.files }
+            : 'stepFiles' in item
+              ? { stepFiles: { matched: item.stepFiles.map((path) => ({ path })) } }
+              : {},
+        time: { start: start + index, end: start + index + 1 },
+      },
+    })),
+  };
+}
+
+function patch(files: Array<Record<string, string | number>>): ChatFilesTool {
+  return { tool: 'apply_patch', files };
+}
+
+type ChatFilesCase = { messages: MessageEntry[]; files: number };
+
+const chatFilesCases = {
+  'many-files': {
+    files: 15,
+    messages: [
+      chatFilesPrompt('files-plan', 1, [
+        'Plan the reporting release from these notes.',
+        '[Attached file: docs/plan.md]',
+        '[Attached file: docs/release-checklist.md]',
+        '[Attached file: docs/test-matrix.md]',
+        '[Attached file: notes/questions.md]',
+      ]),
+      chatFilesAnswer('files-work', 2, [
+        // Reads are not changes, so this file is not listed.
+        { tool: 'read', input: { filePath: '/workspace/src/reports/readme.ts' }, read: true },
+        patch([
+          { filePath: '/workspace/docs/plan.md', type: 'update', additions: 6, deletions: 2 },
+          {
+            filePath: '/workspace/src/reports/config.ts',
+            type: 'update',
+            additions: 12,
+            deletions: 3,
+          },
+          {
+            filePath: '/workspace/src/reports/service.ts',
+            type: 'update',
+            additions: 48,
+            deletions: 17,
+          },
+          {
+            filePath: '/workspace/src/reports/schema.ts',
+            type: 'add',
+            additions: 64,
+            deletions: 0,
+          },
+          {
+            filePath: '/workspace/src/reports/router.ts',
+            type: 'update',
+            additions: 9,
+            deletions: 9,
+          },
+        ]),
+        patch([
+          { filePath: '/workspace/src/reports/legacy-export.ts', type: 'delete', deletions: 132 },
+          {
+            filePath: '/workspace/src/reports/client.ts',
+            movePath: '/workspace/src/reports/api-client.ts',
+            type: 'move',
+          },
+          {
+            filePath: '/workspace/src/profile/config.ts',
+            type: 'update',
+            additions: 4,
+            deletions: 1,
+          },
+          {
+            filePath: '/workspace/src/profile/avatar.ts',
+            type: 'add',
+            additions: 27,
+            deletions: 0,
+          },
+          {
+            filePath: '/workspace/test/reports/service.test.ts',
+            type: 'add',
+            additions: 88,
+            deletions: 0,
+          },
+          { filePath: '/workspace/test/reports/legacy.test.ts', type: 'delete', deletions: 41 },
+        ]),
+        { tool: 'varro_step_files', stepFiles: ['package-lock.json'] },
+      ]),
+    ],
+  },
+  deleted: {
+    files: 2,
+    messages: [
+      chatFilesPrompt('files-prototype', 1, [
+        'Compare against the old prototype.',
+        '[Attached file: prototypes/missing-file.ts]',
+      ]),
+      chatFilesAnswer('files-cleanup', 2, [
+        patch([{ filePath: '/workspace/src/legacy/old-report.ts', type: 'delete', deletions: 58 }]),
+      ]),
+    ],
+  },
+  'outside-project': {
+    files: 2,
+    messages: [
+      chatFilesPrompt('files-outside', 1, [
+        'Use the release notes and my review notes.',
+        '[Attached file: docs/release-notes.md]',
+        '[Attached file: /Users/reviewer/Documents/notes/navigation-review.md]',
+      ]),
+    ],
+  },
+  folders: {
+    files: 0,
+    messages: [
+      chatFilesPrompt('files-folders', 1, [
+        'Look through these folders.',
+        '[Attached file: src/]',
+        '[Attached file: docs/]',
+      ]),
+    ],
+  },
+  images: {
+    files: 2,
+    messages: [
+      chatFilesPrompt('files-images', 1, [
+        'Match the design.',
+        '[Attached file: design/brief.md]',
+        '[Attached file: design/navigation.svg]',
+      ]),
+    ],
+  },
+} satisfies Record<string, ChatFilesCase>;
+// A pasted image has no workspace path, so it is never a chat file.
+chatFilesCases.images.messages[0]!.parts.push({
+  id: 'files-images-pasted',
+  messageID: 'files-images',
+  sessionID: sessionId,
+  type: 'file',
+  mime: 'image/png',
+  filename: 'Pasted image.png',
+  url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+});
+
+for (const [name, { messages, files: count }] of Object.entries(chatFilesCases)) {
+  test(`shows chat files without shifting rows: ${name}`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 860, height: 900 });
+    await loadSession(page, messages);
+    await page.locator('.rich-composer').first().focus();
+    await page.keyboard.press('Meta+f');
+    const panel = page.getByRole('search', { name: 'Search this session' });
+    await panel.getByRole('button', { name: 'Chat files', exact: true }).click();
+    const options = panel.getByRole('option');
+    await expect(options).toHaveCount(count);
+    await expect(panel.getByRole('status')).toHaveText(`${count} file${count === 1 ? '' : 's'}`);
+    // File rows have no open chevron, and no activity words such as "Attached" or "Read".
+    await expect(panel.locator('.session-search-open-icon')).toHaveCount(0);
+    await expect(panel.locator('.session-search-results')).not.toContainText(
+      /Attached(?! files)|Read\b/
+    );
+    for (const option of await options.all()) {
+      expect(
+        await option.evaluate((element) => element.scrollWidth - element.clientWidth)
+      ).toBeLessThanOrEqual(0);
+    }
+    // Let the panel settle on its first row rather than the pointer's starting position.
+    await page.mouse.move(0, 0);
+
+    if (name === 'many-files') {
+      await expect(panel.getByRole('option', { name: /readme\.ts/ })).toHaveCount(0);
+      await expect(options.first()).toHaveAccessibleName(
+        'File: docs/plan.md, Modified, 6 lines added, 2 lines removed'
+      );
+      await expect(
+        panel.getByRole('option', { name: /^File: package-lock\.json, / })
+      ).toHaveAccessibleName('File: package-lock.json, Changed; how it changed was not recorded');
+      await expect(panel.getByRole('option', { name: /api-client\.ts/ })).toHaveAccessibleName(
+        'File: src/reports/api-client.ts, Renamed'
+      );
+    }
+
+    if (name === 'deleted') {
+      const missing = panel.getByRole('option', { name: /^File: prototypes\/missing-file\.ts/ });
+      const known = panel.getByRole('option', { name: /^File: src\/legacy\/old-report\.ts/ });
+      await expect(known.locator('.session-search-file-alert')).toBeVisible();
+      await expect(known).toHaveAccessibleName(
+        /Removed, 58 lines removed\. Deleted in this chat\./
+      );
+      const before = await Promise.all((await options.all()).map((option) => option.boundingBox()));
+      const slot = missing.locator('.session-search-file-slot');
+      await expect(slot.locator('.file-type-icon')).toBeVisible();
+      const slotBefore = await slot.boundingBox();
+      await missing.click();
+      await expect(missing).toHaveClass(/is-missing/);
+      await expect(panel).toBeVisible();
+      await expect(panel.getByRole('combobox', { name: 'Filter chat files' })).toBeFocused();
+      await expect(panel.getByRole('alert')).toHaveCount(0);
+      const alert = missing.locator('.session-search-file-alert');
+      await expect(alert).toBeVisible();
+      expect(await slot.boundingBox()).toEqual(slotBefore);
+      const after = await Promise.all((await options.all()).map((option) => option.boundingBox()));
+      expect(after).toEqual(before);
+      const hint = 'Could not open prototypes/missing-file.ts. It may have been moved or deleted.';
+      // The failed row reveals its hint until the pointer moves to another row.
+      await expect(page.getByRole('tooltip')).toHaveText(hint);
+      await known.locator('.session-search-file-name').hover();
+      await expect(page.getByRole('tooltip')).toHaveCount(0);
+      await panel.screenshot({ path: testInfo.outputPath('deleted.png') });
+      // Hovering the icon itself shows the same hint.
+      await alert.hover();
+      await expect(page.getByRole('tooltip')).toHaveText(hint);
+      await expect(page.locator('.themed-tooltip.visible')).toBeVisible();
+      await captureWithTooltip(page, panel, testInfo.outputPath('deleted-hover.png'));
+      // The keyboard reveals the hint of the selected row without hovering it.
+      await page.mouse.move(0, 0);
+      await panel.getByRole('combobox').press('ArrowDown');
+      await expect(page.getByRole('tooltip')).toHaveText(
+        'Deleted in this chat. src/legacy/old-report.ts may no longer exist.'
+      );
+      return;
+    }
+
+    if (name === 'outside-project') {
+      const outside = panel.getByRole('option', { name: /navigation-review\.md/ });
+      await expect(outside).toHaveAccessibleName(
+        'File: navigation-review.md, outside project: /Users/reviewer/Documents/notes/navigation-review.md'
+      );
+      const chip = outside.locator('.session-search-file-chip');
+      await expect(chip).toHaveText('Outside project');
+      await expect(
+        panel
+          .getByRole('option', { name: /release-notes\.md/ })
+          .locator('.session-search-file-chip')
+      ).toHaveCount(0);
+      await panel.screenshot({ path: testInfo.outputPath('outside-project.png') });
+      await chip.hover();
+      await expect(page.getByRole('tooltip')).toHaveText(
+        '/Users/reviewer/Documents/notes/navigation-review.md'
+      );
+      await expect(page.locator('.themed-tooltip.visible')).toBeVisible();
+      await captureWithTooltip(page, panel, testInfo.outputPath('outside-project-hover.png'));
+      return;
+    }
+
+    await panel.screenshot({ path: testInfo.outputPath(`${name}.png`) });
+  });
+}
+
+async function captureWithTooltip(page: Page, panel: ReturnType<Page['getByRole']>, path: string) {
+  const panelBox = (await panel.boundingBox())!;
+  const tipBox = (await page.locator('.themed-tooltip.visible').boundingBox())!;
+  const x = Math.max(0, Math.min(panelBox.x, tipBox.x));
+  const y = Math.max(0, Math.min(panelBox.y, tipBox.y));
+  const right = Math.max(panelBox.x + panelBox.width, tipBox.x + tipBox.width);
+  const bottom = Math.max(panelBox.y + panelBox.height, tipBox.y + tipBox.height);
+  await page.screenshot({ path, clip: { x, y, width: right - x, height: bottom - y } });
+}
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`dims the transcript beneath search with a translucent overlay in the ${theme} theme`, async ({
+    page,
+  }, testInfo) => {
+    const turn = 200;
+    const table = [
+      'Here is the release comparison you asked for.',
+      '',
+      '| Area | Before | After | Owner |',
+      '| --- | --- | --- | --- |',
+      ...Array.from(
+        { length: 12 },
+        (_, index) =>
+          `| Report ${index + 1} | ${120 + index * 7} ms | ${80 + index * 5} ms | team-${index % 3} |`
+      ),
+    ].join('\n');
+    const messages = [
+      ...history().slice(0, 40),
+      chatFilesPrompt('overlay-prompt', turn, ['Compare the report timings, archival edition.']),
+      {
+        ...chatFilesAnswer('overlay-answer', turn, []),
+        parts: [
+          {
+            id: 'overlay-answer-text',
+            messageID: 'overlay-answer',
+            sessionID: sessionId,
+            type: 'text' as const,
+            text: table,
+          },
+        ],
+      },
+    ];
+    await page.setViewportSize({ width: 860, height: 900 });
+    await loadSession(page, messages, theme);
+    const transcript = page.getByRole('log', { name: 'Chat messages' });
+    await page.locator('.rich-composer').first().focus();
+    await page.keyboard.press('Meta+f');
+    const panel = page.getByRole('search', { name: 'Search this session' });
+    const layer = page.locator('.session-search-layer');
+    // The overlay is a wash of the chat's own surface: no filter, a translucent theme color.
+    const overlay = () =>
+      layer.evaluate((element) => {
+        const channels = (value: string) => {
+          const rgb = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(value);
+          if (rgb) return [rgb[1], rgb[2], rgb[3]].map(Number).concat(Number(rgb[4] ?? 1));
+          const srgb = /^color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)(?: \/ ([\d.]+))?\)$/.exec(value);
+          if (!srgb) throw new Error(`Unexpected color ${value}`);
+          return [srgb[1], srgb[2], srgb[3]]
+            .map((channel) => Number(channel) * 255)
+            .concat(Number(srgb[4] ?? 1));
+        };
+        const style = getComputedStyle(element, '::before');
+        const [r, g, b, alpha] = channels(style.backgroundColor);
+        const [sr, sg, sb] = channels(getComputedStyle(document.body).backgroundColor);
+        return {
+          content: style.content,
+          filter: style.filter,
+          backdropFilter: style.backdropFilter,
+          inset: [style.top, style.right, style.bottom, style.left],
+          matchesSurface: Math.max(Math.abs(r! - sr!), Math.abs(g! - sg!), Math.abs(b! - sb!)) <= 1,
+          alpha: Math.round(alpha! * 100) / 100,
+        };
+      });
+    const expected = {
+      content: '""',
+      filter: 'none',
+      backdropFilter: 'none',
+      inset: ['0px', '0px', '0px', '0px'],
+      matchesSurface: true,
+      alpha: 0.75,
+    };
+    await expect.poll(overlay).toEqual(expected);
+    // The panel is not filtered, and the composer stays outside the overlay.
+    expect(await panel.evaluate((element) => getComputedStyle(element).filter)).toBe('none');
+    const layerBox = (await layer.boundingBox())!;
+    const transcriptBox = (await transcript.boundingBox())!;
+    const composerBox = (await page.locator('.rich-composer').first().boundingBox())!;
+    // It covers the whole visible transcript.
+    expect(layerBox.x).toBeLessThanOrEqual(transcriptBox.x + 1);
+    expect(layerBox.y).toBeLessThanOrEqual(transcriptBox.y + 1);
+    expect(layerBox.x + layerBox.width).toBeGreaterThanOrEqual(
+      transcriptBox.x + transcriptBox.width - 1
+    );
+    expect(layerBox.y + layerBox.height).toBeGreaterThanOrEqual(
+      transcriptBox.y + transcriptBox.height - 1
+    );
+    expect(composerBox.y).toBeGreaterThanOrEqual(layerBox.y + layerBox.height - 1);
+    for (const mode of ['All prompts', 'Chat files', 'Chat files']) {
+      await panel.getByRole('button', { name: mode, exact: true }).click();
+      await expect.poll(overlay).toEqual(expected);
+    }
+    await panel.getByRole('combobox').fill('archival');
+    await expect(panel.getByRole('option')).toHaveCount(3);
+    const panelBox = (await panel.boundingBox())!;
+    expect(panelBox.height).toBeLessThan(layerBox.height / 2);
+    await page.mouse.move(0, 0);
+    // Let the last toggle's hover background finish fading before capturing.
+    await expect(panel.getByRole('button', { name: 'Chat files', exact: true })).toHaveCSS(
+      'background-color',
+      'rgba(0, 0, 0, 0)'
+    );
+    await page.screenshot({ path: testInfo.outputPath(`search-overlay-${theme}.png`) });
+    // The pointer passes through the overlay: the transcript still scrolls beneath it.
+    const scrollBefore = await transcript.evaluate((element) => element.scrollTop);
+    await page.mouse.move(layerBox.x + layerBox.width / 2, panelBox.y + panelBox.height + 120);
+    await page.mouse.wheel(0, -600);
+    await expect
+      .poll(() => transcript.evaluate((element) => element.scrollTop))
+      .toBeLessThan(scrollBefore);
+    await expect(panel).toBeVisible();
+    // A click on the dimmed transcript still dismisses search and removes the overlay.
+    await page.mouse.click(layerBox.x + layerBox.width / 2, panelBox.y + panelBox.height + 120);
+    await expect(panel).toHaveCount(0);
+    await expect(layer).toHaveCount(0);
+  });
+}
+
+test('lists files changed by nested claude-agent subagents across paged histories', async ({
+  page,
+}, testInfo) => {
+  const at = (offset: number) => created + offset;
+  const child = (id: string, parentID: string, directory = '/workspace') => ({
+    id,
+    parentID,
+    projectID: 'test',
+    directory,
+    title: id,
+    version: '1',
+    time: { created, updated: created },
+  });
+  const root = [
+    chatFilesPrompt('root-prompt', 1, ['Ship the report', '[Attached file: docs/brief.md]']),
+    claudeAgentStep(
+      'root-step',
+      sessionId,
+      at(20),
+      [
+        claudeEdit('root-edit', '/workspace/tmp/capture.mjs', at(21), {
+          additions: 5,
+          deletions: 0,
+        }),
+        claudeSubagent('root-subagent', 'ses-child', at(22)),
+      ],
+      '/workspace'
+    ),
+  ];
+  // Five steps, read two at a time: the oldest launches a nested subagent.
+  const childSteps = [
+    claudeAgentStep(
+      'child-1',
+      'ses-child',
+      at(100),
+      [
+        claudeEdit('c1', '/workspace/src/report.ts', at(101), { additions: 4, deletions: 1 }),
+        claudeSubagent('c1-sub', 'ses-grandchild', at(102)),
+      ],
+      '/workspace'
+    ),
+    claudeAgentStep(
+      'child-2',
+      'ses-child',
+      at(110),
+      [claudeRead('c2', '/workspace/src/read-only.ts', at(111))],
+      '/workspace'
+    ),
+    claudeAgentStep(
+      'child-3',
+      'ses-child',
+      at(120),
+      [claudeWrite('c3', '/workspace/src/report.test.ts', at(121), false)],
+      '/workspace'
+    ),
+    claudeAgentStep(
+      'child-4',
+      'ses-child',
+      at(130),
+      [claudeEdit('c4', '/workspace/src/report.ts', at(131), { additions: 2, deletions: 2 })],
+      '/workspace'
+    ),
+    claudeAgentStep(
+      'child-5',
+      'ses-child',
+      at(140),
+      [claudeShell('c5', 'npm test', at(141))],
+      '/workspace'
+    ),
+  ];
+  await installPlaybackCapture(page, {
+    session: {
+      id: sessionId,
+      projectID: 'test',
+      directory: '/workspace',
+      title: 'Session search',
+      version: '1',
+      time: { created, updated: created },
+    },
+    initialMessages: root,
+    childSessions: [
+      { session: child('ses-child', sessionId), status: { type: 'idle' }, messages: childSteps },
+      {
+        session: child('ses-grandchild', 'ses-child'),
+        status: { type: 'idle' },
+        messages: [
+          claudeAgentStep(
+            'grandchild-1',
+            'ses-grandchild',
+            at(200),
+            [claudeEdit('g1', '/workspace/src/deep.ts', at(201), { additions: 9, deletions: 0 })],
+            '/workspace'
+          ),
+        ],
+      },
+      // Listed under the chat but launched by no recorded call, and run in a nested folder.
+      {
+        session: child('ses-listed', sessionId, '/workspace/packages/app'),
+        status: { type: 'idle' },
+        messages: [
+          claudeAgentStep(
+            'listed-1',
+            'ses-listed',
+            at(300),
+            [claudeEdit('l1', 'lib/app.ts', at(301), { additions: 1, deletions: 1 })],
+            '/workspace/packages/app'
+          ),
+        ],
+      },
+      // Another chat's subagent is never this chat's.
+      {
+        session: child('ses-sibling', 'other-root'),
+        status: { type: 'idle' },
+        messages: [
+          claudeAgentStep(
+            'sibling-1',
+            'ses-sibling',
+            at(400),
+            [
+              claudeEdit('s1', '/workspace/src/sibling.ts', at(401), {
+                additions: 1,
+                deletions: 0,
+              }),
+            ],
+            '/workspace'
+          ),
+        ],
+      },
+    ],
+  });
+  await page.setViewportSize({ width: 860, height: 900 });
+  await page.goto(
+    '/e2e/harness/index.html?scenario=session-playback&windowed=1&messagePageSize=2&theme=dark'
+  );
+  await expect(page.locator('[data-msg-id="root-prompt"]')).toBeVisible();
+  await page.locator('.rich-composer').first().focus();
+  await page.keyboard.press('Meta+f');
+  const panel = page.getByRole('search', { name: 'Search this session' });
+  await panel.getByRole('button', { name: 'Chat files', exact: true }).click();
+  const options = panel.getByRole('option');
+  await expect(options).toHaveCount(6);
+  await expect(panel.getByRole('status')).toHaveText('6 files');
+  expect(
+    await options.evaluateAll((items) => items.map((item) => item.getAttribute('aria-label')))
+  ).toEqual([
+    'File: docs/brief.md',
+    'File: packages/app/lib/app.ts, Modified, 1 line added, 1 line removed',
+    'File: src/deep.ts, Modified, 9 lines added',
+    'File: src/report.ts, Modified, 6 lines added, 3 lines removed',
+    'File: src/report.test.ts, Added, 2 lines added',
+    'File: tmp/capture.mjs, Modified, 5 lines added',
+  ]);
+  const historyReads = await page.evaluate(() =>
+    // SAFETY: The e2e harness installs this request log before the webview mounts.
+    (window as Window & { __varroE2E?: { requests: Array<{ path: string }> } })
+      .__varroE2E!.requests.map(({ path }) =>
+        /^\/session\/([^/?]+)\/message(?:\?(.*))?$/.exec(path)
+      )
+      .filter((match) => !!match)
+      .map((match) => ({
+        session: decodeURIComponent(match[1]!),
+        before: new URLSearchParams(match[2] ?? '').get('before'),
+      }))
+  );
+  // The child's five steps arrive in three pages; the other chat's subagent is never read.
+  expect(historyReads.filter(({ session }) => session === 'ses-child')).toHaveLength(3);
+  expect(
+    historyReads.filter(({ session, before }) => session === 'ses-child' && before)
+  ).toHaveLength(2);
+  expect(historyReads.some(({ session }) => session === 'ses-sibling')).toBe(false);
+  await page.mouse.move(0, 0);
+  await panel.screenshot({ path: testInfo.outputPath('subagent-files.png') });
+  // Child rows open their exact file like the chat's own.
+  await options.nth(3).click();
+  await expect(panel).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      // SAFETY: The e2e harness records open requests on this window object.
+      (
+        window as Window & { __varroE2E?: { openTargets?: Array<{ path: string }> } }
+      ).__varroE2E?.openTargets?.at(-1)
+    )
+  ).toMatchObject({ path: '/workspace/src/report.ts' });
+});
+
+test("leaves out changes a claude-agent subagent rewound, keeping the chat's and nested ones", async ({
+  page,
+}) => {
+  const at = (offset: number) => created + offset;
+  const session = (id: string, parentID?: string, revert?: string) => ({
+    id,
+    parentID,
+    projectID: 'test',
+    directory: '/workspace',
+    title: id,
+    version: '1',
+    time: { created, updated: created },
+    revert: revert ? { messageID: revert } : undefined,
+  });
+  await installPlaybackCapture(page, {
+    session: session(sessionId),
+    initialMessages: [
+      chatFilesPrompt('root-prompt', 1, ['Ship the report']),
+      claudeAgentStep(
+        'root-step',
+        sessionId,
+        at(20),
+        [
+          claudeEdit('root-edit', '/workspace/src/report.ts', at(21), {
+            additions: 5,
+            deletions: 0,
+          }),
+          claudeSubagent('root-subagent', 'ses-child', at(22)),
+        ],
+        '/workspace'
+      ),
+    ],
+    childSessions: [
+      {
+        // The subagent rewound its second step: its edit and new test file were rolled back.
+        session: session('ses-child', sessionId, 'child-2'),
+        status: { type: 'idle' },
+        messages: [
+          claudeAgentStep(
+            'child-1',
+            'ses-child',
+            at(100),
+            [
+              claudeEdit('c1', '/workspace/src/report.ts', at(101), { additions: 4, deletions: 1 }),
+              claudeSubagent('c1-sub', 'ses-grandchild', at(102)),
+            ],
+            '/workspace'
+          ),
+          claudeAgentStep(
+            'child-2',
+            'ses-child',
+            at(110),
+            [
+              claudeEdit('c2', '/workspace/src/report.ts', at(111), { additions: 2, deletions: 2 }),
+              claudeWrite('c3', '/workspace/src/report.test.ts', at(112), false),
+              claudeSubagent('c2-sub', 'ses-rewound-grandchild', at(113)),
+            ],
+            '/workspace'
+          ),
+        ],
+      },
+      {
+        session: session('ses-grandchild', 'ses-child'),
+        status: { type: 'idle' },
+        messages: [
+          claudeAgentStep(
+            'grandchild-1',
+            'ses-grandchild',
+            at(200),
+            [claudeEdit('g1', '/workspace/src/deep.ts', at(201), { additions: 9, deletions: 0 })],
+            '/workspace'
+          ),
+        ],
+      },
+      {
+        // Launched only by the rewound step, so rolled back with it.
+        session: session('ses-rewound-grandchild', 'ses-child'),
+        status: { type: 'idle' },
+        messages: [
+          claudeAgentStep(
+            'rewound-grandchild-1',
+            'ses-rewound-grandchild',
+            at(300),
+            [claudeEdit('r1', '/workspace/src/undone.ts', at(301), { additions: 1, deletions: 0 })],
+            '/workspace'
+          ),
+        ],
+      },
+    ],
+  });
+  await page.setViewportSize({ width: 860, height: 900 });
+  await page.goto('/e2e/harness/index.html?scenario=session-playback&windowed=1&theme=dark');
+  await expect(page.locator('[data-msg-id="root-prompt"]')).toBeVisible();
+  await page.locator('.rich-composer').first().focus();
+  await page.keyboard.press('Meta+f');
+  const panel = page.getByRole('search', { name: 'Search this session' });
+  await panel.getByRole('button', { name: 'Chat files', exact: true }).click();
+  const options = panel.getByRole('option');
+  await expect(options).toHaveCount(2);
+  await expect(panel.getByRole('status')).toHaveText('2 files');
+  expect(
+    await options.evaluateAll((items) => items.map((item) => item.getAttribute('aria-label')))
+  ).toEqual([
+    'File: src/deep.ts, Modified, 9 lines added',
+    'File: src/report.ts, Modified, 9 lines added, 1 line removed',
+  ]);
 });

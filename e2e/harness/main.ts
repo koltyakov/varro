@@ -229,8 +229,8 @@ type HarnessWindow = Window & {
     followups?: ScenarioState['followups'];
     goal?: SessionGoal | null;
     status?: SessionStatus;
-    /** Child sessions, such as running subagents, with their statuses. */
-    childSessions?: { session: Session; status: SessionStatus }[];
+    /** Child sessions, such as running subagents, with their statuses and optional history. */
+    childSessions?: { session: Session; status: SessionStatus; messages?: MessageEntry[] }[];
   };
   __varroE2E?: {
     requests: RequestLog[];
@@ -956,7 +956,7 @@ function createScenarioState(name: ScenarioName): ScenarioState {
     state.sessionStatuses[capture.session.id] = capture.status ?? { type: 'idle' };
     for (const child of capture.childSessions ?? []) {
       state.sessions.push(structuredClone(child.session));
-      state.messagesBySessionId[child.session.id] = [];
+      state.messagesBySessionId[child.session.id] = structuredClone(child.messages ?? []);
       state.sessionStatuses[child.session.id] = child.status;
     }
     state.persistedActiveSessionId = capture.session.id;

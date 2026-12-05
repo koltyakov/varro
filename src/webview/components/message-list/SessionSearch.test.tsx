@@ -1,15 +1,26 @@
 import { flush as flushSolid, createSignal } from 'solid-js';
+import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
-import type { MessageEntry } from '../../types';
+import type { MessageEntry, Part } from '../../types';
+import type { FileChange } from '../../lib/tool-file-change';
 import type { SessionMessagePage } from '../../lib/client';
+import * as bridge from '../../lib/bridge';
 import { client } from '../../lib/client';
 import {
   getSessionHistoryCursor,
   resetMessageWindowState,
   setSessionHistoryCursor,
 } from '../../lib/message-window';
-import { assistantMessage, textPart, userMessage } from '../MessageList.test-utils';
+import { assistantMessage, session, textPart, userMessage } from '../MessageList.test-utils';
+import { resetDefaultAppState, setState } from '../../lib/state';
+import {
+  claudeAgentStep,
+  claudeEdit,
+  claudeRead,
+  claudeSubagent,
+  claudeWrite,
+} from './chat-files.test-utils';
 import { SessionSearch } from './SessionSearch';
 
 let container: HTMLDivElement;
@@ -676,6 +687,811 @@ describe('SessionSearch', () => {
     expect(container.querySelector('.session-search')).toBeNull();
   });
 
+  describe('chat files', () => {
+    function changeTool(id: string, end: number, change: Omit<FileChange, 'dedupeKey'>): Part {
+      return {
+        id,
+        sessionID: 'session-1',
+        messageID: 'files-response',
+        type: 'tool',
+        callID: id,
+        tool: 'apply_patch',
+        state: {
+          status: 'completed',
+          input: {},
+          output: '',
+          title: '',
+          metadata: {},
+          time: { start: end - 1, end },
+          deferredFiles: [{ ...change, dedupeKey: `${change.kind}:${change.path}` }],
+        },
+      };
+    }
+    const fileEntries: MessageEntry[] = [
+      {
+        info: { ...userMessage('outside-prompt'), time: { created: 4 } },
+        parts: [textPart('outside-attached', '[Attached file: /elsewhere/notes/plan.md]')],
+      },
+      {
+        info: { ...userMessage('files-prompt'), time: { created: 5 } },
+        parts: [
+          textPart('files-text', 'Review these'),
+          textPart('files-attached', '[Selection from src/attached.ts lines 7-9]'),
+        ],
+      },
+      {
+        info: { ...assistantMessage('files-response'), time: { created: 6, completed: 10 } },
+        parts: [
+          {
+            id: 'read-only',
+            sessionID: 'session-1',
+            messageID: 'files-response',
+            type: 'tool',
+            callID: 'read-only',
+            tool: 'read',
+            state: {
+              status: 'completed',
+              input: { filePath: '/workspace/src/read-only.ts' },
+              output: '',
+              title: '',
+              metadata: {},
+              time: { start: 6, end: 7 },
+            },
+          },
+          changeTool('add-older', 7, {
+            kind: 'added',
+            path: 'src/older.ts',
+            additions: 2,
+            deletions: 0,
+          }),
+          changeTool('edit-newer', 8, {
+            kind: 'edited',
+            path: 'src/newer.ts',
+            additions: 3,
+            deletions: 1,
+          }),
+          changeTool('remove-gone', 9, { kind: 'removed', path: 'src/gone.ts', deletions: 4 }),
+        ],
+      },
+    ];
+    function mountFiles(messages = fileEntries, sessionId = () => 'session-1') {
+      const onNavigate = vi.fn(async (_id: string) => {});
+      cleanup = render(
+        () => (
+          <SessionSearch
+            sessionId={sessionId()}
+            directory="/workspace"
+            messages={messages}
+            loading={false}
+            onNavigate={onNavigate}
+            onClose={() => {}}
+          />
+        ),
+        container
+      );
+      flushSolid();
+      key('f', { metaKey: true });
+      container.querySelector<HTMLButtonElement>('.session-search-files-toggle')!.click();
+      flushSolid();
+      return { onNavigate };
+    }
+    const fileLabels = () =>
+      [...container.querySelectorAll('[role="option"]')].map((item) =>
+        item.getAttribute('aria-label')
+      );
+    const options = () => [
+      ...container.querySelectorAll<HTMLButtonElement>('.session-search-file[role="option"]'),
+    ];
+    const tooltipText = () => document.querySelector('[role="tooltip"]')?.textContent ?? null;
+    async function settleOpen() {
+      for (let step = 0; step < 4; step += 1) await Promise.resolve();
+      flushSolid();
+    }
+
+    it('places Chat files before All prompts and switches modes exclusively', () => {
+      mountFiles();
+      const toggles = [
+        ...container.querySelectorAll<HTMLButtonElement>('.session-search-mode-toggle'),
+      ];
+      expect(toggles.map((toggle) => toggle.textContent)).toEqual(['Chat files', 'All prompts']);
+      expect(toggles[0]?.getAttribute('aria-pressed')).toBe('true');
+      expect(container.querySelector('input')?.getAttribute('placeholder')).toBe(
+        'Filter files by name or path'
+      );
+      expect(container.querySelector('[role="listbox"]')?.getAttribute('aria-label')).toBe(
+        'Chat files'
+      );
+      expect(container.querySelector('.session-search-footer')?.textContent).toContain('Open file');
+      toggles[1]!.click();
+      flushSolid();
+      expect(toggles.map((toggle) => toggle.getAttribute('aria-pressed'))).toEqual([
+        'false',
+        'true',
+      ]);
+      expect(fileLabels()).toEqual(['Prompt: Review these', 'Prompt: Prompt with attachments']);
+      // Message rows keep their open chevron.
+      expect(container.querySelectorAll('.session-search-open-icon')).toHaveLength(2);
+      expect(container.querySelector('.session-search-footer')?.textContent).toContain(
+        'Open message'
+      );
+      toggles[0]!.click();
+      flushSolid();
+      expect(toggles[0]?.getAttribute('aria-pressed')).toBe('true');
+      toggles[0]!.click();
+      flushSolid();
+      expect(toggles.map((toggle) => toggle.getAttribute('aria-pressed'))).toEqual([
+        'false',
+        'false',
+      ]);
+      expect(container.querySelectorAll('[role="option"]')).toHaveLength(0);
+    });
+
+    it('lists attachments, then changed files with status badges and known counts, without reads', async () => {
+      mountFiles();
+      expect(
+        [...container.querySelectorAll('.session-search-group')].map((group) => group.textContent)
+      ).toEqual(['Attached files2', 'Touched files3']);
+      expect(fileLabels()).toEqual([
+        'File: src/attached.ts',
+        'File: plan.md, outside project: /elsewhere/notes/plan.md',
+        'File: src/gone.ts, Removed, 4 lines removed. Deleted in this chat. src/gone.ts may no longer exist.',
+        'File: src/newer.ts, Modified, 3 lines added, 1 line removed',
+        'File: src/older.ts, Added, 2 lines added',
+      ]);
+      const rows = options();
+      expect(
+        rows.map((row) => row.querySelector('.session-search-file-status')?.textContent)
+      ).toEqual(['', '', '-4D', '+3-1M', '+2A']);
+      expect(rows[3]?.querySelector('.changed-files-badge')?.getAttribute('title')).toBe(
+        'Modified'
+      );
+      // No activity words, and no open chevron on file rows.
+      expect(container.querySelector('.session-search-results')?.textContent).not.toMatch(
+        /Attached(?! files)|Read/
+      );
+      expect(container.querySelector('.session-search-open-icon')).toBeNull();
+      expect(rows[1]?.querySelector('.session-search-file-chip')?.textContent).toBe(
+        'Outside project'
+      );
+      expect(rows[2]?.classList.contains('is-deleted')).toBe(true);
+      expect(rows[2]?.querySelector('.file-type-icon')).toBeNull();
+      expect(rows[2]?.querySelector('.session-search-file-alert')?.getAttribute('aria-label')).toBe(
+        'Deleted'
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toBe('5 files');
+      await search('OLD');
+      flushSolid();
+      expect(fileLabels()).toEqual(['File: src/older.ts, Added, 2 lines added']);
+      expect(container.querySelector('mark')?.textContent).toBe('old');
+      expect(container.querySelector('[role="status"]')?.textContent).toBe('1 matching file');
+      // Outside files match their full path even though only the name is shown.
+      await search('elsewhere');
+      flushSolid();
+      expect(fileLabels()).toEqual(['File: plan.md, outside project: /elsewhere/notes/plan.md']);
+    });
+
+    it('opens the exact file with the session route from keyboard and pointer', async () => {
+      const open = vi.spyOn(bridge, 'openPathWithResult').mockResolvedValue('opened');
+      const { onNavigate } = mountFiles();
+      const input = container.querySelector<HTMLInputElement>('input')!;
+      options()[1]!.scrollIntoView = vi.fn();
+      key('ArrowDown', {}, input);
+      expect(input.getAttribute('aria-activedescendant')).toBe(options()[1]?.id);
+      key('Enter', {}, input);
+      // The panel waits for the editor, then closes.
+      expect(container.querySelector('.session-search')).not.toBeNull();
+      await settleOpen();
+      expect(open).toHaveBeenLastCalledWith({
+        path: '/elsewhere/notes/plan.md',
+        kind: 'file',
+        line: undefined,
+        sessionID: 'session-1',
+        directory: '/workspace',
+        exact: true,
+      });
+      expect(container.querySelector('.session-search')).toBeNull();
+      key('f', { metaKey: true });
+      await Promise.resolve();
+      flushSolid();
+      options()[0]!.click();
+      await settleOpen();
+      expect(open).toHaveBeenLastCalledWith({
+        path: '/workspace/src/attached.ts',
+        kind: 'file',
+        line: 7,
+        sessionID: 'session-1',
+        directory: '/workspace',
+        exact: true,
+      });
+      expect(onNavigate).not.toHaveBeenCalled();
+    });
+
+    it('marks a file that cannot be opened on its row without a banner or moving rows', async () => {
+      vi.spyOn(bridge, 'openPathWithResult').mockResolvedValue('unavailable');
+      mountFiles();
+      const before = fileLabels();
+      const row = options()[3]!;
+      expect(row.querySelector('.file-type-icon')).not.toBeNull();
+      row.click();
+      await settleOpen();
+      expect(container.querySelector('.session-search')).not.toBeNull();
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(options()[3]).toBe(row);
+      expect(row.classList.contains('is-missing')).toBe(true);
+      // The warning replaces the file icon in place.
+      expect(row.querySelector('.file-type-icon')).toBeNull();
+      expect(row.firstElementChild?.classList.contains('session-search-file-slot')).toBe(true);
+      expect(row.firstElementChild?.querySelector('.session-search-file-alert')).not.toBeNull();
+      const hint = 'Could not open src/newer.ts. It may have been moved or deleted.';
+      expect(row.getAttribute('aria-label')).toBe(`${before[3]}. ${hint}`);
+      expect(container.querySelector('.session-search-announcement')?.textContent).toBe(hint);
+      await vi.advanceTimersByTimeAsync(400);
+      flushSolid();
+      expect(tooltipText()).toBe(hint);
+      expect(fileLabels()).toHaveLength(before.length);
+    });
+
+    it('reveals row hints from keyboard selection and pointer hover', async () => {
+      mountFiles();
+      const input = container.querySelector<HTMLInputElement>('input')!;
+      for (const option of options()) option.scrollIntoView = vi.fn();
+      key('ArrowDown', {}, input);
+      await vi.advanceTimersByTimeAsync(400);
+      flushSolid();
+      expect(tooltipText()).toBe('/elsewhere/notes/plan.md');
+      key('ArrowDown', {}, input);
+      await vi.advanceTimersByTimeAsync(400);
+      flushSolid();
+      expect(tooltipText()).toBe('Deleted in this chat. src/gone.ts may no longer exist.');
+      key('ArrowDown', {}, input);
+      await vi.advanceTimersByTimeAsync(400);
+      flushSolid();
+      expect(tooltipText()).toBeNull();
+      options()[1]!
+        .querySelector('.session-search-file-chip')!
+        .dispatchEvent(new MouseEvent('mouseenter'));
+      await vi.advanceTimersByTimeAsync(400);
+      flushSolid();
+      expect(tooltipText()).toBe('/elsewhere/notes/plan.md');
+    });
+
+    it('includes older history without changing transcript pagination', async () => {
+      setSessionHistoryCursor('session-1', 'older');
+      flushSolid();
+      const read = vi.spyOn(client.session, 'messages').mockResolvedValue([
+        {
+          info: { ...userMessage('old-prompt'), time: { created: 1 } },
+          parts: [textPart('old-attached', '[Attached file: docs/old.md]')],
+        },
+        {
+          info: {
+            ...assistantMessage('old-response', { sessionID: 'session-2' }),
+            time: { created: 2 },
+          },
+          parts: [changeTool('foreign', 3, { kind: 'edited', path: '/workspace/foreign.ts' })],
+        },
+      ]);
+      mountFiles();
+      await vi.advanceTimersByTimeAsync(1);
+      flushSolid();
+      expect(read).toHaveBeenCalledOnce();
+      expect(getSessionHistoryCursor('session-1')).toBe('older');
+      expect(fileLabels().map((label) => label?.split(',')[0])).toEqual([
+        'File: src/attached.ts',
+        'File: plan.md',
+        'File: docs/old.md',
+        'File: src/gone.ts',
+        'File: src/newer.ts',
+        'File: src/older.ts',
+      ]);
+    });
+
+    it('resets the files mode and missing marks when switching sessions', async () => {
+      vi.spyOn(bridge, 'openPathWithResult').mockResolvedValue('unavailable');
+      const [sessionId, setSessionId] = createSignal('session-1');
+      mountFiles(fileEntries, sessionId);
+      options()[0]!.click();
+      await settleOpen();
+      expect(options()[0]?.classList.contains('is-missing')).toBe(true);
+      setSessionId('session-2');
+      flushSolid();
+      key('f', { metaKey: true });
+      expect(
+        container.querySelector('.session-search-files-toggle')?.getAttribute('aria-pressed')
+      ).toBe('false');
+      container.querySelector<HTMLButtonElement>('.session-search-files-toggle')!.click();
+      flushSolid();
+      expect(fileLabels()).toEqual([]);
+      expect(container.querySelector('[role="status"]')?.textContent).toBe('0 files');
+      expect(container.querySelector('.session-search-announcement')?.textContent).toBe('');
+    });
+  });
+
+  describe('chat files from subagents', () => {
+    const childPrompt: MessageEntry = {
+      info: { ...userMessage('child-prompt'), sessionID: 'ses_child', time: { created: 150 } },
+      // A subagent's prompt is written by the agent; its references are not the user's attachments.
+      parts: [textPart('child-prompt-text', 'Implement it\n[Attached file: notes/agent-only.md]')],
+    };
+    const rootEntries: MessageEntry[] = [
+      {
+        info: { ...userMessage('root-prompt'), time: { created: 10 } },
+        parts: [textPart('root-prompt-text', 'Ship it\n[Attached file: docs/brief.md]')],
+      },
+      claudeAgentStep(
+        'root-step',
+        'session-1',
+        100,
+        [
+          claudeEdit('root-edit', '/workspace/tmp/root.mjs', 101, { additions: 5, deletions: 0 }),
+          claudeSubagent('root-subagent', 'ses_child', 102),
+        ],
+        '/workspace'
+      ),
+    ];
+    const childNewest: SessionMessagePage = [
+      childPrompt,
+      claudeAgentStep(
+        'child-step-2',
+        'ses_child',
+        220,
+        [
+          claudeRead('child-read', '/workspace/src/read-only.ts', 221),
+          claudeEdit('child-edit-2', '/workspace/src/a.ts', 222, { additions: 3, deletions: 1 }),
+          claudeWrite('child-write', '/workspace/src/b.ts', 223, false),
+        ],
+        '/workspace'
+      ),
+    ];
+    childNewest.nextCursor = 'child-older';
+    const childOlder: SessionMessagePage = [
+      claudeAgentStep(
+        'child-step-1',
+        'ses_child',
+        200,
+        [
+          claudeEdit('child-edit-1', '/workspace/src/a.ts', 201, { additions: 1, deletions: 0 }),
+          claudeSubagent('child-subagent', 'ses_grandchild', 202),
+        ],
+        '/workspace'
+      ),
+    ];
+    const pages = new Map<string, SessionMessagePage>([
+      [
+        'ses_grandchild',
+        [
+          claudeAgentStep(
+            'grandchild-step',
+            'ses_grandchild',
+            300,
+            [
+              claudeEdit('deep-edit', '/workspace/src/deep.ts', 301, {
+                additions: 2,
+                deletions: 0,
+              }),
+            ],
+            '/workspace'
+          ),
+        ],
+      ],
+      // Listed only by its parent link, and run in a nested folder with a relative path.
+      [
+        'ses_listed',
+        [
+          claudeAgentStep(
+            'listed-step',
+            'ses_listed',
+            400,
+            [claudeEdit('listed-edit', 'lib/listed.ts', 401, { additions: 1, deletions: 1 })],
+            '/workspace/nested'
+          ),
+        ],
+      ],
+    ]);
+    function readHistory() {
+      return vi.spyOn(client.session, 'messages').mockImplementation(async (id, options) => {
+        if (id === 'ses_child') return options?.before === 'child-older' ? childOlder : childNewest;
+        const page = pages.get(id);
+        if (!page) throw new Error(`Unexpected history read for ${id}`);
+        return page;
+      });
+    }
+    function listSessions() {
+      setState(
+        storePath('sessions', [
+          session('session-1'),
+          session('ses_listed', { parentID: 'session-1', directory: '/workspace/nested' }),
+          session('other-root'),
+          session('ses_sibling', { parentID: 'other-root' }),
+        ])
+      );
+      flushSolid();
+    }
+    function mountRoot(sessionId = () => 'session-1') {
+      cleanup = render(
+        () => (
+          <SessionSearch
+            sessionId={sessionId()}
+            directory="/workspace"
+            messages={rootEntries}
+            loading={false}
+            onNavigate={async () => {}}
+            onClose={() => {}}
+          />
+        ),
+        container
+      );
+      flushSolid();
+      key('f', { metaKey: true });
+    }
+    function showFiles() {
+      container.querySelector<HTMLButtonElement>('.session-search-files-toggle')!.click();
+      flushSolid();
+    }
+    async function settle() {
+      await vi.advanceTimersByTimeAsync(1);
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(1);
+      flushSolid();
+    }
+    const fileLabels = () =>
+      [...container.querySelectorAll('[role="option"]')].map((item) =>
+        item.getAttribute('aria-label')
+      );
+    const status = () => container.querySelector('[role="status"]');
+    const emit = (type: string, sessionID: string) =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'server/event', payload: { type, properties: { sessionID } } },
+        })
+      );
+
+    // Subagents missing from the session list have their own record read for its rewind boundary.
+    const readSession = () => vi.mocked(client.session.get);
+    beforeEach(() => {
+      vi.spyOn(client.session, 'get').mockImplementation(async (id) => session(id));
+    });
+    afterEach(() => {
+      resetDefaultAppState();
+      flushSolid();
+    });
+
+    it('lists changes of nested, paginated, and listed subagents without siblings or reads', async () => {
+      listSessions();
+      const read = readHistory();
+      mountRoot();
+      await search('anything');
+      await search('');
+      flushSolid();
+      // Message search never reads subagents.
+      expect(read).not.toHaveBeenCalled();
+      showFiles();
+      await settle();
+      expect(fileLabels()).toEqual([
+        'File: docs/brief.md',
+        'File: nested/lib/listed.ts, Modified, 1 line added, 1 line removed',
+        'File: src/deep.ts, Modified, 2 lines added',
+        'File: src/b.ts, Added, 2 lines added',
+        'File: src/a.ts, Modified, 4 lines added, 1 line removed',
+        'File: tmp/root.mjs, Modified, 5 lines added',
+      ]);
+      const reads = read.mock.calls.map(([id, options]) => [
+        id,
+        options?.before,
+        options?.directory,
+      ]);
+      expect(reads).toEqual(
+        expect.arrayContaining([
+          ['ses_child', undefined, '/workspace'],
+          ['ses_child', 'child-older', '/workspace'],
+          ['ses_grandchild', undefined, '/workspace'],
+          ['ses_listed', undefined, '/workspace/nested'],
+        ])
+      );
+      expect(reads).toHaveLength(4);
+      expect(status()?.textContent).toBe('6 files');
+      // Reopening reads only the newest page of each subagent again.
+      key('Escape');
+      read.mockClear();
+      key('f', { metaKey: true });
+      await settle();
+      expect(read.mock.calls.map(([id, options]) => [id, options?.before])).toEqual(
+        expect.arrayContaining([
+          ['ses_child', undefined],
+          ['ses_grandchild', undefined],
+          ['ses_listed', undefined],
+        ])
+      );
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(fileLabels()).toHaveLength(6);
+    });
+
+    it('keeps the chat files and reports subagents whose history could not be read', async () => {
+      const read = vi
+        .spyOn(client.session, 'messages')
+        .mockRejectedValue(new Error('Session not found'));
+      mountRoot();
+      showFiles();
+      await settle();
+      expect(read).toHaveBeenCalledOnce();
+      expect(fileLabels()).toEqual([
+        'File: docs/brief.md',
+        'File: tmp/root.mjs, Modified, 5 lines added',
+      ]);
+      expect(status()?.textContent).toBe('2 files · Some subagent files could not be loaded');
+      expect(status()?.getAttribute('title')).toBe('Session not found');
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      // Reopening retries.
+      read.mockReset();
+      readHistory();
+      key('Escape');
+      key('f', { metaKey: true });
+      await settle();
+      expect(status()?.textContent).toBe('5 files');
+    });
+
+    it('follows live subagent steps of this chat only', async () => {
+      listSessions();
+      const read = readHistory();
+      mountRoot();
+      showFiles();
+      await settle();
+      read.mockClear();
+      const live: SessionMessagePage = [
+        ...childNewest,
+        claudeAgentStep(
+          'child-step-3',
+          'ses_child',
+          500,
+          [claudeEdit('live-edit', '/workspace/src/live.ts', 501, { additions: 7, deletions: 0 })],
+          '/workspace'
+        ),
+      ];
+      live.nextCursor = 'child-older';
+      read.mockImplementation(async (id) => {
+        if (id === 'ses_child') return live;
+        throw new Error(`Unexpected history read for ${id}`);
+      });
+      emit('session.idle', 'ses_sibling');
+      emit('session.idle', 'unrelated');
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(read).not.toHaveBeenCalled();
+      emit('session.next.step.ended', 'ses_child');
+      emit('session.idle', 'ses_child');
+      await vi.advanceTimersByTimeAsync(2_000);
+      await settle();
+      expect(read).toHaveBeenCalledOnce();
+      expect(read.mock.calls[0]?.[1]?.before).toBeUndefined();
+      expect(fileLabels()[1]).toBe('File: src/live.ts, Modified, 7 lines added');
+    });
+
+    it('cancels subagent reads on close and forgets them when the chat changes', async () => {
+      const signals: AbortSignal[] = [];
+      const read = vi.spyOn(client.session, 'messages').mockImplementation(
+        (_id, options) =>
+          new Promise((_resolve, reject) => {
+            if (options?.signal) signals.push(options.signal);
+            options?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+          })
+      );
+      const [sessionId, setSessionId] = createSignal('session-1');
+      mountRoot(sessionId);
+      showFiles();
+      await settle();
+      expect(status()?.textContent).toBe('2 files · Loading subagent files…');
+      key('Escape');
+      expect(signals[0]?.aborted).toBe(true);
+      key('f', { metaKey: true });
+      await settle();
+      expect(read).toHaveBeenCalledTimes(2);
+      setSessionId('session-2');
+      flushSolid();
+      expect(signals[1]?.aborted).toBe(true);
+      await settle();
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      key('f', { metaKey: true });
+      showFiles();
+      await settle();
+      // The other chat's messages name no subagent of its own.
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(fileLabels()).toEqual([]);
+    });
+
+    describe('rewound subagent changes', () => {
+      // The chat edits a file that its subagent also edits.
+      const overlapRoot: MessageEntry[] = [
+        {
+          info: { ...userMessage('root-prompt'), time: { created: 10 } },
+          parts: [textPart('root-prompt-text', 'Ship it')],
+        },
+        claudeAgentStep(
+          'root-step',
+          'session-1',
+          100,
+          [
+            claudeEdit('root-edit', '/workspace/src/a.ts', 101, { additions: 5, deletions: 0 }),
+            claudeSubagent('root-subagent', 'ses_child', 102),
+          ],
+          '/workspace'
+        ),
+      ];
+      function mountOverlap(messages = overlapRoot) {
+        cleanup = render(
+          () => (
+            <SessionSearch
+              sessionId="session-1"
+              directory="/workspace"
+              messages={messages}
+              loading={false}
+              onNavigate={async () => {}}
+              onClose={() => {}}
+            />
+          ),
+          container
+        );
+        flushSolid();
+        key('f', { metaKey: true });
+        showFiles();
+      }
+      const childSession = (revert?: string) =>
+        session('ses_child', {
+          parentID: 'session-1',
+          revert: revert ? { messageID: revert } : undefined,
+        });
+
+      it("drops a subagent's rewound changes and what its rewound calls launched", async () => {
+        readHistory();
+        // Unlisted: the boundary comes from the subagent's own record.
+        readSession().mockImplementation(async (id) =>
+          id === 'ses_child' ? childSession('child-step-1') : session(id)
+        );
+        mountOverlap();
+        await settle();
+        // Both child steps are at or after the boundary, so the grandchild that step 1 launched
+        // was rolled back too. The chat's own edit of the shared file keeps only its own counts.
+        expect(fileLabels()).toEqual(['File: src/a.ts, Modified, 5 lines added']);
+        expect(readSession()).toHaveBeenCalledWith('ses_child', { directory: '/workspace' });
+        expect(client.session.messages).not.toHaveBeenCalledWith(
+          'ses_grandchild',
+          expect.anything()
+        );
+      });
+
+      it('keeps changes before the boundary, and descendants that kept messages launched', async () => {
+        readHistory();
+        // Listed grandchild: the parent link alone would include it.
+        setState(
+          storePath('sessions', [
+            session('session-1'),
+            childSession('child-step-2'),
+            session('ses_grandchild', { parentID: 'ses_child' }),
+          ])
+        );
+        flushSolid();
+        mountOverlap();
+        await settle();
+        expect(fileLabels()).toEqual([
+          'File: src/deep.ts, Modified, 2 lines added',
+          'File: src/a.ts, Modified, 6 lines added',
+        ]);
+        // A listed subagent's boundary is the list's own record.
+        expect(readSession()).not.toHaveBeenCalledWith('ses_child', expect.anything());
+      });
+
+      it('prunes a listed descendant that only a rewound message launched', async () => {
+        readHistory();
+        setState(
+          storePath('sessions', [
+            session('session-1'),
+            childSession('child-step-1'),
+            session('ses_grandchild', { parentID: 'ses_child' }),
+          ])
+        );
+        flushSolid();
+        mountOverlap();
+        await settle();
+        expect(fileLabels()).toEqual(['File: src/a.ts, Modified, 5 lines added']);
+      });
+
+      it('follows undo and redo without dropping rows or rereading old pages', async () => {
+        const read = readHistory();
+        setState(storePath('sessions', [session('session-1'), childSession()]));
+        flushSolid();
+        mountOverlap();
+        await settle();
+        const all = [
+          'File: src/deep.ts, Modified, 2 lines added',
+          'File: src/b.ts, Added, 2 lines added',
+          'File: src/a.ts, Modified, 9 lines added, 1 line removed',
+        ];
+        expect(fileLabels()).toEqual(all);
+        read.mockClear();
+        // Undo in the subagent: the list's record moves the boundary at once.
+        setState(storePath('sessions', [session('session-1'), childSession('child-step-2')]));
+        flushSolid();
+        expect(fileLabels()).toEqual([
+          'File: src/deep.ts, Modified, 2 lines added',
+          'File: src/a.ts, Modified, 6 lines added',
+        ]);
+        emit('session.next.revert.staged', 'ses_child');
+        expect(fileLabels()).toHaveLength(2);
+        await settle();
+        // Only the newest page is reread; the rewound messages are still in history.
+        expect(read.mock.calls.map(([id, options]) => [id, options?.before])).toEqual([
+          ['ses_child', undefined],
+        ]);
+        // Redo restores them.
+        setState(storePath('sessions', [session('session-1'), childSession()]));
+        flushSolid();
+        emit('session.next.revert.cleared', 'ses_child');
+        await settle();
+        expect(fileLabels()).toEqual(all);
+      });
+
+      it("rereads an unlisted subagent's boundary when its rewind is staged", async () => {
+        readHistory();
+        mountOverlap();
+        await settle();
+        expect(fileLabels()).toHaveLength(3);
+        readSession().mockImplementation(async (id) =>
+          id === 'ses_child' ? childSession('child-step-2') : session(id)
+        );
+        emit('session.next.revert.staged', 'ses_child');
+        await settle();
+        expect(fileLabels()).toEqual([
+          'File: src/deep.ts, Modified, 2 lines added',
+          'File: src/a.ts, Modified, 6 lines added',
+        ]);
+      });
+
+      it("applies the chat's own rewind to its subagents without using it for theirs", async () => {
+        readHistory();
+        // The chat kept its first step and rewound a later one that launched another subagent,
+        // which stays loaded but hidden. Its boundary sorts before every child message, so using
+        // it for the child would wrongly hide the child's changes.
+        const kept = claudeAgentStep(
+          'a-root-step',
+          'session-1',
+          100,
+          [
+            claudeEdit('root-edit', '/workspace/src/a.ts', 101, { additions: 5, deletions: 0 }),
+            claudeSubagent('root-subagent', 'ses_child', 102),
+          ],
+          '/workspace'
+        );
+        const rewound = claudeAgentStep(
+          'b-root-step',
+          'session-1',
+          600,
+          [
+            claudeEdit('rewound-edit', '/workspace/src/undone.ts', 601, {
+              additions: 1,
+              deletions: 0,
+            }),
+            claudeSubagent('root-subagent-2', 'ses_rewound', 602),
+          ],
+          '/workspace'
+        );
+        setState(
+          storePath('sessions', [
+            session('session-1', { revert: { messageID: 'b-root-step' } }),
+            session('ses_rewound', { parentID: 'session-1' }),
+            childSession(),
+          ])
+        );
+        setState(storePath('messages', [kept, rewound]));
+        flushSolid();
+        mountOverlap([kept]);
+        await settle();
+        expect(client.session.messages).not.toHaveBeenCalledWith('ses_rewound', expect.anything());
+        expect(fileLabels()).toEqual([
+          'File: src/deep.ts, Modified, 2 lines added',
+          'File: src/b.ts, Added, 2 lines added',
+          'File: src/a.ts, Modified, 9 lines added, 1 line removed',
+        ]);
+      });
+    });
+  });
   it('uses one selection for pointer and keyboard navigation without stationary-pointer retargeting', async () => {
     const { onNavigate } = mount([
       ...entries,
