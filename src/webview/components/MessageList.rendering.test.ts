@@ -8,7 +8,9 @@ import {
   composerFocusKey,
   replaceMessages,
   requestMessageListScrollToBottom,
+  groupActiveEdits,
   setExpandThinking,
+  setGroupActiveEdits,
   setSessions,
   setShowFileDiffs,
   setShowThinkingPreference,
@@ -25,6 +27,7 @@ import type { AssistantActivityGroupInfo } from '../lib/assistant-activity';
 import { MessageList, getNewlyAppendedMessageIds, getPromptNumberMap } from './MessageList';
 import { getRenderEmptyMessageIds } from './message-list/row-layout';
 import { getVisibleThreadMessages } from './message-list/thread-visibility';
+import { createAppState } from '../lib/app-state';
 import { markSessionHistoryLoadFailed, setSessionHistoryCursor } from '../lib/message-window';
 import { fixture } from '../test-fixtures';
 import { STORAGE_KEYS, readStored, writeStored } from '../lib/state-storage';
@@ -3414,6 +3417,230 @@ describe('MessageList compact activity', () => {
     expect(container?.querySelector('.assistant-activity-summary')?.textContent).toContain(
       'Explored: 1 edit'
     );
+  });
+
+  describe('varro.chat.groupActiveEdits', () => {
+    /** Builds a completed `edit` of src/app.ts that renders one inline diff. */
+    function completedEditPart(id: string): ToolPart {
+      const edit = toolPart(id, 'assistant-1', `call-${id}`);
+      edit.tool = 'edit';
+      edit.state = {
+        status: 'completed',
+        input: {
+          filePath: 'src/app.ts',
+          oldString: 'const value = 1;',
+          newString: 'const value = 2;',
+        },
+        output: 'Done',
+        title: 'Edited src/app.ts',
+        metadata: {},
+        time: { start: 1, end: 2 },
+      };
+      return edit;
+    }
+
+    /** Shows a busy active turn whose assistant message holds `parts`. */
+    function showActiveTurn(parts: Part[]) {
+      setShowFileDiffs(true);
+      flushSolid();
+      setState(storePath('activeSessionId', 'session-1'));
+      flushSolid();
+      setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
+      flushSolid();
+      replaceMessages([
+        { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Edit the file')] },
+        // A live turn's assistant message has no completion time yet.
+        {
+          info: assistantMessage('assistant-1', { parentID: 'user-1', time: { created: 1 } }),
+          parts,
+        },
+      ]);
+      flushSolid();
+    }
+
+    const summaryText = () =>
+      container?.querySelector('.assistant-activity-summary')?.textContent ?? null;
+    const inlineDiffCount = () => container?.querySelectorAll('.diff-view-file').length ?? 0;
+
+    it('defaults to off and keeps finished active-turn edits inline', async () => {
+      expect(createAppState().groupActiveEdits()).toBe(false);
+      expect(groupActiveEdits()).toBe(false);
+      showActiveTurn([
+        completedReadPart('read-1', 'assistant-1', 'call-read-1', { start: 0, end: 1 }),
+        completedEditPart('edit-default'),
+      ]);
+
+      mountList();
+      await Promise.resolve();
+      flushSolid();
+
+      expect(inlineDiffCount()).toBe(1);
+      expect(summaryText()).toContain('Explored: 1 file');
+      expect(summaryText()).not.toContain('edit');
+
+      // Inline edits are not an activity preview, so no exit timer moves them later.
+      await vi.advanceTimersByTimeAsync(5_000);
+      flushSolid();
+
+      expect(inlineDiffCount()).toBe(1);
+      expect(summaryText()).not.toContain('edit');
+    });
+
+    it('runs an unfinished patch in the active tray like any tool and groups it after it finishes', async () => {
+      const patchText =
+        '*** Begin Patch\n*** Update File: src/app.ts\n@@\n-old\n+new\n*** End Patch';
+      const patch = toolPart('patch-running', 'assistant-1', 'call-patch-running');
+      patch.tool = 'apply_patch';
+      patch.state = {
+        status: 'running',
+        input: { patchText },
+        title: 'apply_patch',
+        time: { start: 1 },
+      };
+      const read = completedReadPart('read-1', 'assistant-1', 'call-read-1', { start: 0, end: 1 });
+      setGroupActiveEdits(true);
+      showActiveTurn([read, patch]);
+
+      mountList();
+      await Promise.resolve();
+      flushSolid();
+
+      const trayItem = () =>
+        container?.querySelector<HTMLElement>(
+          '.assistant-active-activity-tray [data-activity-part-id="patch-running"]'
+        );
+      // An edit never paints as its own row in this mode, so it cannot leave one behind.
+      const inlineCards = () =>
+        [...(container?.querySelectorAll<HTMLElement>('.file-change-card') ?? [])].filter(
+          (card) =>
+            !card.closest('.assistant-active-activity-tray') &&
+            !card.closest('.assistant-activity-details')
+        );
+      expect(inlineCards()).toHaveLength(0);
+      expect(summaryText()).not.toContain('edit');
+
+      // Hydrated running activity takes the tray after the standard display delay.
+      await vi.advanceTimersByTimeAsync(500);
+      flushSolid();
+      expect(trayItem()).not.toBeNull();
+      expect(trayItem()?.querySelector('.diff-view-file')).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(300);
+      flushSolid();
+      expect(trayItem()).not.toBeNull();
+      expect(inlineCards()).toHaveLength(0);
+      expect(summaryText()).not.toContain('edit');
+
+      upsertPart({
+        ...patch,
+        state: {
+          status: 'completed',
+          input: { patchText },
+          output: 'Success. Updated the following files:\nM src/app.ts',
+          title: 'apply_patch',
+          metadata: {},
+          time: { start: 1, end: 2 },
+        },
+      });
+      flushSolid();
+
+      // Completion inside the preview keeps the same tray item instead of removing and replaying it.
+      const completedItem = trayItem();
+      expect(completedItem?.classList).toContain('is-completed');
+      expect(inlineCards()).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      flushSolid();
+
+      expect(trayItem()).toBeNull();
+      expect(inlineCards()).toHaveLength(0);
+      expect(summaryText()).toContain('Explored: 1 file, 1 edit');
+    });
+
+    it('groups finished edits as soon as it is enabled during an active turn', async () => {
+      showActiveTurn([
+        completedReadPart('read-1', 'assistant-1', 'call-read-1', { start: 0, end: 1 }),
+        completedEditPart('edit-enabled-mid-turn'),
+      ]);
+
+      mountList();
+      await Promise.resolve();
+      flushSolid();
+
+      expect(inlineDiffCount()).toBe(1);
+      expect(summaryText()).not.toContain('edit');
+
+      setGroupActiveEdits(true);
+      flushSolid();
+
+      expect(inlineDiffCount()).toBe(0);
+      expect(summaryText()).toContain('Explored: 1 file, 1 edit');
+      expect(state.sessionStatus['session-1']).toEqual({ type: 'busy' });
+
+      // It must not come back as an activity preview before settling into Explored again.
+      for (const step of [100, 400, 2_000]) {
+        await vi.advanceTimersByTimeAsync(step);
+        flushSolid();
+        expect(container?.querySelector('[data-activity-part-id]')).toBeNull();
+        expect(summaryText()).toContain('Explored: 1 file, 1 edit');
+      }
+    });
+
+    it('hands a running inline edit straight to the tray when it is enabled', async () => {
+      const edit = toolPart('edit-running', 'assistant-1', 'call-edit-running');
+      edit.tool = 'edit';
+      edit.state = {
+        status: 'running',
+        input: { filePath: 'src/app.ts', oldString: 'const a = 1;', newString: 'const a = 2;' },
+        title: 'edit',
+        time: { start: 1 },
+      };
+      showActiveTurn([
+        completedReadPart('read-1', 'assistant-1', 'call-read-1', { start: 0, end: 1 }),
+        edit,
+      ]);
+
+      mountList();
+      await Promise.resolve();
+      flushSolid();
+
+      const trayItem = () =>
+        container?.querySelector('.assistant-active-activity-tray [data-activity-part-id]');
+      const inlineCards = () =>
+        [...(container?.querySelectorAll('.file-change-card') ?? [])].filter(
+          (card) => !card.closest('.assistant-active-activity-tray')
+        );
+      expect(inlineCards()).toHaveLength(1);
+      expect(trayItem()).toBeNull();
+
+      setGroupActiveEdits(true);
+      flushSolid();
+
+      // The edit was already painted, so it skips the collection delay of a newly observed tool.
+      expect(inlineCards()).toHaveLength(0);
+      expect(trayItem()?.getAttribute('data-activity-part-id')).toBe('edit-running');
+      expect(summaryText()).not.toContain('edit');
+    });
+
+    it('returns grouped edits inline when it is turned off during an active turn', async () => {
+      setGroupActiveEdits(true);
+      showActiveTurn([completedEditPart('edit-grouped-1')]);
+
+      mountList();
+      await Promise.resolve();
+      flushSolid();
+
+      expect(inlineDiffCount()).toBe(0);
+      expect(summaryText()).toContain('Explored: 1 edit');
+
+      setGroupActiveEdits(false);
+      flushSolid();
+      await Promise.resolve();
+      flushSolid();
+
+      expect(inlineDiffCount()).toBe(1);
+      expect(container?.querySelector('.assistant-activity-summary')).toBeNull();
+    });
   });
 
   it('omits unparsed edit tools from shared activity summaries when inline previews are enabled', async () => {

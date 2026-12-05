@@ -1212,6 +1212,7 @@ describe('parseExtensionMessage', () => {
         payload: {
           showFileDiffs: true,
           expandThinking: true,
+          groupActiveEdits: true,
           showChangedFiles: true,
           showTurnTimer: true,
           groupComposerBlocks: true,
@@ -1231,6 +1232,7 @@ describe('parseExtensionMessage', () => {
       payload: {
         showFileDiffs: true,
         expandThinking: true,
+        groupActiveEdits: true,
         showChangedFiles: true,
         showTurnTimer: true,
         groupComposerBlocks: true,

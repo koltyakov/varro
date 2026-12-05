@@ -163,6 +163,24 @@ describe('StreamingPresentation', () => {
     expect(exits.size).toBe(0);
   });
 
+  it('groups a settled finished tool without a preview while a running one still previews', async () => {
+    update([]);
+    flushSolid();
+    update([
+      { ...tool('settled', false), settled: true },
+      { ...tool('running'), settled: true },
+    ]);
+    flushSolid();
+
+    expect(queue.hiddenParts().has('message\u0000settled')).toBe(false);
+    expect(queue.hiddenParts().has('message\u0000running')).toBe(true);
+    await vi.advanceTimersByTimeAsync(3_000);
+    flushSolid();
+    expect(queue.visibleActivity().has('message\u0000settled')).toBe(false);
+    expect(queue.retainedActivity().has('message\u0000settled')).toBe(false);
+    expect([...queue.visibleActivity()]).toEqual(['message\u0000running']);
+  });
+
   it('keeps an inspected tool open and groups it immediately when closed', async () => {
     update([]);
     flushSolid();

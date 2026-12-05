@@ -5,10 +5,12 @@ import {
   getAssistantActivityGroupMap,
   getAssistantActivityStatus,
   isAssistantActivityPart,
+  isUnmatchedStepFilesPart,
   preserveAssistantActivityGroupKeys,
   shouldCompactAssistantActivityPart,
 } from './assistant-activity';
 import type { UnknownRecord } from '../../shared/type-utils';
+import { STEP_FILES_TOOL } from './tool-normalization';
 
 function completedTool(id: string, tool: string, input: UnknownRecord = {}): ToolPart {
   return {
@@ -43,6 +45,35 @@ function reasoning(id: string, end?: number): ReasoningPart {
 }
 
 describe('assistant activity summaries', () => {
+  it('counts recorded step files as edits only when the command names them', () => {
+    const stepFiles = (id: string, matched: string[], others: string[]) => {
+      const part = completedTool(id, STEP_FILES_TOOL);
+      if (part.state.status === 'completed')
+        part.state.metadata = {
+          stepFiles: {
+            matched: matched.map((path) => ({ path })),
+            others: others.map((path) => ({ path })),
+            otherCount: others.length,
+          },
+        };
+      return part;
+    };
+    const command = completedTool('bash-1', 'bash');
+
+    expect(
+      formatAssistantActivitySummary([command, stepFiles('files-1', ['/w/a.ts'], ['/w/b.ts'])])
+    ).toBe('Explored: 1 edit, 1 command');
+    // Unexplained changes repeat across steps, so they are counted only when nothing else is.
+    expect(formatAssistantActivitySummary([command, stepFiles('files-2', [], ['/w/b.ts'])])).toBe(
+      'Explored: 1 command'
+    );
+    expect(formatAssistantActivitySummary([stepFiles('files-3', [], ['/w/b.ts', '/w/c.ts'])])).toBe(
+      'Explored: 2 other changes'
+    );
+    expect(isUnmatchedStepFilesPart(stepFiles('files-4', [], ['/w/b.ts']))).toBe(true);
+    expect(isUnmatchedStepFilesPart(stepFiles('files-5', ['/w/a.ts'], []))).toBe(false);
+  });
+
   it('counts activity in a stable, human-readable order', () => {
     const parts = [
       completedTool('grep-1', 'grep'),
@@ -278,6 +309,21 @@ describe('assistant activity summaries', () => {
         keepReasoningInline: false,
       })
     ).toBe(true);
+  });
+
+  it('moves active patches into compact activity when grouping active edits', () => {
+    const patch: ToolPart = {
+      ...completedTool('patch-1', 'functions.apply_patch'),
+      state: { status: 'running', input: {}, title: 'apply_patch', time: { start: 1 } },
+    };
+    const options = { keepEditInline: false, keepReasoningInline: false, groupActiveEdits: true };
+
+    expect(shouldCompactAssistantActivityPart(patch, options)).toBe(true);
+    patch.tool = 'tool';
+    expect(shouldCompactAssistantActivityPart(patch, options)).toBe(true);
+    // A tool without a name can still become a question or subagent.
+    patch.tool = '';
+    expect(shouldCompactAssistantActivityPart(patch, options)).toBe(false);
   });
 
   it('keeps active anonymous tools outside compact activity', () => {

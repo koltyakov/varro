@@ -127,6 +127,9 @@ export function createMountBridgeOperations(deps: {
           if (payload.expandThinking !== undefined) {
             uiStore.setExpandThinking(payload.expandThinking);
           }
+          if (payload.groupActiveEdits !== undefined) {
+            uiStore.setGroupActiveEdits(payload.groupActiveEdits);
+          }
           if (payload.showChangedFiles !== undefined) {
             uiStore.setShowChangedFiles(payload.showChangedFiles);
           }

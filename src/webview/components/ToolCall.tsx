@@ -37,7 +37,12 @@ import { formatDisplayPath, getLeafPathName, normalizePath } from '../lib/path-d
 import { useSecondClock } from '../lib/clock';
 import { formatCommandDisplay } from '../lib/command-display';
 import { formatCost, formatDuration, formatNumber, formatTokenCount } from '../lib/message-metrics';
-import { getToolFileChanges, getToolReadPath, isToolFileRead } from '../lib/tool-file-change';
+import {
+  getStepFileChanges,
+  getToolFileChanges,
+  getToolReadPath,
+  isToolFileRead,
+} from '../lib/tool-file-change';
 import {
   getFileEditTotals,
   sameFileEditTotals,
@@ -67,7 +72,12 @@ import {
   type FollowupUsageView,
 } from '../lib/followup-usage';
 import { observeSubagentCard } from '../lib/subagent-visibility';
-import { getToolKind, isApplyPatchTool, normalizeToolName } from '../lib/tool-normalization';
+import {
+  getToolKind,
+  isApplyPatchTool,
+  isStepFilesTool,
+  normalizeToolName,
+} from '../lib/tool-normalization';
 import type { ToolKind } from '../lib/tool-normalization';
 import { rememberDirectSessionReturn } from '../lib/session-navigation';
 import { selectSession } from '../hooks/useOpenCode';
@@ -513,6 +523,9 @@ export function ToolCall(props: {
       expanded() ||
       (!props.compactFileChanges &&
         showFileDiffs() &&
+        getToolFileChanges(props.part.tool, props.part.state).length > 0) ||
+      // Recorded step files have no counts until their snapshots are compared.
+      (isStepFilesTool(props.part.tool) &&
         getToolFileChanges(props.part.tool, props.part.state).length > 0)
   );
   // Overscan rows keep their diff geometry. Dropping details outside the core collapses
@@ -723,7 +736,9 @@ export function ToolCall(props: {
     return permission;
   };
 
+  const stepFiles = createMemo(() => getStepFileChanges(tool().tool, state()));
   const toolContentKind = createMemo(() => {
+    if (stepFiles()) return 'step-files';
     if (questionSkipped()) return 'skipped-question';
     if (questionSummaryItems().length > 0) return 'question';
     if (fileChanges().length > 0) return 'file-change';
@@ -739,6 +754,41 @@ export function ToolCall(props: {
 
     if (kind === 'question') {
       return <QuestionToolSummary title={title()} items={questionSummaryItems()} />;
+    }
+
+    if (kind === 'step-files') {
+      return (
+        <>
+          <Show when={fileChanges().length > 0}>
+            <FileChangeCard
+              messageID={props.part.messageID}
+              toolState={state()}
+              changes={fileChanges()}
+              animatePending={false}
+              waitingForPermission={false}
+              previewStateKey={props.diffPreviewStateKey ?? expansionKey()}
+              expanded={false}
+              toggleExpand={toggleExpand}
+              compact={!!props.compactFileChanges}
+            />
+          </Show>
+          <Show when={(stepFiles()?.otherCount ?? 0) > 0}>
+            <StepOtherFiles
+              messageID={props.part.messageID}
+              toolState={state()}
+              changes={stepFiles()!.others}
+              count={stepFiles()!.otherCount}
+              expanded={expanded()}
+              toggleExpand={toggleExpand}
+              compact={!!props.compactFileChanges}
+              previewStateKey={`${props.diffPreviewStateKey ?? expansionKey()}:other`}
+              loading={detail.loading()}
+              error={detail.error()}
+              retry={detail.retry}
+            />
+          </Show>
+        </>
+      );
     }
 
     if (kind === 'file-change') {
@@ -803,6 +853,80 @@ export function ToolCall(props: {
         )}
       </Show>
     </>
+  );
+}
+
+/** Changes recorded during a shell step that its commands do not name. */
+function StepOtherFiles(props: {
+  messageID: string;
+  toolState: ToolPart['state'];
+  changes: FileChange[];
+  count: number;
+  expanded: boolean;
+  toggleExpand: () => void;
+  compact: boolean;
+  previewStateKey: string;
+  loading: boolean;
+  error: string;
+  retry: () => void;
+}) {
+  const bodyId = createUniqueId();
+  const title = () =>
+    `${props.count} other ${props.count === 1 ? 'file' : 'files'} changed during this step`;
+  const unlisted = () => props.count - props.changes.length;
+  return (
+    <div class="chat-tool-invocation-part step-other-files">
+      <div class="tool-invocation-header-shell">
+        <button
+          type="button"
+          class="tool-invocation-header"
+          onClick={props.toggleExpand}
+          aria-expanded={ariaBoolean(props.expanded)}
+          aria-controls={bodyId}
+          title="OpenCode recorded these changes while the step ran. Its commands do not name them, so another chat, a script, or you may have made them."
+        >
+          <ToolCallIcon kind="edit" statusClass="tool-status-completed" />
+          <span class="tool-invocation-title">{title()}</span>
+          <UiIcon
+            source={navArrowRightIcon}
+            class={`tool-invocation-chevron ${props.expanded ? 'expanded' : ''}`}
+          />
+        </button>
+      </div>
+      <Show when={props.expanded}>
+        <div id={bodyId} class="tool-invocation-detail step-other-files-detail animate-fade-in">
+          <Show when={props.loading}>
+            <span role="status">Loading changed files…</span>
+          </Show>
+          <Show when={props.error}>
+            <div role="alert">
+              {props.error}{' '}
+              <button type="button" onClick={props.retry}>
+                Retry
+              </button>
+            </div>
+          </Show>
+          <Show when={!props.loading && props.changes.length > 0}>
+            <FileChangeCard
+              messageID={props.messageID}
+              toolState={props.toolState}
+              changes={props.changes}
+              animatePending={false}
+              waitingForPermission={false}
+              previewStateKey={props.previewStateKey}
+              expanded={false}
+              toggleExpand={() => {}}
+              compact={props.compact}
+            />
+          </Show>
+          <Show when={!props.loading && unlisted() > 0}>
+            <div class="step-other-files-unlisted">
+              {unlisted()} more {unlisted() === 1 ? 'file is' : 'files are'} not listed.
+            </div>
+          </Show>
+        </div>
+      </Show>
+    </div>
   );
 }
 

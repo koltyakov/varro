@@ -57,6 +57,34 @@ describe('file diff layout mutation boundary', () => {
   });
 });
 
+describe('edit grouping layout mutation boundary', () => {
+  it('runs before a changed preference publishes, with its next value', () => {
+    const appState = createAppState();
+    const before: Array<{ current: boolean; next: boolean }> = [];
+    const stop = appState.onBeforeGroupActiveEditsPreferenceChange((next) => {
+      before.push({ current: appState.groupActiveEdits(), next });
+    });
+    try {
+      appState.setGroupActiveEdits(true);
+      expect(before).toEqual([{ current: false, next: true }]);
+      flush();
+      appState.setGroupActiveEdits(true);
+      expect(before).toHaveLength(1);
+      appState.setGroupActiveEdits((current) => !current);
+      expect(before).toEqual([
+        { current: false, next: true },
+        { current: true, next: false },
+      ]);
+      stop();
+      flush();
+      appState.setGroupActiveEdits(true);
+      expect(before).toHaveLength(2);
+    } finally {
+      stop();
+    }
+  });
+});
+
 describe('composer mutation ownership', () => {
   it('captures each write immediately without forcing text publication', () => {
     const app = createAppState();

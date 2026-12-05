@@ -587,6 +587,7 @@ export class WebviewSession {
       remoteExtensionHost: Boolean(vscode.env?.remoteName),
       showFileDiffs: config.showFileDiffs,
       expandThinking: config.expandThinking,
+      groupActiveEdits: config.groupActiveEdits,
       showChangedFiles: config.showChangedFiles,
       showTurnTimer: config.showTurnTimer,
       groupComposerBlocks: config.groupComposerBlocks,

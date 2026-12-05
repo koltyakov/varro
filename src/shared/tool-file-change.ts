@@ -5,6 +5,7 @@ import { normalizeWorkspaceIdentity } from './workspace-path';
 import {
   getToolKind,
   isApplyPatchTool,
+  isStepFilesTool,
   normalizeToolName,
   type ToolKind,
 } from './tool-normalization';
@@ -267,6 +268,36 @@ function kindFromText(value: string | undefined): FileChangeKind | null {
 const toolFileChangeCache = new WeakMap<ToolState, FileChange | null>();
 const toolFileChangesCache = new WeakMap<ToolState, FileChange[]>();
 
+/** The files of a `STEP_FILES_TOOL` part. Snapshot content is present only in its loaded details. */
+export type StepFileChanges = {
+  /** Files that one of the step's shell commands names. */
+  matched: FileChange[];
+  /** Files that changed during the step for an unknown reason, up to the display limit. */
+  others: FileChange[];
+  otherCount: number;
+};
+
+const stepFileChangesCache = new WeakMap<ToolState, StepFileChanges>();
+
+export function getStepFileChanges(toolName: string, toolState: ToolState): StepFileChanges | null {
+  if (!isStepFilesTool(toolName)) return null;
+  const cached = stepFileChangesCache.get(toolState);
+  if (cached) return cached;
+  const record = asRecord(getToolMetadata(toolState)?.stepFiles) ?? {};
+  const read = (key: 'matched' | 'others') =>
+    limitFileChanges(
+      fileChangesFromMetadataFiles({ files: record[key] }, 'edited').map((entry) => entry.change)
+    );
+  const others = read('others').filter((change) => !change.isSummary);
+  const result = {
+    matched: read('matched'),
+    others,
+    otherCount: Math.max(others.length, numberValue(record, 'otherCount') ?? 0),
+  };
+  stepFileChangesCache.set(toolState, result);
+  return result;
+}
+
 export function getToolFileChange(toolName: string, toolState: ToolState): FileChange | null {
   const cached = toolFileChangeCache.get(toolState);
   if (cached !== undefined) return cached;
@@ -351,6 +382,8 @@ function getLayoutContentSignature(content: string) {
 }
 
 function computeToolFileChanges(toolName: string, toolState: ToolState): FileChange[] {
+  const stepFiles = getStepFileChanges(toolName, toolState);
+  if (stepFiles) return stepFiles.matched;
   if ('deferredFiles' in toolState && toolState.deferredFiles) return toolState.deferredFiles;
   const metadata = getToolMetadata(toolState) || {};
   const normalizedToolName = normalizeToolName(toolName);
@@ -1546,6 +1579,8 @@ export class MessageFileChangeScan {
         if (part.type === 'tool') {
           // SAFETY: The surrounding shape or discriminator check establishes the ToolPart contract used below.
           const { tool, state } = part as ToolPart;
+          // This list reads the same step records itself, with their net changes.
+          if (isStepFilesTool(tool)) continue;
           // V1 reports completed patches relative to the project root, not the session directory.
           const root = message.info?.path?.root;
           const base =

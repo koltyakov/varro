@@ -2,6 +2,7 @@ import type { Part, ToolPart, ToolStateCompleted } from '../types';
 import { isUnresolvedPendingEditPart } from './part-utils';
 import { getToolFileChangeSignature } from './tool-file-change';
 import { isNumber } from './runtime-values';
+import { isStepFilesTool } from './tool-normalization';
 
 function getDiffStatsSignature(part: ToolPart): string {
   if (part.state.status !== 'completed') return '';
@@ -30,6 +31,8 @@ function getDiffStatsSignature(part: ToolPart): string {
 
 export function getFileEditVisualSignature(part: Part): string | null {
   if (part.type !== 'tool') return null;
+  // Recorded step files keep their own row, so they never absorb a later edit of the same file.
+  if (isStepFilesTool(part.tool)) return null;
   const signature = getToolFileChangeSignature(part.tool, part.state);
   if (!signature) return null;
   return `${signature}${getDiffStatsSignature(part)}`;

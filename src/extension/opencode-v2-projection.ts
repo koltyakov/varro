@@ -229,6 +229,8 @@ export type V2MessageContext = {
   backgroundServices?: number;
   error?: SessionStructuredError;
   generationTiming?: OpenCodeV2GenerationTiming;
+  /** Removes and returns the files a finished claude-agent step recorded. */
+  takeStepFiles?: (messageID: string) => UnknownRecord | null;
 };
 
 export function normalizeV2Error(value: unknown): SessionStructuredError | undefined {

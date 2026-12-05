@@ -31,7 +31,12 @@ import {
   providerRequiresReconnection,
   requestProviderConnection,
 } from '../lib/provider-connection-state';
-import { getActiveUsageLimitNotice, isActiveSessionWorking, state } from '../lib/state';
+import {
+  getActiveUsageLimitNotice,
+  groupActiveEdits,
+  isActiveSessionWorking,
+  state,
+} from '../lib/state';
 import { parseUsageLimitNotice, shouldDisplayUsageLimitNotice } from '../lib/usage-limit';
 import type { ToolCallPermissionMatch } from '../lib/tool-call-matching';
 import {
@@ -446,7 +451,7 @@ export function Message(props: {
   // Matches AssistantMessageContent's keepEditInline for this message.
   const keepsEditsInline = () => {
     const info = assistant();
-    return !!info && info.time.completed === undefined && !info.error;
+    return !!info && info.time.completed === undefined && !info.error && !groupActiveEdits();
   };
   const hasVisibleAssistantOutput = () => {
     const visibleParts = visibleAssistantParts().filter((part) => {
@@ -454,14 +459,16 @@ export function Message(props: {
         !props.visibleActiveActivityPartKeys ||
         !isAssistantActivityPart(part) ||
         !isAssistantActivityPartRunning(part) ||
-        isAssistantActiveInlineToolPart(part) ||
-        // A live message keeps edits inline; they never enter the activity preview lifecycle.
+        isAssistantActiveInlineToolPart(part, groupActiveEdits()) ||
+        // A live message keeps edits inline unless `chat.groupActiveEdits` is on; inline edits never
+        // enter the activity preview lifecycle.
         (isAssistantEditActivityPart(part) && keepsEditsInline()) ||
         // Auto-expanded thinking stays inline too, and can be a step's only output.
         (part.type === 'reasoning' &&
           !shouldCompactAssistantActivityPart(part, {
             keepEditInline: keepsEditsInline(),
             keepReasoningInline: !!props.keepReasoningInline,
+            groupActiveEdits: groupActiveEdits(),
           })) ||
         (part.type === 'tool' &&
           (props.questionRequestForTool?.(part) || props.permissionMatchForTool?.(part)))

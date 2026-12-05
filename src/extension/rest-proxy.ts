@@ -74,6 +74,8 @@ import {
 import { logger } from './logger';
 import { diagnosticTimeline } from './diagnostics';
 import { projectDeferredPart, projectPartAttachments } from './message-content';
+import { loadStepFileDetails } from './opencode-v2-step-files';
+import { isStepFilesTool } from '../shared/tool-normalization';
 import { ImageThumbnails } from './image-thumbnails';
 import { RemoteImages } from './remote-images';
 import { LocalImages } from './local-images';
@@ -1746,6 +1748,14 @@ export class RestProxy {
         ) {
           throw new Error('404 Message content not found');
         }
+        const detail =
+          part.type === 'tool' && typeof part.tool === 'string' && isStepFilesTool(part.tool)
+            ? await loadStepFileDetails(
+                part,
+                // An attach-only server keeps its snapshots elsewhere, even if this host has a similar store.
+                this.callbacks.server.isAttachOnly ? null : undefined
+              )
+            : part;
         const data = thumbnail
           ? {
               url:
@@ -1754,7 +1764,7 @@ export class RestProxy {
                   : null,
             }
           : projectPartAttachments(
-              projectPartFileLists(part),
+              projectPartFileLists(detail),
               this.requestWorkspaceDirectory.getStore() ?? this.getCurrentWorkspacePath()
             );
         requestSignal?.throwIfAborted();

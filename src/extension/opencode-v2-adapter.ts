@@ -55,9 +55,17 @@ import type { SideQuestionRequest, SideQuestionTurn } from '../shared/side-quest
 import { tracePrompt } from './prompt-trace';
 import { readSessionFollowupUsage } from './followup-usage';
 import {
+  addV2StepFiles,
+  findV2StepPlacement,
+  hasV2StepFiles,
+  OpenCodeV2StepFiles,
+} from './opencode-v2-step-files';
+import {
   isCopiedMessage,
+  parsePlacement,
   readPlacementBeforeNextMove,
   resolveMessageDirectories,
+  type SessionPlacement,
 } from './session-placement';
 import { getBusySince, readV2SessionStepRecord } from './session-step-files';
 import type {
@@ -345,6 +353,7 @@ export class OpenCodeV2Adapter {
   private readonly failures = new Map<string, V2MessageContext>();
   private readonly submissions = new Map<string, Promise<unknown>>();
   private readonly foregroundChildProgress = new Map<string, string>();
+  private readonly stepFiles = new OpenCodeV2StepFiles();
   private taskControlsGeneration = 0;
   private apiCapabilities: Promise<ReturnType<typeof getOpenCodeApiCapabilities>> | undefined;
   private serverVersion: string | undefined;
@@ -390,6 +399,7 @@ export class OpenCodeV2Adapter {
       this.backgroundJobsAvailable = undefined;
     }
     this.generationTiming.observe(type, data, created, sequence);
+    this.stepFiles.observe(type, data, created);
     if ((type === 'shell.exited' || type === 'shell.deleted') && isString(data.id))
       this.cancelBackgroundReview(data.id);
     this.backgroundWork.observe(type, data, eventDirectory);
@@ -488,6 +498,7 @@ export class OpenCodeV2Adapter {
     this.failures.clear();
     this.oauth.clear();
     this.foregroundChildProgress.clear();
+    this.stepFiles.reset();
     this.taskControlsGeneration += 1;
   }
 
@@ -502,6 +513,7 @@ export class OpenCodeV2Adapter {
       backgroundSessionID: work.childSessionID,
       backgroundServices: this.backgroundWork.serviceCount(sessionID),
       generationTiming: this.generationTiming,
+      takeStepFiles: (messageID) => this.stepFiles.takeFinished(messageID),
     };
   }
 
@@ -1406,6 +1418,10 @@ export class OpenCodeV2Adapter {
         );
         const context = { ...this.contexts.get(sessionID) };
         if (!options.stripMessageParts) await restoreGenerationTiming(ordered);
+        const stepPlacement =
+          !options.stripMessageParts && ordered.some(hasV2StepFiles)
+            ? await this.readStepPlacement(sessionID, (resource) => data('GET', resource))
+            : undefined;
         const messages = ordered.flatMap((message) => {
           if (message.type === 'agent-switched') context.agent = message.agent;
           if (message.type === 'model-switched') context.model = message.model;
@@ -1428,6 +1444,15 @@ export class OpenCodeV2Adapter {
             this.messageParents.set(message.id, parent);
           if (options.stripMessageParts) projected.parts = [];
           else this.generationTiming.apply(projected);
+          if (stepPlacement && hasV2StepFiles(message)) {
+            const placement = findV2StepPlacement(
+              directories.get(message.id),
+              stepPlacement,
+              records
+            );
+            if (placement) this.stepFiles.setMessagePlacement(message.id, placement);
+            addV2StepFiles(projected.parts, message, sessionID, placement);
+          }
           return [projected];
         });
         while (this.messageParents.size > 4096)
@@ -1488,6 +1513,12 @@ export class OpenCodeV2Adapter {
           options
         );
         this.generationTiming.apply(projected);
+        if (!options.stripMessageParts && hasV2StepFiles(message)) {
+          const placement =
+            this.stepFiles.messagePlacement(message.id) ??
+            (await this.readStepPlacement(sessionID, (resource) => data('GET', resource)));
+          addV2StepFiles(projected.parts, message, sessionID, placement);
+        }
         return projected;
       }
       if (action.startsWith('message/') && method === 'DELETE') {
@@ -2247,6 +2278,26 @@ export class OpenCodeV2Adapter {
       pageDirectory ?? ownDirectory ?? directory,
       copiedDirectory
     );
+  }
+
+  /** Where a session runs now. Its recorded step files are relative to that checkout. */
+  private async readStepPlacement(
+    sessionID: string,
+    read: (resource: string) => Promise<unknown>
+  ): Promise<SessionPlacement | undefined> {
+    const known = this.stepFiles.placement(sessionID);
+    if (known) return known;
+    try {
+      const placement = parsePlacement(await read(`/api/session/${encodeURIComponent(sessionID)}`));
+      if (placement) this.stepFiles.setPlacement(sessionID, placement);
+      return placement;
+    } catch (error) {
+      // The transcript is still complete without the recorded files.
+      logger.warn(
+        `Could not read where ${sessionID} runs: ${error instanceof Error ? error.message : String(error)}`
+      );
+      return undefined;
+    }
   }
 
   private async session(

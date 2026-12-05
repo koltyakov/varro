@@ -641,18 +641,21 @@ function getPathInside(path: string, directory: string): string | null {
   return relative && relative !== '.' && !relative.split('/').includes('..') ? relative : null;
 }
 
-async function compareSnapshots(
-  { location, comparisons }: SnapshotStore,
+type SnapshotComparisons = ReadonlyMap<
+  string,
+  { start: string; end: string; files: ReadonlyMap<string, { path: string }> }
+>;
+
+/** Validates references that can come from a server before they become a path and Git arguments. */
+async function getSnapshotGitDirectory(
+  location: Pick<StepLocation, 'projectID' | 'checkout'>,
+  trees: readonly string[],
   dataDirectory: string,
   deadline: number
-): Promise<SessionStepFile[]> {
-  if (comparisons.size === 0) return [];
-  // These values can come from a server, and become a path and Git arguments.
+): Promise<string> {
   if (
     !/^[\w-]+$/.test(location.projectID ?? '') ||
-    ![...comparisons.values()].every(({ start, end }) =>
-      [start, end].every((tree) => /^[0-9a-f]{40,64}$/.test(tree))
-    )
+    !trees.every((tree) => /^[0-9a-f]{40,64}$/.test(tree))
   ) {
     throw new Error('Invalid snapshot reference');
   }
@@ -660,7 +663,21 @@ async function compareSnapshots(
   const checkout = createHash('sha1')
     .update(await resolveBefore(realpath(location.checkout), deadline))
     .digest('hex');
-  const gitDirectory = join(dataDirectory, 'snapshot', location.projectID!, checkout);
+  return join(dataDirectory, 'snapshot', location.projectID!, checkout);
+}
+
+async function compareSnapshots(
+  { location, comparisons }: { location: StepLocation; comparisons: SnapshotComparisons },
+  dataDirectory: string,
+  deadline: number
+): Promise<SessionStepFile[]> {
+  if (comparisons.size === 0) return [];
+  const gitDirectory = await getSnapshotGitDirectory(
+    location,
+    [...comparisons.values()].flatMap(({ start, end }) => [start, end]),
+    dataDirectory,
+    deadline
+  );
   const changes: SessionStepFile[] = [];
   for (const { start, end, files } of comparisons.values()) {
     const chunks: string[][] = [];
@@ -703,6 +720,129 @@ async function compareSnapshots(
     }
   }
   return changes;
+}
+
+const MAX_STEP_PATCH_BYTES = 256 * 1024;
+const MAX_STEP_PATCHES_BYTES = 1024 * 1024;
+const MAX_STEP_DIFF_READS = 4;
+let stepDiffReads = 0;
+const stepDiffQueue: Array<() => void> = [];
+
+/** One file of a step, as `metadata.files` of an edit tool describes it. */
+export type StepFileDiff = {
+  path: string;
+  status?: SessionStepFile['status'];
+  additions?: number;
+  deletions?: number;
+  patch?: string;
+};
+
+/**
+ * Compares one step's snapshots for the given absolute paths. Paths stay listed without counts or
+ * patches when the snapshots cannot be read, such as on a remote server.
+ */
+export async function readStepFileDiffs(
+  snapshot: { projectID?: string; checkout: string; start: string; end: string },
+  paths: readonly string[],
+  dataDirectory: string | null = resolveOpenCodeDataDirectory()
+): Promise<StepFileDiff[]> {
+  const files = new Map<string, { path: string }>();
+  for (const path of paths) {
+    const relative = getPathInside(path, snapshot.checkout);
+    if (relative) files.set(relative, { path });
+  }
+  if (!dataDirectory || files.size === 0) return paths.map((path) => ({ path }));
+  // Opening many recorded steps at once must not start a Git process for each of them.
+  if (stepDiffReads >= MAX_STEP_DIFF_READS)
+    await new Promise<void>((resolve) => stepDiffQueue.push(resolve));
+  stepDiffReads += 1;
+  try {
+    const deadline = Date.now() + GIT_TIMEOUT_MS;
+    const location = {
+      projectID: snapshot.projectID,
+      directory: snapshot.checkout,
+      checkout: snapshot.checkout,
+    };
+    const { start, end } = snapshot;
+    const changes = await compareSnapshots(
+      { location, comparisons: new Map([['', { start, end, files }]]) },
+      dataDirectory,
+      deadline
+    );
+    const patches = await readStepPatches(
+      await getSnapshotGitDirectory(location, [start, end], dataDirectory, deadline),
+      start,
+      end,
+      [...files.keys()],
+      changes.length,
+      deadline
+    );
+    const byPath = new Map(changes.map((change, index) => [change.path, { change, index }]));
+    return paths.map((path) => {
+      const found = byPath.get(path);
+      // A listed file without a difference was restored before the step ended.
+      if (!found) return { path };
+      return { ...found.change, path, patch: patches?.[found.index] };
+    });
+  } catch (error) {
+    logger.warn(
+      `Step snapshots unavailable; listing recorded paths only: ${error instanceof Error ? error.message : String(error)}`
+    );
+    return paths.map((path) => ({ path }));
+  } finally {
+    stepDiffReads -= 1;
+    stepDiffQueue.shift()?.();
+  }
+}
+
+/** Returns one patch per changed file in tree order, or undefined when they cannot be paired. */
+async function readStepPatches(
+  gitDirectory: string,
+  start: string,
+  end: string,
+  paths: readonly string[],
+  count: number,
+  deadline: number
+): Promise<Array<string | undefined> | undefined> {
+  if (count === 0 || paths.join('').length > GIT_PATHS_MAX_CHARS) return undefined;
+  let output: string;
+  try {
+    output = await runGit(
+      [
+        `--git-dir=${gitDirectory}`,
+        '--literal-pathspecs',
+        'diff-tree',
+        '-r',
+        '-p',
+        '--no-renames',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--no-color',
+        start,
+        end,
+        '--',
+        ...paths,
+      ],
+      Math.max(1, Math.min(GIT_TIMEOUT_MS, deadline - Date.now()))
+    );
+  } catch (error) {
+    // Counts are still useful when the patches are too large to read.
+    logger.warn(
+      `Step patches unavailable: ${error instanceof Error ? error.message : String(error)}`
+    );
+    return undefined;
+  }
+  // Content lines start with a space, `+`, `-`, or `\`, so only file headers start this way.
+  const sections = output.split(/^(?=diff --git )/m).filter(Boolean);
+  if (sections.length !== count) return undefined;
+  let remaining = MAX_STEP_PATCHES_BYTES;
+  return sections.map((section) => {
+    const bytes = Buffer.byteLength(section);
+    if (bytes > MAX_STEP_PATCH_BYTES || bytes > remaining || !/^@@ /m.test(section))
+      return undefined;
+    remaining -= bytes;
+    return section;
+  });
 }
 
 /** An unavailable network folder can otherwise block for longer than the whole refresh. */

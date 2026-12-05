@@ -1709,6 +1709,7 @@ describe('extension manifest', () => {
         'varro.chat.autoAttachProblems',
         'varro.chat.showFileDiffs',
         'varro.chat.expandThinking',
+        'varro.chat.groupActiveEdits',
         'varro.chat.remoteImages',
         'varro.chat.showChangedFiles',
         'varro.chat.tabbedPanels',

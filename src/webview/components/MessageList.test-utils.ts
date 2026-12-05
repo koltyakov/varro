@@ -3,6 +3,7 @@ import { afterEach, beforeEach, vi } from 'vitest';
 import { flush as flushSolid, reconcile, untrack } from 'solid-js';
 import {
   setExpandThinking,
+  setGroupActiveEdits,
   setState,
   setShowFileDiffs,
   setShowThinkingPreference,
@@ -98,6 +99,7 @@ export function installMessageListTestEnvironment(
     setStateRecord('skippedPlanSessions', {});
     setShowFileDiffs(false);
     setExpandThinking(false);
+    setGroupActiveEdits(false);
     setShowThinkingPreference(true);
     stopLoading();
     resetMessageEditState();

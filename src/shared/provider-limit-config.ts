@@ -12,6 +12,7 @@ export const DEFAULT_PROMPT_CACHE_WARNING_TOKENS = 300_000;
 export type ExtensionConfigState = {
   showFileDiffs?: boolean;
   expandThinking?: boolean;
+  groupActiveEdits?: boolean;
   showChangedFiles?: boolean;
   showTurnTimer?: boolean;
   groupComposerBlocks?: boolean;
@@ -36,6 +37,7 @@ export type WebviewConfigUpdatePayload = Pick<
   ExtensionConfigState,
   | 'showFileDiffs'
   | 'expandThinking'
+  | 'groupActiveEdits'
   | 'showChangedFiles'
   | 'showTurnTimer'
   | 'groupComposerBlocks'

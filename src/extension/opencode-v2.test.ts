@@ -2990,6 +2990,72 @@ describe('v2 transcript and permission projection', () => {
     expect(wire).toHaveBeenCalledTimes(3);
   });
 
+  it('adds recorded shell-step files only to claude-agent steps', async () => {
+    const shellStep = (id: string, providerID: string, created: number) => ({
+      id,
+      type: 'assistant',
+      agent: 'build',
+      model: { providerID, id: 'model' },
+      time: { created, completed: created + 1 },
+      content: [
+        {
+          type: 'tool',
+          id: `call_${id}`,
+          name: 'shell',
+          time: { created },
+          state: {
+            status: 'completed',
+            input: { command: 'sed -i s/a/b/ src/a.ts' },
+            content: [{ type: 'text', text: '' }],
+          },
+        },
+      ],
+      snapshot: { start: 'a'.repeat(40), end: 'b'.repeat(40), files: ['src/a.ts', 'src/b.ts'] },
+    });
+    const user = {
+      id: 'msg_user',
+      type: 'user',
+      text: 'Edit',
+      time: { created: 1 },
+      files: [],
+      agents: [],
+      skills: [],
+    };
+    const paths: string[] = [];
+    const wire = async (_method: string, path: string) => {
+      paths.push(path);
+      if (path.endsWith('/inbox')) return { data: [] };
+      if (path === '/api/session/ses_one')
+        return { data: { id: 'ses_one', projectID: 'project', location: { directory: '/repo' } } };
+      if (path.endsWith('/message/msg_claude')) return { data: records[0] };
+      return { data: records, cursor: {} };
+    };
+    let records: unknown[] = [shellStep('msg_openai', 'openai', 2), user];
+    const adapter = new OpenCodeV2Adapter(wire);
+    const parts = async () =>
+      // SAFETY: The adapter returns projected message entries for this route.
+      (
+        (await adapter.request('GET', '/session/ses_one/message?directory=%2Frepo', undefined)) as {
+          parts: UnknownRecord[];
+        }[]
+      ).flatMap((entry) => entry.parts.map((part) => part.tool ?? part.type));
+
+    // Another provider's step reads nothing more and gains nothing.
+    expect(await parts()).toEqual(['text', 'bash']);
+    expect(paths).not.toContain('/api/session/ses_one');
+
+    records = [shellStep('msg_claude', 'claude-agent', 3), ...records];
+    expect(await parts()).toEqual(['text', 'bash', 'bash', 'varro_step_files']);
+    expect(paths.filter((path) => path === '/api/session/ses_one')).toHaveLength(1);
+    // SAFETY: The adapter returns one projected message entry for this route.
+    const single = (await adapter.request(
+      'GET',
+      '/session/ses_one/message/msg_claude',
+      undefined
+    )) as { parts: UnknownRecord[] };
+    expect(single.parts.map((part) => part.tool)).toEqual(['bash', 'varro_step_files']);
+  });
+
   it('hides v2 control records and retains failures when history is reopened', async () => {
     const records = [
       { id: 'msg_failed', type: 'idle', outcome: 'failed', time: { created: 4 } },

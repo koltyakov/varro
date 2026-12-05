@@ -3,6 +3,7 @@ import type { Part, ToolPart, ToolState } from '../types';
 import {
   getBoundedMessageFileChanges,
   getDiffFileChanges,
+  getStepFileChanges,
   getToolChangePath,
   getToolFileChange,
   getToolFileChanges,
@@ -13,6 +14,7 @@ import {
 } from './tool-file-change';
 import type { UnknownRecord } from '../../shared/type-utils';
 import type { SessionStepFile, SessionStepFiles } from '../../shared/protocol';
+import { STEP_FILES_TOOL } from './tool-normalization';
 
 function toolPart(tool: string, state: ToolState): Part {
   // SAFETY: The fixture provides the Part fields read by this statement.
@@ -43,6 +45,45 @@ function completedState(
 }
 
 describe('tool file change helpers', () => {
+  it('reads recorded step files, with details when loaded, and keeps them out of the scan', () => {
+    const state = completedState(
+      {},
+      {
+        metadata: {
+          stepFiles: {
+            matched: [
+              {
+                path: '/w/a.ts',
+                status: 'added',
+                additions: 2,
+                deletions: 0,
+                patch: '@@ -0,0 +1,2 @@',
+              },
+            ],
+            others: [{ path: '/w/b.ts' }],
+            otherCount: 3,
+          },
+        },
+      }
+    );
+    expect(getStepFileChanges(STEP_FILES_TOOL, state)).toMatchObject({
+      matched: [{ path: '/w/a.ts', kind: 'added', additions: 2, patch: '@@ -0,0 +1,2 @@' }],
+      others: [{ path: '/w/b.ts', kind: 'edited' }],
+      otherCount: 3,
+    });
+    expect(getStepFileChanges('bash', state)).toBeNull();
+    expect(getToolFileChanges(STEP_FILES_TOOL, state).map((change) => change.path)).toEqual([
+      '/w/a.ts',
+    ]);
+    expect(
+      MessageFileChangeScan.scan(
+        [{ info: { time: { created: 1 } }, parts: [toolPart(STEP_FILES_TOOL, state)] }],
+        100,
+        '/w'
+      ).finish().changes
+    ).toEqual([]);
+  });
+
   it('detects file read tools and extracts read paths', () => {
     expect(isToolFileRead(' read ')).toBe(true);
     expect(isToolFileRead('functions.file_read')).toBe(true);

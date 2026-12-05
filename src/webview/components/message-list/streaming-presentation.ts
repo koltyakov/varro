@@ -31,6 +31,8 @@ export type PresentationItem = ItemIdentity &
         active: boolean;
         expanded: boolean;
         animateExit: boolean;
+        /** Finished before it became compactable, so it groups without a preview. */
+        settled?: boolean;
         startedAt?: number;
         durationMs?: number;
       }
@@ -274,7 +276,8 @@ export class StreamingPresentation {
         let entry = this.entries.get(item.key);
         if (entry && entry.item.kind !== item.kind) entry = undefined;
         if (!entry) {
-          const paced = !initial && input.live && !input.immediate;
+          const settled = item.kind === 'activity' && !item.running && !!item.settled;
+          const paced = !initial && input.live && !input.immediate && !settled;
           const activity = item.kind === 'activity' && (paced || (item.running && item.active));
           const text = item.kind === 'text' && !paced ? item.text : '';
           const [displayed, setDisplayed, currentText] = createPresentationState(text);

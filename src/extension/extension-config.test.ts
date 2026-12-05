@@ -75,6 +75,7 @@ describe('readExtensionConfigState', () => {
   it('uses VS Code typography defaults when settings are absent', () => {
     expect(readExtensionConfigState()).toMatchObject({
       expandThinking: false,
+      groupActiveEdits: false,
       showTurnTimer: true,
       groupComposerBlocks: true,
       followupsEnabled: true,
@@ -89,6 +90,11 @@ describe('readExtensionConfigState', () => {
       chatEditorFontSize: 12,
       chatFontFamily: 'default',
     });
+  });
+
+  it('reads the group-active-edits setting', () => {
+    mocks.values.set('varro.chat.groupActiveEdits', true);
+    expect(readExtensionConfigState().groupActiveEdits).toBe(true);
   });
 
   it('reads the expand-thinking setting', () => {

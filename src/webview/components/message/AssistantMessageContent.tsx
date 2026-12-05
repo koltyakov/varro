@@ -18,12 +18,13 @@ import {
   getAssistantActivityStatus,
   isAssistantActivityPart,
   isAssistantActivityPartRunning,
+  isUnmatchedStepFilesPart,
   shouldCompactAssistantActivityPart,
   type AssistantActivityGroupInfo,
   type AssistantActivityKind,
   type AssistantActivityPart,
 } from '../../lib/assistant-activity';
-import { isLoading } from '../../lib/state';
+import { groupActiveEdits, isLoading } from '../../lib/state';
 import {
   editPencilIcon,
   emptyPageIcon,
@@ -52,7 +53,7 @@ import {
   shouldShowAssistantPartInline,
 } from '../../lib/part-utils';
 import { getFileEditRuns } from '../../lib/file-edit-totals';
-import { getToolKind } from '../../lib/tool-normalization';
+import { getToolKind, isStepFilesTool } from '../../lib/tool-normalization';
 import type { ToolCallPermissionMatch } from '../../lib/tool-call-matching';
 import {
   getAssistantErrorDetailsExpansionKey,
@@ -489,8 +490,10 @@ export function AssistantMessageContent(props: {
   const isLocallyCompactActivityCandidate = (part: Part): part is AssistantActivityPart =>
     isAssistantActivityPart(part) &&
     shouldCompactAssistantActivityPart(part, {
-      keepEditInline: props.info.time.completed === undefined && !props.info.error,
+      keepEditInline:
+        props.info.time.completed === undefined && !props.info.error && !groupActiveEdits(),
       keepReasoningInline: !!props.keepReasoningInline,
+      groupActiveEdits: groupActiveEdits(),
     }) &&
     (part.type !== 'tool' ||
       (!props.questionRequestForTool?.(part) && !props.permissionMatchForTool?.(part)));
@@ -808,6 +811,8 @@ export function AssistantMessageContent(props: {
                   : undefined
               }
               renderPermissionPrompt={false}
+              // Edits preview as one-line tool rows, like the Explored details they settle into.
+              compactFileChanges
             />
           </div>
         </div>
@@ -883,7 +888,7 @@ export function AssistantMessageContent(props: {
             {(active) => (
               <div class="assistant-active-activity-summary">
                 <Show
-                  when={active().summaryParts.length > 0}
+                  when={active().summaryParts.some((part) => !isUnmatchedStepFilesPart(part))}
                   fallback={
                     <div class="assistant-activity-summary assistant-activity-summary-placeholder">
                       <span class="assistant-activity-summary-text">
@@ -1397,7 +1402,13 @@ function AssistantActivityGroup(props: {
             {(part) => (
               <div
                 class="assistant-activity-detail"
-                data-tool-kind={part.type === 'tool' ? getToolKind(part.tool) : 'reasoning'}
+                data-tool-kind={
+                  part.type === 'tool'
+                    ? isStepFilesTool(part.tool) && isFileEditPart(part)
+                      ? 'edit'
+                      : getToolKind(part.tool)
+                    : 'reasoning'
+                }
               >
                 <MessagePart
                   part={part}
@@ -1643,6 +1654,8 @@ function AssistantActivityKindIcon(props: { kind: AssistantActivityKind; measure
       case 'actions':
       case 'tools':
         return wrenchIcon;
+      case 'changes':
+        return emptyPageIcon;
     }
   };
 

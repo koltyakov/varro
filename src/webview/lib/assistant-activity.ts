@@ -4,8 +4,8 @@ import {
 } from '../../shared/error-classification';
 import type { AssistantMessage, MessageEntry, Part } from '../types';
 import { isFileEditPart, isFileReadPart } from './part-utils';
-import { getToolFileChanges } from './tool-file-change';
-import { getToolKind, isApplyPatchTool } from './tool-normalization';
+import { getStepFileChanges, getToolFileChanges } from './tool-file-change';
+import { getToolKind, isApplyPatchTool, isStepFilesTool } from './tool-normalization';
 
 export type AssistantActivityPart = Extract<Part, { type: 'reasoning' | 'tool' }>;
 
@@ -27,7 +27,8 @@ export type AssistantActivityKind =
   | 'questions'
   | 'skills'
   | 'actions'
-  | 'tools';
+  | 'tools'
+  | 'changes';
 
 const ACTIVITY_KIND_ORDER: readonly AssistantActivityKind[] = [
   'files',
@@ -40,10 +41,12 @@ const ACTIVITY_KIND_ORDER: readonly AssistantActivityKind[] = [
   'skills',
   'actions',
   'tools',
+  'changes',
 ];
 function getActivityKind(part: AssistantActivityPart): AssistantActivityKind {
   if (part.type === 'reasoning') return 'reasoning';
   if (part.tool === 'automatic_action') return 'actions';
+  if (isStepFilesTool(part.tool)) return isFileEditPart(part) ? 'edits' : 'changes';
 
   switch (getToolKind(part.tool)) {
     case 'read':
@@ -93,6 +96,8 @@ function formatActivityCount(kind: AssistantActivityKind, count: number) {
       return formatCount(count, 'tool call');
     case 'actions':
       return formatCount(count, 'action');
+    case 'changes':
+      return formatCount(count, 'other change');
   }
 }
 
@@ -100,6 +105,11 @@ export function isAssistantActivityPart(part: Part): part is AssistantActivityPa
   if (part.type === 'reasoning') return true;
   if (part.type !== 'tool') return false;
   return !['question', 'task'].includes(getToolKind(part.tool));
+}
+
+/** Files that changed during a shell step without the command naming them. */
+export function isUnmatchedStepFilesPart(part: Part): boolean {
+  return part.type === 'tool' && isStepFilesTool(part.tool) && !isFileEditPart(part);
 }
 
 export function getAssistantActivityPartKey(
@@ -117,25 +127,31 @@ export function isAssistantActivityPartRunning(part: AssistantActivityPart) {
   return part.state.status === 'pending' || part.state.status === 'running';
 }
 
-export function isAssistantActiveInlineToolPart(part: AssistantActivityPart) {
+/**
+ * Running tools that render in their own row instead of the active tray. With `groupActiveEdits`,
+ * patches use the tray like any other tool; only a tool whose name has not arrived stays inline,
+ * because it can still turn out to be a question or subagent.
+ */
+export function isAssistantActiveInlineToolPart(
+  part: AssistantActivityPart,
+  groupActiveEdits = false
+) {
   if (part.type !== 'tool' || !isAssistantActivityPartRunning(part)) return false;
+  if (!part.tool.trim()) return true;
+  if (groupActiveEdits) return false;
   const title = 'title' in part.state ? part.state.title : undefined;
-  return (
-    !part.tool.trim() ||
-    isApplyPatchTool(part.tool) ||
-    (title !== undefined && isApplyPatchTool(title))
-  );
+  return isApplyPatchTool(part.tool) || (title !== undefined && isApplyPatchTool(title));
 }
 
 export function shouldCompactAssistantActivityPart(
   part: AssistantActivityPart,
-  options: { keepEditInline: boolean; keepReasoningInline: boolean }
+  options: { keepEditInline: boolean; keepReasoningInline: boolean; groupActiveEdits?: boolean }
 ) {
   if (part.type === 'tool' && isPermissionRejectedToolError(part.state)) return false;
   if (
     part.type === 'tool' &&
     isAssistantActivityPartRunning(part) &&
-    isAssistantActiveInlineToolPart(part)
+    isAssistantActiveInlineToolPart(part, options.groupActiveEdits)
   ) {
     return false;
   }
@@ -301,9 +317,14 @@ export function getAssistantActivityCountItems(parts: readonly AssistantActivity
       kind === 'edits' && part.type === 'tool'
         ? getToolFileChanges(part.tool, part.state).filter((change) => !change.isSummary).length ||
           1
-        : 1;
+        : kind === 'changes' && part.type === 'tool'
+          ? (getStepFileChanges(part.tool, part.state)?.otherCount ?? 0)
+          : 1;
     counts.set(kind, (counts.get(kind) || 0) + count);
   }
+  // Steps share a workspace with other work, so their unexplained changes overlap and repeat.
+  // Count them only when nothing else describes the group.
+  if (counts.size > 1) counts.delete('changes');
 
   return ACTIVITY_KIND_ORDER.flatMap((kind) => {
     const count = counts.get(kind);

@@ -29,6 +29,7 @@ export function readExtensionConfigState(
   return {
     showFileDiffs: config.get<boolean>('chat.showFileDiffs', false),
     expandThinking: config.get<boolean>('chat.expandThinking', false),
+    groupActiveEdits: config.get<boolean>('chat.groupActiveEdits', false),
     showChangedFiles: config.get<boolean>('chat.showChangedFiles', false),
     showTurnTimer: config.get<boolean>('chat.showTurnTimer', true),
     groupComposerBlocks: config.get<boolean>('chat.tabbedPanels', true),

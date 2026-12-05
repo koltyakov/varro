@@ -39,7 +39,9 @@ import {
   onBeforeMessageListScrollToBottom,
   onBeforeShowThinkingPreferenceChange,
   onBeforeShowFileDiffsPreferenceChange,
+  onBeforeGroupActiveEditsPreferenceChange,
   expandThinking,
+  groupActiveEdits,
   showModelPicker,
   showThinking,
   showFileDiffs,
@@ -51,6 +53,7 @@ import {
   isAssistantActivityPart,
   isAssistantActivityPartRunning,
   isAssistantEditActivityPart,
+  isUnmatchedStepFilesPart,
   preserveAssistantActivityGroupKeys,
   shouldCompactAssistantActivityPart,
   type AssistantActivityGroupInfo,
@@ -1366,7 +1369,8 @@ export function MessageList() {
   // Thinking hands off only to an edit the transcript renders, so scan the same collapsed parts.
   const scanVisibleRunningInlineFileEdit = (
     entries: readonly MessageEntry[],
-    initialSignature: string | null
+    initialSignature: string | null,
+    keepEditInline: boolean
   ) => {
     const collapsed = collapseLeadingFileEventsInOrder(entries, initialSignature);
     return {
@@ -1379,8 +1383,9 @@ export function MessageList() {
             !isPendingEditAwaitingMerge(parts, index) &&
             isAssistantEditActivityPart(part) &&
             !shouldCompactAssistantActivityPart(part, {
-              keepEditInline: true,
+              keepEditInline,
               keepReasoningInline: false,
+              groupActiveEdits: !keepEditInline,
             })
         )
       ),
@@ -1391,17 +1396,26 @@ export function MessageList() {
     ReturnType<typeof scanVisibleRunningInlineFileEdit>
   >((segment, previous) =>
     createMemo(() =>
-      scanVisibleRunningInlineFileEdit(segment.entries(), previous?.().trailingSignature ?? null)
+      scanVisibleRunningInlineFileEdit(
+        segment.entries(),
+        previous?.().trailingSignature ?? null,
+        !groupActiveEdits()
+      )
     )
   );
   const visibleRunningInlineFileEdit = createMemo(() => {
     messageStructureVersion();
     const history = historyVisibleRunningInlineFileEdit.map((scan) => scan());
     const tail = liveTailMessages();
+    const keepEditInline = !groupActiveEdits();
     return untrack(
       () =>
         history.some((scan) => scan.running) ||
-        scanVisibleRunningInlineFileEdit(tail, history.at(-1)?.trailingSignature ?? null).running
+        scanVisibleRunningInlineFileEdit(
+          tail,
+          history.at(-1)?.trailingSignature ?? null,
+          keepEditInline
+        ).running
     );
   });
   const committedTextBlockKey = createMemo(() => {
@@ -5761,6 +5775,10 @@ export function MessageList() {
     if (loadingHeight <= 0.5) return;
     setTransferredLoadingRowSessionId(sessionId);
     setAppendBottomReserve((current) => current + loadingHeight);
+    // Callers scroll next, and reserve reconciliation reads the committed reserve and layout.
+    // Publish the collapse and its replacement space together, or reconciliation drops the
+    // transferred height and the collapsed slot clamps the viewport backward.
+    flush();
   }
 
   function startActivityExitSummarySettle(anchor: ActivityExitSummaryAnchor) {
@@ -5897,6 +5915,48 @@ export function MessageList() {
     if (activityExitSummarySettleRafId) cancelAnimationFrame(activityExitSummarySettleRafId);
     activityExitSummarySettleRafId = 0;
     activityExitSummarySettleFrames = 0;
+  }
+
+  /** Height that leaves the flow when these assistant flow items unmount, including spacing. */
+  function measureFlowItemCollapse(disappearingElements: ReadonlySet<HTMLElement>) {
+    const elementsByFlow = new Map<HTMLElement, Set<HTMLElement>>();
+    for (const element of disappearingElements) {
+      const flow = element.parentElement;
+      if (!flow) continue;
+      const elements = elementsByFlow.get(flow);
+      if (elements) elements.add(element);
+      else elementsByFlow.set(flow, new Set([element]));
+    }
+    let collapseHeight = 0;
+    for (const [flow, elements] of elementsByFlow) {
+      const visibleChildren = [...flow.children].filter(
+        (element): element is HTMLElement =>
+          element instanceof HTMLElement && element.getClientRects().length > 0
+      );
+      const disappearingChildren = visibleChildren.filter((element) => elements.has(element));
+      collapseHeight += disappearingChildren.reduce(
+        (total, element) => total + element.getBoundingClientRect().height,
+        0
+      );
+      const survivingChildren = visibleChildren.filter((element) => !elements.has(element));
+      const gap = Number.parseFloat(getComputedStyle(flow).rowGap) || 0;
+      collapseHeight +=
+        getAssistantFlowSpacingForElements(visibleChildren, gap) -
+        getAssistantFlowSpacingForElements(survivingChildren, gap);
+      if (
+        survivingChildren.length === 0 &&
+        disappearingChildren.length === visibleChildren.length
+      ) {
+        const row = flow.closest<HTMLElement>('.interactive-item-container');
+        if (row) {
+          collapseHeight += Math.max(
+            0,
+            row.getBoundingClientRect().height - flow.getBoundingClientRect().height
+          );
+        }
+      }
+    }
+    return collapseHeight;
   }
 
   function reserveBottomCollapseSpace(
@@ -8537,46 +8597,11 @@ export function MessageList() {
       if (prompt?.getClientRects().length) disappearingElements.add(prompt);
     }
 
-    const elementsByFlow = new Map<HTMLElement, Set<HTMLElement>>();
-    for (const element of disappearingElements) {
-      const flow = element.parentElement;
-      if (!flow) continue;
-      const elements = elementsByFlow.get(flow);
-      if (elements) elements.add(element);
-      else elementsByFlow.set(flow, new Set([element]));
-    }
-    let collapseHeight = 0;
-    for (const [flow, elements] of elementsByFlow) {
-      const visibleChildren = [...flow.children].filter(
-        (element): element is HTMLElement =>
-          element instanceof HTMLElement && element.getClientRects().length > 0
-      );
-      const disappearingChildren = visibleChildren.filter((element) => elements.has(element));
-      collapseHeight += disappearingChildren.reduce(
-        (total, element) => total + element.getBoundingClientRect().height,
-        0
-      );
-      const survivingChildren = visibleChildren.filter((element) => !elements.has(element));
-      const gap = Number.parseFloat(getComputedStyle(flow).rowGap) || 0;
-      collapseHeight +=
-        getAssistantFlowSpacingForElements(visibleChildren, gap) -
-        getAssistantFlowSpacingForElements(survivingChildren, gap);
-      if (
-        survivingChildren.length === 0 &&
-        disappearingChildren.length === visibleChildren.length
-      ) {
-        const row = flow.closest<HTMLElement>('.interactive-item-container');
-        if (row) {
-          collapseHeight += Math.max(
-            0,
-            row.getBoundingClientRect().height - flow.getBoundingClientRect().height
-          );
-        }
-      }
-    }
-    reserveBottomCollapseSpace(collapseHeight, permissionRemovalBottomTarget.scrollTop, {
-      captureSummary: false,
-    });
+    reserveBottomCollapseSpace(
+      measureFlowItemCollapse(disappearingElements),
+      permissionRemovalBottomTarget.scrollTop,
+      { captureSummary: false }
+    );
 
     (() => {
       for (const part of removedParts) {
@@ -8584,8 +8609,9 @@ export function MessageList() {
           !isAssistantActivityPartRunning(part) ||
           !activeToolActivityMessageIds().has(part.messageID) ||
           !shouldCompactAssistantActivityPart(part, {
-            keepEditInline: keepInlineActivityMessageIds().has(part.messageID),
+            keepEditInline: inlineEditMessageIds().has(part.messageID),
             keepReasoningInline: inlineThinkingMessageIds().has(part.messageID),
+            groupActiveEdits: groupActiveEdits(),
           }) ||
           getQuestionRequestForTool(part)
         ) {
@@ -9990,9 +10016,91 @@ export function MessageList() {
       : retained;
   });
   const keepInlineActivityMessageIds = createMemo(() => inlineActivityRetention().messageIds);
+  const noInlineActivityMessageIds: ReadonlySet<string> = new Set();
+  // `chat.groupActiveEdits` sends finished edits straight to Explored instead of retaining them.
+  const inlineEditMessageIds = createMemo(() =>
+    groupActiveEdits() ? noInlineActivityMessageIds : keepInlineActivityMessageIds()
+  );
+  // Toggling `chat.groupActiveEdits` moves every retained edit between its own row and Explored.
+  // Capture geometry at the mutation boundary, as preview toggles do, so the reader stays put.
+  let groupActiveEditsLayoutAnchor: VisibleScrollAnchor | null = null;
+  onCleanup(
+    onBeforeGroupActiveEditsPreferenceChange((grouped) => {
+      groupActiveEditsLayoutAnchor = null;
+      if (!containerRef?.isConnected) return;
+      if (!autoScroll()) {
+        groupActiveEditsLayoutAnchor =
+          captureExactPaintedVisibleScrollAnchor(0, false, true) ??
+          captureDetachedVisibleScrollAnchor(containerRef.scrollTop);
+        return;
+      }
+      if (!grouped) return;
+      const viewportTop = containerRef.getBoundingClientRect().top;
+      const retained = keepInlineActivityMessageIds();
+      const disappearing = new Set<HTMLElement>();
+      for (const message of messages()) {
+        if (!retained.has(message.info.id)) continue;
+        const edits = message.parts.filter(
+          (part): part is AssistantActivityPart =>
+            isAssistantActivityPart(part) &&
+            isAssistantEditActivityPart(part) &&
+            shouldShowAssistantPartInline(part)
+        );
+        if (edits.length === 0) continue;
+        // Prompts keep their edit inline. Reserve nothing rather than a stack that survives.
+        if (
+          edits.some(
+            (part) =>
+              part.type === 'tool' &&
+              (getQuestionRequestForTool(part) || getPermissionMatchForTool(part))
+          )
+        )
+          continue;
+        const editKeys = new Set(edits.map((part) => `part:${part.id}`));
+        const row = containerRef.querySelector<HTMLElement>(
+          `[data-msg-id="${CSS.escape(message.info.id)}"]`
+        );
+        for (const element of row?.querySelectorAll<HTMLElement>('[data-assistant-render-key]') ??
+          []) {
+          const key = element.dataset.assistantRenderKey ?? '';
+          if (!key.startsWith('file-edit-stack:') && !editKeys.has(key)) continue;
+          // Removal above the viewport cannot clamp a bottom-pinned transcript backward.
+          if (element.getBoundingClientRect().bottom <= viewportTop) continue;
+          if (element.getClientRects().length) disappearing.add(element);
+        }
+        // A running edit was already painted, so it takes the tray now instead of after collection.
+        if (!activeToolActivityMessageIds().has(message.info.id)) continue;
+        for (const part of edits) {
+          if (!isAssistantActivityPartRunning(part)) continue;
+          claimAssistantItemReveal(part.messageID, `active-activity:${part.id}`);
+          presentation.showActivity(getAssistantActivityPartKey(part));
+        }
+      }
+      reserveBottomCollapseSpace(measureFlowItemCollapse(disappearing), containerRef.scrollTop, {
+        captureSummary: false,
+      });
+    })
+  );
+  // Offscreen retained rows change height too. Mounted rows report their own resize, so
+  // invalidate only placeholders, once per toggle.
+  createEffect(groupActiveEdits, (grouped, previous) => {
+    if (previous === undefined || previous === grouped) return;
+    const anchor = groupActiveEditsLayoutAnchor;
+    groupActiveEditsLayoutAnchor = null;
+    const offscreenMessageIds = [...untrack(keepInlineActivityMessageIds)].filter((messageId) => {
+      const row = mountedMessageRows.get(messageId);
+      return !row?.isConnected || row.classList.contains('interactive-item-virtual-placeholder');
+    });
+    if (offscreenMessageIds.length === 0) return;
+    scheduleChangedLayoutRowMeasurements(
+      new Map(offscreenMessageIds.map((messageId) => [messageId, String(previous)])),
+      new Map(offscreenMessageIds.map((messageId) => [messageId, String(grouped)])),
+      anchor
+    );
+  });
   // Thoughts follow the same rule as file edits: whatever ran while this chat was open stays in place
   // through later prompts, and folds into Explored when the chat is reopened.
-  const noThinkingMessageIds: ReadonlySet<string> = new Set();
+  const noThinkingMessageIds = noInlineActivityMessageIds;
   const inlineThinkingMessageIds = createMemo(() =>
     expandThinking() ? keepInlineActivityMessageIds() : noThinkingMessageIds
   );
@@ -10262,18 +10370,19 @@ export function MessageList() {
       shouldCompactAssistantActivityPart(part, {
         keepEditInline: keepEditInlineMessageIds().has(part.messageID),
         keepReasoningInline: keepReasoningInlineMessageIds().has(part.messageID),
+        groupActiveEdits: groupActiveEdits(),
       }) &&
       (part.type !== 'tool' ||
         (!getQuestionRequestForTool(part) && !getPermissionMatchForTool(part)));
   const canCompactActivityPart = createCanCompactActivityPart(
-    keepInlineActivityMessageIds,
+    inlineEditMessageIds,
     inlineThinkingMessageIds
   );
   const historySegmentActivity = mapHistorySegments((segment, index) => ({
     ...historySegmentPresentation[index]!,
     activeMessageIds: segment.restrictMessages(activeActivityMessageIds),
     canCompact: createCanCompactActivityPart(
-      segment.restrictMessages(keepInlineActivityMessageIds),
+      segment.restrictMessages(inlineEditMessageIds),
       segment.restrictMessages(inlineThinkingMessageIds)
     ),
   }));
@@ -10472,6 +10581,26 @@ export function MessageList() {
     document.removeEventListener('visibilitychange', onVisibilityChange);
     motionQuery?.removeEventListener?.('change', onMotionChange);
   });
+  // Edits that already finished inline when `chat.groupActiveEdits` turns on were seen in full, so
+  // they join Explored at once. Edits that finish later still preview like any other activity.
+  const noSettledEditPartKeys: ReadonlySet<string> = new Set();
+  const settledEditPartKeys = createMemo<ReadonlySet<string>>(() => {
+    if (!groupActiveEdits()) return noSettledEditPartKeys;
+    return untrack(() => {
+      const keys = new Set<string>();
+      for (const message of presentationMessages()) {
+        for (const part of message.parts) {
+          if (
+            isAssistantActivityPart(part) &&
+            isAssistantEditActivityPart(part) &&
+            !isAssistantActivityPartRunning(part)
+          )
+            keys.add(getPresentationPartKey(part));
+        }
+      }
+      return keys;
+    });
+  });
   const presentationSource = createMemo(() => {
     if (state.messagesLoading) {
       return null;
@@ -10481,6 +10610,7 @@ export function MessageList() {
     const entries = presentationMessages();
     const items: PresentationItem[] = [];
     const expandedActivityKeys = expandedPresentationActivityKeys();
+    const settledEditKeys = settledEditPartKeys();
     for (const message of entries) {
       for (const part of message.parts) {
         const key = getPresentationPartKey(part);
@@ -10488,6 +10618,9 @@ export function MessageList() {
           const text =
             part.id === state.streamingPartId ? state.streamingText || part.text : part.text;
           items.push({ key, partId: part.id, kind: 'text', text });
+        } else if (isUnmatchedStepFilesPart(part)) {
+          // Unexplained step changes group quietly; they never take a preview slot.
+          continue;
         } else if (isAssistantActivityPart(part) && canCompactActivityPart(part)) {
           items.push({
             key,
@@ -10495,6 +10628,7 @@ export function MessageList() {
             kind: 'activity',
             running: isAssistantActivityPartRunning(part),
             animateExit: part.type === 'reasoning',
+            settled: settledEditKeys.has(key),
             startedAt:
               part.type === 'tool' && part.state.status === 'running'
                 ? part.state.time.start

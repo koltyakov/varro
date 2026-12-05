@@ -1073,6 +1073,7 @@ export type InitialWebviewState = {
   remoteExtensionHost?: boolean;
   showFileDiffs?: boolean;
   expandThinking?: boolean;
+  groupActiveEdits?: boolean;
   showChangedFiles?: boolean;
   showTurnTimer?: boolean;
   groupComposerBlocks?: boolean;

@@ -448,6 +448,14 @@ the shared invariants below remain true.
   open block holds its last painted height while its details reload.
   `reasoning-follow.spec.ts` covers opening, growth, native wheel handoff, width reflow, history
   refreshes, automatic expansion, virtual remounts, and the next prompt.
+- `chat.groupActiveEdits` opts file edits out of that retention. Running edits, patches included,
+  use the active tray like any other tool and render there as compact rows. Toggling the setting is a
+  layout mutation: capture a detached anchor before publishing, invalidate retained offscreen rows
+  once, reserve inline edit rows leaving a bottom-pinned viewport, and promote running edits into the
+  tray so they never vanish for a collection interval. Edits that finished before it was enabled group
+  without a preview. `group-active-edits.spec.ts` checks every frame for each backend's edit shape
+  (claude-agent `edit`/`write`, v2 `patch`, v1 `apply_patch`) with the setting off, on, and toggled
+  mid-turn; `VARRO_GROUP_EDITS_MATRIX=1` adds preview and thinking combinations.
 - A structural anchor correction is allowed during a slow user gesture. It preserves the result of
   that gesture; it does not replace it. An intervening user-owned movement epoch cancels the queued
   correction.
@@ -767,6 +775,10 @@ Direct input acquires ownership only when it can affect the transcript:
   running parts must not affect the current turn's loading indicator. The slot may also remain
   invisibly reserved while streaming text or retained previews replace its label. Debounce
   label reappearance and reserve release so short transitions do not collapse and regrow the bottom.
+  Transferring the hidden slot into the append reserve flushes the collapse and the added reserve
+  together. Reserve reconciliation reads committed values, so a deferred write let it drop the
+  transferred height and clamp a short transcript back by the slot's 24 px when a tray handed off to
+  an edit card with previews enabled.
 - V2 background shell work keeps that slot in a Background process card after a terminal assistant response. A completed
   tool call only confirms that the process was launched. Suppress Worked until the process finishes
   and the resumed response settles; preserve the card while the new assistant message is being loaded.
@@ -1615,7 +1627,7 @@ Also run the suites that own the changed contract:
 | Width batching or mount bounds | `src/webview/perf/message-list-virtualization.perf.test.ts`, `e2e/tests/performance.spec.ts` |
 | Diff, sticky, width, and pagination interaction | `e2e/tests/scroll-diff-preview.spec.ts` |
 | Thinking or disclosure visibility | `e2e/tests/settings.spec.ts` |
-| Activity tray lifecycle or reserves | `e2e/tests/layout.spec.ts`, `e2e/tests/scroll-streaming.spec.ts`, `e2e/tests/scroll-auto-scroll.spec.ts` |
+| Activity tray lifecycle or reserves | `e2e/tests/layout.spec.ts`, `e2e/tests/scroll-streaming.spec.ts`, `e2e/tests/scroll-auto-scroll.spec.ts`, `e2e/tests/group-active-edits.spec.ts` |
 | Placeholder/range coverage | `e2e/tests/scroll-viewport-coverage.spec.ts` |
 
 Tool-card rendering tests are supporting coverage only. They do not replace activity entrance, exit,

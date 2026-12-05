@@ -258,6 +258,19 @@ export function projectV2Event(value: unknown, context: V2MessageContext = {}): 
       model: model ? { ...model, modelID: model.id } : undefined,
       executionContinues: true,
     });
+    const stepFiles =
+      event.type !== 'session.step.started' && isString(data.assistantMessageID)
+        ? context.takeStepFiles?.(data.assistantMessageID)
+        : null;
+    // The step's files belong to its message, before anything settles that message.
+    if (stepFiles)
+      events.unshift({
+        ...base,
+        id: `${String(event.id)}:step-files`,
+        seq: undefined,
+        type: 'message.part.updated',
+        properties: { part: stepFiles, timestamp: event.created },
+      });
     if (event.type === 'session.step.ended' && context.backgroundPending)
       return [
         ...events,

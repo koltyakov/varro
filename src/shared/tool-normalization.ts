@@ -10,6 +10,12 @@ export type ToolKind =
   | 'skill'
   | 'tools';
 
+/**
+ * Varro's own name for the files that OpenCode recorded as changed during a step that ran a shell
+ * command. No tool call has this name: the host adds one such part to the step.
+ */
+export const STEP_FILES_TOOL = 'varro_step_files';
+
 const TERMINAL_TOOL_NAMES = new Set(['bash', 'shell', 'terminal', 'exec', 'command']);
 const SEARCH_TOOL_NAMES = new Set(['grep', 'glob', 'codesearch', 'websearch', 'search']);
 const READ_TOOL_NAMES = new Set(['read', 'file_read']);
@@ -72,6 +78,10 @@ export function getToolKind(toolName: string): ToolKind {
   if (normalized === 'skill') return 'skill';
   if (normalized === 'webfetch' || normalized.includes('browser')) return 'web';
   return 'tools';
+}
+
+export function isStepFilesTool(toolName: string): boolean {
+  return toolName === STEP_FILES_TOOL;
 }
 
 export function isApplyPatchTool(toolName: string): boolean {

@@ -22,6 +22,7 @@ const {
   syncSessionMarkersForWorkspace,
   setShowFileDiffs,
   setExpandThinking,
+  setGroupActiveEdits,
   setShowChangedFiles,
   setShowTurnTimer,
   setGroupComposerBlocks,
@@ -47,6 +48,7 @@ const {
   syncSessionMarkersForWorkspace: vi.fn(),
   setShowFileDiffs: vi.fn(),
   setExpandThinking: vi.fn(),
+  setGroupActiveEdits: vi.fn(),
   setShowChangedFiles: vi.fn(),
   setShowTurnTimer: vi.fn(),
   setGroupComposerBlocks: vi.fn(),
@@ -79,6 +81,7 @@ vi.mock(import('../lib/state'), async (importOriginal) => {
     syncSessionMarkersForWorkspace,
     setShowFileDiffs,
     setExpandThinking,
+    setGroupActiveEdits,
     setShowChangedFiles,
     setShowTurnTimer,
     setGroupComposerBlocks,
@@ -764,6 +767,7 @@ describe('mount bridge helpers', () => {
       payload: {
         showFileDiffs: true,
         expandThinking: true,
+        groupActiveEdits: true,
         showChangedFiles: true,
         showTurnTimer: true,
         groupComposerBlocks: true,
@@ -793,6 +797,7 @@ describe('mount bridge helpers', () => {
     expect(state.remoteImages).toBe('ask');
     expect(setShowFileDiffs).toHaveBeenCalledWith(true);
     expect(setExpandThinking).toHaveBeenCalledWith(true);
+    expect(setGroupActiveEdits).toHaveBeenCalledWith(true);
     expect(setShowChangedFiles).toHaveBeenCalledWith(true);
     expect(setShowTurnTimer).toHaveBeenCalledWith(true);
     expect(setGroupComposerBlocks).toHaveBeenCalledWith(true);

@@ -1,7 +1,8 @@
 import { asRecord, isString, type UnknownRecord } from '../shared/type-utils';
 import { getToolFileChanges } from '../shared/tool-file-change';
 import type { ToolState } from '../shared/opencode-types';
-import { getToolKind } from '../shared/tool-normalization';
+import { getToolKind, isStepFilesTool } from '../shared/tool-normalization';
+import { projectStepFilesSummary } from './step-files-summary';
 import { getSearchResultCount } from '../shared/tool-summary';
 import { isChatAnnotationFilename, readChatAnnotation } from '../shared/chat-annotation';
 import { readPastedTextDataUrl } from '../shared/pasted-text';
@@ -60,6 +61,11 @@ export function projectDeferredPart<T extends UnknownRecord>(
     };
   }
   const state = asRecord(part.state);
+  if (part.type === 'tool' && isString(part.tool) && isStepFilesTool(part.tool))
+    // SAFETY: The summary keeps every field of the part and only replaces its file details.
+    return projectStepFilesSummary(part, deferredPartPath(part, directory)) as T & {
+      deferred?: string;
+    };
   if (part.type === 'tool' && state) {
     const kind = getToolKind(String(part.tool));
     // These tools feed visible answer/todo summaries rather than collapsed detail bodies.

@@ -1070,6 +1070,17 @@ Hold `Alt` or `Option` while viewing a sufficiently long final answer to reveal 
 
 Editable user messages expose an edit action. Sending the replacement removes that user message and the later conversation history before resending, but it does not restore files changed in the workspace. Use session `/undo` or `/revert` when you need OpenCode's revert workflow instead.
 
+### Shell Edits In Claude Agent Chats
+
+Claude Code (the `claude-agent` provider) often edits files with shell commands, such as Python scripts or `sed`, rather than edit tools. For these OpenCode v2 steps, Varro shows the files OpenCode recorded as changed during the step below its command, in the same rows as edit-tool changes:
+
+- **Edited rows** list the files a command names, by absolute path or relative to its working folder, including after a simple `cd`. Their line counts and diffs come from OpenCode's snapshots before and after the step, and follow `Varro: Show File Diffs` like other edits.
+- **N other files changed during this step** groups the remaining recorded files in a closed, muted row. OpenCode records every change in the checkout while a step runs, whoever made it, so these can come from another chat, a background process, or you. A script that builds its paths, rather than naming them, also lands here.
+
+Naming a file is not proof that the command changed it: a command that only reads a file that another chat edited at the same time still lists it as edited. Completed steps fold these rows into `Explored`, which counts named files as edits and leaves the other files out unless they are all the group contains.
+
+The snapshots must be on this machine. With a remote or attach-only server, the rows show file names without line counts or diffs. Steps from other providers, OpenCode v1 chats, and steps without a shell command are unchanged.
+
 ### Changed-Files Panel
 
 Turn on `varro.chat.showChangedFiles` to list the files a chat changed above the chat input. Each file appears once, however many steps or subagents changed it. The panel chooses its source per chat:
@@ -1156,6 +1167,7 @@ Chat:
 - `varro.chat.autoAttachProblems` - include VS Code Problems context in chat; defaults to `false`
 - `varro.chat.showFileDiffs` - show line-by-line edits in file-change tool cards; defaults to `false`
 - `varro.chat.expandThinking` - keep each thought in its own row and expand it after two seconds of active reasoning. Expanded thoughts stay open when they finish unless you close them. Like file edits, thoughts stay in place through later prompts and move to `Explored` when you reopen the chat. Defaults to `false`
+- `varro.chat.groupActiveEdits` - treat file edits in the running turn like other tool calls: a running edit or patch shows in the active tool row, then joins `Explored` when it finishes, instead of keeping its own row until you reopen the chat. Turning it on mid-turn groups finished edits immediately. Defaults to `false`
 - `varro.chat.remoteImages` - `off`, `ask`, or `on` for HTTPS Markdown image previews; user settings only; defaults to `ask`
 - `varro.chat.showChangedFiles` - show the [changed-files panel](#changed-files-panel) above the chat input; defaults to `false`
 - `varro.chat.tabbedPanels` - show the queue, goal, todos, background services, and changed-files panels above the chat input as tabs, one at a time; tabs appear only when at least three panels are shown; defaults to `true`
