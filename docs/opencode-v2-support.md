@@ -25,7 +25,7 @@ update does not block later deletion. Cancelled updates check their signal befor
 reading, and before replacing the annotation file, so cancellation while queued or preparing a write
 does not commit that update.
 
-`npm run test:compatibility:adapters` installs published binaries into isolated directories and tests the production adapters. The current tested versions are v1 `1.19.6` and v2 `2.4.4`, alongside the v1 `1.16.0` and v2 `2.0.6` support floors. Release-specific results are recorded below. The checks cover managed startup, credential recovery in a second window, restart, multi-window recovery after process exit, bootstrap, workspace path encoding, v2 configuration precedence and global reload, session updates, deterministic streamed model responses, actual fixture-only tool execution, message pagination, tail editing, helper generation, fork/revert, deletion, and native v2 permissions/forms. The generated report is `artifacts/opencode-adapters/verified.json`.
+`npm run test:compatibility:adapters` installs published binaries into isolated directories and tests the production adapters. The current tested versions are v1 `1.19.6` and v2 `2.4.5`, alongside the v1 `1.16.0` and v2 `2.0.6` support floors. Release-specific results are recorded below. The checks cover managed startup, credential recovery in a second window, restart, multi-window recovery after process exit, bootstrap, workspace path encoding, v2 configuration precedence and global reload, session updates, deterministic streamed model responses, actual fixture-only tool execution, message pagination, tail editing, helper generation, fork/revert, deletion, and native v2 permissions/forms. The generated report is `artifacts/opencode-adapters/verified.json`.
 
 Fresh VS Code sandbox windows passed `v2-first-run` and the existing `healthy-first-run` scenario. These editor checks verify activation, ownership, health, and event-stream connection. `test:compatibility:ui` additionally exercises the actual composer, successful replies, pre-turn failures, HTTP 401 handling, recovery through a working provider, and reopening history. Full visual streaming performance remains a separate verification task.
 
@@ -225,6 +225,38 @@ which still requires v2.0.20.
 The macOS ARM64 run passed all 164 applicable checks with no recovered server
 processes. Logs are in `artifacts/opencode-2.0.6-floor-adapters.log` and
 `artifacts/opencode-2.0.6-global-config-reload.log`.
+
+### 2.4.5 compatibility review
+
+With the experimental `full_codemode` flag enabled, OpenCode emits
+`session.tool.durable` when it saves the data needed to resume a tool call.
+Varro counts the event in the session sequence without changing the tool row.
+Running-tool history also omits the server's resume data. A unit test covers
+the event projection; the published-server matrix did not exercise it live.
+
+History can now return text before its matching stream event arrives. Varro
+tracks how much of the displayed part the stream has delivered, so late deltas
+don't duplicate the history text and later repetitions still append.
+
+The saved upstream diff compares `5b84793fac` with `612bedeb75` and includes
+commits after the v2.4.5 tag (`891bb1ba27`). A separate comparison against the
+tagged OpenAPI verified the HTTP changes below. All 162 existing paths remain.
+Four experimental routes add machine-file access and the option to run an
+automation immediately. Creating a permission
+request with an already-pending ID now returns HTTP 409; replying is unchanged.
+The v1 SDK remains at `1.19.6`, and neither support floor changed.
+
+The published-server matrix passed 162 checks, failed four, and skipped 66.
+All 56 applicable checks passed on v2.4.5 and all 49 passed on v2.0.6.
+On v1.16.0, editor reload and second-window attachment failed. On v1.19.6,
+inherited attachment failed and the fixture did not observe a completed `read`
+tool call. All three startup cases passed on focused reruns. The tool case
+also passed when rerun with its session-creation and streaming prerequisites.
+The full matrix was not rerun. The matrix log is `artifacts/opencode-2.4.5-adapters.log`.
+The focused reruns are in `artifacts/opencode-2.4.5-v1.16.0-recheck.log`,
+`artifacts/opencode-2.4.5-v1.19.6-recheck.log`, and
+`artifacts/opencode-2.4.5-v1.19.6-tool-recheck.log`. The last log includes the
+tool case's prerequisites.
 
 ### 2.4.4 compatibility review
 

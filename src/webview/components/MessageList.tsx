@@ -6356,7 +6356,7 @@ export function MessageList() {
     ) {
       reattachedBottom = null;
     }
-    const smooth =
+    const followsGrowth =
       !reattachedBottom &&
       !options?.immediate &&
       !document.hidden &&
@@ -6369,7 +6369,6 @@ export function MessageList() {
       ) &&
       currentBottom > lastAutoScrolledBottomScrollTop + 1 &&
       !userScrollRecentlyActive() &&
-      !reducedMotion() &&
       autoScroll() &&
       !editingMessage() &&
       !diffFocusPauseActive &&
@@ -6377,13 +6376,20 @@ export function MessageList() {
       initialPositioningSessionId() !== state.activeSessionId &&
       !pendingInitialScrollSessionId &&
       !pendingInitialHistoryFillSessionId;
-    if (smooth && options?.elapsedMs === undefined) {
+    // Reduced motion skips the easing, not the frame boundary. Scrolling here would measure a
+    // reserve spacer that this update has not committed yet, then clamp back or overshoot.
+    const smooth = followsGrowth && !reducedMotion();
+    if (followsGrowth && options?.elapsedMs === undefined) {
       const sessionId = state.activeSessionId;
       if (sessionId) startFollowLoop(sessionId);
       return;
     }
 
-    if (!releasedOnReveal && options?.reconcileReserve !== false) reconcileAppendBottomReserve();
+    if (!releasedOnReveal && options?.reconcileReserve !== false) {
+      reconcileAppendBottomReserve();
+      // The whole jump lands in this frame, so the spacer must match the reconciled reserve first.
+      if (followsGrowth && !smooth) flush();
+    }
     const now = performance.now();
     const previousScrollTop = containerRef?.scrollTop ?? 0;
     suppressSyncScrollTop = true;
@@ -10516,7 +10522,10 @@ export function MessageList() {
       turn: turn.userMessageId,
       items,
       live: turn.hasWorked || !!state.streamingPartId,
-      keepRunningVisible: hasActivePermission() || hasActiveQuestion(),
+      // Grouping is final, so a tool grouped while hidden would stay missing after the view returns.
+      // Reduced motion drops pacing and rotation, not the running tool itself.
+      keepRunningVisible:
+        presentationHidden() || reducedMotion() || hasActivePermission() || hasActiveQuestion(),
       immediate:
         presentationHidden() ||
         reducedMotion() ||

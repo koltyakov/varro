@@ -39,7 +39,12 @@ describe('StreamingPresentation', () => {
   const beforeLastExit = vi.fn();
   const update = (
     items: PresentationItem[],
-    options: { scope?: string; immediate?: boolean; live?: boolean } = {}
+    options: {
+      scope?: string;
+      immediate?: boolean;
+      live?: boolean;
+      keepRunningVisible?: boolean;
+    } = {}
   ) => {
     queue.update({
       scope: options.scope ?? 'session',
@@ -47,6 +52,7 @@ describe('StreamingPresentation', () => {
       items,
       live: options.live ?? true,
       immediate: options.immediate ?? false,
+      keepRunningVisible: options.keepRunningVisible,
     });
   };
   beforeEach(() => {
@@ -744,6 +750,150 @@ describe('StreamingPresentation', () => {
     expect(queue.visibleActivity().has('message\u0000one')).toBe(true);
     expect(queue.textForPart(part())).toBe('Waiting for approval.');
     expect(queue.pending()).toBe(false);
+  });
+
+  describe('while the view is hidden', () => {
+    const hidden = { immediate: true, keepRunningVisible: true };
+
+    it('keeps running tools through hide and restore, then resumes rotation', async () => {
+      update([]);
+      flushSolid();
+      const [above, below, next] = [tool('above'), tool('below'), tool('next')];
+      const items = [above, text('Checking both runs.'), below, next];
+      update(items);
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(2_500);
+      flushSolid();
+      const visible = [...queue.visibleActivity()];
+      expect(visible).toEqual([above.key, below.key]);
+
+      beforeGroup.mockClear();
+      update(items, hidden);
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(10_000);
+      flushSolid();
+      expect([...queue.visibleActivity()]).toEqual(visible);
+      update(items);
+      flushSolid();
+      expect(queue.visibleActivity().has(above.key)).toBe(true);
+      expect(beforeGroup).not.toHaveBeenCalledWith(new Set(visible));
+
+      const seen = new Set<string>();
+      for (let step = 0; step < 40; step += 1) {
+        await vi.advanceTimersByTimeAsync(100);
+        flushSolid();
+        expect(queue.visibleActivity().size).toBe(2);
+        for (const key of queue.visibleActivity()) seen.add(key);
+      }
+      expect(seen).toEqual(new Set([above.key, below.key, next.key]));
+    });
+
+    it('groups a tool that completes and shows the next running tool', () => {
+      update([]);
+      flushSolid();
+      const [one, two] = [tool('one'), tool('two')];
+      update([one, two], hidden);
+      flushSolid();
+      expect([...queue.visibleActivity()]).toEqual([one.key]);
+      update([{ ...one, running: false, durationMs: 4_000 }, two], hidden);
+      flushSolid();
+      expect([...queue.visibleActivity()]).toEqual([two.key]);
+      expect(queue.retainedActivity().size).toBe(0);
+      expect(queue.hiddenParts().size).toBe(0);
+    });
+
+    it('still groups running tools on Stop and never brings them back', async () => {
+      update([]);
+      flushSolid();
+      const items = [tool('above'), text('Checking both runs.'), tool('below')];
+      update(items);
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(500);
+      flushSolid();
+      update(items, hidden);
+      flushSolid();
+      expect(queue.visibleActivity().size).toBe(2);
+      queue.flush();
+      flushSolid();
+      expect(queue.visibleActivity().size).toBe(0);
+      // The server can still report the tools as running until it acknowledges the abort.
+      for (const options of [hidden, {}]) {
+        update(items, options);
+        flushSolid();
+        await vi.advanceTimersByTimeAsync(5_000);
+        flushSolid();
+        expect(queue.visibleActivity().size).toBe(0);
+      }
+      expect(queue.pending()).toBe(false);
+    });
+  });
+
+  describe('with reduced motion', () => {
+    const reduced = { immediate: true, keepRunningVisible: true };
+
+    it('shows one running tool per segment until it finishes, without rotating', async () => {
+      update([], reduced);
+      flushSolid();
+      const [above, below, next] = [tool('above'), tool('below'), tool('next')];
+      const boundary = text('Checking both runs.');
+      update([above, boundary, below, next], reduced);
+      flushSolid();
+      for (let step = 0; step < 100; step += 1) {
+        expect([...queue.visibleActivity()]).toEqual([above.key, below.key]);
+        expect([...queue.hiddenParts()]).toEqual([next.key]);
+        await vi.advanceTimersByTimeAsync(100);
+        flushSolid();
+      }
+      update([above, boundary, { ...below, running: false, durationMs: 10_000 }, next], reduced);
+      flushSolid();
+      expect([...queue.visibleActivity()]).toEqual([above.key, next.key]);
+      expect(queue.retainedActivity().size).toBe(0);
+      expect(queue.exitingActivity().size).toBe(0);
+      expect(queue.hiddenParts().size).toBe(0);
+    });
+
+    it('stops rotation on the current tool when enabled and still shows the rotated-out one', async () => {
+      update([]);
+      flushSolid();
+      const [long, next] = [tool('long'), tool('next')];
+      update([long, next]);
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(3_200);
+      flushSolid();
+      expect([...queue.visibleActivity()]).toEqual([next.key]);
+      update([long, next], reduced);
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(5_000);
+      flushSolid();
+      expect([...queue.visibleActivity()]).toEqual([next.key]);
+      update([long, { ...next, running: false, durationMs: 8_000 }], reduced);
+      flushSolid();
+      expect([...queue.visibleActivity()]).toEqual([long.key]);
+    });
+
+    it('keeps an opened tool after it completes until it is closed or stopped', () => {
+      update([], reduced);
+      flushSolid();
+      const [one, two] = [tool('one'), tool('two')];
+      const completed = { ...one, running: false, durationMs: 4_000 };
+      update([one, two], reduced);
+      flushSolid();
+      queue.inspectActivity(one.key, true);
+      flushSolid();
+      update([completed, two], reduced);
+      flushSolid();
+      expect([...queue.retainedActivity()]).toEqual([one.key]);
+      queue.inspectActivity(one.key, false);
+      flushSolid();
+      expect(queue.retainedActivity().size).toBe(0);
+      expect([...queue.visibleActivity()]).toEqual([two.key]);
+
+      queue.inspectActivity(two.key, true);
+      flushSolid();
+      queue.flush();
+      flushSolid();
+      expect(queue.visibleActivity().size + queue.retainedActivity().size).toBe(0);
+    });
   });
 
   it('keeps the single slot occupied after its painted-frame callback', async () => {

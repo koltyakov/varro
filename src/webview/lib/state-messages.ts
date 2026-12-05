@@ -325,18 +325,51 @@ function getAssistantDialogPartSignature(part: Part | undefined): string | null 
   ]);
 }
 
-function mergePartUpdate(current: Part | undefined, incoming: Part): Part {
+// Only an ahead-of-stream history part carries this cursor. Replacing/removing the
+// part drops it; it isn't part of the wire format or a second copy of the text.
+const nextDeltaOffset = Symbol('nextDeltaOffset');
+type StreamingTextPart = Extract<Part, { type: 'text' | 'reasoning' }> & {
+  [nextDeltaOffset]?: number;
+};
+
+function mergePartUpdate(
+  current: Part | undefined,
+  incoming: Part,
+  history?: StreamingTextSnapshot
+): Part {
   if (!current || current.type !== incoming.type) return incoming;
   if (isStreamingTextPart(current) && isStreamingTextPart(incoming)) {
-    if (current.text.length <= incoming.text.length) return incoming;
-    if (!current.text.startsWith(incoming.text)) return incoming;
-
-    return { ...incoming, text: current.text };
+    return mergeTextPartUpdate(current, incoming, history);
   }
   if (current.type === 'tool' && incoming.type === 'tool') {
     return mergeToolPartUpdate(current, incoming);
   }
 
+  return incoming;
+}
+
+function mergeTextPartUpdate(
+  current: StreamingTextPart,
+  incoming: StreamingTextPart,
+  history: StreamingTextSnapshot | undefined
+): StreamingTextPart {
+  const visible = materializeStreamingTextInPart(current, history ?? null).text;
+  if (visible.length > incoming.text.length && visible.startsWith(incoming.text)) {
+    const retained = { ...incoming, text: visible };
+    if (current[nextDeltaOffset] !== undefined)
+      retained[nextDeltaOffset] = current[nextDeltaOffset];
+    return retained;
+  }
+  // Only a history read can overtake the event stream. An ordered full-part
+  // event establishes a new baseline for subsequent deltas.
+  if (
+    history !== undefined &&
+    incoming.time?.end === undefined &&
+    incoming.text.startsWith(visible)
+  ) {
+    const offset = current[nextDeltaOffset] ?? visible.length;
+    if (offset < incoming.text.length) return { ...incoming, [nextDeltaOffset]: offset };
+  }
   return incoming;
 }
 
@@ -429,6 +462,11 @@ export function applyMessagePartDelta(
       location && message.parts[location.partIdx]?.id === partId
         ? message.parts[location.partIdx]
         : message.parts.find((item) => item.id === partId);
+    const remaining =
+      existingPart && isStreamingTextPart(existingPart)
+        ? consumeHistoryOverlap(existingPart, delta)
+        : delta;
+    if (!remaining) return;
     const existingText =
       existingPart && (existingPart.type === 'text' || existingPart.type === 'reasoning')
         ? existingPart.text
@@ -444,10 +482,24 @@ export function applyMessagePartDelta(
           : fallbackPartType,
       partStartedAt: Date.now(),
       sessionId,
-      text: currentStreamingText + delta,
+      text: currentStreamingText + remaining,
     });
     streamingDeltaQueue.scheduleFlush();
   });
+}
+
+function consumeHistoryOverlap(part: StreamingTextPart, delta: string): string {
+  const offset = part[nextDeltaOffset];
+  if (offset === undefined) return delta;
+  const overlap = Math.min(delta.length, part.text.length - offset);
+  if (!part.text.startsWith(delta.slice(0, overlap), offset)) {
+    // No positional match: keep the entire event, even if it repeats the visible suffix.
+    delete part[nextDeltaOffset];
+    return delta;
+  }
+  if (offset + overlap === part.text.length) delete part[nextDeltaOffset];
+  else part[nextDeltaOffset] = offset + overlap;
+  return delta.slice(overlap);
 }
 
 export function finishMessageStreaming(messageId: string) {
@@ -883,7 +935,8 @@ function mergeMessageEntry(
   preserveLongerToolExecutionTimes(current, next);
   preserveCompletionState(current, next);
   preserveOptimisticImageFileParts(current, next, options?.preserveExtraParts);
-  if (!options?.preserveExtraParts || current.parts.length === 0) {
+  const openAssistant = next.info.role === 'assistant' && next.info.time.completed === undefined;
+  if ((!options?.preserveExtraParts && !openAssistant) || current.parts.length === 0) {
     materializeStreamingTextInEntry(next, streamingSnapshot ?? null);
     return next;
   }
@@ -891,9 +944,19 @@ function mergeMessageEntry(
   const currentPartById = new Map(current.parts.map((part) => [part.id, part]));
   for (let index = 0; index < next.parts.length; index += 1) {
     const part = next.parts[index]!;
-    next.parts[index] = mergePartUpdate(currentPartById.get(part.id), part);
+    if (options?.preserveExtraParts || isStreamingTextPart(part)) {
+      next.parts[index] = mergePartUpdate(
+        currentPartById.get(part.id),
+        part,
+        openAssistant ? (streamingSnapshot ?? null) : undefined
+      );
+    }
   }
 
+  if (!options?.preserveExtraParts) {
+    materializeStreamingTextInEntry(next, streamingSnapshot ?? null);
+    return next;
+  }
   const incomingPartIds = new Set(next.parts.map((part) => part.id));
   const combinedTextIds = getCombinedOptimisticTextPartIds(current, next.parts);
   const matchedOptimisticPartIndexes = new Set<number>();
@@ -1105,10 +1168,10 @@ function materializeStreamingTextInEntry(
   }
 }
 
-function materializeStreamingTextInPart(
-  part: Part,
+function materializeStreamingTextInPart<T extends Part>(
+  part: T,
   streamingSnapshot: StreamingTextSnapshot
-): Part {
+): T {
   if (!streamingSnapshot || part.id !== streamingSnapshot.partId) return part;
   if (!isStreamingTextPart(part)) return part;
   if (!shouldUseStreamingText(part.text, streamingSnapshot.text)) return part;
@@ -1143,7 +1206,7 @@ function hasStreamingTextToMaterialize(
   );
 }
 
-function isStreamingTextPart(part: Part): part is Extract<Part, { type: 'text' | 'reasoning' }> {
+function isStreamingTextPart(part: Part): part is StreamingTextPart {
   return part.type === 'text' || part.type === 'reasoning';
 }
 
@@ -1168,11 +1231,16 @@ function cloneValue<T>(value: T): T {
     return value.map((item) => cloneValue(item)) as T;
   }
   if (value && isObject(value)) {
-    // SAFETY: The surrounding shape or discriminator check establishes the UnknownRecord contract used below.
-    return Object.fromEntries(
+    const copy = Object.fromEntries(
       // SAFETY: The surrounding shape or discriminator check establishes the UnknownRecord contract used below.
       Object.entries(value as UnknownRecord).map(([key, entry]) => [key, cloneValue(entry)])
-    ) as T;
+    );
+    // Clones of retained parts (for example, a stale page omitting a live part)
+    // keep the event cursor. JSON history has no such symbol.
+    if (nextDeltaOffset in value)
+      Object.assign(copy, { [nextDeltaOffset]: value[nextDeltaOffset] });
+    // SAFETY: Each property of the source record was copied recursively.
+    return copy as T;
   }
   return value;
 }

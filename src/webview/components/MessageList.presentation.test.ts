@@ -1,6 +1,6 @@
 import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { render } from '@solidjs/web';
 import type { SessionMessageAssistant } from '@opencode/client';
@@ -271,6 +271,157 @@ describe('streaming presentation handoff', () => {
       seen.add(items[1]!.dataset.activityPartId);
     }
     expect(seen).toEqual(new Set(['below-long', 'below-next']));
+  });
+
+  describe('hidden views and reduced motion while commands run', () => {
+    let hidden = false;
+    const setReducedMotion = (initial: boolean) => {
+      let matches = initial;
+      const listeners = new Set<() => void>();
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        get matches() {
+          return matches && query.includes('prefers-reduced-motion');
+        },
+        addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+        removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+      }));
+      return (value: boolean) => {
+        matches = value;
+        for (const listener of listeners) listener();
+        flushSolid();
+      };
+    };
+    afterEach(() => vi.unstubAllGlobals());
+    const setHidden = (value: boolean) => {
+      hidden = value;
+      document.dispatchEvent(new Event('visibilitychange'));
+      flushSolid();
+    };
+    const cards = () =>
+      [...container!.querySelectorAll<HTMLElement>('.assistant-active-activity-item')].map(
+        (item) => item.dataset.activityPartId
+      );
+    const running = (id: string): ToolPart => ({
+      ...searchPart(),
+      id,
+      callID: `${id}-call`,
+      state: { status: 'running', input: { pattern: id }, time: { start: Date.now() } },
+    });
+    const openWithRunningTools = async () => {
+      hidden = false;
+      vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+      openChat();
+      flushSolid();
+      const above = running('above');
+      upsertPart(above);
+      upsertPart({ ...textPart('between', 'Checking both runs.'), messageID: 'answer' });
+      upsertPart(running('below'));
+      await vi.advanceTimersByTimeAsync(1_000);
+      flushSolid();
+      expect(cards()).toEqual(['above', 'below']);
+      return above;
+    };
+
+    it('shows one running card per block without rotating under reduced motion', async () => {
+      setReducedMotion(true);
+      const above = await openWithRunningTools();
+      const elements = [...container!.querySelectorAll('.assistant-active-activity-item')];
+      upsertPart(running('next'));
+      for (let frame = 0; frame < 400; frame += 1) {
+        await vi.advanceTimersByTimeAsync(16);
+        flushSolid();
+        expect([...container!.querySelectorAll('.assistant-active-activity-item')]).toEqual(
+          elements
+        );
+      }
+      upsertPart(completeSearch(running('below')));
+      flushSolid();
+      await Promise.resolve();
+      flushSolid();
+      expect(cards()).toEqual(['above', 'next']);
+      upsertPart(completeSearch(above));
+      upsertPart(completeSearch(running('next')));
+      flushSolid();
+      await Promise.resolve();
+      flushSolid();
+      expect(cards()).toEqual([]);
+      expect(container?.textContent).toContain('Explored: 2 searches');
+    });
+
+    it('keeps cards when reduced motion is switched on and off mid-turn', async () => {
+      const setReduced = setReducedMotion(false);
+      await openWithRunningTools();
+      setReduced(true);
+      await vi.advanceTimersByTimeAsync(4_000);
+      flushSolid();
+      expect(cards()).toEqual(['above', 'below']);
+      setReduced(false);
+      await vi.advanceTimersByTimeAsync(4_000);
+      flushSolid();
+      expect(cards()).toEqual(['above', 'below']);
+    });
+
+    it.each([false, true])(
+      'keeps the same cards through hide and restore with reduced motion=%s',
+      async (reduced) => {
+        setReducedMotion(reduced);
+        const above = await openWithRunningTools();
+        const elements = [...container!.querySelectorAll('.assistant-active-activity-item')];
+        setHidden(true);
+        await vi.advanceTimersByTimeAsync(5_000);
+        flushSolid();
+        setHidden(false);
+        for (let frame = 0; frame < 150; frame += 1) {
+          await vi.advanceTimersByTimeAsync(16);
+          flushSolid();
+          expect([...container!.querySelectorAll('.assistant-active-activity-item')]).toEqual(
+            elements
+          );
+        }
+        upsertPart(completeSearch(above));
+        flushSolid();
+        await vi.advanceTimersByTimeAsync(100);
+        flushSolid();
+        expect(cards()).toEqual(['below']);
+        expect(container?.textContent).toContain('Explored: 1 search');
+      }
+    );
+
+    it('shows current work after commands finish and start while hidden', async () => {
+      const above = await openWithRunningTools();
+      setHidden(true);
+      upsertPart(completeSearch(above));
+      upsertPart({ ...textPart('later', 'Starting another run.'), messageID: 'answer' });
+      upsertPart(running('started-hidden'));
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(2_000);
+      flushSolid();
+      setHidden(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      flushSolid();
+      expect(cards()).toEqual(['below', 'started-hidden']);
+    });
+
+    it.each([
+      { stopHidden: true, reduced: false },
+      { stopHidden: false, reduced: false },
+      { stopHidden: true, reduced: true },
+      { stopHidden: false, reduced: true },
+    ])('removes cards on Stop with %o', async ({ stopHidden, reduced }) => {
+      setReducedMotion(reduced);
+      await openWithRunningTools();
+      setHidden(true);
+      if (!stopHidden) setHidden(false);
+      flushMessagePresentation('session-1');
+      flushSolid();
+      await Promise.resolve();
+      flushSolid();
+      expect(cards()).toEqual([]);
+      setHidden(false);
+      await vi.advanceTimersByTimeAsync(3_000);
+      flushSolid();
+      expect(cards()).toEqual([]);
+    });
   });
 
   it('hides the existing status row during a tool preview and restores it when tools finish', async () => {

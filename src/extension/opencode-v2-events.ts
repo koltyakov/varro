@@ -215,7 +215,17 @@ export function projectV2Event(value: unknown, context: V2MessageContext = {}): 
           : undefined,
     });
   }
-  if (event.type.startsWith('session.tool.')) {
+  if (
+    [
+      'session.tool.input.started',
+      'session.tool.input.delta',
+      'session.tool.input.ended',
+      'session.tool.called',
+      'session.tool.progress',
+      'session.tool.success',
+      'session.tool.failed',
+    ].includes(event.type)
+  ) {
     return emit(event.type.replace('session.', 'session.next.'), {
       ...properties,
       callID: data.id,

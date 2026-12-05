@@ -631,7 +631,9 @@ export class StreamingPresentation {
             entry.phase !== 'grouped' &&
             (item.expanded ||
               (!item.active && item.running) ||
-              (this.immediate && (!item.running || !this.keepRunningVisible)) ||
+              (this.immediate &&
+                (!this.keepRunningVisible ||
+                  (!item.running && !this.inspectedActivities.has(item.key)))) ||
               (entry.phase === 'paused' && !item.running) ||
               (!item.animateExit &&
                 entry.phase === 'visible' &&

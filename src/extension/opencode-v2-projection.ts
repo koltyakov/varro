@@ -183,7 +183,8 @@ function projectTool(
   if (state.status === 'streaming')
     return { ...base, state: { status: 'pending', input: {}, raw: state.input } };
   const metadata = state.metadata ?? {};
-  if (state.status === 'running') return { ...base, state: { ...state, metadata, time } };
+  if (state.status === 'running')
+    return { ...base, state: { status: state.status, input: state.input, metadata, time } };
   const { content, ...toolState } = state;
   const attachments = stripToolAttachments
     ? []

@@ -2557,6 +2557,43 @@ describe('v2 transcript and permission projection', () => {
     }
   );
 
+  it('omits durable resume data from running tool history', () => {
+    const history = projectV2Message(
+      {
+        ...message,
+        content: [
+          {
+            type: 'tool',
+            id: 'call_shell',
+            name: 'shell',
+            time: { created: 11, ran: 12 },
+            state: {
+              status: 'running',
+              input: { description: 'Check workspace' },
+              metadata: { title: 'Working directory' },
+              data: { shellID: 'shell_internal', command: 'pwd && env' },
+            },
+          },
+        ],
+      },
+      'ses_one'
+    );
+    expect(history.parts[0]).toEqual({
+      id: 'call_shell',
+      callID: 'call_shell',
+      sessionID: 'ses_one',
+      messageID: message.id,
+      type: 'tool',
+      tool: 'bash',
+      state: {
+        status: 'running',
+        input: { description: 'Check workspace' },
+        metadata: { title: 'Working directory' },
+        time: { start: 12, end: undefined },
+      },
+    });
+  });
+
   it('uses the same part identities for history and incremental events', () => {
     const history = projectV2Message(message, 'ses_one');
     const text = parseServerEvent(
@@ -2776,21 +2813,26 @@ describe('v2 transcript and permission projection', () => {
     expect(unknown).toMatchObject({ sequenceOnly: true, seq: 9 });
   });
 
-  it.each(['session.step.first-token', 'session.step.future'])(
-    'preserves sequence accounting for unprojected step event %s without UI activity',
-    (type) => {
+  it.each([
+    ['session.step.first-token', {}],
+    ['session.step.future', {}],
+    ['session.tool.durable', { id: 'call_one', data: { jobID: 'job_one' } }],
+    ['session.tool.future', { id: 'call_one' }],
+  ] as const)(
+    'preserves sequence accounting for unprojected event %s without UI activity',
+    (type, details) => {
       const events = projectV2Event({
-        id: 'evt_first_token',
+        id: 'evt_unprojected',
         created: 50,
         type,
         durable: { aggregateID: 'ses_one', seq: 8, version: 1 },
         location: { directory: '/repo' },
-        data: { sessionID: 'ses_one', assistantMessageID: 'msg_one' },
+        data: { sessionID: 'ses_one', assistantMessageID: 'msg_one', ...details },
       });
 
       expect(events).toHaveLength(1);
       expect(parseServerEvent(events[0])).toEqual({
-        id: 'evt_first_token',
+        id: 'evt_unprojected',
         type: 'session.next.context.updated',
         sequenceOnly: true,
         seq: 8,

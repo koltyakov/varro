@@ -1072,7 +1072,15 @@ Direct input acquires ownership only when it can affect the transcript:
   bypass pacing. An actionable prompt also keeps unrelated running tools visible. Stop flushes
   available content before awaiting the remote abort. Hydration, session
   replacement, and disposal invalidate old timers and animation completions. Hidden views and reduced
-  motion publish the available presentation immediately.
+  motion publish the available presentation immediately. Both keep running tools in their slots,
+  because grouping is final and a grouped tool stays missing until it completes. Neither rotates:
+  each segment shows one running tool until it finishes, then the next. Completed tools group without
+  a preview unless opened. Stop still groups everything, hidden or reduced.
+- Reduced motion follows growth on the next animation frame, like eased following, but lands in one
+  step. Scrolling inside the update that added the content measures a reserve spacer that is not
+  committed yet: it drops the transferred Thinking space and clamps backward, or overshoots and leaves
+  blank space. `scroll-streaming-presentation.spec.ts` checks every frame when text in the same or the
+  next message replaces a finished tool.
 - Hidden incomplete Markdown tokens must not reserve their raw-text height. A long path or URL can
   become a short link on completion; invisible wrapped lines would then collapse the scroll range and
   move already-painted content backward. Reveal the completed token at its parsed geometry and let

@@ -679,6 +679,86 @@ describe('state streaming deltas', () => {
     expect(state.streamingText).toBe('');
   });
 
+  it.each([true, false])(
+    'reconciles history ahead of queued deltas and preserves repeated text (preserveExtraParts=%s)',
+    (preserveExtraParts) => {
+      const entry = (text: string) => ({
+        info: assistantMessage(),
+        parts: [textPart('text-1', text)],
+      });
+      const delta = (text: string) =>
+        applyMessagePartDelta('message-1', 'text-1', text, 'session-1');
+      upsertMessage(entry(''));
+      flushSolid();
+      delta('go');
+      setMessagesIncremental([entry('go go')], { preserveExtraParts });
+      flushSolid();
+      expect(state.messages[0]?.parts[0]).toMatchObject({ text: 'go go' });
+
+      // The first event covers part of the read. Another read overtakes the same stream.
+      delta(' g');
+      flushSolid();
+      expect(state.streamingPartId).toBeNull();
+      expect(state.messages[0]?.parts[0]).toMatchObject({ text: 'go go' });
+      setMessagesIncremental([entry('go go go')], { preserveExtraParts });
+      flushSolid();
+      // One coalesced event crosses the end of the second read, then a genuine repeat arrives.
+      delta('o go go');
+      delta(' go');
+      finishMessageStreaming('message-1');
+      flushSolid();
+      expect(state.messages[0]?.parts[0]).toMatchObject({ text: 'go go go go go' });
+    }
+  );
+
+  it('appends a repeated delta when history only confirms the streamed text', () => {
+    const entry = (text: string) => ({
+      info: assistantMessage(),
+      parts: [textPart('text-1', text)],
+    });
+    upsertMessage(entry(''));
+    flushSolid();
+    applyMessagePartDelta('message-1', 'text-1', 'again', 'session-1');
+    setMessagesIncremental([entry('again')], { preserveExtraParts: true });
+    flushSolid();
+    applyMessagePartDelta('message-1', 'text-1', 'again', 'session-1');
+    finishMessageStreaming('message-1');
+    flushSolid();
+    expect(state.messages[0]?.parts[0]).toMatchObject({ text: 'againagain' });
+  });
+
+  it('keeps a delta matching the history suffix but not the next unread position', () => {
+    upsertMessage({ info: assistantMessage(), parts: [textPart('text-1', 'A')] });
+    flushSolid();
+    setMessagesIncremental([{ info: assistantMessage(), parts: [textPart('text-1', 'ABC')] }]);
+    flushSolid();
+    applyMessagePartDelta('message-1', 'text-1', 'C', 'session-1');
+    finishMessageStreaming('message-1');
+    flushSolid();
+    expect(state.messages[0]?.parts[0]).toMatchObject({ text: 'ABCC' });
+  });
+
+  it('counts an exact late delta once even when a stale page omits the part', async () => {
+    const info = assistantMessage();
+    upsertMessage({ info, parts: [textPart('text-1', 'Hello')] });
+    flushSolid();
+    const options = { preserveExtraParts: true };
+    setMessagesIncremental([{ info, parts: [textPart('text-1', 'Hello world')] }], options);
+    flushSolid();
+    setMessagesIncremental([{ info, parts: [toolPart('tool-1')] }], options);
+    flushSolid();
+
+    applyMessagePartDelta('message-1', 'text-1', ' world', 'session-1');
+    await nextFrame();
+    flushSolid();
+    expect(state.streamingPartId).toBeNull();
+    expect(state.messages[0]?.parts).toContainEqual(textPart('text-1', 'Hello world'));
+    applyMessagePartDelta('message-1', 'text-1', ' world', 'session-1');
+    finishMessageStreaming('message-1');
+    flushSolid();
+    expect(state.messages[0]?.parts).toContainEqual(textPart('text-1', 'Hello world world'));
+  });
+
   it('preserves longer current tool execution timing across incremental refreshes', () => {
     upsertMessage({
       info: assistantMessage(),

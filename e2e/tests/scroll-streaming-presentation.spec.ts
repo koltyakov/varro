@@ -400,6 +400,82 @@ test('keeps running tools on both sides of text in place', async ({ page }, test
   );
 });
 
+test('keeps running tools in place after the view is hidden and restored', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 600 });
+  await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+  await expect(page.locator(`${ROW} .rendered-markdown`)).toHaveText('Starting...');
+  const frames = await page.evaluate(
+    async ({ sessionID, messageID }) => {
+      // SAFETY: This isolated fixture exposes its typed event transport.
+      const harness = (
+        window as typeof window & {
+          __varroE2E: { replayServerEvent: (event: ServerEvent) => void };
+        }
+      ).__varroE2E;
+      const list = document.querySelector<HTMLElement>('.interactive-list')!;
+      const send = (part: MessageEntry['parts'][number]) =>
+        harness.replayServerEvent({ type: 'message.part.updated', properties: { part } });
+      const running = (id: string): ToolPart => ({
+        id: `hide-${id}`,
+        callID: `hide-${id}-call`,
+        type: 'tool',
+        tool: 'bash',
+        messageID,
+        sessionID,
+        state: { status: 'running', input: { command: id }, time: { start: Date.now() } },
+      });
+      const setHidden = (value: boolean) => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value });
+        document.dispatchEvent(new Event('visibilitychange'));
+      };
+      send(running('above'));
+      send({
+        id: 'hide-text',
+        messageID,
+        sessionID,
+        type: 'text',
+        text: 'Both runs are checked together.',
+      });
+      send(running('below'));
+      const started = performance.now();
+      const samples = [];
+      let phase: 'before' | 'hidden' | 'after' = 'before';
+      while (performance.now() - started < 6_000) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        const at = performance.now() - started;
+        samples.push({
+          at,
+          phase,
+          scrollTop: list.scrollTop,
+          textTop: document
+            .querySelector('[data-assistant-render-key="part:hide-text"]')
+            ?.getBoundingClientRect().top,
+          ids: [...document.querySelectorAll<HTMLElement>('[data-activity-part-id^="hide-"]')]
+            .map((item) => item.dataset.activityPartId)
+            .join(),
+        });
+        if (phase === 'before' && at > 2_500) {
+          phase = 'hidden';
+          setHidden(true);
+        } else if (phase === 'hidden' && at > 3_500) {
+          phase = 'after';
+          setHidden(false);
+        }
+      }
+      Reflect.deleteProperty(document, 'hidden');
+      return samples;
+    },
+    { sessionID: SESSION, messageID: MESSAGE }
+  );
+  const settled = frames.filter((frame) => frame.at > 2_000);
+  expect(new Set(settled.map((frame) => frame.phase))).toEqual(
+    new Set(['before', 'hidden', 'after'])
+  );
+  expect(new Set(settled.map((frame) => frame.ids))).toEqual(new Set(['hide-above,hide-below']));
+  expect(new Set(settled.map((frame) => frame.textTop)).size).toBe(1);
+  expect(new Set(settled.map((frame) => frame.scrollTop)).size).toBe(1);
+});
+
 test('keeps a single Explored summary across hidden tools, rotation, and completion', async ({
   page,
 }) => {
@@ -574,6 +650,209 @@ for (const status of ['running', 'completed'] as const) {
         frame.id === 'replacement-next' && status === 'running' ? '1' : '0.82'
       );
     }
+  });
+}
+
+test('reduced motion keeps one running tool per block in place without rotating', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 600 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+  await expect(page.locator(`${ROW} .rendered-markdown`)).toHaveText('Starting...');
+  const frames = await page.evaluate(
+    async ({ sessionID, messageID }) => {
+      // SAFETY: This isolated fixture exposes its typed event transport.
+      const harness = (
+        window as typeof window & {
+          __varroE2E: { replayServerEvent: (event: ServerEvent) => void };
+        }
+      ).__varroE2E;
+      const list = document.querySelector<HTMLElement>('.interactive-list')!;
+      const startedAt = Date.now();
+      const send = (part: MessageEntry['parts'][number]) =>
+        harness.replayServerEvent({ type: 'message.part.updated', properties: { part } });
+      const running = (id: string): ToolPart => ({
+        id: `reduced-${id}`,
+        callID: `reduced-${id}-call`,
+        type: 'tool',
+        tool: 'bash',
+        messageID,
+        sessionID,
+        state: { status: 'running', input: { command: id }, time: { start: startedAt } },
+      });
+      const below = running('below');
+      send(running('above'));
+      send({
+        id: 'reduced-text',
+        messageID,
+        sessionID,
+        type: 'text',
+        text: 'Both runs are checked together.',
+      });
+      send(below);
+      send(running('next'));
+      const started = performance.now();
+      const samples = [];
+      let completed = false;
+      while (performance.now() - started < 6_500) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        const at = performance.now() - started;
+        samples.push({
+          at,
+          completed,
+          scrollTop: list.scrollTop,
+          textTop: document
+            .querySelector('[data-assistant-render-key="part:reduced-text"]')
+            ?.getBoundingClientRect().top,
+          ids: [...document.querySelectorAll<HTMLElement>('[data-activity-part-id^="reduced-"]')]
+            .map((item) => item.dataset.activityPartId)
+            .join(),
+        });
+        if (!completed && at > 5_500) {
+          completed = true;
+          send({
+            ...below,
+            state: {
+              status: 'completed',
+              input: below.state.input,
+              output: 'done',
+              title: 'below',
+              metadata: {},
+              time: { start: startedAt, end: Date.now() },
+            },
+          });
+        }
+      }
+      return samples;
+    },
+    { sessionID: SESSION, messageID: MESSAGE }
+  );
+  // Rotation would begin after three seconds.
+  const settled = frames.filter((frame) => frame.at > 1_000 && !frame.completed);
+  expect(new Set(settled.map((frame) => frame.ids))).toEqual(
+    new Set(['reduced-above,reduced-below'])
+  );
+  expect(new Set(settled.map((frame) => frame.textTop)).size).toBe(1);
+  expect(new Set(settled.map((frame) => frame.scrollTop)).size).toBe(1);
+  expect(frames.at(-1)!.ids).toBe('reduced-above,reduced-next');
+  expect(frames.at(-1)!.textTop).toBe(settled[0]!.textTop);
+});
+
+for (const destination of ['same message', 'next message'] as const) {
+  test(`reduced motion holds painted content when text in the ${destination} replaces a tool`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 486, height: 794 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+    await expect(page.locator(`${ROW} .rendered-markdown`)).toHaveText('Starting...');
+    await page.waitForTimeout(300);
+    const frames = await page.evaluate(
+      async ({ sessionID, messageID, nextMessage }) => {
+        // SAFETY: This isolated fixture exposes its event transport and canonical session snapshots.
+        const harness = (
+          window as typeof window & {
+            __varroE2E: {
+              replayServerEvent: (event: ServerEvent) => void;
+              getSessionMessages: (id: string) => MessageEntry[];
+            };
+          }
+        ).__varroE2E;
+        const list = document.querySelector<HTMLElement>('.interactive-list')!;
+        const marker = document.querySelector<HTMLElement>(
+          `[data-msg-id="${messageID}"] .rendered-markdown p`
+        )!;
+        const send = (part: MessageEntry['parts'][number]) =>
+          harness.replayServerEvent({ type: 'message.part.updated', properties: { part } });
+        const start = Date.now();
+        const tool: ToolPart = {
+          id: 'handoff-tool',
+          callID: 'handoff-call',
+          type: 'tool',
+          tool: 'bash',
+          messageID,
+          sessionID,
+          state: { status: 'running', input: { command: 'npm test' }, time: { start } },
+        };
+        send(tool);
+        const started = performance.now();
+        const samples = [];
+        let step = 0;
+        while (performance.now() - started < 3_000) {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          const at = performance.now() - started;
+          samples.push({
+            at,
+            step,
+            top: list.scrollTop,
+            distance: list.scrollHeight - list.clientHeight - list.scrollTop,
+            markerTop: marker.getBoundingClientRect().top,
+            cards: document.querySelectorAll('.assistant-active-activity-item').length,
+          });
+          if (step === 0 && at > 1_000) {
+            step = 1;
+            send({
+              ...tool,
+              state: {
+                status: 'completed',
+                input: tool.state.input,
+                output: 'ok',
+                title: 'npm test',
+                metadata: {},
+                time: { start, end: Date.now() },
+              },
+            });
+          } else if (step === 1 && at > 1_100) {
+            step = 2;
+            let textMessageID = messageID;
+            if (nextMessage) {
+              const info = harness
+                .getSessionMessages(sessionID)
+                .find((entry) => entry.info.id === messageID)!.info;
+              if (info.role !== 'assistant') throw new Error('Expected assistant fixture');
+              textMessageID = 'message-reduced-handoff-next';
+              harness.replayServerEvent({
+                type: 'message.updated',
+                properties: {
+                  info: {
+                    ...info,
+                    finish: 'tool-calls',
+                    time: { ...info.time, completed: Date.now() },
+                  },
+                },
+              });
+              harness.replayServerEvent({
+                type: 'message.updated',
+                properties: {
+                  info: { ...info, id: textMessageID, time: { created: Date.now() } },
+                },
+              });
+            }
+            send({
+              id: 'handoff-text',
+              messageID: textMessageID,
+              sessionID,
+              type: 'text',
+              text: 'The run is accounted for.',
+            });
+          }
+        }
+        return samples;
+      },
+      { sessionID: SESSION, messageID: MESSAGE, nextMessage: destination === 'next message' }
+    );
+    const running = frames.filter((frame) => frame.at > 700 && frame.step === 0);
+    expect(running.every((frame) => frame.cards === 1)).toBe(true);
+    expect(frames.at(-1)!.cards).toBe(0);
+    const after = frames.filter((frame) => frame.at > 700);
+    const reversals = after.filter(
+      (frame, index) => index > 0 && frame.top < after[index - 1]!.top - 0.5
+    );
+    expect(reversals).toEqual([]);
+    // The text is shorter than the card it replaces, so only the returning status row adds height.
+    expect(running[0]!.markerTop - frames.at(-1)!.markerTop).toBeLessThanOrEqual(16);
+    expect(frames.at(-1)!.distance).toBeLessThanOrEqual(1);
   });
 }
 
