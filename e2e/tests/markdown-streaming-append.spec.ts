@@ -345,7 +345,11 @@ test('keeps the Thinking gap fixed while a pending indicator holds growing conte
   await appendDeltaToRapidStreaming(page, '\n\n`');
   await expect(markdown.getByRole('img', { name: 'Streaming content' })).toBeVisible();
   await waitForAnimationFrames(page, 6);
-  await expect(page.locator('.interactive-loading-row .loading-indicator')).toBeVisible();
+  // Arriving text hides Thinking, including after a status poll interrupts the stream, but its
+  // reserved row keeps the same box, so the gap below the pending content stays measurable.
+  const loadingRow = page.locator('.interactive-loading-row');
+  await expect(loadingRow.locator('.loading-verb')).toBeAttached();
+  await expect(loadingRow).not.toHaveClass(/is-collapsed/);
   const collector = await markdown.evaluateHandle((element) => {
     const state = { running: true, gaps: [] as number[] };
     const sample = () => {
@@ -363,7 +367,7 @@ test('keeps the Thinking gap fixed while a pending indicator holds growing conte
     await appendDeltaToRapidStreaming(page, delta);
     await waitForAnimationFrames(page, 20);
   }
-  await expect(page.locator('.interactive-loading-row .loading-indicator')).toBeVisible();
+  await expect(loadingRow).not.toHaveClass(/is-collapsed/);
   const gaps = await collector.evaluate((state) => {
     state.running = false;
     return state.gaps;
