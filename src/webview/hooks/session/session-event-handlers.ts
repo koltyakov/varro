@@ -154,6 +154,8 @@ type EventHandlerDependencies = {
   repairSessionTitle?(sessionId: string): Promise<void | boolean | object>;
   shouldResyncSessionAfterIdle(sessionId: string): boolean;
   syncSessionMessages(sessionId: string): Promise<void | boolean | object>;
+  /** Diagnostics: why the next message-history sync for this session runs. */
+  noteMessageSyncReason?(sessionId: string, reason: string): void;
   recheckSessionStatus?(sessionId: string): Promise<void | boolean | object>;
   applyUsageLimitNotice(
     sessionId: string,
@@ -214,7 +216,10 @@ type EventHandlerOperationDependencies = {
     | 'recheckSessionStatus'
     | 'setSessionStatusEntry'
   >;
-  sessionSyncOperations: Pick<EventHandlerDependencies, 'syncSession' | 'syncSessionMessages'>;
+  sessionSyncOperations: Pick<
+    EventHandlerDependencies,
+    'syncSession' | 'syncSessionMessages' | 'noteMessageSyncReason'
+  >;
   repairSessionTitle?: EventHandlerDependencies['repairSessionTitle'];
   userMessageUpdated?: EventHandlerDependencies['userMessageUpdated'];
   sessionApprovalOperations: Pick<
@@ -284,6 +289,7 @@ export class SessionEventHandlerOperations {
         );
       },
       syncSessionMessages: this.deps.sessionSyncOperations.syncSessionMessages,
+      noteMessageSyncReason: this.deps.sessionSyncOperations.noteMessageSyncReason,
       recheckSessionStatus: this.deps.sessionStatusOperations.recheckSessionStatus,
       applyUsageLimitNotice: this.deps.sessionStatusOperations.applyUsageLimitNotice,
       syncTodosFromMessages: this.deps.todoSyncOperations.syncTodosFromMessages,
@@ -458,14 +464,25 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
   const isStaleProgressAfterFinishedAssistant = (sessionId: string) =>
     isSessionInActiveTree(sessionId) &&
     latestAssistantFinishedBeforeLoading(messagesForSession(sessionId), uiStore.loadingStartedAt());
-  const scheduleMessageSync = (sessionId: string, ensureLatest = false) => {
+  const syncMessages = (sessionId: string, reason: string) => {
+    deps.noteMessageSyncReason?.(sessionId, reason);
+    return deps.syncSessionMessages(sessionId);
+  };
+  const scheduleMessageSync = (
+    sessionId: string,
+    ensureLatest = false,
+    reason: string | null = 'session event'
+  ) => {
     if (disposed) return;
     if (messageSyncs.has(sessionId)) {
-      if (ensureLatest) pendingTranscriptMessageSyncs.add(sessionId);
+      if (!ensureLatest) return;
+      pendingTranscriptMessageSyncs.add(sessionId);
+      if (reason) deps.noteMessageSyncReason?.(sessionId, reason);
       return;
     }
 
     messageSyncs.add(sessionId);
+    if (reason) deps.noteMessageSyncReason?.(sessionId, reason);
     void deps
       .syncSessionMessages(sessionId)
       .then(() => {
@@ -483,7 +500,8 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
         if (disposed) return;
         messageSyncs.delete(sessionId);
         if (!pendingTranscriptMessageSyncs.delete(sessionId)) return;
-        scheduleMessageSync(sessionId);
+        // Its reason was noted when it was queued.
+        scheduleMessageSync(sessionId, false, null);
       });
   };
   function scheduleDirtyGapRetry(sessionId: string, state: DirtyGapState) {
@@ -525,7 +543,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
           !state.retryPending,
       })
     );
-    const transcriptSync = runGapSync(() => deps.syncSessionMessages(sessionId));
+    const transcriptSync = runGapSync(() => syncMessages(sessionId, 'event sequence gap'));
     void Promise.allSettled([metadataSync, transcriptSync]).then(
       ([metadataResult, transcriptResult]) => {
         if (disposed || dirtyGaps.get(sessionId) !== state) return;
@@ -578,7 +596,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
     overflowGapRecoveries.add(sessionId);
     const shouldApply = () => !disposed && overflowGapRecoveries.has(sessionId);
     const metadataSync = runGapSync(() => deps.syncSession(sessionId, { shouldApply }));
-    const transcriptSync = runGapSync(() => deps.syncSessionMessages(sessionId));
+    const transcriptSync = runGapSync(() => syncMessages(sessionId, 'event sequence overflow'));
     void Promise.allSettled([metadataSync, transcriptSync]).then(
       ([metadataResult, transcriptResult]) => {
         if (disposed) return;
@@ -748,12 +766,14 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
         (shouldResyncActiveMessages || !handedOffTodos) &&
         deps.shouldResyncSessionAfterIdle(sessionId)
       ) {
-        deps
-          .syncSessionMessages(sessionId)
-          .catch((err) => deps.logError('syncSessionMessages', err));
+        syncMessages(sessionId, 'idle resync').catch((err) =>
+          deps.logError('syncSessionMessages', err)
+        );
       }
     } else if (isSessionInActiveTree(sessionId) && deps.shouldResyncSessionAfterIdle(sessionId)) {
-      deps.syncSessionMessages(sessionId).catch((err) => deps.logError('syncSessionMessages', err));
+      syncMessages(sessionId, 'idle resync').catch((err) =>
+        deps.logError('syncSessionMessages', err)
+      );
     }
   };
   const reconcileCompletedAssistantStep = (sessionId: string) => {
@@ -984,7 +1004,9 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
     deps
       .syncSession(sessionId)
       .catch((err) => logWarn('session-event syncSession after session.error', err));
-    deps.syncSessionMessages(sessionId).catch((err) => deps.logError('syncSessionMessages', err));
+    syncMessages(sessionId, 'session error').catch((err) =>
+      deps.logError('syncSessionMessages', err)
+    );
   };
   const schedulePendingPermissionSync = () => {
     if (!deps.syncPendingPermissions || pendingPermissionSync) return;
@@ -1171,15 +1193,14 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
     if (pending.syncing || pendingMissingPartDeltas.get(key) !== pending) return;
 
     pending.syncing = true;
-    void deps
-      .syncSessionMessages(pending.sessionID)
+    void syncMessages(pending.sessionID, 'delta for missing part')
       .then(async () => {
         if (pendingMissingPartDeltas.get(key) !== pending) return;
 
         // A nonempty synchronized part is canonical. Record which arrivals the
         // bounded follow-up covers so those fragments are not appended twice.
         const followUpGeneration = pending.generation;
-        await deps.syncSessionMessages(pending.sessionID);
+        await syncMessages(pending.sessionID, 'delta for missing part');
         if (pendingMissingPartDeltas.get(key) !== pending) return;
         const part = findMessagePart(pending.messageID, pending.partID);
         if (
@@ -1305,7 +1326,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
       }
       if (activeSessionId) {
         recoveries.push(
-          runGapSync(() => deps.syncSessionMessages(activeSessionId)).catch((err) => {
+          runGapSync(() => syncMessages(activeSessionId, 'event stream reconnect')).catch((err) => {
             deps.logError('syncSessionMessages', err);
           })
         );
@@ -1455,7 +1476,9 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
         .syncSession(sid)
         .catch((err) => logWarn('session-event syncSession after session.compacted', err));
       if (isSessionInActiveTree(sid)) {
-        deps.syncSessionMessages(sid).catch((err) => deps.logError('syncSessionMessages', err));
+        syncMessages(sid, 'session compacted').catch((err) =>
+          deps.logError('syncSessionMessages', err)
+        );
       }
     })
   );
@@ -1636,8 +1659,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
 
       if (!findMessageById(rawPart.messageID)) {
         if (seqStatus === 'gap') return;
-        void deps
-          .syncSessionMessages(rawPart.sessionID)
+        void syncMessages(rawPart.sessionID, 'part for unloaded message')
           .then(applyPart)
           .catch((err) => deps.logError('syncSessionMessages', err));
         return;
@@ -1717,7 +1739,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
             seqStatus !== 'gap' &&
             isSessionInActiveTree(sessionID)
           ) {
-            scheduleMessageSync(sessionID, true);
+            scheduleMessageSync(sessionID, true, 'event after locally completed reply');
           }
           return;
         }
@@ -1769,7 +1791,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
           if (projected) {
             recordSessionMessageSnapshotMutation(sessionID);
           } else if (seqStatus !== 'gap') {
-            scheduleMessageSync(sessionID);
+            scheduleMessageSync(sessionID, false, `${eventName} not applied`);
           }
         } else {
           // Synchronized events arrive in durable order, so a contiguous seq means we have
@@ -1785,7 +1807,11 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
               !!assistantMessageID &&
               !findAssistantMessage(sessionID, assistantMessageID));
           if (seqStatus !== 'gap' && (transcriptSync || seqStatus !== 'ok')) {
-            scheduleMessageSync(sessionID, transcriptSync);
+            scheduleMessageSync(
+              sessionID,
+              transcriptSync,
+              transcriptSync ? `${eventName} record` : `${eventName} sequence ${seqStatus}`
+            );
           }
         }
         if (eventName === 'session.next.text.ended') {
@@ -1868,7 +1894,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
     ...registerReasoningEventHandlers({
       getMessages: () => deps.getMessages(),
       syncSessionMessages: async (sessionId) => {
-        await deps.syncSessionMessages(sessionId);
+        await syncMessages(sessionId, 'reasoning event');
       },
       logError: (context, err) => deps.logError(context, err),
       isSessionInActiveTree,

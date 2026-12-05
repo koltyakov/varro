@@ -190,6 +190,11 @@ export interface AppState {
   diffs: FileDiff[];
   streamingPartId: string | null;
   streamingText: string;
+  /**
+   * A text part whose stream a history merge interrupted while its reply was unfinished.
+   * Its next delta, a full update of the part, or the end of its message clears it.
+   */
+  interruptedStreamingPartId: string | null;
   agents: Agent[];
   allAgents: Agent[];
   commands: Command[];
@@ -511,6 +516,7 @@ export function createAppState(): AppStateInstance {
     diffs: [],
     streamingPartId: null,
     streamingText: '',
+    interruptedStreamingPartId: null,
     agents: [],
     allAgents: [],
     commands: [],

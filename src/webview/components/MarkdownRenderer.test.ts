@@ -3696,6 +3696,98 @@ $$`,
     expect(container?.querySelector('.streaming-markdown-pending')).toBeNull();
   });
 
+  it.each([
+    {
+      name: 'a new paragraph',
+      steps: [
+        ['Removed it.\n\n*', null],
+        ['Removed it.\n\n**', null],
+        ['Removed it.\n\n**Tou', 'Tou'],
+        ['Removed it.\n\n**Touched files*', 'Touched files'],
+        ['Removed it.\n\n**Touched files** now excludes reads.', 'Touched files'],
+      ],
+    },
+    {
+      name: 'a list item',
+      steps: [
+        ['Changes:\n\n- **', null],
+        ['Changes:\n\n- **Outside', 'Outside'],
+        ['Changes:\n\n- **Outside project** chip', 'Outside project'],
+      ],
+    },
+    {
+      name: 'mid-line text',
+      steps: [
+        ['Attachments have an **', null],
+        ['Attachments have an **Outside pro', 'Outside pro'],
+        ['Attachments have an **Outside project** chip.', 'Outside project'],
+      ],
+    },
+  ] satisfies Array<{ name: string; steps: Array<[string, string | null]> }>)(
+    'streams strong emphasis split across chunks in $name without raw markers',
+    async ({ steps }) => {
+      const [content, setContent] = createSignal(steps[0]![0]);
+      mount(() =>
+        createComponent(MarkdownRenderer, {
+          get content() {
+            return content();
+          },
+        })
+      );
+
+      for (const [text, strong] of steps) {
+        setContent(text);
+        flushSolid();
+        await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+        flushSolid();
+
+        // Pending source stays in the DOM, hidden, so only painted text counts.
+        const painted = container?.cloneNode(true);
+        if (!(painted instanceof HTMLElement)) throw new Error('Expected a rendered container');
+        for (const hidden of painted.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
+        expect(painted.textContent).not.toContain('*');
+        expect(container?.querySelector('strong')?.textContent ?? null).toBe(strong);
+      }
+    }
+  );
+
+  it('keeps asterisks that are not unfinished strong emphasis while streaming', async () => {
+    const [content, setContent] = createSignal('Run `a ** b');
+    mount(() =>
+      createComponent(MarkdownRenderer, {
+        get content() {
+          return content();
+        },
+      })
+    );
+    const settle = async () => {
+      flushSolid();
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      flushSolid();
+    };
+    await settle();
+
+    setContent('Run `a ** b` and keep 2 ** 3 literal.');
+    await settle();
+    expect(container?.querySelector('code')?.textContent).toBe('a ** b');
+    expect(container?.textContent).toContain('2 ** 3 literal.');
+    expect(container?.querySelector('strong')).toBeNull();
+  });
+
+  it('renders completed text with an unmatched strong marker as written', async () => {
+    mount(() =>
+      createComponent(MarkdownRenderer, {
+        content: 'Ends with **an unmatched marker',
+        cacheByContent: true,
+      })
+    );
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    flushSolid();
+
+    expect(container?.textContent).toContain('**an unmatched marker');
+    expect(container?.querySelector('strong')).toBeNull();
+  });
+
   it('holds the active streaming table body row until its line completes', async () => {
     const [completed, setCompleted] = createSignal(false);
     const [content, setContent] = createSignal(

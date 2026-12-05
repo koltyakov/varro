@@ -21,8 +21,12 @@ const RUNNING_SESSION_SYNC_KEY_SEPARATOR = '\u0000';
 
 type EventStreamState = 'healthy' | 'degraded' | undefined;
 
+/**
+ * Serializes message-history syncs per session. Diagnostic reasons requested before a request
+ * starts are handed to that request; a skipped fresh poll contributes none.
+ */
 export function createSessionMessageSyncCoordinator(
-  syncSessionMessages: (sessionId: string) => Promise<boolean | void>,
+  syncSessionMessages: (sessionId: string, reasons: readonly string[]) => Promise<boolean | void>,
   freshnessMs = MESSAGE_SYNC_FRESHNESS_MS
 ) {
   type ForceWaiter = {
@@ -37,6 +41,7 @@ export function createSessionMessageSyncCoordinator(
     forceWaiters: ForceWaiter[];
     accessSequence: number;
     discardWhenIdle: boolean;
+    reasons: Set<string>;
   };
 
   const states = new Map<string, SessionSyncState>();
@@ -64,6 +69,7 @@ export function createSessionMessageSyncCoordinator(
         forceWaiters: [],
         accessSequence: ++nextAccessSequence,
         discardWhenIdle: false,
+        reasons: new Set(),
       };
       states.set(sessionId, state);
     } else {
@@ -88,7 +94,9 @@ export function createSessionMessageSyncCoordinator(
     state: SessionSyncState,
     forceGeneration: number
   ): Promise<boolean | void> => {
-    const request = Promise.resolve().then(() => syncSessionMessages(sessionId));
+    const reasons = [...state.reasons];
+    state.reasons.clear();
+    const request = Promise.resolve().then(() => syncSessionMessages(sessionId, reasons));
     state.active = request;
 
     const finish = () => {
@@ -118,8 +126,14 @@ export function createSessionMessageSyncCoordinator(
     return request;
   };
 
-  const sync = (sessionId: string): Promise<void> => {
+  /** Records why the next request for this session runs; it is not a request by itself. */
+  const noteReason = (sessionId: string, reason: string) => {
+    getState(sessionId).reasons.add(reason);
+  };
+
+  const sync = (sessionId: string, reason?: string): Promise<void> => {
     const state = getState(sessionId);
+    if (reason) state.reasons.add(reason);
     state.lastCompletedAt = undefined;
     const generation = ++state.requestedForceGeneration;
     const result = new Promise<void>((resolve, reject) => {
@@ -129,13 +143,14 @@ export function createSessionMessageSyncCoordinator(
     return result;
   };
 
-  const syncIfStale = (sessionId: string): Promise<void> => {
+  const syncIfStale = (sessionId: string, reason?: string): Promise<void> => {
     const state = getState(sessionId);
     if (state.active) return state.active.then(() => undefined);
     const completedAt = state.lastCompletedAt;
     if (completedAt !== undefined && Date.now() - completedAt < freshnessMs) {
       return Promise.resolve();
     }
+    if (reason) state.reasons.add(reason);
     return startRequest(sessionId, state, state.requestedForceGeneration).then(() => undefined);
   };
 
@@ -152,7 +167,7 @@ export function createSessionMessageSyncCoordinator(
     }
   };
 
-  return { sync, syncIfStale, forget, clear };
+  return { sync, syncIfStale, noteReason, forget, clear };
 }
 
 function resolveProviderLimitPollIntervalMs(baseIntervalMs: number, isProviderWorking: boolean) {

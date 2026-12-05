@@ -675,11 +675,29 @@ describe('session effect helpers', () => {
 
       expect(recheckSessionStatus).toHaveBeenCalledTimes(4);
       expect(loadMessages).toHaveBeenCalledTimes(1);
-      expect(loadMessages).toHaveBeenCalledWith('session-1');
+      expect(loadMessages).toHaveBeenCalledWith('session-1', []);
     } finally {
       dispose();
       vi.useRealTimers();
     }
+  });
+
+  it('attributes requested sync reasons to the request that runs', async () => {
+    const loadMessages = vi.fn(async (_sessionId: string, _reasons: readonly string[]) => {});
+    const messageSync = createSessionMessageSyncCoordinator(loadMessages, 60_000);
+
+    messageSync.noteReason('session-1', 'event sequence gap');
+    await messageSync.sync('session-1', 'visibility');
+    expect(loadMessages).toHaveBeenLastCalledWith('session-1', [
+      'event sequence gap',
+      'visibility',
+    ]);
+
+    // A fresh poll is skipped, so its reason must not attach to a later request.
+    await messageSync.syncIfStale('session-1', 'busy status poll');
+    expect(loadMessages).toHaveBeenCalledTimes(1);
+    await messageSync.sync('session-1', 'session error');
+    expect(loadMessages).toHaveBeenLastCalledWith('session-1', ['session error']);
   });
 
   it('does not mark an unapplied message response as fresh', async () => {

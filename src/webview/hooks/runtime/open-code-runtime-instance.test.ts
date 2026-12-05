@@ -26,9 +26,64 @@ import { SessionMcpOperations } from '../session/session-mcp';
 import {
   createPerSessionMessageSyncGenerations,
   createSessionStatusSnapshotCoordinator,
+  describeUnfinishedReplySync,
   resetWorkspaceDerivedState,
 } from './open-code-runtime-instance';
 import { deferred } from '../../test-fixtures';
+
+describe('message-history sync diagnostics', () => {
+  const reply = (completed?: number) => ({
+    info: {
+      id: 'assistant-1',
+      sessionID: 'session-1',
+      role: 'assistant' as const,
+      parentID: 'user-1',
+      modelID: 'model',
+      providerID: 'provider',
+      mode: 'build',
+      path: { cwd: '/workspace', root: '/workspace' },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      time: completed === undefined ? { created: 1 } : { created: 1, completed },
+    },
+    parts: [
+      {
+        id: 'text-1',
+        sessionID: 'session-1',
+        messageID: 'assistant-1',
+        type: 'text' as const,
+        text: 'Private reply text',
+      },
+    ],
+  });
+
+  it('reports why a sync reset the live stream of an unfinished reply, without its text', () => {
+    const message = describeUnfinishedReplySync(
+      'session-1',
+      ['busy status recheck', 'visibility'],
+      { messages: [reply()], streamingPartId: null, interruptedStreamingPartId: 'text-1' },
+      true
+    );
+
+    expect(message).toBe(
+      'Message history sync for session-1 during unfinished reply assistant-1 ' +
+        '(busy status recheck, visibility): streamingPartId reset; ' +
+        'part text-1 still treated as arriving'
+    );
+    expect(message).not.toContain('Private reply text');
+  });
+
+  it('stays quiet once the reply has finished', () => {
+    expect(
+      describeUnfinishedReplySync(
+        'session-1',
+        [],
+        { messages: [reply(2)], streamingPartId: null, interruptedStreamingPartId: null },
+        true
+      )
+    ).toBeNull();
+  });
+});
 
 describe('open code runtime synchronization', () => {
   it('retains the active transcript and pagination when transfer activation changes the workspace', () => {

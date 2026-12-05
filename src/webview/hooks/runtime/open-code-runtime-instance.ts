@@ -27,6 +27,8 @@ import * as clientModule from '../../lib/client';
 import type { SelectedModel, SessionSelectionOptions } from '../../lib/app-state-types';
 import { appStore } from '../../lib/stores/app-store';
 import { manualWorkspaceSelection } from '../../lib/app-state';
+import type { AppState } from '../../lib/app-state';
+import { logInfo } from '../../lib/log';
 import { composerStore } from '../../lib/stores/composer-store';
 import { permissionsStore } from '../../lib/stores/permissions-store';
 import { ralphStore } from '../../lib/stores/ralph-store';
@@ -747,9 +749,15 @@ function setSessionMessagesIncremental(
   sessionId: string,
   messages: MessageEntry[],
   options?: { preserveExtraParts?: boolean },
-  behavior?: { preserveSessionStreaming?: boolean; authoritativeSessionSnapshot?: boolean }
+  behavior?: {
+    preserveSessionStreaming?: boolean;
+    authoritativeSessionSnapshot?: boolean;
+    /** Diagnostics: why this message-history sync ran. */
+    syncReasons?: readonly string[];
+  }
 ) {
   flushPendingStreamingDeltasFor(appStore.defaultAppState);
+  let diagnostic: string | null = null;
   appStore.setState((draft) => {
     const current = draft.messages;
     const streamingPartId = draft.streamingPartId;
@@ -771,6 +779,8 @@ function setSessionMessagesIncremental(
           entry.parts.some((part) => part.id === streamingPartId)
       );
     if (streamingBelongsToSession && !preserveStreamingState && !options?.preserveExtraParts) {
+      // The merge decides whether this text is still an unfinished reply's.
+      draft.interruptedStreamingPartId = streamingPartId;
       draft.streamingPartId = null;
       draft.streamingText = '';
     }
@@ -790,8 +800,45 @@ function setSessionMessagesIncremental(
     ) {
       draft.streamingPartId = streamingPartId;
       draft.streamingText = streamingText;
+      draft.interruptedStreamingPartId = null;
+    }
+    if (behavior?.syncReasons) {
+      diagnostic = describeUnfinishedReplySync(
+        sessionId,
+        behavior.syncReasons,
+        draft,
+        streamingBelongsToSession
+      );
     }
   });
+  if (diagnostic) logInfo(diagnostic);
+}
+
+/**
+ * Identifies a message-history sync that merged while the session's reply was unfinished, the
+ * case that can end a live text stream early. Reports identifiers and outcomes, never content.
+ */
+export function describeUnfinishedReplySync(
+  sessionId: string,
+  reasons: readonly string[],
+  draft: Pick<AppState, 'messages' | 'streamingPartId' | 'interruptedStreamingPartId'>,
+  hadLiveStream: boolean
+): string | null {
+  const latest = draft.messages.findLast((entry) => entry.info.sessionID === sessionId)?.info;
+  if (latest?.role !== 'assistant' || latest.time.completed !== undefined || latest.error) {
+    return null;
+  }
+  const stream = !hadLiveStream
+    ? 'no live text stream'
+    : draft.streamingPartId
+      ? 'live text stream kept'
+      : 'streamingPartId reset';
+  const interrupted = draft.interruptedStreamingPartId
+    ? `; part ${draft.interruptedStreamingPartId} still treated as arriving`
+    : '';
+  return `Message history sync for ${sessionId} during unfinished reply ${latest.id} (${
+    reasons.length > 0 ? reasons.join(', ') : 'unattributed'
+  }): ${stream}${interrupted}`;
 }
 
 async function fetchSessionMessages(
@@ -1300,8 +1347,10 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
   const statusSnapshotStartedAt = new WeakMap<Record<string, SessionStatus>, number>();
   const statusSnapshots = createSessionStatusSnapshotCoordinator(() => client.session.status());
   const messageSyncGenerations = createPerSessionMessageSyncGenerations();
-  const sessionMessageSyncCoordinator = createSessionMessageSyncCoordinator((sessionId) =>
-    runSessionMessageSync(sessionId)
+  // Diagnostics only: why the running message-history request for each session was made.
+  const activeMessageSyncReasons = new Map<string, readonly string[]>();
+  const sessionMessageSyncCoordinator = createSessionMessageSyncCoordinator((sessionId, reasons) =>
+    runSessionMessageSync(sessionId, reasons)
   );
   const [documentVisible, setDocumentVisible] = createSignal(
     document.visibilityState === 'visible'
@@ -1355,8 +1404,9 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     isDocumentVisible: () => documentVisible(),
     shouldResyncSessionAfterIdle: (sessionId) => appStore.state.activeSessionId === sessionId,
     syncSession: (sessionId) => syncSession(sessionId),
-    syncSessionMessages: (sessionId) => syncSessionMessages(sessionId),
-    syncBusySessionMessages: (sessionId) => syncPolledSessionMessages(sessionId),
+    syncSessionMessages: (sessionId) => syncSessionMessages(sessionId, 'idle status recheck'),
+    syncBusySessionMessages: (sessionId) =>
+      syncPolledSessionMessages(sessionId, 'busy status recheck'),
     loadSessionStatuses: loadSessionStatusesFromSnapshot,
     loadSessionStatusSnapshot: loadCurrentSessionStatusSnapshot,
     isActiveSession: (sessionId) => appStore.state.activeSessionId === sessionId,
@@ -1450,7 +1500,8 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       sessionStatusOperations,
       sessionSyncOperations: {
         syncSession: sessionSyncOperations.syncSession,
-        syncSessionMessages,
+        syncSessionMessages: (sessionId) => syncSessionMessages(sessionId),
+        noteMessageSyncReason: sessionMessageSyncCoordinator.noteReason,
       },
       repairSessionTitle,
       userMessageUpdated: recordPermissionDecisionTurn,
@@ -1660,7 +1711,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
           void recheckSessionStatus(sessionId);
         },
         syncSessionMessages: (sessionId) => {
-          void syncSessionMessages(sessionId).catch((err) =>
+          void syncSessionMessages(sessionId, 'visibility').catch((err) =>
             logError('visibilitySessionSync', err)
           );
         },
@@ -1755,7 +1806,8 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         await loadQuestions();
       },
       loadPendingPermissions: syncPendingPermissions,
-      syncSessionMessages: syncPolledSessionMessages,
+      syncSessionMessages: (sessionId) =>
+        syncPolledSessionMessages(sessionId, 'visible running session'),
       logError,
     });
 
@@ -1782,7 +1834,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         setSessionStatusEntry,
         clearPendingAbort,
         updateUsageLimitState,
-        syncSessionMessages,
+        syncSessionMessages: (id) => syncSessionMessages(id, 'idle session reconcile'),
         settleLatestAssistantMessage,
         isActiveSession: (id) => appStore.state.activeSessionId === id,
         isTreeWorking: isSessionTreeStatusWorking,
@@ -2827,7 +2879,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     // Acknowledgement and reconciliation are separate, just as they are for
     // Stop. Refresh even for a no-op when another view already delivered it.
     await Promise.all([
-      syncSessionMessages(sessionId).catch((err) =>
+      syncSessionMessages(sessionId, 'steering resume').catch((err) =>
         logError('syncSessionMessages after steering resume', err)
       ),
       recheckSessionStatus(sessionId).catch((err) =>
@@ -2866,7 +2918,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         : client.session.sendAsync(sessionId, body);
     },
     syncSession,
-    syncSessionMessages,
+    syncSessionMessages: (sessionId) => syncSessionMessages(sessionId, 'prompt send'),
     recheckSessionStatus,
     setSessionStatusEntry,
     getMessageCount: (sessionId) => {
@@ -3018,6 +3070,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         setSessionMessagesIncremental(sessionId, messages, options, {
           preserveSessionStreaming: sessionId !== appStore.state.activeSessionId,
           authoritativeSessionSnapshot: true,
+          syncReasons: takeMessageSyncReasons(sessionId),
         }),
       handoffTodosToMessages,
       loadSessionMetadata: (id) => client.session.get(id, { directory: getSessionDirectory(id) }),
@@ -3085,7 +3138,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         directory: getSessionDirectory(sessionId),
       }),
     syncSession,
-    syncSessionMessages,
+    syncSessionMessages: (sessionId) => syncSessionMessages(sessionId, 'session control'),
     setError: uiStore.setError,
     isSessionWorking: (sessionId) => isSessionTreeStatusWorking(sessionId),
     sendEditedMessage: (text, sessionId, queuedAttachments) =>
@@ -3157,7 +3210,10 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     syncTodosFromMessages,
     requestMessageListScrollToBottom: uiStore.requestMessageListScrollToBottom,
     syncSession: async (sessionId) => {
-      await Promise.all([syncSession(sessionId), syncSessionMessages(sessionId)]);
+      await Promise.all([
+        syncSession(sessionId),
+        syncSessionMessages(sessionId, 'session control'),
+      ]);
     },
     recheckSessionStatus,
     stopLoading: uiStore.stopLoading,
@@ -3395,18 +3451,25 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     return selected;
   }
 
-  function runSessionMessageSync(sessionId: string): Promise<boolean> {
+  function runSessionMessageSync(sessionId: string, reasons: readonly string[]): Promise<boolean> {
+    activeMessageSyncReasons.set(sessionId, reasons);
     return messageSyncGenerations.run(sessionId, (token) =>
       sessionSyncOperations.syncSessionMessages(sessionId, token)
     );
   }
 
-  function syncSessionMessages(sessionId: string): Promise<void> {
-    return sessionMessageSyncCoordinator.sync(sessionId);
+  function takeMessageSyncReasons(sessionId: string): readonly string[] {
+    const reasons = activeMessageSyncReasons.get(sessionId) ?? [];
+    activeMessageSyncReasons.delete(sessionId);
+    return reasons;
   }
 
-  function syncPolledSessionMessages(sessionId: string): Promise<void> {
-    return sessionMessageSyncCoordinator.syncIfStale(sessionId);
+  function syncSessionMessages(sessionId: string, reason?: string): Promise<void> {
+    return sessionMessageSyncCoordinator.sync(sessionId, reason);
+  }
+
+  function syncPolledSessionMessages(sessionId: string, reason?: string): Promise<void> {
+    return sessionMessageSyncCoordinator.syncIfStale(sessionId, reason);
   }
 
   async function syncSession(sessionId: string) {
@@ -3633,7 +3696,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     const reconcileChild = async (id: string) => {
       if (!isCurrent()) return;
       await Promise.all([
-        syncSessionMessages(id),
+        syncSessionMessages(id, 'child task control'),
         recheckSessionStatus(id),
         syncPendingPermissions({ fresh: true, waitForAutomation: false }),
         loadQuestions(),

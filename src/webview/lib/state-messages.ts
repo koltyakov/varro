@@ -12,6 +12,7 @@ import {
   state,
   streamingDeltaQueue,
 } from './app-state';
+import type { AppState } from './app-state';
 import {
   areMessageEntriesEquivalent,
   areMessageInfosEquivalent,
@@ -227,6 +228,7 @@ export function upsertPart(part: Part) {
       draft.streamingPartId = null;
       draft.streamingText = '';
     }
+    if (draft.interruptedStreamingPartId === nextPart.id) draft.interruptedStreamingPartId = null;
   });
 }
 
@@ -505,6 +507,14 @@ function consumeHistoryOverlap(part: StreamingTextPart, delta: string): string {
 export function finishMessageStreaming(messageId: string) {
   flushPendingStreamingDeltas();
   setState((draft) => {
+    const interrupted = draft.interruptedStreamingPartId;
+    if (
+      interrupted &&
+      draft.messages[messageIndex.findPartLocation(draft.messages, interrupted)?.msgIdx ?? -1]?.info
+        .id === messageId
+    ) {
+      draft.interruptedStreamingPartId = null;
+    }
     const partId = draft.streamingPartId;
     if (!partId) return;
 
@@ -577,6 +587,7 @@ export function clearStreamingState() {
   streamingDeltaQueue.reset();
   setState(storePath('streamingPartId', null));
   setState(storePath('streamingText', ''));
+  setState(storePath('interruptedStreamingPartId', null));
 }
 
 export function clearMessages() {
@@ -587,6 +598,7 @@ export function clearMessages() {
   setState(storePath('diffs', []));
   setState(storePath('streamingPartId', null));
   setState(storePath('streamingText', ''));
+  setState(storePath('interruptedStreamingPartId', null));
   messageIndex.invalidate();
 }
 
@@ -602,6 +614,7 @@ export function replaceMessages(incoming: MessageEntry[]) {
     draft.messages = nextMessages;
     draft.streamingPartId = null;
     draft.streamingText = '';
+    draft.interruptedStreamingPartId = null;
     messageIndex.invalidate();
   });
   recordSettledAssistantMarkers(nextMessages);
@@ -706,7 +719,7 @@ export function setMessagesIncremental(
 ) {
   flushPendingStreamingDeltas();
   for (const message of incoming) recordProviderAuthSuccess(message.info);
-  setState((draft) => {
+  const mergeIncoming = (draft: AppState) => {
     const msgs = draft.messages;
     incoming = preserveMissingOptimisticUserMessages(msgs, incoming);
     const streamingSnapshot = getStreamingTextSnapshot(draft);
@@ -768,8 +781,41 @@ export function setMessagesIncremental(
       changed = true;
     }
     if (changed) messageIndex.invalidate();
+  };
+  setState((draft) => {
+    const interrupted = draft.streamingPartId ?? draft.interruptedStreamingPartId;
+    mergeIncoming(draft);
+    noteInterruptedStreamingPart(draft, interrupted);
   });
   recordSettledAssistantMarkers(incoming);
+}
+
+/**
+ * A history merge ends the live stream even when its text is still arriving. Remember a text part
+ * of an unfinished reply, so the transcript does not treat it as settled until its stream resumes,
+ * the part is replaced in full, or its reply ends.
+ */
+function noteInterruptedStreamingPart(draft: AppState, partId: string | null) {
+  draft.interruptedStreamingPartId =
+    partId && !draft.streamingPartId && isUnfinishedReplyTextPart(draft.messages, partId)
+      ? partId
+      : null;
+}
+
+function isUnfinishedReplyTextPart(messages: readonly MessageEntry[], partId: string) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const { info, parts } = messages[index]!;
+    const part = parts.find((candidate) => candidate.id === partId);
+    if (!part) continue;
+    return (
+      part.type === 'text' &&
+      part.time?.end === undefined &&
+      info.role === 'assistant' &&
+      info.time.completed === undefined &&
+      !info.error
+    );
+  }
+  return false;
 }
 
 function reconcileMessagesByIdentity(

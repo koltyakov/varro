@@ -1654,15 +1654,23 @@ function renderIncompleteStreamingMarkdown(
     // A hidden marker still creates a table row and reserves its growing text height.
     return { content: tableSafeContent, marker: null, pendingText: null, hidePendingText: false };
   }
+  // Fenced code and display math are literal; their asterisks are not emphasis.
+  const closeStrong = (visible: string) =>
+    openFence || openMath ? visible : closeStreamingStrongEmphasis(visible);
   if (pendingStart >= content.length) {
-    return { content, marker: null, pendingText: null, hidePendingText: false };
+    return {
+      content: closeStrong(content),
+      marker: null,
+      pendingText: null,
+      hidePendingText: false,
+    };
   }
 
   if (pendingStart === htmlTagStart) {
     // Raw HTML can leave the marker at the segment root. Even a hidden inline
     // marker there changes trailing-block spacing, so omit the unfinished tag.
     return {
-      content: content.slice(0, pendingStart),
+      content: closeStrong(content.slice(0, pendingStart)),
       marker: null,
       pendingText: null,
       hidePendingText: false,
@@ -1676,7 +1684,7 @@ function renderIncompleteStreamingMarkdown(
       : '';
 
   return {
-    content: `${content.slice(0, pendingStart)}${syntheticFenceCloser}${marker}`,
+    content: `${closeStrong(content.slice(0, pendingStart))}${syntheticFenceCloser}${marker}`,
     marker,
     pendingText: content.slice(pendingStart),
     hidePendingText: pendingStart !== visiblePendingStart,
@@ -1691,6 +1699,64 @@ function renderIncompleteStreamingMarkdown(
       !!trailingUrl ||
       !!trailingAngleUrl,
   };
+}
+
+/**
+ * An unclosed `**` paints as literal asterisks until its closer arrives, and the run then reflows
+ * as bold. While text streams, close the last unmatched opener at the end of the visible text, or
+ * hide it while it has nothing to embolden. Balanced text is returned unchanged.
+ */
+function closeStreamingStrongEmphasis(content: string): string {
+  let paragraphStart = 0;
+  for (const blankLine of content.matchAll(/\n[ \t]*\n/g)) {
+    paragraphStart = blankLine.index + blankLine[0].length;
+  }
+  const openers: number[] = [];
+  let codeDelimiterLength = 0;
+  for (let index = paragraphStart; index < content.length;) {
+    const character = content[index]!;
+    if (character === '\\') {
+      index += 2;
+      continue;
+    }
+    if (character !== '`' && character !== '*') {
+      index += 1;
+      continue;
+    }
+    let runEnd = index + 1;
+    while (content[runEnd] === character) runEnd += 1;
+    const runLength = runEnd - index;
+    if (character === '`') {
+      if (codeDelimiterLength === 0) codeDelimiterLength = runLength;
+      else if (runLength === codeDelimiterLength) codeDelimiterLength = 0;
+    } else if (codeDelimiterLength === 0) {
+      // Combined emphasis needs the full delimiter rules; leave it to the complete text.
+      if (runLength > 2) return content;
+      if (runLength === 2) {
+        const canClose = index > 0 && !/\s/.test(content[index - 1]!);
+        const canOpen = runEnd === content.length || !/\s/.test(content[runEnd]!);
+        if (canClose && openers.length > 0) openers.pop();
+        else if (canOpen) openers.push(index);
+      }
+    }
+    index = runEnd;
+  }
+  const opener = openers.at(-1);
+  if (opener === undefined) return content;
+
+  const textEnd = content.trimEnd().length;
+  // The closer can arrive one asterisk at a time; its first half is not text yet.
+  const partialCloser = content[textEnd - 1] === '*' && content[textEnd - 2] !== '*';
+  const strongEnd = content.slice(0, partialCloser ? textEnd - 1 : textEnd).trimEnd().length;
+  if (strongEnd <= opener + 2) {
+    // Nothing to embolden yet. Hide the opener, and a list or quote marker it would leave empty.
+    const before = content.slice(0, opener);
+    const lineStart = before.lastIndexOf('\n') + 1;
+    return /^[ \t]*(?:(?:>[ \t]*)+|[-+*][ \t]+|\d{1,9}[.)][ \t]+)?$/.test(before.slice(lineStart))
+      ? before.slice(0, lineStart)
+      : before;
+  }
+  return `${content.slice(0, strongEnd)}**${content.slice(textEnd)}`;
 }
 
 function getStreamingMarkdownPendingMarker(content: string) {

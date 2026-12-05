@@ -11,6 +11,7 @@ import {
   groupActiveEdits,
   setExpandThinking,
   setGroupActiveEdits,
+  setMessagesIncremental,
   setSessions,
   setShowFileDiffs,
   setShowThinkingPreference,
@@ -5549,6 +5550,46 @@ describe('MessageList loading row', () => {
     expect(row).toBeInstanceOf(HTMLDivElement);
     expect(row?.classList.contains('is-reserved')).toBe(true);
     expect(row?.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('keeps Thinking hidden after a history merge interrupts unfinished reply text', async () => {
+    setState(storePath('activeSessionId', 'session-1'));
+    flushSolid();
+    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
+    flushSolid();
+    const reply = (text: string): MessageEntry => ({
+      info: assistantMessage('message-1', { time: { created: 1 } }),
+      parts: [textPart('text-1', text)],
+    });
+    replaceMessages([reply('')]);
+    flushSolid();
+    setState(storePath('streamingPartId', 'text-1'));
+    setState(storePath('streamingText', 'First paragraph.\n\n'));
+    flushSolid();
+    startLoading(1);
+    flushSolid();
+
+    mountList();
+    await Promise.resolve();
+    flushSolid();
+    const loadingRow = () => container?.querySelector('.interactive-loading-row');
+    expect(loadingRow()?.classList).toContain('is-reserved');
+
+    // A history read during a provider stall replaces the live stream with its snapshot.
+    setMessagesIncremental([reply('First paragraph.\n\n')], { preserveExtraParts: true });
+    flushSolid();
+    expect(state.streamingPartId).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(700);
+    flushSolid();
+    expect(loadingRow()?.classList).toContain('is-reserved');
+
+    // Once the text is complete, a turn that keeps working shows Thinking after the usual grace.
+    upsertPart(textPart('text-1', 'First paragraph.'));
+    flushSolid();
+    await vi.advanceTimersByTimeAsync(600);
+    flushSolid();
+    expect(loadingRow()?.classList).not.toContain('is-reserved');
   });
 
   it('immediately hides a visible loading label when final text is committed', async () => {

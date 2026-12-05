@@ -104,6 +104,7 @@ export function flushPendingStreamingDeltasFor(appState: AppStateInstance) {
     }
     draft.streamingPartId = latest.partId;
     draft.streamingText = latest.text;
+    draft.interruptedStreamingPartId = null;
 
     for (const item of deltas) {
       const msgIdx = appState.messageIndex.findMessageIndex(draft.messages, item.messageId);

@@ -1364,6 +1364,16 @@ export function MessageList() {
     hiddenParts: segment.restrictParts(() => presentation.hiddenParts()),
     streaming: segment.restrictStreaming(streamingLayoutProjection),
   }));
+  // Only while it is still the last visible part of the latest, unfinished reply.
+  const interruptedStreamingTextPart = createMemo(() => {
+    const partId = state.interruptedStreamingPartId;
+    if (!partId) return null;
+    const { info, parts } = messages().at(-1) ?? {};
+    if (!info || info.role !== 'assistant' || info.time.completed !== undefined || info.error)
+      return null;
+    const lastVisible = parts?.findLast((candidate) => shouldShowAssistantPartInline(candidate));
+    return lastVisible?.id === partId ? lastVisible : null;
+  });
   const visibleBlockingStreamingPart = createMemo(() => {
     const part = streamingPart();
     // Arriving text groups the preceding tool preview before its first paced chunk paints.
@@ -1371,7 +1381,9 @@ export function MessageList() {
     const streamingText =
       (part && (presentation.textForPart(part) || presentation.targetTextForPart(part))) ??
       state.streamingText;
-    return hasVisibleBlockingStreamingPart(streamingPart(), streamingText);
+    if (hasVisibleBlockingStreamingPart(streamingPart(), streamingText)) return true;
+    // A history merge ends the live stream, but the reply's text is still arriving.
+    return hasVisibleBlockingStreamingPart(interruptedStreamingTextPart(), '');
   });
   // History scans are tracked so they stay current whenever the untracked tail scan runs.
   const historyVisibleRunningToolPart = mapHistorySegments((segment) =>
