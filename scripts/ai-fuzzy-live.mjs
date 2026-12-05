@@ -1376,6 +1376,58 @@ export class CdpController {
     })()`);
   }
 
+  /**
+   * Diagnostic state for inline diff toggles. Inline previews render only for standalone
+   * file-edit stacks; edits in the active tray or folded into Explored render as compact rows.
+   */
+  captureDiffToggleState(scope = null) {
+    return this.evaluate(`(() => {
+      const scope = ${JSON.stringify(scope)};
+      const transcript = document.querySelector('.interactive-list');
+      const viewport = transcript?.getBoundingClientRect();
+      const inScope = (element) => {
+        if (!scope?.messageIds?.length) return true;
+        const messageId = element.closest('[data-msg-id]')?.getAttribute('data-msg-id');
+        return !!messageId && scope.messageIds.includes(messageId);
+      };
+      const scoped = (selector) => [...document.querySelectorAll(selector)].filter(inScope);
+      const visible = (element) => {
+        if (!viewport) return false;
+        const rect = element.getBoundingClientRect();
+        return rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom;
+      };
+      const count = (elements) => ({ total: elements.length, visible: elements.filter(visible).length });
+      const editRows = scoped('[data-tool-kind="edit"]');
+      const mountedRows = transcript ? [...transcript.querySelectorAll('[data-msg-id]')] : [];
+      const scopeRows = mountedRows.filter(inScope);
+      return {
+        scopeRows: { mounted: scopeRows.length, visible: scopeRows.filter(visible).length },
+        fileEditStacks: count(scoped('[data-assistant-render-key^="file-edit-stack:"]')),
+        fileCards: count(scoped('.file-change-card')),
+        inline: {
+          ...count(scoped('.file-change-inline-diffs')),
+          unscoped: document.querySelectorAll('.file-change-inline-diffs').length,
+        },
+        compactEdits: {
+          activeTray: editRows.filter((row) => row.closest('.assistant-active-activity-tray')).length,
+          explored: editRows.filter((row) => !row.closest('.assistant-active-activity-tray')).length,
+        },
+        activeTray: scoped('.assistant-active-activity-tray').length > 0,
+        explored: scoped('.assistant-activity-summary').map((element) => {
+          const text = (element.textContent ?? '').replace(/\\s+/g, ' ').trim();
+          const edits = /([0-9]+) edits?/.exec(text);
+          return {
+            key: element.getAttribute('data-activity-summary-group-key'),
+            expanded: element.getAttribute('aria-expanded') === 'true',
+            visible: visible(element),
+            edits: edits ? Number(edits[1]) : 0,
+            text: text.slice(0, 120),
+          };
+        }),
+      };
+    })()`);
+  }
+
   captureActionState(scope = null) {
     return this.evaluate(`(() => {
       const scope = ${JSON.stringify(scope)};
@@ -2294,6 +2346,40 @@ export function verifyActionEffect(action, before, after, details = {}) {
   return { verified: false, reason: `no effect oracle for ${action.action}` };
 }
 
+/**
+ * Classifies a Show/Hide File Diffs action from its diagnostic evidence without changing the
+ * verdict. A Show can only mount previews for standalone file-edit stacks, so their absence is a
+ * test precondition, and a transition first seen after the verdict snapshot is controller timing.
+ */
+export function classifyDiffToggle(action, evidence, verified) {
+  if (verified) return 'verified';
+  const show = action.action === 'show file diffs';
+  const before = evidence?.before;
+  if (!before) return 'unknown: no diagnostic state';
+  const timeline = evidence.timeline ?? [];
+  const transitioned = (state) =>
+    show
+      ? (state?.inline?.total ?? 0) > (before.inline?.total ?? 0)
+      : (before.inline?.total ?? 0) > 0 && state?.inline?.total === 0;
+  if (timeline.some((entry) => transitioned(entry.state)))
+    return 'controller timing: transition after the verdict snapshot';
+  if (!show && (before.inline?.total ?? 0) === 0)
+    return 'precondition: no mounted inline preview to hide';
+  if (show && (before.fileEditStacks?.total ?? 0) === 0) {
+    const folded = (before.explored ?? []).some((group) => group.edits > 0);
+    return before.scopeRows?.mounted === 0
+      ? 'precondition: current-turn rows not mounted'
+      : folded || (before.compactEdits?.explored ?? 0) > 0
+        ? 'precondition: edits folded into Explored'
+        : (before.compactEdits?.activeTray ?? 0) > 0
+          ? 'precondition: edits only in the active tray'
+          : 'precondition: no standalone edit card';
+  }
+  return timeline.length
+    ? 'candidate product defect: standalone edit card without a preview'
+    : 'unknown: no timeline recorded';
+}
+
 export async function executeActionPlan(cdp, plan, currentTitle, port, options = {}) {
   const results = options.results ?? [];
   for (const action of plan) {
@@ -2306,7 +2392,8 @@ export async function executeActionPlan(cdp, plan, currentTitle, port, options =
     let dispatched = false;
     const details = {};
     if (action.action === 'show file diffs' || action.action === 'hide file diffs') {
-      await executeVscodeCommand(
+      details.diffToggle = { before: await cdp.captureDiffToggleState(options.scope) };
+      await (options.executeCommand ?? executeVscodeCommand)(
         port,
         `Varro: ${action.action.startsWith('show') ? 'Show' : 'Hide'} File Diffs`
       );
@@ -2485,6 +2572,23 @@ export async function executeActionPlan(cdp, plan, currentTitle, port, options =
     if (details.navigationStart) result.navigationStart = details.navigationStart;
     if (details.streaming !== undefined) result.streaming = details.streaming;
     if (details.resizeError) result.resizeError = details.resizeError;
+    if (details.diffToggle) {
+      // Diagnostic only: the verdict above still uses the original snapshot.
+      details.diffToggle.atVerdict = await cdp.captureDiffToggleState(options.scope);
+      if (process.env.VARRO_AI_DIFF_TOGGLE_TRACE === '1') {
+        const started = Date.now();
+        details.diffToggle.timeline = [];
+        while (Date.now() - started < 1_500) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          details.diffToggle.timeline.push({
+            ms: Date.now() - started,
+            state: await cdp.captureDiffToggleState(options.scope),
+          });
+        }
+      }
+      result.diffToggle = details.diffToggle;
+      result.diffToggleClass = classifyDiffToggle(action, details.diffToggle, effect.verified);
+    }
     if (effect.reason) result.reason = effect.reason;
     results.push(result);
     if (!effect.verified) break;

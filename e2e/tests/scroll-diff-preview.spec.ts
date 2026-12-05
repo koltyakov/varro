@@ -160,9 +160,14 @@ async function updateDiffPreviewWithPatch(
   );
 }
 
-async function installPartialDiffTail(page: Page, stepCount: number, linesPerEdit = 1) {
+async function installPartialDiffTail(
+  page: Page,
+  stepCount: number,
+  linesPerEdit = 1,
+  filesPerStep = 3
+) {
   await page.evaluate(
-    ({ steps, lines }) => {
+    ({ steps, lines, files }) => {
       const sessionID = 'session-diff-preview-large-transcript';
       const host = window as PartialDiffWindow & {
         __sendToExtension: (message: WebviewMessage) => void;
@@ -256,7 +261,7 @@ async function installPartialDiffTail(page: Page, stepCount: number, linesPerEdi
             text: `Retained partial step ${step}.`,
           },
         ];
-        for (let file = 0; file < 3; file++) {
+        for (let file = 0; file < files; file++) {
           const filePath = `src/partial-${step}-${file}.ts`;
           const part = {
             id: `${messageID}-edit-${file}`,
@@ -301,7 +306,7 @@ async function installPartialDiffTail(page: Page, stepCount: number, linesPerEdi
         }
       }
     },
-    { steps: stepCount, lines: linesPerEdit }
+    { steps: stepCount, lines: linesPerEdit, files: filesPerStep }
   );
 }
 
@@ -1127,6 +1132,108 @@ test.describe('diff preview anchoring', () => {
     expect(
       Math.abs(detached.reserve - (detached.client - detached.lastBottom - naturalTail))
     ).toBeLessThanOrEqual(2);
+  });
+
+  test('keeps the painted reading block fixed when hiding diffs above and below a detached reader', async ({
+    page,
+  }) => {
+    // Beelink DIF-02 layout: eight settled steps, each a paragraph followed by one edit, toggled at
+    // the bottom, then detached by one native wheel tick so previews sit above and below the reader.
+    // Diff toggles keep the topmost fully painted prose block below the sticky gap. Later prose can
+    // move by the height of a preview between it and that block; the block itself must not.
+    await page.setViewportSize({ width: 486, height: 794 });
+    await page.goto(
+      '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1&diffPreviewCompleted=1'
+    );
+    await expect(page.locator('.interactive-list')).toBeVisible();
+    await installPartialDiffTail(page, 8, 6, 1);
+    const list = page.locator('.interactive-list');
+    const tailPreviews = list.locator('[data-msg-id^="message-partial-diff-"] .diff-view-file');
+    await expect(tailPreviews).toHaveCount(8);
+    await waitForAnimationFrames(page, 20);
+    for (const enabled of [false, true]) {
+      await setShowFileDiffs(page, enabled);
+      await expect(tailPreviews).toHaveCount(enabled ? 8 : 0);
+      await waitForAnimationFrames(page, 40);
+    }
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+
+    const viewport = await list.boundingBox();
+    if (!viewport) throw Error('Missing list');
+    await page.mouse.move(viewport.x + 6, viewport.y + viewport.height / 2);
+    await page.mouse.wheel(0, -120);
+    await waitForAnimationFrames(page, 50);
+    expect(await getListDistanceFromBottom(page)).toBeGreaterThan(60);
+
+    for (const enabled of [false, true, false, true]) {
+      // Marks the reading block by the documented rule and reports the previews around it.
+      const before = await list.evaluate((el) => {
+        const view = el.getBoundingClientRect();
+        const solid = el.querySelector(
+          '.latest-user-message-sticky-overlay .latest-user-message-sticky-bottom-solid'
+        );
+        const visibleTop = Math.max(
+          view.top + 8,
+          solid?.getBoundingClientRect().bottom ?? view.top
+        );
+        let reader: HTMLElement | null = null;
+        let readerTop = Number.POSITIVE_INFINITY;
+        for (const block of el.querySelectorAll<HTMLElement>(
+          '[data-assistant-render-key] :is(p, h1, h2, h3, h4, h5, h6, pre, table, li), .user-message-card'
+        )) {
+          const rect = block.getBoundingClientRect();
+          if (
+            rect.top >= visibleTop &&
+            rect.bottom <= view.bottom - 8 &&
+            rect.height > 8 &&
+            rect.top < readerTop
+          ) {
+            reader = block;
+            readerTop = rect.top;
+          }
+        }
+        if (!reader) throw Error('No painted reading block');
+        el.querySelectorAll('[data-dif02-reader]').forEach((node) =>
+          node.removeAttribute('data-dif02-reader')
+        );
+        reader.setAttribute('data-dif02-reader', '');
+        const previews = [
+          ...el.querySelectorAll(
+            '[data-msg-id^="message-partial-diff-"] .file-change-inline-diffs'
+          ),
+        ].map((preview) => preview.getBoundingClientRect().top);
+        return {
+          top: readerTop - view.top,
+          text: reader.textContent?.trim() ?? '',
+          above: previews.filter((top) => top < readerTop).length,
+          below: previews.filter((top) => top > readerTop).length,
+        };
+      });
+      if (!enabled) {
+        expect(before.above, before.text).toBeGreaterThan(0);
+        expect(before.below, before.text).toBeGreaterThan(0);
+      }
+      const sampling = list.evaluate(async (el) => {
+        const tops: Array<number | null> = [];
+        for (let frame = 0; frame < 45; frame++) {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          const reader = el.querySelector('[data-dif02-reader]');
+          tops.push(
+            reader?.isConnected
+              ? reader.getBoundingClientRect().top - el.getBoundingClientRect().top
+              : null
+          );
+        }
+        return tops;
+      });
+      await setShowFileDiffs(page, enabled);
+      const tops = await sampling;
+      await expect(tailPreviews).toHaveCount(enabled ? 8 : 0);
+      expect(
+        tops.every((top) => top !== null && Math.abs(top - before.top) <= 2),
+        `${enabled ? 'show' : 'hide'} "${before.text}" from ${before.top}: ${tops.join(',')}`
+      ).toBe(true);
+    }
   });
 
   test('keeps the painted running diff through deferred completion hydration', async ({ page }) => {

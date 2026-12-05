@@ -11,6 +11,7 @@ import {
   buildMultiWebviewScenarioPlan,
   canonicalDeliveryFailures,
   CdpController,
+  classifyDiffToggle,
   classifyPromptDisposition,
   clickOpenInEditor,
   duplicateDeliveryFailures,
@@ -355,6 +356,112 @@ test('diff toggles require a rendered visibility transition, not just command di
     ).verified,
     false
   );
+});
+
+test('diff toggle diagnostics separate standalone cards from compact tray and Explored edits', async () => {
+  const dom = new JSDOM(`<div class="interactive-list">
+    <div data-msg-id="turn">
+      <div class="assistant-active-activity-tray"><div data-tool-kind="edit"></div></div>
+      <div class="assistant-activity-summary" data-activity-summary-group-key="g1" aria-expanded="false">Explored: 1 file , 2 edits</div>
+      <div data-tool-kind="edit"></div>
+      <div data-assistant-render-key="file-edit-stack:call-1"><div class="file-change-card"></div><div class="file-change-inline-diffs"></div></div>
+    </div>
+    <div data-msg-id="older"><div class="file-change-inline-diffs"></div></div>
+  </div>`);
+  try {
+    const controller = Object.create(CdpController.prototype);
+    controller.evaluate = async (expression) =>
+      vm.runInNewContext(expression, { document: dom.window.document });
+    // The capture runs in another realm; compare plain data.
+    const state = JSON.parse(
+      JSON.stringify(await controller.captureDiffToggleState({ messageIds: ['turn'] }))
+    );
+    assert.deepEqual(state.scopeRows, { mounted: 1, visible: 0 });
+    assert.equal(state.fileEditStacks.total, 1);
+    assert.deepEqual(state.inline, { total: 1, visible: 0, unscoped: 2 });
+    assert.deepEqual(state.compactEdits, { activeTray: 1, explored: 1 });
+    assert.equal(state.activeTray, true);
+    assert.deepEqual(
+      state.explored.map(({ key, expanded, edits }) => ({ key, expanded, edits })),
+      [{ key: 'g1', expanded: false, edits: 2 }]
+    );
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('diff toggle classification separates preconditions and timing from product candidates', () => {
+  const show = { action: 'show file diffs' };
+  const hide = { action: 'hide file diffs' };
+  const state = (overrides) => ({
+    scopeRows: { mounted: 2 },
+    fileEditStacks: { total: 0 },
+    inline: { total: 0 },
+    compactEdits: { activeTray: 0, explored: 0 },
+    explored: [],
+    ...overrides,
+  });
+  assert.equal(classifyDiffToggle(show, { before: state() }, true), 'verified');
+  assert.equal(
+    classifyDiffToggle(show, { before: state({ explored: [{ edits: 3 }] }) }, false),
+    'precondition: edits folded into Explored'
+  );
+  assert.equal(
+    classifyDiffToggle(
+      show,
+      { before: state({ compactEdits: { activeTray: 2, explored: 0 } }) },
+      false
+    ),
+    'precondition: edits only in the active tray'
+  );
+  assert.equal(
+    classifyDiffToggle(show, { before: state({ scopeRows: { mounted: 0 } }) }, false),
+    'precondition: current-turn rows not mounted'
+  );
+  assert.equal(
+    classifyDiffToggle(
+      show,
+      {
+        before: state({ fileEditStacks: { total: 1 } }),
+        timeline: [{ ms: 300, state: state({ inline: { total: 1 } }) }],
+      },
+      false
+    ),
+    'controller timing: transition after the verdict snapshot'
+  );
+  assert.equal(
+    classifyDiffToggle(
+      show,
+      { before: state({ fileEditStacks: { total: 1 } }), timeline: [{ ms: 1500, state: state() }] },
+      false
+    ),
+    'candidate product defect: standalone edit card without a preview'
+  );
+  assert.equal(
+    classifyDiffToggle(hide, { before: state() }, false),
+    'precondition: no mounted inline preview to hide'
+  );
+});
+
+test('diff toggle evidence is attached without changing the original verdict', async () => {
+  const inline = 0;
+  const cdp = {
+    captureActionState: async () => ({ inlineDiffCount: inline }),
+    captureDiffToggleState: async () => ({
+      scopeRows: { mounted: 1 },
+      fileEditStacks: { total: 0 },
+      inline: { total: inline },
+      compactEdits: { activeTray: 0, explored: 2 },
+      explored: [{ edits: 2 }],
+    }),
+  };
+  const [result] = await executeActionPlan(cdp, [{ step: 1, action: 'show file diffs' }], '', 0, {
+    executeCommand: async () => {},
+  });
+  assert.equal(result.executed, false);
+  assert.equal(result.reason, 'inline diff visibility transition was not observed');
+  assert.equal(result.diffToggleClass, 'precondition: edits folded into Explored');
+  assert.equal(result.diffToggle.before.compactEdits.explored, 2);
 });
 
 test('held scrollbar actions require pointer ownership, boundary arrival, and painted content', () => {
