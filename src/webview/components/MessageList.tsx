@@ -364,6 +364,23 @@ function waitForAnimationFrame() {
   return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 }
 
+/** The message before trailing metadata-only user records, or null when none trail it. */
+function getMessageBeforeProvisionalUsers(messages: readonly MessageEntry[]): string | null {
+  let index = messages.length - 1;
+  while (index >= 0) {
+    const { info, parts } = messages[index]!;
+    if (
+      info.role !== 'user' ||
+      isSessionResumeMessage(parts) ||
+      hasUserMessageContent(parseUserMessageContent(parts))
+    ) {
+      break;
+    }
+    index -= 1;
+  }
+  return index >= 0 && index < messages.length - 1 ? messages[index]!.info.id : null;
+}
+
 export function getNewlyAppendedMessageIds(
   previousIds: readonly string[],
   currentIds: readonly string[]
@@ -9894,8 +9911,10 @@ export function MessageList() {
     messageInfoVersion();
     const providerMap = new Map(state.providers.map((p) => [p.id, p]));
     const tail = tailMessages();
+    // Tracked: a new user record moves the boundary, and an untracked read in that flush
+    // returns history from before the move and never reruns when it settles.
+    const history = historyModelChanges();
     return untrack(() => {
-      const history = historyModelChanges();
       return mergeSegmentMaps(
         history.result,
         getModelChangeSegment(tail, providerMap, history.previous).result
@@ -9944,8 +9963,9 @@ export function MessageList() {
   const previousTrailingFileEventSignatureMap = createMemo(() => {
     messageStructureVersion();
     const tail = tailMessages();
+    // Tracked for the same reason as modelChangeMap: a new user record moves the boundary.
+    const history = historyTrailingFileEventSignatures();
     return untrack(() => {
-      const history = historyTrailingFileEventSignatures();
       return mergeSegmentMaps(
         history.result,
         getTrailingFileEventSignatureSegment(tail, history.trailingSignature).result
@@ -11157,15 +11177,37 @@ export function MessageList() {
       previousPauseLayoutSignatures = current;
     }
   );
-  const rowAssistantDialogSummaryMap = createMemo(() => {
-    const summaries = assistantDialogSummaryMap();
-    if (editingMessage()) return summaries;
-    const trailing = trailingAssistantDialogSummary();
-    if (!trailing || !summaries.has(trailing.message.info.id)) return summaries;
-    const rowSummaries = new Map(summaries);
-    rowSummaries.delete(trailing.message.info.id);
-    return rowSummaries;
-  });
+  // A string memo, so streaming structure changes do not rebuild the row summary map.
+  const provisionalPromptAnchorId = createMemo(() => getMessageBeforeProvisionalUsers(messages()));
+  const rowAssistantDialogSummaryMap = createMemo<Map<string, AssistantDialogSummaryInfo>>(
+    (previous) => {
+      const summaries = assistantDialogSummaryMap();
+      if (editingMessage()) return summaries;
+      const trailing = trailingAssistantDialogSummary();
+      let rowSummaries = summaries;
+      if (trailing && summaries.has(trailing.message.info.id)) {
+        const withoutTrailing = new Map(summaries);
+        withoutTrailing.delete(trailing.message.info.id);
+        rowSummaries = withoutTrailing;
+      }
+      // A prompt first arrives as a metadata-only record, which marks the session busy and
+      // suppresses the trailing dialog summary until its text arrives. Keep a summary this
+      // row already painted for that window, so the row does not collapse and clamp scrolling.
+      const retainedId = provisionalPromptAnchorId();
+      const retained = retainedId ? previous?.get(retainedId) : undefined;
+      if (
+        !retainedId ||
+        !retained ||
+        rowSummaries.has(retainedId) ||
+        trailing?.message.info.id === retainedId
+      ) {
+        return rowSummaries;
+      }
+      const withRetained = new Map(rowSummaries);
+      withRetained.set(retainedId, retained);
+      return withRetained;
+    }
+  );
   let previousModelChangeOrderLayoutSignatures = new Map<string, string>();
   createEffect(
     () => {

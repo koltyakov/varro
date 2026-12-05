@@ -4865,6 +4865,189 @@ describe('MessageList session scoping', () => {
     }
   );
 
+  it.each([
+    { placement: 'in its row', partial: false, status: 'busy' },
+    { placement: 'in its row', partial: false, status: 'idle' },
+    { placement: 'in the trailing slot', partial: true, status: 'busy' },
+    { placement: 'in the trailing slot', partial: true, status: 'idle' },
+  ] as const)(
+    'keeps the model change and $placement summary while the prompt record gains text ($status)',
+    async ({ partial, status }) => {
+      setState(storePath('activeSessionId', 'session-1'));
+      flushSolid();
+      setState(storePath('sessions', [session('session-1')]));
+      flushSolid();
+      setStateRecord('sessionStatus', { 'session-1': { type: 'idle' } });
+      flushSolid();
+      replaceMessages([
+        { info: userMessage('prompt'), parts: [textPart('prompt-text', 'Run follow-ups')] },
+        {
+          info: {
+            ...assistantMessage('assistant-1', {
+              parentID: 'prompt',
+              variant: 'medium',
+              time: { created: 2, completed: 3 },
+            }),
+            finish: 'tool-calls',
+          },
+          parts: [{ ...textPart('text-1', 'Working on it'), messageID: 'assistant-1' }],
+        },
+        {
+          info: assistantMessage('assistant-2', {
+            parentID: 'prompt',
+            variant: 'high',
+            time: { created: 4, completed: 5 },
+            error: { name: 'MessageAbortedError', data: {} },
+          }),
+          parts: partial
+            ? [{ ...textPart('text-2', 'Partial output'), messageID: 'assistant-2' }]
+            : [],
+        },
+      ]);
+      flushSolid();
+      mountList();
+      await Promise.resolve();
+      flushSolid();
+
+      const readRow = (step: string) => {
+        const row = container?.querySelector('[data-msg-id="assistant-2"]');
+        const changes = container!.querySelectorAll(
+          '.model-change-indicator:not(.assistant-dialog-summary)'
+        );
+        expect(changes, step).toHaveLength(1);
+        expect(changes[0]!.closest('[data-msg-id]')?.getAttribute('data-msg-id'), step).toBe(
+          'assistant-2'
+        );
+        expect(row?.classList.contains('interactive-item-render-empty'), step).toBe(false);
+        const summary = [...container!.querySelectorAll('.assistant-dialog-summary')].find(
+          (element) => element.textContent?.includes('Interrupted')
+        );
+        return { row, summary, change: changes[0]! };
+      };
+      const expectRowSummaryFirst = (step: string) => {
+        const { row, summary, change } = readRow(step);
+        expect(summary?.parentElement, step).toBe(row);
+        expect(
+          summary!.compareDocumentPosition(change) & Node.DOCUMENT_POSITION_FOLLOWING,
+          step
+        ).toBeTruthy();
+      };
+
+      const initial = readRow('before the prompt');
+      expect(!!initial.summary?.closest('.trailing-assistant-summary-row')).toBe(partial);
+
+      // A live prompt arrives as a metadata-only record, then its text part. The record's
+      // message.updated marks the session busy before the text exists.
+      upsertMessageInfo({ ...userMessage('continue'), time: { created: 6 } });
+      if (status === 'busy') {
+        setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
+        startLoading();
+      }
+      flushSolid();
+      await Promise.resolve();
+      flushSolid();
+      if (partial) readRow('after the user record');
+      else expectRowSummaryFirst('after the user record');
+
+      upsertPart({ ...textPart('continue-text', 'Continue'), messageID: 'continue' });
+      flushSolid();
+      await Promise.resolve();
+      flushSolid();
+      // The next turn owns the trailing slot, so both placements now paint in the row.
+      const prompted = readRow('after the text part');
+      expect(prompted.summary?.parentElement).toBe(prompted.row);
+      if (!partial) expectRowSummaryFirst('after the text part');
+    }
+  );
+
+  it.each(['full message', 'record only'] as const)(
+    'never duplicates a repeated edit card when a busy session receives a %s user insert',
+    async (insert) => {
+      setState(storePath('activeSessionId', 'session-1'));
+      flushSolid();
+      setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
+      flushSolid();
+      const completedEdit = (id: string, messageID: string, callID: string): ToolPart => ({
+        ...toolPart(id, messageID, callID),
+        tool: 'edit',
+        state: {
+          status: 'completed',
+          input: { file_path: 'src/app.ts' },
+          output: 'Edited src/app.ts',
+          title: 'Edit src/app.ts',
+          metadata: { additions: 1, deletions: 1 },
+          time: { start: 1, end: 2 },
+        },
+      });
+      replaceMessages([
+        {
+          info: userMessage('user-1'),
+          parts: [{ ...textPart('prompt-1', 'Edit the file'), messageID: 'user-1' }],
+        },
+        {
+          info: assistantMessage('assistant-1', {
+            parentID: 'user-1',
+            time: { created: 2, completed: 3 },
+          }),
+          parts: [completedEdit('edit-1', 'assistant-1', 'call-edit-1')],
+        },
+        {
+          // Repeats assistant-1's trailing edit, so its leading card collapses into that one.
+          info: assistantMessage('assistant-2', {
+            parentID: 'user-1',
+            time: { created: 4, completed: 5 },
+          }),
+          parts: [
+            completedEdit('edit-2', 'assistant-2', 'call-edit-2'),
+            { ...textPart('result-1', 'The edit is complete.'), messageID: 'assistant-2' },
+          ],
+        },
+      ]);
+      flushSolid();
+      mountList();
+      await Promise.resolve();
+      flushSolid();
+
+      const cards = (messageId: string) =>
+        container!
+          .querySelector(`[data-msg-id="${messageId}"]`)!
+          .querySelectorAll('.file-change-card').length;
+      expect(cards('assistant-1')).toBe(1);
+      expect(cards('assistant-2')).toBe(0);
+
+      let duplicateCards = 0;
+      const observer = new MutationObserver(() => {
+        const row = container!.querySelector('[data-msg-id="assistant-2"]');
+        duplicateCards = Math.max(
+          duplicateCards,
+          row?.querySelectorAll('.file-change-card').length ?? 0
+        );
+      });
+      observer.observe(container!, { subtree: true, childList: true });
+      const settle = async (step: string) => {
+        flushSolid();
+        await Promise.resolve();
+        flushSolid();
+        expect(cards('assistant-2'), step).toBe(0);
+        expect(cards('assistant-1'), step).toBe(1);
+      };
+
+      const user = { ...userMessage('user-2'), time: { created: 6 } };
+      const prompt = { ...textPart('prompt-2', 'Next request'), messageID: 'user-2' };
+      if (insert === 'full message') {
+        upsertMessage({ info: user, parts: [prompt] });
+        await settle('after the full message');
+      } else {
+        upsertMessageInfo(user);
+        await settle('after the user record');
+        upsertPart(prompt);
+        await settle('after its text part');
+      }
+      observer.disconnect();
+      expect(duplicateCards).toBe(0);
+    }
+  );
+
   it('keeps child-session streaming text out of the parent thread', async () => {
     setState(storePath('activeSessionId', 'session-1'));
     flushSolid();
