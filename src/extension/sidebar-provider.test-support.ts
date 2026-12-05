@@ -54,7 +54,9 @@ const mocks = vi.hoisted(() => ({
       showOpenDialog: vi.fn(() => Promise.resolve(undefined)),
       showTextDocument: vi.fn(() => Promise.resolve()),
       showInformationMessage: vi.fn(() => Promise.resolve(undefined)),
-      showWarningMessage: vi.fn(() => Promise.resolve(undefined)),
+      showWarningMessage: vi.fn<(...args: unknown[]) => Promise<string | undefined>>(
+        async () => undefined
+      ),
       showErrorMessage: vi.fn(() => Promise.resolve(undefined)),
       createTerminal: vi.fn(() => ({ show: vi.fn(), sendText: vi.fn() })),
       onDidCloseTerminal: vi.fn(() => ({ dispose: vi.fn() })),
@@ -64,7 +66,7 @@ const mocks = vi.hoisted(() => ({
     },
     workspace: {
       workspaceFolders: [{ name: 'repo', uri: { fsPath: '/repo' }, index: 0 }],
-      workspaceFile: undefined as { scheme: string; path: string } | undefined,
+      workspaceFile: undefined as { scheme: string; path: string; fsPath?: string } | undefined,
       asRelativePath: vi.fn((uri: { fsPath: string }) => uri.fsPath),
       textDocuments: [] as Array<{
         isDirty: boolean;

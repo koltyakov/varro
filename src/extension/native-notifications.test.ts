@@ -169,7 +169,7 @@ describe('NativeNotifications', () => {
       const run = vi.fn<RunCommand>(async () => action);
       const notifications = linuxNotifications(run, { targetUrl: TARGET_URL });
       await notifications.show(NOTIFICATION);
-      expect(run.mock.calls[0]?.[0].args).toContain('--action=default=Open project');
+      expect(run.mock.calls[0]?.[0].args).toContain('--action=default=Open');
       expect(run).toHaveBeenCalledTimes(action === '42\ndefault\n' ? 2 : 1);
       if (action === '42\ndefault\n')
         expect(run.mock.calls[1]?.[0]).toEqual({ file: 'xdg-open', args: [TARGET_URL] });

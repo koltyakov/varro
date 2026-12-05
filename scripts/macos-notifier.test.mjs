@@ -138,6 +138,14 @@ for (const scenario of [
     code: 0,
   },
   {
+    name: 'hands an encoded window-targeted chat and its saved workspace to VS Code unchanged',
+    action: 'default',
+    url: 'vscode://koltyakov.varro/notification?session%3Dchild%26root%3Droot%26directory%3D%252Frepo%26origin%3Dtest-origin%26project%3D%252Fwork%252FProject%2BNotes.code-workspace%26windowId%3D42',
+    result: 'success',
+    events: ['open', 'complete'],
+    code: 0,
+  },
+  {
     name: 'opens the window-routed scratch callback unchanged before acknowledging the click',
     action: 'default',
     url: 'vscode://koltyakov.varro/notification?session=ses_test&root=ses_root&directory=%2Fvarro%2Fscratch&windowId=42',

@@ -1,6 +1,7 @@
 /* oxlint-disable anti-slop/no-runtime-typeof, anti-slop/no-unsafe-dictionary-type -- VS Code and OpenCode boundary values are validated before provider actions. */
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: Provider responses are parsed before command-specific use. */
 import * as vscode from 'vscode';
+import { randomUUID } from 'node:crypto';
 import { basename, isAbsolute, join } from 'node:path';
 import { replacesOpenCodeBinary } from '../shared/opencode-install';
 import { MAX_NATIVE_PDF_TOTAL_BYTES } from '../shared/native-pdf';
@@ -268,6 +269,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly attentionNotifications: AttentionNotifications;
   private readonly macOSTray: MacOSTray | undefined;
   private readonly notificationUriHandler: vscode.Disposable;
+  private readonly notificationOrigin = randomUUID();
   private nativeNotificationErrorShown = false;
   private readonly sessionTrash: SessionTrashManager;
   private readonly pinnedSessions: PinnedSessionManager;
@@ -1597,31 +1599,41 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private async notificationWindowUrl(sessionID: string): Promise<string> {
-    const directory = this.contextProvider.context.workspacePath ?? undefined;
-    if (
-      vscode.workspace.workspaceFile?.scheme === 'file' ||
-      vscode.workspace.workspaceFolders?.length
-    ) {
-      const url = this.projectWindowUrl(directory);
-      // VS Code still focuses an existing project window. If it was closed, open a new
-      // window rather than replacing whichever unrelated workspace is currently active.
-      return url ? `${url}?windowId=_blank` : '';
-    }
-
-    // Scratch is an internal working directory, not a project to open in the active window.
-    // Resolve an extension callback so VS Code routes the click to this specific window.
+    const selected = this.contextProvider.context.workspacePath ?? undefined;
+    const savedWorkspace = vscode.workspace.workspaceFile;
+    const hasProject =
+      savedWorkspace?.scheme === 'file' || Boolean(vscode.workspace.workspaceFolders?.length);
+    const project = hasProject ? this.projectWindowTarget(selected) : undefined;
+    const root = this.sessionState.rootSessionIdFor(sessionID);
+    const directory = hasProject
+      ? (this.sessionState.directoryFor(sessionID) ??
+        this.sessionState.directoryFor(root) ??
+        selected)
+      : selected;
     const query = new URLSearchParams({
       session: sessionID,
-      root: this.sessionState.rootSessionIdFor(sessionID),
+      root,
+      origin: this.notificationOrigin,
     });
     if (directory) query.set('directory', directory);
+    if (project) query.set('project', project.fsPath);
     const uri = vscode.Uri.from({
       scheme: vscode.env.uriScheme,
       authority: this.extensionId,
       path: '/notification',
       query: query.toString(),
     });
-    return (await vscode.env.asExternalUri(uri)).toString();
+    try {
+      return (await vscode.env.asExternalUri(uri)).toString();
+    } catch (error) {
+      // Without a window callback, retain the old project-only link. Never open scratch as a folder.
+      if (!project) throw error;
+      logger.warn(
+        'Could not route notification to its chat; using the project window instead',
+        error
+      );
+      return `${this.projectWindowUrl(project)}?windowId=_blank`;
+    }
   }
 
   private traySessions(): TraySession[] {
@@ -1664,7 +1676,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         vscode.workspace.workspaceFolders?.find((folder) => folder.uri.fsPath === root)?.name ??
         basename(root)
       ).slice(0, 180),
-      url: this.projectWindowUrl(root),
+      url: this.projectWindowUrl(this.projectWindowTarget(root)),
     };
   }
 
@@ -1676,11 +1688,17 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       .filter((project) => Boolean(project.url));
   }
 
-  private projectWindowUrl(directory?: string): string {
+  private projectWindowTarget(directory?: string): vscode.Uri | undefined {
     const workspace = vscode.workspace.workspaceFile;
     // A saved multi-root workspace identifies its existing window; one of its folders may not.
-    const target =
-      workspace?.scheme === 'file' ? workspace : directory ? vscode.Uri.file(directory) : undefined;
+    return workspace?.scheme === 'file'
+      ? workspace
+      : directory
+        ? vscode.Uri.file(directory)
+        : undefined;
+  }
+
+  private projectWindowUrl(target?: vscode.Uri): string {
     if (!target) return '';
     // The built-in file route finds the project window without activating an extension URI handler.
     return vscode.Uri.from({
@@ -1707,6 +1725,46 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     )
       return;
     try {
+      const origin = query.get('origin');
+      if (origin && origin !== this.notificationOrigin) {
+        // VS Code can deliver a stale window callback to the active window. Never navigate its chat.
+        const project = query.get('project');
+        if (
+          vscode.env.remoteName ||
+          !project ||
+          project.length > 4096 ||
+          /\p{Cc}/u.test(project) ||
+          !isAbsolute(project)
+        ) {
+          void vscode.window.showWarningMessage(
+            'The Varro window that sent this notification is no longer available.'
+          );
+          return;
+        }
+        // An external caller can construct this URI. Show the exact destination before opening it.
+        const action = 'Open Project in New Window';
+        const choice = await vscode.window.showWarningMessage(
+          'The Varro window that sent this notification is no longer available.',
+          { modal: true, detail: project },
+          action
+        );
+        if (choice === action) {
+          await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(project), {
+            forceNewWindow: true,
+          });
+        }
+        return;
+      }
+      if (origin && directory && !this.contextProvider.getOpenWorkspaceRoot(directory)) {
+        // Worktrees and nested session directories can belong to an open root through its catalog.
+        if (await this.restProxy.authorizeSessionDirectory(sessionID, directory)) {
+          const owner = this.restProxy.getAuthorizedSessionOwningRoot(sessionID);
+          if (owner) {
+            await this.revealSession(sessionID, rootID, directory, owner);
+            return;
+          }
+        }
+      }
       await this.revealSession(sessionID, rootID, directory);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1742,9 +1800,11 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private async revealSession(
     sessionId: string,
     rootId: string,
-    directory?: string
+    directory?: string,
+    owningRoot?: string
   ): Promise<void> {
-    if (directory && !this.contextProvider.getOpenWorkspaceRoot(directory)) {
+    const workspace = owningRoot ?? directory;
+    if (workspace && !this.contextProvider.getOpenWorkspaceRoot(workspace)) {
       throw new Error('The chat workspace folder is not open in this window.');
     }
     if (this.editorPanels.has(this.sessionEditorKey(rootId, directory))) {
@@ -1756,7 +1816,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         directory
       );
     } else {
-      await this.openSessionInSidebar(sessionId, directory);
+      await this.openSessionInSidebar(sessionId, directory, workspace);
     }
   }
 
@@ -1818,11 +1878,11 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     if (inWindow && panel) await this.moveEditorToCompactWindow(panel);
   }
 
-  async openSessionInSidebar(sessionId: string, directory?: string) {
+  async openSessionInSidebar(sessionId: string, directory?: string, owningRoot = directory) {
     await vscode.commands.executeCommand('varro.chat.focusInput');
     const sidebarEndpoint = [...this.endpoints].find((endpoint) => endpoint.surface === 'sidebar');
-    if (directory) {
-      const workspacePath = this.contextProvider.getOpenWorkspaceRoot(directory);
+    if (owningRoot) {
+      const workspacePath = this.contextProvider.getOpenWorkspaceRoot(owningRoot);
       if (!workspacePath) throw new Error('Session workspace folder is not open');
       if (sidebarEndpoint) this.setEndpointWorkspace(sidebarEndpoint, workspacePath);
       this.reconcilePermissionAutomationOwners();

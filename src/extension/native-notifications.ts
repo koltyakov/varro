@@ -304,7 +304,7 @@ export class NativeNotifications implements AttentionNotificationTransport {
             '--hint=boolean:suppress-sound:true',
             '--print-id',
             '--wait',
-            ...(targetUrl ? ['--action=default=Open project'] : []),
+            ...(targetUrl ? ['--action=default=Open'] : []),
             '--',
             projectName,
             body,

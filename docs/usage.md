@@ -1206,10 +1206,16 @@ Utilities:
 - `varro.walkthrough.model` - provider/model, optionally `#variant`, used for changes walkthroughs; empty uses the active chat's selected model and reasoning. Stored in VS Code user settings and selected with **Use for reviews** in Varro's Models view
 - `varro.promptTracing.enabled` - add a `VARRO_TRACE_V1` attribution line to auxiliary inference prompts for compatible proxy hooks; user settings only; defaults to `false`. See [prompt tracing](prompt-tracing.md)
 
-Notifications:
+### Desktop notification clicks
 
 - `varro.notifications.native` - show operating-system notifications for completed replies, plans, permission requests, and questions when the originating window is not focused; defaults to `false`
 - `varro.notifications.sound` - choose which of those events play a sound; all off by default
+
+Clicking a native notification reveals its chat in the window that sent it. Varro uses the conversation's existing editor tab if it has one, including for a child chat; otherwise it opens the sidebar. In a multi-root workspace the chat keeps its own working directory even if you have since selected a different folder.
+
+**If the window has closed or reloaded:** a window-targeted link is not a permanent project bookmark. In VS Code 1.149 the [URL router](https://github.com/microsoft/vscode/blob/fd90a6deb021003d28f232fd2199a70348aa3d28/src/vs/platform/url/common/urlIpc.ts#L52-L85) tries the window's connection and [falls back to the active window](https://github.com/microsoft/vscode/blob/fd90a6deb021003d28f232fd2199a70348aa3d28/src/vs/code/electron-main/app.ts#L874-L883). If a different Varro instance receives the click, it leaves its current chat alone and offers to open the original folder or saved `.code-workspace` in a new window. This reopens the project, not the chat. Unsaved multi-root workspaces can reopen only the recorded folder. Scratch windows have no project to reopen. If VS Code never delivers the callback or Varro is unavailable in the receiving window, there is no automatic recovery.
+
+If VS Code cannot create a window callback when the banner is sent, Varro uses its project-only link for folder and saved-workspace windows. Older project-only notifications still work. Native notifications are unavailable in remote windows; on Linux the `gdbus` fallback displays a banner without a click action.
 
 Usage and Limits:
 

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MacOSNotificationHelper } from './macos-notification-helper';
 import type { SessionStateManager } from './session-state-manager';
+import type { RestProxy } from './rest-proxy';
 import type { TrayProject, TraySession } from './macos-tray';
 import type { WebviewSession } from './webview-session';
 import { AUTO_APPROVE_JUDGE_TIMEOUT_MS } from '../shared/protocol';
@@ -427,7 +428,7 @@ describe('SidebarProvider desktop notifications', () => {
     }
   });
 
-  it('targets the project window without allowing a closed project to replace another window', async () => {
+  it('routes a project notification to its child chat in the originating window', async () => {
     const test = await createHarness();
     try {
       const provider = test.provider as unknown as {
@@ -435,25 +436,44 @@ describe('SidebarProvider desktop notifications', () => {
       };
       const url = new URL(await provider.notificationWindowUrl('child'));
       expect(url.protocol).toBe('vscode:');
-      expect(url.hostname).toBe('file');
-      expect(url.pathname).toBe('/repo');
-      expect(Object.fromEntries(url.searchParams)).toEqual({ windowId: '_blank' });
-      expect(test.vscode.env.asExternalUri).not.toHaveBeenCalled();
+      expect(url.hostname).toBe('koltyakov.varro');
+      expect(url.pathname).toBe('/notification');
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        session: 'child',
+        root: 'root',
+        directory: '/repo',
+        project: '/repo',
+        origin: expect.any(String),
+        windowId: '42',
+      });
+      const open = vi.spyOn(test.provider, 'openSessionInSidebar').mockResolvedValue();
+      await test.vscode.window.registerUriHandler.mock.calls.at(-1)![0].handleUri({
+        authority: url.hostname,
+        path: url.pathname,
+        query: url.search.slice(1),
+      } as never);
+      expect(open).toHaveBeenCalledExactlyOnceWith('child', '/repo', '/repo');
     } finally {
       await test.provider.dispose();
     }
   });
 
-  it('targets the saved multi-root workspace instead of a session folder', async () => {
+  it('keeps the session folder separate from the saved multi-root project used for reopening', async () => {
     const test = await createHarness();
     try {
       test.vscode.workspace.workspaceFile = {
         scheme: 'file',
         path: '/work/Projects.code-workspace',
+        fsPath: '/work/Projects.code-workspace',
       };
       const provider = test.provider as unknown as {
         notificationWindowUrl(sessionID: string): Promise<string>;
       };
+      test.contextProvider.context.workspacePath = '/another-root';
+      const url = new URL(await provider.notificationWindowUrl('child'));
+      expect(url.searchParams.get('directory')).toBe('/repo');
+      expect(url.searchParams.get('project')).toBe('/work/Projects.code-workspace');
+      test.vscode.env.asExternalUri.mockRejectedValueOnce(new Error('No callback'));
       expect(await provider.notificationWindowUrl('child')).toBe(
         'vscode://file/work/Projects.code-workspace?windowId=_blank'
       );
@@ -479,6 +499,7 @@ describe('SidebarProvider desktop notifications', () => {
         session: 'child',
         root: 'root',
         directory: scratch,
+        origin: expect.any(String),
         windowId: '42',
       });
       expect(test.vscode.env.asExternalUri).toHaveBeenCalledOnce();
@@ -491,9 +512,102 @@ describe('SidebarProvider desktop notifications', () => {
         path: url.pathname,
         query: url.search.slice(1),
       } as never);
-      expect(open).toHaveBeenCalledExactlyOnceWith('child', scratch);
+      expect(open).toHaveBeenCalledExactlyOnceWith('child', scratch, scratch);
       expect(test.vscode.commands.executeCommand).not.toHaveBeenCalled();
     } finally {
+      await test.provider.dispose();
+    }
+  });
+
+  it('opens a nested chat in its own directory under the authorized workspace root', async () => {
+    const test = await createHarness();
+    try {
+      const nested = '/repo/work & notes';
+      test.state.handleServerEvent({
+        type: 'session.updated',
+        properties: { info: { id: 'child', parentID: 'root', directory: nested } },
+      });
+      test.contextProvider.getOpenWorkspaceRoot.mockImplementation((path) =>
+        path === '/repo' ? path : null
+      );
+      const provider = test.provider as unknown as {
+        notificationWindowUrl(id: string): Promise<string>;
+        restProxy: RestProxy;
+      };
+      vi.spyOn(provider.restProxy, 'authorizeSessionDirectory').mockResolvedValue(true);
+      vi.spyOn(provider.restProxy, 'getAuthorizedSessionOwningRoot').mockReturnValue('/repo');
+      const url = new URL(await provider.notificationWindowUrl('child'));
+      const open = vi.spyOn(test.provider, 'openSessionInSidebar');
+      await test.vscode.window.registerUriHandler.mock.calls.at(-1)![0].handleUri({
+        authority: url.hostname,
+        path: url.pathname,
+        query: url.search.slice(1),
+      } as never);
+      expect(open).toHaveBeenCalledExactlyOnceWith('child', nested, '/repo');
+      expect(test.contextProvider.selectWorkspace).toHaveBeenCalledWith('/repo');
+    } finally {
+      await test.provider.dispose();
+    }
+  });
+
+  it('retains the safe project-only link if a folder window callback cannot be issued', async () => {
+    const test = await createHarness();
+    try {
+      test.vscode.env.asExternalUri.mockRejectedValueOnce(new Error('No callback'));
+      const provider = test.provider as unknown as {
+        notificationWindowUrl(id: string): Promise<string>;
+      };
+      expect(await provider.notificationWindowUrl('child')).toBe(
+        'vscode://file/repo?windowId=_blank'
+      );
+    } finally {
+      await test.provider.dispose();
+    }
+  });
+
+  it('handles a stale callback in a different window without navigating its chat', async () => {
+    const test = await createHarness();
+    const { provider: receiving } = await createSidebarProviderInstance();
+    try {
+      const sender = test.provider as unknown as {
+        notificationWindowUrl(id: string): Promise<string>;
+      };
+      const url = new URL(await sender.notificationWindowUrl('child'));
+      const handler = test.vscode.window.registerUriHandler.mock.calls.at(-1)![0];
+      const click = () =>
+        handler.handleUri({
+          authority: url.hostname,
+          path: url.pathname,
+          query: url.search.slice(1),
+        } as never);
+      const sidebar = vi.spyOn(receiving, 'openSessionInSidebar');
+      const editor = vi.spyOn(receiving, 'openSessionInEditor');
+      test.vscode.commands.executeCommand.mockClear();
+      await click();
+      expect(test.vscode.window.showWarningMessage).toHaveBeenCalledWith(
+        expect.any(String),
+        { modal: true, detail: '/repo' },
+        'Open Project in New Window'
+      );
+      expect(test.vscode.commands.executeCommand).not.toHaveBeenCalled();
+      test.vscode.window.showWarningMessage.mockResolvedValueOnce('Open Project in New Window');
+      await click();
+      expect(test.vscode.commands.executeCommand).toHaveBeenCalledExactlyOnceWith(
+        'vscode.openFolder',
+        expect.objectContaining({ fsPath: '/repo' }),
+        { forceNewWindow: true }
+      );
+      url.searchParams.delete('project'); // A scratch window has no project to reopen.
+      test.vscode.commands.executeCommand.mockClear();
+      await click();
+      expect(test.vscode.window.showWarningMessage).toHaveBeenLastCalledWith(
+        expect.stringContaining('no longer available')
+      );
+      expect(test.vscode.commands.executeCommand).not.toHaveBeenCalled();
+      expect(sidebar).not.toHaveBeenCalled();
+      expect(editor).not.toHaveBeenCalled();
+    } finally {
+      await receiving.dispose();
       await test.provider.dispose();
     }
   });
@@ -527,7 +641,7 @@ describe('SidebarProvider desktop notifications', () => {
         query: 'session=child&root=root&directory=%2Frepo',
       };
       await handler.handleUri(uri as never);
-      expect(open).toHaveBeenCalledExactlyOnceWith('child', '/repo');
+      expect(open).toHaveBeenCalledExactlyOnceWith('child', '/repo', '/repo');
       await handler.handleUri({ ...uri, path: '/another-action' } as never);
       await handler.handleUri({ ...uri, query: 'session=%00bad' } as never);
       expect(open).toHaveBeenCalledOnce();
