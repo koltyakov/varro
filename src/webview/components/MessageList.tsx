@@ -6450,6 +6450,17 @@ export function MessageList() {
       // The whole jump lands in this frame, so the spacer must match the reconciled reserve first.
       if (followsGrowth && !smooth) flush();
     }
+    // Reveal alone should not move painted text to close the follower's last pixel.
+    if (
+      options?.visibilityRestore &&
+      !releasedOnReveal &&
+      bottomBeforeHide &&
+      bottomBeforeHide.sessionId === state.activeSessionId &&
+      containerRef?.scrollHeight === bottomBeforeHide.scrollHeight &&
+      containerRef.clientHeight === bottomBeforeHide.clientHeight &&
+      distanceFromBottom() <= 1
+    )
+      return;
     const now = performance.now();
     const previousScrollTop = containerRef?.scrollTop ?? 0;
     suppressSyncScrollTop = true;
@@ -10550,6 +10561,9 @@ export function MessageList() {
   const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   const [reducedMotion, setReducedMotion] = createSignal(motionQuery?.matches ?? false);
   let lastVisibilityHidden = document.hidden;
+  let bottomBeforeHide:
+    | { sessionId: string | null; scrollHeight: number; clientHeight: number }
+    | undefined;
   const onVisibilityChange = () => {
     // Native events can arrive back-to-back before the presentation signal commits.
     const wasHidden = lastVisibilityHidden;
@@ -10561,6 +10575,13 @@ export function MessageList() {
       !diffFocusPauseActive &&
       !pointerScrollOwnershipActive &&
       !stickyNavigationOwnsScroll();
+    if (hidden && !wasHidden && canResumeFollow && containerRef) {
+      bottomBeforeHide = {
+        sessionId: state.activeSessionId,
+        scrollHeight: containerRef.scrollHeight,
+        clientHeight: containerRef.clientHeight,
+      };
+    }
     if (canResumeFollow && (hidden || wasHidden)) {
       // Set this before flushing presentation so its layout corrections cannot ease.
       bottomFollowResumePending = true;
@@ -10573,6 +10594,7 @@ export function MessageList() {
       performScroll({ immediate: true, visibilityRestore: true });
       startFollowLoop(sessionId);
     }
+    if (!hidden) bottomBeforeHide = undefined;
   };
   const onMotionChange = () => setReducedMotion(motionQuery?.matches ?? false);
   document.addEventListener('visibilitychange', onVisibilityChange);
@@ -11021,12 +11043,68 @@ export function MessageList() {
   const assistantDialogSummaryMap = createMemo(() =>
     mergeSegmentMaps(historyDialogSummaries(), tailAssistantDialogSummaryMap())
   );
+  const getRenderEmptySegment = (
+    activityMessages: readonly MessageEntry[],
+    groups: ReadonlyMap<string, readonly AssistantActivityGroupInfo[]>,
+    segment: ActivitySegmentState
+  ) =>
+    getRenderEmptyMessageIds(
+      activityMessages,
+      groups,
+      (key) => getMessageBlockExpanded(key) ?? false,
+      {
+        delayed: segment.hiddenParts(),
+        visibleActive: segment.visibleActive(),
+        retained: segment.retained(),
+        exiting: segment.exiting(),
+      },
+      segment.streaming()
+    );
+  const historyRenderEmptyMessageIdSegments = mapHistorySegments((_segment, index) =>
+    createMemo(() => {
+      trackMessageBlockExpansionState();
+      return getRenderEmptySegment(
+        historyCompactActivityMessages[index]!(),
+        historyAssistantActivityGroupSegments[index]!(),
+        historySegmentActivity[index]!
+      );
+    })
+  );
+  const historyRenderEmptyMessageIds = () =>
+    historyRenderEmptyMessageIdSegments.flatMap((ids) => [...ids()]);
+  // Rows whose message content paints nothing, before row-local chrome is considered.
+  const contentEmptyMessageIds = createMemo(
+    () => {
+      messageStructureVersion();
+      trackMessageBlockExpansionState();
+      return new Set([
+        ...historyRenderEmptyMessageIds(),
+        ...getRenderEmptySegment(
+          tailCompactActivityMessages(),
+          tailAssistantActivityGroupMap(),
+          tailActivitySegmentState
+        ),
+      ]);
+    },
+    { equals: sameKeys }
+  );
+  // A model change on a row without visible content, such as a response interrupted before
+  // its first output, introduces the next response. It follows that row's summary instead.
+  const modelChangeAfterSummaryMessageIds = createMemo(
+    () => {
+      const contentEmpty = contentEmptyMessageIds();
+      return new Set([...modelChangeMap().keys()].filter((id) => contentEmpty.has(id)));
+    },
+    { equals: sameKeys }
+  );
   const trailingAssistantDialogSummary = createMemo<{
     message: MessageEntry;
     summary: AssistantDialogSummaryInfo;
   } | null>((previous) => {
     const messageId = trailingSummaryMessageId();
     if (!messageId) return null;
+    // The summary must paint above the row's model change, so keep it in that measured row.
+    if (modelChangeAfterSummaryMessageIds().has(messageId)) return null;
     const summary = assistantDialogSummaryMap().get(messageId);
     const visibleMessages = messages();
     const messageIndex = visibleMessages.findIndex((entry) => entry.info.id === messageId);
@@ -11088,47 +11166,24 @@ export function MessageList() {
     rowSummaries.delete(trailing.message.info.id);
     return rowSummaries;
   });
-  const getRenderEmptySegment = (
-    activityMessages: readonly MessageEntry[],
-    groups: ReadonlyMap<string, readonly AssistantActivityGroupInfo[]>,
-    segment: ActivitySegmentState
-  ) =>
-    getRenderEmptyMessageIds(
-      activityMessages,
-      groups,
-      (key) => getMessageBlockExpanded(key) ?? false,
-      {
-        delayed: segment.hiddenParts(),
-        visibleActive: segment.visibleActive(),
-        retained: segment.retained(),
-        exiting: segment.exiting(),
-      },
-      segment.streaming()
-    );
-  const historyRenderEmptyMessageIdSegments = mapHistorySegments((_segment, index) =>
-    createMemo(() => {
-      trackMessageBlockExpansionState();
-      return getRenderEmptySegment(
-        historyCompactActivityMessages[index]!(),
-        historyAssistantActivityGroupSegments[index]!(),
-        historySegmentActivity[index]!
-      );
-    })
-  );
-  const historyRenderEmptyMessageIds = () =>
-    historyRenderEmptyMessageIdSegments.flatMap((ids) => [...ids()]);
+  let previousModelChangeOrderLayoutSignatures = new Map<string, string>();
   createEffect(
     () => {
-      messageStructureVersion();
-      trackMessageBlockExpansionState();
-      const candidates = new Set([
-        ...historyRenderEmptyMessageIds(),
-        ...getRenderEmptySegment(
-          tailCompactActivityMessages(),
-          tailAssistantActivityGroupMap(),
-          tailActivitySegmentState
-        ),
-      ]);
+      const summaries = rowAssistantDialogSummaryMap();
+      return new Map(
+        [...modelChangeAfterSummaryMessageIds()]
+          .filter((messageId) => summaries.has(messageId))
+          .map((messageId) => [messageId, 'after-summary'])
+      );
+    },
+    (current) => {
+      scheduleChangedLayoutRowMeasurements(previousModelChangeOrderLayoutSignatures, current);
+      previousModelChangeOrderLayoutSignatures = current;
+    }
+  );
+  createEffect(
+    () => {
+      const candidates = contentEmptyMessageIds();
       const modelChanges = modelChangeMap();
       const dialogSummaries = rowAssistantDialogSummaryMap();
       const pauses = rowSessionPauseMap();
@@ -12199,6 +12254,7 @@ export function MessageList() {
               presentation={presentation}
               messages={messages()}
               modelChangeMap={modelChangeMap()}
+              modelChangeAfterSummaryMessageIds={modelChangeAfterSummaryMessageIds()}
               sessionPauseMap={rowSessionPauseMap()}
               promptNumberMap={promptNumberMap()}
               promptNumberLabels={promptNumberLabels()}

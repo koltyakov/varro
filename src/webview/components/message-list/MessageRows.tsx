@@ -80,6 +80,8 @@ export type MessageRowSharedProps = {
   sessionPauseMap?: ReadonlyMap<string, SessionPause>;
   presentation?: StreamingPresentation;
   modelChangeMap: Map<string, ModelChangeInfo>;
+  /** Rows without visible content whose model change paints after their summary. */
+  modelChangeAfterSummaryMessageIds?: ReadonlySet<string>;
   promptNumberMap: ReadonlyMap<string, number>;
   promptNumberLabels?: ReadonlyMap<string, string>;
   steeringMessageIds?: ReadonlySet<string>;
@@ -222,6 +224,8 @@ export function MessageRow(
     return ownIndex > editedIndex;
   });
   const summary = () => props.assistantDialogSummaryMap.get(props.msg.info.id);
+  const modelChangeAfterSummary = () =>
+    !!summary() && !!props.modelChangeAfterSummaryMessageIds?.has(messageId);
   createRenderEffect(
     () => !!summary(),
     (hasSummary, hadSummary) => {
@@ -299,39 +303,8 @@ export function MessageRow(
       }${props.followsVisibleUserRequest ? ' interactive-response-follows-request' : ''}${props.followsVisibleAssistantResponse ? ' interactive-response-follows-response' : ''}${props.followsBorderedBlock ? ' interactive-item-follows-bordered-block' : ''}${props.continuesVisibleActivityGroup ? ' interactive-response-continues-activity-group' : ''}${isOffCore() ? ' interactive-item-off-core' : ''}${isVirtualPlaceholder() ? ' interactive-item-virtual-placeholder' : ''}${props.renderEmpty ? ' interactive-item-render-empty' : ''}`}
     >
       <Show when={!isVirtualPlaceholder()}>
-        <Show when={modelChange()}>
-          {(change) => (
-            <div class="model-change-indicator">
-              <Tooltip
-                delay={300}
-                content={
-                  <div class="model-change-tooltip">
-                    <span>From: </span>
-                    <span>
-                      <FormattedModelName name={change().from} showFastTooltip={false} />
-                    </span>
-                    <span>To: </span>
-                    <span>
-                      <FormattedModelName name={change().to} showFastTooltip={false} />
-                    </span>
-                  </div>
-                }
-              >
-                <span class="model-change-label" tabindex="0">
-                  <span class="model-change-normal">
-                    <FormattedModelName name={change().normalFrom} showFastTooltip={false} />
-                    {' → '}
-                    <FormattedModelName name={change().normalTo} showFastTooltip={false} />
-                  </span>
-                  <span class="model-change-narrow">
-                    <FormattedModelName name={change().narrowFrom} showFastTooltip={false} />
-                    {' → '}
-                    <FormattedModelName name={change().narrowTo} showFastTooltip={false} />
-                  </span>
-                </span>
-              </Tooltip>
-            </div>
-          )}
+        <Show when={!modelChangeAfterSummary() && modelChange()}>
+          {(change) => <ModelChangeIndicator change={change()} />}
         </Show>
         <Show when={!isEditingThisMessage()} fallback={<InlineEditComposerSlot />}>
           <MessageComponent
@@ -401,10 +374,48 @@ export function MessageRow(
             />
           )}
         </Show>
+        <Show when={modelChangeAfterSummary() && modelChange()}>
+          {(change) => <ModelChangeIndicator change={change()} afterSummary />}
+        </Show>
         <Show when={!summary() && props.sessionPauseMap?.get(props.msg.info.id)}>
           {(pause) => <SessionPauseDivider pause={pause()} />}
         </Show>
       </Show>
+    </div>
+  );
+}
+
+function ModelChangeIndicator(props: { change: ModelChangeInfo; afterSummary?: boolean }) {
+  return (
+    <div class={`model-change-indicator${props.afterSummary ? ' model-change-after-summary' : ''}`}>
+      <Tooltip
+        delay={300}
+        content={
+          <div class="model-change-tooltip">
+            <span>From: </span>
+            <span>
+              <FormattedModelName name={props.change.from} showFastTooltip={false} />
+            </span>
+            <span>To: </span>
+            <span>
+              <FormattedModelName name={props.change.to} showFastTooltip={false} />
+            </span>
+          </div>
+        }
+      >
+        <span class="model-change-label" tabindex="0">
+          <span class="model-change-normal">
+            <FormattedModelName name={props.change.normalFrom} showFastTooltip={false} />
+            {' → '}
+            <FormattedModelName name={props.change.normalTo} showFastTooltip={false} />
+          </span>
+          <span class="model-change-narrow">
+            <FormattedModelName name={props.change.narrowFrom} showFastTooltip={false} />
+            {' → '}
+            <FormattedModelName name={props.change.narrowTo} showFastTooltip={false} />
+          </span>
+        </span>
+      </Tooltip>
     </div>
   );
 }

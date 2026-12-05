@@ -357,6 +357,46 @@ describe('MessageList auto-scroll', () => {
   );
 
   it.each([
+    { initialGap: 0, hiddenGrowth: 0, viewportGrowth: 0, expectedTop: 800 },
+    { initialGap: 1, hiddenGrowth: 0, viewportGrowth: 0, expectedTop: 799 },
+    { initialGap: 2, hiddenGrowth: 0, viewportGrowth: 0, expectedTop: 800 },
+    { initialGap: 0, hiddenGrowth: 1, viewportGrowth: 0, expectedTop: 801 },
+    { initialGap: 1, hiddenGrowth: 20, viewportGrowth: 20, expectedTop: 800 },
+  ])(
+    'restores a followed view with initial gap $initialGap, content growth $hiddenGrowth and viewport growth $viewportGrowth',
+    async ({ initialGap, hiddenGrowth, viewportGrowth, expectedTop }) => {
+      let hidden = false;
+      vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+      const { animationFrames, layout, list, scrollTop, assignedScrollTops } = mountFollowedTurn();
+      for (let frame = 0; frame < 4; frame++) {
+        await Promise.resolve();
+        flushFrame(animationFrames);
+      }
+      expect(scrollTop.value).toBe(800);
+      scrollTop.value -= initialGap;
+      const before = scrollTop.value;
+      assignedScrollTops.length = 0;
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      layout.scrollHeight += hiddenGrowth;
+      layout.trackHeight += hiddenGrowth;
+      defineLayoutMetrics(list!, { clientHeight: 400 + viewportGrowth });
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(scrollTop.value).toBe(expectedTop);
+      flushFrame(animationFrames);
+      expect(assignedScrollTops).toEqual(expectedTop === before ? [] : [expectedTop]);
+
+      // Even a no-write reveal must follow the first late measurement.
+      layout.scrollHeight += 20;
+      layout.trackHeight += 20;
+      flushFrame(animationFrames);
+      expect(scrollTop.value).toBe(layout.scrollHeight - list!.clientHeight);
+      animationFrames.restore();
+    }
+  );
+
+  it.each([
     { working: true, detached: false },
     { working: false, detached: false },
     { working: true, detached: true },

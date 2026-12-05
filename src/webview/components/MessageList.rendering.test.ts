@@ -4767,6 +4767,104 @@ describe('MessageList session scoping', () => {
     );
   });
 
+  it.each([
+    { name: 'before the next prompt', continued: true },
+    { name: 'as the latest turn', continued: false },
+  ])(
+    'shows Interrupted before the model change of an empty interrupted response $name',
+    async ({ continued }) => {
+      setState(storePath('activeSessionId', 'session-1'));
+      flushSolid();
+      setState(storePath('sessions', [session('session-1')]));
+      flushSolid();
+      setStateRecord('sessionStatus', { 'session-1': { type: 'idle' } });
+      flushSolid();
+      setState(
+        storePath('providers', [
+          {
+            id: 'openai',
+            name: 'OpenAI',
+            source: 'api',
+            models: {
+              'gpt-5.4': {
+                id: 'gpt-5.4',
+                name: 'GPT-5.4',
+                capabilities: { reasoning: true },
+                cost: { input: 0, output: 0 },
+                variants: { medium: {}, high: {} },
+              },
+            },
+          },
+        ])
+      );
+      flushSolid();
+      replaceMessages([
+        { info: userMessage('prompt'), parts: [textPart('prompt-text', 'Run follow-ups')] },
+        {
+          info: {
+            ...assistantMessage('assistant-1', {
+              parentID: 'prompt',
+              variant: 'medium',
+              time: { created: 2, completed: 3 },
+            }),
+            finish: 'tool-calls',
+          },
+          parts: [{ ...textPart('text-1', 'Working on it'), messageID: 'assistant-1' }],
+        },
+        {
+          info: assistantMessage('assistant-2', {
+            parentID: 'prompt',
+            variant: 'high',
+            time: { created: 4, completed: 5 },
+            error: { name: 'MessageAbortedError', data: {} },
+          }),
+          parts: [],
+        },
+        ...(continued
+          ? [
+              {
+                info: { ...userMessage('continue'), time: { created: 6 } },
+                parts: [textPart('continue-text', 'Continue')],
+              },
+              {
+                info: {
+                  ...assistantMessage('assistant-3', {
+                    parentID: 'continue',
+                    variant: 'high',
+                    time: { created: 7, completed: 8 },
+                  }),
+                  finish: 'stop',
+                },
+                parts: [{ ...textPart('text-3', 'Resumed'), messageID: 'assistant-3' }],
+              },
+            ]
+          : []),
+      ]);
+      flushSolid();
+
+      mountList();
+      await Promise.resolve();
+      flushSolid();
+
+      const row = container?.querySelector('[data-msg-id="assistant-2"]');
+      const summary = row?.querySelector(':scope > .assistant-dialog-summary');
+      const modelChange = row?.querySelector(
+        ':scope > .model-change-indicator.model-change-after-summary'
+      );
+      expect(summary?.textContent).toContain('Interrupted');
+      expect(modelChange?.textContent).toContain('GPT-5.4 Medium → High');
+      expect(
+        summary!.compareDocumentPosition(modelChange!) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+      expect(
+        container?.querySelectorAll('.model-change-indicator:not(.assistant-dialog-summary)')
+      ).toHaveLength(1);
+      expect(
+        container?.querySelector('.trailing-assistant-summary-row')?.textContent ?? ''
+      ).not.toContain('Interrupted');
+    }
+  );
+
   it('keeps child-session streaming text out of the parent thread', async () => {
     setState(storePath('activeSessionId', 'session-1'));
     flushSolid();

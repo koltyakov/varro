@@ -302,6 +302,7 @@ export function VirtualizedContent(
         followsBorderedBlock={followsBorderedBlock()}
         continuesVisibleActivityGroup={continuesVisibleActivityGroup()}
         modelChangeMap={props.modelChangeMap}
+        modelChangeAfterSummaryMessageIds={props.modelChangeAfterSummaryMessageIds}
         sessionPauseMap={props.sessionPauseMap}
         promptNumberMap={props.promptNumberMap}
         promptNumberLabels={props.promptNumberLabels}

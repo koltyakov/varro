@@ -484,6 +484,12 @@
   margin-bottom: 10px;
 }
 
+/* Adjacent dividers share one gap: the summary above already supplies its own margin. */
+.model-change-indicator.model-change-after-summary {
+  margin-top: 6px;
+  margin-bottom: 0;
+}
+
 .model-change-indicator::before,
 .model-change-indicator::after {
   content: '';

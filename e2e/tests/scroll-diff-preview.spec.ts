@@ -912,7 +912,11 @@ test.describe('diff preview anchoring', () => {
         targetTop = Math.ceil(overlay.y + overlay.height - box.y) + 2;
       }
       await page.mouse.move(edge ? box.x + box.width - 4 : box.x + 8, box.y + box.height / 2);
-      await page.mouse.wheel(0, markerBox.y - box.y - targetTop);
+      // While the tail settles, the calculated wheel can be zero or downward.
+      // Only an actual upward movement hands the first Hide to the reader.
+      const topBeforeWheel = await list.evaluate((element) => element.scrollTop);
+      const setupWheel = Math.min(-16, markerBox.y - box.y - targetTop);
+      await page.mouse.wheel(0, setupWheel);
       await waitForAnimationFrames(page, 30);
       if (edge) {
         // Native scrolling can first change the sticky prompt's measured height.
@@ -927,6 +931,15 @@ test.describe('diff preview anchoring', () => {
           await waitForAnimationFrames(page, 20);
         }
       }
+      const detachedTop = await list.evaluate((element) => element.scrollTop);
+      expect(detachedTop).toBeLessThan(topBeforeWheel);
+      const detachedGap = await getListDistanceFromBottom(page);
+      // Outside the 10 px reattachment range even after sticky-edge positioning.
+      expect(detachedGap).toBeGreaterThan(10);
+      const previews = page.locator(
+        '[data-msg-id="message-diff-tail-step-2"] .file-change-inline-diffs'
+      );
+      await expect(previews).toBeVisible();
       const before = await marker.evaluate((element) => element.getBoundingClientRect().top);
       expect(before - box.y).toBeGreaterThan(8);
       expect(before - box.y).toBeLessThan(box.height - 40);
@@ -1015,11 +1028,8 @@ test.describe('diff preview anchoring', () => {
         }
         expect(
           samples.every((top) => Math.abs(top - expectedTop) <= 2),
-          JSON.stringify(samples)
+          JSON.stringify({ index, setupWheel, detachedGap, expectedTop, samples })
         ).toBe(true);
-        const previews = page.locator(
-          '[data-msg-id="message-diff-tail-step-2"] .file-change-inline-diffs'
-        );
         if (showFileDiffs) await expect(previews).not.toHaveCount(0);
         else await expect(previews).toHaveCount(0);
       }

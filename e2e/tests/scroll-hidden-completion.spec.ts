@@ -157,6 +157,7 @@ for (const virtual of [false, true]) {
               ?.getBoundingClientRect();
             return {
               top: el.scrollTop,
+              bottomGap: el.scrollHeight - el.clientHeight - el.scrollTop,
               answerVisible:
                 !!answer &&
                 answer.height > 0 &&
@@ -203,6 +204,7 @@ for (const virtual of [false, true]) {
             JSON.stringify(frames)
           ).toBe(true);
         else {
+          if (visibilityEvent) expect(Math.abs(frames[0]!.bottomGap)).toBeLessThanOrEqual(1);
           expect(
             frames.every((frame) => frame.reserve < 1),
             JSON.stringify(frames)
