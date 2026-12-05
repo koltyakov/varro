@@ -176,6 +176,7 @@ function register(
   const sidebar = {
     post: vi.fn(),
     postCommand: vi.fn(),
+    openSession: vi.fn(async (_sessionId: string, _directory?: string) => {}),
     openNewEditor: vi.fn(() => Promise.resolve()),
     openNewWindow: vi.fn(() => Promise.resolve()),
     openNewTerminalEditor: vi.fn(),
@@ -232,6 +233,36 @@ function register(
   )(context, sidebar, contextProvider, server, revealSidebar);
   return { contextProvider, sidebar };
 }
+
+describe('varro.chat.openSession', () => {
+  it('accepts an optional directory and propagates navigation errors to the caller', async () => {
+    const { sidebar } = register();
+    const open = registeredCommands.get('varro.chat.openSession')!;
+    await open({ sessionId: 'ses_1' });
+    expect(sidebar.openSession).toHaveBeenCalledWith('ses_1', undefined);
+    sidebar.openSession.mockRejectedValueOnce(new Error('Workspace is closed'));
+    await expect(open({ sessionId: 'ses_1', directory: '/repo' })).rejects.toThrow(
+      'Workspace is closed'
+    );
+    expect(sidebar.openSession).toHaveBeenLastCalledWith('ses_1', '/repo');
+  });
+
+  it.each([
+    undefined,
+    'ses_1',
+    {},
+    { sessionId: ' ' },
+    { sessionId: 'bad\0id' },
+    { sessionId: 'ses_1', directory: 7 },
+    { sessionId: 'ses_1', directory: 'relative' },
+  ])('rejects invalid arguments %j before navigation', async (args) => {
+    const { sidebar } = register();
+    await expect(registeredCommands.get('varro.chat.openSession')!(args)).rejects.toThrow(
+      'varro.chat.openSession'
+    );
+    expect(sidebar.openSession).not.toHaveBeenCalled();
+  });
+});
 
 describe('Problems Add to Context action', () => {
   // Problems context is off by default; these cases turn it on, as a user would.

@@ -1707,27 +1707,56 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     )
       return;
     try {
-      if (directory && !this.contextProvider.getOpenWorkspaceRoot(directory)) {
-        throw new Error('The chat workspace folder is not open in this window.');
-      }
-      const existing = this.editorPanels.get(this.sessionEditorKey(rootID, directory));
-      if (existing) {
-        await this.openSessionInEditor(
-          sessionID,
-          this.sessionState.titleFor(sessionID),
-          undefined,
-          rootID,
-          directory
-        );
-      } else {
-        await this.openSessionInSidebar(sessionID, directory);
-      }
+      await this.revealSession(sessionID, rootID, directory);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       logger.warn('Could not open notification chat', error);
       void vscode.window.showWarningMessage(
         `Varro could not open the notification chat: ${message}`
       );
+    }
+  }
+
+  async openSession(sessionId: string, directory?: string): Promise<void> {
+    if (directory && !this.contextProvider.getOpenWorkspaceRoot(directory)) {
+      throw new Error('The chat workspace folder is not open in this window.');
+    }
+    await this.runtime.ensureServerStarted();
+    const session = asRecord(
+      await this.server.request('GET', `/session/${encodeURIComponent(sessionId)}`, undefined, {
+        directory,
+      })
+    );
+    if (session?.id !== sessionId || typeof session.directory !== 'string' || !session.directory) {
+      throw new Error(`Could not resolve the workspace folder for session ${sessionId}.`);
+    }
+    if (directory && !isSameWorkspacePath(directory, session.directory)) {
+      throw new Error('The chat does not belong to the requested directory.');
+    }
+    const rootId = this.sessionState.rootSessionIdFor(
+      typeof session.parentID === 'string' && session.parentID ? session.parentID : sessionId
+    );
+    await this.revealSession(sessionId, rootId, session.directory);
+  }
+
+  private async revealSession(
+    sessionId: string,
+    rootId: string,
+    directory?: string
+  ): Promise<void> {
+    if (directory && !this.contextProvider.getOpenWorkspaceRoot(directory)) {
+      throw new Error('The chat workspace folder is not open in this window.');
+    }
+    if (this.editorPanels.has(this.sessionEditorKey(rootId, directory))) {
+      await this.openSessionInEditor(
+        sessionId,
+        this.sessionState.titleFor(sessionId),
+        undefined,
+        rootId,
+        directory
+      );
+    } else {
+      await this.openSessionInSidebar(sessionId, directory);
     }
   }
 

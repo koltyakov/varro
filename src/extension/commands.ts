@@ -3,6 +3,9 @@
 /* oxlint-disable unicorn/require-post-message-target-origin -- VS Code Webview.postMessage accepts no targetOrigin. */
 import * as vscode from 'vscode';
 import { getSelectionRangesFromEditorContext } from '../shared/context-files';
+import { isSafePersistedSessionId } from '../shared/protocol';
+import { asRecord } from '../shared/type-utils';
+import { isAbsoluteWorkspacePath } from '../shared/workspace-path';
 import { describeInstallMethod, getUpgradeCommand } from '../shared/opencode-install';
 import { readMaximumTestedOpenCodeVersion } from './extension-manifest';
 import type { SidebarProvider } from './sidebar-provider';
@@ -157,6 +160,23 @@ export function registerCommands(
     vscode.commands.registerCommand('varro.chat.newSession', async () => {
       sidebar.postCommand('new-session');
       await revealSidebar();
+    }),
+
+    vscode.commands.registerCommand('varro.chat.openSession', async (args: unknown) => {
+      const { sessionId, directory } = asRecord(args) ?? {};
+      if (!isSafePersistedSessionId(sessionId) || !sessionId.trim() || /\p{Cc}/u.test(sessionId)) {
+        throw new Error('varro.chat.openSession requires a valid sessionId.');
+      }
+      if (
+        directory !== undefined &&
+        (typeof directory !== 'string' ||
+          !isAbsoluteWorkspacePath(directory) ||
+          directory.length > 4096 ||
+          /\p{Cc}/u.test(directory))
+      ) {
+        throw new Error('varro.chat.openSession expects directory to be an absolute path.');
+      }
+      await sidebar.openSession(sessionId, directory);
     }),
 
     vscode.commands.registerCommand('varro.chat.newEditor', async () => {

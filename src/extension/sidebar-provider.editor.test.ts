@@ -524,6 +524,80 @@ describe('SidebarProvider editor panels', () => {
       await provider.dispose();
     }
   });
+  it('opens a session by ID in its recorded workspace and queues navigation until the sidebar is ready', async () => {
+    const { provider, server, contextProvider } = await createSidebarProviderInstance();
+    const { posted } = attachTestView(provider);
+    try {
+      server.request.mockResolvedValue({ id: 'ses_1', directory: '/second' });
+      await provider.openSession('ses_1');
+      expect(contextProvider.selectWorkspace).toHaveBeenCalledExactlyOnceWith('/second');
+      await provider.handleMessage({ type: 'ready' });
+      await provider.handleMessage({
+        type: 'commands/state',
+        payload: { canAbort: false, canSwitchSessions: false, model: null },
+      });
+      expect(posted).toContainEqual({
+        type: 'command/open-session',
+        payload: { sessionId: 'ses_1', directory: '/second' },
+      });
+    } finally {
+      await provider.dispose();
+    }
+  });
+
+  it('reveals an existing editor and routes to the requested child instead of opening a duplicate', async () => {
+    const { provider, server } = await createSidebarProviderInstance();
+    const editor = createPanel();
+    getVscodeMock().window.createWebviewPanel.mockReturnValue(editor.panel);
+    try {
+      await provider.openSessionInEditor('root', 'Root', undefined, 'root', '/repo');
+      server.request.mockResolvedValue({ id: 'child', parentID: 'root', directory: '/repo' });
+      await provider.openSession('child', '/repo');
+      expect(editor.panel.reveal).toHaveBeenCalledWith(2, false);
+      expect(getVscodeMock().window.createWebviewPanel).toHaveBeenCalledOnce();
+      expect(editor.panel.dispose).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(editor.panel.webview.html).toContain('documentId'));
+      editor.ready();
+      editor.receive({
+        type: 'commands/state',
+        payload: { canAbort: false, canSwitchSessions: false, model: null },
+      });
+      await vi.waitFor(() =>
+        expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
+          type: 'command/open-session',
+          payload: { sessionId: 'child', directory: '/repo' },
+        })
+      );
+    } finally {
+      await provider.dispose();
+    }
+  });
+
+  it('rejects foreign, mismatched and unknown sessions without changing the active chat', async () => {
+    const { provider, contextProvider, server } = await createSidebarProviderInstance();
+    try {
+      contextProvider.getOpenWorkspaceRoot.mockImplementation((path) =>
+        path === '/repo' ? path : null
+      );
+      await expect(provider.openSession('ses_1', '/foreign')).rejects.toThrow(
+        'not open in this window'
+      );
+      expect(server.request).not.toHaveBeenCalled();
+      server.request.mockResolvedValue({ id: 'ses_1', directory: '/foreign' });
+      await expect(provider.openSession('ses_1')).rejects.toThrow('not open in this window');
+      await expect(provider.openSession('ses_1', '/repo')).rejects.toThrow('requested directory');
+      server.request.mockResolvedValue(null);
+      await expect(provider.openSession('missing')).rejects.toThrow('missing');
+      expect(contextProvider.selectWorkspace).not.toHaveBeenCalled();
+      expect(getVscodeMock().commands.executeCommand).not.toHaveBeenCalledWith(
+        'varro.chat.focusInput'
+      );
+      expect(getVscodeMock().window.createWebviewPanel).not.toHaveBeenCalled();
+    } finally {
+      await provider.dispose();
+    }
+  });
+
   it('notification clicks reveal the existing root panel and route to its child chat', async () => {
     const { provider } = await createSidebarProviderInstance();
     const editor = createPanel();

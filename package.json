@@ -976,6 +976,7 @@
   },
   "activationEvents": [
     "onCommand:varro.chat.focus",
+    "onCommand:varro.chat.openSession",
     "onCommand:varro.chat.statusBarClick",
     "onUri",
     "onWebviewPanel:varro.editor"

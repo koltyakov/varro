@@ -214,6 +214,18 @@ OpenCode still has one working directory per session. Varro tells the agent abou
 
 When the active file is also attached explicitly, Varro avoids duplicating overlapping line ranges.
 
+## Open a chat from another VS Code extension
+
+Call `varro.chat.openSession` with an OpenCode session ID in the VS Code window that has the chat's workspace folder open:
+
+```ts
+await vscode.commands.executeCommand<void>('varro.chat.openSession', { sessionId });
+```
+
+Varro looks up the session's recorded working directory. You can also pass `{ sessionId, directory }`, where `directory` is the absolute path of that folder on the extension host. In a multi-root window it can be any open root, even if another root is selected. The command rejects if it cannot resolve the session, the folder is not open in this window, or the supplied path does not match the session.
+
+If the conversation already has a Varro editor tab, the command reveals it and navigates to the requested chat, including a child session. Otherwise it opens the chat in the Varro sidebar. The command cannot find another VS Code window or open a closed project.
+
 ## Add Context Manually
 
 Use any of these flows to add more context.
