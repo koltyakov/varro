@@ -1,5 +1,5 @@
 /* oxlint-disable anti-slop/no-module-mocking -- Exercise local image lifecycle with a mocked host API. */
-import { flush as flushSolid } from 'solid-js';
+import { createSignal, flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { render } from '@solidjs/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -170,6 +170,61 @@ describe('LocalMarkdownImage', () => {
     expect(onUnavailable).toHaveBeenCalledOnce();
     expect(container.querySelector('.local-markdown-image')).toBeNull();
     expect(bridge.apiCall).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a loaded thumbnail when its scope is re-read with the same values', async () => {
+    // Message completion and session refreshes re-notify these inputs with equal values.
+    const [directory, setDirectory] = createSignal('/workspace', { equals: false });
+    cleanup = render(
+      () => (
+        <LocalMarkdownImage
+          source="chart.png"
+          alt="Local chart"
+          directory={directory()}
+          sessionID="session-1"
+        />
+      ),
+      container
+    );
+    flushSolid();
+    await vi.waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+    const image = container.querySelector('img');
+
+    setDirectory('/workspace');
+    flushSolid();
+
+    expect(container.querySelector('.local-markdown-image-placeholder')).toBeNull();
+    expect(container.querySelector('img')).toBe(image);
+    expect(bridge.apiCall).toHaveBeenCalledOnce();
+    expect(bridge.apiCall.mock.calls[0]?.[3].signal.aborted).toBe(false);
+  });
+
+  it('reloads when the image scope changes', async () => {
+    const [directory, setDirectory] = createSignal('/workspace');
+    cleanup = render(
+      () => (
+        <LocalMarkdownImage
+          source="chart.png"
+          alt="Local chart"
+          directory={directory()}
+          sessionID="session-1"
+        />
+      ),
+      container
+    );
+    flushSolid();
+    await vi.waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+
+    setDirectory('/other');
+    flushSolid();
+
+    await vi.waitFor(() => expect(bridge.apiCall).toHaveBeenCalledTimes(2));
+    expect(bridge.apiCall.mock.calls[0]?.[3].signal.aborted).toBe(true);
+    expect(bridge.apiCall.mock.calls[1]?.[2]).toEqual({
+      path: 'chart.png',
+      directory: '/other',
+      sessionID: 'session-1',
+    });
   });
 
   it('keeps the thumbnail preview when the original cannot be read', async () => {

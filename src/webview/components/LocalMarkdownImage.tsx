@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import { VARRO_API_ENDPOINTS } from '../../shared/protocol';
 import type { LocalImageRequest, LocalImageResponse } from '../../shared/local-images';
 import { apiCall } from '../lib/bridge';
@@ -77,7 +77,10 @@ export function LocalMarkdownImage(props: {
     props.onUnavailable?.();
   };
 
-  createEffect(
+  // Effect callbacks rerun on every compute. Message completion and session refreshes re-read
+  // these props with equal values, so dedupe by key rather than abort a loaded thumbnail and
+  // repaint the placeholder.
+  const load = createMemo(
     () => {
       const scope = currentScope();
       const key = unavailableKey(scope);
@@ -85,28 +88,30 @@ export function LocalMarkdownImage(props: {
       if (unavailable.has(key)) return { scope, key, known: true };
       return nearViewport() ? { scope, key, known: false } : null;
     },
-    (next) => {
-      if (!next) return;
-      if (next.known) {
-        markUnavailable(next.key);
-        return;
-      }
-      const current = new AbortController();
-      controller = current;
-      setImage(null);
-      setFailed(false);
-      closePreview();
-      void request(current.signal, false, next.scope).then(
-        (result) => {
-          if (!current.signal.aborted) setImage(result);
-        },
-        () => {
-          if (!current.signal.aborted) markUnavailable(next.key);
-        }
-      );
-      return () => current.abort();
-    }
+    { equals: (a, b) => a?.key === b?.key && a?.known === b?.known }
   );
+
+  createEffect(load, (next) => {
+    if (!next) return;
+    if (next.known) {
+      markUnavailable(next.key);
+      return;
+    }
+    const current = new AbortController();
+    controller = current;
+    setImage(null);
+    setFailed(false);
+    closePreview();
+    void request(current.signal, false, next.scope).then(
+      (result) => {
+        if (!current.signal.aborted) setImage(result);
+      },
+      () => {
+        if (!current.signal.aborted) markUnavailable(next.key);
+      }
+    );
+    return () => current.abort();
+  });
 
   createEffect(element, (node) => {
     if (!node) return;
