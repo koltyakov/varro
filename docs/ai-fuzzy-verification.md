@@ -861,7 +861,14 @@ An AI-07 timing miss does not block it. Unknown edits or a changed commit still 
 AI-08 starts with inline diffs enabled, so its first planned visibility transition hides them and its
 second shows them. Setup distinguishes the exclusive Show/Hide command state from mounted previews;
 an already-enabled setting with no mounted diff is not an unavailable-command failure. The action
-oracle still requires an actual preview visibility transition for both timed toggles. Native composer
+oracle still requires an actual preview visibility transition for both timed toggles. The command
+reaches the webview through the extension, and Show must also mount previews, so the controller polls
+for the expected state every 50 ms for up to 1.5 seconds and judges the first matching sample. A single
+snapshot 34 ms after the command missed transitions that landed at about 100 ms. Each toggle records
+mounted standalone edit cards, inline previews, and edits folded into Explored or the active tray, and
+classifies a miss as a precondition, controller timing, or a candidate product defect.
+`DiffView` shows Expand changes only for previews longer than its collapsed line count, so the AI-08
+prompt asks for at least one edit of ten or more contiguous lines in a single file. Native composer
 sends select all and verify the replacement text before Enter, rather than appending to a restored draft.
 
 Generate and record all 50 seeded actions before starting the stream. Reserve an early position for the

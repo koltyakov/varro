@@ -153,6 +153,15 @@ export function recordLivePreparationResult(manifest, scenario, result) {
   return record;
 }
 
+/**
+ * AI-08 needs an "Expand changes" control, which `DiffView` adds only when a preview has more
+ * than its collapsed line count (6). Ten changed lines exceed that even without context lines.
+ */
+export const AI08_MIN_EXPANDABLE_EDIT_LINES = 10;
+/** Show/Hide File Diffs reach the webview through the extension; Show also mounts previews. */
+export const DIFF_TOGGLE_TIMEOUT_MS = 1_500;
+export const DIFF_TOGGLE_POLL_MS = 50;
+
 export function buildLivePrompt({
   seed,
   scenario = 'AI-07',
@@ -165,7 +174,12 @@ export function buildLivePrompt({
     missing.length === 0
       ? ''
       : ` The previous turn missed these gates, so make them especially clear in this turn: ${missing.join(', ')}.`;
-  return `${marker} Work only in the current OpenCode repository. This new turn must independently produce the complete live gate; do not assume activity or UI from an earlier turn carries over.${missingEmphasis} Investigate one real, bounded test-coverage or code-quality issue. Inspect the relevant implementation with three to five separate read or search operations, using parallel calls when they are genuinely independent, and retain completed work for an expandable Explored disclosure. Make the smallest justified change in one to three existing source or test files, inspect the resulting expandable diff, and run a focused test plus any broader check warranted by the change. Use bounded timeouts and no watch mode. Produce enough reasoning and tool activity for this prompt to move above the viewport. Do not use sleep, no-op commands, duplicate status commands, or deliberately slow work to keep tools visible. Keep a todo list and brief reasoning between groups. Do not write final prose until verification completes. Do not spawn, delegate to, or otherwise use subagents. Finish with VFZ-TOOLS-END. Do not commit, change branches, install dependencies, generate dependency trees, touch files outside this repository, or undo existing work.`;
+  // Small edits render fully inline without an expand control, which leaves AI-08 ungated.
+  const expandableEdit =
+    scenario === 'AI-08'
+      ? ` At least one edit in this turn must change ${String(AI08_MIN_EXPANDABLE_EDIT_LINES)} or more contiguous lines in a single file, for example a focused test case, so its diff preview is long enough to expand.`
+      : '';
+  return `${marker} Work only in the current OpenCode repository. This new turn must independently produce the complete live gate; do not assume activity or UI from an earlier turn carries over.${missingEmphasis} Investigate one real, bounded test-coverage or code-quality issue. Inspect the relevant implementation with three to five separate read or search operations, using parallel calls when they are genuinely independent, and retain completed work for an expandable Explored disclosure. Make the smallest justified change in one to three existing source or test files, inspect the resulting expandable diff, and run a focused test plus any broader check warranted by the change.${expandableEdit} Use bounded timeouts and no watch mode. Produce enough reasoning and tool activity for this prompt to move above the viewport. Do not use sleep, no-op commands, duplicate status commands, or deliberately slow work to keep tools visible. Keep a todo list and brief reasoning between groups. Do not write final prose until verification completes. Do not spawn, delegate to, or otherwise use subagents. Finish with VFZ-TOOLS-END. Do not commit, change branches, install dependencies, generate dependency trees, touch files outside this repository, or undo existing work.`;
 }
 
 export function buildDuplicateDeliveryPrompt(seed, tokens, promptRun = 1) {
@@ -2375,7 +2389,8 @@ export function classifyDiffToggle(action, evidence, verified) {
           ? 'precondition: edits only in the active tray'
           : 'precondition: no standalone edit card';
   }
-  return timeline.length
+  // The polled verdict window is itself an observation of the missing transition.
+  return timeline.length || evidence.timedOutAfterMs !== undefined
     ? 'candidate product defect: standalone edit card without a preview'
     : 'unknown: no timeline recorded';
 }
@@ -2398,6 +2413,24 @@ export async function executeActionPlan(cdp, plan, currentTitle, port, options =
         `Varro: ${action.action.startsWith('show') ? 'Show' : 'Hide'} File Diffs`
       );
       dispatched = true;
+      // The setting reaches the webview through the extension, and Show must mount previews.
+      // Judge the first state that shows the transition, or the last one at the deadline.
+      const timeoutMs = options.diffToggleTimeoutMs ?? DIFF_TOGGLE_TIMEOUT_MS;
+      const pollMs = options.diffTogglePollMs ?? DIFF_TOGGLE_POLL_MS;
+      const started = Date.now();
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, pollMs));
+        details.after = await cdp.captureActionState(options.scope);
+        const elapsed = Date.now() - started;
+        if (verifyActionEffect(action, before, details.after, { dispatched }).verified) {
+          details.diffToggle.observedAfterMs = elapsed;
+          break;
+        }
+        if (elapsed >= timeoutMs) {
+          details.diffToggle.timedOutAfterMs = elapsed;
+          break;
+        }
+      }
     } else if (action.action.startsWith('held scrollbar to ')) {
       const toBottom = action.action.endsWith('bottom');
       const drag = await cdp.dragTranscriptScrollbar(toBottom ? 1 : 0);
@@ -2573,7 +2606,7 @@ export async function executeActionPlan(cdp, plan, currentTitle, port, options =
     if (details.streaming !== undefined) result.streaming = details.streaming;
     if (details.resizeError) result.resizeError = details.resizeError;
     if (details.diffToggle) {
-      // Diagnostic only: the verdict above still uses the original snapshot.
+      // Diagnostic only: the verdict above uses the polled state; this records the view after it.
       details.diffToggle.atVerdict = await cdp.captureDiffToggleState(options.scope);
       if (process.env.VARRO_AI_DIFF_TOGGLE_TRACE === '1') {
         const started = Date.now();

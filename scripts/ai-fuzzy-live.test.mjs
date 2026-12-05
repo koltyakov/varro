@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
 
 import {
+  AI08_MIN_EXPANDABLE_EDIT_LINES,
   beginLivePreparationRun,
   buildDuplicateDeliveryObserverExpression,
   buildDuplicateDeliveryPrompt,
@@ -12,6 +14,7 @@ import {
   canonicalDeliveryFailures,
   CdpController,
   classifyDiffToggle,
+  DIFF_TOGGLE_TIMEOUT_MS,
   classifyPromptDisposition,
   clickOpenInEditor,
   duplicateDeliveryFailures,
@@ -443,25 +446,139 @@ test('diff toggle classification separates preconditions and timing from product
   );
 });
 
-test('diff toggle evidence is attached without changing the original verdict', async () => {
-  const inline = 0;
+/** Fake controller whose inline preview count follows `counts` on successive action captures. */
+function diffToggleCdp(counts, toggleState = {}) {
   const cdp = {
-    captureActionState: async () => ({ inlineDiffCount: inline }),
+    captures: 0,
+    captureActionState: async () => ({
+      inlineDiffCount: counts[Math.min(cdp.captures++, counts.length - 1)],
+    }),
     captureDiffToggleState: async () => ({
       scopeRows: { mounted: 1 },
-      fileEditStacks: { total: 0 },
-      inline: { total: inline },
-      compactEdits: { activeTray: 0, explored: 2 },
-      explored: [{ edits: 2 }],
+      fileEditStacks: { total: 1 },
+      inline: { total: counts[0] },
+      compactEdits: { activeTray: 0, explored: 0 },
+      explored: [],
+      ...toggleState,
     }),
   };
-  const [result] = await executeActionPlan(cdp, [{ step: 1, action: 'show file diffs' }], '', 0, {
-    executeCommand: async () => {},
-  });
+  return cdp;
+}
+
+const fastDiffToggle = {
+  executeCommand: async () => {},
+  diffTogglePollMs: 5,
+  diffToggleTimeoutMs: 200,
+};
+
+test('a Show that mounts previews after the first sample is still verified', async () => {
+  // The first capture is the pre-dispatch state; previews appear on the fourth poll.
+  const cdp = diffToggleCdp([0, 0, 0, 0, 2]);
+  const [result] = await executeActionPlan(
+    cdp,
+    [{ step: 1, action: 'show file diffs' }],
+    '',
+    0,
+    fastDiffToggle
+  );
+  assert.equal(result.executed, true);
+  assert.equal(result.reason, undefined);
+  assert.equal(result.after.inlineDiffCount, 2);
+  assert.equal(result.diffToggleClass, 'verified');
+  assert.ok(result.diffToggle.observedAfterMs >= 0);
+  assert.equal(result.diffToggle.timedOutAfterMs, undefined);
+  assert.equal(cdp.captures, 5);
+});
+
+test('a Hide that reaches the webview after the first sample is still verified', async () => {
+  const cdp = diffToggleCdp([2, 2, 2, 0]);
+  const [result] = await executeActionPlan(
+    cdp,
+    [{ step: 1, action: 'hide file diffs' }],
+    '',
+    0,
+    fastDiffToggle
+  );
+  assert.equal(result.executed, true);
+  assert.equal(result.after.inlineDiffCount, 0);
+  assert.equal(result.diffToggleClass, 'verified');
+  assert.equal(cdp.captures, 4);
+});
+
+test('a diff toggle with no transition fails at the deadline and stops the plan', async () => {
+  const cdp = diffToggleCdp([0]);
+  const started = Date.now();
+  const results = await executeActionPlan(
+    cdp,
+    [
+      { step: 1, action: 'show file diffs' },
+      { step: 2, action: 'hide file diffs' },
+    ],
+    '',
+    0,
+    { ...fastDiffToggle, diffToggleTimeoutMs: 60 }
+  );
+  assert.equal(results.length, 1);
+  const [result] = results;
   assert.equal(result.executed, false);
   assert.equal(result.reason, 'inline diff visibility transition was not observed');
+  assert.ok(result.diffToggle.timedOutAfterMs >= 60);
+  assert.equal(result.diffToggle.observedAfterMs, undefined);
+  // Bounded by the deadline, not by an open-ended poll.
+  assert.ok(Date.now() - started < 1_000);
+  assert.equal(
+    result.diffToggleClass,
+    'candidate product defect: standalone edit card without a preview'
+  );
+});
+
+test('a timed-out Show without a standalone edit card is a precondition, not a defect', async () => {
+  const cdp = diffToggleCdp([0], {
+    fileEditStacks: { total: 0 },
+    compactEdits: { activeTray: 0, explored: 2 },
+    explored: [{ edits: 2 }],
+  });
+  const [result] = await executeActionPlan(cdp, [{ step: 1, action: 'show file diffs' }], '', 0, {
+    ...fastDiffToggle,
+    diffToggleTimeoutMs: 30,
+  });
+  assert.equal(result.executed, false);
   assert.equal(result.diffToggleClass, 'precondition: edits folded into Explored');
   assert.equal(result.diffToggle.before.compactEdits.explored, 2);
+});
+
+test('the default diff toggle window covers the observed command round trip', () => {
+  // Beelink transitions landed 100-113 ms after the palette command.
+  assert.ok(DIFF_TOGGLE_TIMEOUT_MS >= 1_000 && DIFF_TOGGLE_TIMEOUT_MS <= 2_000);
+});
+
+test('AI-08 requests an edit long enough to expose Expand changes', () => {
+  const source = readFileSync(
+    new URL('../src/webview/components/DiffView.tsx', import.meta.url),
+    'utf8'
+  );
+  const collapsed = Number(/const COLLAPSED_DIFF_LINE_COUNT = (\d+);/.exec(source)?.[1]);
+  assert.ok(Number.isInteger(collapsed), 'DiffView collapsed line count must stay discoverable');
+  assert.ok(AI08_MIN_EXPANDABLE_EDIT_LINES > collapsed);
+
+  const ai08 = buildLivePrompt({ seed: 'abc', scenario: 'AI-08', attempt: 1 });
+  assert.match(
+    ai08,
+    new RegExp(`change ${String(AI08_MIN_EXPANDABLE_EDIT_LINES)} or more contiguous lines`)
+  );
+  assert.match(
+    ai08,
+    /run a focused test plus any broader check warranted by the change\. At least/
+  );
+  const retry = buildLivePrompt({
+    seed: 'abc',
+    scenario: 'AI-08',
+    attempt: 2,
+    missing: ['expandable diff control'],
+  });
+  assert.match(retry, /especially clear.*expandable diff control/);
+  assert.match(retry, /or more contiguous lines/);
+  assert.doesNotMatch(buildLivePrompt({ seed: 'abc', attempt: 1 }), /contiguous lines/);
 });
 
 test('held scrollbar actions require pointer ownership, boundary arrival, and painted content', () => {
