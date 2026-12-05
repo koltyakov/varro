@@ -13,6 +13,7 @@ import {
   streamingDeltaQueue,
 } from './app-state';
 import type { AppState } from './app-state';
+import { logInfo } from './log';
 import {
   areMessageEntriesEquivalent,
   areMessageInfosEquivalent,
@@ -37,6 +38,39 @@ let cachedChildRunsByParentId = EMPTY_CHILD_RUNS_BY_PARENT_ID;
 
 function flushPendingStreamingDeltas() {
   flushPendingStreamingDeltasFor(defaultAppState);
+}
+
+/**
+ * Diagnostics only: names the path that ended a text stream, so a mid-reply "Thinking…" can be
+ * matched with its streamingPartId change. Reports identifiers and outcomes, never reply text.
+ */
+export function describeStreamEnd(
+  messages: readonly MessageEntry[],
+  partId: string,
+  path: string,
+  stream: 'live' | 'interrupted',
+  detail?: string
+): string {
+  const info = messages.find((entry) => entry.parts.some((part) => part.id === partId))?.info;
+  const reply =
+    info?.role !== 'assistant'
+      ? 'reply state unknown'
+      : info.time.completed === undefined && !info.error
+        ? 'reply unfinished'
+        : 'reply finished';
+  return `Text stream ended by ${path} in ${info?.sessionID ?? 'unknown session'} message ${
+    info?.id ?? 'unknown'
+  } part ${partId}: ${stream === 'live' ? 'streamingPartId cleared' : 'interrupted part cleared'}${
+    detail ? `; ${detail}` : ''
+  }; ${reply}`;
+}
+
+/** How an update's text relates to the text already shown, without revealing either. */
+function compareShownText(incoming: string, shown: string) {
+  if (incoming === shown) return 'same text as shown';
+  if (incoming.startsWith(shown)) return 'longer than shown';
+  if (shown.startsWith(incoming)) return 'shorter than shown';
+  return 'different from shown';
 }
 
 export function upsertMessage(msg: MessageEntry) {
@@ -150,7 +184,33 @@ function isPendingOptimisticUserMessage(entry: MessageEntry) {
 
 export function upsertPart(part: Part) {
   flushPendingStreamingDeltas();
+  let streamEnd: string | null = null;
   setState((draft) => {
+    const stream =
+      draft.streamingPartId === part.id
+        ? 'live'
+        : draft.interruptedStreamingPartId === part.id
+          ? 'interrupted'
+          : null;
+    if (stream && (part.type === 'text' || part.type === 'reasoning')) {
+      // Compare the update as received; materializing would extend it with the streamed text.
+      const shownPart = draft.messages
+        .find((entry) => entry.info.id === part.messageID)
+        ?.parts.find((candidate) => candidate.id === part.id);
+      const shown =
+        stream === 'live'
+          ? draft.streamingText
+          : shownPart?.type === 'text' || shownPart?.type === 'reasoning'
+            ? shownPart.text
+            : '';
+      streamEnd = describeStreamEnd(
+        draft.messages,
+        part.id,
+        'full-part update',
+        stream,
+        `${part.type}, ${part.time?.end === undefined ? 'no end time' : 'end time'}, ${compareShownText(part.text, shown)}`
+      );
+    }
     const nextPart = materializeStreamingTextInPart(part, getStreamingTextSnapshot(draft));
     // SAFETY: The surrounding shape or discriminator check establishes the owner type contract used below.
     const msgId = (nextPart as { messageID: string }).messageID;
@@ -230,6 +290,7 @@ export function upsertPart(part: Part) {
     }
     if (draft.interruptedStreamingPartId === nextPart.id) draft.interruptedStreamingPartId = null;
   });
+  if (streamEnd) logInfo(streamEnd);
 }
 
 function findMatchingOptimisticPartIndex(entry: MessageEntry, incoming: Part) {
@@ -506,6 +567,7 @@ function consumeHistoryOverlap(part: StreamingTextPart, delta: string): string {
 
 export function finishMessageStreaming(messageId: string) {
   flushPendingStreamingDeltas();
+  const streamEnds: string[] = [];
   setState((draft) => {
     const interrupted = draft.interruptedStreamingPartId;
     if (
@@ -514,6 +576,9 @@ export function finishMessageStreaming(messageId: string) {
         .id === messageId
     ) {
       draft.interruptedStreamingPartId = null;
+      streamEnds.push(
+        describeStreamEnd(draft.messages, interrupted, 'message completion', 'interrupted')
+      );
     }
     const partId = draft.streamingPartId;
     if (!partId) return;
@@ -532,7 +597,9 @@ export function finishMessageStreaming(messageId: string) {
     draft.streamingPartId = null;
     draft.streamingText = '';
     messageIndex.notifyPartContentChange();
+    streamEnds.push(describeStreamEnd(draft.messages, partId, 'message completion', 'live'));
   });
+  for (const streamEnd of streamEnds) logInfo(streamEnd);
 }
 
 export function removeMessagePart(sessionId: string, messageId: string, partId: string) {
@@ -590,7 +657,27 @@ export function clearStreamingState() {
   setState(storePath('interruptedStreamingPartId', null));
 }
 
+function describeClearedStream(
+  source: Pick<AppState, 'messages' | 'streamingPartId' | 'interruptedStreamingPartId'>,
+  path: string
+) {
+  const partId = source.streamingPartId ?? source.interruptedStreamingPartId;
+  if (!partId) return null;
+  return describeStreamEnd(
+    source.messages,
+    partId,
+    path,
+    source.streamingPartId ? 'live' : 'interrupted'
+  );
+}
+
 export function clearMessages() {
+  // Read through a draft: the committed store can lag writes staged earlier in this batch.
+  let streamEnd: string | null = null;
+  setState((draft) => {
+    streamEnd = describeClearedStream(draft, 'transcript clear (session switch or new chat)');
+  });
+  if (streamEnd) logInfo(streamEnd);
   streamingDeltaQueue.reset();
   pendingOptimisticUserMessageKeys.clear();
   setState(storePath('messages', []));
@@ -609,7 +696,9 @@ export function replaceMessages(incoming: MessageEntry[]) {
   flushPendingStreamingDeltas();
   const nextMessages = cloneMessageEntries(incoming);
   streamingDeltaQueue.reset();
+  let streamEnd: string | null = null;
   setState((draft) => {
+    streamEnd = describeClearedStream(draft, 'history replacement');
     materializeStreamingText(nextMessages, getStreamingTextSnapshot(draft));
     draft.messages = nextMessages;
     draft.streamingPartId = null;
@@ -617,6 +706,7 @@ export function replaceMessages(incoming: MessageEntry[]) {
     draft.interruptedStreamingPartId = null;
     messageIndex.invalidate();
   });
+  if (streamEnd) logInfo(streamEnd);
   recordSettledAssistantMarkers(nextMessages);
 }
 

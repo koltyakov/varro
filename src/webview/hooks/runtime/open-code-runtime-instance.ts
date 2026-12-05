@@ -3023,7 +3023,9 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
           sessionStore.setMessagesIncremental(messages, options);
           return;
         }
-        setSessionMessagesIncremental(sessionId, messages, options);
+        setSessionMessagesIncremental(sessionId, messages, options, {
+          syncReasons: ['session load'],
+        });
       },
       syncFailedSessionsFromMessages: sessionStore.syncFailedSessionsFromMessages,
       requestMessageListScrollToBottom: uiStore.requestMessageListScrollToBottom,
