@@ -453,7 +453,16 @@ the shared invariants below remain true.
   layout mutation: capture a detached anchor before publishing, invalidate retained offscreen rows
   once, reserve inline edit rows leaving a bottom-pinned viewport, and promote running edits into the
   tray so they never vanish for a collection interval. Edits that finished before it was enabled group
-  without a preview. `group-active-edits.spec.ts` checks every frame for each backend's edit shape
+  without a preview. Grouped edits never merge with consecutive edits to the same file, within a
+  message or across steps: merging let a hidden newcomer represent the run, which dropped the grouped
+  edit from Explored and painted it inline until the tray admitted the newcomer. Edits from one assistant message, such as parallel GPT or claude-agent calls,
+  accumulate in that segment's slot as one block: each joins the visible block instead of queuing or
+  being skipped as a short preview. Once the block spans two or more files it is one standard-height tool
+  row stating the file count and finished line totals. Its file rows stay mounted and laid out
+  behind that row, hidden and out of flow, so tray measurement and per-member exit reserves are
+  unchanged and the tray keeps one row's height as files join. Every member stays until
+  the last has run and had its preview, so the block collapses once. Edits from separate steps still
+  take the slot one at a time. `group-active-edits.spec.ts` checks every frame for each backend's edit shape
   (claude-agent `edit`/`write`, v2 `patch`, v1 `apply_patch`) with the setting off, on, and toggled
   mid-turn; `VARRO_GROUP_EDITS_MATRIX=1` adds preview and thinking combinations.
 - A structural anchor correction is allowed during a slow user gesture. It preserves the result of
@@ -929,7 +938,8 @@ Direct input acquires ownership only when it can affect the transcript:
   Admit them one at a time, at least 120 ms after the preceding admission's painted-frame callback.
   Nonempty text and standalone content split activity into segments, and each segment owns one slot.
   At most one item occupies a segment's tray, including retained and exiting items. Queue the rest
-  until an exit frees that slot, and give each admitted item at least 600 ms of preview time. Running
+  until an exit frees that slot, and give each admitted item at least 600 ms of preview time. The one
+  exception is an accumulated block of grouped edits from one message, described above. Running
   tools retain their actual state. Queued completed tools with a known duration below 500 ms group
   directly when another ungrouped tool in the same segment is running or has a known duration of at
   least 500 ms. Keep short previews when no such alternative exists, and never guess unknown

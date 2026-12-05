@@ -33,6 +33,11 @@ export type PresentationItem = ItemIdentity &
         animateExit: boolean;
         /** Finished before it became compactable, so it groups without a preview. */
         settled?: boolean;
+        /**
+         * Activities with the same key share their segment's preview slot: they are admitted next
+         * to each other and leave it together, instead of replacing each other one at a time.
+         */
+        accumulateKey?: string;
         startedAt?: number;
         durationMs?: number;
       }
@@ -96,6 +101,54 @@ function activityPreviewDeadline(entry: Entry, now: number): number {
     (entry.burst?.visibleAt ?? now) + (entry.burst?.duration ?? PREVIEW_MS),
     (entry.visibleAt ?? now) + MIN_ACTIVITY_PREVIEW_MS
   );
+}
+
+function getAccumulateKey(entry: Entry): string | undefined {
+  return entry.item.kind === 'activity' ? entry.item.accumulateKey : undefined;
+}
+
+function occupiesSlot(entry: Entry): boolean {
+  return entry.phase === 'visible' || entry.phase === 'exiting';
+}
+
+/** Whether `entry` can take a preview slot in `segment` now. */
+function hasPreviewSlot(entry: Entry, segment: ActivitySegment): boolean {
+  if (segment.slots < MAX_VISIBLE_ACTIVITY_PER_SEGMENT) return true;
+  const key = getAccumulateKey(entry);
+  return (
+    key !== undefined &&
+    segment.entries.every((member) => !occupiesSlot(member) || getAccumulateKey(member) === key)
+  );
+}
+
+/** A queued activity that previews in a block with other members of its segment. */
+function joinsAccumulatedBlock(entry: Entry, segment: ActivitySegment): boolean {
+  const key = getAccumulateKey(entry);
+  return (
+    key !== undefined &&
+    segment.entries.some(
+      (member) => member !== entry && member.phase !== 'grouped' && getAccumulateKey(member) === key
+    )
+  );
+}
+
+/**
+ * Accumulated activities hold their shared slot until every member has been previewed and has
+ * finished, so the block collapses once rather than shrinking member by member.
+ */
+function slotPreviewDeadline(entry: Entry, segment: ActivitySegment | undefined, now: number) {
+  const deadline = activityPreviewDeadline(entry, now);
+  const key = getAccumulateKey(entry);
+  if (key === undefined || !segment) return deadline;
+  let blockDeadline = deadline;
+  for (const member of segment.entries) {
+    if (member === entry || member.phase === 'grouped' || getAccumulateKey(member) !== key)
+      continue;
+    if (member.item.kind === 'activity' && member.item.running) return Number.POSITIVE_INFINITY;
+    if (!occupiesSlot(member)) return Number.POSITIVE_INFINITY;
+    blockDeadline = Math.max(blockDeadline, activityPreviewDeadline(member, now));
+  }
+  return blockDeadline;
 }
 
 function sameSet(previous: ReadonlySet<string>, next: ReadonlySet<string>) {
@@ -478,6 +531,7 @@ export class StreamingPresentation {
     return (
       item.kind === 'activity' &&
       !item.animateExit &&
+      item.accumulateKey === undefined &&
       item.active &&
       !item.expanded &&
       !this.inspectedActivities.has(item.key)
@@ -642,7 +696,7 @@ export class StreamingPresentation {
                 entry.phase === 'visible' &&
                 !item.running &&
                 !this.inspectedActivities.has(item.key) &&
-                now >= activityPreviewDeadline(entry, now)) ||
+                now >= slotPreviewDeadline(entry, segments.get(entry), now)) ||
               (index < lastContentIndex &&
                 !item.running &&
                 !this.inspectedActivities.has(item.key)))
@@ -669,6 +723,7 @@ export class StreamingPresentation {
             segmentsWithLongerActivity.has(segment) &&
             entry.phase === 'delayed' &&
             !item.running &&
+            !joinsAccumulatedBlock(entry, segment) &&
             item.durationMs !== undefined &&
             item.durationMs < SHORT_ACTIVITY_MS &&
             !this.inspectedActivities.has(item.key)
@@ -712,7 +767,7 @@ export class StreamingPresentation {
               item.running &&
               item.active &&
               entry.phase === 'delayed' &&
-              segment.slots < MAX_VISIBLE_ACTIVITY_PER_SEGMENT
+              hasPreviewSlot(entry, segment)
             ) {
               entry.phase = 'visible';
               segment.slots += 1;
@@ -729,12 +784,7 @@ export class StreamingPresentation {
                     )
                   : 0
               );
-              if (
-                !wait &&
-                segment.slots < MAX_VISIBLE_ACTIVITY_PER_SEGMENT &&
-                entry.burst &&
-                now >= admissionAt
-              ) {
+              if (!wait && hasPreviewSlot(entry, segment) && entry.burst && now >= admissionAt) {
                 const burst = entry.burst;
                 const firstInBurst = burst.visibleAt === null;
                 entry.phase = 'visible';
@@ -773,12 +823,12 @@ export class StreamingPresentation {
                 }
               } else {
                 hidden.add(item.key);
-                if (!wait && segment.slots < MAX_VISIBLE_ACTIVITY_PER_SEGMENT)
+                if (!wait && hasPreviewSlot(entry, segment))
                   nextAt = Math.min(nextAt, Math.max(now + 1, admissionAt));
               }
             }
             if (entry.phase === 'visible') {
-              const visibleUntil = activityPreviewDeadline(entry, now);
+              const visibleUntil = slotPreviewDeadline(entry, segment, now);
               if (item.running) visible.add(item.key);
               else if (inspected || now < visibleUntil) retained.add(item.key);
               else {
@@ -808,7 +858,7 @@ export class StreamingPresentation {
               !inspected &&
               (entry.phase === 'delayed' ||
                 entry.phase === 'exiting' ||
-                (entry.phase === 'visible' && now < activityPreviewDeadline(entry, now)));
+                (entry.phase === 'visible' && now < slotPreviewDeadline(entry, segment, now)));
             const blocksContent = needsMoment && index > lastContentIndex;
             if (blocksContent && !blocked) blockingBurst = entry.burst;
             blocked ||= blocksContent;

@@ -20,8 +20,12 @@ export type FileEditRun = { key: string; part: Part; members: readonly Part[] };
 /**
  * Groups consecutive edits to the same files into one entry. The entry keeps the latest tool
  * payload under the first edit's key, so its preview identity survives later edits.
+ *
+ * With `merge` off, as for edits grouped like other tools, every part is its own entry: there is
+ * no card for a later edit or its pending call to merge into.
  */
-export function getFileEditRuns(parts: readonly Part[]): FileEditRun[] {
+export function getFileEditRuns(parts: readonly Part[], merge = true): FileEditRun[] {
+  if (!merge) return parts.map((part) => ({ key: part.id, part, members: [part] }));
   const result: FileEditRun[] = [];
   for (let index = 0; index < parts.length; index += 1) {
     if (isPendingEditAwaitingMerge(parts, index)) continue;
@@ -68,8 +72,11 @@ const EMPTY_CHAIN: FileEditTotalsChain = { signature: null, ownerId: null, owner
 export function collectFileEditTotals(
   entries: readonly { info: { role: string }; parts: Part[] }[],
   chain: FileEditTotalsChain | null,
-  previousTotals?: ReadonlyMap<string, FileEditTotals>
+  previousTotals?: ReadonlyMap<string, FileEditTotals>,
+  merge = true
 ) {
+  // Unmerged edits each show their own counts.
+  if (!merge) return { totals: new Map<string, FileEditTotals>(), chain: EMPTY_CHAIN };
   const membersById = new Map<string, readonly Part[]>();
   let previous = chain ?? EMPTY_CHAIN;
   for (const entry of entries) {

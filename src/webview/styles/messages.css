@@ -522,6 +522,25 @@
   padding-top: var(--assistant-bordered-block-gap);
 }
 
+/* With chat.groupActiveEdits, edits spanning several files are one standard tool row. Their own
+   rows stay laid out under it, hidden, so per-member measurement and exit reserves still apply. */
+.assistant-active-edit-summary + .assistant-active-activity-items {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.assistant-active-edit-summary-files {
+  overflow: hidden;
+  line-height: 1.2;
+  color: var(--color-vscode-fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .assistant-active-activity-item.is-completed {
   opacity: 0.82;
 }

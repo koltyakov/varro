@@ -18,6 +18,7 @@ import {
   getAssistantActivityStatus,
   isAssistantActivityPart,
   isAssistantActivityPartRunning,
+  isAssistantEditActivityPart,
   isUnmatchedStepFilesPart,
   shouldCompactAssistantActivityPart,
   type AssistantActivityGroupInfo,
@@ -53,6 +54,7 @@ import {
   shouldShowAssistantPartInline,
 } from '../../lib/part-utils';
 import { getFileEditRuns } from '../../lib/file-edit-totals';
+import { getToolFileChanges } from '../../lib/tool-file-change';
 import { getToolKind, isStepFilesTool } from '../../lib/tool-normalization';
 import type { ToolCallPermissionMatch } from '../../lib/tool-call-matching';
 import {
@@ -199,12 +201,16 @@ function shouldShowReadModeToggle(text: string): boolean {
   return false;
 }
 
-export function deduplicateFileEdits(parts: Part[]): Part[] {
-  return getDeduplicatedPartEntries(parts).map((entry) => entry.part);
+/** Merges consecutive same-file edits into one card unless `chat.groupActiveEdits` is on. */
+export function deduplicateFileEdits(parts: Part[], merge = !groupActiveEdits()): Part[] {
+  return getDeduplicatedPartEntries(parts, merge).map((entry) => entry.part);
 }
 
-function getDeduplicatedPartEntries(parts: Part[]): Array<{ key: string; part: Part }> {
-  return getFileEditRuns(parts);
+function getDeduplicatedPartEntries(
+  parts: Part[],
+  merge = !groupActiveEdits()
+): Array<{ key: string; part: Part }> {
+  return getFileEditRuns(parts, merge);
 }
 
 function samePartList(previous: readonly Part[], next: readonly Part[]) {
@@ -845,6 +851,41 @@ export function AssistantMessageContent(props: {
         }
         return null;
       };
+      // Grouped edits spanning several files, from parallel calls or one multi-file patch, show as
+      // one standard tool row with the file count and line totals. The edit rows stay laid out
+      // underneath, hidden, so tray measurement and exit reserves keep working per member.
+      const editBlockSummary = createMemo(() => {
+        if (!groupActiveEdits() || !item().parts.every((part) => isAssistantEditActivityPart(part)))
+          return null;
+        const files = new Set<string>();
+        let truncated = false;
+        let additions = 0;
+        let deletions = 0;
+        let counted = false;
+        let running = false;
+        for (const part of item().parts) {
+          if (part.type !== 'tool') continue;
+          running ||= isAssistantActivityPartRunning(part);
+          for (const change of getToolFileChanges(part.tool, part.state)) {
+            if (change.isSummary) {
+              truncated = true;
+              continue;
+            }
+            files.add(change.dedupeKey);
+            if (part.state.status !== 'completed' || change.countsUnknown) continue;
+            if (change.additions === undefined && change.deletions === undefined) continue;
+            additions += change.additions ?? 0;
+            deletions += change.deletions ?? 0;
+            counted = true;
+          }
+        }
+        if (files.size < 2) return null;
+        return {
+          running,
+          files: `${files.size}${truncated ? '+' : ''} files`,
+          lines: counted ? { additions, deletions } : null,
+        };
+      });
       const hasExitingPart = () =>
         item().parts.some((part) =>
           props.exitingActivityPartKeys?.has(getAssistantActivityPartKey(part))
@@ -921,6 +962,35 @@ export function AssistantMessageContent(props: {
                     }}
                   />
                 </Show>
+              </div>
+            )}
+          </Show>
+          <Show when={editBlockSummary()}>
+            {(summary) => (
+              <div class="chat-tool-invocation-part file-change-card assistant-active-edit-summary">
+                <div class="file-change-card-header">
+                  <UiIcon
+                    source={editPencilIcon}
+                    class={`tool-call-icon tool-call-icon-edit file-edit-icon ${summary().running ? 'tool-status-running' : 'tool-status-completed'}`}
+                    width="12"
+                    height="12"
+                    aria-hidden="true"
+                  />
+                  <span
+                    class={`file-edit-action-label${summary().running ? ' shimmer-progress' : ''}`}
+                  >
+                    {summary().running ? 'Editing' : 'Edited'}
+                  </span>
+                  <span class="assistant-active-edit-summary-files">{summary().files}</span>
+                  <Show when={summary().lines}>
+                    {(lines) => (
+                      <span class="file-edit-diff-stats">
+                        <span class="diff-lines-added">+{lines().additions}</span>
+                        <span class="diff-lines-removed">-{lines().deletions}</span>
+                      </span>
+                    )}
+                  </Show>
+                </div>
               </div>
             )}
           </Show>

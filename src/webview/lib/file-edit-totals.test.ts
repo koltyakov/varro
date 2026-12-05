@@ -81,6 +81,19 @@ describe('getFileEditRuns', () => {
       ['c', 'c', ['c']],
     ]);
   });
+
+  it('keeps every edit and pending call as its own entry without merging', () => {
+    const a = edit('a', 'm1', 'src/app.ts');
+    const b = edit('b', 'm1', 'src/app.ts');
+    const pending = edit('p', 'm1', 'src/app.ts', 'empty');
+    const runs = getFileEditRuns([a, b, pending], false);
+
+    expect(runs.map((run) => [run.key, run.part.id, run.members.map((part) => part.id)])).toEqual([
+      ['a', 'a', ['a']],
+      ['b', 'b', ['b']],
+      ['p', 'p', ['p']],
+    ]);
+  });
 });
 
 describe('collectFileEditTotals', () => {
@@ -103,6 +116,24 @@ describe('collectFileEditTotals', () => {
       additions: 6,
       deletions: 5,
     });
+  });
+
+  it('combines nothing when edits are not merged', () => {
+    const { totals, chain } = collectFileEditTotals(
+      [
+        assistant('m1', [
+          edit('a', 'm1', 'src/app.ts', 'completed', [2, 1]),
+          edit('b', 'm1', 'src/app.ts', 'completed', [3, 0]),
+        ]),
+        assistant('m2', [edit('c', 'm2', 'src/app.ts', 'completed', [1, 4])]),
+      ],
+      null,
+      undefined,
+      false
+    );
+
+    expect(totals.size).toBe(0);
+    expect(chain.ownerId).toBeNull();
   });
 
   it('counts only completed edits and leaves a single completed edit on its own counts', () => {

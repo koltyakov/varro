@@ -181,6 +181,60 @@ describe('StreamingPresentation', () => {
     expect([...queue.visibleActivity()]).toEqual(['message\u0000running']);
   });
 
+  it('accumulates activities with a shared key in one slot and groups them together', async () => {
+    const edit = (id: string, running = false, durationMs?: number) => ({
+      ...tool(id, running),
+      durationMs,
+      accumulateKey: 'edits:message',
+    });
+    update([]);
+    flushSolid();
+    update([edit('one', true), edit('two', false, 50), edit('three', true)]);
+    flushSolid();
+    await vi.advanceTimersByTimeAsync(1_000);
+    flushSolid();
+    // A short finished member joins the block instead of being skipped for a longer tool.
+    expect([...queue.visibleActivity()]).toEqual(['message\u0000one', 'message\u0000three']);
+    expect([...queue.retainedActivity()]).toEqual(['message\u0000two']);
+    expect(queue.hiddenParts().size).toBe(0);
+
+    update([edit('one', false, 900), edit('two', false, 50), edit('three', true)]);
+    flushSolid();
+    await vi.advanceTimersByTimeAsync(3_000);
+    flushSolid();
+    // A running member holds the finished ones in place.
+    expect([...queue.retainedActivity()]).toEqual(['message\u0000one', 'message\u0000two']);
+    expect([...queue.visibleActivity()]).toEqual(['message\u0000three']);
+
+    beforeGroup.mockClear();
+    update([edit('one', false, 900), edit('two', false, 50), edit('three', false, 3_000)]);
+    flushSolid();
+    await vi.advanceTimersByTimeAsync(1_300);
+    flushSolid();
+    expect(queue.retainedActivity().size).toBe(0);
+    expect(queue.visibleActivity().size).toBe(0);
+    // The block leaves in one collapse, not member by member.
+    expect(beforeGroup).toHaveBeenCalledOnce();
+    expect(beforeGroup).toHaveBeenLastCalledWith(
+      new Set(['message\u0000one', 'message\u0000two', 'message\u0000three'])
+    );
+  });
+
+  it('keeps one slot for activities with different accumulate keys', async () => {
+    update([]);
+    flushSolid();
+    update([
+      { ...tool('one'), accumulateKey: 'edits:first' },
+      { ...tool('two'), accumulateKey: 'edits:second' },
+      tool('three'),
+    ]);
+    flushSolid();
+    await vi.advanceTimersByTimeAsync(1_000);
+    flushSolid();
+    expect([...queue.visibleActivity()]).toEqual(['message\u0000one']);
+    expect([...queue.hiddenParts()]).toEqual(['message\u0000two', 'message\u0000three']);
+  });
+
   it('keeps an inspected tool open and groups it immediately when closed', async () => {
     update([]);
     flushSolid();

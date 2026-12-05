@@ -2,7 +2,12 @@ import { flush as flushSolid, createSignal } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import { getAssistantActivityPartKey } from '../../lib/assistant-activity';
-import { resetDefaultAppState, setIsLoading, setShowFileDiffs } from '../../lib/state';
+import {
+  resetDefaultAppState,
+  setGroupActiveEdits,
+  setIsLoading,
+  setShowFileDiffs,
+} from '../../lib/state';
 import { resetToolCallExpansionState } from '../../lib/tool-call-expansion-state';
 import { getInlinePreviewLayoutSignatures } from '../message-list/row-layout';
 import { emptyPageIcon, searchIcon, terminalIcon } from '../../lib/ui-icons';
@@ -761,6 +766,93 @@ describe('AssistantMessageContent', () => {
       'Explored: 1 file, 1 search'
     );
     expect(container?.querySelector('.assistant-activity-group-settling')).toBeNull();
+  });
+
+  it('shows grouped edits across files as one tool row with the file count and line totals', () => {
+    const header = () =>
+      container?.querySelector('.assistant-active-edit-summary')?.textContent ?? null;
+    const rows = () =>
+      container?.querySelectorAll('.assistant-active-activity-tray .chat-tool-invocation-part');
+    const runningSearch = toolPart('search-running', 'grep', { pattern: 'activity' });
+    runningSearch.state = {
+      status: 'running',
+      input: { pattern: 'activity' },
+      title: 'Search',
+      time: { start: 0 },
+    };
+    const runningEdit = (id: string, path: string) => {
+      const input = { filePath: path, oldString: 'a', newString: 'b' };
+      const part = toolPart(id, 'edit', input);
+      part.state = { status: 'running', input, title: 'edit', time: { start: 0 } };
+      return part;
+    };
+    const patchText = [
+      '*** Begin Patch',
+      ...['a', 'b', 'c'].flatMap((name) => [
+        `*** Update File: src/${name}.ts`,
+        '@@',
+        '-const label = "Todo";',
+        '+const label = "ToDo";',
+        '+export default label;',
+      ]),
+      '*** End Patch',
+    ].join('\n');
+    const completedPatch = toolPart('patch-done', 'apply_patch', { patchText });
+    const info = createAssistantMessage({ time: { created: 0 } });
+    setGroupActiveEdits(true);
+    flushSolid();
+
+    // One file needs only its own line.
+    renderAssistantMessageContent({ info, parts: [runningEdit('edit-a', 'src/a.ts')] });
+    flushSolid();
+    expect(header()).toBeNull();
+
+    cleanup?.();
+    flushSolid();
+    renderAssistantMessageContent({
+      info,
+      parts: ['a', 'b', 'c', 'd'].map((name) => runningEdit(`edit-${name}`, `src/${name}.ts`)),
+    });
+    flushSolid();
+    expect(header()).toBe('Editing4 files');
+    // The file rows stay mounted behind the summary for tray measurement, but the summary row is
+    // the only one in flow, so the block keeps a standard tool row's height.
+    expect(container?.querySelectorAll('.assistant-active-activity-item')).toHaveLength(4);
+    expect(
+      container?.querySelector('.assistant-active-edit-summary + .assistant-active-activity-items')
+    ).not.toBeNull();
+    expect(rows()?.[0]?.classList.contains('assistant-active-edit-summary')).toBe(true);
+    expect(
+      container
+        ?.querySelector('.assistant-active-activity-items')
+        ?.getAttribute('data-max-visible-items')
+    ).toBe('1');
+
+    // Other tools keep their own row.
+    cleanup?.();
+    flushSolid();
+    renderAssistantMessageContent({
+      info,
+      parts: [runningSearch, runningEdit('edit-e', 'src/e.ts'), runningEdit('edit-f', 'src/f.ts')],
+    });
+    flushSolid();
+    expect(header()).toBeNull();
+
+    // GPT sends one patch for many files: the block states the count and the lines it changed.
+    cleanup?.();
+    flushSolid();
+    renderAssistantMessageContent({
+      info,
+      parts: [completedPatch],
+      retainedActivityPartKeys: new Set([getAssistantActivityPartKey(completedPatch)]),
+    });
+    flushSolid();
+    expect(header()).toBe('Edited3 files+6-3');
+    expect(container?.querySelectorAll('.assistant-active-activity-item')).toHaveLength(1);
+
+    setGroupActiveEdits(false);
+    flushSolid();
+    expect(header()).toBeNull();
   });
 
   it('keeps active and briefly completed tools together in one bounded tray', () => {

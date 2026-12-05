@@ -3158,10 +3158,12 @@ export function MessageList() {
       const message = entries[index];
       if (!message || message.info.role !== 'assistant' || message.info.error) return false;
       // Match the rendered projection: a leading call may collapse into the previous message.
+      // Grouped edits never merge, so their calls are always shown.
+      const merge = !groupActiveEdits();
       const previous = entries[index - 1];
       const parts = collapseLeadingDuplicateFileEvents(
         message.parts,
-        previous && isAssistantMessage(previous.info)
+        merge && previous && isAssistantMessage(previous.info)
           ? getTrailingFileEventSignature(previous.parts)
           : null
       );
@@ -3170,7 +3172,7 @@ export function MessageList() {
           part.type === 'tool' &&
           (part.state.status === 'pending' || part.state.status === 'running') &&
           shouldShowAssistantPartInline(part) &&
-          !isPendingEditAwaitingMerge(parts, partIndex)
+          !(merge && isPendingEditAwaitingMerge(parts, partIndex))
       );
     });
   });
@@ -9972,7 +9974,11 @@ export function MessageList() {
     ),
     trailingSignature: historyTrailingFileEventSignatureSegments.at(-1)!().trailingSignature,
   }));
+  const noTrailingFileEventSignatures = new Map<string, string | null>();
   const previousTrailingFileEventSignatureMap = createMemo(() => {
+    // Grouped edits behave like other tools: a leading same-file edit keeps its own activity row
+    // instead of collapsing into the previous step's edit.
+    if (groupActiveEdits()) return noTrailingFileEventSignatures;
     messageStructureVersion();
     const tail = tailMessages();
     // Tracked for the same reason as modelChangeMap: a new user record moves the boundary.
@@ -9989,7 +9995,12 @@ export function MessageList() {
   const historyFileEditTotals = chainHistorySegments<ReturnType<typeof collectFileEditTotals>>(
     (segment, previous) =>
       createMemo((prior?: ReturnType<typeof collectFileEditTotals>) =>
-        collectFileEditTotals(segment.entries(), previous?.().chain ?? null, prior?.totals)
+        collectFileEditTotals(
+          segment.entries(),
+          previous?.().chain ?? null,
+          prior?.totals,
+          !groupActiveEdits()
+        )
       )
   );
   const fileEditTotals = createMemo(
@@ -9997,13 +10008,14 @@ export function MessageList() {
       messageStructureVersion();
       const history = historyFileEditTotals.map((segment) => segment());
       const tail = tailMessages();
+      const merge = !groupActiveEdits();
       return untrack(() =>
         mergeSegmentMaps(
           history.reduce<ReadonlyMap<string, FileEditTotals>>(
             (merged, segment) => mergeSegmentMaps(merged, segment.totals),
             new Map()
           ),
-          collectFileEditTotals(tail, history.at(-1)?.chain ?? null, previous).totals
+          collectFileEditTotals(tail, history.at(-1)?.chain ?? null, previous, merge).totals
         )
       );
     },
@@ -10665,6 +10677,7 @@ export function MessageList() {
     const items: PresentationItem[] = [];
     const expandedActivityKeys = expandedPresentationActivityKeys();
     const settledEditKeys = settledEditPartKeys();
+    const accumulateEdits = groupActiveEdits();
     for (const message of entries) {
       for (const part of message.parts) {
         const key = getPresentationPartKey(part);
@@ -10683,6 +10696,11 @@ export function MessageList() {
             running: isAssistantActivityPartRunning(part),
             animateExit: part.type === 'reasoning',
             settled: settledEditKeys.has(key),
+            // Parallel edits in one step share a tray block instead of replacing each other.
+            accumulateKey:
+              accumulateEdits && isAssistantEditActivityPart(part)
+                ? `edits:${part.messageID}`
+                : undefined,
             startedAt:
               part.type === 'tool' && part.state.status === 'running'
                 ? part.state.time.start

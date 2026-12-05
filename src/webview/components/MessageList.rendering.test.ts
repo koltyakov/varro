@@ -3623,6 +3623,89 @@ describe('MessageList compact activity', () => {
       expect(summaryText()).not.toContain('edit');
     });
 
+    it('accumulates parallel edits in one tray block and groups them together', async () => {
+      const runningEdit = (index: number): ToolPart => {
+        const edit = toolPart(`edit-parallel-${index}`, 'assistant-1', `call-parallel-${index}`);
+        edit.tool = 'edit';
+        edit.state = {
+          status: 'running',
+          input: { filePath: `src/file-${index}.ts`, oldString: 'a', newString: 'b' },
+          title: 'edit',
+          time: { start: 1 },
+        };
+        return edit;
+      };
+      const completed = (edit: ToolPart): ToolPart => ({
+        ...edit,
+        state: {
+          status: 'completed',
+          input: edit.state.input,
+          output: 'Done',
+          title: 'edit',
+          metadata: {},
+          time: { start: 1, end: 2 },
+        },
+      });
+      const edits = [runningEdit(0), runningEdit(1), runningEdit(2)];
+      setGroupActiveEdits(true);
+      showActiveTurn(edits);
+
+      mountList();
+      await Promise.resolve();
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(1_000);
+      flushSolid();
+
+      const trayItemIds = () =>
+        [
+          ...(container?.querySelectorAll<HTMLElement>(
+            '.assistant-active-activity-tray [data-activity-part-id]'
+          ) ?? []),
+        ].map((item) => item.dataset.activityPartId);
+      expect(container?.querySelectorAll('.assistant-active-activity-tray')).toHaveLength(1);
+      expect(trayItemIds()).toEqual(['edit-parallel-0', 'edit-parallel-1', 'edit-parallel-2']);
+
+      for (const edit of edits.slice(0, 2)) upsertPart(completed(edit));
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(3_000);
+      flushSolid();
+      // Finished edits stay in the block while another one still runs.
+      expect(trayItemIds()).toEqual(['edit-parallel-0', 'edit-parallel-1', 'edit-parallel-2']);
+      expect(summaryText()).not.toContain('edit');
+
+      upsertPart(completed(edits[2]!));
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(3_000);
+      flushSolid();
+      expect(trayItemIds()).toEqual([]);
+      expect(summaryText()).toContain('Explored: 3 edits');
+    });
+
+    it('keeps a grouped edit in Explored when the next edit changes the same file', async () => {
+      setGroupActiveEdits(true);
+      const first = completedEditPart('edit-same-0');
+      showActiveTurn([first]);
+
+      mountList();
+      await Promise.resolve();
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(3_000);
+      flushSolid();
+      expect(summaryText()).toContain('Explored: 1 edit');
+
+      // Same file as the first edit; it finishes before the tray collects it.
+      upsertPart(completedEditPart('edit-same-1'));
+      flushSolid();
+
+      expect(container?.querySelectorAll('.assistant-file-edit-stack')).toHaveLength(0);
+      expect(summaryText()).toContain('Explored: 1 edit');
+
+      await vi.advanceTimersByTimeAsync(3_000);
+      flushSolid();
+      expect(container?.querySelectorAll('.assistant-file-edit-stack')).toHaveLength(0);
+      expect(summaryText()).toContain('Explored: 2 edits');
+    });
+
     it('returns grouped edits inline when it is turned off during an active turn', async () => {
       setGroupActiveEdits(true);
       showActiveTurn([completedEditPart('edit-grouped-1')]);
