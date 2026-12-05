@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from 'solid-js';
 import { VARRO_API_ENDPOINTS } from '../../shared/protocol';
 import type { LocalImageRequest, LocalImageResponse } from '../../shared/local-images';
 import { apiCall } from '../lib/bridge';
@@ -9,11 +9,21 @@ const UNAVAILABLE_LIMIT = 500;
 /** Remember failures so remounted rows collapse immediately instead of reserving a frame again. */
 const unavailable = new Set<string>();
 
-function unavailableKey(scope: Pick<LocalImageRequest, 'path' | 'directory' | 'sessionID'>) {
+const THUMBNAIL_TTL_MS = 5 * 60_000;
+const THUMBNAIL_CACHE_LIMIT = 64;
+const THUMBNAIL_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+/**
+ * Loaded thumbnails by scope. Streaming Markdown rebuilds an image's host when its paragraph
+ * settles, so a cached thumbnail paints on the new host's first frame instead of the placeholder.
+ */
+const thumbnails = new Map<string, { image: LocalImageResponse; expires: number }>();
+
+function scopeKey(scope: Pick<LocalImageRequest, 'path' | 'directory' | 'sessionID'>) {
   return JSON.stringify([scope.path, scope.directory ?? '', scope.sessionID ?? '']);
 }
 
 function rememberUnavailable(key: string) {
+  thumbnails.delete(key);
   unavailable.delete(key);
   unavailable.add(key);
   if (unavailable.size > UNAVAILABLE_LIMIT) {
@@ -22,9 +32,33 @@ function rememberUnavailable(key: string) {
   }
 }
 
-/** Test-only reset for the module-level failure cache. */
+function cachedThumbnail(key: string): LocalImageResponse | null {
+  const entry = thumbnails.get(key);
+  if (!entry) return null;
+  if (entry.expires <= Date.now()) {
+    thumbnails.delete(key);
+    return null;
+  }
+  return entry.image;
+}
+
+function rememberThumbnail(key: string, image: LocalImageResponse) {
+  thumbnails.delete(key);
+  thumbnails.set(key, { image, expires: Date.now() + THUMBNAIL_TTL_MS });
+  let bytes = 0;
+  for (const value of thumbnails.values()) bytes += value.image.url.length * 2;
+  while (thumbnails.size > THUMBNAIL_CACHE_LIMIT || bytes > THUMBNAIL_CACHE_MAX_BYTES) {
+    const oldest = thumbnails.keys().next().value;
+    if (oldest === undefined) break;
+    bytes -= thumbnails.get(oldest)!.image.url.length * 2;
+    thumbnails.delete(oldest);
+  }
+}
+
+/** Test-only reset for the module-level failure and thumbnail caches. */
 export function resetUnavailableLocalImages() {
   unavailable.clear();
+  thumbnails.clear();
 }
 
 /**
@@ -38,7 +72,14 @@ export function LocalMarkdownImage(props: {
   sessionID?: string;
   onUnavailable?: () => void;
 }) {
-  const [image, setImage] = createSignal<LocalImageResponse | null>(null);
+  const currentScope = (): Pick<LocalImageRequest, 'path' | 'directory' | 'sessionID'> => ({
+    path: props.source,
+    directory: props.directory,
+    sessionID: props.sessionID,
+  });
+  const [image, setImage] = createSignal<LocalImageResponse | null>(
+    untrack(() => cachedThumbnail(scopeKey(currentScope())))
+  );
   const [failed, setFailed] = createSignal(false);
   const [preview, setPreview] = createSignal<PreviewImage | null>(null);
   const [nearViewport, setNearViewport] = createSignal(false);
@@ -55,11 +96,6 @@ export function LocalMarkdownImage(props: {
   };
   createImagePreviewEffect(() => preview() !== null, closePreview);
 
-  const currentScope = (): Pick<LocalImageRequest, 'path' | 'directory' | 'sessionID'> => ({
-    path: props.source,
-    directory: props.directory,
-    sessionID: props.sessionID,
-  });
   const request = (signal: AbortSignal, original = false, scope = currentScope()) => {
     const body: LocalImageRequest = { ...scope };
     if (original) body.original = true;
@@ -83,7 +119,7 @@ export function LocalMarkdownImage(props: {
   const load = createMemo(
     () => {
       const scope = currentScope();
-      const key = unavailableKey(scope);
+      const key = scopeKey(scope);
       // Known failures skip the viewport wait so the frame never paints.
       if (unavailable.has(key)) return { scope, key, known: true };
       return nearViewport() ? { scope, key, known: false } : null;
@@ -97,14 +133,21 @@ export function LocalMarkdownImage(props: {
       markUnavailable(next.key);
       return;
     }
+    setFailed(false);
+    closePreview();
+    const cached = cachedThumbnail(next.key);
+    if (cached) {
+      setImage(cached);
+      return;
+    }
     const current = new AbortController();
     controller = current;
     setImage(null);
-    setFailed(false);
-    closePreview();
     void request(current.signal, false, next.scope).then(
       (result) => {
-        if (!current.signal.aborted) setImage(result);
+        if (current.signal.aborted) return;
+        rememberThumbnail(next.key, result);
+        setImage(result);
       },
       () => {
         if (!current.signal.aborted) markUnavailable(next.key);

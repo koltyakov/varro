@@ -227,6 +227,40 @@ describe('LocalMarkdownImage', () => {
     });
   });
 
+  it('paints a remounted thumbnail from the cache only for the same path, folder, and session', async () => {
+    const mountScope = (sessionID: string) => {
+      cleanup?.();
+      cleanup = render(
+        () => (
+          <LocalMarkdownImage
+            source="chart.png"
+            alt="Local chart"
+            directory="/workspace"
+            sessionID={sessionID}
+          />
+        ),
+        container
+      );
+      flushSolid();
+    };
+    mountScope('session-1');
+    await vi.waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+
+    mountScope('session-1');
+    expect(container.querySelector('.local-markdown-image-placeholder')).toBeNull();
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(thumbnail.url);
+    expect(bridge.apiCall).toHaveBeenCalledOnce();
+
+    mountScope('session-2');
+    expect(container.querySelector('.local-markdown-image-placeholder')).not.toBeNull();
+    await vi.waitFor(() => expect(bridge.apiCall).toHaveBeenCalledTimes(2));
+    expect(bridge.apiCall.mock.calls[1]?.[2]).toEqual({
+      path: 'chart.png',
+      directory: '/workspace',
+      sessionID: 'session-2',
+    });
+  });
+
   it('keeps the thumbnail preview when the original cannot be read', async () => {
     bridge.apiCall
       .mockResolvedValueOnce(thumbnail)

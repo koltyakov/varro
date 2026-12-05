@@ -2000,6 +2000,73 @@ $$`,
     expect(container?.textContent).not.toContain('not in an open workspace');
   });
 
+  it('keeps a loaded local image painted when its streamed paragraph settles', async () => {
+    resetUnavailableLocalImages();
+    const send = vi.fn();
+    window.__sendToExtension = send;
+    const requests = () =>
+      send.mock.calls
+        .map(([message]) => asRecord(message))
+        .filter((message) => message?.type === 'api/request')
+        .map((message) => asRecord(message?.payload));
+    const imageLine = 'Intro.\n\n![Shot](artifacts/shot.png)';
+    const [content, setContent] = createSignal(imageLine);
+    mount(() =>
+      createComponent(MarkdownRenderer, {
+        get content() {
+          return content();
+        },
+        forceStreaming: true,
+        directory: '/workspace',
+      })
+    );
+    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: {
+          type: 'api/response',
+          payload: {
+            id: requests()[0]?.id,
+            data: { url: 'data:image/webp;base64,AAAA', path: '/workspace/artifacts/shot.png' },
+          },
+        },
+      })
+    );
+    const painted = () => !!container?.querySelector('[data-local-image] img');
+    await vi.waitFor(() => expect(painted()).toBe(true));
+    const host = container?.querySelector('[data-local-image]');
+
+    // Sample every frame while the paragraph after the image streams in.
+    const frames: boolean[] = [];
+    let sampling = true;
+    const sample = () => {
+      if (!sampling) return;
+      frames.push(painted());
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    for (const next of ['\n\nNext', '\n\nNext paragraph', '\n\nNext paragraph.']) {
+      setContent(`${imageLine}${next}`);
+      flushSolid();
+      for (let frame = 0; frame < 3; frame += 1) {
+        await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+        frames.push(painted());
+        flushSolid();
+        await Promise.resolve();
+        flushSolid();
+        frames.push(painted());
+      }
+    }
+    sampling = false;
+
+    // The settled paragraph gets a new host; the cached thumbnail paints on its first frame.
+    expect(container?.querySelector('[data-local-image]')).not.toBe(host);
+    expect(container?.textContent).toContain('Next paragraph.');
+    expect(frames.length).toBeGreaterThan(9);
+    expect(frames.every(Boolean)).toBe(true);
+    expect(requests()).toHaveLength(1);
+  });
+
   it('does not hydrate forged local image attributes', () => {
     mount(() =>
       MarkdownRenderer({
