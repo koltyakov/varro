@@ -619,14 +619,17 @@ export function AssistantMessageContent(props: {
     const previousByKey = new Map((previousItems || []).map((item) => [item.key, item]));
     const items: AssistantRenderItem[] = [];
     const parts = orderedDisplayParts();
-    const singleActivitySlot =
-      props.visibleActiveActivityPartKeys !== undefined &&
-      new Set([
-        ...props.visibleActiveActivityPartKeys,
-        ...(props.retainedActivityPartKeys ?? []),
-        ...(props.exitingActivityPartKeys ?? []),
-      ]).size === 1;
     let activityBoundary = 'start';
+    // Each stretch of activity between content owns its own preview slot.
+    const activeCountByBoundary = new Map<string, number>();
+    if (props.visibleActiveActivityPartKeys) {
+      let boundary = activityBoundary;
+      for (const part of parts) {
+        if (!isLocallyCompactActivityCandidate(part)) boundary = part.id;
+        else if (isActiveActivityTrayPart(part))
+          activeCountByBoundary.set(boundary, (activeCountByBoundary.get(boundary) ?? 0) + 1);
+      }
+    }
 
     for (let index = 0; index < parts.length; index += 1) {
       const part = parts[index]!;
@@ -657,10 +660,10 @@ export function AssistantMessageContent(props: {
             item.parts.some((candidate) => candidate.id === activityParts[0]!.id) &&
             !items.some((current) => current.key === item.key)
         );
-        // The single preview slot survives replacement even when none of its parts survive.
+        // A segment's single preview slot survives replacement even when none of its parts survive.
         const key =
           previousTray?.key ??
-          (singleActivitySlot
+          (activeCountByBoundary.get(activityBoundary) === 1
             ? `active-activity-tray:slot:${activityBoundary}`
             : `active-activity-tray:${activityParts[0]!.id}`);
         const previous = previousByKey.get(key);

@@ -915,24 +915,27 @@ Direct input acquires ownership only when it can affect the transcript:
   `display: none`, and exit completion moves it to `grouped` on the next microtask.
   Newly observed live tools share a 100 ms collection interval and a 1,200 ms preview deadline.
   Admit them one at a time, at least 120 ms after the preceding admission's painted-frame callback.
-  At most one item occupies the active tray, including retained and exiting items. Queue the rest until
-  an exit frees a slot, and give each admitted item at least 600 ms of preview time. Running tools retain
-  their actual state. Queued completed tools with a known duration below 500 ms group directly when
-  another ungrouped tool is running or has a known duration of at least 500 ms. Keep short previews
-  when no such alternative exists, and never guess unknown durations or interrupt an already painted
-  preview. Tools joining an existing burst do not extend its deadline. Already-running
+  Nonempty text and standalone content split activity into segments, and each segment owns one slot.
+  At most one item occupies a segment's tray, including retained and exiting items. Queue the rest
+  until an exit frees that slot, and give each admitted item at least 600 ms of preview time. Running
+  tools retain their actual state. Queued completed tools with a known duration below 500 ms group
+  directly when another ungrouped tool in the same segment is running or has a known duration of at
+  least 500 ms. Keep short previews when no such alternative exists, and never guess unknown
+  durations or interrupt an already painted preview. Tools joining an existing burst do not extend its deadline. Already-running
   activity discovered on initial hydration keeps the 500 ms display delay and 2,000 ms retention.
   Following text or standalone content immediately groups preceding completed tools, including queued
   and exiting tools. An explicitly opened tool stays visible until closed. Completed history does not
   replay previews.
-- Once a visible tool has run for 3,000 ms and another preview is queued, alternate one-second
-  slots: the next queued tool, the long-running tool, then the next queued tool. Use known tool
+- Once a visible tool has run for 3,000 ms and another preview in its segment is queued, alternate
+  one-second slots: the next queued tool, the long-running tool, then the next queued tool. Use known tool
   start time, falling back to observation time, and start each slot from its painted frame. Running
   tools rotated out of the tray remain hidden, not completed or grouped. Completed queued previews
   group after their slot; already-previewed hidden tools group when they complete. Rotation preserves
-  the one-item limit and does not animate removal or replay the incoming tool's entrance. Reuse the
-  mounted tray within the same activity segment so its content switches at full height and opacity.
-  Inspecting a tool suspends rotation until closed;
+  the one-item limit per segment and does not animate removal or replay the incoming tool's entrance.
+  Reuse the mounted tray within the same activity segment so its content switches at full height and opacity.
+  Never rotate between segments: their trays paint on opposite sides of the content, so alternating
+  moves that content every second. Running tools in different segments stay visible together.
+  Inspecting a tool suspends its segment's rotation until closed;
   stop timers when no alternatives remain, on interruption, or when the session/turn is replaced.
 - A height animation publishes intermediate row heights. If it runs above a detached viewport, every
   frame must preserve the same visible anchor; checking only the final grouped layout is insufficient.
@@ -1041,7 +1044,8 @@ Direct input acquires ownership only when it can affect the transcript:
   Flush before any other message, so permissions, questions, completion, and RPC replies remain
   immediate ordering barriers. Cleanup discards buffered events.
 - Text and standalone parts bypass preceding activity previews and their exits. Their arrival groups
-  completed activity immediately; running tools keep their actual state within the one-item limit.
+  completed activity immediately; running tools keep their actual state within the one-item limit of
+  their segment.
   Each newly queued part has a 2,000 ms maximum admission wait.
   Subsequent standalone parts wait for preceding text to catch up so edits do not overtake prose.
 - Compaction-only user records paint dividers but do not replace the active prompt identity. Keep

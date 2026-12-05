@@ -240,6 +240,39 @@ describe('streaming presentation handoff', () => {
     ).toBe(true);
   });
 
+  it('keeps a running tool above text mounted while tools below the text rotate', async () => {
+    openChat();
+    flushSolid();
+    const startedAt = Date.now();
+    const running = (id: string): ToolPart => ({
+      ...searchPart(),
+      id,
+      callID: `${id}-call`,
+      state: { status: 'running', input: { pattern: id }, time: { start: startedAt } },
+    });
+    upsertPart(running('above'));
+    upsertPart({ ...textPart('between', 'Checking both runs.'), messageID: 'answer' });
+    upsertPart(running('below-long'));
+    upsertPart(running('below-next'));
+    await vi.advanceTimersByTimeAsync(2_500);
+    flushSolid();
+    const above = container!.querySelector('[data-activity-part-id="above"]');
+    const trays = [...container!.querySelectorAll('.assistant-active-activity-tray')];
+    expect(above).not.toBeNull();
+    expect(trays).toHaveLength(2);
+    const seen = new Set<string | undefined>();
+    for (let frame = 0; frame < 250; frame += 1) {
+      await vi.advanceTimersByTimeAsync(16);
+      flushSolid();
+      expect([...container!.querySelectorAll('.assistant-active-activity-tray')]).toEqual(trays);
+      const items = container!.querySelectorAll<HTMLElement>('.assistant-active-activity-item');
+      expect(items).toHaveLength(2);
+      expect(items[0]).toBe(above);
+      seen.add(items[1]!.dataset.activityPartId);
+    }
+    expect(seen).toEqual(new Set(['below-long', 'below-next']));
+  });
+
   it('hides the existing status row during a tool preview and restores it when tools finish', async () => {
     vi.setSystemTime(1);
     flushSolid();

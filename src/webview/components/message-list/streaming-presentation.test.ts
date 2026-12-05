@@ -230,6 +230,63 @@ describe('StreamingPresentation', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each(['text', 'instant'] as const)(
+    'keeps running tools on both sides of %s visible instead of rotating between them',
+    async (kind) => {
+      update([]);
+      flushSolid();
+      const above = tool('above');
+      const boundary: PresentationItem =
+        kind === 'text' ? text('Checking both runs.') : { key: 'edit', partId: 'edit', kind };
+      update([above]);
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(5_000);
+      flushSolid();
+      update([above, boundary]);
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(1_000);
+      flushSolid();
+      const below = tool('below');
+      update([above, boundary, below]);
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(100);
+      flushSolid();
+      for (let step = 0; step < 100; step += 1) {
+        expect([...queue.visibleActivity()]).toEqual([above.key, below.key]);
+        expect(queue.hiddenParts().size).toBe(0);
+        await vi.advanceTimersByTimeAsync(100);
+        flushSolid();
+      }
+      expect(vi.getTimerCount()).toBe(0);
+
+      update([{ ...above, running: false, durationMs: 16_000 }, boundary, below]);
+      flushSolid();
+      expect([...queue.visibleActivity()]).toEqual([below.key]);
+      expect(beforeGroup).toHaveBeenLastCalledWith(new Set([above.key]));
+    }
+  );
+
+  it('rotates queued tools separately on each side of text', async () => {
+    update([]);
+    flushSolid();
+    const above = [tool('above-long'), tool('above-next')];
+    const below = [tool('below-long'), tool('below-next')];
+    update([...above, text('Checking both runs.'), ...below]);
+    flushSolid();
+    const seen = new Set<string>();
+    for (let step = 0; step < 100; step += 1) {
+      await vi.advanceTimersByTimeAsync(100);
+      flushSolid();
+      const visible = queue.visibleActivity();
+      if (step >= 30) {
+        expect(above.filter((item) => visible.has(item.key))).toHaveLength(1);
+        expect(below.filter((item) => visible.has(item.key))).toHaveLength(1);
+      }
+      for (const key of visible) seen.add(key);
+    }
+    expect(seen).toEqual(new Set([...above, ...below].map((item) => item.key)));
+  });
+
   it('does not rotate an inspected tool and resumes rotation when it closes', async () => {
     update([]);
     flushSolid();

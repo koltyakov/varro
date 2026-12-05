@@ -2225,8 +2225,10 @@ describe('MessageList compact activity', () => {
     expect(
       container?.querySelector('[data-activity-part-id="search-before-stream"]')
     ).not.toBeNull();
-    expect(container?.querySelector('[data-activity-part-id="command-after-stream"]')).toBeNull();
-    expect(container?.querySelectorAll('.assistant-active-activity-item')).toHaveLength(1);
+    expect(
+      container?.querySelector('[data-activity-part-id="command-after-stream"]')
+    ).not.toBeNull();
+    expect(container?.querySelectorAll('.assistant-active-activity-item')).toHaveLength(2);
     expect(container?.querySelector('.assistant-activity-summary')?.textContent).toContain(
       'Explored: 1 file'
     );

@@ -312,6 +312,94 @@ test('alternates a long-running tool with queued tools in one-second previews', 
   expect(samples.statuses).toEqual(['running', 'running', 'running']);
 });
 
+test('keeps running tools on both sides of text in place', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 600 });
+  await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+  await expect(page.locator(`${ROW} .rendered-markdown`)).toHaveText('Starting...');
+  const frames = await page.evaluate(
+    async ({ sessionID, messageID }) => {
+      // SAFETY: This isolated fixture exposes its typed event transport.
+      const harness = (
+        window as typeof window & {
+          __varroE2E: { replayServerEvent: (event: ServerEvent) => void };
+        }
+      ).__varroE2E;
+      const list = document.querySelector<HTMLElement>('.interactive-list')!;
+      const startedAt = Date.now();
+      const send = (part: MessageEntry['parts'][number]) =>
+        harness.replayServerEvent({ type: 'message.part.updated', properties: { part } });
+      const running = (id: string): ToolPart => ({
+        id: `split-${id}`,
+        callID: `split-${id}-call`,
+        type: 'tool',
+        tool: 'bash',
+        messageID,
+        sessionID,
+        state: { status: 'running', input: { command: id }, time: { start: startedAt } },
+      });
+      const above = running('above');
+      const below = running('below');
+      send(above);
+      send({
+        id: 'split-text',
+        messageID,
+        sessionID,
+        type: 'text',
+        text: 'The first run never came back, so both are checked together.',
+      });
+      send(below);
+      const started = performance.now();
+      const samples = [];
+      let completed = false;
+      while (performance.now() - started < 8_000) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        const at = performance.now() - started;
+        samples.push({
+          at,
+          completed,
+          scrollTop: list.scrollTop,
+          textTop: document
+            .querySelector('[data-assistant-render-key="part:split-text"]')
+            ?.getBoundingClientRect().top,
+          ids: [...document.querySelectorAll<HTMLElement>('[data-activity-part-id^="split-"]')].map(
+            (item) => item.dataset.activityPartId
+          ),
+        });
+        if (!completed && at > 7_000) {
+          completed = true;
+          send({
+            ...above,
+            state: {
+              status: 'completed',
+              input: above.state.input,
+              output: 'done',
+              title: 'above',
+              metadata: {},
+              time: { start: startedAt, end: Date.now() },
+            },
+          });
+        }
+      }
+      return samples;
+    },
+    { sessionID: SESSION, messageID: MESSAGE }
+  );
+  await writeFile(testInfo.outputPath('split-frames.json'), JSON.stringify(frames, null, 2));
+  // Rotation would begin after the first tool has run for three seconds.
+  const settled = frames.filter((frame) => frame.at > 2_500 && !frame.completed);
+  expect(settled.length).toBeGreaterThan(20);
+  expect(new Set(settled.map((frame) => frame.ids.join()))).toEqual(
+    new Set(['split-above,split-below'])
+  );
+  expect(new Set(settled.map((frame) => frame.textTop)).size).toBe(1);
+  expect(new Set(settled.map((frame) => frame.scrollTop)).size).toBe(1);
+  const completed = frames.filter((frame) => frame.completed);
+  expect(completed.at(-1)!.ids).toEqual(['split-below']);
+  expect(Math.min(...completed.map((frame) => frame.scrollTop))).toBeGreaterThanOrEqual(
+    settled[0]!.scrollTop - 1
+  );
+});
+
 test('keeps a single Explored summary across hidden tools, rotation, and completion', async ({
   page,
 }) => {
