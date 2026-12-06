@@ -480,9 +480,7 @@ test('keeps permission actions on one responsive row', async ({ page }) => {
       const allowAlwaysRect = actions
         .querySelector('[aria-label="Allow always"]')
         ?.getBoundingClientRect();
-      const rejectRect = actions
-        .querySelector('.permission-reject-split')
-        ?.getBoundingClientRect();
+      const rejectRect = actions.querySelector('.permission-reject-split')?.getBoundingClientRect();
       const labels = [...actions.querySelectorAll<HTMLElement>('.permission-action-label-short')];
       const alwaysLabel = actions.querySelector<HTMLElement>(
         window.innerWidth <= 420
@@ -540,4 +538,33 @@ test('keeps permission actions on one responsive row', async ({ page }) => {
     };
   });
   expect(overflow).toEqual({ truncated: true, overflow: 'hidden', textOverflow: 'ellipsis' });
+});
+
+test('right-aligns the two actions when a native permission has no savable pattern', async ({
+  page,
+}) => {
+  await page.goto('/e2e/harness/index.html?scenario=pending-permission');
+  await expect(page.getByRole('button', { name: 'Allow once' })).toBeVisible();
+  await page.evaluate(() =>
+    window.postMessage(
+      {
+        type: 'server/status',
+        payload: { state: 'running', url: 'mock://opencode', apiVersion: 2 },
+      },
+      '*'
+    )
+  );
+  await expect(page.getByRole('button', { name: 'Allow always' })).toHaveCount(0);
+  for (const width of [500, 400, 260]) {
+    await page.setViewportSize({ width, height: 700 });
+    const gap = await page.locator('.permission-reject-split').evaluate((reject) => {
+      const row = reject.parentElement!;
+      return (
+        row.getBoundingClientRect().right -
+        reject.getBoundingClientRect().right -
+        parseFloat(getComputedStyle(row).paddingRight)
+      );
+    });
+    expect(Math.abs(gap), `Viewport width: ${width}`).toBeLessThan(1);
+  }
 });

@@ -38,3 +38,4 @@
 - Post-change actions: after code changes, run `npm run lint` and `npm run fmt`, then run the narrowest relevant tests, `npm run typecheck` when types changed, and `npm run typecheck:suggestions`. Do not stop after implementation without reporting each command and its result.
 - Repo-local Cursor/Copilot rules: none found in `.cursor/rules/`, `.cursorrules`, or `.github/copilot-instructions.md`.
 - OpenCode version bumps: follow `docs/opencode-version-bumps.md`.
+- Record a demo: follow `scripts/demo/README.md`.

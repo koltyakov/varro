@@ -1,0 +1,195 @@
+{
+  "edition": "which-browser-3",
+  "repositories": {
+    "control": "f94bc8b4e3a9b8f3827c0185f71e4b9cf38595cf",
+    "browser-bridge": "6991c2f90df8b407c161f8ca6839904a02aa3886"
+  },
+  "providers": [
+    {
+      "id": "claude-agent",
+      "name": "Claude",
+      "context": 1000000,
+      "models": [
+        { "id": "fable", "name": "Fable 5.2" },
+        { "id": "opus", "name": "Opus 5.5" },
+        { "id": "sonnet", "name": "Sonnet 5.5", "hidden": true },
+        { "id": "haiku", "name": "Haiku 5.5", "hidden": true }
+      ]
+    },
+    {
+      "id": "openai",
+      "name": "OpenAI",
+      "context": 628000,
+      "models": [
+        { "id": "gpt-6.2-astra", "name": "GPT-6.2 Astra", "context": 400000 },
+        {
+          "id": "gpt-6.2-astra-fast",
+          "name": "GPT-6.2 Astra Fast",
+          "context": 400000,
+          "hidden": true
+        },
+        { "id": "gpt-6.2-sol", "name": "GPT-6.2 Sol" },
+        { "id": "gpt-6.2-sol-fast", "name": "GPT-6.2 Sol Fast", "hidden": true },
+        { "id": "gpt-6.1-sol", "name": "GPT-6.1 Sol" },
+        { "id": "gpt-6.1-sol-fast", "name": "GPT-6.1 Sol Fast", "hidden": true },
+        { "id": "gpt-6.1-terra", "name": "GPT-6.1 Terra", "hidden": true },
+        { "id": "gpt-6.1-terra-fast", "name": "GPT-6.1 Terra Fast", "hidden": true },
+        { "id": "gpt-6-luna", "name": "GPT-6 Luna", "context": 400000, "hidden": true },
+        { "id": "gpt-6-luna-fast", "name": "GPT-6 Luna Fast", "context": 400000, "hidden": true }
+      ]
+    },
+    {
+      "id": "github-copilot",
+      "name": "GitHub Copilot",
+      "context": 1000000,
+      "models": [
+        {
+          "id": "mai-code-2",
+          "name": "MAI Code 2",
+          "context": 1100000,
+          "noVariants": true,
+          "hidden": true
+        },
+        {
+          "id": "mai-code-2-flash",
+          "name": "MAI Code 2 Flash",
+          "context": 1100000,
+          "noVariants": true,
+          "hidden": true
+        },
+        { "id": "gpt-6-luna", "name": "GPT-6 Luna" },
+        { "id": "claude-haiku-5.5", "name": "Claude Haiku 5.5", "displayName": "Haiku 5.5" }
+      ]
+    },
+    {
+      "id": "zai-coding-plan",
+      "name": "Z.AI Coding Plan",
+      "models": [
+        { "id": "glm-5.4", "name": "GLM-5.4", "hidden": true },
+        { "id": "glm-5.3", "name": "GLM-5.3", "hidden": true },
+        { "id": "glm-5.3-flash", "name": "GLM-5.3 Flash", "hidden": true }
+      ]
+    },
+    {
+      "id": "meta",
+      "name": "Meta",
+      "models": [
+        { "id": "muse-spark-1.3-contributor", "name": "Muse Spark 1.3 Contributor", "hidden": true }
+      ]
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "hidden": true,
+      "models": [
+        { "id": "subq-savant-1.4-free", "name": "SubQ Savant 1.4 Free" },
+        { "id": "tinsel-alpha-free", "name": "Tinsel Alpha Free" },
+        { "id": "big-pickle", "name": "Big Pickle", "hidden": true },
+        { "id": "tidepool-alpha-free", "name": "Tidepool Alpha Free", "hidden": true },
+        {
+          "id": "nemotron-3.5-lightning-free",
+          "name": "Nemotron 3.5 Lightning Free",
+          "hidden": true
+        },
+        {
+          "id": "nemotron-3.5-super-vl-free",
+          "name": "Nemotron 3.5 Super VL Free",
+          "hidden": true
+        },
+        { "id": "mimo-v2.6-flash-free", "name": "MiMo-V2.6-Flash Free", "hidden": true },
+        { "id": "iceman-free", "name": "Iceman Free", "hidden": true },
+        { "id": "flint-40b-free", "name": "Flint 40B Free", "hidden": true },
+        { "id": "deepseek-v4.1-flash-free", "name": "DeepSeek V4.1 Flash Free", "hidden": true },
+        { "id": "hy4-flash-free", "name": "Hy4 flash Free", "hidden": true },
+        { "id": "seaglass-alpha-free", "name": "Seaglass Alpha Free", "hidden": true }
+      ]
+    },
+    {
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "hidden": true,
+      "models": [
+        { "id": "openai/gpt-6-luna", "name": "GPT-6 Luna" },
+        { "id": "deepseek/deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash" },
+        { "id": "meta/muse-spark-1.3-contributor", "name": "Muse Spark 1.3 Contributor" }
+      ],
+      "catalogOnly": [
+        "stealth/tinsel-alpha",
+        "qwen/qwen4-35b-a3b",
+        "minimax/minimax-m4",
+        "~recursive/flint-latest:free",
+        "recursive/flint-v1.1:free",
+        "z-ai/glm-5.4",
+        "amazon/ergo-1.0",
+        "scaledown/toolcall:free",
+        "~google/gemini-hydrogen-latest",
+        "~google/gemini-carbon-latest",
+        "~google/gemini-neon-latest",
+        "~moonshotai/kimi-pro-latest",
+        "stepfun/step-5",
+        "inclusionai/lingsante-3.1-air-vl",
+        "inclusionai/ling-3.2-air",
+        "upstage/solar-mini-4-5",
+        "upstage/solar-pro-4-contributor",
+        "xiaomi/mimo-v2.6-flash-mopd",
+        "thinkingmachines/inkling-2-mini",
+        "radixark/daisyrose-27b",
+        "mistralai/pixtral-large-2502",
+        "google/gemini-4-neon",
+        "google/gemini-4-neon:batch",
+        "openai/gpt-6.2-astra-pro",
+        "openai/gpt-6.2-astra-pro:batch",
+        "openai/gpt-6.2-astra",
+        "openai/gpt-6.2-astra:batch",
+        "openai/gpt-6.2-sol-pro",
+        "openai/gpt-6.2-sol-pro:batch",
+        "openai/gpt-6.2-sol",
+        "openai/gpt-6.2-sol:batch",
+        "tencent/hy4-flash",
+        "qwen/qwen4-max",
+        "google/gemini-4-hydrogen",
+        "google/gemini-4-hydrogen:batch",
+        "baidu/ernie-5.5-flash-preview:free",
+        "baidu/ernie-light-dt-1.0-intl",
+        "google/gemini-4-carbon",
+        "google/gemini-4-carbon:batch",
+        "thinkingmachines/inkling-2-small",
+        "anthropic/claude-fable-5.2",
+        "anthropic/claude-fable-5.2:batch",
+        "meta/muse-ember",
+        "anthropic/claude-mythos-5.2",
+        "liquid/lfm-3-1.7b",
+        "liquid/lfm-3-1.7b:free",
+        "google/gemini-omni-1.2-flash"
+      ]
+    }
+  ],
+  "routes": {
+    "review": "openai/gpt-6.2-sol-fast",
+    "commit": "openai/gpt-6.1-sol-fast",
+    "followup": "openai/gpt-6.1-sol-fast",
+    "title": "openai/gpt-6.1-terra-fast",
+    "approve": "openai/gpt-6-luna-fast"
+  },
+  "openingModel": { "providerID": "openai", "modelID": "gpt-6.2-sol" },
+  "selected": { "providerID": "claude-agent", "modelID": "opus" },
+  "title": "Which browser sees my tab?",
+  "openingQuestion": "Where does Control run the browser?",
+  "openingAnswer": "On the worker you select. Its browser uses that machine’s network and cookies. The setup is in `docs/browser.md`.",
+  "prompt": "Which tool can see my open tab? Clone control and browser-bridge to tmp/ first, then add a picker to the browser guide.",
+  "reply": "**Browser Bridge** connects to the Chrome window you already have open. Its extension is connected, but access is off. Enable it in the window you want to share.\n\n**Control** starts a separate browser on a worker. It uses that machine’s network and browser session.\n\n| Need | Use |\n| --- | --- |\n| My open tab | Browser Bridge |\n| A worker browser | Control |\n\n![Which browser to use](.demo/which-browser.png)\n\nI added the choice above Setup in `docs/browser.md`.",
+  "followup": { "title": "What about sign-in?", "prompt": "Which browser keeps my sign-in?" },
+  "followupReply": "Your sign-in stays in your Chrome profile. Browser Bridge works with that tab once you enable access. A Control worker has its own browser session; signing in on your laptop does not sign in the worker.",
+  "chunkMs": 42,
+  "readPauseMs": 1800,
+  "selectionPauseMs": 2200,
+  "releasePrompt": "Draft a release note for the new browser picker.",
+  "releaseReply": "Choose your browser before you start: use Browser Bridge for your open tab, or Control for a browser on a worker.",
+  "savePrompt": "Save that note as RELEASE-NOTE.md.",
+  "steerPrompt": "Use the heading “Browser choice”.",
+  "savedReply": "Saved `RELEASE-NOTE.md` with the heading **Browser choice**.",
+  "queuedPrompt": "List the changed files.",
+  "queuedReply": "Two files changed: `docs/browser.md` has the picker, and `RELEASE-NOTE.md` has the announcement.",
+  "commitSubject": "Explain when to use Browser Bridge in the Control browser guide",
+  "sidebarMaxWidthPx": 500
+}
