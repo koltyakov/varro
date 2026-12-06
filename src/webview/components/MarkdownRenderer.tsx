@@ -58,7 +58,7 @@ import { RemoteMarkdownImage } from './RemoteMarkdownImage';
 import { LocalMarkdownImage } from './LocalMarkdownImage';
 import { MarkdownCitationLinks } from './markdown-citation-links';
 import { markdownCitationSelection } from './markdown-citation-selection';
-import { middleTruncatePathLabel } from './markdown-path-truncation';
+import { isPathLabelTruncated, middleTruncatePathLabel } from './markdown-path-truncation';
 import { showSessionActionFeedback } from './chat/SessionActionFeedback';
 
 interface MarkdownProps {
@@ -964,6 +964,11 @@ function sanitizeAnchorHref(anchor: HTMLAnchorElement, removedDriveLetterHref?: 
 
   anchor.removeAttribute('href');
   anchor.removeAttribute('data-external');
+}
+
+/** A file link hint adds nothing when the label already shows the same path in full. */
+function isFileLinkHintRedundant(anchor: HTMLAnchorElement, hint: string): boolean {
+  return anchor.textContent?.trim() === hint && !isPathLabelTruncated(anchor);
 }
 
 function prependLinkIcon(anchor: HTMLAnchorElement, icon: HTMLElement, keepFirstWord = false) {
@@ -2088,8 +2093,8 @@ function linkifyPaths(fragment: DocumentFragment) {
 
   for (const node of textNodes) {
     const replacement = document.createDocumentFragment();
+    const anchors: HTMLAnchorElement[] = [];
     let offset = 0;
-    let changed = false;
     FILE_PATH_RE.lastIndex = 0;
 
     for (let match = FILE_PATH_RE.exec(node.data); match; match = FILE_PATH_RE.exec(node.data)) {
@@ -2110,16 +2115,17 @@ function linkifyPaths(fragment: DocumentFragment) {
       anchor.dataset.file = link.payload;
       anchor.title = link.title;
       anchor.textContent = link.label;
-      sanitizeAnchorHref(anchor);
       replacement.append(anchor);
+      anchors.push(anchor);
 
       offset = pathStart + matchedPath.length;
-      changed = true;
     }
 
-    if (!changed) continue;
+    if (anchors.length === 0) continue;
     replacement.append(node.data.slice(offset));
     node.replaceWith(replacement);
+    // Sanitize in place so path truncation can see an enclosing table.
+    for (const anchor of anchors) sanitizeAnchorHref(anchor);
   }
 }
 
@@ -2643,7 +2649,12 @@ export function MarkdownRenderer(props: MarkdownProps) {
   const remoteImageDisposers = new Map<HTMLElement, () => void>();
   const linkTooltips = new Map<
     HTMLAnchorElement,
-    { content: () => string; setContent: (content: string) => void }
+    {
+      content: () => string;
+      setContent: (content: string) => void;
+      redundant: () => boolean;
+      dispose: () => void;
+    }
   >();
   const [linkTooltipAnchors, setLinkTooltipAnchors] = createSignal<HTMLAnchorElement[]>([]);
   const [markdownIslands, setMarkdownIslands] = createSignal<
@@ -2660,6 +2671,7 @@ export function MarkdownRenderer(props: MarkdownProps) {
   function disposeLinkTooltips(root?: HTMLElement) {
     for (const anchor of linkTooltips.keys()) {
       if (root && !root.contains(anchor)) continue;
+      linkTooltips.get(anchor)?.dispose();
       linkTooltips.delete(anchor);
     }
     setLinkTooltipAnchors((anchors) => anchors.filter((anchor) => linkTooltips.has(anchor)));
@@ -2675,7 +2687,19 @@ export function MarkdownRenderer(props: MarkdownProps) {
     if (!content) return;
     anchor.removeAttribute('title');
     const [tooltipContent, setContent] = createSignal(content);
-    linkTooltips.set(anchor, { content: tooltipContent, setContent });
+    const [redundant, setRedundant] = createSignal(false);
+    let dispose = () => {};
+    if (anchor.classList.contains('file-path-link')) {
+      // Measure on hover, before the tooltip delay ends, instead of laying out every link.
+      const measure = () => setRedundant(isFileLinkHintRedundant(anchor, tooltipContent()));
+      anchor.addEventListener('mouseenter', measure);
+      anchor.addEventListener('focusin', measure);
+      dispose = () => {
+        anchor.removeEventListener('mouseenter', measure);
+        anchor.removeEventListener('focusin', measure);
+      };
+    }
+    linkTooltips.set(anchor, { content: tooltipContent, setContent, redundant, dispose });
     setLinkTooltipAnchors((anchors) => [...anchors, anchor]);
   }
 
@@ -3322,7 +3346,14 @@ export function MarkdownRenderer(props: MarkdownProps) {
       <For each={linkTooltipAnchors()}>
         {(anchor) => {
           const tooltip = linkTooltips.get(anchor)!;
-          return <Tooltip target={anchor} content={tooltip.content()} delay={400} />;
+          return (
+            <Tooltip
+              target={anchor}
+              content={tooltip.content()}
+              disabled={tooltip.redundant()}
+              delay={400}
+            />
+          );
         }}
       </For>
       <For each={markdownIslands()}>

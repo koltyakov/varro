@@ -33,7 +33,9 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
 
 function focusFirst(container: HTMLElement) {
   const focusable = getFocusableElements(container);
-  (focusable[0] ?? container).focus();
+  // A dialog can name its primary field so entry focus skips header controls such as Close.
+  const preferred = focusable.find((element) => element.hasAttribute('data-autofocus'));
+  (preferred ?? focusable[0] ?? container).focus();
 }
 
 // Overlays can stack (an image preview opened from inside read mode), and two backstops both

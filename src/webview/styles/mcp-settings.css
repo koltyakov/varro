@@ -88,25 +88,29 @@
   font-size: 11px;
 }
 
+/* Toggle items stay concentric with the frame: inner radius = outer radius - border - padding. */
 .mcp-settings-tabs {
+  --toggle-radius: var(--radius-card);
+  --toggle-border: 1px;
+  --toggle-inset: 2px;
   display: flex;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--color-vscode-border);
-  border-radius: var(--radius-card);
+  gap: var(--toggle-inset);
+  padding: var(--toggle-inset);
+  border: var(--toggle-border) solid var(--color-vscode-border);
+  border-radius: var(--toggle-radius);
 }
 
-.mcp-settings-content .mcp-settings-tabs button {
+:is(.mcp-settings-content, .mcp-add-dialog) .mcp-settings-tabs button {
   flex: 1;
   min-width: 0;
   padding: 4px 8px;
   border: 0;
-  border-radius: var(--radius-inset);
+  border-radius: max(0px, calc(var(--toggle-radius) - var(--toggle-border) - var(--toggle-inset)));
   color: var(--color-vscode-muted);
   background: transparent;
 }
 
-.mcp-settings-content .mcp-settings-tabs button:hover {
+:is(.mcp-settings-content, .mcp-add-dialog) .mcp-settings-tabs button:hover {
   color: var(--color-vscode-fg);
 }
 
@@ -170,7 +174,7 @@
 }
 
 .mcp-settings-server-toggle input:focus-visible,
-.mcp-settings-content button:focus-visible {
+:is(.mcp-settings-content, .mcp-add-dialog) button:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: 2px;
 }
@@ -182,7 +186,7 @@
   overflow-wrap: anywhere;
 }
 
-.mcp-settings-content .mcp-settings-server-error {
+:is(.mcp-settings-content, .mcp-add-dialog) .mcp-settings-server-error {
   color: var(--color-vscode-error);
   font-size: 11px;
 }
@@ -198,12 +202,12 @@
   text-decoration: underline;
 }
 
-.mcp-settings-content button:disabled {
+:is(.mcp-settings-content, .mcp-add-dialog) button:disabled {
   cursor: default;
   opacity: 0.5;
 }
 
-.mcp-settings-content button {
+:is(.mcp-settings-content, .mcp-add-dialog) button {
   flex: none;
   padding: 5px 10px;
   border: 1px solid var(--vscode-button-border, transparent);
@@ -224,21 +228,160 @@
   font-size: 11px;
 }
 
+.mcp-settings-intro {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.mcp-settings-intro .mcp-settings-description {
+  flex: 1;
+  min-width: 0;
+}
+
+:is(.mcp-settings-content, .mcp-add-dialog) :is(.mcp-settings-add, .mcp-settings-primary) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--vscode-button-foreground, var(--color-vscode-fg));
+  background: var(--vscode-button-background, var(--color-vscode-accent));
+}
+
+:is(.mcp-settings-content, .mcp-add-dialog)
+  :is(.mcp-settings-add, .mcp-settings-primary):hover:not(:disabled) {
+  background: var(--vscode-button-hoverBackground, var(--vscode-button-background));
+}
+
+/* The plus glyph carries its own side bearing, so the icon side needs less padding. */
+:is(.mcp-settings-content, .mcp-add-dialog) .mcp-settings-add {
+  gap: 2px;
+  padding-inline: 5px 7px;
+}
+
+.mcp-settings-segmented {
+  flex: none;
+  align-self: flex-start;
+}
+
+.mcp-add-dialog .mcp-settings-segmented button {
+  flex: none;
+  padding: 2px 8px;
+}
+
+.mcp-add-dialog .mcp-settings-segmented button[aria-pressed='true'] {
+  color: var(--color-vscode-fg);
+  background: color-mix(in srgb, var(--color-vscode-fg) 12%, transparent);
+  font-weight: 600;
+}
+
+.provider-connect-dialog.mcp-add-dialog {
+  width: min(480px, 100%);
+  height: auto;
+}
+
+.mcp-add-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Keep the shared dialog close control instead of the settings button style. */
+.mcp-add-dialog .provider-connect-close {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+}
+
+.mcp-add-dialog .provider-connect-close:hover {
+  background: var(--color-vscode-toolbar-hover);
+}
+
+/* One default height for every add field, so switching Describe and Paste JSON does not resize
+   the dialog. It fits the six-line JSON example; the fields can still be resized vertically. */
+.mcp-add-dialog textarea {
+  height: 110px;
+}
+
+.mcp-add-dialog p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.mcp-settings-server-main {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
 .mcp-settings-import {
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  margin-top: 8px;
-  padding: 12px;
-  border: 1px solid var(--color-vscode-border);
-  border-radius: var(--radius-card);
 }
 
-.mcp-settings-import h2 {
-  margin: 0;
+.mcp-settings-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mcp-settings-search {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+}
+
+.mcp-settings-search-icon {
+  position: absolute;
+  left: 8px;
+  color: var(--color-vscode-muted);
+  pointer-events: none;
+}
+
+.mcp-settings-search input {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 26px;
+  border: 1px solid var(--vscode-input-border, var(--color-vscode-border));
+  border-radius: var(--radius-inset);
+  color: var(--vscode-input-foreground, var(--color-vscode-fg));
+  background: var(--vscode-input-background, var(--color-vscode-widget-bg));
   font-size: 12px;
-  font-weight: 600;
+}
+
+.mcp-settings-search input:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+.mcp-settings-content .mcp-settings-search-clear {
+  position: absolute;
+  right: 4px;
+  display: flex;
+  padding: 3px;
+  border: 0;
+  color: var(--color-vscode-muted);
+  background: transparent;
+}
+
+.mcp-settings-content .mcp-settings-search-clear:hover {
+  color: var(--color-vscode-fg);
+}
+
+.mcp-settings-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.mcp-settings-toolbar .mcp-settings-search {
+  min-width: 160px;
 }
 
 .mcp-settings-import label {
@@ -265,6 +408,11 @@
   resize: vertical;
 }
 
+.mcp-settings-import .mcp-settings-prompt {
+  font-family: inherit;
+  font-size: 12px;
+}
+
 .skill-settings-actions {
   display: flex;
   align-items: center;
@@ -281,8 +429,8 @@
   -webkit-line-clamp: 2;
 }
 
-.mcp-settings-content .skill-settings-filter {
-  align-self: flex-start;
+.mcp-settings-content .mcp-settings-filter {
+  flex: none;
   padding-block: 0;
   font-size: 11px;
 }

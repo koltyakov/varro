@@ -8,6 +8,7 @@ import type {
   PermissionRule,
 } from '../../shared/opencode-types';
 import type { WebviewMessage } from '../../shared/protocol';
+import type { SessionSetupGuide } from '../../shared/session-setup';
 import type { SkillSummary } from '../lib/client';
 import {
   resetDefaultAppState,
@@ -23,7 +24,7 @@ const mocks = vi.hoisted(() => ({
   globalConfig: vi.fn<() => Promise<OpenCodeGlobalPermissionConfig>>(),
   saveProject: vi.fn<(rules: PermissionRule[]) => Promise<OpenCodePermissionConfig>>(),
   saveGlobal: vi.fn<(rules: PermissionRule[]) => Promise<OpenCodeGlobalPermissionConfig>>(),
-  openConfig: vi.fn<(scope: 'global' | 'project') => Promise<void>>(),
+  startSetupSession: vi.fn<(guide: SessionSetupGuide, request: string) => Promise<boolean>>(),
   postMessage: vi.fn<(message: WebviewMessage) => boolean>(),
 }));
 
@@ -31,7 +32,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../lib/client', () => ({
   client: {
     skill: { list: mocks.list },
-    mcp: { openConfig: mocks.openConfig },
     varro: {
       openCodePermissionConfig: mocks.projectConfig,
       openCodeGlobalPermissionConfig: mocks.globalConfig,
@@ -41,6 +41,7 @@ vi.mock('../lib/client', () => ({
   },
 }));
 vi.mock('../lib/bridge', () => ({ postMessage: mocks.postMessage }));
+vi.mock('../lib/session-setup', () => ({ startSetupSession: mocks.startSetupSession }));
 
 const GLOBAL_PATH = '/home/.config/opencode/opencode.json';
 let globalRules: PermissionRule[];
@@ -96,7 +97,7 @@ async function renderPanel() {
 }
 
 function hideDisabledToggle() {
-  const label = [...container.querySelectorAll<HTMLLabelElement>('.skill-settings-filter')][0];
+  const label = [...container.querySelectorAll<HTMLLabelElement>('.mcp-settings-filter')][0];
   if (!label) throw new Error('Missing Hide disabled toggle');
   return label;
 }
@@ -135,7 +136,7 @@ beforeEach(() => {
     globalRules = rules;
     return { targetPath: GLOBAL_PATH, rules, supportsPatterns: false };
   });
-  mocks.openConfig.mockReset().mockResolvedValue(undefined);
+  mocks.startSetupSession.mockReset().mockResolvedValue(true);
   mocks.postMessage.mockReset().mockReturnValue(true);
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -165,6 +166,49 @@ describe('SkillSettingsPanel', () => {
     expect(checkbox('legacy').checked).toBe(false);
     expect(checkbox('review').checked).toBe(true);
     expect(row('review').textContent).toContain('Review code');
+  });
+
+  it('filters skills by ID or description', async () => {
+    await renderPanel();
+
+    const search = container.querySelector<HTMLInputElement>('[aria-label="Search skills"]')!;
+    search.value = 'CODE';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSolid();
+    expect(listedSkills()).toEqual(['review']);
+    search.value = 'missing';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSolid();
+    expect(container.textContent).toContain('No skills match "missing".');
+  });
+
+  it('starts a guided setup chat for the selected scope from Add', async () => {
+    await renderPanel();
+
+    expect(container.textContent).not.toContain('Open OpenCode config');
+    openTab('This project');
+    const add = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (element) => element.textContent === 'Add'
+    )!;
+    expect(add.getAttribute('aria-haspopup')).toBe('dialog');
+    add.click();
+    flushSolid();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(dialog.textContent).toContain('Add skill');
+    expect(dialog.textContent).toContain('Installs in This project');
+    const prompt = dialog.querySelector<HTMLTextAreaElement>('textarea.mcp-settings-prompt')!;
+    prompt.value = 'Release notes writer';
+    prompt.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSolid();
+    prompt.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true })
+    );
+    await flush();
+    expect(mocks.startSetupSession).toHaveBeenCalledWith(
+      { kind: 'skill', scope: 'project' },
+      'Release notes writer'
+    );
   });
 
   it('denies a skill globally', async () => {

@@ -47,6 +47,17 @@ function bindSerialization(): void {
 }
 
 /**
+ * Whether CSS currently elides part of a middle-truncated path label. The file name is clipped
+ * only after the folder part has shrunk, so the folder label overflowing covers both cases.
+ */
+export function isPathLabelTruncated(anchor: HTMLAnchorElement): boolean {
+  const leadingContent = anchor.querySelector(`${WRAPPER_SELECTOR} > .link-leading-content`);
+  const label = leadingContent?.querySelector('.link-leading-label');
+  if (!leadingContent || !label) return false;
+  return label.getBoundingClientRect().right > leadingContent.getBoundingClientRect().right + 0.5;
+}
+
+/**
  * Split a path label after the icon so CSS can elide its middle and keep the file name.
  * Table cells keep wrapping the full path.
  */

@@ -12,7 +12,12 @@ import type { SkillSummary } from '../lib/client';
 import { hasSkillRule, isSkillEnabled, setSkillRule } from '../lib/skill-permissions';
 import { requestComposerFocus, setShowSkillSettings, state } from '../lib/state';
 import { STORAGE_KEYS, readStored, writeStored } from '../lib/state-storage';
+import { plusIcon } from '../lib/ui-icons';
 import { NavArrowLeftControlIcon } from './ControlIcons';
+import { AddIntegrationDialog } from './AddIntegrationDialog';
+import { SettingsListSearch } from './SettingsListSearch';
+import { SetupPromptForm } from './SetupPromptForm';
+import { UiIcon } from './UiIcon';
 
 type SkillScope = McpConfigScope;
 
@@ -39,7 +44,8 @@ export function SkillSettingsPanel() {
   const [permissions, setPermissions] = createSignal<SkillPermissions | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [saving, setSaving] = createSignal(false);
-  const [openingConfig, setOpeningConfig] = createSignal(false);
+  const [adding, setAdding] = createSignal(false);
+  const [query, setQuery] = createSignal('');
   const [error, setError] = createSignal('');
   const [scope, setScope] = createSignal<SkillScope>('global');
   const [pending, setPending] = createSignal<{
@@ -64,19 +70,28 @@ export function SkillSettingsPanel() {
   const disabledCount = createMemo(
     () => sortedSkills().filter((skill) => !savedValue(skill.id, scope())).length
   );
-  const visibleSkills = createMemo(() =>
+  const shownSkills = createMemo(() =>
     hideDisabled()
       ? sortedSkills().filter(
           (skill) => isChecked(skill.id, scope()) || keptVisible().has(skill.id)
         )
       : sortedSkills()
   );
+  const visibleSkills = createMemo(() => {
+    const search = query().trim().toLocaleLowerCase();
+    if (!search) return shownSkills();
+    return shownSkills().filter(
+      (skill) =>
+        skill.id.toLocaleLowerCase().includes(search) ||
+        skill.description?.toLocaleLowerCase().includes(search)
+    );
+  });
   const activity = () => {
-    if (openingConfig()) return 'Opening...';
     if (saving()) return 'Saving...';
     return loading() && skills() ? 'Refreshing...' : '';
   };
   const canEdit = () => !loading() && !saving() && permissions() !== null;
+  const scopeLabel = () => SKILL_SCOPES.find((item) => item.scope === scope())?.label ?? '';
 
   // Global files in the order OpenCode applies them, with the target's rules replaced.
   function globalChain(current: SkillPermissions, targetRules = current.global.rules) {
@@ -153,21 +168,6 @@ export function SkillSettingsPanel() {
     tabList?.querySelector<HTMLButtonElement>(`#skill-settings-tab-${next.scope}`)?.focus();
   }
 
-  async function openConfig() {
-    if (openingConfig() || saving()) return;
-    const current = generation;
-    setOpeningConfig(true);
-    setError('');
-    try {
-      await client.mcp.openConfig(scope());
-    } catch (cause) {
-      if (!disposed && current === generation)
-        setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      if (!disposed && current === generation) setOpeningConfig(false);
-    }
-  }
-
   async function readPermissions(): Promise<SkillPermissions> {
     const [project, global] = await Promise.all([
       client.varro.openCodePermissionConfig(),
@@ -180,7 +180,6 @@ export function SkillSettingsPanel() {
     const current = ++generation;
     setLoading(true);
     setSaving(false);
-    setOpeningConfig(false);
     setPending(null);
     setError('');
     const [skillResult, permissionResult] = await Promise.allSettled([
@@ -271,18 +270,23 @@ export function SkillSettingsPanel() {
       </header>
       <div class="mcp-settings-body">
         <div class="mcp-settings-content">
-          <p class="mcp-settings-description">
-            Checked skills are available to agents. Unchecked skills are denied by a skill
-            permission rule in OpenCode config.
-          </p>
-          <div>
-            <button
-              type="button"
-              disabled={openingConfig() || saving()}
-              onClick={() => void openConfig()}
-            >
-              Open OpenCode config
-            </button>
+          <div class="mcp-settings-intro">
+            <p class="mcp-settings-description">
+              Checked skills are available to agents. Unchecked skills are denied by a skill
+              permission rule in OpenCode config.
+            </p>
+            <Show when={skills()}>
+              <button
+                type="button"
+                class="mcp-settings-add"
+                aria-haspopup="dialog"
+                disabled={saving()}
+                onClick={() => setAdding(true)}
+              >
+                <UiIcon source={plusIcon} width={12} height={12} aria-hidden="true" />
+                Add
+              </button>
+            </Show>
           </div>
           <Show when={error()}>
             <div class="mcp-settings-error" role="alert">
@@ -320,7 +324,7 @@ export function SkillSettingsPanel() {
                     aria-selected={ariaBoolean(scope() === item.scope)}
                     aria-controls="skill-settings-tabpanel"
                     tabindex={scope() === item.scope ? 0 : -1}
-                    disabled={saving() || openingConfig()}
+                    disabled={saving()}
                     onClick={() => selectScope(item.scope)}
                   >
                     {item.label}
@@ -337,24 +341,43 @@ export function SkillSettingsPanel() {
               <p class="mcp-settings-note">
                 {SKILL_SCOPES.find((item) => item.scope === scope())?.description}
               </p>
-              <Show when={sortedSkills().length > 0}>
-                <label class="mcp-settings-server-toggle skill-settings-filter">
-                  <input
-                    type="checkbox"
-                    checked={hideDisabled()}
-                    disabled={!permissions()}
-                    onChange={(event) => changeHideDisabled(event.currentTarget.checked)}
+              <Show when={adding()}>
+                <AddIntegrationDialog
+                  id="skill-settings-add-dialog"
+                  title="Add skill"
+                  subtitle={`Installs in ${scopeLabel()}`}
+                  onClose={() => setAdding(false)}
+                >
+                  <SetupPromptForm
+                    guide={{ kind: 'skill', scope: scope() }}
+                    disabled={saving()}
+                    onCancel={() => setAdding(false)}
                   />
-                  <span>Hide disabled ({disabledCount()})</span>
-                </label>
+                </AddIntegrationDialog>
+              </Show>
+              <Show when={sortedSkills().length > 0}>
+                <div class="mcp-settings-toolbar">
+                  <SettingsListSearch value={query()} label="Search skills" onInput={setQuery} />
+                  <label class="mcp-settings-server-toggle mcp-settings-filter">
+                    <input
+                      type="checkbox"
+                      checked={hideDisabled()}
+                      disabled={!permissions()}
+                      onChange={(event) => changeHideDisabled(event.currentTarget.checked)}
+                    />
+                    <span>Hide disabled ({disabledCount()})</span>
+                  </label>
+                </div>
               </Show>
               <Show
                 when={visibleSkills().length > 0}
                 fallback={
                   <p class="mcp-settings-empty">
-                    {sortedSkills().length > 0
-                      ? 'All skills are disabled here. Clear Hide disabled to show them.'
-                      : 'No skills found.'}
+                    {sortedSkills().length === 0
+                      ? 'No skills found.'
+                      : shownSkills().length === 0
+                        ? 'All skills are disabled here. Clear Hide disabled to show them.'
+                        : `No skills match "${query().trim()}".`}
                   </p>
                 }
               >

@@ -2606,6 +2606,64 @@ describe('RestProxy handleRequest', () => {
     );
   });
 
+  it('keeps the installation goal in every turn of a setup chat', async () => {
+    const { proxy, callbacks } = createProxy({
+      contextProvider: {
+        context: {
+          workspacePath: '/repo-a',
+          workspaceDirectory: '/repo-a',
+          workspaceFolders: [{ name: 'a', path: '/repo-a' }],
+          activeFile: null,
+          selection: null,
+          diagnostics: [],
+        },
+        getOpenWorkspaceRoot: vi.fn((path: string) => path),
+        readFile: vi.fn(() => Promise.resolve(null)),
+        resolvePath: vi.fn(() => Promise.resolve(null)),
+        validateCitationPaths: vi.fn(() => Promise.resolve([])),
+        resolveCitationSymbols: vi.fn(() => Promise.resolve([])),
+      },
+    });
+    const metadata = {
+      varro: {
+        workspaceScope: 'folder',
+        schemaVersion: 1,
+        setup: { kind: 'skill', scope: 'project' },
+      },
+    };
+    vi.mocked(callbacks.server.request).mockResolvedValueOnce({
+      id: 'setup-session',
+      directory: '/repo-a',
+      title: 'Setup',
+      metadata,
+    });
+    await proxy.handleRequest(makePayload(0, 'POST', '/session?directory=%2Frepo-a', { metadata }));
+    vi.mocked(callbacks.server.request).mockClear();
+
+    for (const [index, sessionID] of ['setup-session', 'setup-session', 'other'].entries()) {
+      await proxy.handleRequest(
+        makePayload(index + 1, 'POST', `/session/${sessionID}/prompt_async?directory=%2Frepo-a`, {
+          parts: [{ type: 'text', text: 'hello' }],
+        })
+      );
+    }
+
+    const bodies = vi.mocked(callbacks.server.request).mock.calls.map((call) => call[2]);
+    for (const body of bodies.slice(0, 2)) {
+      expect(body).toEqual(
+        expect.objectContaining({
+          system: expect.stringContaining("started this chat from Varro's skill settings"),
+        })
+      );
+      expect(body).toEqual(
+        expect.objectContaining({ system: expect.stringContaining('/repo-a/.opencode/skills') })
+      );
+    }
+    expect(bodies[2]).toEqual(
+      expect.objectContaining({ system: expect.not.stringContaining('Session goal') })
+    );
+  });
+
   it('applies user permission guidance settings without leaving empty prompt sections', async () => {
     const { proxy, callbacks } = createProxy({
       contextProvider: {

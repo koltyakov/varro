@@ -1,6 +1,16 @@
 import { storePath } from '@solidjs/signals';
-import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  flush,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+} from 'solid-js';
 import { ariaBoolean } from '../lib/aria';
+import { STORAGE_KEYS, readStored, writeStored } from '../lib/state-storage';
 import { refreshSessionMcps } from '../hooks/useOpenCode';
 import { parseMcpConfigSnippet } from '../../shared/mcp-config';
 import type { McpConfigScope } from '../../shared/mcp-config';
@@ -15,7 +25,13 @@ import {
   setState,
   state,
 } from '../lib/state';
+import { plusIcon } from '../lib/ui-icons';
 import { NavArrowLeftControlIcon } from './ControlIcons';
+import { AddIntegrationDialog } from './AddIntegrationDialog';
+import { McpErrorHint } from './McpErrorHint';
+import { SettingsListSearch } from './SettingsListSearch';
+import { SetupPromptForm } from './SetupPromptForm';
+import { UiIcon } from './UiIcon';
 
 type McpScope = McpConfigScope;
 
@@ -32,11 +48,19 @@ const MCP_SCOPES: { scope: McpScope; label: string; description: string }[] = [
   },
 ];
 
+type AddMode = 'prompt' | 'json';
+
+const ADD_MODES: { mode: AddMode; label: string }[] = [
+  { mode: 'prompt', label: 'Describe' },
+  { mode: 'json', label: 'Paste JSON' },
+];
+
 export function McpSettingsPanel() {
   const [loading, setLoading] = createSignal(true);
   const [ready, setReady] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
-  const [openingConfig, setOpeningConfig] = createSignal(false);
+  const [adding, setAdding] = createSignal<AddMode | null>(null);
+  const [query, setQuery] = createSignal('');
   const [configJson, setConfigJson] = createSignal('');
   const [configName, setConfigName] = createSignal('');
   const [addedMessage, setAddedMessage] = createSignal('');
@@ -52,15 +76,36 @@ export function McpSettingsPanel() {
   let backButton: HTMLButtonElement | undefined;
   let tabList: HTMLDivElement | undefined;
 
-  const names = createMemo(getAvailableMcpNames);
+  const [hideDisabled, setHideDisabled] = createSignal(
+    readStored<boolean>(STORAGE_KEYS.mcpSettingsHideDisabled) === true
+  );
+  // Servers turned off while hidden stay listed until the filter or tab changes,
+  // so a row does not vanish under the pointer.
+  const [keptVisible, setKeptVisible] = createSignal<ReadonlySet<string>>(new Set());
+
   const hasDefaults = () => Boolean(state.mcpDefaults);
+  const scopeLabel = () => MCP_SCOPES.find((item) => item.scope === scope())?.label ?? '';
   const activity = () => {
-    if (openingConfig()) return 'Opening...';
     if (saving()) return 'Saving...';
     return loading() && hasDefaults() ? 'Refreshing...' : '';
   };
   // Attached servers expose only effective values, which the project scope shows.
   const activeScope = () => (state.mcpDefaults?.editable ? scope() : 'project');
+  const names = createMemo(getAvailableMcpNames);
+  const disabledCount = createMemo(
+    () => names().filter((name) => !savedValue(name, activeScope())).length
+  );
+  const shownNames = createMemo(() =>
+    hideDisabled()
+      ? names().filter((name) => isChecked(name, activeScope()) || keptVisible().has(name))
+      : names()
+  );
+  const visibleNames = createMemo(() => {
+    const search = query().trim().toLocaleLowerCase();
+    return search
+      ? shownNames().filter((name) => name.toLocaleLowerCase().includes(search))
+      : shownNames();
+  });
   // Product decision: MCP configuration is available at any time. Never gate it on running,
   // retrying, or waiting sessions; a "when running sessions finish" lock was reverted twice.
   const canEditConfig = () =>
@@ -78,19 +123,32 @@ export function McpSettingsPanel() {
   });
   const importNames = () => Object.keys(configPreview()?.data?.servers ?? {});
 
-  async function openConfig() {
-    if (openingConfig() || saving() || state.mcpDefaults?.editable === false) return;
-    const current = generation;
-    setOpeningConfig(true);
+  function openAddDialog() {
+    setAddedMessage('');
     setError('');
-    try {
-      await client.mcp.openConfig(scope());
-    } catch (cause) {
-      if (!disposed && current === generation)
-        setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      if (!disposed && current === generation) setOpeningConfig(false);
-    }
+    setAdding('prompt');
+  }
+
+  function selectAddMode(mode: AddMode) {
+    setAdding(mode);
+    // Render the selected form now so focus can move to its field.
+    flush();
+    document.querySelector<HTMLElement>('#mcp-settings-add-dialog [data-autofocus]')?.focus();
+  }
+
+  function selectScope(next: McpScope) {
+    setScope(next);
+    setKeptVisible(new Set<string>());
+  }
+
+  function changeHideDisabled(hidden: boolean) {
+    setHideDisabled(hidden);
+    setKeptVisible(new Set<string>());
+    writeStored(STORAGE_KEYS.mcpSettingsHideDisabled, hidden ? true : null);
+  }
+
+  function serverProblemTone(name: string) {
+    return state.mcpStatus[name]?.status === 'failed' ? 'error' : 'warning';
   }
 
   async function addServers() {
@@ -113,6 +171,7 @@ export function McpSettingsPanel() {
       );
       setConfigJson('');
       setConfigName('');
+      setAdding(null);
       await refreshSessionMcps(getEffectiveComposerSessionId());
     } catch (cause) {
       if (!disposed && current === generation)
@@ -137,6 +196,7 @@ export function McpSettingsPanel() {
   function changeDefault(name: string, target: McpScope, input: HTMLInputElement) {
     const enabled = input.checked;
     input.checked = isChecked(name, target);
+    if (hideDisabled() && !enabled) setKeptVisible((kept) => new Set(kept).add(name));
     void saveDefault(name, target, enabled);
   }
 
@@ -158,9 +218,8 @@ export function McpSettingsPanel() {
   function serverProblem(name: string) {
     const status = state.mcpStatus[name];
     if (status?.error) return status.error;
-    return status?.status === 'needs_auth' || status?.status === 'needs_client_registration'
-      ? status.status.replaceAll('_', ' ')
-      : '';
+    if (status?.status === 'needs_auth') return 'Sign in required';
+    return status?.status === 'needs_client_registration' ? 'Setup required' : '';
   }
 
   function moveTab(event: KeyboardEvent) {
@@ -168,7 +227,7 @@ export function McpSettingsPanel() {
     event.preventDefault();
     const next = MCP_SCOPES.find((item) => item.scope !== scope());
     if (!next) return;
-    setScope(next.scope);
+    selectScope(next.scope);
     tabList?.querySelector<HTMLButtonElement>(`#mcp-settings-tab-${next.scope}`)?.focus();
   }
 
@@ -177,7 +236,6 @@ export function McpSettingsPanel() {
     setLoading(true);
     setReady(false);
     setSaving(false);
-    setOpeningConfig(false);
     setPending(null);
     setError('');
     try {
@@ -224,6 +282,7 @@ export function McpSettingsPanel() {
         setConfigJson('');
         setConfigName('');
         setAddedMessage('');
+        setAdding(null);
       }
       void load();
     }
@@ -262,18 +321,23 @@ export function McpSettingsPanel() {
       </header>
       <div class="mcp-settings-body">
         <div class="mcp-settings-content">
-          <p class="mcp-settings-description">
-            Checked servers connect when OpenCode starts. Others stay available in the session
-            picker.
-          </p>
-          <div>
-            <button
-              type="button"
-              disabled={openingConfig() || saving() || state.mcpDefaults?.editable === false}
-              onClick={() => void openConfig()}
-            >
-              Open OpenCode config
-            </button>
+          <div class="mcp-settings-intro">
+            <p class="mcp-settings-description">
+              Checked servers connect when OpenCode starts. Others stay available in the session
+              picker.
+            </p>
+            <Show when={state.mcpDefaults?.editable}>
+              <button
+                type="button"
+                class="mcp-settings-add"
+                aria-haspopup="dialog"
+                disabled={saving()}
+                onClick={openAddDialog}
+              >
+                <UiIcon source={plusIcon} width={12} height={12} aria-hidden="true" />
+                Add
+              </button>
+            </Show>
           </div>
           <Show when={error()}>
             <div class="mcp-settings-error" role="alert">
@@ -323,8 +387,8 @@ export function McpSettingsPanel() {
                       aria-selected={ariaBoolean(scope() === item.scope)}
                       aria-controls="mcp-settings-tabpanel"
                       tabindex={scope() === item.scope ? 0 : -1}
-                      disabled={saving() || openingConfig()}
-                      onClick={() => setScope(item.scope)}
+                      disabled={saving()}
+                      onClick={() => selectScope(item.scope)}
                     >
                       {item.label}
                     </button>
@@ -345,122 +409,200 @@ export function McpSettingsPanel() {
                   {MCP_SCOPES.find((item) => item.scope === scope())?.description}
                 </p>
               </Show>
-              <Show
-                when={names().length > 0}
-                fallback={<p class="mcp-settings-empty">No MCP servers configured.</p>}
-              >
-                <div class="mcp-settings-servers" aria-busy={ariaBoolean(saving() || loading())}>
-                  <For each={names()}>
-                    {(name) => (
-                      <div class="mcp-settings-server">
-                        <label class="mcp-settings-server-toggle">
-                          <input
-                            type="checkbox"
-                            checked={isChecked(name, activeScope())}
-                            disabled={!canChangeDefault(name, activeScope())}
-                            onChange={(event) =>
-                              changeDefault(name, activeScope(), event.currentTarget)
-                            }
-                          />
-                          <span>{name}</span>
-                        </label>
-                        <Show
-                          when={
-                            state.mcpDefaults?.editable &&
-                            scope() === 'project' &&
-                            hasOverride(name)
-                          }
-                        >
+              <Show when={state.mcpDefaults?.editable && adding()}>
+                {(mode) => (
+                  <AddIntegrationDialog
+                    id="mcp-settings-add-dialog"
+                    title="Add MCP server"
+                    subtitle={`Installs in ${scopeLabel()}`}
+                    onClose={() => setAdding(null)}
+                  >
+                    <div
+                      class="mcp-settings-tabs mcp-settings-segmented"
+                      role="group"
+                      aria-label="Add with"
+                    >
+                      <For each={ADD_MODES}>
+                        {(item) => (
                           <button
                             type="button"
-                            class="mcp-settings-reset"
-                            aria-label={`Use global setting for ${name}`}
-                            disabled={!canChangeDefault(name, 'project')}
-                            onClick={() => void saveDefault(name, 'project', null)}
+                            aria-pressed={ariaBoolean(mode() === item.mode)}
+                            disabled={saving()}
+                            onClick={() => selectAddMode(item.mode)}
                           >
-                            Use global
+                            {item.label}
                           </button>
-                        </Show>
-                        <Show when={serverNote(name)}>
-                          <p class="mcp-settings-server-detail mcp-settings-note">
-                            {serverNote(name)}
-                          </p>
-                        </Show>
-                        <Show when={serverProblem(name)}>
-                          <p class="mcp-settings-server-detail mcp-settings-server-error">
-                            {serverProblem(name)}
-                          </p>
-                        </Show>
-                      </div>
-                    )}
-                  </For>
-                </div>
-              </Show>
-              <Show when={state.mcpDefaults?.editable}>
-                <form
-                  class="mcp-settings-import"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void addServers();
-                  }}
-                >
-                  <h2>Add MCP servers</h2>
-                  <p class="mcp-settings-note">
-                    Paste a server entry, a map of named servers, or JSON containing mcp,
-                    mcp.servers, or mcpServers. Existing entries are not replaced.
-                  </p>
-                  <label>
-                    MCP JSON
-                    <textarea
-                      rows={8}
-                      value={configJson()}
-                      spellcheck={false}
-                      disabled={saving()}
-                      placeholder={`{
+                        )}
+                      </For>
+                    </div>
+                    <Show
+                      when={mode() === 'json'}
+                      fallback={
+                        <SetupPromptForm
+                          guide={{ kind: 'mcp', scope: scope() }}
+                          disabled={saving()}
+                          onCancel={() => setAdding(null)}
+                        />
+                      }
+                    >
+                      <form
+                        class="mcp-settings-import"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void addServers();
+                        }}
+                      >
+                        <label>
+                          MCP JSON
+                          <textarea
+                            rows={6}
+                            data-autofocus
+                            value={configJson()}
+                            spellcheck={false}
+                            disabled={saving()}
+                            placeholder={`{
   "browser-bridge": {
     "type": "local",
     "command": ["bbx", "mcp", "serve"]
   }
 }`}
-                      onInput={(event) => {
-                        setConfigJson(event.currentTarget.value);
-                        setAddedMessage('');
-                      }}
+                            onInput={(event) => setConfigJson(event.currentTarget.value)}
+                          />
+                        </label>
+                        <p class="mcp-settings-note">
+                          Paste a server entry, a map of named servers, or JSON containing mcp,
+                          mcp.servers, or mcpServers. Existing entries are not replaced.
+                        </p>
+                        <Show when={configPreview()?.data?.requiresName}>
+                          <label>
+                            Server name
+                            <input
+                              value={configName()}
+                              disabled={saving()}
+                              onInput={(event) => setConfigName(event.currentTarget.value)}
+                              placeholder="my-server"
+                            />
+                          </label>
+                        </Show>
+                        <Show when={configPreview()?.error}>
+                          <p class="mcp-settings-server-error" role="alert">
+                            {configPreview()?.error}
+                          </p>
+                        </Show>
+                        <Show when={error()}>
+                          <p class="mcp-settings-server-error" role="alert">
+                            {error()}
+                          </p>
+                        </Show>
+                        <Show when={importNames().length > 0}>
+                          <p class="mcp-settings-note" role="status">
+                            Detected servers: {importNames().join(', ')}.
+                          </p>
+                        </Show>
+                        <div class="mcp-settings-form-actions">
+                          <button
+                            type="submit"
+                            class="mcp-settings-primary"
+                            disabled={!canEditConfig() || importNames().length === 0}
+                          >
+                            Add MCP servers
+                          </button>
+                          <button type="button" onClick={() => setAdding(null)}>
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    </Show>
+                  </AddIntegrationDialog>
+                )}
+              </Show>
+              <Show when={addedMessage()}>
+                <p class="mcp-settings-note" role="status">
+                  {addedMessage()}
+                </p>
+              </Show>
+              <Show
+                when={names().length > 0}
+                fallback={<p class="mcp-settings-empty">No MCP servers configured.</p>}
+              >
+                <div class="mcp-settings-toolbar">
+                  <SettingsListSearch
+                    value={query()}
+                    label="Search MCP servers"
+                    onInput={setQuery}
+                  />
+                  <label class="mcp-settings-server-toggle mcp-settings-filter">
+                    <input
+                      type="checkbox"
+                      checked={hideDisabled()}
+                      onChange={(event) => changeHideDisabled(event.currentTarget.checked)}
                     />
+                    <span>Hide disabled ({disabledCount()})</span>
                   </label>
-                  <Show when={configPreview()?.data?.requiresName}>
-                    <label>
-                      Server name
-                      <input
-                        value={configName()}
-                        disabled={saving()}
-                        onInput={(event) => setConfigName(event.currentTarget.value)}
-                        placeholder="my-server"
-                      />
-                    </label>
-                  </Show>
-                  <Show when={configPreview()?.error}>
-                    <p class="mcp-settings-server-error" role="alert">
-                      {configPreview()?.error}
+                </div>
+                <Show
+                  when={visibleNames().length > 0}
+                  fallback={
+                    <p class="mcp-settings-empty">
+                      {shownNames().length === 0
+                        ? 'All MCP servers are disabled here. Clear Hide disabled to show them.'
+                        : `No MCP servers match "${query().trim()}".`}
                     </p>
-                  </Show>
-                  <Show when={importNames().length > 0}>
-                    <p class="mcp-settings-note" role="status">
-                      Detected servers: {importNames().join(', ')}. Add to{' '}
-                      {scope() === 'global' ? 'Global' : 'This project'}.
-                    </p>
-                  </Show>
-                  <Show when={addedMessage()}>
-                    <p class="mcp-settings-note" role="status">
-                      {addedMessage()}
-                    </p>
-                  </Show>
-                  <div>
-                    <button type="submit" disabled={!canEditConfig() || importNames().length === 0}>
-                      Add MCP servers
-                    </button>
+                  }
+                >
+                  <div class="mcp-settings-servers" aria-busy={ariaBoolean(saving() || loading())}>
+                    <For each={visibleNames()}>
+                      {(name) => (
+                        <div class="mcp-settings-server">
+                          <div class="mcp-settings-server-main">
+                            <label class="mcp-settings-server-toggle">
+                              <input
+                                type="checkbox"
+                                checked={isChecked(name, activeScope())}
+                                disabled={!canChangeDefault(name, activeScope())}
+                                onChange={(event) =>
+                                  changeDefault(name, activeScope(), event.currentTarget)
+                                }
+                              />
+                              <span>{name}</span>
+                            </label>
+                            <Show when={serverProblem(name)}>
+                              {(problem) => (
+                                <McpErrorHint
+                                  message={problem()}
+                                  tone={serverProblemTone(name)}
+                                  focusable
+                                />
+                              )}
+                            </Show>
+                          </div>
+                          <Show
+                            when={
+                              state.mcpDefaults?.editable &&
+                              scope() === 'project' &&
+                              hasOverride(name)
+                            }
+                          >
+                            <button
+                              type="button"
+                              class="mcp-settings-reset"
+                              aria-label={`Use global setting for ${name}`}
+                              disabled={!canChangeDefault(name, 'project')}
+                              onClick={() => void saveDefault(name, 'project', null)}
+                            >
+                              Use global
+                            </button>
+                          </Show>
+                          <Show when={serverNote(name)}>
+                            <p class="mcp-settings-server-detail mcp-settings-note">
+                              {serverNote(name)}
+                            </p>
+                          </Show>
+                        </div>
+                      )}
+                    </For>
                   </div>
-                </form>
+                </Show>
               </Show>
             </div>
           </Show>

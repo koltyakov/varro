@@ -3,6 +3,7 @@ import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import type { McpDefaults } from '../../shared/protocol';
+import type { SessionSetupGuide } from '../../shared/session-setup';
 import {
   getSelectedMcpsForSession,
   resetDefaultAppState,
@@ -20,7 +21,7 @@ const mocks = vi.hoisted(() => ({
     vi.fn<
       (name: string, scope: 'global' | 'project', enabled: boolean | null) => Promise<McpDefaults>
     >(),
-  openConfig: vi.fn<(scope: 'global' | 'project') => Promise<void>>(),
+  startSetupSession: vi.fn<(guide: SessionSetupGuide, request: string) => Promise<boolean>>(),
   addConfig:
     vi.fn<(scope: 'global' | 'project', json: string, name?: string) => Promise<McpDefaults>>(),
   refreshSessionMcps: vi.fn<(sessionId?: string | null) => Promise<void>>(),
@@ -32,12 +33,12 @@ vi.mock('../lib/client', () => ({
     mcp: {
       defaults: mocks.defaults,
       setDefault: mocks.setDefault,
-      openConfig: mocks.openConfig,
       addConfig: mocks.addConfig,
     },
   },
 }));
 vi.mock('../hooks/useOpenCode', () => ({ refreshSessionMcps: mocks.refreshSessionMcps }));
+vi.mock('../lib/session-setup', () => ({ startSetupSession: mocks.startSetupSession }));
 
 const defaults: McpDefaults = {
   global: { rare: false, docs: true },
@@ -94,7 +95,7 @@ beforeEach(() => {
   flushSolid();
   mocks.defaults.mockReset().mockImplementation(async () => structuredClone(defaults));
   mocks.setDefault.mockReset();
-  mocks.openConfig.mockReset().mockResolvedValue(undefined);
+  mocks.startSetupSession.mockReset().mockResolvedValue(true);
   mocks.addConfig.mockReset();
   mocks.refreshSessionMcps.mockReset().mockResolvedValue(undefined);
   container = document.createElement('div');
@@ -119,7 +120,9 @@ describe('McpSettingsPanel', () => {
     flushSolid();
     await flush();
     flushSolid();
-    const textarea = container.querySelector('textarea')!;
+    expect(document.querySelector('textarea')).toBeNull();
+    openJsonForm();
+    const textarea = document.querySelector('textarea')!;
     expect(textarea.value).toBe('');
     expect(textarea.placeholder).toContain('\n  "browser-bridge": {\n');
     expect(JSON.parse(textarea.placeholder)).toEqual({
@@ -129,42 +132,185 @@ describe('McpSettingsPanel', () => {
   });
 
   function button(label: string) {
-    const element = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+    // The add dialog renders in a portal outside the panel container.
+    const element = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
       (item) => item.textContent === label
     );
     if (!element) throw new Error(`Missing button ${label}`);
     return element;
   }
 
+  function dialog() {
+    return document.querySelector<HTMLElement>('[role="dialog"]');
+  }
+
+  function openJsonForm() {
+    if (!dialog()) button('Add').click();
+    flushSolid();
+    button('Paste JSON').click();
+    flushSolid();
+  }
+
   function pasteJson(json: string) {
-    const textarea = container.querySelector('textarea')!;
+    if (!document.querySelector('.mcp-settings-import textarea:not(.mcp-settings-prompt)'))
+      openJsonForm();
+    const textarea = document.querySelector('textarea')!;
     textarea.value = json;
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
-  it('opens the OpenCode config for the selected scope, including after a load error', async () => {
+  it('starts a guided setup chat for the selected scope from Add', async () => {
     cleanup = render(() => McpSettingsPanel(), container);
     flushSolid();
     await flush();
     flushSolid();
-    button('Open OpenCode config').click();
-    flushSolid();
-    await flush();
-    flushSolid();
-    expect(mocks.openConfig).toHaveBeenLastCalledWith('global');
+    expect(container.textContent).not.toContain('Open OpenCode config');
     openTab('This project');
     flushSolid();
-    button('Open OpenCode config').click();
+    const add = button('Add');
+    expect(add.getAttribute('aria-haspopup')).toBe('dialog');
+    add.click();
+    flushSolid();
+    await flush();
+    expect(dialog()?.getAttribute('aria-modal')).toBe('true');
+    expect(container.contains(dialog())).toBe(false);
+    expect(dialog()?.textContent).toContain('Add MCP server');
+    expect(dialog()?.textContent).toContain('Installs in This project');
+    expect(button('Describe').getAttribute('aria-pressed')).toBe('true');
+    const prompt = document.querySelector<HTMLTextAreaElement>('textarea.mcp-settings-prompt')!;
+    expect(document.activeElement).toBe(prompt);
+    prompt.value = 'GitHub MCP server';
+    prompt.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSolid();
+    button('Start setup chat').click();
+    flushSolid();
+    await flush();
+    expect(mocks.startSetupSession).toHaveBeenCalledWith(
+      { kind: 'mcp', scope: 'project' },
+      'GitHub MCP server'
+    );
+  });
+
+  it('closes the add dialog with Escape or Close without leaving the settings screen', async () => {
+    cleanup = render(() => McpSettingsPanel(), container);
     flushSolid();
     await flush();
     flushSolid();
-    expect(mocks.openConfig).toHaveBeenLastCalledWith('project');
-    mocks.defaults.mockRejectedValue(new Error('Invalid configuration JSON'));
-    setState(storePath('editorContext', 'workspacePath', '/next'));
+    button('Add').click();
+    flushSolid();
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    document.querySelector('textarea')!.dispatchEvent(event);
+    flushSolid();
+    expect(event.defaultPrevented).toBe(true);
+    expect(dialog()).toBeNull();
+    expect(showMcpSettings()).toBe(true);
+    button('Add').click();
+    flushSolid();
+    document.querySelector<HTMLButtonElement>('[role="dialog"] [aria-label="Close"]')!.click();
+    flushSolid();
+    expect(dialog()).toBeNull();
+  });
+
+  function listedServers() {
+    return [...container.querySelectorAll('.mcp-settings-server label span')].map(
+      (element) => element.textContent
+    );
+  }
+
+  function hideDisabledToggle() {
+    const label = container.querySelector<HTMLLabelElement>('.mcp-settings-filter');
+    if (!label) throw new Error('Missing Hide disabled toggle');
+    return label;
+  }
+
+  it('hides disabled servers but keeps one just turned off until the view changes', async () => {
+    mocks.setDefault.mockResolvedValue({
+      global: { rare: false, docs: false },
+      project: { rare: true },
+      effective: { rare: true, docs: false },
+      editable: true,
+    });
+    cleanup = render(() => McpSettingsPanel(), container);
     flushSolid();
     await flush();
     flushSolid();
-    expect(button('Open OpenCode config').disabled).toBe(false);
+    expect(hideDisabledToggle().textContent).toBe('Hide disabled (1)');
+
+    hideDisabledToggle().querySelector('input')!.click();
+    flushSolid();
+    expect(listedServers()).toEqual(['docs']);
+    expect(localStorage.getItem('varro.mcpSettingsHideDisabled')).toBe('true');
+
+    toggle('docs');
+    flushSolid();
+    await flush();
+    flushSolid();
+    expect(mocks.setDefault).toHaveBeenCalledWith('docs', 'global', false);
+    expect(listedServers()).toEqual(['docs']);
+    expect(checkbox('docs').checked).toBe(false);
+    expect(hideDisabledToggle().textContent).toBe('Hide disabled (2)');
+
+    openTab('Global');
+    flushSolid();
+    openTab('This project');
+    flushSolid();
+    expect(listedServers()).toEqual(['rare']);
+    openTab('Global');
+    flushSolid();
+    expect(listedServers()).toEqual([]);
+    expect(container.querySelector('.mcp-settings-empty')?.textContent).toContain(
+      'All MCP servers are disabled here'
+    );
+
+    hideDisabledToggle().querySelector('input')!.click();
+    flushSolid();
+    expect(listedServers()).toEqual(['docs', 'rare']);
+    expect(localStorage.getItem('varro.mcpSettingsHideDisabled')).toBeNull();
+  });
+
+  it('restores the saved Hide disabled choice', async () => {
+    localStorage.setItem('varro.mcpSettingsHideDisabled', 'true');
+    cleanup = render(() => McpSettingsPanel(), container);
+    flushSolid();
+    await flush();
+    flushSolid();
+    expect(hideDisabledToggle().querySelector('input')!.checked).toBe(true);
+    expect(listedServers()).toEqual(['docs']);
+  });
+
+  it('filters a long server list by search text', async () => {
+    mocks.defaults.mockResolvedValue({
+      global: { alpha: true, beta: false, gamma: true },
+      project: {},
+      effective: { alpha: true, beta: false, gamma: true },
+      editable: true,
+    });
+    cleanup = render(() => McpSettingsPanel(), container);
+    flushSolid();
+    await flush();
+    flushSolid();
+    const tabpanel = container.querySelector('#mcp-settings-tabpanel')!;
+    expect(
+      [...tabpanel.childNodes].filter(
+        (node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim()
+      )
+    ).toEqual([]);
+    const search = container.querySelector<HTMLInputElement>('[aria-label="Search MCP servers"]')!;
+    search.value = 'AM';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSolid();
+    expect(
+      [...container.querySelectorAll('.mcp-settings-server label span')].map(
+        (item) => item.textContent
+      )
+    ).toEqual(['gamma']);
+    search.value = 'zeta';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSolid();
+    expect(container.textContent).toContain('No MCP servers match "zeta".');
+    container.querySelector<HTMLButtonElement>('[aria-label="Clear search"]')!.click();
+    flushSolid();
+    expect(container.querySelectorAll('.mcp-settings-server')).toHaveLength(3);
   });
 
   it('imports detected server nesting into an empty configuration in the selected scope', async () => {
@@ -185,7 +331,8 @@ describe('McpSettingsPanel', () => {
     const json = JSON.stringify({ mcp: { servers: { docs: { url: 'https://example.com/mcp' } } } });
     pasteJson(json);
     flushSolid();
-    expect(container.textContent).toContain('Detected servers: docs. Add to This project.');
+    expect(dialog()?.textContent).toContain('Installs in This project');
+    expect(dialog()?.textContent).toContain('Detected servers: docs.');
     button('Add MCP servers').click();
     flushSolid();
     await flush();
@@ -193,8 +340,10 @@ describe('McpSettingsPanel', () => {
     expect(mocks.addConfig).toHaveBeenCalledWith('project', json, undefined);
     expect(mocks.refreshSessionMcps).toHaveBeenCalledWith('current');
     expect(checkbox('docs').checked).toBe(true);
-    expect(container.querySelector('textarea')?.value).toBe('');
+    expect(document.querySelector('textarea')).toBeNull();
     expect(container.textContent).toContain('Added docs to This project.');
+    openJsonForm();
+    expect(document.querySelector('textarea')?.value).toBe('');
   });
 
   it('asks for a name for a bare server and preserves the pasted JSON on failure', async () => {
@@ -207,7 +356,7 @@ describe('McpSettingsPanel', () => {
     pasteJson(json);
     flushSolid();
     expect(button('Add MCP servers').disabled).toBe(true);
-    const input = container.querySelector<HTMLInputElement>('.mcp-settings-import input')!;
+    const input = document.querySelector<HTMLInputElement>('.mcp-settings-import input')!;
     input.value = 'docs';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     flushSolid();
@@ -216,8 +365,8 @@ describe('McpSettingsPanel', () => {
     await flush();
     flushSolid();
     expect(mocks.addConfig).toHaveBeenCalledWith('global', json, 'docs');
-    expect(container.querySelector('textarea')?.value).toBe(json);
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain('already configured');
+    expect(document.querySelector('textarea')?.value).toBe(json);
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain('already configured');
   });
 
   it('does not submit invalid JSON', async () => {
@@ -227,7 +376,7 @@ describe('McpSettingsPanel', () => {
     flushSolid();
     pasteJson('{oops');
     flushSolid();
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Invalid MCP JSON');
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain('Invalid MCP JSON');
     expect(button('Add MCP servers').disabled).toBe(true);
     button('Add MCP servers').click();
     flushSolid();
@@ -259,7 +408,9 @@ describe('McpSettingsPanel', () => {
     await flush();
     flushSolid();
     expect(state.mcpDefaults?.effective).toEqual({});
-    expect(container.querySelector('textarea')?.value).toBe('');
+    expect(document.querySelector('textarea')).toBeNull();
+    openJsonForm();
+    expect(document.querySelector('textarea')?.value).toBe('');
     expect(container.textContent).not.toContain('Added docs-new');
     expect(mocks.refreshSessionMcps).not.toHaveBeenCalled();
   });
@@ -591,7 +742,7 @@ describe('McpSettingsPanel', () => {
     expect(serverRow('rare').textContent).toContain('Only configured in this project');
   });
 
-  it('shows connection problems but not healthy status', async () => {
+  it('marks connection problems with a focusable icon hint but not healthy status', async () => {
     setState(
       storePath('mcpStatus', {
         rare: { status: 'failed', error: 'spawn ENOENT' },
@@ -603,8 +754,12 @@ describe('McpSettingsPanel', () => {
     flushSolid();
     await flush();
     flushSolid();
-    expect(container.querySelector('.mcp-settings-server-error')?.textContent).toBe('spawn ENOENT');
-    expect(serverRow('docs').textContent).toBe('docs');
+    expect(serverRow('rare').textContent).not.toContain('spawn ENOENT');
+    const hint = serverRow('rare').querySelector<HTMLElement>('.mcp-error-hint')!;
+    expect(hint.getAttribute('aria-label')).toBe('spawn ENOENT');
+    expect(hint.tabIndex).toBe(0);
+    expect(hint.classList).toContain('is-error');
+    expect(serverRow('docs').querySelector('.mcp-error-hint')).toBeNull();
   });
 
   it('reports save errors and restores the previous checkbox state', async () => {

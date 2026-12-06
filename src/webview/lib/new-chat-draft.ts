@@ -1,4 +1,5 @@
 import { storePath } from '@solidjs/signals';
+import type { SessionSetupGuide } from '../../shared/session-setup';
 import { getDefaultPrimaryAgentName } from '../hooks/routing-state';
 import {
   clearMessages,
@@ -26,9 +27,22 @@ import { resetMessageEditState } from './message-edit-state';
 import { resetToolCallExpansionState } from './tool-call-expansion-state';
 
 let newChatDraftGeneration = 0;
+let newChatDraftSetup: { guide: SessionSetupGuide; generation: number } | null = null;
 
 export function getNewChatDraftGeneration() {
   return newChatDraftGeneration;
+}
+
+/** Marks the current new-chat draft as an installation chat until its session is created. */
+export function setNewChatDraftSetup(guide: SessionSetupGuide | null) {
+  newChatDraftSetup = guide ? { guide, generation: newChatDraftGeneration } : null;
+}
+
+/** Returns the setup guide for a session created from the current draft, once. */
+export function takeNewChatDraftSetup(): SessionSetupGuide | null {
+  const pending = newChatDraftSetup;
+  newChatDraftSetup = null;
+  return pending?.generation === newChatDraftGeneration ? pending.guide : null;
 }
 
 export function getDiscardableActiveBlankSessionId(): string | false {

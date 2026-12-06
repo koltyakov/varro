@@ -2,7 +2,7 @@ import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { editingMessage, resetMessageEditState, startEditingMessage } from './message-edit-state';
-import { startNewChatDraft } from './new-chat-draft';
+import { setNewChatDraftSetup, startNewChatDraft, takeNewChatDraftSetup } from './new-chat-draft';
 import { getPersistedLastOpenedView } from './state-view-persistence';
 import {
   getPersistedSelectedAgent,
@@ -55,6 +55,19 @@ describe('startNewChatDraft', () => {
     resetMessageEditState();
     flushSolid();
     delete window.__sendToExtension;
+  });
+
+  it('hands a setup guide only to a session created from the same draft', () => {
+    startNewChatDraft();
+    flushSolid();
+    setNewChatDraftSetup({ kind: 'mcp', scope: 'global' });
+    expect(takeNewChatDraftSetup()).toEqual({ kind: 'mcp', scope: 'global' });
+    expect(takeNewChatDraftSetup()).toBeNull();
+
+    setNewChatDraftSetup({ kind: 'skill', scope: 'project' });
+    startNewChatDraft();
+    flushSolid();
+    expect(takeNewChatDraftSetup()).toBeNull();
   });
 
   it('remembers the new chat instead of the session it just left', () => {

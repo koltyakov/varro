@@ -383,7 +383,7 @@ describe('McpPicker', () => {
     expect(container!.querySelectorAll('.dropdown-name')).toHaveLength(1);
     expect(container!.querySelector('.dropdown-name')?.textContent).toBe('atlassian');
     expect(container!.querySelector('.mcp-status-tag')).toBeNull();
-    expect(container!.querySelector('.mcp-picker-error')).toBeNull();
+    expect(container!.querySelector('.mcp-error-hint')).toBeNull();
     expect(container!.textContent).not.toContain('requires a login');
     expect(container!.querySelector('.mcp-picker-action')?.textContent).toBe('Sign in');
     search.value = '';
@@ -425,7 +425,13 @@ describe('McpPicker', () => {
     expect(searchInput).toBeInstanceOf(HTMLInputElement);
     expect(document.activeElement).toBe(searchInput);
 
-    expect(container?.textContent).toContain('Timed out');
+    // The error stays off the row and is available as a hover hint and in the row's label.
+    expect(container?.textContent).not.toContain('Timed out');
+    const hint = container?.querySelector('.mcp-error-hint');
+    expect(hint?.getAttribute('aria-label')).toBe('Timed out');
+    expect(container?.querySelector('[aria-label="gamma failed Timed out"]')?.classList).toContain(
+      'mcp-picker-item'
+    );
 
     // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
     (searchInput as HTMLInputElement).value = 'auth';
@@ -459,7 +465,7 @@ describe('McpPicker', () => {
       })
     );
 
-    expect(container?.querySelector('.dropdown-header')?.textContent).toBe('MCPs');
+    expect(container?.querySelector('.dropdown-header > span')?.textContent).toBe('MCPs');
     expect(container?.textContent).toContain('No MCPs found');
     expect(container?.querySelector('input[aria-label="Search MCPs"]')).toBeNull();
   });
@@ -672,7 +678,7 @@ describe('McpPicker', () => {
     expect(mocks.setDefault).not.toHaveBeenCalled();
   });
 
-  it('offers just one settings button beyond the session toggles', () => {
+  it('offers just one Manage button in the header beyond the session toggles', () => {
     const onChange = vi.fn();
     const onClose = vi.fn();
     applyState(
@@ -689,12 +695,12 @@ describe('McpPicker', () => {
     expect(container!.querySelector('select')).toBeNull();
     expect(container!.textContent).not.toContain('Use defaults');
     expect(container!.textContent).not.toContain('Connections are shared');
-    const settings = container!.querySelector<HTMLButtonElement>('.dropdown-footer button')!;
-    expect(settings.textContent).toBe('Manage MCPs');
-    const icon = settings.querySelector('svg');
-    expect(icon?.getAttribute('viewBox')).toBe('0 0 32 32');
-    expect(icon?.classList.contains('h-[18px]')).toBe(true);
-    expect(icon?.classList.contains('w-[18px]')).toBe(true);
+    expect(container!.querySelector('.dropdown-footer')).toBeNull();
+    const settings = container!.querySelector<HTMLButtonElement>('.dropdown-header button')!;
+    expect(settings.textContent).toBe('Manage');
+    // Matches the permission picker's Learn More link, as plain text without an icon.
+    expect(settings.classList).toContain('permission-mode-learn-more');
+    expect(settings.querySelector('svg, .ui-icon')).toBeNull();
     settings.click();
     flushSolid();
     expect(showMcpSettings()).toBe(true);
@@ -709,7 +715,7 @@ describe('McpPicker', () => {
     setMcpStatuses({ alpha: { status: 'connected' } });
     flushSolid();
     mountView(() => McpPicker({ sessionId: null, onChange, onClose }));
-    const settings = container!.querySelector<HTMLButtonElement>('.dropdown-footer button')!;
+    const settings = container!.querySelector<HTMLButtonElement>('.dropdown-header button')!;
     const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
     settings.dispatchEvent(event);
     flushSolid();

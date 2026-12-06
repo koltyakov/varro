@@ -1,0 +1,214 @@
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { postWebviewMessage, waitForHarnessStartup } from './helpers';
+
+const SCENARIO = '/e2e/harness/index.html?scenario=mcp-pickers&manyIntegrations=1';
+
+async function openPage(page: Page) {
+  await page.setViewportSize({ width: 465, height: 850 });
+  await page.goto(SCENARIO);
+  await waitForHarnessStartup(page);
+}
+
+// Toggle items must stay concentric with their frame.
+async function expectConcentricToggle(page: Page, selector: string) {
+  const radii = await page.locator(selector).evaluate((frame) => {
+    const outer = getComputedStyle(frame);
+    const item = getComputedStyle(frame.querySelector('button')!);
+    return {
+      expected:
+        parseFloat(outer.borderTopLeftRadius) -
+        parseFloat(outer.borderTopWidth) -
+        parseFloat(outer.paddingTop),
+      inner: parseFloat(item.borderTopLeftRadius),
+    };
+  });
+  expect(radii.expected).toBeGreaterThan(0);
+  expect(radii.inner).toBe(radii.expected);
+}
+
+async function isScrollable(page: Page, selector: string) {
+  return page
+    .locator(selector)
+    .evaluate((element) => element.scrollHeight > element.clientHeight + 1);
+}
+
+test('MCP picker keeps many servers searchable and scrollable with Manage in its header', async ({
+  page,
+}, testInfo) => {
+  await openPage(page);
+  await page.getByRole('button', { name: /MCPs? enabled/i }).click();
+  const picker = page.locator('.dropdown-menu');
+  const header = picker.locator('.dropdown-header');
+  await expect(header.getByRole('button', { name: 'Manage', exact: true })).toBeVisible();
+  await expect(picker.locator('.dropdown-footer')).toHaveCount(0);
+  await expect(picker.getByRole('textbox', { name: 'Search MCPs' })).toBeFocused();
+  expect((await picker.boundingBox())!.height).toBeLessThanOrEqual(396);
+  expect(await isScrollable(page, '.mcp-picker-list')).toBe(true);
+  await page.screenshot({
+    path: testInfo.outputPath('01-mcp-picker-many.png'),
+    animations: 'disabled',
+  });
+
+  await picker.getByRole('textbox', { name: 'Search MCPs' }).fill('git');
+  await expect(picker.locator('.mcp-picker-server')).toHaveCount(2);
+  // Errors stay on one row as an icon whose message appears on hover.
+  await expect(picker).not.toContainText('CLI not authenticated');
+  const githubLine = picker.locator('.mcp-picker-server-line').filter({ hasText: 'github' });
+  expect((await githubLine.boundingBox())!.height).toBeLessThan(40);
+  await githubLine.locator('.mcp-error-hint').hover();
+  await expect(page.getByRole('tooltip')).toHaveText('CLI not authenticated');
+  await page.screenshot({
+    path: testInfo.outputPath('02-mcp-picker-search.png'),
+    animations: 'disabled',
+  });
+
+  await header.getByRole('button', { name: 'Manage', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'MCP settings' })).toBeVisible();
+});
+
+test('MCP settings lists many servers with search and both ways to add one', async ({
+  page,
+}, testInfo) => {
+  await openPage(page);
+  await page.getByRole('button', { name: /MCPs? enabled/i }).click();
+  await page.locator('.dropdown-header').getByRole('button', { name: 'Manage' }).click();
+  const panel = page.getByRole('region', { name: 'MCP settings' });
+  await expect(panel.locator('.mcp-settings-server')).toHaveCount(39);
+  await expectConcentricToggle(page, '.mcp-settings-panel [role="tablist"]');
+  await expect(panel.getByRole('button', { name: 'Open OpenCode config' })).toHaveCount(0);
+  await expect(panel).not.toContainText('Login required');
+  await expect(panel).not.toContainText('CLI not authenticated');
+  await panel.getByRole('img', { name: 'Login required' }).hover();
+  await expect(page.getByRole('tooltip')).toHaveText('Login required');
+  await page.screenshot({
+    path: testInfo.outputPath('03-mcp-settings-many.png'),
+    animations: 'disabled',
+  });
+  await page.mouse.move(0, 0);
+
+  await panel.getByRole('textbox', { name: 'Search MCP servers' }).fill('cloud');
+  await expect(panel.locator('.mcp-settings-server')).toHaveCount(1);
+  await page.screenshot({
+    path: testInfo.outputPath('04-mcp-settings-search.png'),
+    animations: 'disabled',
+  });
+  await panel.getByRole('button', { name: 'Clear search' }).click();
+
+  const enabledCount = await panel.locator('.mcp-settings-server input:checked').count();
+  const hideDisabled = panel.getByRole('checkbox', {
+    name: `Hide disabled (${39 - enabledCount})`,
+  });
+  await hideDisabled.check();
+  await expect(panel.locator('.mcp-settings-server')).toHaveCount(enabledCount);
+  await page.screenshot({
+    path: testInfo.outputPath('04b-mcp-settings-hide-disabled.png'),
+    animations: 'disabled',
+  });
+  await hideDisabled.uncheck();
+  await expect(panel.locator('.mcp-settings-server')).toHaveCount(39);
+
+  await panel.getByRole('tab', { name: 'This project' }).click();
+  await panel.getByRole('button', { name: 'Add', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add MCP server' });
+  await expect(dialog).toContainText('Installs in This project');
+  const prompt = dialog.getByRole('textbox', { name: 'What MCP server do you want to install?' });
+  await expect(prompt).toBeFocused();
+  const describeHeight = (await prompt.boundingBox())!.height;
+  const dialogHeight = (await dialog.boundingBox())!.height;
+  await prompt.fill('The official GitHub MCP server, using my GITHUB_TOKEN');
+  await page.screenshot({
+    path: testInfo.outputPath('05-mcp-settings-add-describe.png'),
+    animations: 'disabled',
+  });
+
+  await dialog.getByRole('button', { name: 'Paste JSON' }).click();
+  await expect(dialog.getByRole('textbox', { name: 'MCP JSON' })).toBeFocused();
+  // Both modes share one field height, so switching does not resize the dialog.
+  expect((await dialog.getByRole('textbox', { name: 'MCP JSON' }).boundingBox())!.height).toBe(
+    describeHeight
+  );
+  expect((await dialog.boundingBox())!.height).toBe(dialogHeight);
+  await expectConcentricToggle(page, '.mcp-add-dialog .mcp-settings-segmented');
+  await dialog
+    .getByRole('textbox', { name: 'MCP JSON' })
+    .fill(
+      '{\n  "context8": {\n    "type": "remote",\n    "url": "https://example.com/mcp"\n  }\n}'
+    );
+  await expect(dialog).toContainText('Detected servers: context8.');
+  await page.screenshot({
+    path: testInfo.outputPath('06-mcp-settings-add-json.png'),
+    animations: 'disabled',
+  });
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(panel).toBeVisible();
+
+  await panel.getByRole('button', { name: 'Add', exact: true }).click();
+  await prompt.fill('The official GitHub MCP server, using my GITHUB_TOKEN');
+  await dialog.getByRole('button', { name: 'Start setup chat' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
+  await expect(
+    page
+      .getByRole('log', { name: 'Chat messages' })
+      .getByText('The official GitHub MCP server, using my GITHUB_TOKEN')
+  ).toBeVisible();
+  const created = await page.evaluate(
+    () =>
+      // SAFETY: The isolated harness records every request it serves on window.__varroE2E.
+      (
+        window as Window & {
+          __varroE2E?: { requests: Array<{ method: string; path: string; body?: unknown }> };
+        }
+      ).__varroE2E?.requests.filter(
+        (request) => request.method === 'POST' && /^\/session(?:\?|$)/.test(request.path)
+      ) ?? []
+  );
+  expect(created.at(-1)?.body).toEqual(
+    expect.objectContaining({
+      metadata: expect.objectContaining({
+        varro: expect.objectContaining({ setup: { kind: 'mcp', scope: 'project' } }),
+      }),
+    })
+  );
+  await page.screenshot({
+    path: testInfo.outputPath('07-mcp-setup-chat.png'),
+    animations: 'disabled',
+  });
+});
+
+test('Skill settings lists many skills with search, hide disabled, and Add', async ({
+  page,
+}, testInfo) => {
+  await openPage(page);
+  await postWebviewMessage(page, { type: 'command/open-skill-settings' });
+  const panel = page.getByRole('region', { name: 'Skill settings' });
+  await expect(panel.locator('.mcp-settings-server')).toHaveCount(33);
+  await expect(panel).toContainText('Hide disabled (6)');
+  await page.screenshot({
+    path: testInfo.outputPath('08-skill-settings-many.png'),
+    animations: 'disabled',
+  });
+
+  // Matches IDs and descriptions: architecture-review, code-review, and terraform.
+  await panel.getByRole('textbox', { name: 'Search skills' }).fill('review');
+  await expect(panel.locator('.mcp-settings-server')).toHaveCount(3);
+  await page.screenshot({
+    path: testInfo.outputPath('09-skill-settings-search.png'),
+    animations: 'disabled',
+  });
+  await panel.getByRole('button', { name: 'Clear search' }).click();
+
+  await panel.getByRole('button', { name: 'Add', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add skill' });
+  await expect(dialog).toContainText('Installs in Global');
+  await dialog
+    .getByRole('textbox', { name: 'What skill do you want to install?' })
+    .fill('A skill that writes release notes from merged pull requests');
+  await page.screenshot({
+    path: testInfo.outputPath('10-skill-settings-add.png'),
+    animations: 'disabled',
+  });
+});

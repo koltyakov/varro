@@ -890,6 +890,102 @@ function createDenseMcpStatus() {
   };
 }
 
+const MANY_MCP_NAMES = [
+  'airtable',
+  'asana',
+  'atlassian',
+  'aws-docs',
+  'azure-devops',
+  'browser-bridge',
+  'chrome',
+  'cloudflare',
+  'context7',
+  'control',
+  'datadog',
+  'docker',
+  'figma',
+  'filesystem',
+  'gcp',
+  'github',
+  'gitlab',
+  'google-drive',
+  'grafana',
+  'hubspot',
+  'jira',
+  'kubernetes',
+  'lightpanda',
+  'linear',
+  'memory',
+  'mongodb',
+  'notion',
+  'pagerduty',
+  'playwright',
+  'postgres',
+  'powerbi',
+  'sentry',
+  'slack',
+  'snowflake',
+  'stripe',
+  'supabase',
+  'terraform',
+  'vercel',
+  'zendesk',
+];
+
+function createManyMcpStatus() {
+  const special = new Map<string, ScenarioState['mcpStatus'][string]>([
+    ['figma', { status: 'needs_auth', error: 'Login required' }],
+    ['github', { status: 'failed', error: 'CLI not authenticated' }],
+    ['jira', { status: 'needs_client_registration', error: 'Register client first' }],
+    ['sentry', { status: 'failed', error: 'Token expired' }],
+  ]);
+  const statuses: ScenarioState['mcpStatus'] = {};
+  for (const [index, name] of MANY_MCP_NAMES.entries()) {
+    statuses[name] = special.get(name) ?? {
+      status: index % 3 === 0 ? 'connected' : 'disabled',
+    };
+  }
+  return statuses;
+}
+
+const MANY_SKILLS = [
+  ['api-design', 'Design REST and GraphQL APIs with consistent naming, versioning, and errors.'],
+  ['architecture-review', 'Review module boundaries, dependencies, and layering in a codebase.'],
+  ['changelog', 'Write release notes and changelog entries from merged pull requests.'],
+  ['code-review', 'Review a diff for correctness, security, and readability before merging.'],
+  ['commit-message', 'Write conventional commit messages that explain the change and why.'],
+  ['control', 'Inspect remote machines, check availability, and run tasks across the pool.'],
+  ['data-analysis', 'Explore CSV and Parquet data, compute statistics, and chart the results.'],
+  ['database-migrations', 'Plan reversible schema migrations and backfills for production data.'],
+  ['deep-research', 'Research a topic across many sources and synthesize a narrative report.'],
+  ['dependency-upgrade', 'Upgrade packages safely, read changelogs, and fix breaking changes.'],
+  ['docker', 'Write small, cacheable Dockerfiles and compose files for local development.'],
+  ['docs', 'Create and edit shareable documents, reports, proposals, and guides.'],
+  ['docx', 'Create, read, and edit Word documents, including tracked changes.'],
+  ['e2e-testing', 'Write stable Playwright end-to-end tests with clear fixtures.'],
+  ['frontend-design', 'Build accessible, responsive UI that follows the design system.'],
+  ['git-history', 'Investigate when and why code changed using blame, log, and bisect.'],
+  ['i18n', 'Extract strings, add locales, and check pluralization and formatting.'],
+  ['incident-response', 'Triage production incidents, gather evidence, and draft a postmortem.'],
+  ['kubernetes', 'Debug pods, deployments, and services with kubectl and manifests.'],
+  ['logging', 'Add structured logs with useful context and without leaking secrets.'],
+  ['observability', 'Instrument metrics and traces and build actionable dashboards.'],
+  ['onboarding', 'Explain a codebase to a new contributor with a guided tour.'],
+  ['pdf', 'Read, merge, split, fill, and generate PDF files.'],
+  ['performance', 'Profile hot paths, measure before and after, and remove waste.'],
+  ['pptx', 'Create and edit PowerPoint presentations and speaker notes.'],
+  ['refactoring', 'Restructure code in small, behavior-preserving steps with tests.'],
+  ['regex', 'Write and explain regular expressions with test cases.'],
+  ['security-audit', 'Find injection, authorization, and secret-handling issues in code.'],
+  ['sql', 'Write and optimize SQL queries and explain query plans.'],
+  ['terraform', 'Write and review Terraform modules and plan changes safely.'],
+  ['typescript-types', 'Model domain types precisely and remove unsafe casts.'],
+  ['unslop', 'Cut AI tells from any writing.'],
+  ['xlsx', 'Create, clean, and analyze spreadsheets and CSV files.'],
+] as const;
+
+const MANY_SKILLS_DISABLED = ['docx', 'i18n', 'pptx', 'regex', 'terraform', 'xlsx'];
+
 function persistRecentSessionView(
   state: ScenarioState,
   sessionId = state.persistedActiveSessionId
@@ -2392,11 +2488,18 @@ function createScenarioState(name: ScenarioName): ScenarioState {
         powerbi: { status: 'connected' },
       };
     }
+    if (new URLSearchParams(window.location.search).has('manyIntegrations')) {
+      state.mcpStatus = createManyMcpStatus();
+    }
     state.storedState = {
       sessionSelectedMcps: {
         [session.id]: new URLSearchParams(window.location.search).has('mcpAccount')
           ? ['atlassian', 'browser-bridge', 'control', 'powerbi']
-          : ['chrome'],
+          : new URLSearchParams(window.location.search).has('manyIntegrations')
+            ? Object.entries(state.mcpStatus)
+                .filter(([, status]) => status.status === 'connected')
+                .map(([server]) => server)
+            : ['chrome'],
       },
     };
     state.nextSequence = 110;
@@ -6079,6 +6182,33 @@ async function handleApiRequest(
 
   if (method === 'GET' && path === '/mcp') {
     return state.mcpStatus;
+  }
+
+  if (new URLSearchParams(window.location.search).has('manyIntegrations')) {
+    const globalPath = '/home/user/.config/opencode/opencode.json';
+    const globalRules = MANY_SKILLS_DISABLED.map((pattern) => ({
+      permission: 'skill',
+      pattern,
+      action: 'deny',
+    }));
+    if (method === 'GET' && path === '/skill') {
+      return MANY_SKILLS.map(([name, description]) => ({
+        name,
+        description,
+        location: `/home/user/.config/opencode/skills/${name}/SKILL.md`,
+      }));
+    }
+    if (method === 'GET' && path === VARRO_API_ENDPOINTS.openCodeConfigPermissions) {
+      return {
+        targetPath: '/workspace/opencode.json',
+        projectRules: [],
+        inheritedSources: [{ path: globalPath, rules: globalRules, scope: 'global' }],
+        effectiveRules: globalRules,
+      };
+    }
+    if (method === 'GET' && path === VARRO_API_ENDPOINTS.openCodeGlobalPermissions) {
+      return { targetPath: globalPath, rules: globalRules, supportsPatterns: false };
+    }
   }
 
   const mcpAuth = path.match(/^\/mcp\/([^/]+)\/auth(?:\/(callback))?$/);

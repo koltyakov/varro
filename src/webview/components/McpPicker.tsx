@@ -21,10 +21,14 @@ import {
   setMcpStatus,
   state,
 } from '../lib/state';
-import { observePopupViewport, placeDropdownAnchor } from '../lib/popup-position';
-import { checkIcon } from '../lib/ui-icons';
-import { PickerManageIcon } from './PickerManageIcon';
+import {
+  getComposerBannerAbove,
+  observePopupViewport,
+  placeDropdownAnchor,
+} from '../lib/popup-position';
+import { checkIcon, searchIcon, xmarkIcon } from '../lib/ui-icons';
 import { DialogCloseButton } from './DialogCloseButton';
+import { McpErrorHint } from './McpErrorHint';
 import { UiIcon } from './UiIcon';
 
 function statusLabel(status: McpStatus['status']) {
@@ -174,7 +178,7 @@ export function McpPicker(props: {
       props.onClose();
       return;
     }
-    if (e.target instanceof Element && e.target.closest('.dropdown-footer, .mcp-picker-controls'))
+    if (e.target instanceof Element && e.target.closest('.mcp-picker-manage, .mcp-picker-controls'))
       return;
     const items = filteredItems();
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -212,10 +216,7 @@ export function McpPicker(props: {
 
     const reposition = () => {
       if (anchorRef && menuRef) {
-        const editBanner = anchorRef
-          .closest('.interactive-input-part')
-          ?.querySelector<HTMLElement>('.composer-edit-banner');
-        placeDropdownAnchor(anchorRef, menuRef, 10, 8, editBanner);
+        placeDropdownAnchor(anchorRef, menuRef, 10, 8, getComposerBannerAbove(anchorRef));
       }
     };
 
@@ -243,16 +244,35 @@ export function McpPicker(props: {
           menuRef = el;
           props.popoverRef?.(el);
         }}
-        class="dropdown-menu w-full"
+        class="dropdown-menu mcp-picker-menu w-full"
         tabindex={-1}
         onKeyDown={handleKeyDown}
         onClick={(e) => e.stopPropagation()}
         style={{ outline: 'none' }}
       >
-        <div class="dropdown-header">MCPs</div>
+        <div class="dropdown-header mcp-picker-header">
+          <span>MCPs</span>
+          <button
+            type="button"
+            class="permission-mode-learn-more mcp-picker-manage"
+            onClick={() => {
+              setShowMcpSettings(true);
+              props.onClose();
+            }}
+          >
+            Manage
+          </button>
+        </div>
 
         <Show when={showSearch()}>
-          <div class="dropdown-search">
+          <div class="dropdown-search model-picker-search">
+            <UiIcon
+              source={searchIcon}
+              class="dropdown-search-icon"
+              width={12}
+              height={12}
+              aria-hidden="true"
+            />
             <input
               ref={(el) => {
                 searchInputRef = el;
@@ -265,10 +285,24 @@ export function McpPicker(props: {
               aria-label="Search MCPs"
               spellcheck={false}
             />
+            <Show when={query().length > 0}>
+              <button
+                type="button"
+                class="dropdown-search-clear"
+                onClick={() => {
+                  setQuery('');
+                  searchInputRef?.focus();
+                }}
+                aria-label="Clear search"
+                tabindex={-1}
+              >
+                <UiIcon source={xmarkIcon} width={11} height={11} />
+              </button>
+            </Show>
           </div>
         </Show>
 
-        <div class="model-picker-list overflow-y-auto py-1">
+        <div class="model-picker-list mcp-picker-list overflow-y-auto py-1">
           <Show
             when={allItems().length > 0}
             fallback={
@@ -324,11 +358,18 @@ export function McpPicker(props: {
                             <span class="dropdown-name">{item.name}</span>
                           </span>
                         </span>
-                        <Show when={item.error && item.status !== 'needs_auth'}>
-                          <span class="dropdown-hint mcp-picker-error">{item.error}</span>
-                        </Show>
                       </button>
                       <div class="dropdown-meta mcp-picker-controls">
+                        <Show when={item.status !== 'needs_auth' && item.error}>
+                          {(error) => (
+                            <McpErrorHint
+                              message={error()}
+                              tone={
+                                item.status === 'needs_client_registration' ? 'warning' : 'error'
+                              }
+                            />
+                          )}
+                        </Show>
                         <Show
                           when={
                             item.status === 'needs_auth' ||
@@ -414,21 +455,6 @@ export function McpPicker(props: {
             {accountError()}
           </div>
         </Show>
-        <div class="dropdown-footer">
-          <button
-            type="button"
-            class="dropdown-item"
-            onClick={() => {
-              setShowMcpSettings(true);
-              props.onClose();
-            }}
-          >
-            <span class="dropdown-footer-icon">
-              <PickerManageIcon />
-            </span>
-            <span class="dropdown-footer-label text-vscode-muted">Manage MCPs</span>
-          </button>
-        </div>
       </div>
       <Show when={authServer()}>
         {(server) => (

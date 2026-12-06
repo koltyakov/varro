@@ -48,6 +48,20 @@ describe('trapModalFocus', () => {
     release();
   });
 
+  it('prefers a control marked data-autofocus over earlier header controls', async () => {
+    const { dialog, buttons } = buildDialog(['Close']);
+    const field = document.createElement('textarea');
+    field.setAttribute('data-autofocus', '');
+    dialog.appendChild(field);
+
+    const release = trapModalFocus(dialog);
+    await flushEntryFocus();
+
+    expect(document.activeElement).toBe(field);
+    expect(document.activeElement).not.toBe(buttons[0]);
+    release();
+  });
+
   it('does not focus a dialog that was torn down before it attached', async () => {
     const dialog = document.createElement('div');
     const button = document.createElement('button');

@@ -2,6 +2,7 @@
 /* oxlint-disable anti-slop/no-known-value-widening, anti-slop/require-safety-comment-for-type-assertion -- SAFETY: Endpoint assertions follow route-specific runtime validation. */
 import * as vscode from 'vscode';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { posix, win32 } from 'node:path';
 import type {
   OpenCodeServerMemoryPermission,
   PermissionRule,
@@ -9,6 +10,11 @@ import type {
   PermissionApprovalRequest,
 } from '../shared/opencode-types';
 import { parseSessionPromptEndpoint } from '../shared/opencode-endpoints';
+import {
+  buildSessionSetupSystemPrompt,
+  getSessionSetupGuideFromMetadata,
+} from '../shared/session-setup';
+import type { SessionSetupGuide } from '../shared/session-setup';
 import { getSelectionRangesFromEditorContext } from '../shared/context-files';
 import {
   AUTO_APPROVE_REFERENCE_FEEDBACK_MAX_LENGTH,
@@ -119,6 +125,7 @@ import {
   WorkspaceSessionStatusCoordinator,
 } from './workspace-session-status-coordinator';
 import { OpenCodeConfigService, type OpenCodeConfigRequest } from './opencode-config-service';
+import { getOpenCodeConfigDirectory } from './open-code-process';
 import { PromptCompletionService } from './prompt-completion-service';
 import { FollowupService } from './followup-service';
 import type { Persistence } from '../shared/persistence';
@@ -539,6 +546,8 @@ export class RestProxy {
     { rootIdentity: string; sessions: Map<string, AuthorizedSessionDirectory> }
   >();
   private sessionWorkspaceScopes = new Map<string, SessionWorkspaceScope>();
+  // Chats started from MCP or skill settings keep their installation goal on every turn.
+  private readonly sessionSetupGuides = new Map<string, SessionSetupGuide>();
   private currentProjects = new Map<
     string,
     { expiresAt: number; request: Promise<SessionCatalogProject> }
@@ -2639,6 +2648,7 @@ export class RestProxy {
       if (promptSessionID && promptWorkspaceDirectory) {
         forwardedBody = this.withSessionSystemPrompt(
           forwardedBody,
+          promptSessionID,
           this.getSessionWorkspaceScope(promptSessionID),
           promptWorkspaceDirectory
         );
@@ -5346,7 +5356,10 @@ export class RestProxy {
     session: T,
     scope: SessionWorkspaceScope
   ): T {
-    if (isSafePersistedSessionId(session.id)) this.sessionWorkspaceScopes.set(session.id, scope);
+    if (isSafePersistedSessionId(session.id)) {
+      this.sessionWorkspaceScopes.set(session.id, scope);
+      this.rememberSessionSetupGuide(session.id, session.metadata);
+    }
     if (scope === 'workspace') return { ...session, workspaceScope: scope } as T;
     const { workspaceScope: _workspaceScope, ...rest } = session;
     return rest as T;
@@ -5356,8 +5369,32 @@ export class RestProxy {
     const scope = isSessionWorkspaceScope(session.workspaceScope)
       ? session.workspaceScope
       : (getSessionWorkspaceScopeFromMetadata(session.metadata) ?? 'folder');
-    if (isSafePersistedSessionId(session.id)) this.sessionWorkspaceScopes.set(session.id, scope);
+    if (isSafePersistedSessionId(session.id)) {
+      this.sessionWorkspaceScopes.set(session.id, scope);
+      this.rememberSessionSetupGuide(session.id, session.metadata);
+    }
     return scope;
+  }
+
+  private rememberSessionSetupGuide(sessionID: string, metadata: unknown) {
+    const guide = getSessionSetupGuideFromMetadata(metadata);
+    if (guide) this.sessionSetupGuides.set(sessionID, guide);
+  }
+
+  private sessionSetupPrompt(sessionID: string, workingDirectory: string): string {
+    const guide = this.sessionSetupGuides.get(sessionID);
+    if (!guide) return '';
+    const globalConfigDirectory = getOpenCodeConfigDirectory();
+    const join = (base: string, ...parts: string[]) =>
+      (/^[a-z]:[\\/]/i.test(base) || base.startsWith('\\\\') ? win32 : posix).join(base, ...parts);
+    return buildSessionSetupSystemPrompt(guide, {
+      globalConfigDirectory,
+      projectDirectory: workingDirectory,
+      skillsDirectory:
+        guide.scope === 'global'
+          ? join(globalConfigDirectory, 'skills')
+          : join(workingDirectory, '.opencode', 'skills'),
+    });
   }
 
   private getSessionWorkspaceScope(sessionID: string): SessionWorkspaceScope {
@@ -5421,6 +5458,7 @@ export class RestProxy {
 
   private withSessionSystemPrompt(
     body: unknown,
+    sessionID: string,
     scope: SessionWorkspaceScope,
     workingDirectory: string
   ): unknown {
@@ -5465,7 +5503,8 @@ export class RestProxy {
         : '';
     const citationPrompt =
       'When referencing existing local files or folders, use complete paths relative to the session working directory shown above. Do not use a basename unless the file is directly in that directory, and do not use paths relative to a deeper subdirectory. For locations outside that directory, use absolute paths. File citations are linked only when the exact path exists. Include line ranges when relevant. To cite a function, class, or module, use a Markdown link with the symbol as its label and the verified file path and line as its target, such as [`loss_weights()`](src/loss.py:12). Bare symbols and grouped labels such as `transporter / franka / clip` do not identify a file. Do not invent targets for symbols you have not located. Label hypothetical paths and placeholders as examples and keep them in fenced code blocks, not file links.';
-    const context = [scopePrompt, citationPrompt, permissionPrompt, agentPrompt]
+    const setupPrompt = this.sessionSetupPrompt(sessionID, workingDirectory);
+    const context = [scopePrompt, citationPrompt, permissionPrompt, agentPrompt, setupPrompt]
       .filter(Boolean)
       .join('\n\n');
     return {

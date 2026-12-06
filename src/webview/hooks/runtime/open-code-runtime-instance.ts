@@ -89,7 +89,11 @@ import {
   setSessionHistoryCursor,
   takeCachedSessionHistoryPage,
 } from '../../lib/message-window';
-import { getNewChatDraftGeneration, startNewChatDraft } from '../../lib/new-chat-draft';
+import {
+  getNewChatDraftGeneration,
+  startNewChatDraft,
+  takeNewChatDraftSetup,
+} from '../../lib/new-chat-draft';
 import { getEffectiveComposerSessionId } from '../../lib/state-view-persistence';
 import { readInitialWebviewState, readWebviewInstanceContext } from '../../lib/state-stored-values';
 import { STORAGE_KEYS, writeStored } from '../../lib/state-storage';
@@ -174,6 +178,7 @@ export type ManualPermissionResponseOptions = { rethrow?: boolean; message?: str
 export type SendMessageOptions = {
   messageId?: string;
   agent?: string;
+  selectedModel?: SelectedModel;
   noReply?: boolean;
   delivery?: 'steer' | 'queue';
   queuedAttachments?: QueuedAttachmentSnapshot;
@@ -3287,8 +3292,10 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
             appStore.state.editorContext.workspaceFolders?.[0]?.path ??
             undefined)
           : (appStore.state.editorContext.workspacePath ?? undefined);
+      const metadata = createSessionWorkspaceMetadata(workspaceScope);
+      const setup = takeNewChatDraftSetup();
       return client.session.create(
-        { ...body, metadata: createSessionWorkspaceMetadata(workspaceScope) },
+        { ...body, metadata: setup ? { varro: { ...metadata.varro, setup } } : metadata },
         { directory }
       );
     },

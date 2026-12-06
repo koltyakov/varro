@@ -1,6 +1,10 @@
 import { createMemo, For, onSettled } from 'solid-js';
 import type { LspStatus } from '../../shared/protocol';
-import { observePopupViewport, placeDropdownAnchor } from '../lib/popup-position';
+import {
+  getComposerBannerAbove,
+  observePopupViewport,
+  placeDropdownAnchor,
+} from '../lib/popup-position';
 
 export function LspPicker(props: {
   items: LspStatus[];
@@ -17,7 +21,8 @@ export function LspPicker(props: {
     const cleanups: Array<() => void> = [];
 
     const reposition = () => {
-      if (anchorRef && menuRef) placeDropdownAnchor(anchorRef, menuRef, 10, 8);
+      if (anchorRef && menuRef)
+        placeDropdownAnchor(anchorRef, menuRef, 10, 8, getComposerBannerAbove(anchorRef));
     };
 
     menuRef?.focus();

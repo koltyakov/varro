@@ -49,6 +49,7 @@ export const STORAGE_KEYS = {
   showThinking: 'varro.showThinking',
   todoListCollapsed: 'varro.todoListCollapsed',
   skillSettingsHideDisabled: 'varro.skillSettingsHideDisabled',
+  mcpSettingsHideDisabled: 'varro.mcpSettingsHideDisabled',
   starterHintsDismissed: 'varro.starterHintsDismissed',
 } as const;
 

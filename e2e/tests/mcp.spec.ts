@@ -1,6 +1,7 @@
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: This E2E callback updates protocol-shaped MCP state owned by the controlled harness fixture. */
 import { expect, test } from '@playwright/test';
-import { getE2EState } from './helpers';
+import type { ExtensionMessage } from '../../src/shared/protocol';
+import { getE2EState, waitForHarnessStartup } from './helpers';
 
 for (const action of ['Sign out', 'Switch account'] as const) {
   test(`${action} clears a connected MCP login without changing its configuration`, async ({
@@ -134,29 +135,35 @@ for (const scope of ['Global', 'This project'] as const) {
     const settings = page.getByRole('region', { name: 'MCP settings', exact: true });
     await expect(settings).toBeVisible();
     await expect(settings).toContainText('No MCP servers configured.');
-    await expect(settings.getByRole('textbox', { name: 'MCP JSON', exact: true })).toHaveAttribute(
+    await expect(page.locator('.dropdown-menu')).toHaveCount(0);
+    await expect(
+      settings.getByRole('button', { name: 'Open OpenCode config', exact: true })
+    ).toHaveCount(0);
+    await settings.getByRole('tab', { name: scope, exact: true }).click();
+    await settings.getByRole('button', { name: 'Add', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add MCP server', exact: true });
+    await expect(dialog).toContainText(`Installs in ${scope}`);
+    await dialog.getByRole('button', { name: 'Paste JSON', exact: true }).click();
+    await expect(dialog.getByRole('textbox', { name: 'MCP JSON', exact: true })).toHaveAttribute(
       'placeholder',
       /\n  "browser-bridge": \{/
     );
-    await expect(page.locator('.dropdown-menu')).toHaveCount(0);
-    await settings.getByRole('tab', { name: scope, exact: true }).click();
-    await settings.getByRole('button', { name: 'Open OpenCode config', exact: true }).click();
     const json =
       scope === 'Global'
         ? '{"url":"https://example.com/mcp"}'
         : '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}';
-    await settings.getByRole('textbox', { name: 'MCP JSON', exact: true }).fill(json);
+    await dialog.getByRole('textbox', { name: 'MCP JSON', exact: true }).fill(json);
     if (scope === 'Global') {
       await expect(
-        settings.getByRole('button', { name: 'Add MCP servers', exact: true })
+        dialog.getByRole('button', { name: 'Add MCP servers', exact: true })
       ).toBeDisabled();
-      await settings.getByRole('textbox', { name: 'Server name', exact: true }).fill('docs');
+      await dialog.getByRole('textbox', { name: 'Server name', exact: true }).fill('docs');
     }
-    await expect(settings).toContainText(`Detected servers: docs. Add to ${scope}.`);
-    await settings.getByRole('button', { name: 'Add MCP servers', exact: true }).click();
+    await expect(dialog).toContainText('Detected servers: docs.');
+    await dialog.getByRole('button', { name: 'Add MCP servers', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
     await expect(settings).toContainText(`Added docs to ${scope}.`);
     await expect(settings.getByRole('checkbox', { name: 'docs', exact: true })).toBeChecked();
-    await expect(settings.getByRole('textbox', { name: 'MCP JSON', exact: true })).toBeEmpty();
     const requests = await getE2EState(
       page,
       () =>
@@ -170,11 +177,6 @@ for (const scope of ['Global', 'This project'] as const) {
     const importBody =
       scope === 'Global' ? { scope: 'global', json, name: 'docs' } : { scope: 'project', json };
     expect(requests).toEqual([
-      {
-        method: 'POST',
-        path: '/varro/mcp-config/open',
-        body: { scope: scope === 'Global' ? 'global' : 'project' },
-      },
       {
         method: 'POST',
         path: '/varro/mcp-config',
@@ -222,7 +224,7 @@ for (const [width, command] of [
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(server.locator('.mcp-picker-action')).toHaveText('Sign in');
     await expect(server.locator('.mcp-status-tag')).toHaveCount(0);
-    await expect(server.locator('.mcp-picker-error')).toHaveCount(0);
+    await expect(server.locator('.mcp-error-hint')).toHaveCount(0);
     const geometry = await server.evaluate((element) => {
       const name = element.querySelector('.dropdown-name')!;
       const bounds = element.getBoundingClientRect();
@@ -273,7 +275,8 @@ test('opens the MCP picker and syncs connection requests', async ({ page }) => {
 
   await expect(page.getByText('chrome', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Sign in to figma', exact: true })).toBeVisible();
-  await expect(page.getByText('cli not authenticated', { exact: false })).toBeVisible();
+  await expect(page.getByText('cli not authenticated', { exact: false })).toHaveCount(0);
+  await expect(page.getByRole('img', { name: 'CLI not authenticated', exact: true })).toBeVisible();
   const mcpList = page.locator('.model-picker-list');
   await expect(mcpList.locator('.dropdown-item').first()).toHaveCSS('border-radius', '0px');
 
@@ -383,7 +386,10 @@ for (const width of [390, 1050]) {
     const popup = page.locator('.dropdown-menu');
     await expect(popup.locator('select')).toHaveCount(0);
     await expect(popup.getByRole('button')).toHaveCount(6);
-    await popup.getByRole('button', { name: 'Manage MCPs', exact: true }).click();
+    await popup
+      .locator('.dropdown-header')
+      .getByRole('button', { name: 'Manage', exact: true })
+      .click();
     const settings = page.getByRole('region', { name: 'MCP settings', exact: true });
     await expect(settings).toBeVisible();
     await expect(settings.getByRole('heading', { name: 'This session', exact: true })).toHaveCount(
@@ -428,7 +434,10 @@ for (const width of [390, 1050]) {
     await expect(composer).toBeFocused();
     await expect(composer).toHaveText('Keep this draft');
     await mcpButton.click();
-    await popup.getByRole('button', { name: 'Manage MCPs', exact: true }).click();
+    await popup
+      .locator('.dropdown-header')
+      .getByRole('button', { name: 'Manage', exact: true })
+      .click();
     await expect(settings).toBeVisible();
     await settings.getByRole('heading', { name: 'MCP settings', exact: true }).click();
     await page.keyboard.press('Escape');
@@ -437,3 +446,62 @@ for (const width of [390, 1050]) {
     await expect(composer).toBeFocused();
   });
 }
+
+test('composer dropdowns open above the quota warning instead of covering it', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 465, height: 850 });
+  await page.goto('/e2e/harness/index.html?scenario=mcp-pickers');
+  await waitForHarnessStartup(page);
+  const checkedAt = await page.evaluate(() => Date.now());
+  const message: ExtensionMessage = {
+    type: 'provider-limit/updated',
+    payload: {
+      directory: '/workspace/varro',
+      status: {
+        providerID: 'copilot',
+        modelID: 'gpt-5-mini',
+        status: 'available',
+        source: 'provider',
+        checkedAt,
+        usageLimitResets: { availableCount: 3, credits: null },
+        windows: [
+          {
+            id: 'seven_day',
+            label: 'Weekly limit',
+            unit: 'unknown',
+            remaining: 8,
+            limit: 100,
+            resetAt: checkedAt + 76 * 60 * 60_000,
+          },
+        ],
+      },
+    },
+  };
+  await page.evaluate(
+    (data) => window.dispatchEvent(new MessageEvent('message', { data })),
+    message
+  );
+  const warning = page.locator('.chat-quota-warning');
+  await expect(warning).toContainText('Weekly limit: 8% left');
+
+  for (const [name, trigger, menu] of [
+    ['mcp', page.getByRole('button', { name: /MCPs? enabled/i }), page.locator('.mcp-picker-menu')],
+    ['model', page.getByLabel('GitHub Copilot / GPT-5 mini'), page.locator('.model-picker-menu')],
+  ] as const) {
+    await trigger.click();
+    await expect(menu).toBeVisible();
+    await expect
+      .poll(async () => {
+        const [menuBox, warningBox] = await Promise.all([
+          menu.boundingBox(),
+          warning.boundingBox(),
+        ]);
+        return menuBox && warningBox ? menuBox.y + menuBox.height <= warningBox.y : false;
+      })
+      .toBe(true);
+    await page.screenshot({ path: testInfo.outputPath(`${name}-picker-above-quota-warning.png`) });
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+  }
+});

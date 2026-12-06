@@ -11722,7 +11722,7 @@ describe('ChatInput', () => {
         flushSolid();
       }
       await settle();
-      expect(container?.querySelector('.dropdown-header')?.textContent).toBe('MCPs');
+      expect(container?.querySelector('.dropdown-header > span')?.textContent).toBe('MCPs');
       expect(container?.querySelector('.dropdown-menu')?.textContent).toContain('atlassian');
       if (draft.endsWith(' at')) {
         expect(

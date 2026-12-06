@@ -357,10 +357,22 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .mcp-picker-item .dr
   font-size: 11px;
 }
 
-.mcp-picker-error {
-  padding-left: 22px;
-  white-space: normal;
-  overflow-wrap: anywhere;
+.mcp-error-hint {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--color-vscode-error);
+  cursor: help;
+}
+
+.mcp-error-hint.is-warning {
+  color: var(--color-vscode-warning);
+}
+
+.mcp-error-hint:focus-visible {
+  border-radius: var(--radius-inset);
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
 }
 
 .mcp-picker-account-actions {
@@ -503,6 +515,18 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .mcp-picker-item .dr
   color: var(--color-vscode-fg);
   background: color-mix(in srgb, var(--color-vscode-fg) 2%, transparent);
   border-bottom: 1px solid color-mix(in srgb, var(--color-vscode-border) 20%, transparent);
+}
+
+.mcp-picker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Long server lists scroll inside the menu, as in the model picker. */
+.mcp-picker-menu {
+  max-height: 396px;
 }
 
 .dropdown-footer {

@@ -2974,6 +2974,26 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .remote-markdown-ima
   white-space: normal;
 }
 
+/* A wrapped table path sits in the inline-block icon wrapper. The anchor border would mark only
+   its last line box, so the hover underline is drawn on each wrapped line instead. */
+.rendered-markdown table a.file-path-link {
+  border-bottom: none;
+}
+
+.rendered-markdown table a.file-path-link:hover {
+  text-decoration: underline dashed 1px;
+  text-decoration-skip-ink: none;
+  text-underline-position: under;
+}
+
+.rendered-markdown table a.file-path-link .link-leading-content {
+  text-decoration: inherit;
+}
+
+.rendered-markdown table a.file-path-link.is-unavailable:hover {
+  text-decoration: none;
+}
+
 /* Give wrapping columns room for prose as well as paths. A column squeezed to one word per
    line can lose many lines of height when a later row widens it. Let narrow tables scroll. */
 .rendered-markdown table td:not(.markdown-table-nowrap):not(:empty) {

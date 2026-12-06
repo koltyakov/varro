@@ -1606,6 +1606,39 @@ $$`,
     }
   );
 
+  it('shows a file path hint only when the label hides part of the path', async () => {
+    vi.useFakeTimers();
+    const path = '/private/tmp/session/scratchpad/screenshots/01-mcp-picker-many.png';
+    mount(() =>
+      MarkdownRenderer({
+        content: `Saved ${path}\n\n| File |\n| --- |\n| ${path} |`,
+        cacheByContent: true,
+      })
+    );
+    const hover = async (link: HTMLAnchorElement) => {
+      link.dispatchEvent(new MouseEvent('mouseenter'));
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(400);
+      flushSolid();
+      const text = document.querySelector('[role="tooltip"]')?.textContent ?? null;
+      link.dispatchEvent(new MouseEvent('mouseleave'));
+      flushSolid();
+      return text;
+    };
+
+    const tableLink = container!.querySelector<HTMLAnchorElement>('td a.file-path-link')!;
+    expect(await hover(tableLink)).toBeNull();
+
+    const paragraphLink = container!.querySelector<HTMLAnchorElement>('p a.file-path-link')!;
+    expect(await hover(paragraphLink)).toBeNull();
+
+    const leadingContent = paragraphLink.querySelector('.link-leading-content')!;
+    const label = paragraphLink.querySelector('.link-leading-label')!;
+    vi.spyOn(leadingContent, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 80, 16));
+    vi.spyOn(label, 'getBoundingClientRect').mockReturnValue(new DOMRect(12, 0, 240, 16));
+    expect(await hover(paragraphLink)).toBe(path);
+  });
+
   it('disposes replaced link tooltips and pending hover timers without reactive warnings', async () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, 'warn');
@@ -3251,6 +3284,42 @@ $$`,
       { path: 'src/other/app.ts' },
     ]);
     expect(container!.querySelectorAll('code')).toHaveLength(2);
+  });
+
+  it('keeps plain-text image paths whole in table cells', () => {
+    const path = '/private/tmp/session/scratchpad/screenshots/01-mcp-picker-many.png';
+    container!.innerHTML = __parseMarkdownForTests(`| # | File |\n| --- | --- |\n| 1 | ${path} |`, {
+      cacheByContent: true,
+    });
+
+    const link = container!.querySelector<HTMLAnchorElement>('td a.file-path-link');
+    expect(link?.textContent).toBe(path);
+    expect(JSON.parse(link!.dataset.file!)).toEqual({ path });
+    expect(link?.querySelector('.file-path-icon')).toBeInstanceOf(HTMLImageElement);
+    expect(link?.querySelector('.path-middle-truncate')).toBeNull();
+    expect(link?.querySelector('.link-trailing-label')).toBeNull();
+    expect(link?.querySelector('.link-leading-label')?.textContent).toBe(path);
+  });
+
+  it('middle-truncates plain-text paths in paragraphs', () => {
+    container!.innerHTML = __parseMarkdownForTests(
+      'Saved /private/tmp/session/scratchpad/screenshots/01-mcp-picker-many.png for review.',
+      { cacheByContent: true }
+    );
+
+    const link = container!.querySelector<HTMLAnchorElement>('p a.file-path-link');
+    expect(link?.textContent).toBe(
+      '/private/tmp/session/scratchpad/screenshots/01-mcp-picker-many.png'
+    );
+    const truncation = link?.firstElementChild;
+    expect(truncation?.classList).toContain('path-middle-truncate');
+    expect(truncation?.firstElementChild?.classList).toContain('link-leading-content');
+    expect(link?.querySelector('.link-leading-label')?.textContent).toBe(
+      '/private/tmp/session/scratchpad/screenshots'
+    );
+    expect(link?.querySelector('.link-trailing-label')?.textContent).toBe(
+      '/01-mcp-picker-many.png'
+    );
   });
 
   it('strips inline code backticks from symbol labels of file links', () => {
