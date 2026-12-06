@@ -2716,4 +2716,101 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
     expect(await transport.request('DELETE', `/session/${fork?.id}`)).toBe(true);
     expect(await transport.request('DELETE', `/session/${sessionID}`)).toBe(true);
   }, 30000);
+
+  it('routes a primary request to the configured model and variant while preserving the session selection', async (context) => {
+    const health = await transport.readHealthInfo();
+    if (transport.version !== 2 || compareVersions(health.version ?? '0', '2.4.3') < 0)
+      return context.skip();
+
+    const directory = join(root, 'routed-project');
+    await mkdir(directory);
+    await writeFile(
+      join(directory, 'opencode.json'),
+      JSON.stringify({
+        plugins: [
+          {
+            package: resolve('examples/primary-model-router'),
+            options: {
+              providerID: 'fixture',
+              fromModel: 'fixture',
+              toModel: 'routed',
+              variant: 'high',
+            },
+          },
+        ],
+        providers: {
+          fixture: {
+            models: {
+              fixture: { variants: [{ id: 'low', body: { reasoning_effort: 'low' } }] },
+              routed: {
+                name: 'Routed fixture',
+                limit: { context: 32000, output: 1000 },
+                variants: [{ id: 'high', body: { reasoning_effort: 'high' } }],
+              },
+            },
+          },
+        },
+      })
+    );
+    const selected = { providerID: 'fixture', modelID: 'fixture', variant: 'low' };
+    const session = asRecord(
+      await transport.request(
+        'POST',
+        '/session',
+        { title: 'Fixed router', model: selected },
+        { directory }
+      )
+    );
+    if (!isString(session?.id)) throw new Error('Missing isolated router session');
+    const route = `/session/${session.id}`;
+    try {
+      await transport.request(
+        'POST',
+        `${route}/prompt_async`,
+        {
+          parts: [{ type: 'text', text: 'Reply without tools.' }],
+        },
+        { directory }
+      );
+      await vi.waitFor(
+        async () => {
+          const messages = await transport.request('GET', `${route}/message`, undefined, {
+            directory,
+          });
+          expect(messages).toContainEqual(
+            expect.objectContaining({
+              info: expect.objectContaining({
+                role: 'assistant',
+                providerID: 'fixture',
+                modelID: 'routed',
+                variant: 'high',
+              }),
+              parts: expect.arrayContaining([
+                expect.objectContaining({ text: 'Adapter stream verified.' }),
+              ]),
+            })
+          );
+        },
+        { timeout: 10000 }
+      );
+      expect(modelRequests).toContainEqual(
+        expect.objectContaining({ model: 'routed', reasoning_effort: 'high' })
+      );
+      expect(await transport.request('GET', route, undefined, { directory })).toMatchObject({
+        model: selected,
+      });
+      const beforeGenerate = modelRequests.length;
+      await transport.request(
+        'POST',
+        `/api/session/${session.id}/generate`,
+        { prompt: 'Reply to a side question.' },
+        { directory }
+      );
+      expect(modelRequests.slice(beforeGenerate)).toEqual([
+        expect.objectContaining({ model: 'fixture', reasoning_effort: 'low' }),
+      ]);
+    } finally {
+      await transport.request('DELETE', route, undefined, { directory });
+    }
+  }, 30000);
 });
