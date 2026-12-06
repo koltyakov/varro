@@ -1,5 +1,5 @@
 import { ariaBoolean } from '../../lib/aria';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { Portal } from '@solidjs/web';
 import type { Agent, Provider } from '../../types';
 import type {
@@ -815,8 +815,6 @@ export function AgentPicker(props: {
   const hideOptionDetails = () => {
     setOptionDetails(null);
   };
-
-  onCleanup(hideOptionDetails);
 
   return (
     <div style={{ position: 'relative' }}>

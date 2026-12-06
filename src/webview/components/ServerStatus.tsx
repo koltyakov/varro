@@ -307,7 +307,10 @@ function NoProvidersState() {
     error: string;
     loading: boolean;
   } | null>(null);
-  onCleanup(() => setConnectionData(null));
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+  });
 
   async function openProviders() {
     if (connectionData()) return;
@@ -315,10 +318,10 @@ function NoProvidersState() {
     setConnectionData(loadingState);
     try {
       const catalog = await client.config.providerCatalog();
-      if (connectionData() !== loadingState) return;
+      if (disposed || connectionData() !== loadingState) return;
       setConnectionData({ providers: catalog.all, error: '', loading: false });
     } catch (error) {
-      if (connectionData() !== loadingState) return;
+      if (disposed || connectionData() !== loadingState) return;
       setConnectionData({
         providers: [],
         error: error instanceof Error ? error.message : String(error),

@@ -37,11 +37,14 @@ const COMPACT_MESSAGES = new Map<string, string>([
   ],
 ]);
 
-const [message, setMessage] = createSignal<string | null>(null);
-const [kind, setKind] = createSignal<'success' | 'warning'>('success');
-const [anchor, setAnchor] = createSignal<HTMLElement | undefined>();
+// The feedback component resets this shared state from cleanup when it unmounts.
+const [message, setMessage] = createSignal<string | null>(null, { ownedWrite: true });
+const [kind, setKind] = createSignal<'success' | 'warning'>('success', { ownedWrite: true });
+const [anchor, setAnchor] = createSignal<HTMLElement | undefined>(undefined, {
+  ownedWrite: true,
+});
 const [wrapped, setWrapped] = createSignal(false);
-const [leaving, setLeaving] = createSignal(false);
+const [leaving, setLeaving] = createSignal(false, { ownedWrite: true });
 let leaveTimeout: ReturnType<typeof setTimeout> | undefined;
 let clearTimeoutHandle: ReturnType<typeof setTimeout> | undefined;
 

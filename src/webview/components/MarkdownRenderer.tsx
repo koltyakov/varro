@@ -2665,7 +2665,10 @@ export function MarkdownRenderer(props: MarkdownProps) {
   function mountMarkdownIsland(content: () => JSX.Element, host: HTMLElement) {
     const island = { host, render: content };
     setMarkdownIslands((islands) => [...islands, island]);
-    return () => setMarkdownIslands((islands) => islands.filter((item) => item !== island));
+    return () => {
+      // Final teardown disposes the island list with the renderer.
+      if (!disposed) setMarkdownIslands((islands) => islands.filter((item) => item !== island));
+    };
   }
 
   function disposeLinkTooltips(root?: HTMLElement) {
@@ -2674,7 +2677,8 @@ export function MarkdownRenderer(props: MarkdownProps) {
       linkTooltips.get(anchor)?.dispose();
       linkTooltips.delete(anchor);
     }
-    setLinkTooltipAnchors((anchors) => anchors.filter((anchor) => linkTooltips.has(anchor)));
+    if (!disposed)
+      setLinkTooltipAnchors((anchors) => anchors.filter((anchor) => linkTooltips.has(anchor)));
   }
 
   function hydrateLinkTooltip(anchor: HTMLAnchorElement) {

@@ -244,7 +244,10 @@ export function Chat() {
     setShowModels(true);
     requestProviderConnection();
   };
-  const [slowApiRequests, setSlowApiRequests] = createSignal<readonly SlowApiRequest[]>([]);
+  // Child cleanups that abort a slow request update this list synchronously.
+  const [slowApiRequests, setSlowApiRequests] = createSignal<readonly SlowApiRequest[]>([], {
+    ownedWrite: true,
+  });
   const [sessionListNow, setSessionListNow] = createSignal(Date.now());
   const pendingBackgroundIds = createPendingBackgroundSessionIds(() => state.sessionStatus);
   const rawSessionIndicators = createMemo(() =>

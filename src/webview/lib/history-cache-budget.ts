@@ -1,4 +1,3 @@
-import { $TARGET } from '@solidjs/signals';
 import { snapshot } from 'solid-js';
 import { isObject, isString } from './runtime-values';
 import type { UnknownRecord } from '../../shared/type-utils';
@@ -19,7 +18,8 @@ function estimateBytes(value: readonly MessageEntry[]): number {
       seen.add(item);
       // Cached rows are store records. Read each one through its current plain snapshot, including
       // pending writes of the enclosing transaction, instead of walking every field through proxies.
-      const record: object = $TARGET in item ? snapshot(item) : item;
+      // `snapshot` returns plain values unchanged.
+      const record: object = snapshot(item);
       if (record !== item) {
         if (seen.has(record)) {
           bytes += 8;

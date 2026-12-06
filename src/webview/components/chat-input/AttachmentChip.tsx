@@ -47,9 +47,13 @@ export function AttachmentChip(props: {
     setShowTitle(isTruncated);
   };
 
-  const hidePreview = () => {
+  const releaseComposerDismiss = () => {
     unregisterComposerDismiss?.();
     unregisterComposerDismiss = undefined;
+  };
+
+  const hidePreview = () => {
+    releaseComposerDismiss();
     setPreviewStyle(null);
   };
 
@@ -67,7 +71,7 @@ export function AttachmentChip(props: {
       if (!image) hidePreview();
     }
   );
-  onCleanup(hidePreview);
+  onCleanup(releaseComposerDismiss);
 
   const showPreview = (element: HTMLElement) => {
     updateTitleVisibility();

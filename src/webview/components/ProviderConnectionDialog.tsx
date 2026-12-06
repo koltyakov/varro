@@ -57,16 +57,20 @@ export function ProviderConnectionDialog(props: {
   let redirectController: AbortController | undefined;
   let initialProviderApplied = false;
 
-  function cancelAuthorization() {
+  function abortAuthorization() {
     authController?.abort(new Error('Provider authorization cancelled'));
     redirectController?.abort(new Error('Provider authorization cancelled'));
     authController = undefined;
     redirectController = undefined;
+  }
+
+  function cancelAuthorization() {
+    abortAuthorization();
     setIsSubmitting(false);
     setIsSubmittingRedirect(false);
   }
 
-  onCleanup(cancelAuthorization);
+  onCleanup(abortAuthorization);
 
   const providers = createMemo(() => {
     if (props.isLoadingProviders) return [];

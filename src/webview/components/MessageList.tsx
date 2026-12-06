@@ -509,9 +509,10 @@ export function MessageList() {
   }
   const [showPromptNumbers, setShowPromptNumbers] = createSignal(false);
   const [suppressTimestampAnimations, setSuppressTimestampAnimations] = createSignal(false);
+  // Rows clear their hover from cleanup when they unmount.
   const [workedSummaryPromptMessageId, setWorkedSummaryPromptMessageId] = createSignal<
     string | null
-  >(null);
+  >(null, { ownedWrite: true });
   const presentation = new StreamingPresentation({
     awaitingTextAdmission: (part, scope) =>
       untrack(() => {
@@ -945,7 +946,8 @@ export function MessageList() {
 
   const [scrollTop, setScrollTop] = createSignal(0);
   const [viewportHeight, setViewportHeight] = createSignal(0);
-  const [appendBottomReserve, setAppendBottomReserve] = createSignal(0);
+  // Removed blocks reserve scroll range from cleanup, before layout clamps it.
+  const [appendBottomReserve, setAppendBottomReserve] = createSignal(0, { ownedWrite: true });
   const [activityExitBottomReserve, setActivityExitBottomReserve] = createSignal(0);
   const [measurementVersion, setMeasurementVersion] = createSignal(0);
   const [trackLayoutVersion, setTrackLayoutVersion] = createSignal(0);
@@ -1587,9 +1589,17 @@ export function MessageList() {
     }
     return result;
   });
-  const [hoveredTurnMessageId, setHoveredTurnMessageId] = createSignal<string | null>(null);
-  const [hoveredDotTurnId, setHoveredDotTurnId] = createSignal<string | null>(null);
-  const [hoveredResponseMessageId, setHoveredResponseMessageId] = createSignal<string | null>(null);
+  // Rows clear their hover from cleanup when they unmount.
+  const [hoveredTurnMessageId, setHoveredTurnMessageId] = createSignal<string | null>(null, {
+    ownedWrite: true,
+  });
+  const [hoveredDotTurnId, setHoveredDotTurnId] = createSignal<string | null>(null, {
+    ownedWrite: true,
+  });
+  const [hoveredResponseMessageId, setHoveredResponseMessageId] = createSignal<string | null>(
+    null,
+    { ownedWrite: true }
+  );
   const hoveredTurnId = createMemo(() => {
     const id = hoveredTurnMessageId();
     return hoveredDotTurnId() ?? (id ? (messagePromptGroupIds().get(id) ?? null) : null);

@@ -193,8 +193,10 @@ export function sameFileEditTotalsMap(
 
 const EMPTY_TOTALS: ReadonlyMap<string, FileEditTotals> = new Map();
 // The transcript publishes one map; cards read their own entry behind a structurally equal memo.
+// The transcript clears it from its cleanup when it unmounts.
 const [publishedTotals, setPublishedTotals] = createSignal(EMPTY_TOTALS, {
   equals: sameFileEditTotalsMap,
+  ownedWrite: true,
 });
 
 export function publishFileEditTotals(totals: ReadonlyMap<string, FileEditTotals> | null) {

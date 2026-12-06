@@ -23,7 +23,10 @@ type SideQuestionView = {
   largestContext?: SideQuestionContextSource;
 };
 
-const [sideQuestionView, setSideQuestionView] = createSignal<SideQuestionView | null>(null);
+// The chat shell closes it from cleanup when it unmounts.
+const [sideQuestionView, setSideQuestionView] = createSignal<SideQuestionView | null>(null, {
+  ownedWrite: true,
+});
 export { sideQuestionView };
 
 export function sideQuestionPromptUnavailableReason(text: string): string | null {

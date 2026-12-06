@@ -1,4 +1,4 @@
-import { Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
+import { Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from 'solid-js';
 import { type JSX, dynamic, Portal } from '@solidjs/web';
 
 import { client } from '../../lib/client';
@@ -407,17 +407,22 @@ export function RalphForm() {
         <div class={`ralph-form-overlay ralph-form-overlay-pane-${desktopSessionPaneSide()}`}>
           <div
             ref={(() => {
-              let release: (() => void) | undefined;
-              onCleanup(() => release?.());
-              return (element: HTMLDivElement) => {
+              let element: HTMLDivElement | undefined;
+              // Restoring focus on release can run focus handlers that write state, which a
+              // settled cleanup may do and an onCleanup may not.
+              onSettled(() => {
+                if (!element) return;
                 const background = document.querySelector<HTMLElement>('.interactive-session');
                 const backgroundWasInert = background?.hasAttribute('inert') ?? false;
                 const releaseFocusTrap = trapModalFocus(element);
                 background?.setAttribute('inert', '');
-                release = () => {
+                return () => {
                   if (background && !backgroundWasInert) background.removeAttribute('inert');
                   releaseFocusTrap();
                 };
+              });
+              return (target: HTMLDivElement) => {
+                element = target;
               };
             })()}
             class="ralph-form-card"

@@ -1,7 +1,8 @@
 import { createSignal } from 'solid-js';
 
 const expandedOwners = new Map<symbol, (() => void) | undefined>();
-const [expandedOwnerCount, setExpandedOwnerCount] = createSignal(0);
+// Owners deregister from cleanup when they unmount.
+const [expandedOwnerCount, setExpandedOwnerCount] = createSignal(0, { ownedWrite: true });
 
 export function hasExpandedDiffOverlay() {
   return expandedOwnerCount() > 0;

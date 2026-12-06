@@ -3,8 +3,9 @@ import { createSignal } from 'solid-js';
 /** Asks the chat shell to show a session tree's subagents, or the child when no list exists. */
 type SubagentSessionsRequest = { rootSessionID: string; childSessionID?: string };
 
+// The chat shell clears it from cleanup when it unmounts.
 const [subagentSessionsRequest, setSubagentSessionsRequest] =
-  createSignal<SubagentSessionsRequest | null>(null);
+  createSignal<SubagentSessionsRequest | null>(null, { ownedWrite: true });
 
 export { subagentSessionsRequest };
 

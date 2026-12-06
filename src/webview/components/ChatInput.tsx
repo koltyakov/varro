@@ -1097,7 +1097,8 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
     restoreQueuedEditCurrentDocument = null;
     if (restore) untrack(restore);
   };
-  onCleanup(restoreCurrentDocumentAfterQueuedEdit);
+  // A settled cleanup may write app state on unmount; an onCleanup write is an owned write.
+  onSettled(() => restoreCurrentDocumentAfterQueuedEdit);
   createEffect(queuedMessageEdit, (edit) => {
     if (!edit) restoreCurrentDocumentAfterQueuedEdit();
   });
@@ -1176,7 +1177,8 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
   );
 
   const [isFocused, setIsFocused] = createSignal(false);
-  const [dictationRequested, setDictationRequested] = createSignal(false);
+  // The dictation button reports deactivation from cleanup when it unmounts.
+  const [dictationRequested, setDictationRequested] = createSignal(false, { ownedWrite: true });
   const [promptComposing, setPromptComposing] = createSignal(false);
   const [composerSelectionCollapsed, setComposerSelectionCollapsed] = createSignal(true);
   const [historyIndex, setHistoryIndex] = createSignal<number | null>(null);
@@ -1239,9 +1241,12 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
   const [problemsError, setProblemsError] = createSignal<string | null>(null);
   let problemsRequest: AbortController | undefined;
   onCleanup(() => problemsRequest?.abort());
-  const clearPendingTableAttachments = () => {
+  const cancelPendingTableAttachments = () => {
     for (const request of pendingTableAttachments.values()) clearTimeout(request.timer);
     pendingTableAttachments.clear();
+  };
+  const clearPendingTableAttachments = () => {
+    cancelPendingTableAttachments();
     setPendingTableCount(0);
   };
   createEffect(
@@ -1275,7 +1280,7 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
     pasteTransactionsByEvent.clear();
     pendingImageStores.clear();
     pendingImageLoads.clear();
-    clearPendingTableAttachments();
+    cancelPendingTableAttachments();
     pendingPasteImageBytes = 0;
   });
   const [completionIndex, setCompletionIndex] = createSignal(0);
@@ -1381,7 +1386,12 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
     },
     { defer: true }
   );
-  onCleanup(() => clearSendAnimation?.());
+  onCleanup(() => {
+    // Detach first so teardown removes the overlay without writing the disposed animation state.
+    const clear = clearSendAnimation;
+    clearSendAnimation = undefined;
+    clear?.();
+  });
 
   function holdComposerHeightUntilMessageAppend(sessionId: string | null) {
     if (!inputFrameRef) return;
@@ -1452,7 +1462,11 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
     },
     { defer: true }
   );
-  onCleanup(() => releaseHeldComposerHeight());
+  // The held height is disposed with the composer; only its collapse frame outlives it.
+  onCleanup(() => {
+    cancelAnimationFrame(composerCollapseFrame);
+    composerCollapseFrame = 0;
+  });
 
   createEffect(
     () => {
@@ -7192,11 +7206,15 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
 
   const showComposerSessionRows = () =>
     !props.newSession && !hasExpandedDiffOverlay() && !composerEditingMessage();
+  // The goal row clears its status from cleanup when it unmounts.
   const [composerGoalStatus, setComposerGoalStatus] = createSignal<SessionGoal['status'] | null>(
-    null
+    null,
+    { ownedWrite: true }
   );
+  // The changed-files list clears its summary from cleanup when it unmounts.
   const [changedFilesSummary, setChangedFilesSummary] = createSignal<ChangedFilesSummary | null>(
-    null
+    null,
+    { ownedWrite: true }
   );
   const visibleQueuedItems = createMemo(() =>
     queuedForSession().filter((item) => !steeringQueuedMessageIds().has(item.id))

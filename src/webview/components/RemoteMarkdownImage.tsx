@@ -43,12 +43,15 @@ export function RemoteMarkdownImage(props: {
   let element: HTMLSpanElement | undefined;
   let controller: AbortController | undefined;
   let automaticRequest = false;
-  const cancel = () => {
+  const abortRequest = () => {
     controller?.abort();
     controller = undefined;
+  };
+  const cancel = () => {
+    abortRequest();
     setLoading(false);
   };
-  onCleanup(cancel);
+  onCleanup(abortRequest);
   createEffect(
     () => state.remoteImages,
     (mode) => {

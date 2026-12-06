@@ -2,8 +2,9 @@ import { createSignal } from 'solid-js';
 
 type BackgroundProcessView = { sessionID: string; directory?: string; processID?: string };
 
+// The chat shell closes it from cleanup when it unmounts.
 const [backgroundProcessView, setBackgroundProcessView] =
-  createSignal<BackgroundProcessView | null>(null);
+  createSignal<BackgroundProcessView | null>(null, { ownedWrite: true });
 
 export { backgroundProcessView };
 

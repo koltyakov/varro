@@ -3,7 +3,7 @@ import { snapshot } from 'solid-js';
 import type { ExtensionMessage, WebviewMessage } from '../../shared/protocol';
 import type { FileReference } from '../../shared/file-reference';
 import { parseExtensionMessage } from '../../shared/extension-message';
-import { isString, type UnknownRecord, isObject } from './runtime-values';
+import { isString, type UnknownRecord, isObject, isRecord } from './runtime-values';
 
 type MessageHandler = (msg: ExtensionMessage) => void;
 type SendResult = { sent: boolean; error?: unknown };
@@ -134,13 +134,75 @@ export function postMessage(msg: WebviewMessage): boolean {
   return sendToExtension(msg).sent;
 }
 
+/** Plain message containers already visited, mapped to their store-free replacements. */
+type StoreValueCopies = Map<object, unknown>;
+
+function isPlainContainer<T extends object>(value: T): boolean {
+  if (Array.isArray(value)) return true;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+// `snapshot` unwraps only a store proxy passed to it directly, so messages that wrap store values
+// in plain objects or arrays need each nested proxy replaced. Unchanged containers are reused.
+function snapshotStoreValues<T>(value: T, seen: StoreValueCopies): T {
+  if (!isObject(value)) return value;
+  if (seen.has(value)) {
+    // SAFETY: seen maps each visited container to itself or its same-shaped replacement.
+    return seen.get(value) as T;
+  }
+  const plain = snapshot(value);
+  if (plain !== value || !isPlainContainer(value)) return plain;
+  // A cycle back to this container reuses it as is.
+  seen.set(value, value);
+  const copy = Array.isArray(value)
+    ? snapshotArrayItems(value, seen)
+    : isRecord(value)
+      ? snapshotRecordFields(value, seen)
+      : undefined;
+  if (!copy) return value;
+  seen.set(value, copy);
+  // SAFETY: the copy differs from the original only where store proxies became plain snapshots.
+  return copy as T;
+}
+
+function snapshotArrayItems<Item>(
+  items: readonly Item[],
+  seen: StoreValueCopies
+): Item[] | undefined {
+  let copy: Item[] | undefined;
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index]!;
+    const next = snapshotStoreValues(item, seen);
+    if (next === item) continue;
+    copy ??= items.slice();
+    copy[index] = next;
+  }
+  return copy;
+}
+
+function snapshotRecordFields(
+  record: UnknownRecord,
+  seen: StoreValueCopies
+): UnknownRecord | undefined {
+  let copy: UnknownRecord | undefined;
+  for (const key of Object.keys(record)) {
+    const field = record[key];
+    const next = snapshotStoreValues(field, seen);
+    if (next === field) continue;
+    copy ??= { ...record };
+    copy[key] = next;
+  }
+  return copy;
+}
+
 function sendToExtension(msg: WebviewMessage): SendResult {
   if (disposed) return { sent: false };
   const send = getHostExtension()?.services?.send ?? bridgeWindow.__sendToExtension;
   if (!send) return { sent: false };
   try {
     // Solid store proxies cannot cross the host's structured-clone boundary.
-    send(snapshot(msg));
+    send(snapshotStoreValues(msg, new Map()));
     return { sent: true };
   } catch (error) {
     return { sent: false, error };

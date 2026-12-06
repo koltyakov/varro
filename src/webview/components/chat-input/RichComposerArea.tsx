@@ -234,12 +234,15 @@ export function RichComposerArea(props: {
     setChipMenu({ chipId, x: event.clientX, y: event.clientY });
   }
 
-  const hidePreview = () => {
+  const releaseComposerDismiss = () => {
     unregisterComposerDismiss?.();
     unregisterComposerDismiss = undefined;
+  };
+  const hidePreview = () => {
+    releaseComposerDismiss();
     setPreview(null);
   };
-  onCleanup(hidePreview);
+  onCleanup(releaseComposerDismiss);
 
   createEffect(
     () => {

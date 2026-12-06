@@ -16,6 +16,8 @@ const settled = new Map<
   string,
   { expiresAt: number; outcome: 'found' | 'missing' | 'unavailable' }
 >();
+// Insertion order of cached metadata. Store key order can keep a removed id's old slot when re-added.
+const lookupOrder = new Set<string>();
 const waiting: Array<() => void> = [];
 let active = 0;
 let scope = '';
@@ -40,6 +42,7 @@ function syncLookupScope(nextScope: string | null) {
   generation += 1;
   pending.clear();
   settled.clear();
+  lookupOrder.clear();
   setState((draft) => reconcileStoreField(draft, 'sessionLookups', {}));
 }
 
@@ -98,10 +101,13 @@ function lookupSessionReferenceInScope(
       if (!isCurrent()) return null;
       const session = await client.varro.session.reference(id);
       if (!isCurrent()) return null;
+      lookupOrder.add(id);
+      const evicted =
+        lookupOrder.size > CACHE_LIMIT ? lookupOrder.values().next().value : undefined;
+      if (evicted !== undefined) lookupOrder.delete(evicted);
       setState((draft) => {
         draft.sessionLookups[id] = session;
-        const ids = Object.keys(draft.sessionLookups);
-        if (ids.length > CACHE_LIMIT) delete draft.sessionLookups[ids[0]!];
+        if (evicted !== undefined) delete draft.sessionLookups[evicted];
       });
       outcome = 'found';
       return session;
@@ -113,6 +119,7 @@ function lookupSessionReferenceInScope(
         !isMissingWorkspaceDirectoryMessage(error.message)
       ) {
         outcome = 'missing';
+        lookupOrder.delete(id);
         setState(
           storePath('sessionLookups', (lookups) => {
             delete lookups[id];

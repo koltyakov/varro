@@ -48,13 +48,18 @@ export function Tooltip(props: {
   let unregisterComposerDismiss: (() => void) | undefined;
   let panelResizeObserver: ResizeObserver | undefined;
 
-  const hide = () => {
+  // Teardown only releases resources: its state is disposed with the tooltip.
+  const releaseResources = () => {
     if (showTimer) clearTimeout(showTimer);
     showTimer = undefined;
     unregisterComposerDismiss?.();
     unregisterComposerDismiss = undefined;
     panelResizeObserver?.disconnect();
     panelResizeObserver = undefined;
+  };
+
+  const hide = () => {
+    releaseResources();
     setVisible(false);
     setPosition(null);
   };
@@ -223,7 +228,7 @@ export function Tooltip(props: {
     };
   });
 
-  onCleanup(hide);
+  onCleanup(releaseResources);
 
   return (
     <>
