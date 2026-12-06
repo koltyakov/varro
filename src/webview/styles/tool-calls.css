@@ -1277,6 +1277,7 @@ kbd {
 
 .chat-tool-invocation-part.tool-invocation-task .tool-invocation-title {
   font-weight: 400;
+  line-height: 16px;
 }
 
 .chat-tool-invocation-part:not(:last-child) {
@@ -1412,15 +1413,16 @@ kbd {
 
 /* Inline inside the title, so the title's ellipsis truncates title and agent together. */
 .chat-tool-invocation-part .tool-invocation-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  /* Fill the title's line box instead of aligning to the larger font's x-height. */
+  height: 1lh;
+  vertical-align: top;
   margin-left: 6px;
   font-size: 11px;
   color: var(--color-vscode-muted);
   opacity: 0.8;
-}
-
-.chat-tool-invocation-part .tool-invocation-agent-icon {
-  margin-right: 3px;
-  vertical-align: -2px;
 }
 
 .chat-tool-invocation-part .shimmer-progress {

@@ -1055,7 +1055,8 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
 
 .permission-prompt-actions {
   display: grid;
-  grid-template-columns: repeat(3, 112px);
+  grid-auto-flow: column;
+  grid-auto-columns: 112px;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
@@ -1201,7 +1202,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
 
 @media (max-width: 420px) {
   .permission-prompt-actions {
-    grid-template-columns: repeat(3, 84px);
+    grid-auto-columns: 84px;
   }
 
   .permission-action-label-full {
@@ -1217,7 +1218,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
   .permission-prompt-actions {
     padding-right: 6px;
     padding-left: 6px;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-columns: minmax(0, 1fr);
     justify-content: stretch;
   }
 }
