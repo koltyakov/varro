@@ -2,13 +2,16 @@
 import { expect, test } from '@playwright/test';
 import type { WebviewMessage } from '../../src/shared/protocol';
 
+import { postWebviewMessage } from './helpers';
 import { appendDeltaToRapidStreaming } from './scroll-helpers';
 
 test('shows usage-limit retry state and lets the user switch models', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=usage-limit');
 
   await expect(page.getByText('Usage limit reached', { exact: true })).toBeVisible();
-  await expect(page.locator('.chat-usage-limit-meta')).toContainText(/retrying (in \d+:\d{2}|now) · attempt 2/);
+  await expect(page.locator('.chat-usage-limit-meta')).toContainText(
+    /retrying (in \d+:\d{2}|now) · attempt 2/
+  );
   await expect(page.getByRole('button', { name: 'Continue', exact: true })).toHaveCount(0);
   await expect(page.locator('.chat-usage-limit-message')).toContainText('429 usage limit reached');
   await expect(page.locator('.toolbar-limit-chip')).toContainText('0%');
@@ -86,6 +89,24 @@ test('opens manage models from the picker and filters the model catalog', async 
   await expect(page.getByText('OpenAI', { exact: true })).toBeVisible();
   await expect(page.getByText('GPT-4.1', { exact: true })).toBeVisible();
   await expect(page.getByText('GitHub Copilot', { exact: true })).toHaveCount(0);
+});
+
+test('uses the connected OpenCode version in the model assignment menu', async ({ page }) => {
+  await page.goto('/e2e/harness/index.html?scenario=blank');
+  await page.getByLabel('GitHub Copilot / GPT-5 mini').click();
+  await page.getByRole('button', { name: 'Manage models', exact: true }).click();
+  const row = page.locator('.models-model-row').filter({ hasText: 'GPT-4.1' }).first();
+  await row.click({ button: 'right' });
+  const small = page.getByRole('button', { name: 'Use as small model', exact: true });
+  const title = page.getByRole('button', { name: 'Use for session titles', exact: true });
+  for (const apiVersion of [1, 2, 1] as const) {
+    await postWebviewMessage(page, {
+      type: 'server/status',
+      payload: { state: 'running', url: 'mock://opencode', apiVersion },
+    });
+    await expect(apiVersion === 1 ? small : title).toBeVisible();
+    await expect(apiVersion === 1 ? title : small).toHaveCount(0);
+  }
 });
 
 test('returns to the same draft when the Models module cannot load', async ({ page }, testInfo) => {
@@ -226,6 +247,21 @@ test('refreshes global vision tags and offers the same vision menu without a pro
   await expect(
     page.getByRole('button', { name: 'Use for vision agent', exact: true })
   ).toBeDisabled();
+  const smallColor = await page
+    .getByLabel('Small model', { exact: true })
+    .evaluate((chip) => getComputedStyle(chip).color);
+  await postWebviewMessage(page, {
+    type: 'server/status',
+    payload: { state: 'running', url: 'mock://opencode', apiVersion: 2 },
+  });
+  await expect(page.getByLabel('Agent model: title', { exact: true })).toHaveCSS(
+    'color',
+    smallColor
+  );
+  await expect(page.getByLabel('Agent model: vision', { exact: true })).not.toHaveCSS(
+    'color',
+    smallColor
+  );
 });
 
 test('keeps a running chat out of the model dialog backdrop', async ({ page }) => {

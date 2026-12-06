@@ -10550,7 +10550,7 @@ describe('RestProxy handleRequest', () => {
         raw = new TextDecoder().decode(encoded);
       }
     );
-    const { proxy } = createProxy();
+    const { proxy } = createProxy({ server: { ...createCallbacks().server, apiVersion: 2 } });
     await proxy.handleRequest(
       makePayload(405, 'POST', '/varro/opencode-config/model-routing', {
         target: 'agent',
@@ -10575,6 +10575,79 @@ describe('RestProxy handleRequest', () => {
     expect(JSON.parse(raw).agent).toBeUndefined();
     expect(JSON.parse(raw).small_model).toBeUndefined();
   });
+
+  it.each([
+    {
+      version: 1,
+      config: { small_model: 'p/small', agents: { title: { model: 'p/title' } } },
+      old: 'small',
+      assigned: { small_model: 'p/new', agents: { title: { model: 'p/title' } } },
+      cleared: { agents: { title: { model: 'p/title' } } },
+    },
+    {
+      version: 2,
+      config: { small_model: 'p/small', agents: { title: { model: 'p/title' } } },
+      old: 'title',
+      assigned: { small_model: 'p/small', agents: { title: { model: 'p/new' } } },
+      cleared: { small_model: 'p/small', agents: { title: {} } },
+    },
+    {
+      version: 2,
+      config: { small_model: 'p/small' },
+      old: 'small',
+      assigned: { small_model: 'p/new' },
+      cleared: {},
+    },
+    {
+      version: 2,
+      config: { agent: { title: { model: 'p/title', prompt: 'Keep' } } },
+      old: 'title',
+      assigned: { agent: { title: { model: 'p/new', prompt: 'Keep' } } },
+      cleared: { agent: { title: { prompt: 'Keep' } } },
+    },
+    {
+      version: 2,
+      config: {},
+      old: null,
+      assigned: { agents: { title: { model: 'p/new' } } },
+      cleared: {},
+    },
+  ] as const)(
+    'reads, assigns, and clears the model on V$version with $config',
+    async ({ version, config, old, assigned, cleared }) => {
+      const schema = { $schema: 'https://opencode.ai/config.json' };
+      let raw = JSON.stringify({ ...schema, ...config });
+      mocks.vscode.workspace.fs.readFile.mockImplementation(async (uri: { fsPath: string }) => {
+        if (uri.fsPath !== '/repo/opencode.json') throw { code: 'FileNotFound' };
+        return new TextEncoder().encode(raw);
+      });
+      mocks.vscode.workspace.fs.stat.mockResolvedValue({ mtime: 1, size: 3, type: 0, ctime: 1 });
+      mocks.vscode.workspace.fs.writeFile.mockImplementation(async (_uri, bytes) => {
+        raw = new TextDecoder().decode(bytes);
+      });
+      const { proxy, callbacks } = createProxy({
+        server: { ...createCallbacks().server, apiVersion: version },
+      });
+      await proxy.handleRequest(makePayload(405, 'GET', '/varro/opencode-config'));
+      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+        id: 405,
+        data: expect.objectContaining({ smallModel: old && { providerID: 'p', modelID: old } }),
+      });
+      const body = { target: 'small_model', providerID: 'p', modelID: 'new' };
+      await proxy.handleRequest(
+        makePayload(406, 'POST', '/varro/opencode-config/model-routing', body)
+      );
+      expect(JSON.parse(raw)).toEqual({ ...schema, ...assigned });
+      await proxy.handleRequest(
+        makePayload(407, 'POST', '/varro/opencode-config/model-routing', { ...body, unset: true })
+      );
+      expect(JSON.parse(raw)).toEqual({ ...schema, ...cleared });
+      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+        id: 407,
+        data: expect.objectContaining({ smallModel: null, agentModels: {} }),
+      });
+    }
+  );
 
   it.each([
     {

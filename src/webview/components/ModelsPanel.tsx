@@ -102,7 +102,7 @@ type ModelRenameState = {
   displayName: string;
 };
 type ModelRouteTag = {
-  kind: 'agent' | 'small' | 'approve' | 'commit' | 'review' | 'complete' | 'followups';
+  kind: 'agent' | 'small' | 'title' | 'approve' | 'commit' | 'review' | 'complete' | 'followups';
   text: string;
   label: string;
   change?: 'old' | 'new' | 'removed' | 'overridden';
@@ -114,12 +114,16 @@ const MODEL_CATALOG_RESULT_LIMIT = 50;
 const PROVIDER_DRAG_TYPE = 'application/x-varro-provider';
 const MODEL_DRAG_TYPE = 'application/x-varro-model';
 
+function usesTitleModel() {
+  return state.serverStatus.state === 'running' && state.serverStatus.apiVersion === 2;
+}
+
 function routableAgentNames() {
   const names = state.allAgents
     .filter((agent) => !agent.hidden && (agent.mode === 'subagent' || agent.mode === 'all'))
     .map((agent) => agent.name);
   if (!names.includes(VISION_AGENT_NAME)) names.push(VISION_AGENT_NAME);
-  return names;
+  return usesTitleModel() ? names.filter((name) => name !== 'title') : names;
 }
 
 function shouldSortProviderLast(provider: ModelProvider, models: readonly ProviderModel[]) {
@@ -168,6 +172,13 @@ export function ModelsPanel() {
     'Checking direct completion API support...'
   );
   const [previousRouting, setPreviousRouting] = createSignal<OpenCodeModelRouting | null>(null);
+  const displayedRouting = createMemo(() => modelListRouting(routing()));
+  const previousDisplayedRouting = createMemo(() => {
+    const previous = previousRouting();
+    return previous && modelListRouting(previous);
+  });
+  const titleOrSmallModel = () =>
+    usesTitleModel() ? displayedRouting().agentModels.title : routing().smallModel;
   const [contextMenu, setContextMenu] = createSignal<ModelContextMenuState | null>(null);
   const [providerContextMenu, setProviderContextMenu] =
     createSignal<ProviderContextMenuState | null>(null);
@@ -951,9 +962,11 @@ export function ModelsPanel() {
                       visionDelegationAvailable={visionDelegationAvailable()}
                       reconnectRequired={providerRequiresReconnection(providerID)}
                       forceExpanded={normalizedQuery().length > 0}
-                      routing={routing()}
+                      routing={displayedRouting()}
                       jevHandlesAutoApprove={jevHandlesAutoApprove()}
-                      previousRouting={state.providerRefreshPending ? previousRouting() : null}
+                      previousRouting={
+                        state.providerRefreshPending ? previousDisplayedRouting() : null
+                      }
                       reorderable={!normalizedQuery() && activeProviderIDs().includes(providerID)}
                       modelsReorderable={!normalizedQuery()}
                       dragging={draggedProviderID() === providerID}
@@ -1057,16 +1070,18 @@ export function ModelsPanel() {
                     target: 'small_model',
                     providerID: menu.providerID,
                     modelID: menu.modelID,
-                    unset: isModelRoute(routing().smallModel, menu.providerID, menu.modelID)
+                    unset: isModelRoute(titleOrSmallModel(), menu.providerID, menu.modelID)
                       ? true
                       : undefined,
                   })
                 }
               >
-                {isModelRoute(routing().smallModel, menu.providerID, menu.modelID)
-                  ? "Don't use as "
-                  : 'Use as '}
-                <strong>small</strong> model
+                {isModelRoute(titleOrSmallModel(), menu.providerID, menu.modelID)
+                  ? "Don't use"
+                  : 'Use'}
+                {usesTitleModel() ? ' for ' : ' as '}
+                <strong>{usesTitleModel() ? 'session titles' : 'small'}</strong>
+                {usesTitleModel() ? '' : ' model'}
               </button>
               <button
                 type="button"
@@ -1160,7 +1175,7 @@ export function ModelsPanel() {
                     isModelRoute(
                       agentName === VISION_AGENT_NAME && routing().globalVisionModel !== undefined
                         ? routing().globalVisionModel
-                        : routing().agentModels[agentName],
+                        : displayedRouting().agentModels[agentName],
                       menu.providerID,
                       menu.modelID
                     );
@@ -2303,12 +2318,13 @@ function getModelRouteTags(
     ...Object.keys(previousRouting?.agentModels ?? {}),
   ]);
   for (const agentName of agentNames) {
+    const kind = agentName === 'title' ? 'title' : 'agent';
     const route = routing.agentModels[agentName];
     const previousRoute = previousRouting?.agentModels[agentName];
     if (previousRouting && !areModelRoutesEqual(previousRoute, route)) {
       if (isModelRoute(previousRoute, providerID, modelID)) {
         tags.push({
-          kind: 'agent',
+          kind,
           text: agentName,
           label: route
             ? `Agent model: ${agentName} (old)`
@@ -2318,14 +2334,14 @@ function getModelRouteTags(
       }
       if (isModelRoute(route, providerID, modelID)) {
         tags.push({
-          kind: 'agent',
+          kind,
           text: agentName,
           label: `Agent model: ${agentName} (new)`,
           change: 'new',
         });
       }
     } else if (isModelRoute(route, providerID, modelID)) {
-      tags.push({ kind: 'agent', text: agentName, label: `Agent model: ${agentName}` });
+      tags.push({ kind, text: agentName, label: `Agent model: ${agentName}` });
     }
   }
 
@@ -2390,6 +2406,15 @@ function ModelRouteBadge(props: { tag: ModelRouteTag }) {
   );
 }
 
+function modelListRouting(routing: OpenCodeModelRouting): OpenCodeModelRouting {
+  if (!usesTitleModel() || !routing.smallModel) return routing;
+  return {
+    ...routing,
+    smallModel: null,
+    agentModels: { title: routing.smallModel, ...routing.agentModels },
+  };
+}
+
 function createEmptyRouting(): OpenCodeModelRouting {
   return {
     smallModel: null,
@@ -2414,9 +2439,8 @@ function normalizeModelRouting<T>(value: T): OpenCodeModelRouting {
   const promptCompletionModel = parseModelRoute(record.promptCompletionModel);
   const followupModel = parseModelRoute(record.followupModel);
   const agentModels: OpenCodeModelRouting['agentModels'] = {};
-  const rawAgents = asRecord(record.agent);
-
-  if (rawAgents) {
+  for (const rawAgents of [asRecord(record.agent), asRecord(record.agents)]) {
+    if (!rawAgents) continue;
     for (const [agentName, rawAgent] of Object.entries(rawAgents)) {
       const route = parseModelRoute(asRecord(rawAgent)?.model);
       if (route) agentModels[agentName] = route;

@@ -1527,7 +1527,8 @@
   pointer-events: none;
 }
 
-.models-route-tag-small {
+.models-route-tag-small,
+.models-route-tag-title {
   --models-route-color: var(--vscode-charts-blue, #75beff);
 }
 

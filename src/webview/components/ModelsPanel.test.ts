@@ -343,6 +343,7 @@ beforeEach(() => {
   applyState(storePath('providersLoaded', true));
   applyState(storePath('providersRefreshing', false));
   applyState(storePath('providerRefreshPending', false));
+  applyState(storePath('serverStatus', { state: 'stopped' }));
   applyState(storePath('sessions', []));
   applyState(storePath('sessionStatus', {}));
   applyState(
@@ -2123,6 +2124,9 @@ describe('ModelsPanel', () => {
   });
 
   it('labels old and new queued small-model assignments in the model list', async () => {
+    applyState(
+      storePath('serverStatus', { state: 'running', url: 'mock://opencode', apiVersion: 1 })
+    );
     applyState(storePath('sessions', [session('session-1')]));
     applyState(storePath('sessionStatus', { 'session-1': { type: 'busy' } }));
     clientMocks.saveModelRouting.mockImplementation(async () => {
@@ -2147,6 +2151,7 @@ describe('ModelsPanel', () => {
     const assignButton = Array.from(
       document.querySelectorAll<HTMLButtonElement>('.models-context-menu-item')
     ).find((item) => item.textContent === 'Use as small model');
+    expect(findButton(document, 'Use for session titles')).toBeUndefined();
     click(assignButton);
     await Promise.resolve();
     flushSolid();
@@ -2213,7 +2218,43 @@ describe('ModelsPanel', () => {
     );
   });
 
+  it('shows one title assignment when V2 replaces a legacy small model', async () => {
+    applyState(
+      storePath('serverStatus', { state: 'running', url: 'mock://opencode', apiVersion: 2 })
+    );
+    const next = { providerID: 'openai', modelID: 'gpt-5' };
+    clientMocks.saveModelRouting.mockImplementation(async () => {
+      setState(storePath('providerRefreshPending', true));
+      return { smallModel: next, agentModels: { title: next } };
+    });
+    renderPanel();
+    await Promise.resolve();
+    flushSolid();
+
+    const row = Array.from(
+      container?.querySelectorAll<HTMLElement>('.models-model-row') ?? []
+    ).find((item) => item.querySelector('.models-model-name')?.textContent === 'GPT-5');
+    openContextMenu(row);
+    expect(findButton(document, 'Use as small model')).toBeUndefined();
+    click(findButton(document, 'Use for session titles'));
+    await vi.waitFor(() => {
+      flushSolid();
+      expect(container?.querySelector('[aria-label="Agent model: title (old)"]')?.textContent).toBe(
+        'titleold'
+      );
+      expect(container?.querySelector('[aria-label="Agent model: title (new)"]')?.textContent).toBe(
+        'titlenew'
+      );
+      expect(container?.querySelector('.models-route-tag-small')).toBeNull();
+    });
+    applyState(storePath('providerRefreshPending', false));
+    expect(container?.querySelectorAll('[aria-label="Agent model: title"]')).toHaveLength(1);
+  });
+
   it('strikes through a queued assignment removal instead of labeling it old', async () => {
+    applyState(
+      storePath('serverStatus', { state: 'running', url: 'mock://opencode', apiVersion: 1 })
+    );
     applyState(storePath('sessions', [session('session-1')]));
     applyState(storePath('sessionStatus', { 'session-1': { type: 'busy' } }));
     clientMocks.saveModelRouting.mockImplementation(async () => {
@@ -2805,8 +2846,8 @@ describe('ModelsPanel', () => {
   });
 
   it.each([
-    ['small_model', 'Use as small model', false, undefined],
-    ['small_model', "Don't use as small model", true, undefined],
+    ['small_model', 'Use for session titles', false, undefined],
+    ['small_model', "Don't use for session titles", true, undefined],
     ['commit_message', 'Use for commit messages', false, undefined],
     ['commit_message', "Don't use for commit messages", true, undefined],
     ['followups', 'Use for follow-ups', false, undefined],

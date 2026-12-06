@@ -144,15 +144,42 @@ export class OpenCodeConfigService {
     return { workspacePath, files, config, target };
   }
 
-  private normalizeOpenCodeModelRouting(config: Record<string, unknown>): OpenCodeModelRouting {
-    const smallModel = parseModelRoute(
-      asRecord(asRecord(config.agents)?.title)?.model ?? config.small_model
+  private configuredSmallModel(config: Record<string, unknown>) {
+    if (this.callbacks.server.apiVersion === 2) {
+      const native = asRecord(asRecord(config.agents)?.title);
+      if (native) return { key: 'agents' as const, value: native.model };
+      const legacy = asRecord(asRecord(config.agent)?.title);
+      if (legacy?.model !== undefined) return { key: 'agent' as const, value: legacy.model };
+    }
+    if (config.small_model !== undefined)
+      return { key: 'small_model' as const, value: config.small_model };
+    return undefined;
+  }
+
+  private smallModelWriteKey(local: Record<string, unknown>, merged: Record<string, unknown>) {
+    if (this.callbacks.server.apiVersion !== 2) return 'small_model';
+    const existing = this.configuredSmallModel(local);
+    if (existing) return existing.key;
+    if (local.agents !== undefined) return 'agents';
+    if (local.agent !== undefined) return 'small_model';
+    return (
+      this.configuredSmallModel(merged)?.key ??
+      (merged.agents === undefined && merged.agent !== undefined ? 'small_model' : 'agents')
     );
+  }
+
+  private normalizeOpenCodeModelRouting(config: Record<string, unknown>): OpenCodeModelRouting {
+    const smallModel = parseModelRoute(this.configuredSmallModel(config)?.value);
     const agentModels: Record<string, { providerID: string; modelID: string }> = {};
     const agents = mergeOpenCodeConfig(asRecord(config.agent) ?? {}, asRecord(config.agents) ?? {});
 
     for (const [name, value] of Object.entries(agents)) {
-      const agentConfig = asRecord(value);
+      const agentConfig =
+        name === 'title'
+          ? ((this.callbacks.server.apiVersion === 2
+              ? asRecord(asRecord(config.agents)?.title)
+              : undefined) ?? asRecord(asRecord(config.agent)?.title))
+          : asRecord(value);
       const route = parseModelRoute(agentConfig?.model);
       if (route) {
         agentModels[name] = route;
@@ -496,13 +523,13 @@ export class OpenCodeConfigService {
     let globalVisionModel: OpenCodeModelRouting['globalVisionModel'] = null;
     for (const { path, config } of files) {
       const next = this.normalizeOpenCodeModelRouting(config);
-      if (
-        config.small_model !== undefined ||
-        asRecord(asRecord(config.agents)?.title)?.model !== undefined
-      ) {
-        routing.smallModel = next.smallModel;
-      }
       Object.assign(routing.agentModels, next.agentModels);
+      if (this.configuredSmallModel(config)?.value !== undefined) {
+        routing.smallModel = next.smallModel;
+        // A project small_model can override an inherited V2 title agent.
+        if (this.callbacks.server.apiVersion === 2 && !next.agentModels.title)
+          delete routing.agentModels.title;
+      }
       if (globalPaths.includes(path) && next.agentModels.vision) {
         globalVisionModel = next.agentModels.vision;
       }
@@ -679,32 +706,33 @@ export class OpenCodeConfigService {
         }
 
         const modelRef = `${request.providerID}/${request.modelID}`;
-        const nativeAgent = asRecord(
-          asRecord(target.config.agents)?.[
-            request.target === 'small_model' ? 'title' : request.agentName || ''
-          ]
-        );
-        const agentKey = (
-          request.unset
-            ? parseModelRoute(nativeAgent?.model) !== null
-            : globalVision
-              ? nativeAgent !== undefined ||
-                (asRecord(asRecord(target.config.agent)?.vision) === undefined &&
-                  this.callbacks.server.apiVersion === 2)
-              : target.config.agents !== undefined ||
-                (target.config.agent === undefined && config.agents !== undefined)
-        )
-          ? 'agents'
-          : 'agent';
-        const nativeTitle = request.target === 'small_model' && agentKey === 'agents';
-        if (request.target === 'small_model' && !nativeTitle) {
+        const titleKey =
+          request.target === 'small_model'
+            ? this.smallModelWriteKey(target.config, config)
+            : undefined;
+        const nativeAgent = asRecord(asRecord(target.config.agents)?.[request.agentName || '']);
+        const agentKey =
+          titleKey ??
+          ((
+            request.unset
+              ? parseModelRoute(nativeAgent?.model) !== null
+              : globalVision
+                ? nativeAgent !== undefined ||
+                  (asRecord(asRecord(target.config.agent)?.vision) === undefined &&
+                    this.callbacks.server.apiVersion === 2)
+                : target.config.agents !== undefined ||
+                  (target.config.agent === undefined && config.agents !== undefined)
+          )
+            ? 'agents'
+            : 'agent');
+        if (agentKey === 'small_model') {
           nextRaw = applyJsoncChange(
             nextRaw,
             ['small_model'],
             request.unset ? undefined : modelRef
           );
         } else {
-          const agentName = nativeTitle ? 'title' : request.agentName;
+          const agentName = titleKey ? 'title' : request.agentName;
           if (!agentName) {
             throw new Error('Agent name is required');
           }
@@ -753,7 +781,12 @@ export class OpenCodeConfigService {
           if (request.unset) {
             let nextConfig = parseOpenCodeConfig(nextRaw, target.path);
             const agentConfig = asRecord(asRecord(nextConfig[agentKey])?.[agentName]);
-            if (agentConfig && Object.keys(agentConfig).length === 0) {
+            const masksLegacyTitle =
+              agentKey === 'agents' &&
+              agentName === 'title' &&
+              (nextConfig.small_model !== undefined ||
+                asRecord(asRecord(nextConfig.agent)?.title)?.model !== undefined);
+            if (agentConfig && Object.keys(agentConfig).length === 0 && !masksLegacyTitle) {
               nextRaw = applyJsoncChange(nextRaw, [agentKey, agentName], undefined);
               nextConfig = parseOpenCodeConfig(nextRaw, target.path);
               const agents = asRecord(nextConfig[agentKey]);
@@ -1505,9 +1538,7 @@ export class OpenCodeConfigService {
       candidates.toReversed().find((file) => {
         const route =
           request.target === 'small_model'
-            ? parseModelRoute(
-                asRecord(asRecord(file.config.agents)?.title)?.model ?? file.config.small_model
-              )
+            ? parseModelRoute(this.configuredSmallModel(file.config)?.value)
             : parseModelRoute(
                 asRecord(asRecord(file.config.agents)?.[request.agentName || ''])?.model ??
                   asRecord(asRecord(file.config.agent)?.[request.agentName || ''])?.model
