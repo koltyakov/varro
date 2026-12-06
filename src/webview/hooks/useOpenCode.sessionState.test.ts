@@ -228,6 +228,43 @@ describe('useOpenCode session state flows', () => {
     }
   });
 
+  it('reopens the loaded active chat in place and lands at its bottom immediately', async () => {
+    const bridge = captureBridgeHandler();
+    mockRuntimeBootstrap();
+    clientMocks.sessionGet.mockResolvedValue(session('session-1'));
+    clientMocks.sessionMessages.mockResolvedValue([userEntry('prompt')]);
+
+    const { stateModule, hookModule, dispose } = await loadAndMountUseOpenCode();
+    const requests: Array<{ targetMessageId?: string; immediate?: boolean }> = [];
+    const stopListening = stateModule.onBeforeMessageListScrollToBottom(
+      (targetMessageId, options) =>
+        requests.push({ targetMessageId, immediate: options?.immediate })
+    );
+
+    try {
+      await hookModule.selectSession('session-1');
+      flushSolid();
+      expect(stateModule.state.messages[0]?.info.id).toBe('prompt');
+      const loads = clientMocks.sessionMessages.mock.calls.length;
+      requests.length = 0;
+      stateModule.setShowSessionPicker(true);
+      flushSolid();
+
+      bridge.send({ type: 'command/open-session', payload: { sessionId: 'session-1' } });
+      flushSolid();
+
+      expect(stateModule.showSessionPicker()).toBe(false);
+      expect(stateModule.state.messagesLoading).toBe(false);
+      expect(stateModule.state.messages[0]?.info.id).toBe('prompt');
+      expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(loads);
+      expect(requests).toEqual([{ targetMessageId: undefined, immediate: true }]);
+    } finally {
+      stopListening();
+      dispose();
+      flushSolid();
+    }
+  });
+
   it('keeps a cross-root selection alive through its activation context update', async () => {
     const bridge = captureBridgeHandler();
     mockRuntimeBootstrap();

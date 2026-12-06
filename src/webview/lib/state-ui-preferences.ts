@@ -19,9 +19,17 @@ let loadingGeneration = 0;
 let activeLoadingGeneration: number | undefined;
 
 const beforeShowThinkingPreferenceChangeListeners = new Set<() => void>();
-const beforeMessageListScrollToBottomListeners = new Set<(targetMessageId?: string) => void>();
+export type MessageListScrollToBottomOptions = {
+  /** Lands on the settled bottom without easing layout corrections, like opening a chat. */
+  immediate?: boolean;
+};
+type MessageListScrollToBottomListener = (
+  targetMessageId?: string,
+  options?: MessageListScrollToBottomOptions
+) => void;
+const beforeMessageListScrollToBottomListeners = new Set<MessageListScrollToBottomListener>();
 
-export function onBeforeMessageListScrollToBottom(listener: (targetMessageId?: string) => void) {
+export function onBeforeMessageListScrollToBottom(listener: MessageListScrollToBottomListener) {
   beforeMessageListScrollToBottomListeners.add(listener);
   return () => beforeMessageListScrollToBottomListeners.delete(listener);
 }
@@ -90,8 +98,13 @@ export function requestSessionSearchFocus() {
   setSessionSearchFocusKey((value) => value + 1);
 }
 
-export function requestMessageListScrollToBottom(targetMessageId?: string) {
-  for (const listener of beforeMessageListScrollToBottomListeners) listener(targetMessageId);
+export function requestMessageListScrollToBottom(
+  targetMessageId?: string,
+  options?: MessageListScrollToBottomOptions
+) {
+  for (const listener of beforeMessageListScrollToBottomListeners) {
+    listener(targetMessageId, options);
+  }
   setMessageListScrollTargetMessageId(targetMessageId ?? null);
   setMessageListScrollRequestKey((value) => value + 1);
 }

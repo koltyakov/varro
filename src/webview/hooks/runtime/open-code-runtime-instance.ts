@@ -1607,6 +1607,13 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         },
         openSession: (sessionId, directory, preserveTranscript) => {
           uiStore.setShowSessionPicker(false);
+          if (!preserveTranscript && isLoadedActiveSession(sessionId, directory)) {
+            // Notifications reopen the chat already on screen. Like reselecting its list row, keep
+            // the live transcript instead of reloading it, and land on the latest content at once.
+            sessionStore.markSessionSeen(sessionId);
+            uiStore.requestMessageListScrollToBottom(undefined, { immediate: true });
+            return;
+          }
           void selectSession(sessionId, { directory, preserveTranscript });
         },
         abortSession: () => {
@@ -3368,6 +3375,17 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     clearDeletedSessionState,
     emptyRecycleBin: () => client.varro.recycleBin.empty(),
   });
+
+  function isLoadedActiveSession(id: string, directory?: string) {
+    const state = appStore.state;
+    return (
+      state.activeSessionId === id &&
+      !state.pendingSessionSelectionId &&
+      !state.messagesLoading &&
+      (!directory || isSameWorkspacePath(directory, currentWorkspacePath)) &&
+      state.messages.some((message) => message.info.sessionID === id)
+    );
+  }
 
   async function selectSession(id: string, options?: SessionSelectionOptions) {
     const draftGeneration = getNewChatDraftGeneration();
