@@ -1411,18 +1411,43 @@ kbd {
   color: var(--color-vscode-fg);
 }
 
-/* Inline inside the title, so the title's ellipsis truncates title and agent together. */
+/* The title becomes a one-line wrapping row. The badge's zero basis lets it stay on the
+   visible line whenever its min-width (icon, one letter, ellipsis) fits, then grow up to
+   its content and truncate the name. With less room it wraps onto the clipped second
+   line, hiding the icon instead of leaving it beside a bare ellipsis. */
+.chat-tool-invocation-part .tool-invocation-title.has-agent {
+  display: flex;
+  flex-wrap: wrap;
+  height: 1lh;
+}
+
+.chat-tool-invocation-part .tool-invocation-title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .chat-tool-invocation-part .tool-invocation-agent {
-  display: inline-flex;
+  display: flex;
+  flex: 1 1 0;
   align-items: center;
   gap: 3px;
+  /* Icon, gap, and room for one letter plus the ellipsis. */
+  min-width: calc(12px + 3px + 2em);
+  max-width: max-content;
   /* Fill the title's line box instead of aligning to the larger font's x-height. */
   height: 1lh;
-  vertical-align: top;
+  align-self: flex-start;
   margin-left: 6px;
   font-size: 11px;
   color: var(--color-vscode-muted);
   opacity: 0.8;
+}
+
+.chat-tool-invocation-part .tool-invocation-agent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .chat-tool-invocation-part .shimmer-progress {

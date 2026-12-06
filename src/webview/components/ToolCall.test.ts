@@ -1616,10 +1616,12 @@ describe('ToolCall', () => {
 
     renderToolCall(part);
 
-    // The badge sits inside the title so one ellipsis truncates both.
-    const badge = container?.querySelector<HTMLElement>(
-      '.tool-invocation-header .tool-invocation-title > .tool-invocation-agent'
+    // The badge wraps inside the title row so it hides whole when it does not fit.
+    const title = container?.querySelector<HTMLElement>(
+      '.tool-invocation-header .tool-invocation-title.has-agent'
     );
+    expect(title?.querySelector('.tool-invocation-title-text')?.textContent).toBe('Review changes');
+    const badge = title?.querySelector<HTMLElement>(':scope > .tool-invocation-agent');
     expect(badge?.textContent).toBe('code-reviewer');
     expect(badge?.title).toBe('Code-reviewer subagent');
     expect(

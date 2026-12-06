@@ -2387,10 +2387,14 @@ function GenericToolCall(props: {
             waiting={waitingForPermission()}
           />
           <span
-            class={`tool-invocation-title${statusClass() === 'tool-status-running' && !isTask() ? ' shimmer-progress' : ''}`}
+            class={`tool-invocation-title${taskAgentBadge() ? ' has-agent' : ''}${statusClass() === 'tool-status-running' && !isTask() ? ' shimmer-progress' : ''}`}
           >
-            {props.title}
-            {/* Inline in the title so both truncate as one run with a single ellipsis. */}
+            {/* The agent name truncates with its own ellipsis. When not even one letter
+                would fit, the badge wraps onto the title's clipped second line, so the icon
+                never shows alone and the title keeps its own ellipsis. */}
+            <Show when={taskAgentBadge()} fallback={props.title}>
+              <span class="tool-invocation-title-text">{props.title}</span>
+            </Show>
             <Show when={taskAgentBadge()}>
               {(badge) => (
                 <span class="tool-invocation-agent" title={taskAgentLabel()}>
@@ -2400,7 +2404,7 @@ function GenericToolCall(props: {
                     width={12}
                     height={12}
                   />
-                  {badge().name}
+                  <span class="tool-invocation-agent-name">{badge().name}</span>
                 </span>
               )}
             </Show>
