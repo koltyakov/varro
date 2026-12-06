@@ -24,11 +24,28 @@
   flex-wrap: wrap;
 }
 
+/* Dark Modern and 2026 Dark make secondary buttons transparent and outline them with
+   `button.border` / `button.secondaryBorder` instead. The theme fill is layered over a subtle
+   foreground tint, so the tint only shows through when the theme fill is transparent. */
 .followup-suggestions button,
 .followup-session-link {
   color: var(--color-vscode-button-secondary-fg);
-  background: var(--color-vscode-button-secondary-bg);
-  border: 1px solid var(--color-vscode-contrast-border);
+  background:
+    linear-gradient(
+      var(--color-vscode-button-secondary-bg),
+      var(--color-vscode-button-secondary-bg)
+    ),
+    color-mix(in srgb, var(--color-vscode-fg) 8%, transparent);
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(
+          --vscode-button-secondaryBorder,
+          var(--vscode-button-border, var(--color-vscode-contrast-border))
+        )
+        55%,
+      transparent
+    );
   border-radius: 5px;
   padding: 4px 8px;
   font: inherit;
@@ -37,7 +54,12 @@
 
 .followup-suggestions button:hover,
 .followup-session-link:hover {
-  background: var(--color-vscode-button-secondary-hover);
+  background:
+    linear-gradient(
+      var(--color-vscode-button-secondary-hover),
+      var(--color-vscode-button-secondary-hover)
+    ),
+    color-mix(in srgb, var(--color-vscode-fg) 12%, transparent);
 }
 .followup-suggestions button:focus-visible,
 .followup-session-link:focus-visible {
@@ -63,6 +85,7 @@
   padding: 0;
   color: var(--color-vscode-muted);
   background: transparent;
+  border-color: var(--color-vscode-contrast-border);
 }
 
 /* A translucent fill sits closer to the card surface than the other options: darker on dark
@@ -75,7 +98,8 @@
 .followup-suggestions .followup-all:hover:not(:disabled) {
   background: color-mix(in srgb, var(--color-vscode-button-secondary-hover) 75%, transparent);
 }
-body:is(.vscode-high-contrast, .vscode-high-contrast-light) .followup-suggestions .followup-all {
+body:is(.vscode-high-contrast, .vscode-high-contrast-light)
+  :is(.followup-suggestions button, .followup-session-link) {
   border-color: var(--color-vscode-contrast-border);
 }
 

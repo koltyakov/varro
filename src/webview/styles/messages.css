@@ -2925,7 +2925,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .remote-markdown-ima
   max-height: 100%;
 }
 
-/* Tables are sized by their content. A table that cannot fit even with every word wrapped scrolls
+/* Tables are sized by their content. A table that cannot fit at its minimum column widths scrolls
    inside this wrapper instead of being clipped. The wrapper and column classes are created in the
    sanitized HTML so a virtual row has its final layout at the first measurement. */
 .rendered-markdown .markdown-table-scroll {
@@ -2974,7 +2974,9 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .remote-markdown-ima
   white-space: normal;
 }
 
-.rendered-markdown table td:not(.markdown-table-nowrap):has(code, a) {
+/* Give wrapping columns room for prose as well as paths. A column squeezed to one word per
+   line can lose many lines of height when a later row widens it. Let narrow tables scroll. */
+.rendered-markdown table td:not(.markdown-table-nowrap):not(:empty) {
   min-width: 7em;
 }
 
