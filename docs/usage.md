@@ -1208,7 +1208,7 @@ Utilities:
 
 ### Desktop notification clicks
 
-- `varro.notifications.native` - show operating-system notifications for completed replies, plans, permission requests, and questions when the originating window is not focused; defaults to `false`
+- `varro.notifications.native` - show operating-system notifications for completed replies, plans, permission requests, questions, and background processes that may be stuck when the originating window is not focused; defaults to `false`
 - `varro.notifications.sound` - choose which of those events play a sound; all off by default
 
 Clicking a native notification reveals its chat in the window that sent it. Varro uses the conversation's existing editor tab if it has one, including for a child chat; otherwise it opens the sidebar. In a multi-root workspace the chat keeps its own working directory even if you have since selected a different folder.

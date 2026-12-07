@@ -8,7 +8,13 @@ import type {
 import type { PendingAttentionEntry } from './session-state-manager';
 
 function allSoundEvents(enabled: boolean): AttentionNotificationSettings['sound'] {
-  return { permission: enabled, question: enabled, completed: enabled, 'plan-ready': enabled };
+  return {
+    permission: enabled,
+    question: enabled,
+    completed: enabled,
+    'plan-ready': enabled,
+    'background-stuck': enabled,
+  };
 }
 
 function createNotifications() {
@@ -138,6 +144,52 @@ describe('AttentionNotifications', () => {
         expect(test.transport.show).toHaveBeenCalledTimes(Number(native));
       }
     );
+  });
+
+  describe('possibly stuck background processes', () => {
+    it('notifies once per stuck episode and again after it clears', async () => {
+      const test = createNotifications();
+      test.notifications.backgroundStuck('session', true);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(test.transport.show).toHaveBeenCalledWith({
+        projectName: 'Project: Project',
+        chatTitle: 'Fix tests',
+        sessionID: 'session',
+        message: 'Background process may be stuck',
+      });
+      expect(test.transport.playSound).toHaveBeenCalledOnce();
+      // Repeated status events in the same episode stay quiet.
+      test.notifications.backgroundStuck('session', true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(test.transport.show).toHaveBeenCalledOnce();
+      test.notifications.backgroundStuck('session', false);
+      test.notifications.backgroundStuck('session', true);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(test.transport.show).toHaveBeenCalledTimes(2);
+    });
+
+    it('drops a queued alert when the flag clears before delivery', async () => {
+      const test = createNotifications();
+      test.notifications.backgroundStuck('session', true);
+      test.notifications.backgroundStuck('session', false);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(test.transport.show).not.toHaveBeenCalled();
+      expect(test.transport.playSound).not.toHaveBeenCalled();
+    });
+
+    it('honors its own sound choice and focus', async () => {
+      const muted = createNotifications();
+      muted.settings.sound['background-stuck'] = false;
+      muted.notifications.backgroundStuck('session', true);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(muted.transport.show).toHaveBeenCalledOnce();
+      expect(muted.transport.playSound).not.toHaveBeenCalled();
+      const focused = createNotifications();
+      focused.host.isFocused.mockReturnValue(true);
+      focused.notifications.backgroundStuck('session', true);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(focused.transport.show).not.toHaveBeenCalled();
+    });
   });
 
   it('does not let a disabled sound-only event consume the cooldown', async () => {

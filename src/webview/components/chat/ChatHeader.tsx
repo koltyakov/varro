@@ -20,8 +20,10 @@ import {
   hourglassIcon,
   alignJustifyIcon,
   pinIcon,
+  warningCircleIcon,
   xmarkIcon,
 } from '../../lib/ui-icons';
+import { findStuckBackgroundReason } from '../../lib/background-session-status';
 import {
   hasNestedSubagents,
   setSubagentListView,
@@ -29,6 +31,7 @@ import {
 } from '../../lib/subagent-list-view';
 import { NavArrowLeftControlIcon } from '../ControlIcons';
 import {
+  getSessionTreeIds,
   setError,
   setManualWorkspaceSelection,
   setPersistentShowSessionPicker as setShowSessionPicker,
@@ -678,6 +681,17 @@ export function ActiveChatHeader(props: {
       window.removeEventListener('focusin', closeIfOutside);
     };
   });
+  // Pending rolls up from subagents, so a stuck process anywhere in the tree marks the chat.
+  const activeStuck = createMemo(() => {
+    const sessionId = state.activeSessionId;
+    return sessionId
+      ? findStuckBackgroundReason([sessionId, ...getSessionTreeIds(sessionId)], state.sessionStatus)
+      : undefined;
+  });
+  const pendingMarkerLabel = () => {
+    const stuck = activeStuck();
+    return stuck ? `Background process may be stuck: ${stuck}` : 'Pending background task';
+  };
 
   return (
     <>
@@ -702,9 +716,16 @@ export function ActiveChatHeader(props: {
           >
             <span class="chat-header-title-text">{props.title}</span>
             <Show when={props.activePending}>
-              <Tooltip content="Pending background task">
-                <span class="chat-header-pending-marker" aria-label="Pending background task">
-                  <UiIcon source={hourglassIcon} width={14} height={14} />
+              <Tooltip content={pendingMarkerLabel()}>
+                <span
+                  class={['chat-header-pending-marker', { 'is-stuck': !!activeStuck() }]}
+                  aria-label={pendingMarkerLabel()}
+                >
+                  <UiIcon
+                    source={activeStuck() ? warningCircleIcon : hourglassIcon}
+                    width={14}
+                    height={14}
+                  />
                 </span>
               </Tooltip>
             </Show>

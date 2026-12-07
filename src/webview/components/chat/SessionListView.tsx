@@ -60,7 +60,10 @@ import type { SelectedModel } from '../../lib/app-state-types';
 import type { Session } from '../../types';
 import { client, type SessionListPage } from '../../lib/client';
 import { useMinuteClock, useSecondClock } from '../../lib/clock';
-import { createPendingBackgroundSessionIds } from '../../lib/background-session-status';
+import {
+  createPendingBackgroundSessionIds,
+  findStuckBackgroundReason,
+} from '../../lib/background-session-status';
 import { postMessage } from '../../lib/bridge';
 import { setManualWorkspaceSelection } from '../../lib/app-state';
 import { requestWorkspaceSelection } from '../../lib/workspace-selection';
@@ -88,6 +91,7 @@ import {
   pinIcon,
   trashIcon,
   terminalIcon,
+  warningCircleIcon,
   xmarkIcon,
 } from '../../lib/ui-icons';
 import {
@@ -2594,7 +2598,16 @@ function SessionListItem(props: {
     if (goal === 'complete') return 'Goal complete';
     return goal === 'paused' ? 'Goal paused' : 'Goal active';
   };
+  // Pending rolls up from subagents, so a stuck process anywhere in the tree marks the row.
+  const backgroundStuck = createMemo(() =>
+    findStuckBackgroundReason(
+      [props.session.id, ...getSessionTreeIds(props.session.id)],
+      state.sessionStatus
+    )
+  );
   const indicatorTitle = (kind: SessionStatusIndicatorKind) => {
+    const stuck = backgroundStuck();
+    if (kind === 'pending' && stuck) return `Background process may be stuck: ${stuck}`;
     if (kind === 'attention') {
       if (props.hasPermissionRequest && props.hasQuestionRequest) return 'Attention needed';
       if (props.hasPermissionRequest) return 'Permission request pending';
@@ -2824,12 +2837,19 @@ function SessionListItem(props: {
         >
           {(kind) => (
             <span
-              class={`session-item-indicator session-status-indicator ${getSessionStatusIndicatorClass(kind())}`}
+              class={[
+                `session-item-indicator session-status-indicator ${getSessionStatusIndicatorClass(kind())}`,
+                { 'is-stuck': kind() === 'pending' && !!backgroundStuck() },
+              ]}
               title={indicatorTitle(kind())}
               aria-label={indicatorTitle(kind())}
             >
               <Show when={kind() === 'pending'}>
-                <UiIcon source={hourglassIcon} width={12} height={12} />
+                <UiIcon
+                  source={backgroundStuck() ? warningCircleIcon : hourglassIcon}
+                  width={12}
+                  height={12}
+                />
               </Show>
               <Show when={kind() === 'compacting'}>
                 <UiIcon source={compressIcon} width={12} height={12} />

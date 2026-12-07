@@ -22,7 +22,11 @@ import { projectV2Event } from './opencode-v2-events';
 import { openCodeApiVersion, type OpenCodeApiVersion } from './opencode-connection';
 import { OpenCodeResponseTooLargeError } from './opencode-response-error';
 import { ProcessInspectionTimeoutError } from './process-inspection-error';
-import { BackgroundProcessJudge } from './background-process-judge';
+import {
+  BackgroundProcessJudge,
+  type BackgroundJudgeModelResolver,
+} from './background-process-judge';
+import { sampleBackgroundProcessTree } from './background-process-tree';
 
 export { OpenCodeResponseTooLargeError } from './opencode-response-error';
 
@@ -75,6 +79,8 @@ interface OpenCodeTransportOptions {
   isDisposing: () => boolean;
   updateEventStreamState: (eventStream: EventStreamState) => void;
   emitEvent: (event: unknown) => void;
+  /** Picks the background judge model; the owning session model is the fallback. */
+  resolveBackgroundJudgeModel?: BackgroundJudgeModelResolver;
 }
 
 export class OpenCodeTransport {
@@ -148,15 +154,17 @@ export class OpenCodeTransport {
     this.requestWorkspaceDirectory = options.getWorkspaceCwd();
     this.pathAliases = new OpenCodePathAliases(options.canAliasWorkspacePaths);
     const annotations = new OpenCodeV2SessionState(options.sessionStateDirectory);
-    const backgroundJudge = new BackgroundProcessJudge((method, path, body, requestOptions) =>
-      this.request(method, path, body, requestOptions)
+    const backgroundJudge = new BackgroundProcessJudge(
+      (method, path, body, requestOptions) => this.request(method, path, body, requestOptions),
+      options.resolveBackgroundJudgeModel
     );
     this.v2 = new OpenCodeV2Adapter(
       (method, path, body, requestOptions) => this.requestWire(method, path, body, requestOptions),
       annotations,
       options.openExternal,
       new OpenCodeV2GenerationTiming(annotations),
-      (shell, directory, signal) => backgroundJudge.classify(shell, directory, signal),
+      (shell, directory, signal, evidence) =>
+        backgroundJudge.classify(shell, directory, signal, evidence),
       async (sessionID, directory) => {
         const statuses = asRecord(
           await this.request('GET', '/session/status', undefined, { directory })
@@ -175,7 +183,9 @@ export class OpenCodeTransport {
         };
         this.observeServerEvent(event);
         this.options.emitEvent(event);
-      }
+      },
+      // Only a shell that descends from this server's verified local PID is sampled.
+      (pid) => sampleBackgroundProcessTree(pid, this.serverPid)
     );
   }
 

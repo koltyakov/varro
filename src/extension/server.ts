@@ -44,6 +44,7 @@ import {
   type OpenCodeRequestOptions,
   type OpenCodeRescopeResult,
 } from './open-code-transport';
+import type { BackgroundJudgeModelResolver } from './background-process-judge';
 import { logger } from './logger';
 import {
   describeServerCrash,
@@ -418,6 +419,7 @@ export class OpenCodeServer extends EventEmitter {
   private askAgentReconciliationOperation: Promise<void> | null = null;
   private runtimeAskRecoveryPending = false;
   private savedServerAuthorization: { url: string; value: string } | undefined;
+  private backgroundJudgeModel: BackgroundJudgeModelResolver | undefined;
   private readonly admission: ServerConnectionAdmission;
   private readonly connectionMonitor: ServerConnectionMonitor;
   private preserveExistingProcess = false;
@@ -567,6 +569,10 @@ export class OpenCodeServer extends EventEmitter {
       isDisposing: () => this.isDisposing && !this.isRunningDuringRestart,
       updateEventStreamState: (eventStream) => this.updateEventStreamState(eventStream),
       emitEvent: (event) => this.handleServerEvent(event),
+      resolveBackgroundJudgeModel: (sessionModel, directory) =>
+        this.backgroundJudgeModel
+          ? this.backgroundJudgeModel(sessionModel, directory)
+          : Promise.resolve(sessionModel),
       getAuthorization: () =>
         this.savedServerAuthorization?.url === this.url
           ? this.savedServerAuthorization.value
@@ -593,6 +599,11 @@ export class OpenCodeServer extends EventEmitter {
 
   get status(): ServerStatus {
     return this._status;
+  }
+
+  /** Lets the background process judge reuse the auto-approve reviewer model. */
+  setBackgroundJudgeModelResolver(resolver: BackgroundJudgeModelResolver | undefined): void {
+    this.backgroundJudgeModel = resolver;
   }
 
   get apiVersion() {

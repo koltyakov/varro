@@ -1,6 +1,9 @@
 import type { PendingAttentionEntry } from './session-state-manager';
 
-type NotificationKind = PendingAttentionEntry['kind'] | CompletedNotification['kind'];
+type NotificationKind =
+  | PendingAttentionEntry['kind']
+  | CompletedNotification['kind']
+  | 'background-stuck';
 
 export interface AttentionNotificationSettings {
   sound: Record<NotificationKind, boolean>;
@@ -43,6 +46,9 @@ export class AttentionNotifications {
   private readonly observed = new Set<string>();
   private readonly queued = new Set<string>();
   private readonly completions = new Map<string, CompletedNotification>();
+  /** Sessions currently flagged with a possibly stuck background process. */
+  private readonly stuckSessions = new Set<string>();
+  private readonly stuckQueued = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private nextDeliveryAt = 0;
   private disposed = false;
@@ -62,6 +68,25 @@ export class AttentionNotifications {
     const revision = this.host.completionRevisionFor(sessionID);
     if (revision === undefined) return;
     this.completions.set(sessionID, { sessionID, kind, revision });
+    this.update();
+  }
+
+  /** Alerts once per episode when a background process the session waits for looks stuck. */
+  backgroundStuck(sessionID: string, stuck: boolean): void {
+    if (this.disposed) return;
+    if (!stuck) {
+      this.stuckSessions.delete(sessionID);
+      if (this.stuckQueued.delete(sessionID)) this.update();
+      return;
+    }
+    if (this.stuckSessions.has(sessionID)) return;
+    this.stuckSessions.add(sessionID);
+    if (
+      !this.isEventEnabled('background-stuck', this.host.getSettings()) ||
+      !this.shouldNotify(sessionID)
+    )
+      return;
+    this.stuckQueued.add(sessionID);
     this.update();
   }
 
@@ -96,6 +121,9 @@ export class AttentionNotifications {
         this.completions.delete(id);
       }
     }
+    for (const id of this.stuckQueued) {
+      if (!this.isCurrentStuck(id, settings)) this.stuckQueued.delete(id);
+    }
 
     for (const [id, request] of pending) {
       if (this.observed.has(id)) continue;
@@ -109,7 +137,8 @@ export class AttentionNotifications {
       }
     }
 
-    const hasQueuedNotifications = this.queued.size > 0 || this.completions.size > 0;
+    const hasQueuedNotifications =
+      this.queued.size > 0 || this.completions.size > 0 || this.stuckQueued.size > 0;
     if (!hasQueuedNotifications && this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -132,6 +161,8 @@ export class AttentionNotifications {
     this.queued.clear();
     this.completions.clear();
     this.observed.clear();
+    this.stuckSessions.clear();
+    this.stuckQueued.clear();
     this.transport.dispose();
   }
 
@@ -142,6 +173,7 @@ export class AttentionNotifications {
     if (this.host.isFocused()) {
       this.queued.clear();
       this.completions.clear();
+      this.stuckQueued.clear();
       return;
     }
     const pending = this.host.getPending();
@@ -161,7 +193,11 @@ export class AttentionNotifications {
         this.isCurrentCompletion(completion) && this.isEventEnabled(completion.kind, settings)
     );
     this.completions.clear();
-    const first = requests[0] ?? completions[0];
+    const stuck = [...this.stuckQueued]
+      .filter((sessionID) => this.isCurrentStuck(sessionID, settings))
+      .map((sessionID) => ({ sessionID, kind: 'background-stuck' as const }));
+    this.stuckQueued.clear();
+    const first = requests[0] ?? completions[0] ?? stuck[0];
     if (!first) return;
     this.nextDeliveryAt = Date.now() + 5_000;
 
@@ -175,8 +211,9 @@ export class AttentionNotifications {
       question: 'Your answer is needed',
       completed: 'Response ready',
       'plan-ready': 'Plan ready for review',
+      'background-stuck': 'Background process may be stuck',
     };
-    const events = [...requests, ...completions];
+    const events = [...requests, ...completions, ...stuck];
     const descriptions = [
       ...new Set(
         events
@@ -205,7 +242,7 @@ export class AttentionNotifications {
         })
       );
     }
-    if ([...requests, ...completions].some((event) => settings.sound[event.kind])) {
+    if (events.some((event) => settings.sound[event.kind])) {
       void this.deliverChannel('sound', this.transport.playSound());
     }
   }
@@ -216,6 +253,14 @@ export class AttentionNotifications {
 
   private isEventEnabled(kind: NotificationKind, settings: AttentionNotificationSettings): boolean {
     return settings.native || settings.sound[kind];
+  }
+
+  private isCurrentStuck(sessionID: string, settings: AttentionNotificationSettings): boolean {
+    return (
+      this.stuckSessions.has(sessionID) &&
+      this.isEventEnabled('background-stuck', settings) &&
+      this.shouldNotify(sessionID)
+    );
   }
 
   private isCurrentCompletion(completion: CompletedNotification): boolean {

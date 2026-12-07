@@ -3,6 +3,19 @@ import type { SessionStatus } from '../types';
 
 const BACKGROUND_PENDING_DELAY_MS = 60_000;
 
+/** The first stuck reason among background work the given sessions wait for. */
+export function findStuckBackgroundReason(
+  sessionIds: Iterable<string>,
+  statuses: Record<string, SessionStatus | undefined>
+): string | undefined {
+  for (const id of sessionIds) {
+    const status = statuses[id];
+    if (status?.type === 'busy' && status.background && status.backgroundStuck)
+      return status.backgroundStuck;
+  }
+  return undefined;
+}
+
 /** Presentation only: background waits remain busy until the server resumes or finishes them. */
 export function createPendingBackgroundSessionIds(
   getStatuses: () => Record<string, SessionStatus | undefined>

@@ -47,6 +47,7 @@ import {
   hourglassIcon,
   pasteClipboardIcon,
   squareIcon,
+  warningCircleIcon,
 } from '../../lib/ui-icons';
 import { toCssUrl } from '../UiIcon';
 import * as locationActions from '../../lib/session-location-actions';
@@ -518,6 +519,53 @@ describe('SessionListView keyboard recovery', () => {
       applyState(storePath('sessionStatus', 'waiting', { type: 'busy', background: false }));
       expect(container.querySelector('.session-status-indicator.is-pending')).toBeNull();
       expect(container.querySelector('.session-status-indicator.is-running')).not.toBeNull();
+    } finally {
+      unmount();
+      restoreRealTimers();
+      flushSolid();
+    }
+  });
+  it('marks a pending session with a possibly stuck process with an orange warning icon', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    flushSolid();
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    seedSessions([session('waiting', Date.now())]);
+    applyState(
+      storePath('sessionStatus', {
+        waiting: {
+          type: 'busy',
+          background: true,
+          backgroundStartedAt: 1,
+          backgroundStuck: 'gofmt waits on stdin.',
+        },
+      })
+    );
+    try {
+      renderSessionList();
+      flushSolid();
+      const pending = container.querySelector<HTMLElement>('.session-status-indicator.is-pending');
+      expect(pending?.classList.contains('is-stuck')).toBe(true);
+      expect(pending?.getAttribute('aria-label')).toBe(
+        'Background process may be stuck: gofmt waits on stdin.'
+      );
+      expect(
+        pending?.querySelector<HTMLElement>('.ui-icon')?.style.getPropertyValue('--ui-icon-mask')
+      ).toBe(toCssUrl(warningCircleIcon));
+      applyState(
+        storePath('sessionStatus', 'waiting', {
+          type: 'busy',
+          background: true,
+          backgroundStartedAt: 1,
+          backgroundStuck: undefined,
+        })
+      );
+      flushSolid();
+      const cleared = container.querySelector<HTMLElement>('.session-status-indicator.is-pending');
+      expect(cleared?.classList.contains('is-stuck')).toBe(false);
+      expect(
+        cleared?.querySelector<HTMLElement>('.ui-icon')?.style.getPropertyValue('--ui-icon-mask')
+      ).toBe(toCssUrl(hourglassIcon));
     } finally {
       unmount();
       restoreRealTimers();

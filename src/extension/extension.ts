@@ -328,6 +328,10 @@ async function activateExtension(context: vscode.ExtensionContext) {
     context.secrets,
     context.globalStorageUri
   );
+  const backgroundJudgeModels = sidebarProvider;
+  server.setBackgroundJudgeModelResolver((sessionModel, directory) =>
+    backgroundJudgeModels.resolveBackgroundJudgeModel(sessionModel, directory)
+  );
 
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(SidebarProvider.viewType, sidebarProvider, {

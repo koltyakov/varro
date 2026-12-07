@@ -1135,6 +1135,10 @@ body:is(.vscode-light, .vscode-high-contrast-light) .session-item {
   color: var(--color-vscode-fg);
 }
 
+.session-status-indicator.is-pending.is-stuck {
+  color: var(--color-vscode-orange);
+}
+
 .session-item-indicator.is-todo {
   display: inline-flex;
   align-items: center;

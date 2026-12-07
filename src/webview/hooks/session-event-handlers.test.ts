@@ -4179,6 +4179,29 @@ describe('registerSessionEventHandlers', () => {
     ]);
   });
 
+  it('retains a bounded stuck reason only on background work', () => {
+    const handlers = installHandlers();
+    flushSolid();
+    const setSessionStatusEntry = vi.fn();
+    registerSessionEventHandlers(
+      createDefaultDeps({ getActiveSessionId: () => 'session-1', setSessionStatusEntry })
+    );
+    for (const status of [
+      { type: 'busy', background: true, backgroundStuck: 'x'.repeat(500) },
+      { type: 'busy', background: true, backgroundStuck: '   ' },
+      { type: 'busy', background: true, backgroundStuck: 42 },
+      { type: 'busy', backgroundStuck: 'not waiting' },
+    ])
+      handlers.get('session.status')?.({ properties: { sessionID: 'session-1', status } });
+    flushSolid();
+    expect(setSessionStatusEntry.mock.calls.map(([, status]) => status)).toEqual([
+      { type: 'busy', background: true, backgroundStuck: 'x'.repeat(240) },
+      { type: 'busy', background: true },
+      { type: 'busy', background: true },
+      { type: 'busy' },
+    ]);
+  });
+
   it.each(['idle', 'busy'] as const)('retains validated service counts in %s events', (type) => {
     const handlers = installHandlers();
     flushSolid();

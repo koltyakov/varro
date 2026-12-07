@@ -19,6 +19,18 @@ export function formatDuration(ms: number | undefined): string {
   return remainingHours > 0 ? `${days}d ${remainingHours}h` : `${days}d`;
 }
 
+/** Running clocks: `45s`, then `3m 07s`, then `4h 52m`. */
+export function formatElapsedClock(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds >= 60 * 60) {
+    const hours = Math.floor(seconds / (60 * 60));
+    const minutes = Math.floor((seconds % (60 * 60)) / 60);
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  }
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}m ${(seconds % 60).toString().padStart(2, '0')}s`;
+}
+
 /** Turn summaries use milliseconds only for sub-second work. */
 export function formatTurnDuration(ms: number | undefined): string {
   return formatDuration(ms) || '0ms';

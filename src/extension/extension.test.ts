@@ -167,6 +167,7 @@ vi.mock('./server', () => ({
     updateLaunchSettings = vi.fn();
     disconnect = vi.fn(() => Promise.resolve());
     rescopeEventStream = vi.fn(() => Promise.resolve({ state: 'inactive', directory: undefined }));
+    setBackgroundJudgeModelResolver = vi.fn();
 
     constructor(...args: unknown[]) {
       latestServerInstance.current = {

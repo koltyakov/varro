@@ -221,6 +221,10 @@
   color: var(--color-vscode-muted);
 }
 
+.chat-header-pending-marker.is-stuck {
+  color: var(--color-vscode-orange);
+}
+
 .chat-header-running-badge:hover,
 .chat-header-pending-badge:hover {
   background: color-mix(in srgb, var(--color-vscode-fg) 8%, transparent);

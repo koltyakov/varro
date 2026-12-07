@@ -32,6 +32,8 @@ import {
   shouldShowSessionHeaderBadge,
 } from './Chat';
 import { client } from '../lib/client';
+import { warningCircleIcon } from '../lib/ui-icons';
+import { toCssUrl } from './UiIcon';
 import { openBackgroundProcessView } from '../lib/background-process-view';
 import { openSubagentSessionsView, subagentSessionsRequest } from '../lib/subagent-sessions-view';
 import { openSideQuestion, sideQuestionView } from '../lib/side-question';
@@ -1470,6 +1472,23 @@ describe('header status badges', () => {
     expect(marker?.getAttribute('aria-label')).toBe('Pending background task');
     expect(marker?.textContent).toBe('');
     expect(marker?.querySelector('.ui-icon')).not.toBeNull();
+    expect(marker?.classList.contains('is-stuck')).toBe(false);
+    applyState(
+      storePath('sessionStatus', 'waiting', {
+        type: 'busy',
+        background: true,
+        backgroundStartedAt: now - 60_000,
+        backgroundStuck: 'gofmt waits on stdin.',
+      })
+    );
+    flushSolid();
+    expect(marker?.classList.contains('is-stuck')).toBe(true);
+    expect(marker?.getAttribute('aria-label')).toBe(
+      'Background process may be stuck: gofmt waits on stdin.'
+    );
+    expect(
+      marker?.querySelector<HTMLElement>('.ui-icon')?.style.getPropertyValue('--ui-icon-mask')
+    ).toBe(toCssUrl(warningCircleIcon));
   });
   it('keeps background details through completion and closes them on session switch', async () => {
     const now = Date.now();

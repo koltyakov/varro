@@ -510,6 +510,8 @@ export type SessionStatus =
       /** Child session running the work named by `backgroundCommand`, for subagents. */
       backgroundSessionID?: string;
       backgroundServices?: number;
+      /** Why the background judge thinks waited-for work may be stuck. Never stops anything. */
+      backgroundStuck?: string;
     };
 
 export type FileDiff = {

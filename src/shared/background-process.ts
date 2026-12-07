@@ -2,6 +2,7 @@ import { asRecord, isBoolean, isNumber, isString } from './type-utils';
 
 export const BACKGROUND_OUTPUT_CHUNK_BYTES = 64 * 1024;
 export const BACKGROUND_COMMAND_SUMMARY_CHARS = 512;
+export const BACKGROUND_STUCK_REASON_CHARS = 240;
 
 /** Non-shell background work a session waits on. Shell processes leave the kind unset. */
 export type BackgroundWorkKind = 'subagent' | 'task';
@@ -15,6 +16,8 @@ export type BackgroundProcess = {
   exit?: number;
   signal?: string;
   service?: boolean;
+  /** Why the background judge thinks this running process may be stuck. */
+  stuck?: string;
   time: { started: number; completed?: number };
 };
 
@@ -46,7 +49,8 @@ export function parseBackgroundProcess(value: unknown): BackgroundProcess | null
     (record.pid !== undefined && !isNumber(record.pid)) ||
     (record.exit !== undefined && !isNumber(record.exit)) ||
     (record.signal !== undefined && !isString(record.signal)) ||
-    (record.service !== undefined && !isBoolean(record.service))
+    (record.service !== undefined && !isBoolean(record.service)) ||
+    (record.stuck !== undefined && !isString(record.stuck))
   )
     return null;
   return {
@@ -58,6 +62,7 @@ export function parseBackgroundProcess(value: unknown): BackgroundProcess | null
     exit: record.exit,
     signal: record.signal,
     service: record.service,
+    stuck: record.stuck?.trim() ? record.stuck : undefined,
     time: { started: time.started, completed: time.completed },
   };
 }

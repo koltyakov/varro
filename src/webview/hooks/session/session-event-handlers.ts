@@ -1,4 +1,7 @@
-import { BACKGROUND_COMMAND_SUMMARY_CHARS } from '../../../shared/background-process';
+import {
+  BACKGROUND_COMMAND_SUMMARY_CHARS,
+  BACKGROUND_STUCK_REASON_CHARS,
+} from '../../../shared/background-process';
 import {
   isAbortedAssistantError,
   isProviderAuthFailure,
@@ -1962,6 +1965,8 @@ function parseSessionStatus<T>(value: T): SessionStatus | null {
       pending.backgroundKind = status.backgroundKind;
     if (pending.backgroundKind === 'subagent' && isString(status.backgroundSessionID))
       pending.backgroundSessionID = status.backgroundSessionID;
+    if (isString(status.backgroundStuck) && status.backgroundStuck.trim())
+      pending.backgroundStuck = status.backgroundStuck.slice(0, BACKGROUND_STUCK_REASON_CHARS);
     return pending;
   }
   if (

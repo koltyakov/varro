@@ -83,6 +83,49 @@ afterEach(() => {
 });
 
 describe('BackgroundProcessDialog', () => {
+  it('formats running time like the waiting row', async () => {
+    // The system clock is 11s; a process started 4h 52m 2s earlier.
+    vi.mocked(client.session.backgroundProcesses).mockResolvedValue([
+      { ...process, time: { started: 11_000 - (4 * 3600 + 52 * 60 + 2) * 1000 } },
+    ]);
+    mount();
+    flushSolid();
+    await settle();
+    flushSolid();
+    expect(dialog().querySelector('.background-process-list-item')?.textContent).toContain(
+      'Running · 4h 52m'
+    );
+  });
+
+  it('flags a possibly stuck process with its reason and leaves stopping to the user', async () => {
+    vi.mocked(client.session.backgroundProcesses).mockResolvedValue([
+      { ...process, stuck: 'gofmt waits on stdin.' },
+    ]);
+    mount();
+    flushSolid();
+    await settle();
+    flushSolid();
+    expect(dialog().querySelector('.background-process-list-item')?.textContent).toContain(
+      'Possibly stuck'
+    );
+    expect(dialog().querySelector('.background-process-stuck')?.textContent).toBe(
+      'Possibly stuck: gofmt waits on stdin. Varro never stops it automatically.'
+    );
+    expect(client.session.stopBackgroundProcess).not.toHaveBeenCalled();
+    const wait = dialog().querySelector<HTMLInputElement>('.background-process-controls input')!;
+    wait.click();
+    flushSolid();
+    await settle();
+    flushSolid();
+    expect(client.session.setBackgroundProcessService).toHaveBeenCalledWith(
+      'ses_own',
+      'shell-1',
+      true,
+      expect.anything()
+    );
+    expect(dialog().querySelector('.background-process-stuck')).toBeNull();
+  });
+
   it('collapses the command by default and allows expanding and collapsing it', async () => {
     const command = "python3 - <<'PY'\nimport subprocess\nprint('done')\nPY";
     vi.mocked(client.session.backgroundProcesses).mockResolvedValue([{ ...process, command }]);

@@ -536,6 +536,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
               question: legacyEnabled || sound?.question === true,
               completed: legacyEnabled || sound?.completed === true,
               'plan-ready': legacyEnabled || sound?.planReady === true,
+              'background-stuck': legacyEnabled || sound?.backgroundStuck === true,
             },
           };
         },
@@ -2180,6 +2181,14 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     await this.messageRouter.handleMessage(msg);
   }
 
+  /** The background process judge reviews with the auto-approve chat reviewer model. */
+  resolveBackgroundJudgeModel(
+    sessionModel: ChatModelSelection | null,
+    directory: string | undefined
+  ): Promise<ChatModelSelection | null> {
+    return this.autoApproveJudge.resolveChatModel(sessionModel ?? undefined, directory);
+  }
+
   post(msg: ExtensionMessage) {
     if (
       msg.type === 'config/update' ||
@@ -2204,6 +2213,15 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       void this.recoverPendingPermissionModeFallbacks();
     }
     if (msg.type === 'server/event') this.postQueuedSessionStatus(msg.payload);
+    if (msg.type === 'server/event' && msg.payload.type === 'session.status') {
+      const sessionId = msg.payload.properties?.sessionID;
+      const status = msg.payload.properties?.status;
+      if (sessionId && status)
+        this.attentionNotifications.backgroundStuck(
+          sessionId,
+          status.type === 'busy' && status.background === true && !!status.backgroundStuck
+        );
+    }
     if (msg.type === 'server/event') this.clearTodoSessionForEvent(msg.payload);
     if (msg.type === 'server/event') this.releaseDeletedEditorRestorations(msg.payload);
     if (msg.type === 'server/event') this.removeDeletedSessionPersistence(msg.payload);

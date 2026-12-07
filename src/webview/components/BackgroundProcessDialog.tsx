@@ -15,6 +15,7 @@ import type { BackgroundProcess } from '../../shared/background-process';
 import { client } from '../lib/client';
 import { useSecondClock } from '../lib/clock';
 import { modalFocus } from '../lib/modal-focus';
+import { formatElapsedClock } from '../lib/time-format';
 import { navArrowRightIcon, terminalIcon, xmarkIcon } from '../lib/ui-icons';
 import { UiIcon } from './UiIcon';
 import { CopyIconButton } from './CopyIconButton';
@@ -202,15 +203,16 @@ export function BackgroundProcessDialog(props: {
   const elapsed = (process: BackgroundProcess) => {
     const end =
       process.time.completed ?? (availableIDs().has(process.id) ? now() : process.time.started);
-    const seconds = Math.max(0, Math.floor((end - process.time.started) / 1000));
-    return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+    return formatElapsedClock(Math.max(0, Math.floor((end - process.time.started) / 1000)));
   };
   const statusLabel = (process: BackgroundProcess) => {
     if (!availableIDs().has(process.id)) return 'No longer available';
     if (process.status === 'exited')
       return process.exit === undefined ? 'Exited' : `Exited (${process.exit})`;
     if (process.status === 'timeout') return 'Timed out';
-    return process.status === 'killed' ? 'Killed' : process.service ? 'Service running' : 'Running';
+    if (process.status === 'killed') return 'Killed';
+    if (process.service) return 'Service running';
+    return process.stuck ? 'Possibly stuck' : 'Running';
   };
 
   const changeProcess = async (process: BackgroundProcess, service?: boolean) => {
@@ -423,6 +425,20 @@ export function BackgroundProcessDialog(props: {
                     </div>
                     <Show when={!availableIDs().has(process().id)}>
                       <p>Removed by server. Output retained.</p>
+                    </Show>
+                    <Show
+                      when={
+                        availableIDs().has(process().id) &&
+                        process().status === 'running' &&
+                        !process().service &&
+                        process().stuck
+                      }
+                    >
+                      {(reason) => (
+                        <div class="background-process-stuck" role="note">
+                          Possibly stuck: {reason()} Varro never stops it automatically.
+                        </div>
+                      )}
                     </Show>
                     <div class="background-process-controls">
                       <label>

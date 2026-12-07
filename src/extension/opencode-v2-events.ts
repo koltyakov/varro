@@ -39,6 +39,7 @@ export function projectV2Event(value: unknown, context: V2MessageContext = {}): 
     backgroundKind: context.backgroundKind,
     backgroundSessionID: context.backgroundSessionID,
     backgroundServices: context.backgroundServices,
+    backgroundStuck: context.backgroundStuck,
   };
   const serviceStatus =
     context.backgroundServices !== undefined

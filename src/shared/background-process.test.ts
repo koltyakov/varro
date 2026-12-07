@@ -19,6 +19,21 @@ describe('background process protocol', () => {
     expect(parseBackgroundProcess(null)).toBeNull();
   });
 
+  it('keeps only a non-empty stuck reason', () => {
+    const process = {
+      id: 'shell-1',
+      status: 'running',
+      command: 'make test',
+      cwd: '/repo',
+      time: { started: 100 },
+    };
+    expect(parseBackgroundProcess({ ...process, stuck: 'gofmt waits on stdin.' })?.stuck).toBe(
+      'gofmt waits on stdin.'
+    );
+    expect(parseBackgroundProcess({ ...process, stuck: '  ' })?.stuck).toBeUndefined();
+    expect(parseBackgroundProcess({ ...process, stuck: true })).toBeNull();
+  });
+
   it('requires non-negative byte cursors and a consistent output size', () => {
     const output = { output: 'hello', cursor: 5, size: 5, truncated: false };
     expect(parseBackgroundProcessOutput(output)).toEqual(output);

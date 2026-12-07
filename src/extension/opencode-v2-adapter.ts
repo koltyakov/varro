@@ -79,8 +79,16 @@ import { OpenCodeResponseTooLargeError } from './opencode-response-error';
 import { OpenCodeV2SessionState } from './opencode-v2-session-state';
 import { getOpenCodeApiCapabilities } from './opencode-api-capabilities';
 import { OpenCodeV2BackgroundWork } from './opencode-v2-background-work';
-import { BACKGROUND_OUTPUT_CHUNK_BYTES } from '../shared/background-process';
+import {
+  BACKGROUND_OUTPUT_CHUNK_BYTES,
+  parseBackgroundProcessOutput,
+} from '../shared/background-process';
 import type { BackgroundProcess, BackgroundProcessOutput } from '../shared/background-process';
+import type {
+  BackgroundProcessEvidence,
+  BackgroundProcessVerdict,
+} from './background-process-judge';
+import type { ProcessTreeSample } from './background-process-tree';
 import { OpenCodeV2GenerationTiming } from './opencode-v2-generation-timing';
 import { logger } from './logger';
 import {
@@ -301,6 +309,56 @@ function v2PermissionReplyMessage(reply: unknown, message: unknown): string | un
   return `The user rejected permission to use this specific tool call with the following feedback: ${message.trim()}`;
 }
 
+type ClassifyBackgroundProcess = (
+  shell: ShellInfo,
+  directory: string | undefined,
+  signal: AbortSignal,
+  evidence?: BackgroundProcessEvidence
+) => Promise<BackgroundProcessVerdict | null>;
+
+/** Output size and process-tree CPU at the previous review of a blocking process. */
+type BackgroundProbe = {
+  at: number;
+  quietSince: number;
+  quietCpuMs: number;
+  outputSize: number;
+  cpuMs: number;
+  pids: string;
+};
+
+const STUCK_OUTPUT_TAIL_BYTES = 4 * 1024;
+/** Shorter quiet periods come from retries and deferred reviews, not the review schedule. */
+const STUCK_MIN_QUIET_MS = 4 * 60_000;
+/** After a window restart, jobs this old are reviewed at once instead of on their schedule. */
+const STUCK_RESTART_REVIEW_MS = 30 * 60_000;
+
+/** Restores the sample a previous window saved, so a restart can compare immediately. */
+function parseBackgroundProbe(value: unknown): BackgroundProbe | undefined {
+  const probe = asRecord(value);
+  const numbers = [
+    probe?.at,
+    probe?.quietSince,
+    probe?.quietCpuMs,
+    probe?.outputSize,
+    probe?.cpuMs,
+  ];
+  if (!probe || !isString(probe.pids) || !numbers.every((n) => isNumber(n) && Number.isFinite(n)))
+    return undefined;
+  return {
+    at: Number(probe.at),
+    quietSince: Number(probe.quietSince),
+    quietCpuMs: Number(probe.quietCpuMs),
+    outputSize: Number(probe.outputSize),
+    cpuMs: Number(probe.cpuMs),
+    pids: probe.pids,
+  };
+}
+
+/** An idle tree can still tick timers: allow 1% of the quiet period, at least one second. */
+function isQuietCpu(cpuMs: number, quietMs: number): boolean {
+  return cpuMs <= Math.max(1_000, quietMs * 0.01);
+}
+
 function nextBackgroundReviewAt(startedAt: number, now: number): number {
   const minutesRunning = Math.max(0, (now - startedAt) / 60_000);
   const nextMinute =
@@ -343,7 +401,12 @@ export class OpenCodeV2Adapter {
   private readonly backgroundServices: OpenCodeV2SessionState;
   private readonly backgroundJudgments = new Map<string, AbortController>();
   private readonly backgroundReviewTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly manualServiceChoices = new Set<string>();
+  /** Explicit wait choices made through this adapter: true detaches a service. */
+  private readonly manualServiceChoices = new Map<string, boolean>();
+  private readonly backgroundProbes = new Map<string, BackgroundProbe>();
+  private readonly stuckProcesses = new Map<string, { sessionID: string; reason: string }>();
+  /** Processes this window has seen; the first sighting of a long job reviews it at once. */
+  private readonly seenBackgroundProcesses = new Set<string>();
   private readonly permissions = new Map<string, string>();
   private readonly forms = new Map<string, FormInfo>();
   private readonly formResponses = new Set<string>();
@@ -374,12 +437,10 @@ export class OpenCodeV2Adapter {
     private readonly annotations = new OpenCodeV2SessionState(),
     private readonly openExternal: (url: string) => Promise<boolean> = async () => false,
     private readonly generationTiming = new OpenCodeV2GenerationTiming(),
-    private readonly classifyBackgroundProcess?: (
-      shell: ShellInfo,
-      directory: string | undefined,
-      signal: AbortSignal
-    ) => Promise<boolean | null>,
-    private readonly backgroundChanged?: (sessionID: string, directory?: string) => Promise<void>
+    private readonly classifyBackgroundProcess?: ClassifyBackgroundProcess,
+    private readonly backgroundChanged?: (sessionID: string, directory?: string) => Promise<void>,
+    /** Local process-tree sampling; stuck detection is off without it. */
+    private readonly sampleProcessTree?: (pid: number) => Promise<ProcessTreeSample | null>
   ) {
     this.backgroundServices = new OpenCodeV2SessionState(
       join(annotations.directory, 'background-services')
@@ -401,7 +462,7 @@ export class OpenCodeV2Adapter {
     this.generationTiming.observe(type, data, created, sequence);
     this.stepFiles.observe(type, data, created);
     if ((type === 'shell.exited' || type === 'shell.deleted') && isString(data.id))
-      this.cancelBackgroundReview(data.id);
+      this.forgetBackgroundProcess(data.id);
     this.backgroundWork.observe(type, data, eventDirectory);
     if (isString(data.sessionID) && isString(data.assistantMessageID) && isString(data.id)) {
       const key = `${data.sessionID}:${data.assistantMessageID}:${data.id}`;
@@ -488,6 +549,9 @@ export class OpenCodeV2Adapter {
     for (const timer of this.backgroundReviewTimers.values()) clearTimeout(timer);
     this.backgroundReviewTimers.clear();
     this.manualServiceChoices.clear();
+    this.backgroundProbes.clear();
+    this.stuckProcesses.clear();
+    this.seenBackgroundProcesses.clear();
     this.generationTiming.reset();
     this.backgroundWork.reset();
     this.permissions.clear();
@@ -512,6 +576,7 @@ export class OpenCodeV2Adapter {
       backgroundKind: work.kind,
       backgroundSessionID: work.childSessionID,
       backgroundServices: this.backgroundWork.serviceCount(sessionID),
+      backgroundStuck: this.stuckReason(sessionID),
       generationTiming: this.generationTiming,
       takeStepFiles: (messageID) => this.stepFiles.takeFinished(messageID),
     };
@@ -722,16 +787,38 @@ export class OpenCodeV2Adapter {
         const sessionID = shell.metadata.sessionID;
         if (shell.status !== 'running' || !isString(sessionID)) continue;
         const saved = choices.get(sessionID) ?? {};
+        this.applyStuck(shell.id, sessionID, saved[`stuck:${shell.id}`]);
         const review = asRecord(saved[`review:${shell.id}`]);
-        if (saved[`manual:${shell.id}`] === true || (isBoolean(saved[shell.id]) && !review)) {
+        const manual = saved[`manual:${shell.id}`] === true;
+        // An explicit service is never reviewed. Explicit waits are reviewed only for stuck evidence.
+        if (
+          (manual && saved[shell.id] !== false) ||
+          (!manual && isBoolean(saved[shell.id]) && !review)
+        ) {
           this.cancelBackgroundReview(shell.id);
           continue;
         }
+        if (!this.backgroundProbes.has(shell.id)) {
+          const probe = parseBackgroundProbe(saved[`probe:${shell.id}`]);
+          if (probe) this.backgroundProbes.set(shell.id, probe);
+        }
+        // A window restart checks a long blocking job once, at once. The saved sample above
+        // lets that first review compare instead of waiting for a second sample.
+        const firstSighting = !this.seenBackgroundProcesses.has(shell.id);
+        this.seenBackgroundProcesses.add(shell.id);
+        const reviewNow =
+          firstSighting &&
+          !!this.sampleProcessTree &&
+          saved[shell.id] !== true &&
+          Date.now() - shell.time.started >= STUCK_RESTART_REVIEW_MS;
         this.scheduleBackgroundJudgment(
           shell,
           sessionID,
           directory,
-          isNumber(review?.next) && Number.isFinite(review.next) ? review.next : undefined
+          !reviewNow && isNumber(review?.next) && Number.isFinite(review.next)
+            ? review.next
+            : undefined,
+          manual
         );
       }
       return Object.fromEntries([
@@ -755,6 +842,8 @@ export class OpenCodeV2Adapter {
           if (work.kind) projected.backgroundKind = work.kind;
           if (work.childSessionID) projected.backgroundSessionID = work.childSessionID;
           if (backgroundServices > 0) projected.backgroundServices = backgroundServices;
+          const stuck = this.stuckReason(id);
+          if (stuck) projected.backgroundStuck = stuck;
           return [id, projected];
         }),
         ...this.backgroundWork
@@ -1089,17 +1178,25 @@ export class OpenCodeV2Adapter {
         const services = await this.backgroundServices.read(sessionID);
         return shells
           .filter((shell) => shell.metadata.sessionID === sessionID)
-          .map((shell): BackgroundProcess => ({
-            id: shell.id,
-            status: shell.status,
-            command: shell.command.slice(0, 16 * 1024),
-            cwd: shell.cwd,
-            pid: shell.pid,
-            exit: shell.exit,
-            signal: shell.signal,
-            time: shell.time,
-            service: services[shell.id] === true || undefined,
-          }));
+          .map((shell): BackgroundProcess => {
+            const service = services[shell.id] === true;
+            const stuck = asRecord(services[`stuck:${shell.id}`])?.reason;
+            return {
+              id: shell.id,
+              status: shell.status,
+              command: shell.command.slice(0, 16 * 1024),
+              cwd: shell.cwd,
+              pid: shell.pid,
+              exit: shell.exit,
+              signal: shell.signal,
+              time: shell.time,
+              service: service || undefined,
+              stuck:
+                !service && shell.status === 'running' && isString(stuck) && stuck
+                  ? stuck
+                  : undefined,
+            };
+          });
       }
       const backgroundProcess = action.match(/^background-process\/([^/]+)$/);
       if (backgroundProcess && (method === 'PATCH' || method === 'DELETE')) {
@@ -1114,27 +1211,42 @@ export class OpenCodeV2Adapter {
           // Released v2 APIs have no cancellation-reason parameter. Deletion can still
           // notify the owning session; do not imply that it silently cancels its job.
           await raw('DELETE', shellEndpoint);
-          this.cancelBackgroundReview(shellID);
+          this.forgetBackgroundProcess(shellID);
           this.backgroundWork.observe('shell.deleted', { id: shellID }, directory);
           this.notifyBackgroundChange(sessionID, directory);
           return true;
         }
         if (shell.status !== 'running') throw new Error('Background process is no longer running');
-        this.manualServiceChoices.add(shellID);
+        const service = input.service === true;
+        this.manualServiceChoices.set(shellID, service);
         this.cancelBackgroundReview(shellID);
         this.backgroundWork.observe('shell.created', { info: shell }, directory);
+        const patch: UnknownRecord = { [shellID]: service, [`manual:${shellID}`]: true };
+        // A service is not expected to finish, so it cannot be stuck.
+        if (service) {
+          patch[`stuck:${shellID}`] = undefined;
+          patch[`probe:${shellID}`] = undefined;
+        }
         try {
-          await this.backgroundServices.update(
-            sessionID,
-            { [shellID]: input.service, [`manual:${shellID}`]: true },
-            options.signal
-          );
+          await this.backgroundServices.update(sessionID, patch, options.signal);
         } catch (error) {
           this.manualServiceChoices.delete(shellID);
           this.queueBackgroundReview(shellID, sessionID, directory, Date.now() + 60_000);
           throw error;
         }
-        this.backgroundWork.setService(shellID, input.service === true);
+        this.backgroundWork.setService(shellID, service);
+        if (service) {
+          this.stuckProcesses.delete(shellID);
+          this.backgroundProbes.delete(shellID);
+        } else {
+          // Explicit waits stay under review, but only for stuck evidence.
+          this.queueBackgroundReview(
+            shellID,
+            sessionID,
+            directory,
+            nextBackgroundReviewAt(shell.time.started, Date.now())
+          );
+        }
         this.notifyBackgroundChange(sessionID, directory);
         return true;
       }
@@ -2090,12 +2202,14 @@ export class OpenCodeV2Adapter {
     shell: ShellInfo,
     sessionID: string,
     directory?: string,
-    nextReviewAt?: number
+    nextReviewAt?: number,
+    manual = false
   ): void {
+    const classify = this.classifyBackgroundProcess;
     if (
-      !this.classifyBackgroundProcess ||
+      !classify ||
       this.backgroundJudgments.has(shell.id) ||
-      this.manualServiceChoices.has(shell.id)
+      this.manualServiceChoices.get(shell.id) === true
     )
       return;
     if (nextReviewAt !== undefined && nextReviewAt > Date.now()) {
@@ -2110,46 +2224,15 @@ export class OpenCodeV2Adapter {
     this.backgroundReviewTimers.delete(shell.id);
     const controller = new AbortController();
     this.backgroundJudgments.set(shell.id, controller);
-    // Do not delay status snapshots, startup, or chat rendering while the same-session model judges lifetime.
-    void this.classifyBackgroundProcess(shell, directory, controller.signal)
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted)
-          logger.warn(
-            `Background process classification failed; preserving its current wait setting: ${error instanceof Error ? error.message : String(error)}`
-          );
-        return null;
-      })
-      .then(async (service) => {
-        if (
-          controller.signal.aborted ||
-          this.manualServiceChoices.has(shell.id) ||
-          !this.backgroundWork.hasShell(shell.id)
-        )
-          return;
-        const next = nextBackgroundReviewAt(shell.time.started, Date.now());
-        const patch: UnknownRecord = { [`review:${shell.id}`]: { next } };
-        if (service !== null) patch[shell.id] = service;
-        await this.backgroundServices.update(
-          sessionID,
-          patch,
-          controller.signal,
-          `manual:${shell.id}`
-        );
-        if (controller.signal.aborted) return;
-        const saved = await this.backgroundServices.read(sessionID);
-        if (
-          controller.signal.aborted ||
-          this.manualServiceChoices.has(shell.id) ||
-          saved[`manual:${shell.id}`] === true
-        )
-          return;
-        const previousCount = this.backgroundWork.serviceCount(sessionID);
-        if (isBoolean(saved[shell.id]))
-          this.backgroundWork.setService(shell.id, saved[shell.id] === true);
-        this.queueBackgroundReview(shell.id, sessionID, directory, next);
-        if (previousCount !== this.backgroundWork.serviceCount(sessionID))
-          this.notifyBackgroundChange(sessionID, directory);
-      })
+    // Do not delay status snapshots, startup, or chat rendering while the model judges lifetime.
+    void this.reviewBackgroundProcess(
+      classify,
+      shell,
+      sessionID,
+      directory,
+      manual || this.manualServiceChoices.has(shell.id),
+      controller.signal
+    )
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
           logger.warn(
@@ -2164,6 +2247,204 @@ export class OpenCodeV2Adapter {
       });
   }
 
+  /**
+   * Reviews one background process. Automatic choices are reclassified; explicit waits are judged
+   * only when quiet evidence exists. A stuck flag is only a hint: nothing here stops a process.
+   */
+  private async reviewBackgroundProcess(
+    classify: ClassifyBackgroundProcess,
+    shell: ShellInfo,
+    sessionID: string,
+    directory: string | undefined,
+    manual: boolean,
+    signal: AbortSignal
+  ): Promise<void> {
+    const currentlyService = !manual && !this.backgroundWork.shellIDs(sessionID).includes(shell.id);
+    const probed = !!this.sampleProcessTree && !currentlyService;
+    // Without local process sampling, never await before classification starts.
+    const probe = probed ? await this.probeBackgroundProcess(shell, directory, signal) : null;
+    const evidence = probe === 'active' || probe === 'baseline' ? undefined : (probe ?? undefined);
+    const verdict =
+      !manual || evidence
+        ? await classify(shell, directory, signal, evidence).catch((error: unknown) => {
+            if (!signal.aborted)
+              logger.warn(
+                `Background process classification failed; preserving its current wait setting: ${error instanceof Error ? error.message : String(error)}`
+              );
+            return null;
+          })
+        : null;
+    if (
+      signal.aborted ||
+      (!manual && this.manualServiceChoices.has(shell.id)) ||
+      !this.backgroundWork.hasShell(shell.id)
+    )
+      return;
+    const now = Date.now();
+    const scheduled = nextBackgroundReviewAt(shell.time.started, now);
+    // A long job's first sample is checked again once a quiet period could have passed.
+    const next =
+      probe === 'baseline' && now - shell.time.started >= STUCK_RESTART_REVIEW_MS
+        ? Math.min(scheduled, now + STUCK_MIN_QUIET_MS)
+        : scheduled;
+    const patch: UnknownRecord = { [`review:${shell.id}`]: { next } };
+    // Save the sample so a restarted window can compare without waiting for a new baseline.
+    if (probed) patch[`probe:${shell.id}`] = this.backgroundProbes.get(shell.id);
+    if (!manual && verdict && verdict.service !== null) patch[shell.id] = verdict.service;
+    const service = manual ? false : (verdict?.service ?? currentlyService);
+    // Activity or a service clears the flag. Quiet evidence with a verdict sets or clears it.
+    // Unavailable evidence or a failed judgment leaves the current flag unchanged.
+    if (service || probe === 'active') patch[`stuck:${shell.id}`] = undefined;
+    else if (evidence && verdict)
+      patch[`stuck:${shell.id}`] = verdict.stuck ? { reason: verdict.stuck } : undefined;
+    await this.backgroundServices.update(
+      sessionID,
+      patch,
+      signal,
+      manual ? undefined : `manual:${shell.id}`
+    );
+    if (signal.aborted) return;
+    const saved = await this.backgroundServices.read(sessionID);
+    const savedManual = saved[`manual:${shell.id}`] === true;
+    // An explicit choice made during this review owns the process now.
+    if (
+      signal.aborted ||
+      this.manualServiceChoices.get(shell.id) === true ||
+      savedManual !== manual ||
+      (savedManual && saved[shell.id] === true)
+    )
+      return;
+    const previousCount = this.backgroundWork.serviceCount(sessionID);
+    const previousStuck = this.stuckReason(sessionID);
+    if (!manual && isBoolean(saved[shell.id]))
+      this.backgroundWork.setService(shell.id, saved[shell.id] === true);
+    this.applyStuck(shell.id, sessionID, saved[`stuck:${shell.id}`]);
+    this.queueBackgroundReview(shell.id, sessionID, directory, next);
+    if (
+      previousCount !== this.backgroundWork.serviceCount(sessionID) ||
+      previousStuck !== this.stuckReason(sessionID)
+    )
+      this.notifyBackgroundChange(sessionID, directory);
+  }
+
+  /**
+   * Compares output size and the local process tree with the previous review. Returns evidence
+   * only after both stayed still long enough, 'active' when either changed, 'baseline' for a
+   * first sample, and null while quiet is too short or evidence is unavailable.
+   */
+  private async probeBackgroundProcess(
+    shell: ShellInfo,
+    directory: string | undefined,
+    signal: AbortSignal
+  ): Promise<BackgroundProcessEvidence | 'active' | 'baseline' | null> {
+    const previous = this.backgroundProbes.get(shell.id);
+    const [output, tree] = await Promise.all([
+      this.readBackgroundOutputTail(shell.id, directory, signal).catch(() => null),
+      shell.pid !== undefined && this.sampleProcessTree
+        ? this.sampleProcessTree(shell.pid).catch(() => null)
+        : null,
+    ]);
+    signal.throwIfAborted();
+    if (!output || !tree) {
+      this.backgroundProbes.delete(shell.id);
+      return null;
+    }
+    const now = Date.now();
+    const pids = tree.processes
+      .map((entry) => entry.pid)
+      .toSorted((a, b) => a - b)
+      .join(',');
+    const cpuMs = previous ? tree.cpuMs - previous.cpuMs : 0;
+    const quietCpuMs = (previous?.quietCpuMs ?? 0) + cpuMs;
+    const quiet =
+      previous !== undefined &&
+      output.size === previous.outputSize &&
+      pids === previous.pids &&
+      cpuMs >= 0 &&
+      isQuietCpu(quietCpuMs, now - previous.quietSince);
+    const current = { at: now, outputSize: output.size, cpuMs: tree.cpuMs, pids };
+    // One sample can already prove a long quiet period: nothing in the tree started recently,
+    // and the tree's whole-life CPU fits the quiet budget.
+    const youngestMs = Math.min(...tree.processes.map((entry) => entry.ageMs));
+    const lifetimeQuiet =
+      youngestMs >= STUCK_MIN_QUIET_MS && isQuietCpu(tree.cpuMs, youngestMs)
+        ? { quietSince: now - youngestMs, quietCpuMs: tree.cpuMs }
+        : undefined;
+    if (previous && !quiet) {
+      this.backgroundProbes.set(shell.id, { ...current, quietSince: now, quietCpuMs: 0 });
+      return 'active';
+    }
+    // Keep the longer proven quiet period: compared samples or the tree's lifetime.
+    const sampled = previous && { quietSince: previous.quietSince, quietCpuMs };
+    const proven =
+      lifetimeQuiet && (!sampled || lifetimeQuiet.quietSince < sampled.quietSince)
+        ? lifetimeQuiet
+        : sampled;
+    if (!proven) {
+      // Without a baseline or a quiet lifetime, wait for a second sample.
+      this.backgroundProbes.set(shell.id, { ...current, quietSince: now, quietCpuMs: 0 });
+      return 'baseline';
+    }
+    this.backgroundProbes.set(shell.id, { ...current, ...proven });
+    if (now - proven.quietSince < STUCK_MIN_QUIET_MS) return null;
+    return {
+      quietSeconds: Math.floor((now - proven.quietSince) / 1000),
+      quietCpuMs: proven.quietCpuMs,
+      outputBytes: output.size,
+      outputTail: output.output,
+      processTree: tree.processes,
+    };
+  }
+
+  private async readBackgroundOutputTail(
+    shellID: string,
+    directory: string | undefined,
+    signal: AbortSignal
+  ): Promise<BackgroundProcessOutput | null> {
+    const read = async (cursor: number, limit: number) => {
+      const target = new URL(
+        `/api/shell/${encodeURIComponent(shellID)}/output`,
+        'http://localhost'
+      );
+      if (directory) target.searchParams.set('location[directory]', directory);
+      target.searchParams.set('cursor', String(cursor));
+      target.searchParams.set('limit', String(limit));
+      const response = asRecord(
+        await this.wire('GET', target.pathname + target.search, undefined, {
+          unscoped: true,
+          signal,
+        })
+      );
+      return parseBackgroundProcessOutput(response?.data);
+    };
+    // Inspect the size first, then read only the tail. Never transfer a full log.
+    const head = await read(0, 1);
+    if (!head) return null;
+    return read(Math.max(0, head.size - STUCK_OUTPUT_TAIL_BYTES), STUCK_OUTPUT_TAIL_BYTES);
+  }
+
+  private applyStuck(shellID: string, sessionID: string, value: unknown): void {
+    const reason = asRecord(value)?.reason;
+    if (isString(reason) && reason.trim()) this.stuckProcesses.set(shellID, { sessionID, reason });
+    else this.stuckProcesses.delete(shellID);
+  }
+
+  /** The stuck reason of a process the session still waits for. */
+  private stuckReason(sessionID: string): string | undefined {
+    for (const shellID of this.backgroundWork.shellIDs(sessionID)) {
+      const stuck = this.stuckProcesses.get(shellID);
+      if (stuck?.sessionID === sessionID) return stuck.reason;
+    }
+    return undefined;
+  }
+
+  private forgetBackgroundProcess(shellID: string): void {
+    this.cancelBackgroundReview(shellID);
+    this.backgroundProbes.delete(shellID);
+    this.stuckProcesses.delete(shellID);
+    this.seenBackgroundProcesses.delete(shellID);
+  }
+
   private queueBackgroundReview(
     shellID: string,
     sessionID: string,
@@ -2173,7 +2454,7 @@ export class OpenCodeV2Adapter {
     if (
       !this.classifyBackgroundProcess ||
       this.backgroundReviewTimers.has(shellID) ||
-      this.manualServiceChoices.has(shellID)
+      this.manualServiceChoices.get(shellID) === true
     )
       return;
     const timer = setTimeout(

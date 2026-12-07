@@ -1,12 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatDuration,
+  formatElapsedClock,
   formatRelativeAge,
   formatRelativeReset,
   formatTurnDuration,
 } from './time-format';
 
 describe('time format helpers', () => {
+  it.each([
+    [0, '0s'],
+    [59, '59s'],
+    [60, '1m 00s'],
+    [427, '7m 07s'],
+    [3599, '59m 59s'],
+    [3600, '1h'],
+    [17_522, '4h 52m'],
+    [93_784, '26h 3m'],
+  ])('formats running clock %ss as %s', (seconds, expected) => {
+    expect(formatElapsedClock(seconds)).toBe(expected);
+  });
+
   it('formats durations across thresholds', () => {
     expect(formatDuration(undefined)).toBe('');
     expect(formatDuration(0)).toBe('');

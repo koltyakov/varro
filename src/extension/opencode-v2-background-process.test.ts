@@ -4,6 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ShellInfo } from '@opencode/client';
 import { BACKGROUND_OUTPUT_CHUNK_BYTES } from '../shared/background-process';
+import type {
+  BackgroundProcessEvidence,
+  BackgroundProcessVerdict,
+} from './background-process-judge';
+import type { ProcessTreeSample } from './background-process-tree';
 import { OpenCodeV2Adapter } from './opencode-v2-adapter';
 import { OpenCodeV2SessionState } from './opencode-v2-session-state';
 
@@ -79,7 +84,7 @@ describe('v2 background process inspection', () => {
     let service = false;
     const classify = vi.fn(async () => {
       service = !service;
-      return service;
+      return { service };
     });
     const adapter = new OpenCodeV2Adapter(wire, undefined, undefined, undefined, classify);
     await adapter.request('GET', '/session/status', undefined);
@@ -97,14 +102,14 @@ describe('v2 background process inspection', () => {
   });
 
   it.each([true, false])(
-    'never reviews a manual service=%s choice, including after reload',
+    'never reclassifies a manual service=%s choice, including after reload',
     async (service) => {
       vi.useFakeTimers();
       const own = { ...shell('own', 'ses_own'), time: { started: Date.now() } };
       const wire = vi.fn(async (_method: string, path: string) => ({
         data: path === '/api/session/active' ? {} : path === '/api/shell/own' ? own : [own],
       }));
-      const classify = vi.fn(async () => true);
+      const classify = vi.fn(async () => ({ service: true }));
       const adapter = new OpenCodeV2Adapter(wire, undefined, undefined, undefined, classify);
       await adapter.request('GET', '/session/status', undefined);
       await vi.waitFor(() => expect(adapter.eventContext('ses_own')?.backgroundServices).toBe(1));
@@ -127,13 +132,13 @@ describe('v2 background process inspection', () => {
     const wire = vi.fn(async (_method: string, path: string) => ({
       data: path === '/api/session/active' ? {} : [own],
     }));
-    const classify = vi.fn(async () => true);
+    const classify = vi.fn(async () => ({ service: true }));
     const adapter = new OpenCodeV2Adapter(wire, undefined, undefined, undefined, classify);
     await adapter.request('GET', '/session/status', undefined);
     await vi.waitFor(() => expect(adapter.eventContext('ses_own')?.backgroundServices).toBe(1));
     adapter.reset();
     await vi.advanceTimersByTimeAsync(2 * 60_000);
-    const restoredJudge = vi.fn(async () => false);
+    const restoredJudge = vi.fn(async () => ({ service: false }));
     const restored = new OpenCodeV2Adapter(wire, undefined, undefined, undefined, restoredJudge);
     await restored.request('GET', '/session/status', undefined);
     expect(restored.eventContext('ses_own')?.backgroundServices).toBe(1);
@@ -151,7 +156,7 @@ describe('v2 background process inspection', () => {
     const wire = vi.fn(async (_method: string, path: string) => ({
       data: path === '/api/session/active' ? {} : [own],
     }));
-    const classify = vi.fn(async () => true);
+    const classify = vi.fn(async () => ({ service: true }));
     const adapter = new OpenCodeV2Adapter(wire, undefined, undefined, undefined, classify);
     await adapter.request('GET', '/session/status', undefined);
     await vi.waitFor(() => expect(adapter.eventContext('ses_own')?.backgroundServices).toBe(1));
@@ -165,10 +170,10 @@ describe('v2 background process inspection', () => {
     const wire = vi.fn(async (_method: string, path: string) => ({
       data: path === '/api/session/active' ? {} : [own],
     }));
-    let resolve!: (service: boolean | null) => void;
+    let resolve!: (verdict: { service: boolean } | null) => void;
     const classify = vi.fn(
       () =>
-        new Promise<boolean | null>((done) => {
+        new Promise<{ service: boolean } | null>((done) => {
           resolve = done;
         })
     );
@@ -178,12 +183,12 @@ describe('v2 background process inspection', () => {
     });
     await adapter.request('GET', '/session/status', undefined);
     expect(classify).toHaveBeenCalledTimes(1);
-    resolve(true);
+    resolve({ service: true });
     await vi.waitFor(() => expect(adapter.eventContext('ses_own')?.backgroundServices).toBe(1));
     expect(await adapter.request('GET', '/session/status', undefined)).toEqual({
       ses_own: { type: 'idle', backgroundServices: 1 },
     });
-    const reloadedJudge = vi.fn(async () => false);
+    const reloadedJudge = vi.fn(async () => ({ service: false }));
     const reloaded = new OpenCodeV2Adapter(wire, undefined, undefined, undefined, reloadedJudge);
     expect(await reloaded.request('GET', '/session/status', undefined)).toEqual({
       ses_own: { type: 'idle', backgroundServices: 1 },
@@ -197,10 +202,10 @@ describe('v2 background process inspection', () => {
     const wire = vi.fn(async (_method: string, path: string) => ({
       data: path === '/api/session/active' ? {} : path === '/api/shell/own' ? own : [own],
     }));
-    let resolve!: (service: boolean | null) => void;
+    let resolve!: (verdict: { service: boolean } | null) => void;
     const classify = vi.fn(
       () =>
-        new Promise<boolean | null>((done) => {
+        new Promise<{ service: boolean } | null>((done) => {
           resolve = done;
         })
     );
@@ -209,7 +214,7 @@ describe('v2 background process inspection', () => {
     const other = new OpenCodeV2Adapter(wire);
     await other.request('PATCH', '/session/ses_own/background-process/own', { service: false });
     const readsBeforeVerdict = read.mock.calls.length;
-    resolve(true);
+    resolve({ service: true });
     // Wait for both the guarded write's read and the judgment's final ownership read.
     await vi.waitFor(() =>
       expect(read.mock.calls.length).toBeGreaterThanOrEqual(readsBeforeVerdict + 2)
@@ -451,5 +456,305 @@ describe('v2 background process inspection', () => {
       )
     ).rejects.toThrow('Invalid background output cursor');
     expect(wire).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('v2 background stuck detection', () => {
+  const REASON = 'gofmt waits on stdin that never closes.';
+
+  function setup(
+    options: {
+      tree?: () => ProcessTreeSample | null;
+      classify?: (evidence?: BackgroundProcessEvidence) => Promise<BackgroundProcessVerdict | null>;
+      startedAgoMs?: number;
+      /** How long the sampled processes have existed; young trees need two samples. */
+      treeAgeMs?: number;
+    } = {}
+  ) {
+    vi.useFakeTimers();
+    const started = Date.now() - (options.startedAgoMs ?? 0);
+    const own = { ...shell('own', 'ses_own'), time: { started } };
+    const state = { outputSize: 42, cpuMs: 30 };
+    const wire = vi.fn(async (_method: string, path: string) => {
+      const url = new URL(path, 'http://localhost');
+      if (url.pathname === '/api/session/active') return { data: {} };
+      if (url.pathname === '/api/shell/own/output')
+        return {
+          data: { output: 'typecheck=0\n', cursor: 0, size: state.outputSize, truncated: false },
+        };
+      if (url.pathname === '/api/shell/own') return { data: own };
+      return { data: [own] };
+    });
+    const sample = vi.fn(async () =>
+      options.tree
+        ? options.tree()
+        : {
+            cpuMs: state.cpuMs,
+            processes: [
+              {
+                pid: 42,
+                ppid: 1,
+                state: 'S',
+                ageMs: options.treeAgeMs ?? 0,
+                cpuMs: state.cpuMs,
+                command: 'make test',
+              },
+            ],
+          }
+    );
+    const classify = vi.fn(
+      async (
+        _shell: ShellInfo,
+        _directory: string | undefined,
+        _signal: AbortSignal,
+        evidence?: BackgroundProcessEvidence
+      ) =>
+        options.classify
+          ? options.classify(evidence)
+          : evidence
+            ? { service: false, stuck: REASON }
+            : { service: false }
+    );
+    // Publishing a change refreshes status, as the transport does.
+    const changed = vi.fn(async () => {
+      await adapter.request('GET', '/session/status', undefined);
+    });
+    const adapter = new OpenCodeV2Adapter(
+      wire,
+      undefined,
+      undefined,
+      undefined,
+      classify,
+      changed,
+      sample
+    );
+    const review = (minute: number) =>
+      vi.advanceTimersByTimeAsync(Math.max(0, started + minute * 60_000 - Date.now()));
+    // A review persists through real file I/O before it queues the next one.
+    const settled = (calls: number) =>
+      vi.waitFor(() => {
+        expect(classify).toHaveBeenCalledTimes(calls);
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+      });
+    return { adapter, wire, sample, classify, changed, state, started, review, settled };
+  }
+
+  it('flags a quiet blocking process with a reason, persists it, and never stops it', async () => {
+    const { adapter, wire, classify, changed, review } = setup();
+    await adapter.request('GET', '/session/status', undefined);
+    await vi.waitFor(() => expect(classify).toHaveBeenCalledTimes(1));
+    // The first review only records a baseline.
+    expect(classify.mock.calls[0]?.[3]).toBeUndefined();
+    await review(5);
+    await vi.waitFor(() => expect(adapter.eventContext('ses_own')?.backgroundStuck).toBe(REASON));
+    expect(classify.mock.calls[1]?.[3]).toMatchObject({
+      quietSeconds: 300,
+      outputBytes: 42,
+      outputTail: 'typecheck=0\n',
+      processTree: [{ pid: 42, command: 'make test' }],
+    });
+    expect(changed).toHaveBeenCalledWith('ses_own', undefined);
+    expect(await adapter.request('GET', '/session/status', undefined)).toMatchObject({
+      ses_own: { type: 'busy', background: true, backgroundStuck: REASON },
+    });
+    expect(
+      await adapter.request('GET', '/session/ses_own/background-process', undefined)
+    ).toMatchObject([{ id: 'own', stuck: REASON }]);
+    const reloaded = new OpenCodeV2Adapter(wire);
+    expect(await reloaded.request('GET', '/session/status', undefined)).toMatchObject({
+      ses_own: { backgroundStuck: REASON },
+    });
+    expect(wire.mock.calls.every(([method]) => method === 'GET')).toBe(true);
+    adapter.reset();
+    reloaded.reset();
+  });
+
+  it('clears the flag when output grows', async () => {
+    const { adapter, classify, state, review } = setup();
+    await adapter.request('GET', '/session/status', undefined);
+    await review(5);
+    await vi.waitFor(() => expect(adapter.eventContext('ses_own')?.backgroundStuck).toBe(REASON));
+    state.outputSize += 10;
+    await review(10);
+    await vi.waitFor(() => expect(classify).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() =>
+      expect(adapter.eventContext('ses_own')?.backgroundStuck).toBeUndefined()
+    );
+    expect(classify.mock.calls[2]?.[3]).toBeUndefined();
+    adapter.reset();
+  });
+
+  it('does not ask about a busy process tree', async () => {
+    const { adapter, classify, state, review, settled } = setup();
+    await adapter.request('GET', '/session/status', undefined);
+    await settled(1);
+    for (const [index, minute] of [5, 10, 20].entries()) {
+      state.cpuMs += 60_000;
+      await review(minute);
+      await settled(index + 2);
+    }
+    expect(classify.mock.calls.every((call) => call[3] === undefined)).toBe(true);
+    expect(adapter.eventContext('ses_own')?.backgroundStuck).toBeUndefined();
+    adapter.reset();
+  });
+
+  it('never flags without process evidence', async () => {
+    const { adapter, classify, review, settled } = setup({ tree: () => null });
+    await adapter.request('GET', '/session/status', undefined);
+    await settled(1);
+    await review(5);
+    await settled(2);
+    await review(10);
+    await settled(3);
+    expect(classify.mock.calls.every((call) => call[3] === undefined)).toBe(true);
+    expect(adapter.eventContext('ses_own')?.backgroundStuck).toBeUndefined();
+    adapter.reset();
+  });
+
+  it('keeps the current flag when a later judgment fails', async () => {
+    let fail = false;
+    const { adapter, classify, review } = setup({
+      classify: async (evidence) => {
+        if (fail) throw new Error('Model unavailable');
+        return evidence ? { service: false, stuck: REASON } : { service: false };
+      },
+    });
+    await adapter.request('GET', '/session/status', undefined);
+    await review(5);
+    await vi.waitFor(() => expect(adapter.eventContext('ses_own')?.backgroundStuck).toBe(REASON));
+    fail = true;
+    await review(10);
+    await vi.waitFor(() => expect(classify).toHaveBeenCalledTimes(3));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(adapter.eventContext('ses_own')?.backgroundStuck).toBe(REASON);
+    adapter.reset();
+  });
+
+  it('reviews an explicit wait only with quiet evidence and clears the flag for a service', async () => {
+    const { adapter, classify, review } = setup();
+    await adapter.request('GET', '/session/status', undefined);
+    await vi.waitFor(() => expect(classify).toHaveBeenCalledTimes(1));
+    await adapter.request('PATCH', '/session/ses_own/background-process/own', { service: false });
+    await review(5);
+    await vi.waitFor(() => expect(adapter.eventContext('ses_own')?.backgroundStuck).toBe(REASON));
+    expect(classify).toHaveBeenCalledTimes(2);
+    expect(classify.mock.calls[1]?.[3]).toBeDefined();
+    await adapter.request('PATCH', '/session/ses_own/background-process/own', { service: true });
+    expect(adapter.eventContext('ses_own')?.backgroundStuck).toBeUndefined();
+    expect(
+      await adapter.request('GET', '/session/ses_own/background-process', undefined)
+    ).toMatchObject([{ service: true, stuck: undefined }]);
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+    expect(classify).toHaveBeenCalledTimes(2);
+    adapter.reset();
+  });
+
+  describe('after a window restart', () => {
+    const MINUTE = 60_000;
+    // The state a previous window left: its next review is still half an hour away.
+    const saveEarlierWindow = (started: number, probe?: Record<string, number | string>) =>
+      new OpenCodeV2SessionState(
+        join(new OpenCodeV2SessionState().directory, 'background-services')
+      ).update('ses_own', {
+        own: false,
+        'review:own': { next: started + 60 * MINUTE },
+        ...(probe && { 'probe:own': probe }),
+      });
+
+    it('checks a long job at once against the sample the previous window saved', async () => {
+      const { adapter, classify, started } = setup({ startedAgoMs: 41 * MINUTE });
+      await saveEarlierWindow(started, {
+        at: started + 30 * MINUTE,
+        quietSince: started + 30 * MINUTE,
+        quietCpuMs: 0,
+        outputSize: 42,
+        cpuMs: 30,
+        pids: '42',
+      });
+      await adapter.request('GET', '/session/status', undefined);
+      await vi.waitFor(() => expect(adapter.eventContext('ses_own')?.backgroundStuck).toBe(REASON));
+      expect(classify).toHaveBeenCalledOnce();
+      expect(classify.mock.calls[0]?.[3]).toMatchObject({ quietSeconds: 11 * 60 });
+      adapter.reset();
+    });
+
+    it('samples again after the quiet period when no earlier sample exists', async () => {
+      const { adapter, classify, started, settled } = setup({ startedAgoMs: 41 * MINUTE });
+      await saveEarlierWindow(started);
+      await adapter.request('GET', '/session/status', undefined);
+      await settled(1);
+      expect(classify.mock.calls[0]?.[3]).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(4 * MINUTE);
+      await vi.waitFor(() => expect(adapter.eventContext('ses_own')?.backgroundStuck).toBe(REASON));
+      expect(classify).toHaveBeenCalledTimes(2);
+      expect(Date.now()).toBeLessThan(started + 60 * MINUTE);
+      adapter.reset();
+    });
+
+    it('flags an idle long job from one sample when its whole tree has been quiet', async () => {
+      const { adapter, classify, started } = setup({
+        startedAgoMs: 284 * MINUTE,
+        treeAgeMs: 284 * MINUTE,
+      });
+      await saveEarlierWindow(started);
+      await adapter.request('GET', '/session/status', undefined);
+      await vi.waitFor(() => expect(adapter.eventContext('ses_own')?.backgroundStuck).toBe(REASON));
+      expect(classify).toHaveBeenCalledOnce();
+      expect(classify.mock.calls[0]?.[3]).toMatchObject({ quietSeconds: 284 * 60, quietCpuMs: 30 });
+      adapter.reset();
+    });
+
+    it('reports the tree lifetime when it proves a longer quiet period than a saved sample', async () => {
+      const { adapter, classify, started } = setup({
+        startedAgoMs: 284 * MINUTE,
+        treeAgeMs: 284 * MINUTE,
+      });
+      await saveEarlierWindow(started, {
+        at: started + 280 * MINUTE,
+        quietSince: started + 280 * MINUTE,
+        quietCpuMs: 0,
+        outputSize: 42,
+        cpuMs: 30,
+        pids: '42',
+      });
+      await adapter.request('GET', '/session/status', undefined);
+      await vi.waitFor(() => expect(adapter.eventContext('ses_own')?.backgroundStuck).toBe(REASON));
+      expect(classify.mock.calls[0]?.[3]).toMatchObject({ quietSeconds: 284 * 60 });
+      adapter.reset();
+    });
+
+    it('waits for a second sample when the tree has used real CPU over its life', async () => {
+      const { adapter, classify, state, started, settled } = setup({
+        startedAgoMs: 284 * MINUTE,
+        treeAgeMs: 284 * MINUTE,
+      });
+      // Five minutes of CPU over the tree's life is past the 1% quiet budget.
+      state.cpuMs = 5 * MINUTE;
+      await saveEarlierWindow(started);
+      await adapter.request('GET', '/session/status', undefined);
+      await settled(1);
+      expect(classify.mock.calls[0]?.[3]).toBeUndefined();
+      expect(adapter.eventContext('ses_own')?.backgroundStuck).toBeUndefined();
+      adapter.reset();
+    });
+
+    it('keeps the saved schedule for a job younger than 30 minutes', async () => {
+      const { adapter, classify, started } = setup({ startedAgoMs: 10 * MINUTE });
+      await saveEarlierWindow(started);
+      await adapter.request('GET', '/session/status', undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(classify).not.toHaveBeenCalled();
+      adapter.reset();
+    });
+  });
+
+  it.each(['shell.exited', 'shell.deleted'])('forgets the flag on %s', async (event) => {
+    const { adapter, review } = setup();
+    await adapter.request('GET', '/session/status', undefined);
+    await review(5);
+    await vi.waitFor(() => expect(adapter.eventContext('ses_own')?.backgroundStuck).toBe(REASON));
+    adapter.observe(event, { id: 'own' });
+    expect(adapter.eventContext('ses_own')?.backgroundStuck).toBeUndefined();
+    adapter.reset();
   });
 });

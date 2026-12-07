@@ -11,7 +11,12 @@ import {
   clearSubagentSessionsRequest,
   subagentSessionsRequest,
 } from '../../lib/subagent-sessions-view';
-import { attachmentIcon, hourglassIcon, mediaImageIcon } from '../../lib/ui-icons';
+import {
+  attachmentIcon,
+  hourglassIcon,
+  mediaImageIcon,
+  warningCircleIcon,
+} from '../../lib/ui-icons';
 import { toCssUrl } from '../UiIcon';
 import { DEFAULT_TOOLTIP_DELAY } from '../Tooltip';
 import type { Permission, QuestionRequest } from '../../types';
@@ -291,6 +296,52 @@ describe('MessageListChrome', () => {
         { scrollWidth: { value: 300 }, clientWidth: { value: 100 } }
       );
       expect((await hoverTooltip())?.textContent).toBe('npm test');
+    });
+
+    it('flags a possibly stuck process and explains why without stopping progress UI', async () => {
+      vi.useFakeTimers();
+      setState(storePath('activeSessionId', 'ses_background'));
+      flushSolid();
+      startLoading();
+      flushSolid();
+      const [stuck, setStuck] = createSignal<string | undefined>('gofmt waits on stdin.');
+      cleanup = render(
+        () => (
+          <LoadingRow
+            compacting={false}
+            visible
+            waiting
+            waitingCommand="make test"
+            waitingStuck={stuck()}
+          />
+        ),
+        container!
+      );
+      flushSolid();
+      const card = () => container!.querySelector('.background-process');
+      const title = () => container!.querySelector('.background-process .tool-invocation-title');
+      const icon = () =>
+        container!.querySelector<HTMLElement>('.background-process .tool-call-icon');
+      expect(container!.querySelector('.background-process-stuck-badge')?.textContent).toBe(
+        'Possibly stuck'
+      );
+      expect(icon()?.style.getPropertyValue('--ui-icon-mask')).toBe(toCssUrl(warningCircleIcon));
+      expect(icon()?.classList.contains('background-stuck-icon')).toBe(true);
+      expect(icon()?.classList.contains('tool-status-running')).toBe(false);
+      expect(card()?.getAttribute('aria-label')).toBe('Background process may be stuck');
+      expect(title()?.classList.contains('shimmer-progress')).toBe(false);
+      const lines = [...((await hoverTooltip())?.querySelectorAll('div') ?? [])];
+      expect(lines.map((line) => line.textContent)).toEqual([
+        'make test',
+        'Possibly stuck: gofmt waits on stdin.',
+      ]);
+      setStuck(undefined);
+      flushSolid();
+      expect(container!.querySelector('.background-process-stuck-badge')).toBeNull();
+      expect(card()?.getAttribute('aria-label')).toBe('Background process running');
+      expect(title()?.classList.contains('shimmer-progress')).toBe(true);
+      expect(icon()?.style.getPropertyValue('--ui-icon-mask')).toBe(toCssUrl(hourglassIcon));
+      expect(icon()?.classList.contains('tool-status-running')).toBe(true);
     });
   });
 

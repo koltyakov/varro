@@ -227,6 +227,8 @@ export type V2MessageContext = {
   backgroundKind?: BackgroundWorkKind;
   backgroundSessionID?: string;
   backgroundServices?: number;
+  /** Why a waited-for background process appears stuck. */
+  backgroundStuck?: string;
   error?: SessionStructuredError;
   generationTiming?: OpenCodeV2GenerationTiming;
   /** Removes and returns the files a finished claude-agent step recorded. */

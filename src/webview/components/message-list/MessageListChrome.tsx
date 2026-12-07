@@ -15,6 +15,7 @@ import { openBackgroundProcessView } from '../../lib/background-process-view';
 import { openSubagentSessionsView } from '../../lib/subagent-sessions-view';
 import { logError } from '../../lib/log';
 import { formatMessageSentTime } from '../../lib/message-time';
+import { formatElapsedClock } from '../../lib/time-format';
 import { observeSettledResize } from '../../lib/settled-resize-observer';
 import {
   getSessionTreeRootId,
@@ -30,6 +31,7 @@ import {
   navArrowUpIcon,
   navArrowDownIcon,
   navArrowRightIcon,
+  warningCircleIcon,
 } from '../../lib/ui-icons';
 import type { Part, Permission, QuestionRequest } from '../../types';
 import type { BackgroundWorkKind } from '../../../shared/background-process';
@@ -539,6 +541,8 @@ export function LoadingRow(props: {
   waitingKind?: BackgroundWorkKind;
   /** Subagent session running the work named by `waitingCommand`. */
   waitingSessionID?: string;
+  /** Why a waited-for background process may be stuck. The row only flags it. */
+  waitingStuck?: string;
   /** Titles of the subagent sessions still running in the waiting tree. */
   waitingSubagents?: readonly string[];
   turnStartedAt?: number;
@@ -636,10 +640,17 @@ export function LoadingRow(props: {
   };
   // Subagent rows name only the wait, so the description lives in the tooltip.
   const waitingCommandHidden = () => waitingClock()?.kind === 'subagent';
+  const waitingStuck = () => (waiting() ? props.waitingStuck : undefined);
   const waitingTooltipLines = (): readonly string[] => {
     const command = waitingClock()?.command;
-    if (waitingCommandHidden() && props.waitingSubagents?.length) return props.waitingSubagents;
-    return command ? [command] : [];
+    const stuck = waitingStuck();
+    const lines =
+      waitingCommandHidden() && props.waitingSubagents?.length
+        ? props.waitingSubagents
+        : command
+          ? [command]
+          : [];
+    return stuck ? [...lines, `Possibly stuck: ${stuck}`] : lines;
   };
   const [waitingTitleClipped, setWaitingTitleClipped] = createSignal(false);
   // oxlint-disable-next-line no-unassigned-vars
@@ -685,17 +696,8 @@ export function LoadingRow(props: {
   };
   const verb = () => LOADING_VERBS[Math.floor(turnElapsedSeconds() / 6) % LOADING_VERBS.length];
   const formatElapsed = () => {
-    const seconds = elapsedSeconds();
     if (turnElapsedSeconds() < 1 && !waiting()) return null;
-    if (seconds < 60) return `${seconds}s`;
-    if (seconds >= 60 * 60) {
-      const hours = Math.floor(seconds / (60 * 60));
-      const minutes = Math.floor((seconds % (60 * 60)) / 60);
-      return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
-    }
-    const minutes = Math.floor(seconds / 60);
-    const remainder = seconds % 60;
-    return `${minutes}m ${remainder.toString().padStart(2, '0')}s`;
+    return formatElapsedClock(elapsedSeconds());
   };
   const visibleElapsed = () =>
     props.toolsRunning && !props.compacting && hasPrecedingToolDuration() ? null : formatElapsed();
@@ -758,7 +760,7 @@ export function LoadingRow(props: {
           ref={waitingCard}
           class="chat-tool-invocation-part background-process"
           role="status"
-          aria-label={`${waitingLabel()} running`}
+          aria-label={`${waitingLabel()} ${waitingStuck() ? 'may be stuck' : 'running'}`}
           aria-live="off"
         >
           {/* Matches the goal row: a row-wide panel that only shows text the label hides. */}
@@ -767,7 +769,7 @@ export function LoadingRow(props: {
             anchor={() => waitingCard}
             disabled={
               waitingTooltipLines().length === 0 ||
-              (!waitingCommandHidden() && !waitingTitleClipped())
+              (!waitingCommandHidden() && !waitingTitleClipped() && !waitingStuck())
             }
             content={
               <For each={waitingTooltipLines()}>
@@ -789,18 +791,28 @@ export function LoadingRow(props: {
               onClick={openWaitingDetails}
             >
               <UiIcon
-                source={hourglassIcon}
-                class="tool-call-icon tool-call-wait-icon tool-status-running"
+                source={waitingStuck() ? warningCircleIcon : hourglassIcon}
+                class={
+                  waitingStuck()
+                    ? 'tool-call-icon background-stuck-icon'
+                    : 'tool-call-icon tool-call-wait-icon tool-status-running'
+                }
                 width="16"
                 height="16"
                 aria-hidden="true"
               />
-              <span ref={waitingTitle} class="tool-invocation-title shimmer-progress">
+              <span
+                ref={waitingTitle}
+                class={['tool-invocation-title', { 'shimmer-progress': !waitingStuck() }]}
+              >
                 {waitingLabel()}
                 <Show when={!waitingCommandHidden() && waitingClock()?.command}>
                   {(command) => <>: {command()}</>}
                 </Show>
               </span>
+              <Show when={waitingStuck()}>
+                <span class="background-process-stuck-badge">Possibly stuck</span>
+              </Show>
               <span class="tool-invocation-duration">{formatElapsed()}</span>
               <UiIcon source={navArrowRightIcon} width="14" height="14" aria-hidden="true" />
             </button>

@@ -794,7 +794,7 @@
             "type": "boolean",
             "scope": "application",
             "default": false,
-            "markdownDescription": "Show system notifications for finished replies, plans ready for review, permission requests, and questions when their VS Code window is not focused. Set sounds in `#varro.notifications.sound#`. Not available in remote windows. Your OS must allow notifications from VS Code. On Linux, install `notify-send`."
+            "markdownDescription": "Show system notifications for finished replies, plans ready for review, permission requests, questions, and background processes that may be stuck when their VS Code window is not focused. Set sounds in `#varro.notifications.sound#`. Not available in remote windows. Your OS must allow notifications from VS Code. On Linux, install `notify-send`."
           },
           "varro.notifications.sound": {
             "order": 2,
@@ -821,13 +821,19 @@
                 "type": "boolean",
                 "description": "Plans ready for review.",
                 "default": false
+              },
+              "backgroundStuck": {
+                "type": "boolean",
+                "description": "Background processes a chat waits for that may be stuck.",
+                "default": false
               }
             },
             "default": {
               "permission": false,
               "question": false,
               "completed": false,
-              "planReady": false
+              "planReady": false,
+              "backgroundStuck": false
             },
             "markdownDescription": "Events that play a sound when their VS Code window is not focused. Not available in remote windows. On Linux, install `paplay`, `aplay`, or `canberra-gtk-play`."
           }

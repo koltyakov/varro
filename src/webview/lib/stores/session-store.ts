@@ -317,7 +317,8 @@ function isEqualSessionStatus(a: SessionStatus, b: SessionStatus): boolean {
       a.backgroundCommand === b.backgroundCommand &&
       a.backgroundKind === b.backgroundKind &&
       a.backgroundSessionID === b.backgroundSessionID &&
-      a.backgroundServices === b.backgroundServices
+      a.backgroundServices === b.backgroundServices &&
+      a.backgroundStuck === b.backgroundStuck
     );
   if (a.type === 'retry' && b.type === 'retry') {
     return a.attempt === b.attempt && a.message === b.message && a.next === b.next;

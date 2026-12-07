@@ -331,10 +331,11 @@ export class AutoApproveJudge {
     return this.resolveChatModel(fallbackModel, workspacePath);
   }
 
-  private async resolveChatModel(
-    fallbackModel: AutoApproveJudgeRequest['model'],
-    workspacePath?: string
-  ) {
+  /**
+   * The chat reviewer model: `varro.permissions.approveModel`, then OpenCode's small model, then
+   * a low-effort fallback. Decision-only routes are skipped because callers need free-form text.
+   */
+  async resolveChatModel(fallbackModel: AutoApproveJudgeRequest['model'], workspacePath?: string) {
     return resolveHelperModel({
       configuredModel: this.getConfiguredModel(),
       loadSmallModel: async () => {

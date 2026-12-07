@@ -110,6 +110,7 @@ import { getPendingMeasuredEntranceHeight } from '../lib/measured-entrance';
 import { modelSupportsReasoning } from '../lib/model-capabilities';
 import { createRecordSnapshots } from '../lib/record-snapshots';
 import { navArrowDownIcon, xmarkIcon } from '../lib/ui-icons';
+import { findStuckBackgroundReason } from '../lib/background-session-status';
 import { STORAGE_KEYS, readStored, writeStored } from '../lib/state-storage';
 import { formatLabelWithProvider, formatModelName, formatVariantLabel } from '../lib/format';
 import {
@@ -1099,6 +1100,9 @@ export function MessageList() {
       equals: (a, b) =>
         a?.command === b?.command && a?.kind === b?.kind && a?.sessionID === b?.sessionID,
     }
+  );
+  const backgroundWorkStuck = createMemo(() =>
+    findStuckBackgroundReason(backgroundScopeIds(), state.sessionStatus)
   );
   const activePermissionReviewInFlight = createMemo(() => {
     const sessionId = state.activeSessionId;
@@ -12445,6 +12449,7 @@ export function MessageList() {
                   waitingCommand={backgroundWorkLead()?.command}
                   waitingKind={backgroundWorkLead()?.kind}
                   waitingSessionID={backgroundWorkLead()?.sessionID}
+                  waitingStuck={backgroundWorkStuck()}
                   waitingSubagents={runningSubagentTitles()}
                   turnStartedAt={loadingTurnStartedAt()}
                   elapsedStartedAt={loadingElapsedStartedAt()}
