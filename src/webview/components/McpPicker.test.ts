@@ -598,15 +598,20 @@ describe('McpPicker', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the original popup gap', async () => {
+  it('right-aligns the popup to the composer boundary like the limits popup', async () => {
     setMcpStatuses({
       alpha: { status: 'connected' },
     });
     flushSolid();
 
+    const boundary = document.createElement('div');
+    vi.spyOn(boundary, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 100));
+    vi.spyOn(container!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 380, 24));
+
     mountView(() =>
       McpPicker({
         sessionId: 'session-1',
+        boundaryRef: boundary,
         onChange: vi.fn(),
         onClose: vi.fn(),
       })
@@ -614,10 +619,9 @@ describe('McpPicker', () => {
     await flushMicrotasks();
     flushSolid();
 
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const anchor = container?.firstElementChild as HTMLDivElement | null;
-    expect(anchor?.style.bottom).toBe('100%');
-    expect(anchor?.style.paddingBottom).toBe('10px');
+    const menu = container?.querySelector<HTMLDivElement>('.mcp-picker-menu');
+    expect(menu?.style.left).toBe('auto');
+    expect(menu?.style.right).toBe('-20px');
   });
 
   it('toggles MCPs against the connected defaults in a new chat draft', async () => {

@@ -7376,7 +7376,7 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
 
   return (
     <div
-      class={`interactive-input-part ${composerEditingMessage() ? ' editing-message' : ''}${editReconciliationPending() ? ' is-edit-reconciling' : ''} ${showModelPicker() ? 'model-picker-open' : ''} ${showMcpPicker() || showLspPicker() ? 'mcp-picker-open' : ''} ${showMentionCompletionMenu() ? 'mention-completion-open' : ''}`}
+      class={`interactive-input-part ${composerEditingMessage() ? ' editing-message' : ''}${editReconciliationPending() ? ' is-edit-reconciling' : ''} ${showModelPicker() ? 'model-picker-open' : ''} ${showMentionCompletionMenu() ? 'mention-completion-open' : ''}`}
       aria-busy={ariaBoolean(editReconciliationPending())}
     >
       <Show when={!props.newSession}>
@@ -7525,30 +7525,11 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
           </Loading>
         </Show>
 
-        <Show when={showMcpPicker()}>
-          <McpPicker
-            initialQuery={mcpPickerQuery()}
-            authDialogRef={(element) => (mcpAuthDialogRef = element)}
-            sessionId={composerSessionId()}
-            onChange={(names) => void applySessionMcps(names, composerSessionId())}
-            onClose={() => setShowMcpPicker(false)}
-            popoverRef={(el) => (mcpPopoverRef = el)}
-          />
-        </Show>
-
-        <Show when={showLspPicker()}>
-          <LspPicker
-            items={state.lspStatus}
-            onClose={() => setShowLspPicker(false)}
-            popoverRef={(el) => (lspPopoverRef = el)}
-          />
-        </Show>
-
         <div
           ref={(el) => {
             inputFrameRef = el;
           }}
-          class={`chat-input-container ${isFocused() ? 'focused' : ''} ${showModelPicker() || showMcpPicker() || showLspPicker() ? 'showing-model-picker' : ''} ${showAgentPicker() || showVariantPicker() || showMcpPicker() || showLspPicker() || showBusyMenu() || (isFocused() && showCompletionMenu()) ? 'showing-context-popup' : ''}`}
+          class={`chat-input-container ${isFocused() ? 'focused' : ''} ${showModelPicker() ? 'showing-model-picker' : ''} ${showAgentPicker() || showVariantPicker() || showBusyMenu() || (isFocused() && showCompletionMenu()) ? 'showing-context-popup' : ''}`}
           data-dictation-requested={dictationRequested() ? 'true' : undefined}
           style={{
             'min-height': sendComposerMinHeight() ? `${sendComposerMinHeight()}px` : undefined,
@@ -8002,6 +7983,14 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
             lspPickerRef = el;
           }}
           onToggleLsps={() => void togglePopup('lsp', showLspPicker, setShowLspPicker)}
+          lspPicker={
+            <LspPicker
+              items={state.lspStatus}
+              boundaryRef={inputFrameRef}
+              onClose={() => setShowLspPicker(false)}
+              popoverRef={(el) => (lspPopoverRef = el)}
+            />
+          }
           mcpButtonRef={(el) => {
             mcpPickerRef = el;
           }}
@@ -8011,6 +8000,17 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
             setMcpPickerQuery('');
             setShowMcpPicker(next);
           }}
+          mcpPicker={
+            <McpPicker
+              initialQuery={mcpPickerQuery()}
+              authDialogRef={(element) => (mcpAuthDialogRef = element)}
+              boundaryRef={inputFrameRef}
+              sessionId={composerSessionId()}
+              onChange={(names) => void applySessionMcps(names, composerSessionId())}
+              onClose={() => setShowMcpPicker(false)}
+              popoverRef={(el) => (mcpPopoverRef = el)}
+            />
+          }
           showPermissionControl={!composerEditingMessage()}
           permissionMode={activePermissionMode()}
           autoPermissionActivity={autoPermissionActivity()}

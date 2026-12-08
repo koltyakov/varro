@@ -4,6 +4,7 @@ import packageJson from '../../package.json';
 import type {
   EditorContext,
   InitialWebviewState,
+  LspStatus,
   McpDefaults,
   PermissionMode,
   RecycleBinEntry,
@@ -174,6 +175,7 @@ type ScenarioState = {
       error?: string;
     }
   >;
+  lspStatus: LspStatus[];
   mcpDefaults?: McpDefaults;
   storedState: {
     sessionSelectedAgents?: Record<string, string>;
@@ -1026,6 +1028,7 @@ function createScenarioState(name: ScenarioName): ScenarioState {
     planOpenRequests: [],
     workspaceFiles: getWorkspaceFilesForScenario(name),
     mcpStatus: {},
+    lspStatus: [],
     storedState: {},
     postReadyMessages: [],
     messageCursorTargets: new Map(),
@@ -2490,6 +2493,18 @@ function createScenarioState(name: ScenarioName): ScenarioState {
     }
     if (new URLSearchParams(window.location.search).has('manyIntegrations')) {
       state.mcpStatus = createManyMcpStatus();
+    }
+    if (new URLSearchParams(window.location.search).has('lsp')) {
+      state.lspStatus = [
+        { id: 'typescript', name: 'TypeScript', root: '/workspace/varro', status: 'connected' },
+        {
+          id: 'oxlint',
+          name: 'Oxlint',
+          root: '/workspace/varro/packages/really-long-package-name/src',
+          status: 'connected',
+        },
+        { id: 'eslint', name: 'ESLint', root: '', status: 'error' },
+      ];
     }
     state.storedState = {
       sessionSelectedMcps: {
@@ -6190,6 +6205,10 @@ async function handleApiRequest(
 
   if (method === 'GET' && path === '/mcp') {
     return state.mcpStatus;
+  }
+
+  if (method === 'GET' && path === '/lsp') {
+    return state.lspStatus;
   }
 
   if (new URLSearchParams(window.location.search).has('manyIntegrations')) {

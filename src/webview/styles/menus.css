@@ -213,6 +213,20 @@
   background: none;
 }
 
+/* Keep the server name readable and let a long root path ellipsize in the compact popup. */
+.lsp-picker-item .dropdown-name {
+  flex-shrink: 0;
+  max-width: 60%;
+}
+
+.lsp-picker-item .dropdown-hint {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .dropdown-check {
   display: flex;
   align-items: center;
@@ -279,24 +293,29 @@
   color: color-mix(in srgb, var(--vscode-charts-blue, #75beff) 58%, var(--color-vscode-fg));
 }
 
+/* The label sits before the dot so every row's dot lines up in one right-hand column. */
 .mcp-status-tag {
   --mcp-status-color: var(--color-vscode-muted);
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
-  gap: 5px;
+  gap: 6px;
   height: 16px;
-  color: var(--color-vscode-muted);
-  font-size: 11px;
+  color: color-mix(in srgb, var(--color-vscode-muted) 82%, transparent);
+  font-size: 10.5px;
+  line-height: 1;
   white-space: nowrap;
 }
 
 .mcp-status-dot {
-  width: 7px;
-  height: 7px;
+  box-sizing: border-box;
+  width: 6px;
+  height: 6px;
+  margin: 0 2px;
   flex-shrink: 0;
   border-radius: 50%;
   background: var(--mcp-status-color);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mcp-status-color) 22%, transparent);
 }
 
 .mcp-status-tag.status-connected {
@@ -304,8 +323,13 @@
 }
 
 .mcp-status-tag.status-disabled .mcp-status-dot {
-  border: 1px solid color-mix(in srgb, var(--color-vscode-muted) 80%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-vscode-muted) 70%, transparent);
   background: transparent;
+  box-shadow: none;
+}
+
+body:is(.vscode-high-contrast, .vscode-high-contrast-light) .mcp-status-dot {
+  box-shadow: none;
 }
 
 .mcp-picker-item {
@@ -524,9 +548,20 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .mcp-picker-item .dr
   gap: 8px;
 }
 
-/* Long server lists scroll inside the menu, as in the model picker. */
-.mcp-picker-menu {
-  max-height: 396px;
+/* Open above their counts in the meta toolbar, placed like the provider limits popup.
+   Long lists scroll inside the menu. */
+.mcp-picker-menu,
+.lsp-picker-menu {
+  position: absolute;
+  bottom: 100%;
+  right: -4px;
+  z-index: var(--z-popover);
+  margin-bottom: 2px;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  max-height: min(396px, calc(100vh - 120px));
+  overscroll-behavior: contain;
+  animation: fade-in 0.1s ease-out;
 }
 
 .dropdown-footer {

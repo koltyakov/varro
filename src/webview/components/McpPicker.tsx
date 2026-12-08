@@ -22,9 +22,9 @@ import {
   state,
 } from '../lib/state';
 import {
-  getComposerBannerAbove,
+  alignPopupToBoundary,
+  clampPopupToViewport,
   observePopupViewport,
-  placeDropdownAnchor,
 } from '../lib/popup-position';
 import { checkIcon, searchIcon, xmarkIcon } from '../lib/ui-icons';
 import { DialogCloseButton } from './DialogCloseButton';
@@ -42,10 +42,11 @@ export function McpPicker(props: {
   onChange: (names: string[]) => void;
   onClose: () => void;
   popoverRef?: (el: HTMLDivElement) => void;
+  /** Right-aligns the popup to this element, like the provider limits popup. */
+  boundaryRef?: HTMLElement;
   initialQuery?: string;
   authDialogRef?: (el: HTMLDivElement | undefined) => void;
 }) {
-  let anchorRef: HTMLDivElement | undefined;
   let menuRef: HTMLDivElement | undefined;
   let searchInputRef: HTMLInputElement | undefined;
 
@@ -215,9 +216,9 @@ export function McpPicker(props: {
     void import('./McpSettingsPanel').catch(() => undefined);
 
     const reposition = () => {
-      if (anchorRef && menuRef) {
-        placeDropdownAnchor(anchorRef, menuRef, 10, 8, getComposerBannerAbove(anchorRef));
-      }
+      if (!menuRef) return;
+      if (props.boundaryRef) alignPopupToBoundary(menuRef, props.boundaryRef, 'right');
+      clampPopupToViewport(menuRef);
     };
 
     if (showSearch()) searchInputRef?.focus();
@@ -231,20 +232,13 @@ export function McpPicker(props: {
   });
 
   return (
-    <div
-      ref={(el) => {
-        anchorRef = el;
-      }}
-      class="dropdown-anchor absolute inset-x-0 z-50"
-      onClick={props.onClose}
-      style={{ bottom: '100%', 'padding-bottom': '10px' }}
-    >
+    <>
       <div
         ref={(el) => {
           menuRef = el;
           props.popoverRef?.(el);
         }}
-        class="dropdown-menu mcp-picker-menu w-full"
+        class="dropdown-menu mcp-picker-menu"
         tabindex={-1}
         onKeyDown={handleKeyDown}
         onClick={(e) => e.stopPropagation()}
@@ -424,12 +418,12 @@ export function McpPicker(props: {
                             class={`mcp-status-tag status-${item.status}`}
                             title={item.status === 'connected' ? 'Connected' : undefined}
                           >
-                            <span class="mcp-status-dot" aria-hidden="true" />
                             <span
                               class={item.status === 'connected' ? 'sr-only' : 'mcp-status-label'}
                             >
                               {statusLabel(item.status)}
                             </span>
+                            <span class="mcp-status-dot" aria-hidden="true" />
                           </span>
                         </Show>
                       </div>
@@ -468,7 +462,7 @@ export function McpPicker(props: {
           />
         )}
       </Show>
-    </div>
+    </>
   );
 }
 

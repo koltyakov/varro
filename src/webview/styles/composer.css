@@ -933,6 +933,13 @@
   color: var(--color-vscode-error);
 }
 
+.toolbar-lsp-anchor,
+.toolbar-mcp-anchor {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
 .toolbar-mcp-count {
   display: inline-flex;
   align-items: center;
@@ -2211,7 +2218,7 @@
   overflow: hidden;
 }
 
-.interactive-input-part:is(.mcp-picker-open, .mention-completion-open)
+.interactive-input-part.mention-completion-open
   > :is(.chat-queue-container, .todo-block, .composer-block-group) {
   visibility: hidden;
 }

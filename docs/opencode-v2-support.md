@@ -25,7 +25,7 @@ update does not block later deletion. Cancelled updates check their signal befor
 reading, and before replacing the annotation file, so cancellation while queued or preparing a write
 does not commit that update.
 
-`npm run test:compatibility:adapters` installs published binaries into isolated directories and tests the production adapters. The current tested versions are v1 `1.19.6` and v2 `2.4.5`, alongside the v1 `1.16.0` and v2 `2.0.6` support floors. Release-specific results are recorded below. The checks cover managed startup, credential recovery in a second window, restart, multi-window recovery after process exit, bootstrap, workspace path encoding, v2 configuration precedence and global reload, session updates, deterministic streamed model responses, actual fixture-only tool execution, message pagination, tail editing, helper generation, fork/revert, deletion, and native v2 permissions/forms. The generated report is `artifacts/opencode-adapters/verified.json`.
+`npm run test:compatibility:adapters` installs published binaries into isolated directories and tests the production adapters. The current tested versions are v1 `1.19.6` and v2 `2.4.6`, alongside the v1 `1.16.0` and v2 `2.0.6` support floors. Release-specific results are recorded below. The checks cover managed startup, credential recovery in a second window, restart, multi-window recovery after process exit, bootstrap, workspace path encoding, v2 configuration precedence and global reload, session updates, deterministic streamed model responses, actual fixture-only tool execution, message pagination, tail editing, helper generation, fork/revert, deletion, and native v2 permissions/forms. The generated report is `artifacts/opencode-adapters/verified.json`.
 
 Fresh VS Code sandbox windows passed `v2-first-run` and the existing `healthy-first-run` scenario. These editor checks verify activation, ownership, health, and event-stream connection. `test:compatibility:ui` additionally exercises the actual composer, successful replies, pre-turn failures, HTTP 401 handling, recovery through a working provider, and reopening history. Full visual streaming performance remains a separate verification task.
 
@@ -225,6 +225,23 @@ which still requires v2.0.20.
 The macOS ARM64 run passed all 164 applicable checks with no recovered server
 processes. Logs are in `artifacts/opencode-2.0.6-floor-adapters.log` and
 `artifacts/opencode-2.0.6-global-config-reload.log`.
+
+### 2.4.6 compatibility review
+
+Between the `v2.4.5` and `v2.4.6` tags (`891bb1ba27` to `9f37636147`), OpenCode
+kept all 166 HTTP paths and added two experimental endpoints for inspecting a
+session's context. The changes to artifact providers, remote pairing, and the
+removal of `Model.Info.experimental.speed` do not affect requests or fields Varro
+uses. The session, message, permission, form, and event schemas Varro consumes
+are unchanged.
+
+The published-server matrix passed 163 checks, failed four, and skipped 69.
+All 57 applicable checks passed on v2.4.6. V2.0.6 and v1.19.6 also passed.
+The same four checks failed on v1.16.0 in both the matrix and an isolated
+rerun: the `read` tool completed but the session did not return to idle within
+30 seconds; helper generation, the configured slash command, and skill discovery
+then timed out. Neither run needed to recover a server process.
+See `artifacts/opencode-2.4.6-adapters.log` and `artifacts/opencode-2.4.6-v1.16.0-recheck.log`.
 
 ### 2.4.5 compatibility review
 

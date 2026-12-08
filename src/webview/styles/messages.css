@@ -3756,7 +3756,7 @@ body.vscode-light .interactive-session .chat-input-toolbars.toolbar-meta {
   justify-content: flex-end;
 }
 
-.interactive-session .chat-input-toolbars.toolbar-meta .toolbar-mcp-count + .context-anchor,
+.interactive-session .chat-input-toolbars.toolbar-meta .toolbar-mcp-anchor + .context-anchor,
 .interactive-session .chat-input-toolbars.toolbar-meta .toolbar-session-cost + .context-anchor {
   margin-left: 4px;
 }

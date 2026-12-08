@@ -447,7 +447,7 @@ for (const width of [390, 1050]) {
   });
 }
 
-test('composer dropdowns open above the quota warning instead of covering it', async ({
+test('MCP popup anchors to its toolbar count and the model picker clears the quota warning', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 465, height: 850 });
@@ -485,8 +485,34 @@ test('composer dropdowns open above the quota warning instead of covering it', a
   const warning = page.locator('.chat-quota-warning');
   await expect(warning).toContainText('Weekly limit: 8% left');
 
+  // The MCP popup floats above its toolbar count, right-aligned to the composer like the limits popup.
+  const mcpTrigger = page.getByRole('button', { name: /MCPs? enabled/i });
+  const mcpMenu = page.locator('.mcp-picker-menu');
+  await mcpTrigger.click();
+  await expect(mcpMenu).toBeVisible();
+  await expect
+    .poll(async () => {
+      const [menuBox, triggerBox, frameBox] = await Promise.all([
+        mcpMenu.boundingBox(),
+        mcpTrigger.boundingBox(),
+        page.locator('.chat-input-container').boundingBox(),
+      ]);
+      if (!menuBox || !triggerBox || !frameBox) return false;
+      return (
+        menuBox.y + menuBox.height <= triggerBox.y &&
+        Math.abs(menuBox.x + menuBox.width - (frameBox.x + frameBox.width)) <= 1 &&
+        menuBox.width < frameBox.width
+      );
+    })
+    .toBe(true);
+  await mcpMenu.evaluate((element) =>
+    Promise.all(element.getAnimations().map((animation) => animation.finished))
+  );
+  await page.screenshot({ path: testInfo.outputPath('mcp-picker-above-toolbar-count.png') });
+  await page.keyboard.press('Escape');
+  await expect(mcpMenu).toHaveCount(0);
+
   for (const [name, trigger, menu] of [
-    ['mcp', page.getByRole('button', { name: /MCPs? enabled/i }), page.locator('.mcp-picker-menu')],
     ['model', page.getByLabel('GitHub Copilot / GPT-5 mini'), page.locator('.model-picker-menu')],
   ] as const) {
     await trigger.click();
@@ -505,3 +531,63 @@ test('composer dropdowns open above the quota warning instead of covering it', a
     await expect(menu).toHaveCount(0);
   }
 });
+
+for (const width of [390, 500] as const) {
+  test(`LSP list opens above its toolbar count at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 850 });
+    await page.goto('/e2e/harness/index.html?scenario=mcp-pickers&mcpAccount=1&lsp=1');
+
+    const trigger = page.getByRole('button', { name: /active LSPs?:/i });
+    await trigger.click();
+    const menu = page.locator('.lsp-picker-menu');
+    await expect(menu).toBeVisible();
+    await expect(menu.locator('.lsp-picker-item .dropdown-name')).toHaveText([
+      'ESLint',
+      'Oxlint',
+      'TypeScript',
+    ]);
+    await expect(menu).toBeFocused();
+
+    await expect
+      .poll(async () => {
+        const [menuBox, triggerBox, frameBox] = await Promise.all([
+          menu.boundingBox(),
+          trigger.boundingBox(),
+          page.locator('.chat-input-container').boundingBox(),
+        ]);
+        if (!menuBox || !triggerBox || !frameBox) return false;
+        return (
+          menuBox.y + menuBox.height <= triggerBox.y &&
+          Math.abs(menuBox.x + menuBox.width - (frameBox.x + frameBox.width)) <= 1 &&
+          menuBox.width < frameBox.width
+        );
+      })
+      .toBe(true);
+
+    // A long root path ellipsizes inside the compact popup instead of pushing the status out.
+    const longRoot = menu.locator('.dropdown-hint[title$="really-long-package-name/src"]');
+    expect(await longRoot.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(
+      true
+    );
+    for (const status of await menu.locator('.mcp-status-tag').all()) {
+      const [statusBox, menuBox] = await Promise.all([status.boundingBox(), menu.boundingBox()]);
+      expect(statusBox!.x + statusBox!.width).toBeLessThanOrEqual(menuBox!.x + menuBox!.width);
+    }
+
+    await menu.evaluate((element) =>
+      Promise.all(element.getAnimations().map((animation) => animation.finished))
+    );
+    await page.screenshot({ path: testInfo.outputPath(`lsp-picker-${width}px.png`) });
+
+    // Errors carry the same (!) details hint as failed MCPs.
+    const errorHint = menu.getByRole('img', { name: /OpenCode server log/ });
+    await expect(errorHint).toHaveCount(1);
+    await errorHint.hover();
+    await expect(page.locator('.themed-tooltip')).toContainText('OpenCode server log');
+    await page.screenshot({ path: testInfo.outputPath(`lsp-picker-${width}px-error-hint.png`) });
+    await menu.focus();
+
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+  });
+}

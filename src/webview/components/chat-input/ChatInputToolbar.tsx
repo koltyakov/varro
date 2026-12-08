@@ -1,5 +1,6 @@
 import { ariaBoolean } from '../../lib/aria';
 import { Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { hostMetadata } from '../../host/extensions';
 import type { Agent, Provider } from '../../types';
 import type { ContextBreakdownSegment } from '../../../shared/context-breakdown';
@@ -267,8 +268,12 @@ type ChatInputMetaToolbarProps = ToolbarSharedProps & {
   showLspPicker: boolean;
   lspButtonRef?: HTMLButtonElement | ((el: HTMLButtonElement) => void);
   onToggleLsps: () => void;
+  /** LSP list popup, anchored above the LSP count like the provider limits popup. */
+  lspPicker?: JSX.Element;
   mcpButtonRef?: HTMLButtonElement | ((el: HTMLButtonElement) => void);
   onToggleMcps: () => void;
+  /** MCP picker popup, anchored above the MCP count like the provider limits popup. */
+  mcpPicker?: JSX.Element;
 };
 
 export function ChatInputMainToolbar(props: ChatInputMainToolbarProps) {
@@ -400,7 +405,9 @@ export function ChatInputMetaToolbar(props: ChatInputMetaToolbarProps) {
     props.showPermissionControl ||
     (props.showWorkspaceControl && props.workspaceFolders.length > 1) ||
     props.showMcpControl ||
+    props.showMcpPicker ||
     props.activeLspNames.length > 0 ||
+    props.showLspPicker ||
     props.activeTurnStartedAt !== null ||
     hasContextControl() ||
     props.providerLimitBadges.length > 0 ||
@@ -462,56 +469,68 @@ export function ChatInputMetaToolbar(props: ChatInputMetaToolbarProps) {
             <VarroRepositoryLink />
           </Show>
 
-          <Show when={props.activeLspNames.length > 0}>
-            <Tooltip
-              content={`${props.activeLspNames.length} active LSP${props.activeLspNames.length === 1 ? '' : 's'}: ${props.activeLspNames.join(', ')}`}
-            >
-              <button
-                ref={props.lspButtonRef}
-                type="button"
-                class="toolbar-lsp-count"
-                aria-label={`${props.activeLspNames.length} active LSP${props.activeLspNames.length === 1 ? '' : 's'}: ${props.activeLspNames.join(', ')}`}
-                aria-expanded={ariaBoolean(props.showLspPicker)}
-                onClick={props.onToggleLsps}
-              >
-                <span class="toolbar-lsp-count-label">
-                  <span class="toolbar-meta-full-label">LSPs:</span>
-                  <span class="toolbar-meta-compact-label" aria-hidden="true">
-                    L
-                  </span>
-                </span>
-                <span class="toolbar-lsp-count-value">{props.activeLspNames.length}</span>
-              </button>
-            </Tooltip>
+          <Show when={props.activeLspNames.length > 0 || props.showLspPicker}>
+            <div class="toolbar-lsp-anchor" style={{ position: 'relative' }}>
+              <Show when={props.activeLspNames.length > 0}>
+                <Tooltip
+                  content={`${props.activeLspNames.length} active LSP${props.activeLspNames.length === 1 ? '' : 's'}: ${props.activeLspNames.join(', ')}`}
+                  disabled={props.showLspPicker}
+                >
+                  <button
+                    ref={props.lspButtonRef}
+                    type="button"
+                    class="toolbar-lsp-count"
+                    aria-label={`${props.activeLspNames.length} active LSP${props.activeLspNames.length === 1 ? '' : 's'}: ${props.activeLspNames.join(', ')}`}
+                    aria-expanded={ariaBoolean(props.showLspPicker)}
+                    onClick={props.onToggleLsps}
+                  >
+                    <span class="toolbar-lsp-count-label">
+                      <span class="toolbar-meta-full-label">LSPs:</span>
+                      <span class="toolbar-meta-compact-label" aria-hidden="true">
+                        L
+                      </span>
+                    </span>
+                    <span class="toolbar-lsp-count-value">{props.activeLspNames.length}</span>
+                  </button>
+                </Tooltip>
+              </Show>
+              <Show when={props.showLspPicker}>{props.lspPicker}</Show>
+            </div>
           </Show>
 
-          <Show when={props.showMcpControl}>
-            <Tooltip
-              content={`${props.enabledMcpCount} of ${props.availableMcpCount} MCP${props.availableMcpCount === 1 ? '' : 's'} enabled`}
-            >
-              <button
-                ref={props.mcpButtonRef}
-                type="button"
-                class="toolbar-mcp-count"
-                aria-label={`${props.enabledMcpCount} of ${props.availableMcpCount} MCP${props.availableMcpCount === 1 ? '' : 's'} enabled`}
-                aria-expanded={ariaBoolean(props.showMcpPicker)}
-                onClick={props.onToggleMcps}
-              >
-                <span class="toolbar-mcp-count-label">
-                  <span class="toolbar-meta-full-label">MCPs:</span>
-                  <span class="toolbar-meta-compact-label" aria-hidden="true">
-                    M
-                  </span>
-                </span>
-                <span class="toolbar-mcp-count-value">
-                  {props.enabledMcpCount}
-                  <Show when={props.enabledMcpCount !== props.availableMcpCount}>
-                    <span class="toolbar-mcp-count-separator">/</span>
-                    {props.availableMcpCount}
-                  </Show>
-                </span>
-              </button>
-            </Tooltip>
+          <Show when={props.showMcpControl || props.showMcpPicker}>
+            <div class="toolbar-mcp-anchor" style={{ position: 'relative' }}>
+              <Show when={props.showMcpControl}>
+                <Tooltip
+                  content={`${props.enabledMcpCount} of ${props.availableMcpCount} MCP${props.availableMcpCount === 1 ? '' : 's'} enabled`}
+                  disabled={props.showMcpPicker}
+                >
+                  <button
+                    ref={props.mcpButtonRef}
+                    type="button"
+                    class="toolbar-mcp-count"
+                    aria-label={`${props.enabledMcpCount} of ${props.availableMcpCount} MCP${props.availableMcpCount === 1 ? '' : 's'} enabled`}
+                    aria-expanded={ariaBoolean(props.showMcpPicker)}
+                    onClick={props.onToggleMcps}
+                  >
+                    <span class="toolbar-mcp-count-label">
+                      <span class="toolbar-meta-full-label">MCPs:</span>
+                      <span class="toolbar-meta-compact-label" aria-hidden="true">
+                        M
+                      </span>
+                    </span>
+                    <span class="toolbar-mcp-count-value">
+                      {props.enabledMcpCount}
+                      <Show when={props.enabledMcpCount !== props.availableMcpCount}>
+                        <span class="toolbar-mcp-count-separator">/</span>
+                        {props.availableMcpCount}
+                      </Show>
+                    </span>
+                  </button>
+                </Tooltip>
+              </Show>
+              <Show when={props.showMcpPicker}>{props.mcpPicker}</Show>
+            </div>
           </Show>
 
           <Show when={props.providerLimitBadges.length > 0}>

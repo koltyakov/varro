@@ -3255,7 +3255,8 @@ describe('ChatInput', () => {
     await waitForDropdown();
     flushSolid();
 
-    const dropdown = container?.querySelector('.dropdown-menu');
+    // The list floats above its toolbar count, like the MCP and limits popups.
+    const dropdown = container?.querySelector('.toolbar-lsp-anchor .lsp-picker-menu');
     expect(dropdown?.textContent).toContain('LSPs');
     expect(dropdown?.textContent).toContain('Oxlint');
     expect(dropdown?.textContent).toContain('TypeScript');
@@ -4723,7 +4724,7 @@ describe('ChatInput', () => {
     flushSolid();
   });
 
-  it('uses distinct panel visibility modifiers for model and MCP pickers', () => {
+  it('keeps composer blocks mounted while the model picker or MCP popup is open', () => {
     setupModelState();
     setShowChangedFiles(true);
     flushSolid();
@@ -4761,7 +4762,6 @@ describe('ChatInput', () => {
     flushSolid();
 
     expect(inputPart?.classList.contains('model-picker-open')).toBe(true);
-    expect(inputPart?.classList.contains('mcp-picker-open')).toBe(false);
     expect(container?.querySelector('.chat-queue-container')).toBe(queue);
     expect(container?.querySelector('.todo-block:not(.changed-files-block)')).toBe(todo);
     expect(container?.querySelector('.changed-files-block')).toBe(files);
@@ -4772,8 +4772,9 @@ describe('ChatInput', () => {
     container?.querySelector<HTMLButtonElement>('.toolbar-mcp-count')?.click();
     flushSolid();
 
+    // The MCP popup floats above its toolbar count and leaves the blocks above the composer visible.
+    expect(container?.querySelector('.toolbar-mcp-anchor .mcp-picker-menu')).not.toBeNull();
     expect(inputPart?.classList.contains('model-picker-open')).toBe(false);
-    expect(inputPart?.classList.contains('mcp-picker-open')).toBe(true);
     expect(container?.querySelector('.chat-queue-container')).toBe(queue);
     expect(container?.querySelector('.todo-block:not(.changed-files-block)')).toBe(todo);
     expect(container?.querySelector('.changed-files-block')).toBe(files);
