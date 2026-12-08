@@ -5897,12 +5897,20 @@ async function handleApiRequest(
     const request = asRecord(body);
     const paths = request.paths;
     if (!Array.isArray(paths)) throw new Error('Missing citation paths');
-    const delayMs = Number(new URLSearchParams(window.location.search).get('citationCheckDelayMs'));
+    const search = new URLSearchParams(window.location.search);
+    const delayMs = Number(search.get('citationCheckDelayMs'));
     if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, 2000)));
     const directory = typeof request.directory === 'string' ? request.directory : WORKSPACE_PATH;
+    // Scenarios can name more absolute paths that no longer exist, such as moved chat files.
+    const missingPaths = new Set(search.getAll('missingPath'));
     // Scenario citations represent existing fixture files except explicitly missing references.
     return paths.map((value) => {
-      if (typeof value !== 'string' || /(?:^|[/\\])missing-file\.ts$/.test(value)) return null;
+      if (
+        typeof value !== 'string' ||
+        /(?:^|[/\\])missing-file\.ts$/.test(value) ||
+        missingPaths.has(value)
+      )
+        return null;
       const normalized = normalizePath(value);
       if (isAbsolutePath(normalized)) return normalized;
       return decodeURIComponent(new URL(normalized, `file://${directory}/`).pathname).replace(

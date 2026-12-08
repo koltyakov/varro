@@ -72,7 +72,9 @@ function history(): MessageEntry[] {
 async function loadSession(
   page: Page,
   initialMessages = history(),
-  theme: 'dark' | 'light' = 'dark'
+  theme: 'dark' | 'light' = 'dark',
+  /** Absolute paths that the editor reports as no longer existing. */
+  missingPaths: readonly string[] = []
 ) {
   await installPlaybackCapture(page, {
     session: {
@@ -85,7 +87,10 @@ async function loadSession(
     },
     initialMessages,
   });
-  await page.goto(`/e2e/harness/index.html?scenario=session-playback&windowed=1&theme=${theme}`);
+  const missing = missingPaths.map((path) => `&missingPath=${encodeURIComponent(path)}`).join('');
+  await page.goto(
+    `/e2e/harness/index.html?scenario=session-playback&windowed=1&theme=${theme}${missing}`
+  );
   await expect(page.locator(`[data-msg-id="${initialMessages.at(-1)!.info.id}"]`)).toBeVisible();
 }
 
@@ -753,11 +758,12 @@ function patch(files: Array<Record<string, string | number>>): ChatFilesTool {
   return { tool: 'apply_patch', files };
 }
 
-type ChatFilesCase = { messages: MessageEntry[]; files: number };
+type ChatFilesCase = { messages: MessageEntry[]; files: number; missing?: string[] };
 
 const chatFilesCases = {
   'many-files': {
     files: 15,
+    missing: ['/workspace/src/reports/legacy-export.ts', '/workspace/test/reports/legacy.test.ts'],
     messages: [
       chatFilesPrompt('files-plan', 1, [
         'Plan the reporting release from these notes.',
@@ -829,6 +835,7 @@ const chatFilesCases = {
   },
   deleted: {
     files: 2,
+    missing: ['/workspace/src/legacy/old-report.ts'],
     messages: [
       chatFilesPrompt('files-prototype', 1, [
         'Compare against the old prototype.',
@@ -836,6 +843,56 @@ const chatFilesCases = {
       ]),
       chatFilesAnswer('files-cleanup', 2, [
         patch([{ filePath: '/workspace/src/legacy/old-report.ts', type: 'delete', deletions: 58 }]),
+      ]),
+    ],
+  },
+  // Files the chat wrote were moved or deleted afterwards, outside the chat.
+  moved: {
+    files: 6,
+    missing: [
+      '/workspace/docs/work/harness/agent-teams/party/objective.md',
+      '/workspace/docs/work/harness/agent-teams/party/join-existing/objective.md',
+    ],
+    messages: [
+      chatFilesPrompt('files-objectives', 1, [
+        'Draft objectives for the agent teams work.',
+        '[Attached file: docs/work/brief.md]',
+      ]),
+      chatFilesAnswer('files-objectives-draft', 2, [
+        patch([
+          {
+            filePath: '/workspace/docs/work/harness/agent-teams/objective.md',
+            type: 'add',
+            additions: 53,
+            deletions: 0,
+          },
+          {
+            filePath: '/workspace/docs/work/harness/agent-teams/tiny-tickets/objective.md',
+            type: 'add',
+            additions: 53,
+            deletions: 0,
+          },
+          {
+            filePath: '/workspace/docs/work/harness/agent-teams/party/join-existing/objective.md',
+            type: 'add',
+            additions: 29,
+            deletions: 0,
+          },
+          {
+            filePath: '/workspace/docs/work/harness/agent-teams/party/objective.md',
+            type: 'add',
+            additions: 58,
+            deletions: 0,
+          },
+        ]),
+        patch([
+          {
+            filePath: '/workspace/docs/work/agent-teams/tiny-tickets/objective.md',
+            type: 'update',
+            additions: 12,
+            deletions: 4,
+          },
+        ]),
       ]),
     ],
   },
@@ -881,10 +938,12 @@ chatFilesCases.images.messages[0]!.parts.push({
   url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
 });
 
-for (const [name, { messages, files: count }] of Object.entries(chatFilesCases)) {
+for (const [name, chatFilesCase] of Object.entries(chatFilesCases)) {
+  const { messages, files: count } = chatFilesCase;
+  const missingPaths = 'missing' in chatFilesCase ? chatFilesCase.missing : [];
   test(`shows chat files without shifting rows: ${name}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 860, height: 900 });
-    await loadSession(page, messages);
+    await loadSession(page, messages, 'dark', missingPaths);
     await page.locator('.rich-composer').first().focus();
     await page.keyboard.press('Meta+f');
     const panel = page.getByRole('search', { name: 'Search this session' });
@@ -925,9 +984,14 @@ for (const [name, { messages, files: count }] of Object.entries(chatFilesCases))
       await expect(known).toHaveAccessibleName(
         /Removed, 58 lines removed\. Deleted in this chat\./
       );
+      // The editor reports the attachment gone as soon as files are listed.
+      await expect(missing).toHaveClass(/is-missing/);
+      await expect(missing).toHaveAccessibleName(
+        'File: prototypes/missing-file.ts. prototypes/missing-file.ts no longer exists. It may have been moved or deleted.'
+      );
       const before = await Promise.all((await options.all()).map((option) => option.boundingBox()));
       const slot = missing.locator('.session-search-file-slot');
-      await expect(slot.locator('.file-type-icon')).toBeVisible();
+      await expect(slot.locator('.file-type-icon')).toHaveCount(0);
       const slotBefore = await slot.boundingBox();
       await missing.click();
       await expect(missing).toHaveClass(/is-missing/);
@@ -956,6 +1020,32 @@ for (const [name, { messages, files: count }] of Object.entries(chatFilesCases))
       await expect(page.getByRole('tooltip')).toHaveText(
         'Deleted in this chat. src/legacy/old-report.ts may no longer exist.'
       );
+      return;
+    }
+
+    if (name === 'moved') {
+      const gone = 'no longer exists. It may have been moved or deleted.';
+      // Files that are gone sort last in their group and are marked before anyone opens them.
+      expect(
+        await options.evaluateAll((items) => items.map((item) => item.getAttribute('aria-label')))
+      ).toEqual([
+        'File: docs/work/brief.md',
+        'File: docs/work/agent-teams/tiny-tickets/objective.md, Modified, 12 lines added, 4 lines removed',
+        'File: docs/work/harness/agent-teams/objective.md, Added, 53 lines added',
+        'File: docs/work/harness/agent-teams/tiny-tickets/objective.md, Added, 53 lines added',
+        `File: docs/work/harness/agent-teams/party/join-existing/objective.md, Added, 29 lines added. docs/work/harness/agent-teams/party/join-existing/objective.md ${gone}`,
+        `File: docs/work/harness/agent-teams/party/objective.md, Added, 58 lines added. docs/work/harness/agent-teams/party/objective.md ${gone}`,
+      ]);
+      await expect(panel.locator('.session-search-file.is-missing')).toHaveCount(2);
+      await expect(panel.locator('.session-search-file-alert')).toHaveCount(2);
+      await panel.getByRole('combobox').fill('objectiv');
+      await expect(options).toHaveCount(5);
+      await panel.screenshot({ path: testInfo.outputPath('moved.png') });
+      await options.last().locator('.session-search-file-alert').hover();
+      await expect(page.getByRole('tooltip')).toHaveText(
+        `docs/work/harness/agent-teams/party/objective.md ${gone}`
+      );
+      await captureWithTooltip(page, panel, testInfo.outputPath('moved-hover.png'));
       return;
     }
 

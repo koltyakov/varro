@@ -7,7 +7,14 @@ export type CitationPathScope = { directory?: string; sessionID?: string };
 export type CitationCheckRequest = CitationPathScope & { paths: string[] };
 type CheckResponse = Array<string | null>;
 
-async function requestChecks(
+/** Most paths one request may check. */
+export const PATH_CHECK_BATCH_SIZE = 64;
+
+/**
+ * Checks paths against one project root without searching for namesakes. Each result is the
+ * existing absolute path or null. Transport and authorization failures throw.
+ */
+export async function requestPathChecks(
   body: CitationCheckRequest,
   signal: AbortSignal
 ): Promise<CheckResponse> {
@@ -43,7 +50,7 @@ export class CitationChecks<T> {
       signal: AbortSignal
     ) => Promise<Array<T | null>>,
     private readonly isValue: (value: unknown) => value is T,
-    private readonly batchSize = 64,
+    private readonly batchSize = PATH_CHECK_BATCH_SIZE,
     private readonly ttlMs = (value: T | null): number => (value ? 15_000 : 1_000)
   ) {}
 
@@ -142,7 +149,7 @@ export class CitationChecks<T> {
 }
 
 export class CitationPathChecks extends CitationChecks<string> {
-  constructor(request = requestChecks) {
+  constructor(request = requestPathChecks) {
     super(request, (value): value is string => isString(value) && isAbsolutePath(value));
   }
 }

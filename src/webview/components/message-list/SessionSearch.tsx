@@ -11,7 +11,9 @@ import {
 import { ariaBoolean } from '../../lib/aria';
 import type { MessageEntry } from '../../types';
 import { openPathWithResult } from '../../lib/bridge';
+import { PATH_CHECK_BATCH_SIZE, requestPathChecks } from '../../lib/citation-path-checks';
 import { client } from '../../lib/client';
+import { isAbsolutePath } from '../../lib/path-display';
 import { state } from '../../lib/state';
 import {
   getSessionHistoryCursor,
@@ -82,9 +84,12 @@ function getStatusLabel(status: ChatFileStatus | undefined) {
     .join(', ');
 }
 
-function getMissingHint(file: ChatFile, failed: boolean) {
-  if (failed) {
+function getMissingHint(file: ChatFile, reason: 'failed' | 'deleted' | 'gone') {
+  if (reason === 'failed') {
     return `Could not open ${file.displayPath}. It may have been moved or deleted.`;
+  }
+  if (reason === 'gone') {
+    return `${file.displayPath} no longer exists. It may have been moved or deleted.`;
   }
   return `Deleted in this chat. ${file.displayPath} may no longer exist.`;
 }
@@ -141,6 +146,9 @@ export function SessionSearch(props: {
   const [historyLinks, setHistoryLinks] = createSignal<ReadonlyMap<string, string[]>>(new Map());
   // Files that the editor could not open, with why, so their rows explain it without moving the list.
   const [missingFiles, setMissingFiles] = createSignal<ReadonlyMap<string, string>>(new Map());
+  // Whether listed files are still on disk, by target. Absent means unknown: not checked yet,
+  // relative, or the check failed.
+  const [fileExists, setFileExists] = createSignal<ReadonlyMap<string, boolean>>(new Map());
   const [announcement, setAnnouncement] = createSignal('');
   // The row whose hint is revealed without hover: keyboard selection or a failed open.
   const [hintFileKey, setHintFileKey] = createSignal<string | null>(null);
@@ -246,7 +254,73 @@ export function SessionSearch(props: {
     events.push(...subagents.events());
     return getChatFiles(events, props.directory || state.editorContext.workspacePath);
   });
-  const fileResults = createMemo(() => filterChatFiles(files(), searchQuery()));
+  const isFileGone = (file: ChatFile) => {
+    const exists = fileExists().get(file.target);
+    return exists === false || (exists === undefined && file.status?.kind === 'removed');
+  };
+  // Files that are gone sort last within their group, so files that can still be opened lead.
+  const fileResults = createMemo(() =>
+    filterChatFiles(files(), searchQuery()).toSorted(
+      (left, right) =>
+        Number(right.attached) - Number(left.attached) ||
+        Number(isFileGone(left)) - Number(isFileGone(right))
+    )
+  );
+  // Listed files are checked on disk right away, so moved or deleted files are marked before
+  // anyone tries to open them. Closing the list forgets the results, so reopening checks again.
+  let fileChecks = new AbortController();
+  let fileCheckScope = '';
+  let checkedFileTargets = new Set<string>();
+  createEffect(
+    () =>
+      open() && chatFiles() && props.sessionId
+        ? {
+            targets: files().map((file) => file.target),
+            scope: {
+              directory: props.directory || state.editorContext.workspacePath || undefined,
+              sessionID: props.sessionId,
+            },
+          }
+        : null,
+    (listing) => {
+      const scopeKey = listing
+        ? JSON.stringify([listing.scope.sessionID, listing.scope.directory])
+        : '';
+      if (!listing || scopeKey !== fileCheckScope) {
+        fileChecks.abort();
+        fileChecks = new AbortController();
+        fileCheckScope = scopeKey;
+        checkedFileTargets = new Set();
+        if (untrack(fileExists).size) setFileExists(new Map());
+      }
+      if (!listing) return;
+      // Relative targets have no folder to resolve against, so they stay unknown.
+      const targets = [...new Set(listing.targets)].filter(
+        (target) => isAbsolutePath(target) && !checkedFileTargets.has(target)
+      );
+      if (!targets.length) return;
+      for (const target of targets) checkedFileTargets.add(target);
+      const { signal } = fileChecks;
+      void (async () => {
+        for (let start = 0; start < targets.length; start += PATH_CHECK_BATCH_SIZE) {
+          const batch = targets.slice(start, start + PATH_CHECK_BATCH_SIZE);
+          let values: Array<string | null>;
+          try {
+            values = await requestPathChecks({ ...listing.scope, paths: batch }, signal);
+          } catch {
+            // Unchecked files keep their recorded state; opening one still reports a failure.
+            return;
+          }
+          if (signal.aborted || values.length !== batch.length) return;
+          setFileExists((current) => {
+            const next = new Map(current);
+            for (const [index, target] of batch.entries()) next.set(target, values[index] !== null);
+            return next;
+          });
+        }
+      })();
+    }
+  );
   const visibleFiles = createMemo(() => fileResults().slice(0, resultLimit()));
   const attachedFileCount = createMemo(() => fileResults().filter((file) => file.attached).length);
   const attachedFiles = createMemo(() => visibleFiles().filter((file) => file.attached));
@@ -537,7 +611,7 @@ export function SessionSearch(props: {
         close();
         return;
       }
-      if (status === 'unavailable') failure = getMissingHint(file, true);
+      if (status === 'unavailable') failure = getMissingHint(file, 'failed');
     } catch (cause: unknown) {
       if (epoch !== navigationEpoch) return;
       failure = `Could not open ${file.displayPath}: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -588,6 +662,7 @@ export function SessionSearch(props: {
       window.removeEventListener('keydown', handleKeydown, true);
       document.removeEventListener('pointerdown', handleOutsidePointerDown);
       navigationEpoch += 1;
+      fileChecks.abort();
     });
 
     return () => {
@@ -821,9 +896,17 @@ export function SessionSearch(props: {
                         const resultIndex = () => group.offset() + index();
                         const selected = () => selectedIndex() === resultIndex();
                         const failure = () => missingFiles().get(file.key);
-                        const deleted = () => file.status?.kind === 'removed';
+                        const exists = () => fileExists().get(file.target);
+                        // A file deleted in this chat that exists again is no longer marked.
+                        const deleted = () => file.status?.kind === 'removed' && exists() !== true;
+                        const gone = () => exists() === false && !deleted();
                         const hint = () =>
-                          failure() ?? (deleted() ? getMissingHint(file, false) : null);
+                          failure() ??
+                          (deleted()
+                            ? getMissingHint(file, 'deleted')
+                            : gone()
+                              ? getMissingHint(file, 'gone')
+                              : null);
                         const badge = () =>
                           file.status
                             ? file.status.kind
@@ -851,7 +934,7 @@ export function SessionSearch(props: {
                               {
                                 'is-selected': selected(),
                                 'is-deleted': deleted(),
-                                'is-missing': !!failure(),
+                                'is-missing': !!failure() || gone(),
                               },
                             ]}
                             aria-selected={ariaBoolean(selected())}
@@ -881,7 +964,13 @@ export function SessionSearch(props: {
                                     <span
                                       class="session-search-file-alert"
                                       role="img"
-                                      aria-label={failure() ? 'Could not open' : 'Deleted'}
+                                      aria-label={
+                                        failure()
+                                          ? 'Could not open'
+                                          : deleted()
+                                            ? 'Deleted'
+                                            : 'Missing'
+                                      }
                                     >
                                       <UiIcon source={warningCircleIcon} width={16} height={16} />
                                     </span>

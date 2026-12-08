@@ -831,18 +831,19 @@ describe('SessionSearch', () => {
       expect(
         [...container.querySelectorAll('.session-search-group')].map((group) => group.textContent)
       ).toEqual(['Attached files2', 'Touched files3']);
+      // Deleted files sort last within their group.
       expect(fileLabels()).toEqual([
         'File: src/attached.ts',
         'File: plan.md, outside project: /elsewhere/notes/plan.md',
-        'File: src/gone.ts, Removed, 4 lines removed. Deleted in this chat. src/gone.ts may no longer exist.',
         'File: src/newer.ts, Modified, 3 lines added, 1 line removed',
         'File: src/older.ts, Added, 2 lines added',
+        'File: src/gone.ts, Removed, 4 lines removed. Deleted in this chat. src/gone.ts may no longer exist.',
       ]);
       const rows = options();
       expect(
         rows.map((row) => row.querySelector('.session-search-file-status')?.textContent)
-      ).toEqual(['', '', '-4D', '+3-1M', '+2A']);
-      expect(rows[3]?.querySelector('.changed-files-badge')?.getAttribute('title')).toBe(
+      ).toEqual(['', '', '+3-1M', '+2A', '-4D']);
+      expect(rows[2]?.querySelector('.changed-files-badge')?.getAttribute('title')).toBe(
         'Modified'
       );
       // No activity words, and no open chevron on file rows.
@@ -853,9 +854,9 @@ describe('SessionSearch', () => {
       expect(rows[1]?.querySelector('.session-search-file-chip')?.textContent).toBe(
         'Outside project'
       );
-      expect(rows[2]?.classList.contains('is-deleted')).toBe(true);
-      expect(rows[2]?.querySelector('.file-type-icon')).toBeNull();
-      expect(rows[2]?.querySelector('.session-search-file-alert')?.getAttribute('aria-label')).toBe(
+      expect(rows[4]?.classList.contains('is-deleted')).toBe(true);
+      expect(rows[4]?.querySelector('.file-type-icon')).toBeNull();
+      expect(rows[4]?.querySelector('.session-search-file-alert')?.getAttribute('aria-label')).toBe(
         'Deleted'
       );
       expect(container.querySelector('[role="status"]')?.textContent).toBe('5 files');
@@ -910,25 +911,83 @@ describe('SessionSearch', () => {
       vi.spyOn(bridge, 'openPathWithResult').mockResolvedValue('unavailable');
       mountFiles();
       const before = fileLabels();
-      const row = options()[3]!;
+      const row = options()[2]!;
       expect(row.querySelector('.file-type-icon')).not.toBeNull();
       row.click();
       await settleOpen();
       expect(container.querySelector('.session-search')).not.toBeNull();
       expect(container.querySelector('[role="alert"]')).toBeNull();
-      expect(options()[3]).toBe(row);
+      expect(options()[2]).toBe(row);
       expect(row.classList.contains('is-missing')).toBe(true);
       // The warning replaces the file icon in place.
       expect(row.querySelector('.file-type-icon')).toBeNull();
       expect(row.firstElementChild?.classList.contains('session-search-file-slot')).toBe(true);
       expect(row.firstElementChild?.querySelector('.session-search-file-alert')).not.toBeNull();
       const hint = 'Could not open src/newer.ts. It may have been moved or deleted.';
-      expect(row.getAttribute('aria-label')).toBe(`${before[3]}. ${hint}`);
+      expect(row.getAttribute('aria-label')).toBe(`${before[2]}. ${hint}`);
       expect(container.querySelector('.session-search-announcement')?.textContent).toBe(hint);
       await vi.advanceTimersByTimeAsync(400);
       flushSolid();
       expect(tooltipText()).toBe(hint);
       expect(fileLabels()).toHaveLength(before.length);
+    });
+
+    it('checks listed files on disk right away and sorts missing files last', async () => {
+      const missing = new Set(['/workspace/src/attached.ts', '/workspace/src/newer.ts']);
+      const checks = vi
+        .spyOn(bridge, 'apiCall')
+        .mockImplementation(async (_method, _path, body) => {
+          // SAFETY: Chat files send only path-check requests, whose body always lists `paths`.
+          const { paths } = body as { paths: string[] };
+          return paths.map((path) => (missing.has(path) ? null : path));
+        });
+      mountFiles();
+      await settleOpen();
+      expect(checks).toHaveBeenCalledOnce();
+      expect(checks).toHaveBeenCalledWith(
+        'POST',
+        '/varro/citation-paths',
+        {
+          directory: '/workspace',
+          sessionID: 'session-1',
+          paths: [
+            '/workspace/src/attached.ts',
+            '/elsewhere/notes/plan.md',
+            '/workspace/src/gone.ts',
+            '/workspace/src/newer.ts',
+            '/workspace/src/older.ts',
+          ],
+        },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+      const gone = 'no longer exists. It may have been moved or deleted.';
+      // A file deleted in this chat that exists again is no longer marked.
+      expect(fileLabels()).toEqual([
+        'File: plan.md, outside project: /elsewhere/notes/plan.md',
+        `File: src/attached.ts. src/attached.ts ${gone}`,
+        'File: src/gone.ts, Removed, 4 lines removed',
+        'File: src/older.ts, Added, 2 lines added',
+        `File: src/newer.ts, Modified, 3 lines added, 1 line removed. src/newer.ts ${gone}`,
+      ]);
+      const rows = options();
+      expect(rows.map((row) => row.classList.contains('is-missing'))).toEqual([
+        false,
+        true,
+        false,
+        false,
+        true,
+      ]);
+      expect(rows[2]?.classList.contains('is-deleted')).toBe(false);
+      expect(rows[4]?.querySelector('.session-search-file-alert')?.getAttribute('aria-label')).toBe(
+        'Missing'
+      );
+      // Reopening the list checks again, so restored files lose their marks.
+      missing.clear();
+      key('Escape');
+      key('f', { metaKey: true });
+      await settleOpen();
+      expect(checks).toHaveBeenCalledTimes(2);
+      expect(container.querySelectorAll('.session-search-file.is-missing')).toHaveLength(0);
     });
 
     it('reveals row hints from keyboard selection and pointer hover', async () => {
@@ -942,7 +1001,13 @@ describe('SessionSearch', () => {
       key('ArrowDown', {}, input);
       await vi.advanceTimersByTimeAsync(400);
       flushSolid();
+      expect(tooltipText()).toBeNull();
+      key('ArrowDown', {}, input);
+      key('ArrowDown', {}, input);
+      await vi.advanceTimersByTimeAsync(400);
+      flushSolid();
       expect(tooltipText()).toBe('Deleted in this chat. src/gone.ts may no longer exist.');
+      // Selection wraps to the first row, which has no hint.
       key('ArrowDown', {}, input);
       await vi.advanceTimersByTimeAsync(400);
       flushSolid();
@@ -980,9 +1045,9 @@ describe('SessionSearch', () => {
         'File: src/attached.ts',
         'File: plan.md',
         'File: docs/old.md',
-        'File: src/gone.ts',
         'File: src/newer.ts',
         'File: src/older.ts',
+        'File: src/gone.ts',
       ]);
     });
 

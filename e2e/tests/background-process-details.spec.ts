@@ -134,7 +134,7 @@ for (const width of [486, 1100]) {
     const beforeMetadata = (await metadata.boundingBox())!;
     const beforeDuration = (await duration.boundingBox())!;
     await page.clock.setFixedTime(created + 8767 + 25 * 60_000);
-    await expect(duration).toHaveText('25m 0s');
+    await expect(duration).toHaveText('25m 00s');
     const afterMetadata = (await metadata.boundingBox())!;
     const afterDuration = (await duration.boundingBox())!;
     expect(afterMetadata).toEqual(beforeMetadata);
