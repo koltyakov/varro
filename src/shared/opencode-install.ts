@@ -22,6 +22,8 @@ export type OpenCodeUpgradeFailureKind =
 
 export const OPENCODE_INSTALL_DOCS_URL = 'https://opencode.ai/v2/docs/';
 export const OPENCODE_V1_MIGRATION_DOCS_URL = 'https://opencode.ai/docs/migrate-v1/';
+/** LSP setup lives in opencode.json; only v1 runs language servers, so link the v1 guide. */
+export const OPENCODE_LSP_DOCS_URL = 'https://opencode.ai/docs/lsp/';
 
 /** The command Varro offers when OpenCode is not installed at all. */
 export const OPENCODE_INSTALL_COMMAND = 'npm i -g @opencode/cli';

@@ -3261,7 +3261,9 @@ describe('ChatInput', () => {
     expect(dropdown?.textContent).toContain('Oxlint');
     expect(dropdown?.textContent).toContain('TypeScript');
     expect(dropdown?.querySelectorAll('.lsp-picker-item')).toHaveLength(2);
-    expect(dropdown?.querySelector('button')).toBeNull();
+    expect(
+      Array.from(dropdown?.querySelectorAll('button') ?? []).map((button) => button.textContent)
+    ).toEqual(['Docs']);
   });
 
   it('shows weekly quota warnings above the composer and gives hard-limit notices priority', () => {

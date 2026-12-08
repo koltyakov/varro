@@ -94,7 +94,8 @@ function createV2Database() {
   };
 }
 
-describe('readLocalSessionStepRecords', () => {
+// Each read starts a database worker; cold starts on Windows CI can exceed the default 5s.
+describe('readLocalSessionStepRecords', { timeout: 30_000 }, () => {
   it('reads v2 step files for nested subagents but not unrelated sessions', async () => {
     const db = createV2Database();
     db.session('root');

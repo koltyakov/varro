@@ -591,3 +591,27 @@ for (const width of [390, 500] as const) {
     await expect(menu).toHaveCount(0);
   });
 }
+
+test('LSP Docs opens the OpenCode LSP configuration guide', async ({ page }, testInfo) => {
+  await page.goto('/e2e/harness/index.html?scenario=mcp-pickers&mcpAccount=1&lsp=1');
+  await page.getByRole('button', { name: /active LSPs?:/i }).click();
+  const menu = page.locator('.lsp-picker-menu');
+  const docs = menu.getByRole('button', { name: 'Docs', exact: true });
+  await expect(docs).toBeVisible();
+  await menu.evaluate((element) =>
+    Promise.all(element.getAnimations().map((animation) => animation.finished))
+  );
+  await page.screenshot({ path: testInfo.outputPath('lsp-picker-docs.png') });
+
+  await docs.click();
+
+  await expect(menu).toHaveCount(0);
+  await expect
+    .poll(() =>
+      getE2EState(page, () => {
+        const value = (window as Window & { __varroE2E?: { externalUrls?: string[] } }).__varroE2E;
+        return value?.externalUrls ?? [];
+      })
+    )
+    .toEqual(['https://opencode.ai/docs/lsp/']);
+});

@@ -24,7 +24,8 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  await rm(stateDirectory, { recursive: true, force: true });
+  // A state write can still be landing when a test ends; Windows then reports ENOTEMPTY.
+  await rm(stateDirectory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 function shell(id: string, sessionID: string): ShellInfo {

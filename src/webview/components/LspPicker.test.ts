@@ -4,6 +4,11 @@ import { render } from '@solidjs/web';
 import { LspPicker } from './LspPicker';
 import type { LspStatus } from '../../shared/protocol';
 
+const mocks = vi.hoisted(() => ({ postMessage: vi.fn() }));
+
+/* oxlint-disable anti-slop/no-module-mocking -- These tests check the docs link message sent to the extension. */
+vi.mock('../lib/bridge', () => ({ postMessage: mocks.postMessage }));
+
 const ITEMS: LspStatus[] = [
   { id: 'typescript', name: 'TypeScript', root: '/repo', status: 'connected' },
   { id: 'oxlint', name: 'Oxlint', root: '', status: 'error' },
@@ -24,6 +29,7 @@ async function flushMicrotasks(count = 2) {
 }
 
 beforeEach(() => {
+  mocks.postMessage.mockReset();
   container = document.createElement('div');
   document.body.appendChild(container);
 });
@@ -61,7 +67,11 @@ describe('LspPicker', () => {
     expect(document.activeElement).toBe(menu);
     const names = Array.from(container?.querySelectorAll('.lsp-picker-item .dropdown-name') ?? []);
     expect(names.map((name) => name.textContent)).toEqual(['Oxlint', 'TypeScript']);
-    expect(menu?.querySelector('button')).toBeNull();
+    // The docs link is the only action: servers have no controls.
+    expect(
+      Array.from(menu?.querySelectorAll('button') ?? []).map((button) => button.textContent)
+    ).toEqual(['Docs']);
+    expect(menu?.querySelector('.lsp-picker-item button, .lsp-picker-item input')).toBeNull();
 
     const hints = Array.from(
       container?.querySelectorAll<HTMLElement>('.lsp-picker-item .dropdown-hint') ?? []
@@ -105,6 +115,24 @@ describe('LspPicker', () => {
     // The hint precedes the status, matching the MCP row order.
     expect(hint?.nextElementSibling?.classList.contains('mcp-status-tag')).toBe(true);
     expect(connectedRow?.querySelector('.mcp-error-hint')).toBeNull();
+  });
+
+  it('opens the OpenCode LSP configuration docs from the header and closes', () => {
+    const onClose = vi.fn();
+    mountView(() => LspPicker({ items: ITEMS, onClose }));
+
+    const docs = container?.querySelector<HTMLButtonElement>('.mcp-picker-header .lsp-picker-docs');
+    expect(docs?.textContent).toBe('Docs');
+    expect(docs?.title).toBe('Open the OpenCode docs for configuring LSP servers');
+    docs?.click();
+    flushSolid();
+
+    expect(mocks.postMessage).toHaveBeenCalledTimes(1);
+    expect(mocks.postMessage).toHaveBeenCalledWith({
+      type: 'vscode/open-external',
+      payload: { url: 'https://opencode.ai/docs/lsp/' },
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('closes on Escape', () => {

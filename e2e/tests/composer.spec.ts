@@ -928,9 +928,7 @@ test('keeps an optimistic steer visible through canonical parts and stale histor
   await expect(page.getByText(text, { exact: true })).toHaveCount(1);
 });
 
-test('keeps pre-input panels visible for model picker and reserved for MCP picker', async ({
-  page,
-}) => {
+test('keeps pre-input panels visible and in place for model and MCP pickers', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=todo-queue&mcp=1');
 
   const composer = page.locator('[role="textbox"][aria-multiline="true"]').first();
@@ -977,9 +975,10 @@ test('keeps pre-input panels visible for model picker and reserved for MCP picke
 
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: /MCPs? enabled/i }).click();
-  await expect(page.locator('.dropdown-menu')).toBeVisible();
-  await expect(queue).toBeHidden();
-  await expect(todo).toBeHidden();
+  await expect(page.locator('.mcp-picker-menu')).toBeVisible();
+  // The MCP popup floats above its toolbar count, so the panels stay visible and in place.
+  await expect(queue).toBeVisible();
+  await expect(todo).toBeVisible();
   await expect(queue).toHaveCount(1);
   await expect(todo).toHaveCount(1);
 

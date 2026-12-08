@@ -1,5 +1,7 @@
 import { createMemo, For, onSettled, Show } from 'solid-js';
+import { OPENCODE_LSP_DOCS_URL } from '../../shared/opencode-install';
 import type { LspStatus } from '../../shared/protocol';
+import { postMessage } from '../lib/bridge';
 import {
   alignPopupToBoundary,
   clampPopupToViewport,
@@ -56,7 +58,20 @@ export function LspPicker(props: {
       onClick={(event) => event.stopPropagation()}
       style={{ outline: 'none' }}
     >
-      <div class="dropdown-header">LSPs</div>
+      <div class="dropdown-header mcp-picker-header">
+        <span>LSPs</span>
+        <button
+          type="button"
+          class="permission-mode-learn-more lsp-picker-docs"
+          title="Open the OpenCode docs for configuring LSP servers"
+          onClick={() => {
+            postMessage({ type: 'vscode/open-external', payload: { url: OPENCODE_LSP_DOCS_URL } });
+            props.onClose();
+          }}
+        >
+          Docs
+        </button>
+      </div>
       <div class="model-picker-list overflow-y-auto py-1">
         <For each={items()}>
           {(item) => (
