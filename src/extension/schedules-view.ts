@@ -310,12 +310,21 @@ export function renderSchedulesHtml(cspSource: string): string {
       font-size: var(--vscode-font-size);
       line-height: 1.5;
     }
-    main { width: min(920px, 100%); margin: 0 auto; padding: 32px 32px 40px; }
-    header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+    main {
+      width: min(920px, 100%);
+      margin: 0 auto;
+      padding: 32px clamp(12px, 8%, 32px) 40px;
+      container-type: inline-size;
+    }
+    header, .header-title, .header-controls { display: flex; align-items: center; gap: 8px 12px; }
+    header { flex-wrap: wrap; justify-content: space-between; margin-bottom: 18px; }
+    .header-controls { flex-wrap: wrap; gap: 8px; }
     h1 { margin: 0; font-size: 22px; font-weight: 600; }
-    .summary { color: var(--vscode-descriptionForeground); }
-    .spacer { flex: 1; }
-    .toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--vscode-descriptionForeground); }
+    .summary { color: var(--vscode-descriptionForeground); white-space: nowrap; }
+    @container (width < 48em) {
+      .summary { display: none; }
+    }
+    .toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--vscode-descriptionForeground); white-space: nowrap; }
     .toggle[hidden] { display: none; }
     button.icon { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; }
     button.icon svg { width: 16px; height: 16px; }
@@ -411,20 +420,23 @@ export function renderSchedulesHtml(cspSource: string): string {
 <body>
   <main>
     <header>
-      <h1>Schedules</h1>
-      <span class="summary" id="summary"></span>
-      <span class="spacer"></span>
-      <label class="toggle" id="project-toggle" hidden><input type="checkbox" id="current-project" /> Current project</label>
-      <label class="toggle"><input type="checkbox" id="show-done" /> Show completed</label>
-      <button type="button" class="icon" id="refresh" aria-label="Refresh" title="Refresh">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <!-- iconoir refresh-double -->
-          <path d="M21.1679 8C19.6247 4.46819 16.1006 2 11.9999 2C6.81459 2 2.55104 5.94668 2.04932 11" />
-          <path d="M17 8H21.4C21.7314 8 22 7.73137 22 7.4V3" />
-          <path d="M2.88146 16C4.42458 19.5318 7.94874 22 12.0494 22C17.2347 22 21.4983 18.0533 22 13" />
-          <path d="M7.04932 16H2.64932C2.31795 16 2.04932 16.2686 2.04932 16.6V21" />
-        </svg>
-      </button>
+      <div class="header-title">
+        <h1>Schedules</h1>
+        <span class="summary" id="summary"></span>
+      </div>
+      <div class="header-controls">
+        <label class="toggle" id="project-toggle" hidden><input type="checkbox" id="current-project" /> Current project</label>
+        <label class="toggle"><input type="checkbox" id="show-done" /> Show completed</label>
+        <button type="button" class="icon" id="refresh" aria-label="Refresh" title="Refresh">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <!-- iconoir refresh-double -->
+            <path d="M21.1679 8C19.6247 4.46819 16.1006 2 11.9999 2C6.81459 2 2.55104 5.94668 2.04932 11" />
+            <path d="M17 8H21.4C21.7314 8 22 7.73137 22 7.4V3" />
+            <path d="M2.88146 16C4.42458 19.5318 7.94874 22 12.0494 22C17.2347 22 21.4983 18.0533 22 13" />
+            <path d="M7.04932 16H2.64932C2.31795 16 2.04932 16.2686 2.04932 16.6V21" />
+          </svg>
+        </button>
+      </div>
     </header>
     <div id="notice" class="notice" hidden></div>
     <div id="content"><div class="empty">Loading schedules...</div></div>

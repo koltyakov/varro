@@ -1,16 +1,16 @@
 /* oxlint-disable anti-slop/no-module-mocking, anti-slop/require-safety-comment-for-type-assertion -- The VS Code logger is mocked; all OpenCode requests use an isolated real server. Assertions narrow fixture response shapes. */
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { spawnSync, type ChildProcess } from 'node:child_process';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { spawn as crossSpawn } from 'cross-spawn';
 import { mkdir, mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { createServer, type Server } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { Duplex } from 'node:stream';
 import type { ProgressOptions, Uri } from 'vscode';
 import { setTimeout as delay } from 'node:timers/promises';
-import { asRecord, isString, type UnknownRecord } from '../shared/type-utils';
+import { asRecord, isNumber, isString, type UnknownRecord } from '../shared/type-utils';
 import { parseServerEvent } from '../shared/protocol';
 import { parseHealthResponse } from '../shared/health';
 import { OpenCodeTransport } from './open-code-transport';
@@ -58,23 +58,29 @@ vi.mock('./logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.f
 
 const binary = process.env.VARRO_OPENCODE_TEST_BINARY;
 
-describe.skipIf(!binary)('released OpenCode adapter contract', () => {
-  let child: ChildProcess;
+function createAdapterFixture() {
   let childTree: IsolatedProcessTree | undefined;
   let modelServer: Server;
   let transport: OpenCodeTransport;
   let root: string;
   let url = '';
   let authorization: string | undefined;
+  let version: string;
+  let generation = 0;
   const events: unknown[] = [];
   const modelRequests: unknown[] = [];
-  let sessionID = '';
   let streamGate: Promise<void> | undefined;
   const providerPrompts: unknown[][] = [];
   const silentSockets = new Set<Duplex>();
+  const modelResponses = new Set<ServerResponse>();
+  const lifecycle: Array<{ at: number; generation: number; event: string; detail?: string }> = [];
   let silentRequests = 0;
 
-  beforeAll(async () => {
+  function record(event: string, detail?: string) {
+    lifecycle.push({ at: Date.now(), generation, event, detail });
+  }
+
+  async function start() {
     const parent = resolve('artifacts/ai-test-data');
     await mkdir(parent, { recursive: true });
     root = await mkdtemp(join(parent, 'adapter-'));
@@ -91,9 +97,25 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
     );
     modelServer = createServer(async (request, response) => {
       const chunks: Buffer[] = [];
-      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      try {
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      } catch (error) {
+        if (!request.destroyed || request.complete) throw error;
+        record('provider request disconnected');
+        return;
+      }
       const payload = asRecord(JSON.parse(Buffer.concat(chunks).toString()));
       modelRequests.push(payload);
+      const requestNumber = String(modelRequests.length);
+      modelResponses.add(response);
+      record('provider started', requestNumber);
+      response.once('close', () => {
+        modelResponses.delete(response);
+        record(
+          response.writableFinished ? 'provider completed' : 'provider cancelled',
+          requestNumber
+        );
+      });
       if (payload?.model === 'fixture-error') {
         response.writeHead(400, { 'content-type': 'application/json' });
         response.end(
@@ -104,7 +126,13 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
         return;
       }
       if (payload?.stream === true) {
-        await streamGate;
+        if (streamGate) {
+          await Promise.race([
+            streamGate,
+            new Promise<void>((done) => response.once('close', done)),
+          ]);
+        }
+        if (response.destroyed) return;
         response.writeHead(200, { 'content-type': 'text/event-stream' });
         const messages = Array.isArray(payload.messages) ? payload.messages.map(asRecord) : [];
         providerPrompts.push(messages);
@@ -137,6 +165,7 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
           ? 100
           : 20;
         for (const text of ['Adapter ', 'stream ', 'verified.']) {
+          if (response.destroyed) return;
           response.write(
             `data: ${JSON.stringify({ id: 'chatcmpl-fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: { content: text }, finish_reason: null }] })}\n\n`
           );
@@ -226,10 +255,7 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
       join(agentDirectory, 'icon-legacy-markdown.md'),
       '---\ndescription: Icon fixture\nmode: subagent\nicon: eye\n---\nDescribe images.\n'
     );
-    const output = new OpenCodeStartupOutput((password) => {
-      authorization = basicAuthorization(password);
-    });
-    const version =
+    version =
       process.env.VARRO_OPENCODE_TEST_VERSION ??
       spawnSync(binary!, ['--version'], { encoding: 'utf8', timeout: 10000 }).stdout.trim();
     if (/^(?:opencode\s+v?)?2\./.test(version)) {
@@ -291,6 +317,17 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
         })
       );
     }
+    await launch();
+  }
+
+  async function launch() {
+    generation += 1;
+    record('server starting', version);
+    let endpoint = '';
+    let credentials: string | undefined;
+    const output = new OpenCodeStartupOutput((password) => {
+      credentials = basicAuthorization(password);
+    });
     let logs = '';
     const env: NodeJS.ProcessEnv = {
       PATH: process.env.PATH,
@@ -309,7 +346,7 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
         providers: { openai: { settings: { chunkTimeout: 300000 } } },
       });
     }
-    child = crossSpawn(binary!, ['serve', '--hostname', '127.0.0.1', '--port', '0'], {
+    const child = crossSpawn(binary!, ['serve', '--hostname', '127.0.0.1', '--port', '0'], {
       cwd: join(root, 'workspace'),
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -318,56 +355,254 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
     childTree = new IsolatedProcessTree(child);
     const collect = (chunk: Buffer) => {
       logs += output.write(chunk);
-      url = logs.match(/server listening on (http:\/\/\S+)/)?.[1] ?? '';
+      endpoint = logs.match(/server listening on (http:\/\/\S+)/)?.[1] ?? '';
     };
     child.stdout?.on('data', collect);
     child.stderr?.on('data', collect);
     await vi.waitFor(
       () => {
         if (child.exitCode !== null) throw new Error(logs);
-        expect(url).not.toBe('');
+        expect(endpoint).not.toBe('');
       },
       { timeout: 20000 }
     );
+    if (new URL(endpoint).hostname !== '127.0.0.1')
+      throw new Error(`Fixture reported a non-loopback listener: ${endpoint}`);
+    await childTree.captureListener(Number(new URL(endpoint).port));
+    url = endpoint;
     transport = new OpenCodeTransport({
-      getUrl: () => url,
+      getUrl: () => endpoint,
       getWorkspaceCwd: () => join(root, 'workspace'),
-      getStatus: () => ({ state: 'running', url }),
+      getStatus: () => ({ state: 'running', url: endpoint }),
       isDisposing: () => false,
       updateEventStreamState: () => {},
       emitEvent: (event) => events.push(event),
-      getAuthorization: () => authorization,
+      getAuthorization: () => credentials,
       sessionStateDirectory: join(root, 'annotations'),
     });
     await vi.waitFor(async () => expect((await transport.readHealthInfo()).healthy).toBe(true), {
       timeout: 20000,
     });
-    await childTree.captureListener(Number(new URL(url).port));
     if (process.env.VARRO_OPENCODE_TEST_VERSION)
       expect((await transport.readHealthInfo()).version).toBe(
         process.env.VARRO_OPENCODE_TEST_VERSION
       );
+    const eventCount = events.length;
     void transport.startEventStream();
-    await vi.waitFor(() => expect(events.length).toBeGreaterThan(0));
-  }, 60000);
+    await vi.waitFor(() => expect(events.length).toBeGreaterThan(eventCount));
+    authorization = credentials;
+    record('server ready');
+  }
 
-  afterAll(async () => {
+  async function stopServer() {
+    transport?.stopEventStream();
+    transport?.abortRequests();
+    if (childTree) {
+      await childTree.stop();
+      childTree = undefined;
+      record('server stopped');
+    }
+  }
+
+  async function stop() {
     await completeTestCleanup([
-      () => {
-        transport?.stopEventStream();
-        transport?.abortRequests();
-      },
-      () => childTree?.stop(),
+      stopServer,
       async () => {
         modelServer?.closeAllConnections();
         for (const socket of silentSockets) socket.destroy();
         await new Promise<void>((done) => (modelServer ? modelServer.close(() => done()) : done()));
       },
       async () => {
-        if (root) await writeFile(join(root, 'events.json'), JSON.stringify(events, null, 2));
+        if (!root) return;
+        await Promise.all([
+          writeFile(join(root, 'events.json'), JSON.stringify(events, null, 2)),
+          writeFile(join(root, 'lifecycle.json'), JSON.stringify(lifecycle, null, 2)),
+        ]);
       },
     ]);
-  });
+  }
+
+  return {
+    events,
+    modelRequests,
+    providerPrompts,
+    modelResponses,
+    lifecycle,
+    record,
+    start,
+    stop,
+    async restart() {
+      record('server restarting');
+      await stopServer();
+      streamGate = undefined;
+      modelServer.closeAllConnections();
+      for (const socket of silentSockets) socket.destroy();
+      await launch();
+    },
+    get root() {
+      return root;
+    },
+    get transport() {
+      return transport;
+    },
+    get url() {
+      return url;
+    },
+    get authorization() {
+      return authorization;
+    },
+    get silentRequests() {
+      return silentRequests;
+    },
+    set streamGate(value: Promise<void> | undefined) {
+      streamGate = value;
+    },
+  };
+}
+
+class IsolatedTurnFixture {
+  private readonly cancellation = new AbortController();
+  private readonly pending = new Set<Promise<unknown>>();
+  private readonly signal: AbortSignal;
+  private sessionID: string | undefined;
+  private requestFailed = false;
+  private turnAdmissionUncertain = false;
+
+  constructor(
+    private readonly adapter: ReturnType<typeof createAdapterFixture>,
+    testSignal: AbortSignal
+  ) {
+    this.signal = AbortSignal.any([testSignal, this.cancellation.signal]);
+  }
+
+  async createSession(title: string) {
+    const session = asRecord(await this.request('POST', '/session', { title }));
+    if (!isString(session?.id)) throw new Error(`Missing isolated session for ${title}`);
+    this.sessionID = session.id;
+    return session.id;
+  }
+
+  async request(method: string, path: string, body?: UnknownRecord, deadline?: AbortSignal) {
+    const signal = deadline ? AbortSignal.any([this.signal, deadline]) : this.signal;
+    signal.throwIfAborted();
+    const request = this.send(method, path, body, signal);
+    this.pending.add(request);
+    try {
+      return await request;
+    } catch (error) {
+      this.requestFailed = true;
+      // After session creation, the case's POST is its only turn submission.
+      if (method === 'POST' && this.sessionID) this.turnAdmissionUncertain = true;
+      throw error;
+    } finally {
+      this.pending.delete(request);
+    }
+  }
+
+  private async send(
+    method: string,
+    path: string,
+    body: UnknownRecord | undefined,
+    signal: AbortSignal
+  ) {
+    const request = `${method} ${path}`;
+    this.adapter.record('request started', request);
+    try {
+      const result = await this.adapter.transport.request(method, path, body, { signal });
+      signal.throwIfAborted();
+      this.adapter.record('request completed', request);
+      return result;
+    } catch (error) {
+      this.adapter.record(signal.aborted ? 'request cancelled' : 'request failed', request);
+      throw error;
+    }
+  }
+
+  private async waitForIdle(id: string, requireCompleted = true) {
+    const deadline = AbortSignal.timeout(5000);
+    let lastStatus: unknown;
+    await vi.waitFor(
+      async () => {
+        deadline.throwIfAborted();
+        const statuses = asRecord(await this.send('GET', '/session/status', undefined, deadline));
+        if (!statuses) throw new Error('Missing session status during fixture cleanup');
+        const status = statuses[id] === undefined ? 'idle' : asRecord(statuses[id])?.type;
+        if (status !== lastStatus) {
+          lastStatus = status;
+          this.adapter.record('turn status', `${id}: ${String(status)}`);
+        }
+        expect(status).toBe('idle');
+        expect(this.adapter.modelResponses.size).toBe(0);
+        // A stopped process can leave an unfinished transcript in the database.
+        if (!requireCompleted) return;
+        const messages = await this.send('GET', `/session/${id}/message`, undefined, deadline);
+        expect(Array.isArray(messages)).toBe(true);
+        const assistants = (messages as unknown[])
+          .map((entry) => asRecord(asRecord(entry)?.info))
+          .filter((info) => info?.role === 'assistant');
+        // A client timeout can happen before the server admits the turn. An empty,
+        // idle session doesn't establish that the timed-out POST has finished.
+        if (this.turnAdmissionUncertain) expect(assistants.length).toBeGreaterThan(0);
+        expect(assistants.every((info) => isNumber(asRecord(info?.time)?.completed))).toBe(true);
+      },
+      { timeout: 5000, interval: 100 }
+    );
+    this.adapter.record('turn settled', id);
+  }
+
+  private async settle(id: string, abortFirst: boolean) {
+    if (!abortFirst) {
+      try {
+        await this.waitForIdle(id);
+        return;
+      } catch {
+        // The case returned but the server still has work. Cancel it before deletion.
+      }
+    }
+    this.adapter.record('aborting turn', id);
+    expect(await this.send('POST', `/session/${id}/abort`, {}, AbortSignal.timeout(5000))).toBe(
+      true
+    );
+    await this.waitForIdle(id);
+  }
+
+  async cleanup(failed: boolean) {
+    this.cancellation.abort(new Error('Isolated turn case finished'));
+    this.adapter.record('cancelling case requests');
+    const id = this.sessionID;
+    if (!id) return;
+
+    try {
+      await vi.waitFor(() => expect(this.pending.size).toBe(0), { timeout: 5000 });
+      await this.settle(id, failed || this.requestFailed);
+    } catch (error) {
+      this.adapter.record(
+        'turn did not settle',
+        `${id}: ${error instanceof Error ? error.message : String(error)}`
+      );
+      await this.adapter.restart();
+      await this.waitForIdle(id, false);
+    }
+    await this.send('DELETE', `/session/${id}`, undefined, AbortSignal.timeout(5000));
+    this.adapter.record('session deleted', id);
+  }
+}
+
+describe.skipIf(!binary)('released OpenCode adapter contract', () => {
+  const adapter = createAdapterFixture();
+  const { events, modelRequests, providerPrompts } = adapter;
+  let transport: OpenCodeTransport;
+  let root: string;
+  let url: string;
+  let authorization: string | undefined;
+  let sessionID = '';
+
+  beforeAll(async () => {
+    await adapter.start();
+    ({ transport, root, url, authorization } = adapter);
+  }, 60000);
+
+  afterAll(() => adapter.stop());
 
   it('reads native bare project and worktree inventories for move authorization', async (context) => {
     if (transport.version !== 2) return context.skip();
@@ -633,14 +868,14 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
     );
     if (!isString(session?.id)) throw new Error('Missing silent stream fixture session');
     const id = session.id;
-    const previousRequests = silentRequests;
+    const previousRequests = adapter.silentRequests;
     try {
       await transport.request('POST', `/session/${id}/prompt_async`, {
         agent: 'build',
         model: { providerID: 'silent', modelID: 'gpt-4o' },
         parts: [{ type: 'text', text: 'Reply without tools.' }],
       });
-      await vi.waitFor(() => expect(silentRequests).toBeGreaterThan(previousRequests), {
+      await vi.waitFor(() => expect(adapter.silentRequests).toBeGreaterThan(previousRequests), {
         timeout: 10000,
       });
       await vi.waitFor(
@@ -1862,7 +2097,7 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
 
   it('streams a real prompt and projects stable history', async () => {
     let release: (() => void) | undefined;
-    streamGate = new Promise<void>((complete) => {
+    adapter.streamGate = new Promise<void>((complete) => {
       release = complete;
     });
     try {
@@ -1879,7 +2114,7 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
       );
     } finally {
       release?.();
-      streamGate = undefined;
+      adapter.streamGate = undefined;
     }
     let messages: Array<{ info: UnknownRecord; parts: UnknownRecord[] }> = [];
     await vi.waitFor(
@@ -1933,87 +2168,6 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
       )?.data
     ).toHaveLength(1);
   }, 60000);
-
-  it('streams and reconciles an actual tool execution in the fixture', async () => {
-    await transport.request('POST', `/session/${sessionID}/prompt_async`, {
-      model: { providerID: 'fixture', modelID: 'fixture' },
-      parts: [{ type: 'text', text: 'RUN_READ_FIXTURE: read probe.txt with the read tool.' }],
-    });
-    await vi.waitFor(
-      async () => {
-        const messages = (await transport.request(
-          'GET',
-          `/session/${sessionID}/message`
-        )) as Array<{ parts: UnknownRecord[] }>;
-        const tool = messages
-          .flatMap((message) => message.parts)
-          .find((part) => part.type === 'tool' && asRecord(part.state)?.status === 'completed');
-        expect(tool?.tool).toBe('read');
-        expect(asRecord(tool?.state)?.output).toContain('isolated tool fixture');
-        const matched = events
-          .map(parseServerEvent)
-          .some(
-            (event) =>
-              asRecord(event?.properties)?.callID === tool?.id ||
-              asRecord(asRecord(event?.properties)?.part)?.id === tool?.id
-          );
-        expect(matched).toBe(true);
-        const status = asRecord(await transport.request('GET', '/session/status'))?.[sessionID];
-        expect(status === undefined || asRecord(status)?.type === 'idle').toBe(true);
-      },
-      { timeout: 30000, interval: 100 }
-    );
-  }, 45000);
-
-  it('runs helper generation through the common message API', async () => {
-    const result = asRecord(
-      await transport.request('POST', `/session/${sessionID}/message`, {
-        model: { providerID: 'fixture', modelID: 'fixture' },
-        system: 'Return the fixture response.',
-        parts: [{ type: 'text', text: 'Generate the response.' }],
-      })
-    );
-    expect(
-      (result?.parts as UnknownRecord[] | undefined)?.find((part) => part.type === 'text')?.text
-    ).toBe('Adapter stream verified.');
-  }, 30000);
-
-  it('executes a configured slash command through the common API', async () => {
-    const session = asRecord(
-      await transport.request('POST', '/session', { title: 'Command fixture' })
-    );
-    const id = String(session?.id);
-    try {
-      const result = await transport.request('POST', `/session/${id}/command`, {
-        command: 'fixture-note',
-        arguments: '',
-        agent: 'build',
-        model: 'fixture/fixture',
-      });
-      if (transport.version === 2) expect(result).toBeUndefined();
-      else expect(result).toMatchObject({ info: { role: 'assistant' }, parts: expect.any(Array) });
-      await vi.waitFor(
-        async () => {
-          const messages = (await transport.request('GET', `/session/${id}/message`)) as Array<{
-            info: UnknownRecord;
-            parts: UnknownRecord[];
-          }>;
-          expect(messages.some((message) => message.info.role === 'user')).toBe(true);
-          expect(
-            messages.some(
-              (message) =>
-                message.info.role === 'assistant' &&
-                asRecord(message.info.time)?.completed &&
-                message.parts.some((part) => part.text === 'Adapter stream verified.')
-            )
-          ).toBe(true);
-        },
-        { timeout: 30000 }
-      );
-    } finally {
-      await transport.request('DELETE', `/session/${id}`);
-    }
-  }, 45000);
 
   it('delegates a native command once with arguments and attachments while preserving the parent model', async (context) => {
     if (transport.version !== 2) {
@@ -2208,62 +2362,6 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
     }
   }, 45000);
 
-  it('lists and runs a skill slash command with arguments', async () => {
-    await vi.waitFor(
-      async () =>
-        expect(await transport.request('GET', '/skill')).toEqual(
-          expect.arrayContaining([expect.objectContaining({ name: 'fixture-skill' })])
-        ),
-      { timeout: 5000 }
-    );
-    const commands = (await transport.request('GET', '/command')) as UnknownRecord[];
-    expect(commands.find((command) => command.name === 'fixture-skill')).toMatchObject({
-      source: 'skill',
-    });
-    const session = asRecord(
-      await transport.request('POST', '/session', { title: 'Skill command fixture' })
-    );
-    const id = String(session?.id);
-    const before = providerPrompts.length;
-    try {
-      await transport.request('POST', `/session/${id}/command`, {
-        command: 'fixture-skill',
-        arguments: 'SKILL_ARGUMENT_FIXTURE',
-        agent: 'build',
-        model: 'fixture/fixture',
-      });
-      await vi.waitFor(
-        async () => {
-          const status = asRecord(await transport.request('GET', '/session/status'))?.[id];
-          expect(status === undefined || asRecord(status)?.type === 'idle').toBe(true);
-          const messages = (await transport.request('GET', `/session/${id}/message`)) as Array<{
-            info: UnknownRecord;
-            parts: UnknownRecord[];
-          }>;
-          expect(JSON.stringify(messages)).toContain('Adapter stream verified.');
-          expect(JSON.stringify(providerPrompts.slice(before))).toContain('SKILL_ARGUMENT_FIXTURE');
-          if (transport.version === 2) {
-            const user = messages.find((message) => message.info.role === 'user');
-            expect(user?.parts[0]?.text).toBe('SKILL_ARGUMENT_FIXTURE');
-            expect(
-              user?.parts.slice(1).map((part) => parseSkillAttachment(String(part.text)))
-            ).toEqual(['fixture-skill']);
-            expect(messages.filter((message) => message.info.role === 'assistant')).toHaveLength(1);
-            expect(
-              messages.flatMap((message) => message.parts).some((part) => part.tool === 'skill')
-            ).toBe(false);
-            expect(JSON.stringify(providerPrompts.slice(before))).toContain(
-              'Reply with the fixture response. Do not call tools.'
-            );
-          }
-        },
-        { timeout: 30000 }
-      );
-    } finally {
-      await transport.request('DELETE', `/session/${id}`);
-    }
-  }, 45000);
-
   it('compacts with the selected model through the common API', async () => {
     const session = asRecord(
       await transport.request('POST', '/session', { title: 'Compaction fixture' })
@@ -2313,7 +2411,7 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
       const id = session.id;
       const start = modelRequests.length;
       let release: (() => void) | undefined;
-      streamGate = new Promise<void>((complete) => {
+      adapter.streamGate = new Promise<void>((complete) => {
         release = complete;
       });
       try {
@@ -2375,7 +2473,7 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
           ).toBe(true)
         );
         release?.();
-        streamGate = undefined;
+        adapter.streamGate = undefined;
         await transport.request('POST', `/api/session/${id}/prompt`, {
           id: 'msg_still_queued',
           text: 'This queued prompt must stay parked.',
@@ -2428,7 +2526,7 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
         );
       } finally {
         release?.();
-        streamGate = undefined;
+        adapter.streamGate = undefined;
         await transport.request('POST', `/session/${id}/abort`);
         await transport.request('DELETE', `/session/${id}`);
       }
@@ -2443,7 +2541,7 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
     const id = String(session?.id);
     const start = modelRequests.length;
     let release: (() => void) | undefined;
-    streamGate = new Promise<void>((complete) => {
+    adapter.streamGate = new Promise<void>((complete) => {
       release = complete;
     });
     try {
@@ -2460,7 +2558,7 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
         expect(status === undefined || asRecord(status)?.type === 'idle').toBe(true);
       });
       release?.();
-      streamGate = undefined;
+      adapter.streamGate = undefined;
       await transport.request('POST', `/session/${id}/prompt_async`, {
         model: { providerID: 'fixture', modelID: 'fixture' },
         parts: [{ type: 'text', text: 'Reply after cancellation.' }],
@@ -2481,7 +2579,7 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
       );
     } finally {
       release?.();
-      streamGate = undefined;
+      adapter.streamGate = undefined;
       await transport.request('DELETE', `/session/${id}`);
     }
   }, 45000);
@@ -2813,4 +2911,236 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
       await transport.request('DELETE', route, undefined, { directory });
     }
   }, 30000);
+});
+
+describe.skipIf(!binary)('released OpenCode adapter contract with isolated turn fixtures', () => {
+  let adapter: ReturnType<typeof createAdapterFixture>;
+  let turn: IsolatedTurnFixture;
+
+  beforeEach(async ({ signal, task }) => {
+    adapter = createAdapterFixture();
+    turn = new IsolatedTurnFixture(adapter, signal);
+    adapter.record('case started', task.name);
+    await adapter.start();
+  }, 60000);
+
+  afterEach(async ({ task }) => {
+    await completeTestCleanup([
+      () => turn.cleanup(task.result?.state === 'fail'),
+      () => adapter.stop(),
+    ]);
+  }, 75000);
+
+  it('streams and reconciles an actual tool execution in the fixture', async () => {
+    const id = await turn.createSession('Tool execution fixture');
+    await turn.request('PATCH', `/session/${id}`, {
+      metadata: { varro: { permissionMode: 'full' } },
+      permission: [{ permission: '*', pattern: '*', action: 'allow' }],
+    });
+    await turn.request('POST', `/session/${id}/prompt_async`, {
+      model: { providerID: 'fixture', modelID: 'fixture' },
+      parts: [{ type: 'text', text: 'RUN_READ_FIXTURE: read probe.txt with the read tool.' }],
+    });
+    const deadline = AbortSignal.timeout(30000);
+    await vi.waitFor(
+      async () => {
+        const messages = (await turn.request(
+          'GET',
+          `/session/${id}/message`,
+          undefined,
+          deadline
+        )) as Array<{ parts: UnknownRecord[] }>;
+        const tool = messages
+          .flatMap((message) => message.parts)
+          .find((part) => part.type === 'tool' && asRecord(part.state)?.status === 'completed');
+        expect(tool?.tool).toBe('read');
+        expect(asRecord(tool?.state)?.output).toContain('isolated tool fixture');
+        const matched = adapter.events
+          .map(parseServerEvent)
+          .some(
+            (event) =>
+              asRecord(event?.properties)?.callID === tool?.id ||
+              asRecord(asRecord(event?.properties)?.part)?.id === tool?.id
+          );
+        expect(matched).toBe(true);
+        const statuses = asRecord(
+          await turn.request('GET', '/session/status', undefined, deadline)
+        );
+        expect(
+          statuses && (statuses[id] === undefined || asRecord(statuses[id])?.type === 'idle')
+        ).toBe(true);
+      },
+      { timeout: 30000, interval: 100 }
+    );
+  }, 45000);
+
+  it('runs helper generation through the common message API', async () => {
+    const id = await turn.createSession('Helper generation fixture');
+    const result = asRecord(
+      await turn.request('POST', `/session/${id}/message`, {
+        model: { providerID: 'fixture', modelID: 'fixture' },
+        system: 'Return the fixture response.',
+        parts: [{ type: 'text', text: 'Generate the response.' }],
+      })
+    );
+    expect(
+      (result?.parts as UnknownRecord[] | undefined)?.find((part) => part.type === 'text')?.text
+    ).toBe('Adapter stream verified.');
+  }, 30000);
+
+  it('executes a configured slash command through the common API', async () => {
+    const id = await turn.createSession('Command fixture');
+    const result = await turn.request('POST', `/session/${id}/command`, {
+      command: 'fixture-note',
+      arguments: '',
+      agent: 'build',
+      model: 'fixture/fixture',
+    });
+    if (adapter.transport.version === 2) expect(result).toBeUndefined();
+    else expect(result).toMatchObject({ info: { role: 'assistant' }, parts: expect.any(Array) });
+    const deadline = AbortSignal.timeout(30000);
+    await vi.waitFor(
+      async () => {
+        const messages = (await turn.request(
+          'GET',
+          `/session/${id}/message`,
+          undefined,
+          deadline
+        )) as Array<{ info: UnknownRecord; parts: UnknownRecord[] }>;
+        expect(messages.some((message) => message.info.role === 'user')).toBe(true);
+        expect(
+          messages.some(
+            (message) =>
+              message.info.role === 'assistant' &&
+              asRecord(message.info.time)?.completed &&
+              message.parts.some((part) => part.text === 'Adapter stream verified.')
+          )
+        ).toBe(true);
+      },
+      { timeout: 30000 }
+    );
+  }, 45000);
+
+  it('lists and runs a skill slash command with arguments', async () => {
+    const discoveryDeadline = AbortSignal.timeout(5000);
+    await vi.waitFor(
+      async () =>
+        expect(await turn.request('GET', '/skill', undefined, discoveryDeadline)).toEqual(
+          expect.arrayContaining([expect.objectContaining({ name: 'fixture-skill' })])
+        ),
+      { timeout: 5000 }
+    );
+    const commands = (await turn.request('GET', '/command')) as UnknownRecord[];
+    expect(commands.find((command) => command.name === 'fixture-skill')).toMatchObject({
+      source: 'skill',
+    });
+    const id = await turn.createSession('Skill command fixture');
+    await turn.request('POST', `/session/${id}/command`, {
+      command: 'fixture-skill',
+      arguments: 'SKILL_ARGUMENT_FIXTURE',
+      agent: 'build',
+      model: 'fixture/fixture',
+    });
+    const deadline = AbortSignal.timeout(30000);
+    await vi.waitFor(
+      async () => {
+        const statuses = asRecord(
+          await turn.request('GET', '/session/status', undefined, deadline)
+        );
+        expect(
+          statuses && (statuses[id] === undefined || asRecord(statuses[id])?.type === 'idle')
+        ).toBe(true);
+        const messages = (await turn.request(
+          'GET',
+          `/session/${id}/message`,
+          undefined,
+          deadline
+        )) as Array<{ info: UnknownRecord; parts: UnknownRecord[] }>;
+        expect(JSON.stringify(messages)).toContain('Adapter stream verified.');
+        expect(JSON.stringify(adapter.providerPrompts)).toContain('SKILL_ARGUMENT_FIXTURE');
+        if (adapter.transport.version === 2) {
+          const user = messages.find((message) => message.info.role === 'user');
+          expect(user?.parts[0]?.text).toBe('SKILL_ARGUMENT_FIXTURE');
+          expect(
+            user?.parts.slice(1).map((part) => parseSkillAttachment(String(part.text)))
+          ).toEqual(['fixture-skill']);
+          expect(messages.filter((message) => message.info.role === 'assistant')).toHaveLength(1);
+          expect(
+            messages.flatMap((message) => message.parts).some((part) => part.tool === 'skill')
+          ).toBe(false);
+          expect(JSON.stringify(adapter.providerPrompts)).toContain(
+            'Reply with the fixture response. Do not call tools.'
+          );
+        }
+      },
+      { timeout: 30000 }
+    );
+  }, 45000);
+
+  it.for(['drained', 'still busy', 'unknown admission'] as const)(
+    'cleans up a timed-out request with %s turn recovery',
+    { timeout: 30000 },
+    async (recovery, context) => {
+      const id = await turn.createSession('Timed-out request fixture');
+      adapter.streamGate = new Promise<void>(() => {});
+      const deadline = new AbortController();
+      const route = `/session/${id}`;
+      const responseError = (async () => {
+        try {
+          await turn.request(
+            'POST',
+            `${route}/message`,
+            {
+              model: { providerID: 'fixture', modelID: 'fixture' },
+              parts: [{ type: 'text', text: 'Wait in the fixture provider.' }],
+            },
+            deadline.signal
+          );
+        } catch (error) {
+          return error;
+        }
+        return undefined;
+      })();
+      await vi.waitFor(() => expect(adapter.modelResponses.size).toBe(1));
+      deadline.abort(new DOMException('Fixture request deadline exceeded', 'TimeoutError'));
+      expect(await responseError).toMatchObject({ name: 'TimeoutError' });
+
+      const running = adapter.transport;
+      const request = running.request.bind(running);
+      expect(await request('GET', '/session/status')).toMatchObject({ [id]: { type: 'busy' } });
+      // Override only the cleanup probes on the old transport. Abort, restart,
+      // and deletion use the real isolated server.
+      if (recovery !== 'drained')
+        vi.spyOn(running, 'request').mockImplementation((method, path, body, options) => {
+          if (path === '/session/status')
+            return Promise.resolve(recovery === 'still busy' ? { [id]: { type: 'busy' } } : {});
+          if (path === `${route}/message` && method === 'GET') return Promise.resolve([]);
+          return request(method, path, body, options);
+        });
+
+      context.onTestFinished(() => {
+        const milestones = adapter.lifecycle.flatMap(({ event, detail, generation }) => {
+          if (event === 'request cancelled' && detail === `POST ${route}/message`)
+            return ['client cancelled'];
+          if (event === 'request completed' && detail === `POST ${route}/abort`)
+            return ['abort acknowledged'];
+          if (event === 'server stopped' && generation === 1 && recovery !== 'drained')
+            return ['old server stopped'];
+          if (event === 'server ready' && generation === 2) return ['replacement ready'];
+          if (event === 'turn settled') return ['turn settled'];
+          if (event === 'request started' && detail === `DELETE ${route}`) return ['deleting'];
+          if (event === 'session deleted') return ['deleted'];
+          return [];
+        });
+        expect(milestones).toEqual([
+          'client cancelled',
+          'abort acknowledged',
+          ...(recovery === 'drained' ? [] : ['old server stopped', 'replacement ready']),
+          'turn settled',
+          'deleting',
+          'deleted',
+        ]);
+      });
+    }
+  );
 });
