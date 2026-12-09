@@ -9,6 +9,30 @@ vi.mock('../../lib/bridge', () => ({ postMessage: vi.fn(() => true) }));
 
 let cleanup: (() => void) | undefined;
 
+/**
+ * `vi.waitFor` with a 1 ms poll instead of idling 50 ms per retry. The default poll advanced fake
+ * clocks by 50 ms before each check, so under fake timers the clock still moves 50 ms past the point
+ * where the condition held. Under real timers the next animation frame runs, or with `quiet` the
+ * full 50 ms poll window passes, for absence, count and identity checks that a defect acting a
+ * frame or a few timer ticks later must still fail. The condition is then checked again.
+ */
+async function waitFor<T>(
+  callback: () => T | Promise<T>,
+  options: { timeout?: number; quiet?: boolean } = {}
+) {
+  await vi.waitFor(callback, { timeout: options.timeout, interval: 1 });
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(50);
+  else
+    await new Promise<void>((resolve) => {
+      // jsdom's frame timer can stall after a fake-timer test; never wait more than two frames.
+      setTimeout(resolve, options.quiet ? 50 : 34);
+      if (!options.quiet && !vi.isMockFunction(requestAnimationFrame))
+        requestAnimationFrame(() => resolve());
+    });
+  flushSolid();
+  return callback();
+}
+
 afterEach(() => {
   cleanup?.();
   flushSolid();
@@ -48,11 +72,14 @@ describe('SettingsPanelBoundary', () => {
     flushSolid();
     const draft = document.body.querySelector('input');
     expect(document.body.textContent).toContain('Loading models');
-    await vi.waitFor(() => {
-      expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
-        'Models could not load'
-      );
-    });
+    await waitFor(
+      () => {
+        expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
+          'Models could not load'
+        );
+      },
+      { quiet: true }
+    );
     flushSolid();
     expect(document.body.querySelector('.models-panel')?.textContent).toContain(
       'updated or reinstalled'
@@ -82,9 +109,12 @@ describe('SettingsPanelBoundary', () => {
     // Browsers can cache a rejected import. Reopening must remain contained too.
     setOpen(true);
     flushSolid();
-    await vi.waitFor(() => {
-      expect(document.body.textContent).toContain('Models could not load');
-    });
+    await waitFor(
+      () => {
+        expect(document.body.textContent).toContain('Models could not load');
+      },
+      { quiet: true }
+    );
     flushSolid();
     expect(outerFallback).not.toHaveBeenCalled();
   });

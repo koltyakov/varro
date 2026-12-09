@@ -9,6 +9,9 @@ const provider: ProviderMetadata = {
   models: {},
 };
 
+const fetchStatus = (overrides: Partial<Parameters<typeof adapter.fetch>[0]> = {}) =>
+  adapter.fetch({ provider, authStore: {}, modelID: null, checkedAt: 1_000, ...overrides });
+
 describe('createOllamaCloudAdapter', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn());
@@ -41,8 +44,7 @@ describe('createOllamaCloudAdapter', () => {
       })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'ollama-cloud': { type: 'api', key: 'ollama-api-key' } },
       modelID: 'qwen3-coder:480b',
       checkedAt: 5_000,
@@ -93,11 +95,8 @@ describe('createOllamaCloudAdapter', () => {
       Response.json({ limits: { session: { usage: 0 }, weekly: { usage: 1.5 } } })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'ollama-cloud': { type: 'api', key: 'ollama-api-key' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toMatchObject({
@@ -116,11 +115,8 @@ describe('createOllamaCloudAdapter', () => {
   it('reports rejected credentials as unsupported', async () => {
     vi.mocked(fetch).mockResolvedValue(Response.json({ error: 'unauthorized' }, { status: 401 }));
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'ollama-cloud': { type: 'api', key: 'bad-key' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -138,11 +134,8 @@ describe('createOllamaCloudAdapter', () => {
       Response.json({ limits: { session: { usage: -1 }, weekly: { usage: '0.5' } } })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'ollama-cloud': { type: 'api', key: 'ollama-api-key' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toMatchObject({
@@ -154,11 +147,8 @@ describe('createOllamaCloudAdapter', () => {
   it('returns an error status when polling fails', async () => {
     vi.mocked(fetch).mockRejectedValue(new Error('network down'));
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'ollama-cloud': { type: 'api', key: 'ollama-api-key' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({

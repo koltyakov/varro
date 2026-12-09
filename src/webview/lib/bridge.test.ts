@@ -381,11 +381,23 @@ describe('bridge', () => {
   });
 
   it('fails fast when the extension transport is unavailable', async () => {
+    vi.useFakeTimers();
+    const transportLookup = vi.fn(() => undefined);
+    Object.defineProperty(window, '__sendToExtension', {
+      configurable: true,
+      get: transportLookup,
+    });
     const bridge = await loadBridge();
 
-    await expect(bridge.apiCall('GET', '/session')).rejects.toThrow(
+    const rejection = expect(bridge.apiCall('GET', '/session')).rejects.toThrow(
       'Extension transport unavailable: GET /session'
     );
+    // One lookup on the first send, then exactly one retry after the 150 ms startup delay.
+    await vi.advanceTimersByTimeAsync(149);
+    expect(transportLookup).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transportLookup).toHaveBeenCalledTimes(2);
+    await rejection;
   });
 
   it('retries once when transport is unavailable during startup', async () => {

@@ -1077,6 +1077,13 @@ function maybeSuggestCliUpdate(server: OpenCodeServer, installedCliVersion: stri
   ).maybeSuggestCliUpdate(installedCliVersion);
 }
 
+/** Makes the CLI registry report `latest` as the newest version. */
+function stubLatestCli(server: OpenCodeServer, latest: (() => Promise<string | null>) | string) {
+  (
+    server as unknown as { readLatestCliVersion: () => Promise<string | null> }
+  ).readLatestCliVersion = typeof latest === 'string' ? vi.fn().mockResolvedValue(latest) : latest;
+}
+
 /**
  * Stubs the CLI spawn used by `upgrade`/`update` and `--version`. `version` is what
  * `--version` prints, which is what the upgrade verification reads back: a stub
@@ -3267,11 +3274,7 @@ describe('OpenCodeServer maintenance', () => {
   it('suggests a newer CLI version only on the slower update cadence', async () => {
     const server = new OpenCodeServer(4096, false);
     const readLatestCliVersion = vi.fn().mockResolvedValue('1.14.22');
-    const api = server as unknown as {
-      readLatestCliVersion: () => Promise<string | null>;
-    };
-
-    api.readLatestCliVersion = readLatestCliVersion;
+    stubLatestCli(server, readLatestCliVersion);
 
     await maybeSuggestCliUpdate(server, '1.14.20');
     await maybeSuggestCliUpdate(server, '1.14.20');
@@ -3293,10 +3296,7 @@ describe('OpenCodeServer maintenance', () => {
       .fn<() => Promise<string | null>>()
       .mockResolvedValueOnce(null)
       .mockResolvedValue('1.14.22');
-    const api = server as unknown as {
-      readLatestCliVersion: () => Promise<string | null>;
-    };
-    api.readLatestCliVersion = readLatestCliVersion;
+    stubLatestCli(server, readLatestCliVersion);
 
     await maybeSuggestCliUpdate(server, '1.14.20');
     await vi.advanceTimersByTimeAsync(4 * 60_000);
@@ -3312,16 +3312,11 @@ describe('OpenCodeServer maintenance', () => {
     stubPlatform('linux');
 
     const server = new OpenCodeServer(4096, false);
-    const readLatestCliVersion = vi.fn().mockResolvedValue('1.14.22');
     const terminal = {
       show: vi.fn(),
       sendText: vi.fn(),
     };
-    const api = server as unknown as {
-      readLatestCliVersion: () => Promise<string | null>;
-    };
-
-    api.readLatestCliVersion = readLatestCliVersion;
+    stubLatestCli(server, '1.14.22');
     vscodeMock.window.showInformationMessage.mockResolvedValueOnce('Run Upgrade');
     vscodeMock.window.createTerminal.mockReturnValueOnce(terminal);
 
@@ -3369,13 +3364,8 @@ describe('OpenCodeServer maintenance', () => {
     stubPlatform('linux');
 
     const server = new OpenCodeServer(4096, false);
-    const readLatestCliVersion = vi.fn().mockResolvedValue('1.14.22');
-    const api = server as unknown as {
-      readLatestCliVersion: () => Promise<string | null>;
-    };
-
     setAutoUpdate(true);
-    api.readLatestCliVersion = readLatestCliVersion;
+    stubLatestCli(server, '1.14.22');
     stubCliSpawn({ version: '1.14.22' });
 
     await maybeSuggestCliUpdate(server, '1.14.20');
@@ -3393,11 +3383,8 @@ describe('OpenCodeServer maintenance', () => {
     stubPlatform('linux');
     const server = new OpenCodeServer(4096, false);
     const nextVersion = nextPatchVersion(MANIFEST_OPENCODE_VERSION);
-    const api = server as unknown as {
-      readLatestCliVersion: () => Promise<string | null>;
-    };
     setAutoUpdate(true);
-    api.readLatestCliVersion = vi.fn().mockResolvedValue(nextVersion);
+    stubLatestCli(server, nextVersion);
     stubCliSpawn({ version: nextVersion });
 
     await maybeSuggestCliUpdate(server, MANIFEST_OPENCODE_VERSION);
@@ -3442,11 +3429,8 @@ describe('OpenCodeServer maintenance', () => {
   it('reports a Windows v2 update that exits successfully without replacing the CLI', async () => {
     stubPlatform('win32');
     const server = new OpenCodeServer(4096, false, 'C:\\OpenCode\\opencode2.exe');
-    const api = server as unknown as {
-      readLatestCliVersion: () => Promise<string | null>;
-    };
     setAutoUpdate(true);
-    api.readLatestCliVersion = vi.fn().mockResolvedValue('2.0.22');
+    stubLatestCli(server, '2.0.22');
     stubCliSpawn({ version: '2.0.21', stderr: 'EPERM: binary is being used by another process' });
 
     await expect(maybeSuggestCliUpdate(server, '2.0.21')).resolves.toBeNull();
@@ -3471,10 +3455,7 @@ describe('OpenCodeServer maintenance', () => {
     const server = new OpenCodeServer(4096, false);
     const installedVersion = nextPatchVersion(MANIFEST_OPENCODE_VERSION);
     const latestVersion = nextPatchVersion(installedVersion);
-    const api = server as unknown as {
-      readLatestCliVersion: () => Promise<string | null>;
-    };
-    api.readLatestCliVersion = vi.fn().mockResolvedValue(latestVersion);
+    stubLatestCli(server, latestVersion);
 
     await maybeSuggestCliUpdate(server, installedVersion);
     await flushMicrotasks();
@@ -5218,25 +5199,33 @@ describe('OpenCodeServer registered server follow recovery', () => {
 });
 
 describe('OpenCodeServer adopted process recovery', () => {
-  it('coalesces degraded checks and leaves a live adopted server running', async () => {
+  /** A running server whose process Varro adopted rather than launched. */
+  function adoptedServer(revalidate: () => Promise<boolean>) {
     const server = new OpenCodeServer(4096, true);
     setRunning(server);
-    const revalidation = deferred<boolean>();
     const startOperation = vi.fn().mockResolvedValue(server.url);
+    const disposeProcess = vi.fn().mockResolvedValue(undefined);
     const api = server as unknown as {
       updateEventStreamState: (state: 'healthy' | 'degraded') => void;
       startOperation: typeof startOperation;
       processManager: {
         isAdoptedManagedServer: boolean;
         revalidateAdoptedManagedServer: ReturnType<typeof vi.fn>;
+        disposeProcess: typeof disposeProcess;
       };
     };
     Object.defineProperty(api.processManager, 'isAdoptedManagedServer', {
       configurable: true,
       get: () => true,
     });
-    api.processManager.revalidateAdoptedManagedServer = vi.fn(() => revalidation.promise);
+    api.processManager.revalidateAdoptedManagedServer = vi.fn(revalidate);
     api.startOperation = startOperation;
+    return { server, api, startOperation, disposeProcess };
+  }
+
+  it('coalesces degraded checks and leaves a live adopted server running', async () => {
+    const revalidation = deferred<boolean>();
+    const { server, api, startOperation } = adoptedServer(() => revalidation.promise);
 
     api.updateEventStreamState('degraded');
     api.updateEventStreamState('degraded');
@@ -5255,23 +5244,7 @@ describe('OpenCodeServer adopted process recovery', () => {
   });
 
   it('uses the runtime retry path when the adopted server identity disappears', async () => {
-    const server = new OpenCodeServer(4096, true);
-    setRunning(server);
-    const startOperation = vi.fn().mockResolvedValue(server.url);
-    const api = server as unknown as {
-      updateEventStreamState: (state: 'healthy' | 'degraded') => void;
-      startOperation: typeof startOperation;
-      processManager: {
-        isAdoptedManagedServer: boolean;
-        revalidateAdoptedManagedServer: ReturnType<typeof vi.fn>;
-      };
-    };
-    Object.defineProperty(api.processManager, 'isAdoptedManagedServer', {
-      configurable: true,
-      get: () => true,
-    });
-    api.processManager.revalidateAdoptedManagedServer = vi.fn().mockResolvedValue(false);
-    api.startOperation = startOperation;
+    const { server, api, startOperation } = adoptedServer(async () => false);
 
     api.updateEventStreamState('degraded');
     await flushMicrotasks();
@@ -5309,27 +5282,11 @@ describe('OpenCodeServer adopted process recovery', () => {
   });
 
   it('does not schedule adopted recovery after disposal begins', async () => {
-    const server = new OpenCodeServer(4096, true);
-    setRunning(server);
     const revalidation = deferred<boolean>();
-    const startOperation = vi.fn().mockResolvedValue(server.url);
-    const disposeProcess = vi.fn().mockResolvedValue(undefined);
-    const api = server as unknown as {
-      updateEventStreamState: (state: 'healthy' | 'degraded') => void;
-      startOperation: typeof startOperation;
-      processManager: {
-        isAdoptedManagedServer: boolean;
-        revalidateAdoptedManagedServer: ReturnType<typeof vi.fn>;
-        disposeProcess: typeof disposeProcess;
-      };
-    };
-    Object.defineProperty(api.processManager, 'isAdoptedManagedServer', {
-      configurable: true,
-      get: () => true,
-    });
-    api.processManager.revalidateAdoptedManagedServer = vi.fn(() => revalidation.promise);
+    const { server, api, startOperation, disposeProcess } = adoptedServer(
+      () => revalidation.promise
+    );
     api.processManager.disposeProcess = disposeProcess;
-    api.startOperation = startOperation;
 
     api.updateEventStreamState('degraded');
     const disposal = server.dispose();
@@ -6158,12 +6115,26 @@ describe('OpenCodeServer crash recovery', () => {
     expect(children).toHaveLength(4);
   }
 
+  /** A managed server that started normally, with the children it spawned. */
+  async function startedServer() {
+    const server = new OpenCodeServer(4096, true);
+    const startup = configureManagedStartup(server);
+    await server.start();
+    return { server, ...startup };
+  }
+
+  /** The idle check that guards a restart of the live server. */
+  function safeToStopCheck(server: OpenCodeServer) {
+    return vi.spyOn(
+      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
+      'ensureSafeToStopLiveServer'
+    );
+  }
+
   const crashMessage = 'OpenCode server stopped unexpectedly (code 134): panic: out of memory.';
 
   it('shows loading during a recoverable outage and answers the requests that waited', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     const statuses = observeStatuses(server);
     vi.mocked(processManagerOf(server).acquireManagedServerLaunchClaim)
       .mockRejectedValueOnce(new RetryableStartupError('Another window took over'))
@@ -6185,9 +6156,7 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('explains an exhausted crash loop with output that arrives after the exit', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     const record = vi.mocked(processManagerOf(server).recordLaunchFailure);
 
     for (const delay of [1_000, 2_000, 4_000]) {
@@ -6217,9 +6186,7 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('keeps a startup password out of the crash reason when it spans the exit', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     const child = children[0]!;
     child.stderr.emit('data', Buffer.from('server password'));
     child.emit('exit', 1, null);
@@ -6239,9 +6206,7 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('does not let implicit starts renew an exhausted crash loop', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     await exhaust(server, children);
 
     for (let request = 0; request < 20; request += 1) {
@@ -6254,9 +6219,7 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('relaunches quietly at growing intervals until OpenCode works again', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { api, children } = configureManagedStartup(server);
-    await server.start();
+    const { server, api, children } = await startedServer();
     await exhaust(server, children);
     const statuses = observeStatuses(server);
     const poll = api.pollHealth;
@@ -6278,9 +6241,7 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('keeps growing the intervals when each relaunch works briefly and stops again', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     await exhaust(server, children);
 
     const launchedAt: number[] = [];
@@ -6371,9 +6332,7 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('does not repeat a restart that needs the user', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     const claim = vi
       .mocked(processManagerOf(server).acquireManagedServerLaunchClaim)
       .mockClear()
@@ -6465,9 +6424,7 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('joins overlapping explicit restarts from the first one on', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     await exhaust(server, children);
     const discovery = deferred<boolean>();
     const discover = vi
@@ -6491,9 +6448,7 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('settles waiting requests on disconnect while cleanup is still pending', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     const requests = deferred<void>();
     const { transport } = server as unknown as {
       transport: { waitForRequestsToSettle(): Promise<void> };
@@ -6509,13 +6464,8 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('recovers when the server stops after a restart was refused', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
-    vi.spyOn(
-      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
-      'ensureSafeToStopLiveServer'
-    ).mockRejectedValueOnce(new Error('OpenCode has active sessions'));
+    const { server, children } = await startedServer();
+    safeToStopCheck(server).mockRejectedValueOnce(new Error('OpenCode has active sessions'));
     await expect(server.restart()).rejects.toThrow('active sessions');
     expect(server.status.state).toBe('running');
 
@@ -6529,14 +6479,9 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('recovers a server that stops while a refused restart was being checked', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     const check = deferred<void>();
-    vi.spyOn(
-      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
-      'ensureSafeToStopLiveServer'
-    ).mockReturnValueOnce(check.promise);
+    safeToStopCheck(server).mockReturnValueOnce(check.promise);
     const restart = expect(server.restart()).rejects.toThrow('could not check');
     await flushMicrotasks();
     await crash(children[0]!);
@@ -6550,9 +6495,7 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('follows a stop that only the idle check of a restart has noticed', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     const check = vi
       .spyOn(
         server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
@@ -6577,9 +6520,7 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('reports a restart that finished before the recovery of a stop noticed during it', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     const processManager = processManagerOf(server);
     // This window follows a server that another window launched.
     processManager.process = null;
@@ -6591,10 +6532,7 @@ describe('OpenCodeServer crash recovery', () => {
       executable: '/fixture',
     });
     const check = deferred<void>();
-    vi.spyOn(
-      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
-      'ensureSafeToStopLiveServer'
-    ).mockReturnValueOnce(check.promise);
+    safeToStopCheck(server).mockReturnValueOnce(check.promise);
     vi.spyOn(processManager, 'acquireManagedServerRestartOwnership').mockResolvedValue(
       async () => {}
     );
@@ -6617,14 +6555,9 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('heals after maintenance stopped the server and could not start it again', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     const processManager = processManagerOf(server);
-    vi.spyOn(
-      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
-      'ensureSafeToStopLiveServer'
-    ).mockResolvedValue(undefined);
+    safeToStopCheck(server).mockResolvedValue(undefined);
     vi.spyOn(processManager, 'stopServerForRestart').mockImplementation(async () => {
       processManager.process = null;
     });
@@ -6665,14 +6598,9 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('recovers a replacement that stops while its restart is still finishing', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     const processManager = processManagerOf(server);
-    vi.spyOn(
-      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
-      'ensureSafeToStopLiveServer'
-    ).mockResolvedValue(undefined);
+    safeToStopCheck(server).mockResolvedValue(undefined);
     vi.spyOn(processManager, 'stopServerForRestart').mockImplementation(async () => {
       processManager.process = null;
     });
@@ -6704,14 +6632,9 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('does not treat the exit of the server being replaced as a crash', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     const processManager = processManagerOf(server);
-    vi.spyOn(
-      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
-      'ensureSafeToStopLiveServer'
-    ).mockResolvedValue(undefined);
+    safeToStopCheck(server).mockResolvedValue(undefined);
     vi.spyOn(processManager, 'stopServerForRestart').mockImplementation(async () => {
       processManager.process = null;
     });
@@ -6732,9 +6655,7 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('keeps the opt-out when a replacement needed the user and then disappeared', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     setAutoRestart(false);
     vi.mocked(processManagerOf(server).acquireManagedServerLaunchClaim).mockRejectedValueOnce(
       new Error('OpenCode server authentication failed')
@@ -6866,9 +6787,7 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('settles waiting requests when the window disconnects during recovery', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     await crash(children[0]!);
     const waiting = expect(server.start()).rejects.toThrow('Server start was cancelled');
     await server.disconnect();
@@ -6878,9 +6797,7 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('keeps recovering when an explicit restart loses to another window', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     vi.spyOn(processManagerOf(server), 'acquireManagedServerRestartOwnership').mockRejectedValue(
       new RestartInProgressError('Another Varro window is already restarting the OpenCode server')
     );
@@ -6896,15 +6813,10 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('connects to a server that another window replaced during the restart preflight', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { api, children } = configureManagedStartup(server);
-    await server.start();
+    const { server, api, children } = await startedServer();
     const processManager = processManagerOf(server);
     const stop = vi.spyOn(processManager, 'stopServerForRestart').mockResolvedValue(undefined);
-    vi.spyOn(
-      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
-      'ensureSafeToStopLiveServer'
-    ).mockResolvedValue(undefined);
+    safeToStopCheck(server).mockResolvedValue(undefined);
     // The replaced launch exited when the other window stopped it.
     processManager.process = null;
     processManager.managedProcess = false;
@@ -6936,14 +6848,9 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('connects the event stream when its admission finishes before the restart does', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     const processManager = processManagerOf(server);
-    vi.spyOn(
-      server as unknown as { ensureSafeToStopLiveServer(): Promise<void> },
-      'ensureSafeToStopLiveServer'
-    ).mockResolvedValue(undefined);
+    safeToStopCheck(server).mockResolvedValue(undefined);
     vi.spyOn(processManager, 'stopServerForRestart').mockImplementation(async () => {
       processManager.process = null;
     });
@@ -6992,9 +6899,7 @@ describe('OpenCodeServer crash recovery', () => {
   });
 
   it('does not launch when automatic restart is turned off while it waits', async () => {
-    const server = new OpenCodeServer(4096, true);
-    const { children } = configureManagedStartup(server);
-    await server.start();
+    const { server, children } = await startedServer();
     const claim = deferred<() => Promise<void>>();
     vi.mocked(processManagerOf(server).acquireManagedServerLaunchClaim).mockReturnValue(
       claim.promise

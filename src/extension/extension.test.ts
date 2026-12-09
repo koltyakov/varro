@@ -55,22 +55,8 @@ const {
   envMock: { appName: 'Visual Studio Code', uriScheme: 'vscode' } as ExtensionHostEnv,
   executeCommandMock: vi.fn((_command: string, ..._args: unknown[]) => Promise.resolve()),
   getCommandsMock: vi.fn(() => Promise.resolve([] as string[])),
-  getMock: vi.fn((key: string, fallback?: unknown) => {
-    switch (key) {
-      case 'server.port':
-        return 4096;
-      case 'server.autoStart':
-        return true;
-      case 'server.command':
-        return '';
-      case 'debug.simulateMissingCli':
-        return false;
-      case 'debug.simulateNoProviders':
-        return false;
-      default:
-        return fallback;
-    }
-  }),
+  // Activation tests install `readDefaultConfig` before each case.
+  getMock: vi.fn((_key: string, fallback?: unknown) => fallback),
   onDidChangeConfigurationMock: vi.fn((_listener: ConfigChangeListener) => ({ dispose: vi.fn() })),
   registerWebviewPanelSerializerMock: vi.fn(() => ({ dispose: vi.fn() })),
   registerWebviewViewProviderMock: vi.fn(() => ({ dispose: vi.fn() })),
@@ -296,6 +282,11 @@ function registerChatContribution(
   throw new Error('The manifest does not declare varro.chat');
 }
 
+/** The awaited step settles within a few ticks, so poll tightly instead of idling for 50 ms. */
+function waitFor(check: () => void | Promise<void>) {
+  return vi.waitFor(check, { interval: 1 });
+}
+
 describe('view registration in restricted forks', () => {
   it('repairs a rejected-container Explorer default before activation, without migration markers', () => {
     const rejectedContributions = {
@@ -355,6 +346,21 @@ describe('view registration in restricted forks', () => {
     });
   });
 });
+
+/** A context update that moves the window to `workspacePath` with no editor state. */
+function workspaceChange(workspacePath: string) {
+  return { workspacePath, activeFile: null, selection: null, diagnostics: [] as never[] };
+}
+
+/** The view revealer activation hands to command registration. */
+function registeredRevealer() {
+  return registerCommandsMock.mock.calls[0]?.[4] as () => Promise<void>;
+}
+
+/** Commands executed for view placement, without context-key updates. */
+function layoutCommands() {
+  return executeCommandMock.mock.calls.filter(([command]) => command !== 'setContext');
+}
 
 function createGlobalState(read: (key: string) => boolean) {
   return { get: vi.fn(read), update: vi.fn(() => Promise.resolve()) };
@@ -498,19 +504,28 @@ describe('extension activation', () => {
     scratchMock.folders = [{ uri: { fsPath: '/repo' } }];
     const { activate } = await import('./extension');
     await activate(extensionContext());
-    contextChangeCallback.current?.({
+    // A fake clock lets the test pass the 50 ms rescope retry interval without waiting.
+    vi.useFakeTimers();
+    const scratchContext = {
       workspacePath: '/varro/scratch',
       workspaceFolders: [],
       activeFile: null,
       selection: null,
       diagnostics: [],
-    });
-    await vi.waitFor(() =>
+    };
+    contextChangeCallback.current?.(scratchContext);
+    await waitFor(() =>
       expect(latestServerInstance.current?.rescopeEventStream).toHaveBeenCalledWith(
         '/varro/scratch'
       )
     );
+    await vi.advanceTimersByTimeAsync(51);
     expect(scratchMock.prepare).toHaveBeenCalledOnce();
+    expect(latestServerInstance.current?.rescopeEventStream).toHaveBeenCalledOnce();
+    expect(latestSidebarProviderInstance.current?.post).toHaveBeenCalledExactlyOnceWith({
+      type: 'context/update',
+      payload: scratchContext,
+    });
     expect(scratchMock.prepare.mock.invocationCallOrder[0]).toBeLessThan(
       latestServerInstance.current!.rescopeEventStream.mock.invocationCallOrder[0]!
     );
@@ -867,16 +882,12 @@ describe('extension activation', () => {
       );
       const { activate } = await import('./extension');
       await activate(extensionContext({ globalState }));
-      const reveal = registerCommandsMock.mock.calls[0]?.[4] as () => Promise<void>;
+      const reveal = registeredRevealer();
 
-      expect(executeCommandMock.mock.calls.filter(([command]) => command !== 'setContext')).toEqual(
-        []
-      );
+      expect(layoutCommands()).toEqual([]);
       await reveal();
 
-      expect(executeCommandMock.mock.calls.filter(([command]) => command !== 'setContext')).toEqual(
-        [['varro.chat.focus']]
-      );
+      expect(layoutCommands()).toEqual([['varro.chat.focus']]);
       expect(globalState.update).not.toHaveBeenCalled();
     }
   );
@@ -910,19 +921,15 @@ describe('extension activation', () => {
       const { activate } = await import('./extension');
       await activate(extensionContext({ globalState }));
 
-      expect(executeCommandMock.mock.calls.filter(([command]) => command !== 'setContext')).toEqual(
-        []
-      );
-      const reveal = registerCommandsMock.mock.calls[0]?.[4] as () => Promise<void>;
+      expect(layoutCommands()).toEqual([]);
+      const reveal = registeredRevealer();
       await reveal();
       await reveal();
 
       expect(registration.currentContainer).toBe(
         savedContainer ?? 'workbench.view.extension.varro'
       );
-      expect(executeCommandMock.mock.calls.filter(([command]) => command !== 'setContext')).toEqual(
-        [['varro.chat.focus'], ['varro.chat.focus']]
-      );
+      expect(layoutCommands()).toEqual([['varro.chat.focus'], ['varro.chat.focus']]);
       expect(getCommandsMock).not.toHaveBeenCalled();
       expect(globalState.update).not.toHaveBeenCalled();
     }
@@ -935,7 +942,7 @@ describe('extension activation', () => {
       envMock.uriScheme = uriScheme;
       const { activate } = await import('./extension');
       await activate(extensionContext({ globalState: { get: () => true } }));
-      const reveal = registerCommandsMock.mock.calls[0]?.[4] as () => Promise<void>;
+      const reveal = registeredRevealer();
       const view = latestSidebarProviderInstance.current!.view;
       view.visible = false;
       executeCommandMock.mockClear();
@@ -967,7 +974,7 @@ describe('extension activation', () => {
       envMock.uriScheme = 'cursor';
       const { activate } = await import('./extension');
       await activate(extensionContext({ globalState: { get: () => true } }));
-      const reveal = registerCommandsMock.mock.calls[0]?.[4] as () => Promise<void>;
+      const reveal = registeredRevealer();
       const view = latestSidebarProviderInstance.current!.view;
       view.visible = false;
       executeCommandMock.mockClear();
@@ -1000,6 +1007,8 @@ describe('extension activation', () => {
   );
 
   it('does not remember a failed first-run fork migration or reveal', async () => {
+    // A fake clock lets the test outlast a late marker write after the failure is logged.
+    vi.useFakeTimers();
     envMock.appName = 'Cursor';
     envMock.uriScheme = 'cursor';
     getCommandsMock.mockResolvedValue(['vscode.moveViews']);
@@ -1013,11 +1022,12 @@ describe('extension activation', () => {
 
     await activate(extensionContext({ globalState }));
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(loggerMock.warn).toHaveBeenCalledWith(
         'Failed to reveal Varro after installation: move unavailable'
       );
     });
+    await vi.advanceTimersByTimeAsync(50);
     expect(globalState.update).not.toHaveBeenCalled();
     expect(executeCommandMock).not.toHaveBeenCalledWith('varro.chat.resetViewLocation');
   });
@@ -1039,22 +1049,20 @@ describe('extension activation', () => {
 
       await activate(extensionContext({ globalState }));
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(globalState.update).toHaveBeenCalledWith(
           'layout.secondarySidebarRegistration.v2',
           true
         );
       });
-      expect(executeCommandMock.mock.calls.filter(([command]) => command !== 'setContext')).toEqual(
+      expect(layoutCommands()).toEqual([
+        ['workbench.view.extension.varro.resetViewContainerLocation'],
         [
-          ['workbench.view.extension.varro.resetViewContainerLocation'],
-          [
-            'vscode.moveViews',
-            { viewIds: ['varro.chat'], destinationId: 'workbench.view.extension.varro' },
-          ],
-          ['varro.chat.focus'],
-        ]
-      );
+          'vscode.moveViews',
+          { viewIds: ['varro.chat'], destinationId: 'workbench.view.extension.varro' },
+        ],
+        ['varro.chat.focus'],
+      ]);
       expect(executeCommandMock).not.toHaveBeenCalledWith('workbench.action.resetViewLocations');
       expect(registerCommandsMock).toHaveBeenCalledWith(
         expect.anything(),
@@ -1126,13 +1134,11 @@ describe('extension activation', () => {
 
     await activate(extensionContext({ globalState }));
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(globalState.update).toHaveBeenCalledWith('layout.initialSidebarReveal.v1', true);
     });
     expect(executeCommandMock).toHaveBeenCalledWith('varro.chat.focus');
-    expect(executeCommandMock.mock.calls.filter(([command]) => command !== 'setContext')).toEqual([
-      ['varro.chat.focus'],
-    ]);
+    expect(layoutCommands()).toEqual([['varro.chat.focus']]);
     expect(globalState.update).toHaveBeenCalledWith('layout.initialSidebarReveal.v1', true);
     expect(globalState.update).toHaveBeenCalledWith('layout.secondarySidebarRegistration.v2', true);
   });
@@ -1140,6 +1146,7 @@ describe('extension activation', () => {
   it.each(['varro.chat.focus'])(
     'does not remember the initial reveal when %s fails',
     async (failedCommand) => {
+      vi.useFakeTimers();
       executeCommandMock.mockImplementation((command: string) =>
         command === failedCommand
           ? Promise.reject(new Error('view unavailable'))
@@ -1150,11 +1157,12 @@ describe('extension activation', () => {
 
       await activate(extensionContext({ globalState }));
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(loggerMock.warn).toHaveBeenCalledWith(
           'Failed to reveal Varro after installation: view unavailable'
         );
       });
+      await vi.advanceTimersByTimeAsync(50);
       expect(globalState.update).not.toHaveBeenCalledWith('layout.initialSidebarReveal.v1', true);
       expect(executeCommandMock).toHaveBeenCalledWith('setContext', 'varro:activated', true);
     }
@@ -1183,6 +1191,7 @@ describe('extension activation', () => {
     'varro.chat.focus',
     'invisible view',
   ])('does not mark the legacy migration complete when %s fails', async (failure) => {
+    vi.useFakeTimers();
     const globalState = createGlobalState(
       (key: string) => key === 'layout.initialSidebarReveal.v1'
     );
@@ -1198,13 +1207,14 @@ describe('extension activation', () => {
 
     await activate(extensionContext({ globalState }));
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(loggerMock.warn).toHaveBeenCalledWith(
         failure === 'invisible view'
           ? 'Failed to migrate Varro to the Secondary Sidebar: The host did not reveal Varro in the Secondary Sidebar'
           : 'Failed to migrate Varro to the Secondary Sidebar: layout command failed'
       );
     });
+    await vi.advanceTimersByTimeAsync(50);
     expect(globalState.update).not.toHaveBeenCalledWith(
       'layout.secondarySidebarRegistration.v2',
       true
@@ -1220,7 +1230,7 @@ describe('extension activation', () => {
 
     await activate(extensionContext({ globalState }));
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(loggerMock.warn).toHaveBeenCalledWith(
         "Failed to remember Varro's Secondary Sidebar registration: storage unavailable"
       );
@@ -1302,12 +1312,7 @@ describe('extension activation', () => {
     const { activate } = await import('./extension');
     await activate(extensionContext());
     latestServerInstance.current?.rescopeEventStream.mockReturnValueOnce(rescope);
-    const nextContext = {
-      workspacePath: '/repo-b',
-      activeFile: null,
-      selection: null,
-      diagnostics: [] as never[],
-    };
+    const nextContext = workspaceChange('/repo-b');
 
     contextChangeCallback.current?.(nextContext);
     expect(latestServerInstance.current?.rescopeEventStream).toHaveBeenCalledWith('/repo-b');
@@ -1329,12 +1334,7 @@ describe('extension activation', () => {
       state: 'degraded',
       directory: '/repo-b',
     });
-    const nextContext = {
-      workspacePath: '/repo-b',
-      activeFile: null,
-      selection: null,
-      diagnostics: [] as never[],
-    };
+    const nextContext = workspaceChange('/repo-b');
 
     contextChangeCallback.current?.(nextContext);
     await Promise.resolve();
@@ -1354,12 +1354,7 @@ describe('extension activation', () => {
       .mockResolvedValueOnce({ state: 'cancelled', directory: '/repo-b' })
       .mockResolvedValueOnce({ state: 'inactive', directory: '/repo-b' })
       .mockResolvedValueOnce({ state: 'connected', directory: '/repo-b' });
-    const nextContext = {
-      workspacePath: '/repo-b',
-      activeFile: null,
-      selection: null,
-      diagnostics: [] as never[],
-    };
+    const nextContext = workspaceChange('/repo-b');
 
     contextChangeCallback.current?.(nextContext);
     await Promise.resolve();
@@ -1385,12 +1380,7 @@ describe('extension activation', () => {
     latestServerInstance.current?.rescopeEventStream
       .mockReturnValueOnce(scopeB)
       .mockResolvedValueOnce({ state: 'connected', directory: '/repo-c' });
-    const contextB = {
-      workspacePath: '/repo-b',
-      activeFile: null,
-      selection: null,
-      diagnostics: [] as never[],
-    };
+    const contextB = workspaceChange('/repo-b');
     const contextC = { ...contextB, workspacePath: '/repo-c' };
 
     contextChangeCallback.current?.(contextB);
@@ -1419,12 +1409,7 @@ describe('extension activation', () => {
       new Error('stream failed')
     );
 
-    contextChangeCallback.current?.({
-      workspacePath: '/repo-b',
-      activeFile: null,
-      selection: null,
-      diagnostics: [],
-    });
+    contextChangeCallback.current?.(workspaceChange('/repo-b'));
     await Promise.resolve();
     await Promise.resolve();
 

@@ -138,14 +138,88 @@ function expectUiIcon(element: Element | null | undefined, source: string, size:
   expect(element.style.getPropertyValue('--ui-icon-height')).toBe(`${size}px`);
 }
 
+// Tests start on fake timers, whose animation frames fall on 16 ms boundaries from install time.
+// nextFrame() first runs the timers due before the next boundary, such as the stub highlight
+// worker's zero-delay replies, as jsdom's real frame interval did. It then stops exactly at the
+// boundary: timers the frame schedules land at least 1 ms later, so the caller samples right
+// after the frame and its microtasks, as an awaited real frame does.
+// Tests that await real asynchronous work call useRealTimers() and wait for real frames.
+let fakeFrameOrigin = 0;
+const realSetTimeout = globalThis.setTimeout;
+
+// Like vi.waitFor with the same 1 s real-time limit, but each failed attempt advances one fake
+// frame and yields one real macrotask (for module loading) instead of sleeping 50 ms.
+async function waitForFrames<T>(callback: () => T): Promise<T> {
+  const deadline = vi.getRealSystemTime() + 1000;
+  for (;;) {
+    try {
+      return callback();
+    } catch (error) {
+      if (vi.getRealSystemTime() > deadline) throw error;
+    }
+    if (vi.isFakeTimers()) await nextFrame();
+    await new Promise((resolve) => realSetTimeout(resolve, 0));
+  }
+}
+
+async function nextFrame() {
+  if (!vi.isFakeTimers()) {
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    return;
+  }
+  const untilFrame = 16 - ((Date.now() - fakeFrameOrigin) % 16);
+  if (untilFrame > 1) await vi.advanceTimersByTimeAsync(untilFrame - 1);
+  await vi.advanceTimersByTimeAsync(1);
+}
+
 function applyState(setter: Parameters<typeof setState>[0]) {
   setState(setter);
+  flushSolid();
+}
+
+function openRepoWorkspace() {
+  applyState(
+    storePath('editorContext', {
+      workspacePath: '/repo',
+      activeFile: null,
+      selection: null,
+      diagnostics: [],
+    })
+  );
+}
+
+function installSender() {
+  const send = vi.fn();
+  window.__sendToExtension = send;
+  return send;
+}
+
+/** Answers a `vscode/open` request the way the extension host does. */
+function ackOpen(requestId: number, status: string) {
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      data: { type: 'vscode/open-result', payload: { requestId, status } },
+    })
+  );
   flushSolid();
 }
 
 function mount(view: Parameters<typeof render>[0]) {
   cleanup = render(view, container!);
   flushSolid();
+}
+
+type MarkdownRendererProps = Parameters<typeof MarkdownRenderer>[0];
+
+/** Mounts a renderer whose content follows a signal. Getters in `props` stay reactive. */
+function mountLive(content: () => string, props: Omit<MarkdownRendererProps, 'content'> = {}) {
+  // SAFETY: the object receives every own descriptor of `props` plus a `content` getter, which
+  // together are exactly the keys of MarkdownRendererProps.
+  const liveProps = Object.defineProperties(
+    {},
+    { ...Object.getOwnPropertyDescriptors(props), content: { get: content, enumerable: true } }
+  ) as MarkdownRendererProps;
+  mount(() => createComponent(MarkdownRenderer, liveProps));
 }
 
 function unmount() {
@@ -156,6 +230,8 @@ function unmount() {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers();
+  fakeFrameOrigin = Date.now();
   __resetMarkdownCachesForTests();
   applyState(storePath('remoteImages', 'off'));
   document.body.className = '';
@@ -185,7 +261,7 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup?.();
   flushSolid();
   cleanup = undefined;
@@ -193,6 +269,10 @@ afterEach(() => {
   flushSolid();
   container = null;
   delete window.__sendToExtension;
+  // Deliver zero-delay highlight worker messages queued on this test's fake clock, so the shared
+  // highlighter is not left waiting for a reply that would never arrive. Longer timers, such as
+  // its failure deadlines, are dropped rather than fired.
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(32);
   vi.useRealTimers();
   vi.restoreAllMocks();
   flushSolid();
@@ -264,21 +344,16 @@ describe('MarkdownRenderer', () => {
       const complete = `${initial} and '${marker}'.`;
       const [content, setContent] = createSignal(initial);
       const [streaming, setStreaming] = createSignal(true);
-      mount(() =>
-        createComponent(MarkdownRenderer, {
-          get content() {
-            return content();
-          },
-          get forceStreaming() {
-            return streaming();
-          },
-        })
-      );
+      mountLive(content, {
+        get forceStreaming() {
+          return streaming();
+        },
+      });
 
       for (const next of [initial, complete, `${complete}\n\nDone.`]) {
         setContent(next);
         flushSolid();
-        await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+        await nextFrame();
         flushSolid();
         expect(container!.textContent).toContain(initial);
         expect(container!.querySelector('em, strong')).toBeNull();
@@ -286,7 +361,7 @@ describe('MarkdownRenderer', () => {
 
       setStreaming(false);
       flushSolid();
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      await nextFrame();
       flushSolid();
       expect(container!.textContent).toContain(complete);
       expect(container!.querySelector('em, strong')).toBeNull();
@@ -360,7 +435,7 @@ describe('MarkdownRenderer', () => {
       for (const value of [initialLightweight, !initialLightweight, initialLightweight]) {
         setLightweight(value);
         flushSolid();
-        await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+        await nextFrame();
         flushSolid();
         expect(
           [...container!.querySelectorAll('a.file-path-link')].map((link) => link.textContent)
@@ -411,9 +486,7 @@ describe('MarkdownRenderer', () => {
   });
 
   it('appends safe stable prose without replacing nodes or remounting inline slots', async () => {
-    vi.useFakeTimers();
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
     const [content, setContent] = createSignal('First SLOTONE https://example.test/one\n\nTail');
     const [value, setValue] = createSignal(0);
     const mounted = vi.fn();
@@ -432,14 +505,9 @@ describe('MarkdownRenderer', () => {
         return button;
       },
     }));
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-        inlineSlots,
-      })
-    );
+    mountLive(content, {
+      inlineSlots,
+    });
     await vi.advanceTimersByTimeAsync(16);
     flushSolid();
     mounted.mockClear();
@@ -489,19 +557,13 @@ describe('MarkdownRenderer', () => {
   });
 
   it('matches full parsing after repeated safe appends and completion', async () => {
-    vi.useFakeTimers();
     const [content, setContent] = createSignal('First &amp; prose\n\nTail');
     const [complete, setComplete] = createSignal(false);
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-        get cacheByContent() {
-          return complete();
-        },
-      })
-    );
+    mountLive(content, {
+      get cacheByContent() {
+        return complete();
+      },
+    });
     await vi.advanceTimersByTimeAsync(16);
     flushSolid();
     const stable = container!.querySelector('[data-markdown-segment="stable"]')!;
@@ -539,16 +601,9 @@ describe('MarkdownRenderer', () => {
     ['formatted prefix', '**First**\n\nSecond\n\nTail'],
     ['non-append edit', 'Changed\n\nTail'],
   ])('matches normal parsing for %s while retaining unchanged blocks', async (_label, next) => {
-    vi.useFakeTimers();
     const initial = _label === 'formatted prefix' ? '**First**\n\nTail' : 'First\n\nTail';
     const [content, setContent] = createSignal(initial);
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-      })
-    );
+    mountLive(content);
     await vi.advanceTimersByTimeAsync(16);
     flushSolid();
     const stable = container!.querySelector('[data-markdown-segment="stable"]')!;
@@ -569,20 +624,14 @@ describe('MarkdownRenderer', () => {
   it.each(['workspace', 'render option'])(
     'replaces appended stable DOM after a %s change',
     async (change) => {
-      vi.useFakeTimers();
       applyState(storePath('editorContext', 'workspacePath', '/old'));
       const [content, setContent] = createSignal('See src/first.ts\n\nTail');
       const [disablePathLinkify, setDisablePathLinkify] = createSignal(false);
-      mount(() =>
-        createComponent(MarkdownRenderer, {
-          get content() {
-            return content();
-          },
-          get disablePathLinkify() {
-            return disablePathLinkify();
-          },
-        })
-      );
+      mountLive(content, {
+        get disablePathLinkify() {
+          return disablePathLinkify();
+        },
+      });
       await vi.advanceTimersByTimeAsync(16);
       flushSolid();
       const stable = container!.querySelector('[data-markdown-segment="stable"]')!;
@@ -617,7 +666,6 @@ describe('MarkdownRenderer', () => {
   );
 
   it('replaces inline slot renderers after safe appends and disposes them on fallback', async () => {
-    vi.useFakeTimers();
     const mounted = vi.fn();
     const disposed = vi.fn();
     const makeSlot = (label: string) => ({
@@ -632,16 +680,11 @@ describe('MarkdownRenderer', () => {
     });
     const [slots, setSlots] = createSignal([makeSlot('old')]);
     const [content, setContent] = createSignal('SLOTMARKER\n\nTail');
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-        get inlineSlots() {
-          return slots();
-        },
-      })
-    );
+    mountLive(content, {
+      get inlineSlots() {
+        return slots();
+      },
+    });
     await vi.advanceTimersByTimeAsync(16);
     flushSolid();
     setContent('SLOTMARKER\n\nMore prose\n\nTail');
@@ -666,17 +709,11 @@ describe('MarkdownRenderer', () => {
   });
 
   it('does not hydrate a replacement tail after disposal between a frame and its microtask', async () => {
-    vi.useFakeTimers();
     const mounted = vi.fn(() => document.createElement('button'));
     const [content, setContent] = createSignal('Initial');
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-        inlineSlots: [{ marker: 'SLOTMARKER', render: mounted }],
-      })
-    );
+    mountLive(content, {
+      inlineSlots: [{ marker: 'SLOTMARKER', render: mounted }],
+    });
     await vi.advanceTimersByTimeAsync(16);
     flushSolid();
     setContent('SLOTMARKER');
@@ -871,7 +908,7 @@ $$`,
     'preserves complete math %j during streaming',
     async (math) => {
       mount(() => createComponent(MarkdownRenderer, { content: math, forceStreaming: true }));
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      await nextFrame();
       flushSolid();
 
       expect(container?.querySelectorAll('.katex')).toHaveLength(1);
@@ -881,17 +918,11 @@ $$`,
   );
 
   it('keeps streamed math whole across blank lines and split closing delimiters', async () => {
-    vi.useFakeTimers();
     const prefix = 'Stable paragraph.\n\n';
     const [content, setContent] = createSignal(`${prefix}$$x^2`);
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-        forceStreaming: true,
-      })
-    );
+    mountLive(content, {
+      forceStreaming: true,
+    });
     await vi.advanceTimersByTimeAsync(16);
     flushSolid();
     const stableParagraph = container?.querySelector('p');
@@ -942,16 +973,10 @@ $$`,
   ])(
     'hides unfinished formulas with $prefix until the closer arrives',
     async ({ prefix, chunks, closer }) => {
-      vi.useFakeTimers();
       const [content, setContent] = createSignal(prefix);
-      mount(() =>
-        createComponent(MarkdownRenderer, {
-          get content() {
-            return content();
-          },
-          forceStreaming: true,
-        })
-      );
+      mountLive(content, {
+        forceStreaming: true,
+      });
 
       for (const chunk of chunks) {
         setContent(content() + chunk);
@@ -987,7 +1012,7 @@ $$`,
     'An identifier foo$x$。',
   ])('keeps non-math dollar content visible while streaming: %s', async (content) => {
     mount(() => createComponent(MarkdownRenderer, { content, forceStreaming: true }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expect(container?.querySelector('.streaming-markdown-pending')).toBeNull();
     expect(container?.querySelector('.katex')).toBeNull();
@@ -1000,7 +1025,6 @@ $$`,
     '中文：$\\frac{x}',
     '中文$\\frac{x}',
   ])('reveals unmatched math as literal text when streaming ends: %s', async (content) => {
-    vi.useFakeTimers();
     const [completed, setCompleted] = createSignal(false);
     mount(() =>
       createComponent(MarkdownRenderer, {
@@ -1106,6 +1130,8 @@ $$`,
   });
 
   it('retries a valid Mermaid diagram after a cold render failure', async () => {
+    // Awaits the stub highlight worker or a Mermaid retry on real time.
+    vi.useRealTimers();
     const mermaid = {
       initialize: vi.fn(),
       parse: vi.fn(() => Promise.resolve({ diagramType: 'flowchart' })),
@@ -1128,6 +1154,8 @@ $$`,
   });
 
   it('does not retry Mermaid source that fails validation', async () => {
+    // Awaits the stub highlight worker or a Mermaid retry on real time.
+    vi.useRealTimers();
     const firstError = new Error('parse failure');
     const mermaid = {
       initialize: vi.fn(),
@@ -1231,16 +1259,14 @@ $$`,
     flushSolid();
     document.body.className = 'vscode-dark';
     let resolveOldRender!: (value: { svg: string }) => void;
+    let resolveNewRender!: (value: { svg: string }) => void;
+    const heldRender = (assign: (resolve: (value: { svg: string }) => void) => void) => () =>
+      new Promise<{ svg: string }>((resolve) => assign(resolve));
     mermaidMock.render
-      .mockImplementationOnce(
-        () =>
-          new Promise<{ svg: string }>((resolve) => {
-            resolveOldRender = resolve;
-          })
-      )
-      .mockResolvedValueOnce({ svg: '<svg><text>new theme</text></svg>' });
+      .mockImplementationOnce(heldRender((resolve) => (resolveOldRender = resolve)))
+      .mockImplementationOnce(heldRender((resolve) => (resolveNewRender = resolve)));
     mount(() => MarkdownRenderer({ content: '```mermaid\ngraph TD\n  A --> B\n```' }));
-    await vi.waitFor(() => expect(mermaidMock.render).toHaveBeenCalledOnce());
+    await waitForFrames(() => expect(mermaidMock.render).toHaveBeenCalledOnce());
     flushSolid();
 
     document.body.className = 'vscode-light';
@@ -1248,14 +1274,19 @@ $$`,
     flushSolid();
     resolveOldRender({ svg: '<svg><text>old theme</text></svg>' });
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
-    await vi.waitFor(() => expect(mermaidMock.render).toHaveBeenCalledTimes(2));
+    await waitForFrames(() => expect(mermaidMock.render).toHaveBeenCalledTimes(2));
     flushSolid();
+    // The old render has settled and the replacement is still held: nothing from it may mount.
+    expect(container?.textContent).not.toContain('old theme');
 
-    expect(container?.querySelector('.mermaid-diagram-output')?.textContent).toBe('new theme');
+    resolveNewRender({ svg: '<svg><text>new theme</text></svg>' });
+    await waitForFrames(() =>
+      expect(container?.querySelector('.mermaid-diagram-output')?.textContent).toBe('new theme')
+    );
   });
 
   it('emits a Mermaid hydration target only for Mermaid code fences', () => {
@@ -1318,7 +1349,7 @@ $$`,
       svg: '<svg viewBox="0 0 10 10"><path d="M0 0h10v10z"></path></svg>',
     });
     mount(() => MarkdownRenderer({ content: '```mermaid\ngraph TD\n  A --> B\n```' }));
-    await vi.waitFor(() =>
+    await waitForFrames(() =>
       expect(container?.querySelector('.mermaid-diagram-toolbar')).not.toBeNull()
     );
     flushSolid();
@@ -1343,8 +1374,7 @@ $$`,
     mermaidMock.render.mockResolvedValue({
       svg: '<svg viewBox="0 0 10 10"><path d="M0 0h10v10z"></path></svg>',
     });
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
     const outsideButton = document.createElement('button');
     outsideButton.textContent = 'Outside preview';
     container!.append(outsideButton);
@@ -1357,7 +1387,7 @@ $$`,
     );
     flushSolid();
     const expandButton = () => root.querySelector<HTMLButtonElement>('[data-mermaid-expand]')!;
-    await vi.waitFor(() => expect(expandButton()).not.toBeNull());
+    await waitForFrames(() => expect(expandButton()).not.toBeNull());
     flushSolid();
     expect(Array.from(document.body.children)).toEqual(bodyChildren);
 
@@ -1417,7 +1447,7 @@ $$`,
     outsideButton.focus();
     flushSolid();
     expect(document.activeElement).toBe(outsideButton);
-    await vi.waitFor(() => expect(expandButton()).not.toBeNull());
+    await waitForFrames(() => expect(expandButton()).not.toBeNull());
     flushSolid();
 
     // Keep the return target mounted when the entire Markdown instance is disposed.
@@ -1449,7 +1479,7 @@ $$`,
       svg: `<svg onload="alert(1)"><script>alert(1)</script><foreignObject><div onclick="alert(1)">unsafe</div></foreignObject><path d="M0 0h10v10z"></path></svg>`,
     });
     mount(() => MarkdownRenderer({ content: '```mermaid\ngraph TD\n  A --> B\n```' }));
-    await vi.waitFor(() =>
+    await waitForFrames(() =>
       expect(container?.querySelector('.mermaid-diagram-output > svg path')).not.toBeNull()
     );
     flushSolid();
@@ -1473,7 +1503,7 @@ $$`,
     const sharedSanitize = vi.spyOn(DOMPurify, 'sanitize');
     const markdownSanitize = vi.spyOn(markdownPurifierForTests, 'sanitize');
     mount(() => MarkdownRenderer({ content: '```mermaid\ngraph TD\n  A --> B\n```' }));
-    await vi.waitFor(() =>
+    await waitForFrames(() =>
       expect(container?.querySelector('.mermaid-diagram-output > svg path')).not.toBeNull()
     );
     flushSolid();
@@ -1504,14 +1534,9 @@ $$`,
     'keeps loose and nested lists in one streaming block with %j newlines',
     async (newline) => {
       const [content, setContent] = createSignal(`Introduction.${newline}${newline}1. First item.`);
-      mount(() =>
-        createComponent(MarkdownRenderer, {
-          get content() {
-            return content();
-          },
-          cacheByContent: false,
-        })
-      );
+      mountLive(content, {
+        cacheByContent: false,
+      });
       for (const delta of [
         `${newline}${newline}2`,
         '.',
@@ -1523,7 +1548,7 @@ $$`,
       ]) {
         setContent((previous) => previous + delta);
         flushSolid();
-        await new Promise((resolve) => requestAnimationFrame(resolve));
+        await nextFrame();
         flushSolid();
         expect(container!.querySelectorAll('ol')).toHaveLength(1);
         expect(container!.querySelector('ol > li')?.textContent?.trim()).toBe('First item.');
@@ -1539,8 +1564,7 @@ $$`,
   );
 
   it('sanitizes html while blocking remote images and keeping external links routable', () => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
 
     mount(() =>
       MarkdownRenderer({
@@ -1580,7 +1604,6 @@ $$`,
   it.each(['Docs', '**Docs**', '`Docs`', 'Docs &amp; examples'])(
     'shows the URL in a custom tooltip after 400 ms for %s',
     async (label) => {
-      vi.useFakeTimers();
       const warn = vi.spyOn(console, 'warn');
       const href = 'https://example.test/docs?one=1&two=2';
       mount(() =>
@@ -1607,7 +1630,6 @@ $$`,
   );
 
   it('shows a file path hint only when the label hides part of the path', async () => {
-    vi.useFakeTimers();
     const path = '/private/tmp/session/scratchpad/screenshots/01-mcp-picker-many.png';
     mount(() =>
       MarkdownRenderer({
@@ -1640,17 +1662,11 @@ $$`,
   });
 
   it('disposes replaced link tooltips and pending hover timers without reactive warnings', async () => {
-    vi.useFakeTimers();
     const warn = vi.spyOn(console, 'warn');
     const [content, setContent] = createSignal('[First](https://example.test/first)');
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-        cacheByContent: true,
-      })
-    );
+    mountLive(content, {
+      cacheByContent: true,
+    });
     const first = container!.querySelector('a')!;
     first.dispatchEvent(new MouseEvent('mouseenter'));
     await vi.advanceTimersByTimeAsync(400);
@@ -1699,7 +1715,6 @@ $$`,
     ['`src/App.tsx:12-15`', '/repo/src/App.tsx (line 12-15)'],
     ['`C:\\work\\project\\App.tsx`', 'C:/work/project/App.tsx'],
   ])('uses the same 400 ms custom tooltip for file link %s', async (content, expected) => {
-    vi.useFakeTimers();
     applyState(storePath('editorContext', 'workspacePath', '/repo'));
     mount(() => MarkdownRenderer({ content, cacheByContent: true }));
     const link = container!.querySelector('a')!;
@@ -1718,7 +1733,6 @@ $$`,
   });
 
   it('uses a custom tooltip for session-reference links too', async () => {
-    vi.useFakeTimers();
     applyState(
       storePath('sessions', [
         {
@@ -1749,7 +1763,6 @@ $$`,
   });
 
   it('does not add URL tooltips to URL labels or unsafe links', async () => {
-    vi.useFakeTimers();
     mount(() =>
       MarkdownRenderer({
         content:
@@ -1769,9 +1782,7 @@ $$`,
   });
 
   it('cancels a link tooltip on early leave and hides it on click without changing navigation', async () => {
-    vi.useFakeTimers();
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
     mount(() =>
       MarkdownRenderer({ content: '[Docs](https://example.test/docs)', cacheByContent: true })
     );
@@ -1802,16 +1813,10 @@ $$`,
   it.each([200, 400])(
     'disposes link tooltips on content replacement after %i ms',
     async (delay) => {
-      vi.useFakeTimers();
       const [content, setContent] = createSignal('[Docs](https://example.test/old)');
-      mount(() =>
-        createComponent(MarkdownRenderer, {
-          get content() {
-            return content();
-          },
-          cacheByContent: true,
-        })
-      );
+      mountLive(content, {
+        cacheByContent: true,
+      });
       const oldLink = container!.querySelector('a')!;
       oldLink.dispatchEvent(new MouseEvent('mouseenter'));
       flushSolid();
@@ -1839,15 +1844,8 @@ $$`,
   );
 
   it('hydrates tooltips for completed streaming links in stable and tail segments', async () => {
-    vi.useFakeTimers();
     const [content, setContent] = createSignal('See [Docs](https://example.test');
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-      })
-    );
+    mountLive(content);
     expect(container!.querySelector('a')).toBeNull();
     setContent('See [Docs](https://example.test/docs)\n\n[More](https://example.test/more)');
     flushSolid();
@@ -1995,8 +1993,7 @@ $$`,
 
   it('hides an unavailable local image frame and its otherwise empty paragraph', async () => {
     resetUnavailableLocalImages();
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
     mount(() =>
       MarkdownRenderer({
         content:
@@ -2009,7 +2006,7 @@ $$`,
         .map(([message]) => asRecord(message))
         .filter((message) => message?.type === 'api/request')
         .map((message) => asRecord(message?.payload));
-    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    await waitForFrames(() => expect(requests()).toHaveLength(2));
     for (const request of requests()) {
       window.dispatchEvent(
         new MessageEvent('message', {
@@ -2020,7 +2017,7 @@ $$`,
         })
       );
     }
-    await vi.waitFor(() =>
+    await waitForFrames(() =>
       expect(
         Array.from(container?.querySelectorAll<HTMLElement>('[data-local-image]') ?? []).map(
           (element) => element.hidden
@@ -2034,9 +2031,11 @@ $$`,
   });
 
   it('keeps a loaded local image painted when its streamed paragraph settles', async () => {
+    // Real frames: a fake frame clock samples after zero-delay timers that could repaint a
+    // placeholder shown on the remount's first frame.
+    vi.useRealTimers();
     resetUnavailableLocalImages();
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
     const requests = () =>
       send.mock.calls
         .map(([message]) => asRecord(message))
@@ -2044,15 +2043,10 @@ $$`,
         .map((message) => asRecord(message?.payload));
     const imageLine = 'Intro.\n\n![Shot](artifacts/shot.png)';
     const [content, setContent] = createSignal(imageLine);
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-        forceStreaming: true,
-        directory: '/workspace',
-      })
-    );
+    mountLive(content, {
+      forceStreaming: true,
+      directory: '/workspace',
+    });
     await vi.waitFor(() => expect(requests()).toHaveLength(1));
     window.dispatchEvent(
       new MessageEvent('message', {
@@ -2158,7 +2152,7 @@ $$`,
     ].join('\n');
 
     mount(() => MarkdownRenderer({ content, cacheByContent: true }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     const rawControl = Array.from(container?.querySelectorAll('button') ?? []).find(
@@ -2251,16 +2245,8 @@ $$`,
   });
 
   it('opens local markdown file links through VS Code', () => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    const send = installSender();
+    openRepoWorkspace();
 
     mount(() => MarkdownRenderer({ content: '[Open file](./src/webview/App.tsx)' }));
 
@@ -2284,12 +2270,7 @@ $$`,
     // SAFETY: The fixture provides the { payload: { requestId: number } } fields read by this statement.
     const requestId = (send.mock.calls[0]![0] as { payload: { requestId: number } }).payload
       .requestId;
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: { type: 'vscode/open-result', payload: { requestId, status: 'opened' } },
-      })
-    );
-    flushSolid();
+    ackOpen(requestId, 'opened');
   });
 
   it.each([
@@ -2319,8 +2300,7 @@ $$`,
     ['C:/work/query.py#L91', 'C:/work/query.py', 91],
     ['file:///other/dashboard.sql#L68', '/other/dashboard.sql', 68],
   ])('opens the file and line in Markdown target %s', (href, path, line, endLine?: number) => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
     applyState(
       storePath('editorContext', {
         workspacePath: '/repo',
@@ -2355,12 +2335,7 @@ $$`,
       payload: { path, line, endLine, kind: 'file', exact: true, requestId: expect.any(Number) },
     });
     const requestId = send.mock.calls[0]![0].payload.requestId;
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: { type: 'vscode/open-result', payload: { requestId, status: 'opened' } },
-      })
-    );
-    flushSolid();
+    ackOpen(requestId, 'opened');
   });
 
   it.each([
@@ -2389,12 +2364,7 @@ $$`,
       });
       expect(hostClick).not.toHaveBeenCalled();
       const requestId = send.mock.lastCall![0].payload.requestId;
-      window.dispatchEvent(
-        new MessageEvent('message', {
-          data: { type: 'vscode/open-result', payload: { requestId, status: 'opened' } },
-        })
-      );
-      flushSolid();
+      ackOpen(requestId, 'opened');
     } finally {
       document.removeEventListener('click', hostClick);
       flushSolid();
@@ -2423,8 +2393,7 @@ $$`,
           line: 91,
         },
       ];
-      const send = vi.fn();
-      window.__sendToExtension = send;
+      const send = installSender();
       applyState(
         storePath('editorContext', {
           workspacePath: primary,
@@ -2454,12 +2423,11 @@ $$`,
         });
         link.dispatchEvent(new MouseEvent('mouseenter'));
         flushSolid();
-        await vi.waitFor(() =>
-          expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
-            `${path} (line ${line})`
-          )
-        );
+        await vi.advanceTimersByTimeAsync(400);
         flushSolid();
+        expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+          `${path} (line ${line})`
+        );
         link.dispatchEvent(new MouseEvent('mouseleave'));
         flushSolid();
         dispatchAnchorClick(link);
@@ -2469,19 +2437,13 @@ $$`,
           payload: { path, line, kind: 'file', exact: true, requestId: expect.any(Number) },
         });
         const requestId = send.mock.lastCall![0].payload.requestId;
-        window.dispatchEvent(
-          new MessageEvent('message', {
-            data: { type: 'vscode/open-result', payload: { requestId, status: 'opened' } },
-          })
-        );
-        flushSolid();
+        ackOpen(requestId, 'opened');
       }
     }
   );
 
   it('opens line fragments on raw HTML file anchors', () => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
     mount(() => MarkdownRenderer({ content: '<a href="/other/query.py#L91-L105">Open query</a>' }));
 
     dispatchAnchorClick(container?.querySelector<HTMLAnchorElement>('a'));
@@ -2498,12 +2460,7 @@ $$`,
       },
     });
     const requestId = send.mock.calls[0]![0].payload.requestId;
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: { type: 'vscode/open-result', payload: { requestId, status: 'opened' } },
-      })
-    );
-    flushSolid();
+    ackOpen(requestId, 'opened');
   });
 
   it.each([
@@ -2515,8 +2472,7 @@ $$`,
     ['C:\\repo\\a.md', { path: 'C:\\repo\\a.md' }],
     ['C:\\repo\\a.md#intro', { path: 'C:\\repo\\a.md', fragment: 'intro' }],
   ])('opens raw HTML Windows drive link %s through its parsed payload', (href, reference) => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
     mount(() => MarkdownRenderer({ content: `<a href="${href}">Open</a>` }));
 
     const link = container?.querySelector<HTMLAnchorElement>('a[data-file]');
@@ -2529,12 +2485,7 @@ $$`,
       payload: { ...reference, kind: 'file', exact: true, requestId: expect.any(Number) },
     });
     const requestId = send.mock.calls[0]![0].payload.requestId;
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: { type: 'vscode/open-result', payload: { requestId, status: 'opened' } },
-      })
-    );
-    flushSolid();
+    ackOpen(requestId, 'opened');
   });
 
   it.each([
@@ -2548,8 +2499,7 @@ $$`,
     'javascript:alert(1)',
     'file:///C:/repo/a.md#intro',
   ])('keeps rejected raw HTML href %s inert', (href) => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
     mount(() => MarkdownRenderer({ content: `<a href="${href}">Open</a>` }));
 
     const link = container?.querySelector<HTMLAnchorElement>('a');
@@ -2586,8 +2536,7 @@ $$`,
   });
 
   it('opens a Windows drive heading link through its data-file payload', () => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
     mount(() => MarkdownRenderer({ content: '[Intro](C:/repo/a.md#intro)' }));
 
     const link = container?.querySelector<HTMLAnchorElement>('a[data-file]');
@@ -2608,12 +2557,7 @@ $$`,
       },
     });
     const requestId = send.mock.calls[0]![0].payload.requestId;
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: { type: 'vscode/open-result', payload: { requestId, status: 'opened' } },
-      })
-    );
-    flushSolid();
+    ackOpen(requestId, 'opened');
   });
 
   it.each([
@@ -2629,8 +2573,7 @@ $$`,
     '#example',
     '#L91',
   ])('does not treat unsupported fragment target %s as a file', (href) => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
     mount(() => MarkdownRenderer({ content: `[Open query](${href})` }));
 
     const link = container?.querySelector<HTMLAnchorElement>('a');
@@ -2641,16 +2584,8 @@ $$`,
   });
 
   it('links file references with parenthesized line numbers', () => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    const send = installSender();
+    openRepoWorkspace();
 
     mount(() => MarkdownRenderer({ content: 'Review go.mod (line 3).', cacheByContent: true }));
 
@@ -2673,12 +2608,7 @@ $$`,
     // SAFETY: The fixture provides the { payload: { requestId: number } } fields read by this statement.
     const requestId = (send.mock.calls[0]![0] as { payload: { requestId: number } }).payload
       .requestId;
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: { type: 'vscode/open-result', payload: { requestId, status: 'opened' } },
-      })
-    );
-    flushSolid();
+    ackOpen(requestId, 'opened');
   });
 
   it.each([
@@ -2687,8 +2617,7 @@ $$`,
     '[Source](models/perceiver_lang_io.py#L710-L744)',
     '<a href="models/perceiver_lang_io.py#L710-L744">Source</a>',
   ])('preserves the relative reference and range in %s', (content) => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
     applyState(storePath('editorContext', 'workspacePath', '/other-workspace'));
     applyState(storePath('activeSessionId', 'different-session'));
     applyState(
@@ -2730,19 +2659,13 @@ $$`,
     });
     flushSolid();
     const requestId = send.mock.lastCall![0].payload.requestId;
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: { type: 'vscode/open-result', payload: { requestId, status: 'opened' } },
-      })
-    );
-    flushSolid();
+    ackOpen(requestId, 'opened');
   });
 
   it.each(['/repo', '/repo/packages/app', '/worktrees/feature', '/scratch/no-project'])(
     'uses the supplied modal session directory %s without relying on the session list',
     (directory) => {
-      const send = vi.fn();
-      window.__sendToExtension = send;
+      const send = installSender();
       applyState(storePath('activeSessionId', 'other'));
       applyState(storePath('editorContext', 'workspacePath', '/other'));
       mount(() =>
@@ -2766,12 +2689,7 @@ $$`,
         },
       });
       const requestId = send.mock.lastCall![0].payload.requestId;
-      window.dispatchEvent(
-        new MessageEvent('message', {
-          data: { type: 'vscode/open-result', payload: { requestId, status: 'opened' } },
-        })
-      );
-      flushSolid();
+      ackOpen(requestId, 'opened');
     }
   );
 
@@ -2781,7 +2699,6 @@ $$`,
     '[Source](src/app.ts#L10-L12)',
     '<a href="src/app.ts#L10-L12">Source</a>',
   ])('scopes cached link metadata to each session directory for %s', async (content) => {
-    vi.useFakeTimers();
     const sanitize = vi.spyOn(markdownPurifierForTests, 'sanitize');
     applyState(storePath('activeSessionId', 'other'));
     applyState(storePath('editorContext', 'workspacePath', '/other-workspace'));
@@ -2854,7 +2771,7 @@ $$`,
     ]);
     setDirectory('/worktrees/feature');
     flushSolid();
-    await vi.waitFor(() =>
+    await waitForFrames(() =>
       expect(linkPaths()).toEqual([
         '/worktrees/feature/src/stable.ts',
         '/worktrees/feature/src/tail.ts',
@@ -2864,19 +2781,13 @@ $$`,
   });
 
   it('keeps an ambiguous link clickable after cancelling the file picker', async () => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
     mount(() => MarkdownRenderer({ content: '`shared.ts`' }));
     const link = container?.querySelector<HTMLAnchorElement>('a.file-path-link');
     dispatchAnchorClick(link);
     flushSolid();
     const requestId = send.mock.lastCall![0].payload.requestId;
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: { type: 'vscode/open-result', payload: { requestId, status: 'cancelled' } },
-      })
-    );
-    flushSolid();
+    ackOpen(requestId, 'cancelled');
     await Promise.resolve();
     flushSolid();
     expect(link?.classList.contains('is-unavailable')).toBe(false);
@@ -2886,25 +2797,12 @@ $$`,
     flushSolid();
     expect(send).toHaveBeenCalledTimes(2);
     const retryId = send.mock.lastCall![0].payload.requestId;
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: { type: 'vscode/open-result', payload: { requestId: retryId, status: 'opened' } },
-      })
-    );
-    flushSolid();
+    ackOpen(retryId, 'opened');
   });
 
   it('disables a missing file link and shows warning feedback', async () => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    const send = installSender();
+    openRepoWorkspace();
     mount(() => MarkdownRenderer({ content: '`missing-file.ts`', cacheByContent: true }));
 
     const link = container?.querySelector<HTMLAnchorElement>('a.file-path-link');
@@ -2913,12 +2811,7 @@ $$`,
     // SAFETY: The fixture provides the { payload: { requestId: number } } fields read by this statement.
     const requestId = (send.mock.calls[0]![0] as { payload: { requestId: number } }).payload
       .requestId;
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: { type: 'vscode/open-result', payload: { requestId, status: 'unavailable' } },
-      })
-    );
-    flushSolid();
+    ackOpen(requestId, 'unavailable');
     await Promise.resolve();
     flushSolid();
 
@@ -2928,12 +2821,11 @@ $$`,
     expect(link?.hasAttribute('title')).toBe(false);
     link?.dispatchEvent(new MouseEvent('mouseenter'));
     flushSolid();
-    await vi.waitFor(() =>
-      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
-        'File not found: missing-file.ts'
-      )
-    );
+    await vi.advanceTimersByTimeAsync(400);
     flushSolid();
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+      'File not found: missing-file.ts'
+    );
     link?.dispatchEvent(new MouseEvent('mouseleave'));
     flushSolid();
     expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
@@ -2947,16 +2839,8 @@ $$`,
   });
 
   it('warns when a file-path-link payload fails to parse', () => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    const send = installSender();
+    openRepoWorkspace();
 
     mount(() => MarkdownRenderer({ content: '[Open file](./src/webview/App.tsx)' }));
 
@@ -2983,8 +2867,7 @@ $$`,
     '.session-reference-link .link-leading-label',
     '.session-reference-link .session-reference-icon',
   ])('selects a workspace session when clicking %s in Markdown', (target) => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
     applyState(storePath('activeSessionId', 'ses_origin123'));
     applyState(
       storePath('sessions', [
@@ -3035,8 +2918,7 @@ $$`,
   });
 
   it('resolves an unloaded cross-project ID and opens it in its own project window', async () => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
     const reference = {
       id: 'ses_external123',
       title: 'Review release',
@@ -3052,7 +2934,7 @@ $$`,
     mount(() =>
       MarkdownRenderer({ content: 'Check this too ses_external123', cacheByContent: true })
     );
-    await vi.waitFor(() =>
+    await waitForFrames(() =>
       expect(container?.querySelector('a.session-reference-link')?.textContent).toBe(
         'Review release · other'
       )
@@ -3089,7 +2971,7 @@ $$`,
         },
       ])
     );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(container?.querySelector('a.session-reference-link')?.textContent).toBe(
@@ -3116,7 +2998,7 @@ $$`,
     expect(container?.querySelectorAll('a.session-reference-link')).toHaveLength(2);
 
     applyState(storePath('sessions', 0, 'title', 'Renamed first'));
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await nextFrame();
     flushSolid();
     expect(container?.querySelector('[data-session-id="ses_first"]')?.textContent).toBe(
       'Renamed first'
@@ -3126,15 +3008,14 @@ $$`,
     );
 
     applyState(storePath('sessions', []));
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await nextFrame();
     flushSolid();
     expect(container?.querySelector('a.session-reference-link')).toBeNull();
     expect(container?.textContent).toContain(content);
   });
 
   it('does not treat protocol-relative links as local files', () => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
+    const send = installSender();
 
     mount(() => MarkdownRenderer({ content: '[External-ish](//example.test/path)' }));
 
@@ -3149,8 +3030,7 @@ $$`,
   it.each(['https://example.test/docs', 'http://localhost:3000', 'http://app.above-all.test/docs'])(
     'makes the external link %s actionable',
     (url) => {
-      const send = vi.fn();
-      window.__sendToExtension = send;
+      const send = installSender();
 
       mount(() =>
         MarkdownRenderer({
@@ -3185,8 +3065,7 @@ $$`,
   it.each(['http://ingest.above-all.test/', 'https://example.test/docs'])(
     'does not forward handled clicks on %s to the VS Code webview host',
     (url) => {
-      const send = vi.fn();
-      window.__sendToExtension = send;
+      const send = installSender();
       mount(() =>
         MarkdownRenderer({
           content: `[Docs](${url}) ${url}\n\n| URL |\n| --- |\n| ${url} |`,
@@ -3225,15 +3104,8 @@ $$`,
       './src/webview/App.tsx'
     );
 
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    openRepoWorkspace();
+    await nextFrame();
     flushSolid();
 
     const link = container?.querySelector('a.file-path-link');
@@ -3338,16 +3210,11 @@ $$`,
       'The new regressions pass, including the two `app.ts` example paths'
     );
     const [streaming, setStreaming] = createSignal(true);
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-        get forceStreaming() {
-          return streaming();
-        },
-      })
-    );
+    mountLive(content, {
+      get forceStreaming() {
+        return streaming();
+      },
+    });
 
     for (const complete of [false, true]) {
       if (complete) {
@@ -3360,7 +3227,7 @@ $$`,
         flushSolid();
       }
       flushSolid();
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      await nextFrame();
       flushSolid();
       expect(container!.querySelector('code')?.textContent).toBe('app.ts');
       expect(container!.querySelector('a.file-path-link')).toBeNull();
@@ -3386,16 +3253,8 @@ $$`,
   });
 
   it('links file-only inline code but not ordinary inline or fenced code', async () => {
-    const send = vi.fn();
-    window.__sendToExtension = send;
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    const send = installSender();
+    openRepoWorkspace();
 
     mount(() =>
       MarkdownRenderer({
@@ -3403,7 +3262,7 @@ $$`,
         cacheByContent: true,
       })
     );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     const link = container?.querySelector<HTMLAnchorElement>('a.file-path-link');
@@ -3435,23 +3294,11 @@ $$`,
     // SAFETY: The fixture provides the { payload: { requestId: number } } fields read by this statement.
     const requestId = (send.mock.calls[0]![0] as { payload: { requestId: number } }).payload
       .requestId;
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: { type: 'vscode/open-result', payload: { requestId, status: 'opened' } },
-      })
-    );
-    flushSolid();
+    ackOpen(requestId, 'opened');
   });
 
   it('does not linkify dotted API identifiers as files', () => {
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    openRepoWorkspace();
 
     mount(() =>
       MarkdownRenderer({
@@ -3516,14 +3363,7 @@ $$`,
       path: '/repo/README.md',
     },
   ])('provides a native copy-path target for $content', ({ content, label, path }) => {
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    openRepoWorkspace();
     mount(() => MarkdownRenderer({ content, cacheByContent: true }));
 
     const link = container!.querySelector('a.file-path-link');
@@ -3537,14 +3377,7 @@ $$`,
   });
 
   it('linkifies only text nodes and leaves path-looking attributes unchanged', () => {
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    openRepoWorkspace();
     const html = __parseMarkdownForTests(
       '<span title="src/webview/App.tsx" aria-label="docs/guide.md">Metadata</span> and src/shared/protocol.ts.',
       { cacheByContent: false }
@@ -3588,7 +3421,7 @@ $$`,
 
     const oversized = 'A'.repeat(25_000);
     mount(() => MarkdownRenderer({ content: '```txt\nplaceholder\n```' }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     const button = container?.querySelector<HTMLButtonElement>('button[data-copy]');
@@ -3612,14 +3445,13 @@ $$`,
     });
 
     mount(() => MarkdownRenderer({ content: '```ts\nconst value = 1;\n```' }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     const button = container?.querySelector<HTMLButtonElement>('button[data-copy]');
     expect(button).toBeTruthy();
     expectUiIcon(button?.firstElementChild, copyIcon, 14);
 
-    vi.useFakeTimers();
     button?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     flushSolid();
     expectUiIcon(button?.firstElementChild, checkIcon, 14);
@@ -3630,6 +3462,9 @@ $$`,
   });
 
   it('renders fenced code blocks with syntax highlight spans when the language is known', async () => {
+    // Real time: a cold stub worker posts `ready` before the client installs its handler if a
+    // fake clock jumps ahead, and a fake performance clock never exceeds the 4 ms commit budget.
+    vi.useRealTimers();
     mount(() => MarkdownRenderer({ content: '```ts\nconst value = 1;\n```' }));
     await vi.waitFor(() => expect(container?.querySelector('.hljs-keyword')).not.toBeNull());
     flushSolid();
@@ -3640,6 +3475,33 @@ $$`,
     expect(code?.querySelector('.hljs-number')?.textContent).toBe('1');
   });
 
+  it('delivers highlighted code on a later frame after the commit budget runs out', async () => {
+    // Fake timers from beforeEach. While `slow`, each work-clock read advances 5 ms, so the
+    // highlighter's 4 ms per-frame commit budget runs out after the worker result's first commit.
+    // Later frames are fast, so the remaining commits drain and the shared client goes idle.
+    const now = performance.now.bind(performance);
+    let elapsed = 0;
+    let slow = true;
+    vi.spyOn(performance, 'now').mockImplementation(
+      () => now() + (slow ? (elapsed += 5) : elapsed)
+    );
+    mount(() =>
+      MarkdownRenderer({ content: '```ts\nconst budgetValue = 1;\n```', cacheByContent: true })
+    );
+    const keyword = () => container?.querySelector('.interactive-result-code-block .hljs-keyword');
+
+    // The zero-delay worker reply arrives, then its first commit runs on the next frame.
+    await vi.advanceTimersByTimeAsync(16);
+    flushSolid();
+    expect(container?.querySelector('code')?.textContent).toBe('const budgetValue = 1;');
+    expect(keyword()).toBeNull();
+
+    slow = false;
+    await vi.advanceTimersByTimeAsync(16);
+    flushSolid();
+    expect(keyword()?.textContent).toBe('const');
+  });
+
   it.each([
     ['go', 'package main\nfunc main() {}'],
     ['rust', 'fn main() { let value = 1; }'],
@@ -3647,6 +3509,8 @@ $$`,
     ['java', 'class Main {}'],
     ['cpp', '#include <iostream>\nint main() { return 0; }'],
   ])('highlights common language %s', async (lang, source) => {
+    // Awaits the stub highlight worker or a Mermaid retry on real time.
+    vi.useRealTimers();
     await requestHighlight(source, lang);
     flushSolid();
     expect(renderHighlightedCodeHtml(source, lang)).toContain('hljs-');
@@ -3660,6 +3524,8 @@ $$`,
     ['html', '<main>hello</main>', 'hljs-tag'],
     ['yml', 'key: value', 'hljs-attr'],
   ])('highlights language alias %s', async (lang, source, expectedClass) => {
+    // Awaits the stub highlight worker or a Mermaid retry on real time.
+    vi.useRealTimers();
     await requestHighlight(source, lang);
     flushSolid();
     expect(renderHighlightedCodeHtml(source, lang)).toContain(expectedClass);
@@ -3676,7 +3542,7 @@ $$`,
     const content = 'Finalized cache test `7mwnc`';
 
     mount(() => MarkdownRenderer({ content, cacheByContent: true }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(sanitizeSpy).toHaveBeenCalledTimes(1);
@@ -3689,23 +3555,18 @@ $$`,
     document.body.appendChild(container);
 
     mount(() => MarkdownRenderer({ content, cacheByContent: true }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(sanitizeSpy).toHaveBeenCalledTimes(1);
   });
 
   it('separates finalized markdown cache entries by render options', async () => {
+    // Awaits the stub highlight worker or a Mermaid retry on real time.
+    vi.useRealTimers();
     await requestHighlight('const value = 1;', 'ts');
     flushSolid();
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    openRepoWorkspace();
 
     const pathContent = 'See (./src/example.ts)';
     const withoutPathLinks = __parseMarkdownForTests(pathContent, {
@@ -3733,6 +3594,8 @@ $$`,
   });
 
   it('separates code block cache entries by highlighting mode', async () => {
+    // Awaits the stub highlight worker or a Mermaid retry on real time.
+    vi.useRealTimers();
     await requestHighlight('const value = 1;', 'ts');
     flushSolid();
     const params = { text: 'const value = 1;', lang: 'ts' };
@@ -3745,6 +3608,8 @@ $$`,
   });
 
   it('does not cache a pending code block as a completed highlighted block', async () => {
+    // Awaits the stub highlight worker or a Mermaid retry on real time.
+    vi.useRealTimers();
     const params = { text: 'const pendingCacheValue = 2;', lang: 'ts' };
     expect(renderCodeBlockHtml(params)).toContain('data-highlight-lang');
     flushSolid();
@@ -3763,7 +3628,7 @@ $$`,
     const content = 'Streaming cache bypass test `d9q2p`';
 
     mount(() => MarkdownRenderer({ content }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     const callsAfterFirstMount = sanitizeSpy.mock.calls.length;
@@ -3777,7 +3642,7 @@ $$`,
     document.body.appendChild(container);
 
     mount(() => MarkdownRenderer({ content }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(sanitizeSpy.mock.calls.length).toBe(callsAfterFirstMount + 1);
@@ -3785,7 +3650,7 @@ $$`,
 
   it('renders streaming content in stable and tail segments', async () => {
     mount(() => MarkdownRenderer({ content: 'First paragraph\n\nSecond paragraph' }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     const stableSegment = container?.querySelector('[data-markdown-segment="stable"]');
@@ -3797,14 +3662,8 @@ $$`,
 
   it('reserves an incomplete streaming table until its delimiter row is complete', async () => {
     const [content, setContent] = createSignal('Status follows.\n\n| No.');
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-      })
-    );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    mountLive(content);
+    await nextFrame();
     flushSolid();
 
     expect(container?.textContent).toContain('Status follows.');
@@ -3816,7 +3675,7 @@ $$`,
 
     setContent('Status follows.\n\n| No. | Area | State | Lead | Action |\n|---|---|---|---');
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expect(container?.textContent).toContain('Action');
     expect(container?.querySelector('.streaming-markdown-pending')).not.toBeNull();
@@ -3824,7 +3683,7 @@ $$`,
 
     setContent('Status follows.\n\n| No. | Area | State | Lead | Action |\n|---|---|---|---|---|');
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(container?.querySelector('table')).not.toBeNull();
@@ -3863,18 +3722,12 @@ $$`,
     'streams strong emphasis split across chunks in $name without raw markers',
     async ({ steps }) => {
       const [content, setContent] = createSignal(steps[0]![0]);
-      mount(() =>
-        createComponent(MarkdownRenderer, {
-          get content() {
-            return content();
-          },
-        })
-      );
+      mountLive(content);
 
       for (const [text, strong] of steps) {
         setContent(text);
         flushSolid();
-        await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+        await nextFrame();
         flushSolid();
 
         // Pending source stays in the DOM, hidden, so only painted text counts.
@@ -3889,16 +3742,10 @@ $$`,
 
   it('keeps asterisks that are not unfinished strong emphasis while streaming', async () => {
     const [content, setContent] = createSignal('Run `a ** b');
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-      })
-    );
+    mountLive(content);
     const settle = async () => {
       flushSolid();
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      await nextFrame();
       flushSolid();
     };
     await settle();
@@ -3917,7 +3764,7 @@ $$`,
         cacheByContent: true,
       })
     );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(container?.textContent).toContain('**an unmatched marker');
@@ -3929,17 +3776,12 @@ $$`,
     const [content, setContent] = createSignal(
       'Status follows.\n\n| Name | State |\n| --- | --- |\n| Renderer | Act'
     );
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-        get cacheByContent() {
-          return completed();
-        },
-      })
-    );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    mountLive(content, {
+      get cacheByContent() {
+        return completed();
+      },
+    });
+    await nextFrame();
     flushSolid();
 
     expect(container?.querySelector('table')).not.toBeNull();
@@ -3951,7 +3793,7 @@ $$`,
         'Still streaming a long description. '.repeat(30)
     );
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(container?.querySelectorAll('tbody tr')).toHaveLength(1);
@@ -3961,7 +3803,7 @@ $$`,
 
     setContent('Status follows.\n\n| Name | State |\n| --- | --- |\n| Renderer | Active |\n');
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(container?.querySelector('tbody')?.textContent).toContain('Renderer');
@@ -3972,13 +3814,13 @@ $$`,
       'Status follows.\n\n| Name | State |\n| --- | --- |\n| Renderer | Active |\n| Final | Done |'
     );
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expect(container?.querySelectorAll('tbody tr')).toHaveLength(1);
 
     setCompleted(true);
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expect(container?.querySelectorAll('tbody tr')).toHaveLength(2);
     expect(container?.querySelector('tbody')?.textContent).toContain('Done');
@@ -3986,7 +3828,7 @@ $$`,
 
   it('renders a complete streaming table without trailing pipes', async () => {
     mount(() => MarkdownRenderer({ content: 'Status follows.\n\n| Name | State\n| --- | ---' }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(container?.querySelector('table')).not.toBeNull();
@@ -3997,7 +3839,7 @@ $$`,
     mount(() =>
       MarkdownRenderer({ content: 'Status follows.\n\n| Name \\| Alias | State\n| --- | ---' })
     );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(container?.querySelector('table')).not.toBeNull();
@@ -4010,7 +3852,7 @@ $$`,
         content: 'Status follows.\n\n| Path \\\\| State | Owner\n| --- | --- | ---',
       })
     );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(container?.querySelector('table')).not.toBeNull();
@@ -4018,21 +3860,15 @@ $$`,
 
   it('holds incomplete streaming block delimiters', async () => {
     const [content, setContent] = createSignal('Stable text.\n\n## ');
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-      })
-    );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    mountLive(content);
+    await nextFrame();
     flushSolid();
     expect(container?.querySelector('h2')).toBeNull();
     expect(container?.querySelector('.streaming-markdown-pending')?.textContent.trim()).toBe('##');
 
     setContent('Stable text.\n\n## 40. Delivery\n\n```ts\nconst ready = true;\n``');
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expect(container?.querySelector('h2')?.textContent).toBe('40. Delivery');
     expect(container?.querySelector('code')?.textContent?.trim()).toBe('const ready = true;');
@@ -4040,7 +3876,7 @@ $$`,
 
     setContent('Stable text.\n\n## 40. Delivery\n\n```ts\nconst ready = true;\n```');
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expect(container?.querySelector('code')?.textContent?.trim()).toBe('const ready = true;');
   });
@@ -4048,15 +3884,10 @@ $$`,
   it('paints an active ordered-list item while it streams', async () => {
     const base = 'Scope protects attention.';
     const [content, setContent] = createSignal(`${base}\n\n6`);
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-        forceStreaming: true,
-      })
-    );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    mountLive(content, {
+      forceStreaming: true,
+    });
+    await nextFrame();
     flushSolid();
 
     expect(container?.querySelector('.streaming-markdown-pending')).toBeNull();
@@ -4064,7 +3895,7 @@ $$`,
 
     setContent(`${base}\n\n6.`);
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     const marker = container?.querySelector('.streaming-markdown-pending');
@@ -4074,7 +3905,7 @@ $$`,
 
     setContent(`${base}\n\n6. A bounded task identifies`);
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(container?.querySelector('ol li')?.textContent).toBe('A bounded task identifies');
@@ -4082,7 +3913,7 @@ $$`,
 
     setContent(`${base}\n\n6. A bounded task identifies\n`);
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(container?.querySelector('ol li')?.textContent).toBe('A bounded task identifies');
@@ -4092,14 +3923,8 @@ $$`,
     const [content, setContent] = createSignal('First paragraph\n\nSecond');
     const sanitizeSpy = vi.spyOn(markdownPurifierForTests, 'sanitize');
 
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-      })
-    );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    mountLive(content);
+    await nextFrame();
     flushSolid();
 
     const stableSegment = container?.querySelector('[data-markdown-segment="stable"]');
@@ -4108,7 +3933,7 @@ $$`,
 
     setContent('First paragraph\n\nSecond paragraph extended');
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(container?.querySelector('[data-markdown-segment="stable"]')?.innerHTML).toBe(
@@ -4119,16 +3944,9 @@ $$`,
   });
 
   it('linkifies complete file references in the streaming tail', async () => {
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    openRepoWorkspace();
     mount(() => MarkdownRenderer({ content: 'Stable paragraph\n\n`./src/webview/App.tsx`' }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     const stableLinks = container?.querySelectorAll(
@@ -4148,23 +3966,10 @@ $$`,
     const [content, setContent] = createSignal(
       'The related tests are in `src/webview/components/Markdown'
     );
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    openRepoWorkspace();
 
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-      })
-    );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    mountLive(content);
+    await nextFrame();
     flushSolid();
 
     const paragraph = container?.querySelector('[data-markdown-segment="tail"] p');
@@ -4174,14 +3979,14 @@ $$`,
 
     setContent('The related tests are in `src/webview/components/MarkdownRenderer.test.ts');
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expect(container?.textContent).not.toContain('MarkdownRenderer.test.ts');
     expect(container?.querySelector('.streaming-markdown-pending')).not.toBeNull();
 
     setContent('The related tests are in `src/webview/components/MarkdownRenderer.test.ts`');
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     const link = container?.querySelector<HTMLAnchorElement>('a.file-path-link');
@@ -4211,15 +4016,10 @@ $$`,
     'shows an indicator in $name while its inline code is unfinished',
     async ({ prefix, visibleItems, pendingItems }) => {
       const [content, setContent] = createSignal(`${prefix}\`Open as Edi`);
-      mount(() =>
-        createComponent(MarkdownRenderer, {
-          get content() {
-            return content();
-          },
-          forceStreaming: true,
-        })
-      );
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      mountLive(content, {
+        forceStreaming: true,
+      });
+      await nextFrame();
       flushSolid();
 
       // The pending block shows dots without painting an orphan list marker.
@@ -4233,7 +4033,7 @@ $$`,
 
       setContent(`${content()}tor\` is not a model-change event.`);
       flushSolid();
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      await nextFrame();
       flushSolid();
       expect(container?.querySelector('.streaming-markdown-pending-block')).toBeNull();
       expect(paintedItems()).toHaveLength(visibleItems + 1);
@@ -4245,15 +4045,10 @@ $$`,
     'does not paint an empty trailing %j bullet before its content arrives',
     async (marker) => {
       const [content, setContent] = createSignal(`Two corrections:\n\n${marker}`);
-      mount(() =>
-        createComponent(MarkdownRenderer, {
-          get content() {
-            return content();
-          },
-          forceStreaming: true,
-        })
-      );
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      mountLive(content, {
+        forceStreaming: true,
+      });
+      await nextFrame();
       flushSolid();
 
       // An empty item paints an orphan marker and gives the paragraph list spacing that
@@ -4269,7 +4064,7 @@ $$`,
 
       setContent(`Two corrections:\n\n- \`Open as Edi`);
       flushSolid();
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      await nextFrame();
       flushSolid();
       expect(visibleItems()).toHaveLength(0);
       expectStreamingIndicator(container!);
@@ -4280,7 +4075,7 @@ $$`,
 
       setContent(`Two corrections:\n\n- \`Open as Editor\` is not a model-change event.`);
       flushSolid();
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      await nextFrame();
       flushSolid();
       expect(visibleItems()).toHaveLength(1);
       expect(visibleItems()[0]?.querySelector('code')?.textContent).toBe('Open as Editor');
@@ -4374,20 +4169,15 @@ $$`,
       }
       expect(prefixes.length).toBeGreaterThan(0);
       const [content, setContent] = createSignal('Starting...');
-      mount(() =>
-        createComponent(MarkdownRenderer, {
-          get content() {
-            return content();
-          },
-          forceStreaming: true,
-        })
-      );
+      mountLive(content, {
+        forceStreaming: true,
+      });
 
       const findings: string[] = [];
       for (const prefix of [...prefixes, sample]) {
         setContent(`Starting...\n\n${prefix}`);
         flushSolid();
-        await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+        await nextFrame();
         flushSolid();
         findings.push(
           ...transientMarkerSamples(container!).map(
@@ -4469,7 +4259,7 @@ $$`,
     },
   ])('keeps $name visible while streaming', async ({ content, selector, text }) => {
     mount(() => createComponent(MarkdownRenderer, { content, forceStreaming: true }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     const element = container?.querySelector(selector);
     expect(element, container?.innerHTML).not.toBeNull();
@@ -4496,7 +4286,7 @@ $$`,
     );
     const settle = async () => {
       flushSolid();
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      await nextFrame();
       flushSolid();
     };
     await settle();
@@ -4531,19 +4321,14 @@ $$`,
     async ({ delimiter, chunks }) => {
       const prefix = 'Stable paragraph.\n\n- Passed `npm run lint`, now run ';
       const [content, setContent] = createSignal(`${prefix}${delimiter}`);
-      mount(() =>
-        createComponent(MarkdownRenderer, {
-          get content() {
-            return content();
-          },
-          forceStreaming: true,
-        })
-      );
+      mountLive(content, {
+        forceStreaming: true,
+      });
 
       for (const chunk of ['', ...chunks]) {
         setContent(content() + chunk);
         flushSolid();
-        await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+        await nextFrame();
         flushSolid();
         expectStreamingIndicator(container!);
         expect(Array.from(container!.querySelectorAll('code'), (code) => code.textContent)).toEqual(
@@ -4554,7 +4339,7 @@ $$`,
       // The double-backtick case receives the first closing backtick in a separate delta.
       setContent(`${content()}\` now.`);
       flushSolid();
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      await nextFrame();
       flushSolid();
       expect(container?.querySelector('.streaming-markdown-pending')).toBeNull();
       expect(Array.from(container!.querySelectorAll('code'), (code) => code.textContent)).toEqual([
@@ -4577,13 +4362,13 @@ $$`,
           },
         })
       );
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      await nextFrame();
       flushSolid();
       expect(container?.textContent).not.toContain(tag);
       expect(container?.textContent).toContain('Stable paragraph.');
       setCompleted(true);
       flushSolid();
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      await nextFrame();
       flushSolid();
       expect(container?.querySelector('.streaming-markdown-pending')).toBeNull();
     }
@@ -4593,7 +4378,7 @@ $$`,
     'preserves literal HTML-like content %s during streaming',
     async (content) => {
       mount(() => createComponent(MarkdownRenderer, { content, forceStreaming: true }));
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      await nextFrame();
       flushSolid();
       expect(container?.querySelector('.streaming-markdown-pending')).toBeNull();
       expect(container?.textContent).toContain(content === 'a < 3' ? 'a < 3' : '<details');
@@ -4608,7 +4393,7 @@ $$`,
         escapeHtml: true,
       })
     );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expect(container?.textContent).toBe('Literal <details\n');
     expect(container?.querySelector('.streaming-markdown-pending')).toBeNull();
@@ -4616,21 +4401,15 @@ $$`,
 
   it('holds unfinished inline code at the start of an ordered-list item', async () => {
     const [content, setContent] = createSignal('1. `npm run test');
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-      })
-    );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    mountLive(content);
+    await nextFrame();
     flushSolid();
     expectStreamingIndicator(container!);
     expect(container?.textContent).not.toContain('`npm run test');
 
     setContent(`${content()}\``);
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expect(container?.querySelector('.streaming-markdown-pending')).toBeNull();
     expect(container?.querySelector('ol li code')?.textContent).toBe('npm run test');
@@ -4646,13 +4425,13 @@ $$`,
         },
       })
     );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expectStreamingIndicator(container!);
 
     setCompleted(true);
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expect(container?.querySelector('.streaming-markdown-pending')).toBeNull();
     expect(container?.querySelector('code')).toBeNull();
@@ -4663,23 +4442,10 @@ $$`,
     const [content, setContent] = createSignal(
       'Explicit local links use standard Markdown syntax. Open [the renderer implementation'
     );
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    openRepoWorkspace();
 
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-      })
-    );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    mountLive(content);
+    await nextFrame();
     flushSolid();
 
     expect(container?.textContent).not.toContain('the renderer implementation');
@@ -4690,7 +4456,7 @@ $$`,
       'Explicit local links use standard Markdown syntax. Open [the renderer implementation]'
     );
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expect(container?.textContent).not.toContain('the renderer implementation');
     expectStreamingIndicator(container!);
@@ -4699,7 +4465,7 @@ $$`,
       'Explicit local links use standard Markdown syntax. Open [the renderer implementation](src/webview/components/'
     );
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expect(container?.textContent).not.toContain('src/webview/components/');
 
@@ -4707,7 +4473,7 @@ $$`,
       'Explicit local links use standard Markdown syntax. Open [the renderer implementation](src/webview/components/MarkdownRenderer.tsx) or [its test'
     );
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expect(container?.textContent).toContain('the renderer implementation');
     expect(container?.textContent).not.toContain('its test');
@@ -4718,7 +4484,7 @@ $$`,
       'Explicit local links use standard Markdown syntax. Open [the renderer implementation](src/webview/components/MarkdownRenderer.tsx) or [its test suite](src/webview/components/MarkdownRenderer.test.ts)'
     );
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     const links = container?.querySelectorAll<HTMLAnchorElement>('a.file-path-link');
@@ -4730,14 +4496,7 @@ $$`,
   });
 
   it('reserves trailing bare paths and linkifies them when complete', async () => {
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    openRepoWorkspace();
     const cases = [
       {
         partial: 'packages/client/components/FileTypeIcon',
@@ -4768,14 +4527,8 @@ $$`,
 
     for (const testCase of cases) {
       const [content, setContent] = createSignal(`Bare path: ${testCase.partial}`);
-      mount(() =>
-        createComponent(MarkdownRenderer, {
-          get content() {
-            return content();
-          },
-        })
-      );
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      mountLive(content);
+      await nextFrame();
       flushSolid();
 
       expect(container?.textContent).not.toContain(testCase.partial);
@@ -4784,7 +4537,7 @@ $$`,
 
       setContent(`Bare path: ${testCase.complete} `);
       flushSolid();
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      await nextFrame();
       flushSolid();
 
       const link = container?.querySelector<HTMLAnchorElement>('a.file-path-link');
@@ -4799,14 +4552,8 @@ $$`,
 
   it('holds a trailing bare URL until a streaming boundary arrives', async () => {
     const [content, setContent] = createSignal('Docs: https://example.test/reference/Mark');
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-      })
-    );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    mountLive(content);
+    await nextFrame();
     flushSolid();
 
     expectStreamingIndicator(container!);
@@ -4815,7 +4562,7 @@ $$`,
 
     setContent('Docs: https://example.test/reference/Markdown ');
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(container?.querySelector('.streaming-markdown-pending')).toBeNull();
@@ -4826,14 +4573,8 @@ $$`,
 
   it('holds a trailing bare filename once its extension starts', async () => {
     const [content, setContent] = createSignal('File: MarkdownRenderer.t');
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-      })
-    );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    mountLive(content);
+    await nextFrame();
     flushSolid();
 
     expectStreamingIndicator(container!);
@@ -4842,7 +4583,7 @@ $$`,
 
     setContent('File: MarkdownRenderer.tsx ');
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(container?.querySelector('.streaming-markdown-pending')).toBeNull();
@@ -4850,19 +4591,12 @@ $$`,
   });
 
   it('links Windows paths while reserving a trailing URL', async () => {
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    openRepoWorkspace();
     const content =
       'Windows: `C:\\work\\project\\App.tsx` and [open it](C:\\work\\project\\App.tsx)\n\nURL: https://example.test/folder/App';
 
     mount(() => MarkdownRenderer({ content }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     const links = container?.querySelectorAll<HTMLAnchorElement>('a.file-path-link');
@@ -4884,7 +4618,7 @@ $$`,
     ].join('\n');
 
     mount(() => MarkdownRenderer({ content }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(container?.textContent).toContain('An escaped `backtick remains visible.');
@@ -4894,7 +4628,7 @@ $$`,
 
   it('shows unmatched inline code when the response is already complete', async () => {
     mount(() => MarkdownRenderer({ content: 'Malformed `inline content', cacheByContent: true }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(container?.textContent).toContain('Malformed `inline content');
@@ -4904,14 +4638,7 @@ $$`,
     const [completed, setCompleted] = createSignal(false);
     const content =
       '- Core protocol: `src/shared/protocol.ts` - shared contracts\n- Start with `docs/onboarding-verification.md` for onboarding.';
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    openRepoWorkspace();
 
     mount(() =>
       createComponent(MarkdownRenderer, {
@@ -4921,7 +4648,7 @@ $$`,
         },
       })
     );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     const streamingLinks = container?.querySelectorAll<HTMLAnchorElement>('a.file-path-link');
     expect(streamingLinks).toHaveLength(2);
@@ -4930,7 +4657,7 @@ $$`,
 
     setCompleted(true);
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     const links = container?.querySelectorAll<HTMLAnchorElement>('a.file-path-link');
@@ -4946,15 +4673,10 @@ $$`,
 
   it('tracks tail block type without restyling stable content on every text append', async () => {
     const [content, setContent] = createSignal('Stable paragraph.\n\nLive paragraph.');
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-        cacheByContent: false,
-      })
-    );
-    await new Promise((resolve) => requestAnimationFrame(resolve));
+    mountLive(content, {
+      cacheByContent: false,
+    });
+    await nextFrame();
     flushSolid();
     const stable = container!.querySelector<HTMLElement>('[data-markdown-segment="stable"]')!;
     const first = stable.firstElementChild;
@@ -4966,7 +4688,7 @@ $$`,
     try {
       setContent('Stable paragraph.\n\nLive paragraph. More text.');
       flushSolid();
-      await new Promise((resolve) => requestAnimationFrame(resolve));
+      await nextFrame();
       flushSolid();
       expect(stable.firstElementChild).toBe(first);
       expect(mutations).toHaveLength(0);
@@ -4977,13 +4699,13 @@ $$`,
       ]) {
         setContent(`Stable paragraph.\n\n${tail}`);
         flushSolid();
-        await new Promise((resolve) => requestAnimationFrame(resolve));
+        await nextFrame();
         flushSolid();
         expect(stable.dataset.markdownTailTag).toBe(tag);
       }
       setContent('');
       flushSolid();
-      await new Promise((resolve) => requestAnimationFrame(resolve));
+      await nextFrame();
       flushSolid();
       expect(stable.dataset.markdownTailTag).toBe('');
     } finally {
@@ -4994,14 +4716,7 @@ $$`,
   it('preserves stable markdown DOM when streaming completes', async () => {
     const [completed, setCompleted] = createSignal(false);
     const content = 'Stable paragraph.\n\nReview `src/shared/protocol.ts`.';
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    openRepoWorkspace();
 
     mount(() =>
       createComponent(MarkdownRenderer, {
@@ -5011,7 +4726,7 @@ $$`,
         },
       })
     );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     const stableSegment = container?.querySelector<HTMLElement>('[data-markdown-segment="stable"]');
@@ -5022,7 +4737,7 @@ $$`,
 
     setCompleted(true);
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expect(stableSegment?.firstElementChild).toBe(stableParagraph);
@@ -5033,14 +4748,7 @@ $$`,
   it('does not revert final rendering when completion briefly regresses', async () => {
     const [completed, setCompleted] = createSignal(false);
     const content = 'Stable paragraph.\n\nReview `src/shared/protocol.ts`.';
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    openRepoWorkspace();
 
     mount(() =>
       createComponent(MarkdownRenderer, {
@@ -5050,27 +4758,27 @@ $$`,
         },
       })
     );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     const streamingLink = container?.querySelector('a.file-path-link');
     expect(streamingLink?.textContent).toBe('src/shared/protocol.ts');
 
     setCompleted(true);
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     const finalLink = container?.querySelector('a.file-path-link');
     expect(finalLink).toBe(streamingLink);
 
     setCompleted(false);
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expect(container?.querySelector('a.file-path-link')).toBe(finalLink);
 
     setCompleted(true);
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
     expect(container?.querySelector('a.file-path-link')).toBe(finalLink);
   });
@@ -5079,25 +4787,20 @@ $$`,
     const [content, setContent] = createSignal('Final response.');
     const [forceStreaming, setForceStreaming] = createSignal(false);
 
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-        cacheByContent: true,
-        get forceStreaming() {
-          return forceStreaming();
-        },
-      })
-    );
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    mountLive(content, {
+      cacheByContent: true,
+      get forceStreaming() {
+        return forceStreaming();
+      },
+    });
+    await nextFrame();
     flushSolid();
 
     setForceStreaming(true);
     flushSolid();
     setContent('Files: `src/webview/components/MarkdownRenderer');
     flushSolid();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     expectStreamingIndicator(container!);
@@ -5106,14 +4809,7 @@ $$`,
   });
 
   it('canonicalizes explicit path labels containing inline-code backticks', () => {
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    openRepoWorkspace();
 
     mount(() =>
       MarkdownRenderer({
@@ -5130,14 +4826,7 @@ $$`,
   });
 
   it('renders the target session file formats as isolated canonical links', () => {
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    openRepoWorkspace();
     const content = [
       '- Type declaration: [`src/webview/global.d.ts`](src/webview/global.d.ts) - browser globals',
       '- Main readme: [`README.md`](README.md) - project overview',
@@ -5167,14 +4856,7 @@ $$`,
   });
 
   it('removes escaped backticks around plain file references', () => {
-    applyState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      })
-    );
+    openRepoWorkspace();
 
     mount(() =>
       MarkdownRenderer({
@@ -5191,10 +4873,12 @@ $$`,
   });
 
   it('defers syntax highlighting for an unclosed streaming fence until the fence closes', async () => {
+    // Real time: the closed fence below may be the first request to a cold stub worker.
+    vi.useRealTimers();
     let content = 'Before\n\n```ts\nconst value = 1;';
 
     mount(() => MarkdownRenderer({ content }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     let code = container?.querySelector('.interactive-result-code-block code');
@@ -5216,16 +4900,9 @@ $$`,
   });
 
   it('defers first-pass highlighting for completed streaming tail fences to the worker', async () => {
-    vi.useFakeTimers();
     const [content, setContent] = createSignal('Stable paragraph\n\nTail');
 
-    mount(() =>
-      createComponent(MarkdownRenderer, {
-        get content() {
-          return content();
-        },
-      })
-    );
+    mountLive(content);
     await vi.advanceTimersByTimeAsync(16);
     flushSolid();
 
@@ -5249,7 +4926,7 @@ $$`,
 
   it('falls back to escaped plain code when the language is unknown', async () => {
     mount(() => MarkdownRenderer({ content: '```definitely-not-a-lang\nconst value = 1;\n```' }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    await nextFrame();
     flushSolid();
 
     const code = container?.querySelector('.interactive-result-code-block code');

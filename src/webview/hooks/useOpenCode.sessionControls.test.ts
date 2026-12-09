@@ -1,6 +1,6 @@
 import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   captureBridgeHandler,
   captureServerEventHandlers,
@@ -10,6 +10,7 @@ import {
   loadModules,
   provider,
   session,
+  waitFor,
 } from './useOpenCode.test-support';
 
 const clientMocks = getClientMocks();
@@ -78,9 +79,7 @@ describe('useOpenCode session control flows', () => {
       bridge.send({ type: 'command/abort' });
       flushSolid();
 
-      await vi.waitFor(() =>
-        expect(stateModule.error()).toBe('Failed to stop the run: abort failed')
-      );
+      await waitFor(() => expect(stateModule.error()).toBe('Failed to stop the run: abort failed'));
       flushSolid();
       expect(stateModule.state.sessionStatus['session-1']).toEqual({ type: 'busy' });
     } finally {

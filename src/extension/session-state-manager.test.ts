@@ -25,7 +25,8 @@ vi.mock('./logger', () => ({ logger: loggerMock }));
 vi.mock('vscode', () => vscodeMock);
 
 import { AUTO_APPROVE_JUDGE_TIMEOUT_MS } from '../shared/protocol';
-import type { QuestionRequest } from '../shared/opencode-types';
+import type { QuestionRequest, ServerEventPropertiesByName } from '../shared/opencode-types';
+import type { ServerEvent, ServerEventName } from '../shared/protocol';
 import { SessionStateManager } from './session-state-manager';
 
 type WorkspaceStateMock = {
@@ -46,6 +47,32 @@ function createManager(shouldShow: (sessionID: string) => boolean = () => true) 
   return new SessionStateManager(workspaceState as never, listener, { shouldShow });
 }
 
+/** Workspace state backed by a Map, seeded with `stored`; writes and removals reach the Map. */
+function memoryWorkspaceState(stored: Record<string, unknown> = {}) {
+  const values = new Map(Object.entries(stored));
+  const workspaceState = {
+    get: vi.fn((key: string) => values.get(key)),
+    set: vi.fn((key: string, value: unknown) => {
+      values.set(key, value);
+      return Promise.resolve();
+    }),
+    remove: vi.fn((key: string) => {
+      values.delete(key);
+      return Promise.resolve();
+    }),
+  } satisfies WorkspaceStateMock;
+  return { workspaceState, values };
+}
+
+/** Workspace state that always reads `stored` and accepts every write without keeping it. */
+function fixedWorkspaceState(stored: Record<string, unknown> = {}) {
+  return {
+    get: vi.fn((key: string) => stored[key]),
+    set: vi.fn((_key: string, _value: unknown) => Promise.resolve()),
+    remove: vi.fn((_key: string) => Promise.resolve()),
+  } satisfies WorkspaceStateMock;
+}
+
 function createQuietManager(workspaceState: WorkspaceStateMock) {
   return new SessionStateManager(
     workspaceState as never,
@@ -54,11 +81,18 @@ function createQuietManager(workspaceState: WorkspaceStateMock) {
   );
 }
 
+/** Delivers one OpenCode event without envelope fields such as `workspaceDirectory`. */
+function emit<Name extends ServerEventName>(
+  manager: SessionStateManager,
+  type: Name,
+  properties: ServerEventPropertiesByName[Name]
+) {
+  // The union cannot be narrowed through a generic name, but each call checks its properties.
+  manager.handleServerEvent({ type, properties } as ServerEvent);
+}
+
 function markStatus(manager: SessionStateManager, sessionID: string, type: 'busy' | 'idle') {
-  manager.handleServerEvent({
-    type: 'session.status',
-    properties: { sessionID, status: { type } },
-  });
+  emit(manager, 'session.status', { sessionID, status: { type } });
 }
 const markBusy = (manager: SessionStateManager, sessionID: string) =>
   markStatus(manager, sessionID, 'busy');
@@ -73,16 +107,13 @@ describe('SessionStateManager notifications', () => {
   it('tracks error timestamps without advancing on duplicate errors and resets for new work', () => {
     const manager = createManager(() => false);
     const fail = (completed: number) =>
-      manager.handleServerEvent({
-        type: 'message.updated',
-        properties: {
-          info: {
-            id: `failure-${completed}`,
-            sessionID: 'root',
-            role: 'assistant',
-            time: { created: completed - 1, completed },
-            error: { name: 'UnknownError', data: { message: 'Failure' } },
-          },
+      emit(manager, 'message.updated', {
+        info: {
+          id: `failure-${completed}`,
+          sessionID: 'root',
+          role: 'assistant',
+          time: { created: completed - 1, completed },
+          error: { name: 'UnknownError', data: { message: 'Failure' } },
         },
       });
     fail(100);
@@ -94,18 +125,12 @@ describe('SessionStateManager notifications', () => {
     expect(manager.failureMarkerFor('root')).toBe(200);
     manager.markSessionBusy('root');
     expect(manager.failureMarkerFor('root')).toBeUndefined();
-    manager.handleServerEvent({
-      type: 'session.error',
-      properties: { sessionID: 'root', error: { name: 'UnknownError' } },
-    });
+    emit(manager, 'session.error', { sessionID: 'root', error: { name: 'UnknownError' } });
     const observedAt = manager.failureMarkerFor('root');
     expect(observedAt).toBeGreaterThan(200);
-    manager.handleServerEvent({
-      type: 'session.error',
-      properties: { sessionID: 'root', error: { name: 'UnknownError' } },
-    });
+    emit(manager, 'session.error', { sessionID: 'root', error: { name: 'UnknownError' } });
     expect(manager.failureMarkerFor('root')).toBe(observedAt);
-    manager.handleServerEvent({ type: 'session.deleted', properties: { info: { id: 'root' } } });
+    emit(manager, 'session.deleted', { info: { id: 'root' } });
     expect(manager.failureMarkerFor('root')).toBeUndefined();
     manager.dispose();
   });
@@ -113,13 +138,10 @@ describe('SessionStateManager notifications', () => {
   it('defers a permission warning until the webview reveals it', () => {
     const manager = createManager();
 
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: {
-        id: 'perm-1',
-        sessionID: 'session-1',
-        title: 'Use Bash',
-      },
+    emit(manager, 'permission.asked', {
+      id: 'perm-1',
+      sessionID: 'session-1',
+      title: 'Use Bash',
     });
 
     expect(manager.pendingForUser.size).toBe(0);
@@ -137,10 +159,7 @@ describe('SessionStateManager notifications', () => {
   it('opens notification actions through the placement-preserving composer command', async () => {
     vscodeMock.window.showWarningMessage.mockResolvedValueOnce('Open Chat');
     const manager = createManager();
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: { id: 'perm-1', sessionID: 'session-1', title: 'Use Bash' },
-    });
+    emit(manager, 'permission.asked', { id: 'perm-1', sessionID: 'session-1', title: 'Use Bash' });
 
     manager.revealPermission('perm-1');
     await Promise.resolve();
@@ -154,14 +173,11 @@ describe('SessionStateManager notifications', () => {
   it('tracks v2 permission events as blocking attention', () => {
     const manager = createManager();
 
-    manager.handleServerEvent({
-      type: 'permission.v2.asked',
-      properties: {
-        id: 'perm-1',
-        sessionID: 'session-1',
-        action: 'bash',
-        resources: ['*'],
-      },
+    emit(manager, 'permission.v2.asked', {
+      id: 'perm-1',
+      sessionID: 'session-1',
+      action: 'bash',
+      resources: ['*'],
     });
 
     expect(vscodeMock.window.showWarningMessage).not.toHaveBeenCalled();
@@ -172,9 +188,10 @@ describe('SessionStateManager notifications', () => {
       'Open Chat'
     );
 
-    manager.handleServerEvent({
-      type: 'permission.v2.replied',
-      properties: { sessionID: 'session-1', requestID: 'perm-1', reply: { type: 'once' } },
+    emit(manager, 'permission.v2.replied', {
+      sessionID: 'session-1',
+      requestID: 'perm-1',
+      reply: { type: 'once' },
     });
 
     const post = vi.fn();
@@ -185,10 +202,7 @@ describe('SessionStateManager notifications', () => {
   it('suppresses notifications when the gate returns false', () => {
     const manager = createManager(() => false);
 
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: { id: 'perm-1', sessionID: 'session-1', title: 'Use Bash' },
-    });
+    emit(manager, 'permission.asked', { id: 'perm-1', sessionID: 'session-1', title: 'Use Bash' });
 
     expect(vscodeMock.window.showWarningMessage).not.toHaveBeenCalled();
   });
@@ -221,9 +235,10 @@ describe('SessionStateManager notifications', () => {
     const manager = createManager();
 
     try {
-      manager.handleServerEvent({
-        type: 'permission.asked',
-        properties: { id: 'perm-timeout', sessionID: 'session-1', title: 'Use Bash' },
+      emit(manager, 'permission.asked', {
+        id: 'perm-timeout',
+        sessionID: 'session-1',
+        title: 'Use Bash',
       });
 
       await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
@@ -246,9 +261,10 @@ describe('SessionStateManager notifications', () => {
     const manager = createManager();
 
     try {
-      manager.handleServerEvent({
-        type: 'permission.asked',
-        properties: { id: 'perm-timeout', sessionID: 'session-1', title: 'Use Bash' },
+      emit(manager, 'permission.asked', {
+        id: 'perm-timeout',
+        sessionID: 'session-1',
+        title: 'Use Bash',
       });
 
       manager.dispose();
@@ -266,14 +282,12 @@ describe('SessionStateManager notifications', () => {
     const manager = createManager();
 
     try {
-      manager.handleServerEvent({
-        type: 'permission.asked',
-        properties: { id: 'perm-approved', sessionID: 'session-1', title: 'Use Bash' },
+      emit(manager, 'permission.asked', {
+        id: 'perm-approved',
+        sessionID: 'session-1',
+        title: 'Use Bash',
       });
-      manager.handleServerEvent({
-        type: 'permission.replied',
-        properties: { id: 'perm-approved', sessionID: 'session-1' },
-      });
+      emit(manager, 'permission.replied', { id: 'perm-approved', sessionID: 'session-1' });
 
       await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS);
       expect(manager.pendingForUser.size).toBe(0);
@@ -286,21 +300,12 @@ describe('SessionStateManager notifications', () => {
   it('shows a plan-ready notification for completed terminal plan steps', () => {
     const manager = createManager();
 
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'session-1', title: 'Auth cleanup' } },
-    });
-    manager.handleServerEvent({
-      type: 'message.updated',
-      properties: {
-        info: { sessionID: 'session-1', role: 'assistant', agent: 'plan' },
-      },
+    emit(manager, 'session.updated', { info: { id: 'session-1', title: 'Auth cleanup' } });
+    emit(manager, 'message.updated', {
+      info: { sessionID: 'session-1', role: 'assistant', agent: 'plan' },
     });
     markBusy(manager, 'session-1');
-    manager.handleServerEvent({
-      type: 'session.next.step.ended',
-      properties: { sessionID: 'session-1', finish: 'stop' },
-    });
+    emit(manager, 'session.next.step.ended', { sessionID: 'session-1', finish: 'stop' });
 
     expect(manager.busy.has('session-1')).toBe(true);
     expect(manager.completed.has('session-1')).toBe(false);
@@ -319,13 +324,14 @@ describe('SessionStateManager notifications', () => {
   it('keeps v2 execution busy after a provider step ends', () => {
     const manager = createManager();
     manager.markSessionBusy('session-1');
-    manager.handleServerEvent({
-      type: 'session.next.step.started',
-      properties: { sessionID: 'session-1', assistantMessageID: 'message-1' },
+    emit(manager, 'session.next.step.started', {
+      sessionID: 'session-1',
+      assistantMessageID: 'message-1',
     });
-    manager.handleServerEvent({
-      type: 'session.next.step.ended',
-      properties: { sessionID: 'session-1', finish: 'stop', executionContinues: true },
+    emit(manager, 'session.next.step.ended', {
+      sessionID: 'session-1',
+      finish: 'stop',
+      executionContinues: true,
     });
     expect(manager.busy.has('session-1')).toBe(true);
     expect(manager.completed.has('session-1')).toBe(false);
@@ -336,18 +342,12 @@ describe('SessionStateManager notifications', () => {
   it('clears a busy session on session.status idle', () => {
     const manager = createManager();
 
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'session-1', title: 'Auth cleanup' } },
-    });
+    emit(manager, 'session.updated', { info: { id: 'session-1', title: 'Auth cleanup' } });
     markBusy(manager, 'session-1');
     markIdle(manager, 'session-1');
     // The deprecated `session.idle` is published alongside the status and must
     // be harmless once the session already settled (no re-notification).
-    manager.handleServerEvent({
-      type: 'session.idle',
-      properties: { sessionID: 'session-1' },
-    });
+    emit(manager, 'session.idle', { sessionID: 'session-1' });
 
     expect(manager.busy.has('session-1')).toBe(false);
     expect(manager.completed.has('session-1')).toBe(true);
@@ -358,24 +358,22 @@ describe('SessionStateManager notifications', () => {
   it('does not report completion while a terminal response still has background work', () => {
     const manager = createManager();
     markBusy(manager, 'session-1');
-    manager.handleServerEvent({
-      type: 'session.next.step.ended',
-      properties: { sessionID: 'session-1', finish: 'stop', executionContinues: true },
+    emit(manager, 'session.next.step.ended', {
+      sessionID: 'session-1',
+      finish: 'stop',
+      executionContinues: true,
     });
-    manager.handleServerEvent({
-      type: 'session.status',
-      properties: { sessionID: 'session-1', status: { type: 'busy', background: true } },
+    emit(manager, 'session.status', {
+      sessionID: 'session-1',
+      status: { type: 'busy', background: true },
     });
-    manager.handleServerEvent({
-      type: 'message.updated',
-      properties: {
-        info: {
-          id: 'message-1',
-          sessionID: 'session-1',
-          role: 'assistant',
-          finish: 'stop',
-          time: { created: 1, completed: 2 },
-        },
+    emit(manager, 'message.updated', {
+      info: {
+        id: 'message-1',
+        sessionID: 'session-1',
+        role: 'assistant',
+        finish: 'stop',
+        time: { created: 1, completed: 2 },
       },
     });
     manager.setSessionUnreadState('session-1', 'completed', true);
@@ -392,10 +390,7 @@ describe('SessionStateManager notifications', () => {
     const manager = createManager();
 
     markBusy(manager, 'session-1');
-    manager.handleServerEvent({
-      type: 'session.idle',
-      properties: { sessionID: 'session-1' },
-    });
+    emit(manager, 'session.idle', { sessionID: 'session-1' });
 
     expect(manager.busy.has('session-1')).toBe(false);
     expect(manager.completed.has('session-1')).toBe(true);
@@ -457,10 +452,7 @@ describe('SessionStateManager notifications', () => {
     manager.markSessionBusy('session-1');
     manager.markSessionBusy('session-1');
 
-    manager.handleServerEvent({
-      type: 'session.next.step.ended',
-      properties: { sessionID: 'session-1', finish: 'stop' },
-    });
+    emit(manager, 'session.next.step.ended', { sessionID: 'session-1', finish: 'stop' });
 
     expect(manager.busy.has('session-1')).toBe(true);
     expect(manager.completed.has('session-1')).toBe(false);
@@ -471,9 +463,9 @@ describe('SessionStateManager notifications', () => {
     expect(manager.busy.has('session-1')).toBe(true);
     expect(manager.completed.has('session-1')).toBe(false);
 
-    manager.handleServerEvent({
-      type: 'session.next.text.delta',
-      properties: { sessionID: 'session-1', text: 'successor progress' },
+    emit(manager, 'session.next.text.delta', {
+      sessionID: 'session-1',
+      text: 'successor progress',
     });
     markIdle(manager, 'session-1');
 
@@ -493,12 +485,9 @@ describe('SessionStateManager notifications', () => {
       clock.mockReturnValue(3_000);
       manager.markSessionBusy('root');
       expect(manager.busyStartedAtFor('root')).toBe(1_000);
-      manager.handleServerEvent({
-        type: 'session.next.step.ended',
-        properties: { sessionID: 'root', finish: 'stop' },
-      });
+      emit(manager, 'session.next.step.ended', { sessionID: 'root', finish: 'stop' });
       expect(manager.busyStartedAtFor('root')).toBe(3_000);
-      manager.handleServerEvent({ type: 'session.deleted', properties: { info: { id: 'root' } } });
+      emit(manager, 'session.deleted', { info: { id: 'root' } });
       expect(manager.busyStartedAtFor('root')).toBeUndefined();
     } finally {
       clock.mockRestore();
@@ -511,20 +500,18 @@ describe('SessionStateManager notifications', () => {
     markBusy(manager, 'session-1');
     manager.markSessionBusy('session-1');
 
-    manager.handleServerEvent({
-      type: 'session.next.step.ended',
-      properties: { sessionID: 'session-1', finish: 'stop', timestamp: Date.now() },
+    emit(manager, 'session.next.step.ended', {
+      sessionID: 'session-1',
+      finish: 'stop',
+      timestamp: Date.now(),
     });
 
     expect(manager.busy.has('session-1')).toBe(true);
     expect(manager.completed.has('session-1')).toBe(false);
 
-    manager.handleServerEvent({
-      type: 'session.error',
-      properties: {
-        sessionID: 'session-1',
-        error: { name: 'ProviderError', data: { message: 'failed' } },
-      },
+    emit(manager, 'session.error', {
+      sessionID: 'session-1',
+      error: { name: 'ProviderError', data: { message: 'failed' } },
     });
 
     expect(manager.busy.has('session-1')).toBe(false);
@@ -538,25 +525,19 @@ describe('SessionStateManager notifications', () => {
     manager.markSessionBusy('session-1');
     manager.markSessionBusy('session-1');
 
-    manager.handleServerEvent({
-      type: 'session.next.step.ended',
-      properties: {
-        sessionID: 'session-1',
-        assistantMessageID: 'assistant-old',
-        finish: 'stop',
-        timestamp: completedAt,
-      },
+    emit(manager, 'session.next.step.ended', {
+      sessionID: 'session-1',
+      assistantMessageID: 'assistant-old',
+      finish: 'stop',
+      timestamp: completedAt,
     });
-    manager.handleServerEvent({
-      type: 'message.updated',
-      properties: {
-        info: {
-          id: 'assistant-old',
-          sessionID: 'session-1',
-          role: 'assistant',
-          finish: 'stop',
-          time: { created: completedAt - 1, completed: completedAt },
-        },
+    emit(manager, 'message.updated', {
+      info: {
+        id: 'assistant-old',
+        sessionID: 'session-1',
+        role: 'assistant',
+        finish: 'stop',
+        time: { created: completedAt - 1, completed: completedAt },
       },
     });
     markIdle(manager, 'session-1');
@@ -564,16 +545,13 @@ describe('SessionStateManager notifications', () => {
     expect(manager.busy.has('session-1')).toBe(true);
     expect(manager.completed.has('session-1')).toBe(false);
 
-    manager.handleServerEvent({
-      type: 'message.updated',
-      properties: {
-        info: {
-          id: 'assistant-successor',
-          sessionID: 'session-1',
-          role: 'assistant',
-          finish: 'stop',
-          time: { created: completedAt, completed: completedAt + 1 },
-        },
+    emit(manager, 'message.updated', {
+      info: {
+        id: 'assistant-successor',
+        sessionID: 'session-1',
+        role: 'assistant',
+        finish: 'stop',
+        time: { created: completedAt, completed: completedAt + 1 },
       },
     });
 
@@ -588,44 +566,32 @@ describe('SessionStateManager notifications', () => {
     manager.markSessionBusy('session-1');
     manager.markSessionBusy('session-1');
 
-    manager.handleServerEvent({
-      type: 'session.error',
-      properties: { sessionID: 'session-1', error },
-    });
-    manager.handleServerEvent({
-      type: 'message.updated',
-      properties: {
-        info: {
-          id: 'assistant-old',
-          sessionID: 'session-1',
-          role: 'assistant',
-          error,
-          time: { created: completedAt - 1, completed: completedAt },
-        },
+    emit(manager, 'session.error', { sessionID: 'session-1', error });
+    emit(manager, 'message.updated', {
+      info: {
+        id: 'assistant-old',
+        sessionID: 'session-1',
+        role: 'assistant',
+        error,
+        time: { created: completedAt - 1, completed: completedAt },
       },
     });
-    manager.handleServerEvent({
-      type: 'session.next.text.delta',
-      properties: { sessionID: 'session-1', text: 'successor progress' },
+    emit(manager, 'session.next.text.delta', {
+      sessionID: 'session-1',
+      text: 'successor progress',
     });
-    manager.handleServerEvent({
-      type: 'session.error',
-      properties: { sessionID: 'session-1', error },
-    });
+    emit(manager, 'session.error', { sessionID: 'session-1', error });
 
     expect(manager.busy.has('session-1')).toBe(true);
     expect(manager.failed.has('session-1')).toBe(false);
 
-    manager.handleServerEvent({
-      type: 'message.updated',
-      properties: {
-        info: {
-          id: 'assistant-successor',
-          sessionID: 'session-1',
-          role: 'assistant',
-          error,
-          time: { created: completedAt, completed: completedAt + 1 },
-        },
+    emit(manager, 'message.updated', {
+      info: {
+        id: 'assistant-successor',
+        sessionID: 'session-1',
+        role: 'assistant',
+        error,
+        time: { created: completedAt, completed: completedAt + 1 },
       },
     });
 
@@ -639,17 +605,19 @@ describe('SessionStateManager notifications', () => {
     const now = Date.now();
     manager.markSessionBusy('session-1');
 
-    manager.handleServerEvent({
-      type: 'session.next.step.ended',
-      properties: { sessionID: 'session-1', finish: 'stop', timestamp: now - 6_000 },
+    emit(manager, 'session.next.step.ended', {
+      sessionID: 'session-1',
+      finish: 'stop',
+      timestamp: now - 6_000,
     });
 
     expect(manager.busy.has('session-1')).toBe(true);
     expect(manager.completed.has('session-1')).toBe(false);
 
-    manager.handleServerEvent({
-      type: 'session.next.step.ended',
-      properties: { sessionID: 'session-1', finish: 'stop', timestamp: now },
+    emit(manager, 'session.next.step.ended', {
+      sessionID: 'session-1',
+      finish: 'stop',
+      timestamp: now,
     });
     expect(manager.completed.has('session-1')).toBe(true);
   });
@@ -703,19 +671,13 @@ describe('SessionStateManager notifications', () => {
       const manager = createManager();
 
       markBusy(manager, 'session-1');
-      manager.handleServerEvent({
-        type: 'session.next.step.ended',
-        properties: { sessionID: 'session-1', finish: stepFinish },
-      });
-      manager.handleServerEvent({
-        type: 'message.updated',
-        properties: {
-          info: {
-            sessionID: 'session-1',
-            role: 'assistant',
-            finish: messageFinish,
-            time: { created: 1, completed: 2 },
-          },
+      emit(manager, 'session.next.step.ended', { sessionID: 'session-1', finish: stepFinish });
+      emit(manager, 'message.updated', {
+        info: {
+          sessionID: 'session-1',
+          role: 'assistant',
+          finish: messageFinish,
+          time: { created: 1, completed: 2 },
         },
       });
       markBusy(manager, 'session-1');
@@ -729,20 +691,18 @@ describe('SessionStateManager notifications', () => {
   it('does not notify for child session completions', () => {
     const manager = createManager();
 
-    manager.handleServerEvent({
-      type: 'session.created',
-      properties: {
-        info: {
-          id: 'child-1',
-          parentID: 'session-1',
-          title: 'Analyze opencode capabilities',
-        },
+    emit(manager, 'session.created', {
+      info: {
+        id: 'child-1',
+        parentID: 'session-1',
+        title: 'Analyze opencode capabilities',
       },
     });
     markBusy(manager, 'child-1');
-    manager.handleServerEvent({
-      type: 'session.next.step.ended',
-      properties: { sessionID: 'child-1', finish: 'stop', timestamp: Date.now() },
+    emit(manager, 'session.next.step.ended', {
+      sessionID: 'child-1',
+      finish: 'stop',
+      timestamp: Date.now(),
     });
     markIdle(manager, 'child-1');
 
@@ -754,22 +714,16 @@ describe('SessionStateManager notifications', () => {
   it('does not notify for subagent assistant completions', () => {
     const manager = createManager();
 
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: {
-        info: { id: 'session-1', title: 'Analyze opencode capabilities (@explore subagent)' },
-      },
+    emit(manager, 'session.updated', {
+      info: { id: 'session-1', title: 'Analyze opencode capabilities (@explore subagent)' },
     });
     markBusy(manager, 'session-1');
-    manager.handleServerEvent({
-      type: 'message.updated',
-      properties: {
-        info: {
-          sessionID: 'session-1',
-          role: 'assistant',
-          mode: 'subagent',
-          time: { created: 1, completed: Date.now() },
-        },
+    emit(manager, 'message.updated', {
+      info: {
+        sessionID: 'session-1',
+        role: 'assistant',
+        mode: 'subagent',
+        time: { created: 1, completed: Date.now() },
       },
     });
     markIdle(manager, 'session-1');
@@ -786,14 +740,11 @@ describe('SessionStateManager notifications', () => {
       const manager = createManager();
 
       markBusy(manager, 'session-1');
-      manager.handleServerEvent({
-        type: 'message.updated',
-        properties: {
-          info: {
-            sessionID: 'session-1',
-            role: 'assistant',
-            time: { created: now - 120_000, completed: now - 60_000 },
-          },
+      emit(manager, 'message.updated', {
+        info: {
+          sessionID: 'session-1',
+          role: 'assistant',
+          time: { created: now - 120_000, completed: now - 60_000 },
         },
       });
       markIdle(manager, 'session-1');
@@ -809,20 +760,14 @@ describe('SessionStateManager notifications', () => {
   it('marks an optimistically busy session complete without session.idle', () => {
     const manager = createManager();
 
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'session-1', title: 'Auth cleanup' } },
-    });
+    emit(manager, 'session.updated', { info: { id: 'session-1', title: 'Auth cleanup' } });
     manager.markSessionBusy('session-1');
-    manager.handleServerEvent({
-      type: 'message.updated',
-      properties: {
-        info: {
-          sessionID: 'session-1',
-          role: 'assistant',
-          agent: 'plan',
-          time: { created: 1, completed: 2 },
-        },
+    emit(manager, 'message.updated', {
+      info: {
+        sessionID: 'session-1',
+        role: 'assistant',
+        agent: 'plan',
+        time: { created: 1, completed: 2 },
       },
     });
 
@@ -838,15 +783,9 @@ describe('SessionStateManager notifications', () => {
     'updates busy after %s without announcing the same turn twice',
     (completionKind) => {
       const manager = createManager();
-      manager.handleServerEvent({
-        type: 'session.updated',
-        properties: { info: { id: 'session-1', title: 'Auth cleanup' } },
-      });
-      manager.handleServerEvent({
-        type: 'message.updated',
-        properties: {
-          info: { sessionID: 'session-1', role: 'assistant', agent: 'plan' },
-        },
+      emit(manager, 'session.updated', { info: { id: 'session-1', title: 'Auth cleanup' } });
+      emit(manager, 'message.updated', {
+        info: { sessionID: 'session-1', role: 'assistant', agent: 'plan' },
       });
       manager.markSessionBusy('session-1');
 
@@ -885,9 +824,10 @@ describe('SessionStateManager notifications', () => {
       expect(manager.completed.has('session-1')).toBe(true);
       expect(vscodeMock.window.showInformationMessage).toHaveBeenCalledTimes(1);
 
-      manager.handleServerEvent({
-        type: 'session.next.prompt.admitted',
-        properties: { sessionID: 'session-1', messageID: 'next-user', timestamp: 3 },
+      emit(manager, 'session.next.prompt.admitted', {
+        sessionID: 'session-1',
+        messageID: 'next-user',
+        timestamp: 3,
       });
       markBusy(manager, 'session-1');
       markIdle(manager, 'session-1');
@@ -898,23 +838,17 @@ describe('SessionStateManager notifications', () => {
   it('accepts retry then busy after completion without a newly admitted prompt', () => {
     const manager = createManager();
     manager.markSessionBusy('session-1');
-    manager.handleServerEvent({
-      type: 'message.updated',
-      properties: {
-        info: {
-          sessionID: 'session-1',
-          role: 'assistant',
-          finish: 'stop',
-          time: { created: 1, completed: 2 },
-        },
+    emit(manager, 'message.updated', {
+      info: {
+        sessionID: 'session-1',
+        role: 'assistant',
+        finish: 'stop',
+        time: { created: 1, completed: 2 },
       },
     });
-    manager.handleServerEvent({
-      type: 'session.status',
-      properties: {
-        sessionID: 'session-1',
-        status: { type: 'retry', attempt: 1, message: 'Retrying', next: 8_000 },
-      },
+    emit(manager, 'session.status', {
+      sessionID: 'session-1',
+      status: { type: 'retry', attempt: 1, message: 'Retrying', next: 8_000 },
     });
 
     expect(manager.busy.has('session-1')).toBe(true);
@@ -929,19 +863,15 @@ describe('SessionStateManager notifications', () => {
   it('does not show completion notifications for normal background sessions', () => {
     const manager = createManager();
 
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'session-1', title: 'Codebase improvement research' } },
+    emit(manager, 'session.updated', {
+      info: { id: 'session-1', title: 'Codebase improvement research' },
     });
     markBusy(manager, 'session-1');
-    manager.handleServerEvent({
-      type: 'message.updated',
-      properties: {
-        info: {
-          sessionID: 'session-1',
-          role: 'assistant',
-          time: { created: 1, completed: 2 },
-        },
+    emit(manager, 'message.updated', {
+      info: {
+        sessionID: 'session-1',
+        role: 'assistant',
+        time: { created: 1, completed: 2 },
       },
     });
     markIdle(manager, 'session-1');
@@ -953,10 +883,7 @@ describe('SessionStateManager notifications', () => {
 
   it('clears a completed conversation when one of its sessions is seen', () => {
     const manager = createManager();
-    manager.handleServerEvent({
-      type: 'session.created',
-      properties: { info: { id: 'child-1', parentID: 'session-1' } },
-    });
+    emit(manager, 'session.created', { info: { id: 'child-1', parentID: 'session-1' } });
     markBusy(manager, 'session-1');
     markIdle(manager, 'session-1');
     markBusy(manager, 'session-2');
@@ -1086,15 +1013,7 @@ describe('SessionStateManager notifications', () => {
   it.each(['completed', 'plan-ready'] as const)(
     'keeps %s acknowledgements across extension-host restarts',
     async (kind) => {
-      const values = new Map<string, unknown>();
-      const workspaceState = {
-        get: vi.fn((key: string) => values.get(key)),
-        set: vi.fn((key: string, value: unknown) => {
-          values.set(key, value);
-          return Promise.resolve();
-        }),
-        remove: vi.fn(() => Promise.resolve()),
-      };
+      const { workspaceState, values } = memoryWorkspaceState();
       const create = () => createQuietManager(workspaceState);
       const manager = create();
       manager.setSessionUnreadState('session-1', kind, true, '/repo', 100);
@@ -1118,15 +1037,7 @@ describe('SessionStateManager notifications', () => {
   );
 
   it('keeps plan and ordinary acknowledgements separate across restarts', async () => {
-    const values = new Map<string, unknown>();
-    const workspaceState = {
-      get: vi.fn((key: string) => values.get(key)),
-      set: vi.fn((key: string, value: unknown) => {
-        values.set(key, value);
-        return Promise.resolve();
-      }),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const { workspaceState, values } = memoryWorkspaceState();
     const create = () => createQuietManager(workspaceState);
     const manager = create();
     manager.setSessionUnreadState('session-1', 'plan-ready', false, '/repo', 600);
@@ -1173,13 +1084,9 @@ describe('SessionStateManager notifications', () => {
   });
 
   it('does not trust the kind of legacy mixed acknowledgement markers', () => {
-    const workspaceState = {
-      get: vi.fn((key: string) =>
-        key === 'varro.acknowledgedCompletions' ? { 'ordinary-1': 500, 'plan-1': 500 } : undefined
-      ),
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const workspaceState = fixedWorkspaceState({
+      'varro.acknowledgedCompletions': { 'ordinary-1': 500, 'plan-1': 500 },
+    });
     const manager = createQuietManager(workspaceState);
 
     manager.setSessionUnreadState('ordinary-1', 'completed', true, '/repo', 100);
@@ -1195,11 +1102,8 @@ describe('SessionStateManager notifications', () => {
     'does not synchronize %s state for child sessions',
     (kind) => {
       const manager = createManager();
-      manager.handleServerEvent({
-        type: 'session.created',
-        properties: {
-          info: { id: 'child-1', parentID: 'session-1', directory: '/repo' },
-        },
+      emit(manager, 'session.created', {
+        info: { id: 'child-1', parentID: 'session-1', directory: '/repo' },
       });
 
       manager.setSessionUnreadState('child-1', kind, true, '/repo');
@@ -1215,11 +1119,8 @@ describe('SessionStateManager notifications', () => {
 
     expect(manager.completed.has('child-1')).toBe(true);
 
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: {
-        info: { id: 'child-1', parentID: 'session-1', directory: '/repo' },
-      },
+    emit(manager, 'session.updated', {
+      info: { id: 'child-1', parentID: 'session-1', directory: '/repo' },
     });
 
     expect(manager.completed.has('child-1')).toBe(false);
@@ -1229,9 +1130,9 @@ describe('SessionStateManager notifications', () => {
   it('remembers sync session metadata when id is only on the event properties', () => {
     const manager = createManager(() => false);
 
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { sessionID: 'session-1', info: { title: 'Background update' } },
+    emit(manager, 'session.updated', {
+      sessionID: 'session-1',
+      info: { title: 'Background update' },
     });
 
     expect(manager.titleFor('session-1')).toBe('Background update');
@@ -1240,29 +1141,20 @@ describe('SessionStateManager notifications', () => {
   it('shows one failure notification when a background session errors', () => {
     const manager = createManager();
 
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'session-1', title: 'Build release' } },
-    });
-    manager.handleServerEvent({
-      type: 'message.updated',
-      properties: {
-        info: {
-          sessionID: 'session-1',
-          role: 'assistant',
-          agent: 'build',
-          error: { name: 'BashError', data: { message: 'Command failed' } },
-        },
+    emit(manager, 'session.updated', { info: { id: 'session-1', title: 'Build release' } });
+    emit(manager, 'message.updated', {
+      info: {
+        sessionID: 'session-1',
+        role: 'assistant',
+        agent: 'build',
+        error: { name: 'BashError', data: { message: 'Command failed' } },
       },
     });
-    manager.handleServerEvent({
-      type: 'message.updated',
-      properties: {
-        info: {
-          sessionID: 'session-1',
-          role: 'assistant',
-          error: { name: 'BashError', data: { message: 'Command failed' } },
-        },
+    emit(manager, 'message.updated', {
+      info: {
+        sessionID: 'session-1',
+        role: 'assistant',
+        error: { name: 'BashError', data: { message: 'Command failed' } },
       },
     });
 
@@ -1276,22 +1168,16 @@ describe('SessionStateManager notifications', () => {
   it('does not show failure notifications for child sessions', () => {
     const manager = createManager();
 
-    manager.handleServerEvent({
-      type: 'session.created',
-      properties: {
-        info: {
-          id: 'child-1',
-          parentID: 'session-1',
-          title: 'Analyze opencode capabilities',
-        },
+    emit(manager, 'session.created', {
+      info: {
+        id: 'child-1',
+        parentID: 'session-1',
+        title: 'Analyze opencode capabilities',
       },
     });
-    manager.handleServerEvent({
-      type: 'session.error',
-      properties: {
-        sessionID: 'child-1',
-        error: { name: 'UnknownError', data: { message: 'Command failed' } },
-      },
+    emit(manager, 'session.error', {
+      sessionID: 'child-1',
+      error: { name: 'UnknownError', data: { message: 'Command failed' } },
     });
 
     expect(vscodeMock.window.showErrorMessage).not.toHaveBeenCalled();
@@ -1300,23 +1186,14 @@ describe('SessionStateManager notifications', () => {
   it('uses session.error events for background failure notifications', () => {
     const manager = createManager();
 
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'session-1', title: 'Build release' } },
+    emit(manager, 'session.updated', { info: { id: 'session-1', title: 'Build release' } });
+    emit(manager, 'session.error', {
+      sessionID: 'session-1',
+      error: { name: 'UnknownError', data: { message: 'Command failed' } },
     });
-    manager.handleServerEvent({
-      type: 'session.error',
-      properties: {
-        sessionID: 'session-1',
-        error: { name: 'UnknownError', data: { message: 'Command failed' } },
-      },
-    });
-    manager.handleServerEvent({
-      type: 'session.error',
-      properties: {
-        sessionID: 'session-1',
-        error: { name: 'UnknownError', data: { message: 'Command failed' } },
-      },
+    emit(manager, 'session.error', {
+      sessionID: 'session-1',
+      error: { name: 'UnknownError', data: { message: 'Command failed' } },
     });
 
     expect(vscodeMock.window.showErrorMessage).toHaveBeenCalledTimes(1);
@@ -1329,19 +1206,13 @@ describe('SessionStateManager notifications', () => {
   it('does not show a failure notification for aborted assistant messages', () => {
     const manager = createManager();
 
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'session-1', title: 'Build release' } },
-    });
-    manager.handleServerEvent({
-      type: 'message.updated',
-      properties: {
-        info: {
-          sessionID: 'session-1',
-          role: 'assistant',
-          agent: 'build',
-          error: { name: 'aborted', data: { message: 'Aborted' } },
-        },
+    emit(manager, 'session.updated', { info: { id: 'session-1', title: 'Build release' } });
+    emit(manager, 'message.updated', {
+      info: {
+        sessionID: 'session-1',
+        role: 'assistant',
+        agent: 'build',
+        error: { name: 'aborted', data: { message: 'Aborted' } },
       },
     });
 
@@ -1352,12 +1223,9 @@ describe('SessionStateManager notifications', () => {
     const manager = createManager();
     markBusy(manager, 'session-1');
 
-    manager.handleServerEvent({
-      type: 'session.error',
-      properties: {
-        sessionID: 'session-1',
-        error: { name: 'aborted', data: { message: 'Aborted' } },
-      },
+    emit(manager, 'session.error', {
+      sessionID: 'session-1',
+      error: { name: 'aborted', data: { message: 'Aborted' } },
     });
     markIdle(manager, 'session-1');
 
@@ -1368,39 +1236,29 @@ describe('SessionStateManager notifications', () => {
   });
 
   it('persists trimmed interrupted sessions and blocking requests', async () => {
-    const workspaceState: WorkspaceStateMock = {
-      get: vi.fn(() => undefined),
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const workspaceState = fixedWorkspaceState();
     const manager = createQuietManager(workspaceState);
 
     for (let i = 0; i < 60; i += 1) {
-      manager.handleServerEvent({
-        type: 'session.updated',
-        properties: {
-          info: { id: `session-${i}`, title: `Session ${i} ${'x'.repeat(600)}` },
-        },
+      emit(manager, 'session.updated', {
+        info: { id: `session-${i}`, title: `Session ${i} ${'x'.repeat(600)}` },
       });
       markBusy(manager, `session-${i}`);
     }
 
     for (let i = 0; i < 110; i += 1) {
-      manager.handleServerEvent({
-        type: 'permission.asked',
-        properties: {
-          id: `perm-${i}`,
-          sessionID: `session-${i % 10}`,
-          permission: 'bash',
-          title: `Use Bash ${'y'.repeat(600)}`,
-          patterns: Array.from({ length: 30 }, (_, index) => `pattern-${index}`),
-          metadata: {
-            short: 'ok',
-            long: 'z'.repeat(600),
-            nested: { ignored: true },
-          },
-          tool: { messageID: `message-${i}`, callID: `call-${i}` },
+      emit(manager, 'permission.asked', {
+        id: `perm-${i}`,
+        sessionID: `session-${i % 10}`,
+        permission: 'bash',
+        title: `Use Bash ${'y'.repeat(600)}`,
+        patterns: Array.from({ length: 30 }, (_, index) => `pattern-${index}`),
+        metadata: {
+          short: 'ok',
+          long: 'z'.repeat(600),
+          nested: { ignored: true },
         },
+        tool: { messageID: `message-${i}`, callID: `call-${i}` },
       });
     }
 
@@ -1438,16 +1296,7 @@ describe('SessionStateManager notifications', () => {
   });
 
   it('persists and restores native question fields without truncating their semantics', async () => {
-    const persisted = new Map<string, unknown>();
-    const workspaceState = {
-      get: vi.fn((key: string) => persisted.get(key)),
-      set: vi.fn(async (key: string, value: unknown) => {
-        persisted.set(key, value);
-      }),
-      remove: vi.fn(async (key: string) => {
-        persisted.delete(key);
-      }),
-    };
+    const { workspaceState, values: persisted } = memoryWorkspaceState();
     const manager = createQuietManager(workspaceState);
     const props: QuestionRequest = {
       id: 'frm_pending',
@@ -1471,7 +1320,7 @@ describe('SessionStateManager notifications', () => {
         ],
       },
     };
-    manager.handleServerEvent({ type: 'question.asked', properties: props });
+    emit(manager, 'question.asked', props);
     await manager.persist();
     expect(persisted.get('varro.blockingRequests')).toMatchObject([{ id: props.id, props }]);
     const recovered = createQuietManager(workspaceState);
@@ -1485,42 +1334,25 @@ describe('SessionStateManager notifications', () => {
   });
 
   it('round-trips legacy and v2 permission context with the matching event type', async () => {
-    const persisted = new Map<string, unknown>();
-    const workspaceState: WorkspaceStateMock = {
-      get: vi.fn((key: string) => persisted.get(key)),
-      set: vi.fn((key: string, value: unknown) => {
-        persisted.set(key, value);
-        return Promise.resolve();
-      }),
-      remove: vi.fn((key: string) => {
-        persisted.delete(key);
-        return Promise.resolve();
-      }),
-    };
+    const { workspaceState, values: persisted } = memoryWorkspaceState();
     const manager = createQuietManager(workspaceState);
 
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: {
-        id: 'legacy-1',
-        sessionID: 'session-1',
-        permission: 'read',
-        pattern: 'src/index.ts',
-      },
+    emit(manager, 'permission.asked', {
+      id: 'legacy-1',
+      sessionID: 'session-1',
+      permission: 'read',
+      pattern: 'src/index.ts',
     });
-    manager.handleServerEvent({
-      type: 'permission.v2.asked',
-      properties: {
-        id: 'v2-1',
-        sessionID: 'session-2',
-        action: 'external_directory',
-        resources: Array.from({ length: 25 }, (_, index) => `/external/${index}`),
-        save: ['approved'],
-        source: {
-          type: 'tool',
-          messageID: 'm'.repeat(600),
-          callID: 'c'.repeat(600),
-        },
+    emit(manager, 'permission.v2.asked', {
+      id: 'v2-1',
+      sessionID: 'session-2',
+      action: 'external_directory',
+      resources: Array.from({ length: 25 }, (_, index) => `/external/${index}`),
+      save: ['approved'],
+      source: {
+        type: 'tool',
+        messageID: 'm'.repeat(600),
+        callID: 'c'.repeat(600),
       },
     });
     await manager.persist();
@@ -1723,15 +1555,13 @@ describe('SessionStateManager notifications', () => {
     };
     const manager = createQuietManager(workspaceState);
 
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: { id: 'permission-1', sessionID: 'session-1', title: 'Use Bash' },
+    emit(manager, 'permission.asked', {
+      id: 'permission-1',
+      sessionID: 'session-1',
+      title: 'Use Bash',
     });
     const consumed = manager.consumeRecoverySnapshot();
-    manager.handleServerEvent({
-      type: 'permission.replied',
-      properties: { id: 'permission-1', sessionID: 'session-1' },
-    });
+    emit(manager, 'permission.replied', { id: 'permission-1', sessionID: 'session-1' });
 
     await vi.waitFor(() => expect(releaseFirstWrite).toBeDefined());
     expect(events).toEqual(['set-1-start']);
@@ -1751,23 +1581,16 @@ describe('SessionStateManager notifications', () => {
   });
 
   it('claims persisted interrupted sessions and filters invalid snapshots', async () => {
-    const workspaceState: WorkspaceStateMock = {
-      get: vi.fn((key: string) => {
-        if (key === 'varro.interruptedSessions') {
-          return [
-            { id: 'session-1', title: 'Session 1' },
-            { id: 'child-1', title: 'Analyze opencode capabilities (@explore subagent)' },
-            { id: '   ' },
-            { id: 42 },
-            null,
-            { id: 'session-2' },
-          ];
-        }
-        return undefined;
-      }),
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const workspaceState = fixedWorkspaceState({
+      'varro.interruptedSessions': [
+        { id: 'session-1', title: 'Session 1' },
+        { id: 'child-1', title: 'Analyze opencode capabilities (@explore subagent)' },
+        { id: '   ' },
+        { id: 42 },
+        null,
+        { id: 'session-2' },
+      ],
+    });
     const manager = createQuietManager(workspaceState);
 
     await expect(manager.consumeRecoverySnapshot()).resolves.toMatchObject({
@@ -1780,11 +1603,7 @@ describe('SessionStateManager notifications', () => {
 
   it('keeps an acknowledged recovery durable while the session is still busy', async () => {
     const stored = [{ id: 'session-1', title: 'Session 1' }];
-    const workspaceState: WorkspaceStateMock = {
-      get: vi.fn((key: string) => (key === 'varro.interruptedSessions' ? stored : undefined)),
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const workspaceState = fixedWorkspaceState({ 'varro.interruptedSessions': stored });
     const manager = createQuietManager(workspaceState);
     await manager.consumeRecoverySnapshot();
     markBusy(manager, 'session-1');
@@ -1798,54 +1617,47 @@ describe('SessionStateManager notifications', () => {
   });
 
   it('consumes persisted blocking requests and filters invalid snapshots', async () => {
-    const workspaceState: WorkspaceStateMock = {
-      get: vi.fn((key: string) => {
-        if (key === 'varro.blockingRequests') {
-          return [
-            {
-              id: 'perm-1',
-              sessionID: 'session-1',
-              kind: 'permission',
-              props: { id: 'perm-1', sessionID: 'session-1', title: 'Use Bash' },
-              directory: '/repo',
-            },
-            {
-              id: 'question-1',
-              sessionID: 'session-2',
-              kind: 'question',
-              props: { id: 'question-1', sessionID: 'session-2', questions: [] },
-            },
-            {
-              id: 'invalid-kind',
-              sessionID: 'session-3',
-              kind: 'approval',
-              props: {},
-            },
-            {
-              id: 'missing-props',
-              sessionID: 'session-4',
-              kind: 'permission',
-              props: 'bad',
-            },
-            {
-              id: '   ',
-              sessionID: 'session-5',
-              kind: 'permission',
-              props: {},
-            },
-            {
-              id: 'missing-session',
-              sessionID: '',
-              kind: 'permission',
-              props: {},
-            },
-          ];
-        }
-        return undefined;
-      }),
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const workspaceState = fixedWorkspaceState({
+      'varro.blockingRequests': [
+        {
+          id: 'perm-1',
+          sessionID: 'session-1',
+          kind: 'permission',
+          props: { id: 'perm-1', sessionID: 'session-1', title: 'Use Bash' },
+          directory: '/repo',
+        },
+        {
+          id: 'question-1',
+          sessionID: 'session-2',
+          kind: 'question',
+          props: { id: 'question-1', sessionID: 'session-2', questions: [] },
+        },
+        {
+          id: 'invalid-kind',
+          sessionID: 'session-3',
+          kind: 'approval',
+          props: {},
+        },
+        {
+          id: 'missing-props',
+          sessionID: 'session-4',
+          kind: 'permission',
+          props: 'bad',
+        },
+        {
+          id: '   ',
+          sessionID: 'session-5',
+          kind: 'permission',
+          props: {},
+        },
+        {
+          id: 'missing-session',
+          sessionID: '',
+          kind: 'permission',
+          props: {},
+        },
+      ],
+    });
     const manager = createQuietManager(workspaceState);
 
     await expect(manager.consumeRecoverySnapshot()).resolves.toMatchObject({
@@ -1907,10 +1719,7 @@ describe('SessionStateManager notifications', () => {
     });
     expect(loggerMock.warn).toHaveBeenCalledWith(expect.stringContaining('cleanup failed'));
 
-    manager.handleServerEvent({
-      type: 'permission.replied',
-      properties: { id: 'permission-1', sessionID: 'session-1' },
-    });
+    emit(manager, 'permission.replied', { id: 'permission-1', sessionID: 'session-1' });
     await manager.acknowledgeInterruptedSessions(['session-1']);
     await expect(manager.consumeRecoverySnapshot()).resolves.toMatchObject({
       interruptedSessions: [],
@@ -1961,11 +1770,8 @@ describe('SessionStateManager notifications', () => {
 
   it('keeps interrupted sessions claimable when acknowledgement persistence fails', async () => {
     const stored = [{ id: 'session-1', title: 'Interrupted' }];
-    const workspaceState: WorkspaceStateMock = {
-      get: vi.fn((key: string) => (key === 'varro.interruptedSessions' ? stored : undefined)),
-      set: vi.fn(() => Promise.reject(new Error('write failed'))),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const workspaceState = fixedWorkspaceState({ 'varro.interruptedSessions': stored });
+    workspaceState.set.mockRejectedValue(new Error('write failed'));
     const manager = createQuietManager(workspaceState);
 
     await manager.consumeRecoverySnapshot();
@@ -1978,14 +1784,12 @@ describe('SessionStateManager notifications', () => {
 
   it('reconciles permission and question snapshots independently', () => {
     const manager = createManager(() => false);
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: { id: 'permission-stale', sessionID: 'session-1', title: 'Stale' },
+    emit(manager, 'permission.asked', {
+      id: 'permission-stale',
+      sessionID: 'session-1',
+      title: 'Stale',
     });
-    manager.handleServerEvent({
-      type: 'question.asked',
-      properties: { id: 'question-live', sessionID: 'session-2', questions: [] },
-    });
+    emit(manager, 'question.asked', { id: 'question-live', sessionID: 'session-2', questions: [] });
 
     manager.reconcilePendingAttention('permission', [
       { id: 'permission-live', sessionID: 'session-3', title: 'Live' },
@@ -2008,37 +1812,19 @@ describe('SessionStateManager notifications', () => {
     ]);
     expect(manager.pending.has('question-live')).toBe(false);
 
-    manager.handleServerEvent({ type: 'session.idle', properties: { sessionID: 'session-2' } });
+    emit(manager, 'session.idle', { sessionID: 'session-2' });
     manager.setSessionUnreadState('session-2', 'plan-ready', true, '/repo', 100);
     expect(manager.completed.has('session-2')).toBe(true);
   });
 
   it('keeps sibling question transitions pending until each child receives status evidence', () => {
     const manager = createManager(() => false);
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'child-1', parentID: 'root-1' } },
-    });
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'child-2', parentID: 'root-1' } },
-    });
-    manager.handleServerEvent({
-      type: 'question.asked',
-      properties: { id: 'question-1', sessionID: 'child-1', questions: [] },
-    });
-    manager.handleServerEvent({
-      type: 'question.asked',
-      properties: { id: 'question-2', sessionID: 'child-2', questions: [] },
-    });
-    manager.handleServerEvent({
-      type: 'question.replied',
-      properties: { requestID: 'question-1', sessionID: 'child-1' },
-    });
-    manager.handleServerEvent({
-      type: 'question.replied',
-      properties: { requestID: 'question-2', sessionID: 'child-2' },
-    });
+    emit(manager, 'session.updated', { info: { id: 'child-1', parentID: 'root-1' } });
+    emit(manager, 'session.updated', { info: { id: 'child-2', parentID: 'root-1' } });
+    emit(manager, 'question.asked', { id: 'question-1', sessionID: 'child-1', questions: [] });
+    emit(manager, 'question.asked', { id: 'question-2', sessionID: 'child-2', questions: [] });
+    emit(manager, 'question.replied', { requestID: 'question-1', sessionID: 'child-1' });
+    emit(manager, 'question.replied', { requestID: 'question-2', sessionID: 'child-2' });
 
     markBusy(manager, 'child-1');
     manager.setSessionUnreadState('root-1', 'plan-ready', true, '/repo', 100);
@@ -2052,11 +1838,8 @@ describe('SessionStateManager notifications', () => {
   it('does not restore a resolved question from later stale snapshots', () => {
     const manager = createManager(() => false);
     const question = { id: 'question-1', sessionID: 'session-1', questions: [] };
-    manager.handleServerEvent({ type: 'question.asked', properties: question });
-    manager.handleServerEvent({
-      type: 'question.replied',
-      properties: { requestID: question.id, sessionID: question.sessionID },
-    });
+    emit(manager, 'question.asked', question);
+    emit(manager, 'question.replied', { requestID: question.id, sessionID: question.sessionID });
 
     manager.reconcilePendingAttention('question', [question]);
     manager.reconcilePendingAttention('question', []);
@@ -2064,25 +1847,16 @@ describe('SessionStateManager notifications', () => {
 
     expect(manager.pending.has(question.id)).toBe(false);
 
-    manager.handleServerEvent({ type: 'question.asked', properties: question });
+    emit(manager, 'question.asked', question);
 
     expect(manager.pending.has(question.id)).toBe(true);
   });
 
   it('suppresses plan-ready reports while an answered question resumes', () => {
     const manager = createManager(() => false);
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'plan-1', directory: '/repo', agent: 'plan' } },
-    });
-    manager.handleServerEvent({
-      type: 'question.asked',
-      properties: { id: 'question-1', sessionID: 'plan-1', questions: [] },
-    });
-    manager.handleServerEvent({
-      type: 'question.replied',
-      properties: { requestID: 'question-1', sessionID: 'plan-1' },
-    });
+    emit(manager, 'session.updated', { info: { id: 'plan-1', directory: '/repo', agent: 'plan' } });
+    emit(manager, 'question.asked', { id: 'question-1', sessionID: 'plan-1', questions: [] });
+    emit(manager, 'question.replied', { requestID: 'question-1', sessionID: 'plan-1' });
 
     manager.setSessionUnreadState('plan-1', 'plan-ready', true, '/repo', 500);
 
@@ -2096,19 +1870,13 @@ describe('SessionStateManager notifications', () => {
 
   it('suppresses plan-ready after a reply whose ask was missed', () => {
     const manager = createManager(() => false);
-    manager.handleServerEvent({
-      type: 'question.replied',
-      properties: { requestID: 'question-1', sessionID: 'plan-1' },
-    });
+    emit(manager, 'question.replied', { requestID: 'question-1', sessionID: 'plan-1' });
 
     manager.setSessionUnreadState('plan-1', 'plan-ready', true, '/repo', 500);
     expect(manager.completed.has('plan-1')).toBe(false);
 
-    manager.handleServerEvent({ type: 'session.idle', properties: { sessionID: 'plan-1' } });
-    manager.handleServerEvent({
-      type: 'question.replied',
-      properties: { requestID: 'question-1', sessionID: 'plan-1' },
-    });
+    emit(manager, 'session.idle', { sessionID: 'plan-1' });
+    emit(manager, 'question.replied', { requestID: 'question-1', sessionID: 'plan-1' });
     manager.setSessionUnreadState('plan-1', 'plan-ready', true, '/repo', 500);
 
     expect(manager.completed.has('plan-1')).toBe(true);
@@ -2116,15 +1884,9 @@ describe('SessionStateManager notifications', () => {
 
   it('does not complete a busy root while a child question needs attention', () => {
     const manager = createManager(() => false);
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'child-1', parentID: 'root-1' } },
-    });
+    emit(manager, 'session.updated', { info: { id: 'child-1', parentID: 'root-1' } });
     manager.markSessionBusy('root-1');
-    manager.handleServerEvent({
-      type: 'question.asked',
-      properties: { id: 'question-1', sessionID: 'child-1', questions: [] },
-    });
+    emit(manager, 'question.asked', { id: 'question-1', sessionID: 'child-1', questions: [] });
 
     markIdle(manager, 'root-1');
 
@@ -2134,21 +1896,17 @@ describe('SessionStateManager notifications', () => {
 
   it('does not clear pending requests from another workspace during scoped reconciliation', () => {
     const manager = createManager();
-    manager.handleServerEvent({
-      type: 'session.created',
-      properties: { info: { id: 'session-a', directory: '/repo-a' } },
+    emit(manager, 'session.created', { info: { id: 'session-a', directory: '/repo-a' } });
+    emit(manager, 'session.created', { info: { id: 'session-b', directory: '/repo-b' } });
+    emit(manager, 'permission.asked', {
+      id: 'permission-a',
+      sessionID: 'session-a',
+      permission: 'bash',
     });
-    manager.handleServerEvent({
-      type: 'session.created',
-      properties: { info: { id: 'session-b', directory: '/repo-b' } },
-    });
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: { id: 'permission-a', sessionID: 'session-a', permission: 'bash' },
-    });
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: { id: 'permission-b', sessionID: 'session-b', permission: 'bash' },
+    emit(manager, 'permission.asked', {
+      id: 'permission-b',
+      sessionID: 'session-b',
+      permission: 'bash',
     });
 
     const reconciliation = manager.beginPendingAttentionReconciliation('permission', '/repo-a');
@@ -2159,28 +1917,19 @@ describe('SessionStateManager notifications', () => {
 
   it('clears resolved workspace-scoped requests without clearing ordinary sibling requests', () => {
     const manager = createManager();
-    manager.handleServerEvent({
-      type: 'session.created',
-      properties: { info: { id: 'ordinary-session', directory: '/repo-a' } },
-    });
-    manager.handleServerEvent({
-      type: 'session.created',
-      properties: {
-        info: {
-          id: 'workspace-session',
-          directory: '/repo-a',
-          metadata: { varro: { workspaceScope: 'workspace', schemaVersion: 1 } },
-        },
+    emit(manager, 'session.created', { info: { id: 'ordinary-session', directory: '/repo-a' } });
+    emit(manager, 'session.created', {
+      info: {
+        id: 'workspace-session',
+        directory: '/repo-a',
+        metadata: { varro: { workspaceScope: 'workspace', schemaVersion: 1 } },
       },
     });
     for (const [id, sessionID] of [
       ['ordinary-permission', 'ordinary-session'],
       ['workspace-permission', 'workspace-session'],
     ] as const) {
-      manager.handleServerEvent({
-        type: 'permission.asked',
-        properties: { id, sessionID, permission: 'bash' },
-      });
+      emit(manager, 'permission.asked', { id, sessionID, permission: 'bash' });
     }
 
     const reconciliation = manager.beginPendingAttentionReconciliation(
@@ -2196,19 +1945,18 @@ describe('SessionStateManager notifications', () => {
 
   it('preserves newer ask and reply events while an older snapshot is in flight', () => {
     const manager = createManager(() => false);
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: { id: 'permission-replied', sessionID: 'session-1', title: 'Old ask' },
+    emit(manager, 'permission.asked', {
+      id: 'permission-replied',
+      sessionID: 'session-1',
+      title: 'Old ask',
     });
     const reconciliation = manager.beginPendingAttentionReconciliation('permission');
 
-    manager.handleServerEvent({
-      type: 'permission.replied',
-      properties: { id: 'permission-replied', sessionID: 'session-1' },
-    });
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: { id: 'permission-new', sessionID: 'session-2', title: 'New ask' },
+    emit(manager, 'permission.replied', { id: 'permission-replied', sessionID: 'session-1' });
+    emit(manager, 'permission.asked', {
+      id: 'permission-new',
+      sessionID: 'session-2',
+      title: 'New ask',
     });
     manager.reconcilePendingAttention(
       'permission',
@@ -2263,10 +2011,7 @@ describe('SessionStateManager notifications', () => {
       const manager = createManager(() => false);
       const reconciliation = manager.beginPendingAttentionReconciliation(kind);
 
-      manager.handleServerEvent({
-        type: 'session.deleted',
-        properties: { info: { id: 'session-deleted' } },
-      });
+      emit(manager, 'session.deleted', { info: { id: 'session-deleted' } });
       manager.reconcilePendingAttention(
         kind,
         [
@@ -2289,15 +2034,12 @@ describe('SessionStateManager notifications', () => {
     const second = manager.beginPendingAttentionReconciliation('permission');
 
     for (let index = 0; index < 250; index += 1) {
-      manager.handleServerEvent({
-        type: 'permission.replied',
-        properties: { id: `permission-${index}`, sessionID: `session-${index}` },
+      emit(manager, 'permission.replied', {
+        id: `permission-${index}`,
+        sessionID: `session-${index}`,
       });
     }
-    manager.handleServerEvent({
-      type: 'session.deleted',
-      properties: { info: { id: 'session-deleted' } },
-    });
+    emit(manager, 'session.deleted', { info: { id: 'session-deleted' } });
     manager.reconcilePendingAttention('permission', [], second);
     manager.reconcilePendingAttention('permission', [], first);
 
@@ -2327,16 +2069,13 @@ describe('SessionStateManager notifications', () => {
 
   it('shares an overlapping recovery consume', async () => {
     const releaseRemoves: Array<() => void> = [];
-    const workspaceState: WorkspaceStateMock = {
-      get: vi.fn(() => undefined),
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(
-        () =>
-          new Promise<void>((resolve) => {
-            releaseRemoves.push(resolve);
-          })
-      ),
-    };
+    const workspaceState = fixedWorkspaceState();
+    workspaceState.remove.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseRemoves.push(resolve);
+        })
+    );
     const manager = createQuietManager(workspaceState);
 
     const first = manager.consumeRecoverySnapshot();
@@ -2351,35 +2090,27 @@ describe('SessionStateManager notifications', () => {
 
   it('preserves permission and question events that arrive during recovery', async () => {
     let releaseBlockingRemove: (() => void) | undefined;
-    const workspaceState: WorkspaceStateMock = {
-      get: vi.fn((key: string) =>
-        key === 'varro.blockingRequests'
-          ? [
-              {
-                id: 'permission-1',
-                sessionID: 'session-1',
-                kind: 'permission',
-                props: { id: 'permission-1', sessionID: 'session-1', title: 'Use Bash' },
-              },
-            ]
-          : undefined
-      ),
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn((key: string) => {
-        if (key !== 'varro.blockingRequests') return Promise.resolve();
-        return new Promise<void>((resolve) => {
-          releaseBlockingRemove = resolve;
-        });
-      }),
-    };
+    const workspaceState = fixedWorkspaceState({
+      'varro.blockingRequests': [
+        {
+          id: 'permission-1',
+          sessionID: 'session-1',
+          kind: 'permission',
+          props: { id: 'permission-1', sessionID: 'session-1', title: 'Use Bash' },
+        },
+      ],
+    });
+    workspaceState.remove.mockImplementation((key: string) => {
+      if (key !== 'varro.blockingRequests') return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        releaseBlockingRemove = resolve;
+      });
+    });
     const manager = createQuietManager(workspaceState);
 
     const recovery = manager.consumeRecoverySnapshot();
     await vi.waitFor(() => expect(releaseBlockingRemove).toBeDefined());
-    manager.handleServerEvent({
-      type: 'question.asked',
-      properties: { id: 'question-2', sessionID: 'session-2', questions: [] },
-    });
+    emit(manager, 'question.asked', { id: 'question-2', sessionID: 'session-2', questions: [] });
     releaseBlockingRemove?.();
 
     await expect(recovery).resolves.toMatchObject({
@@ -2392,24 +2123,18 @@ describe('SessionStateManager notifications', () => {
   });
 
   it('applies recovered workspace scope when the same live request arrives before recovery', async () => {
-    const workspaceState: WorkspaceStateMock = {
-      get: vi.fn((key: string) =>
-        key === 'varro.blockingRequests'
-          ? [
-              {
-                id: 'permission-1',
-                sessionID: 'session-1',
-                kind: 'permission',
-                props: { id: 'permission-1', sessionID: 'session-1' },
-                directory: '/repo-a',
-                workspaceScope: 'workspace',
-              },
-            ]
-          : undefined
-      ),
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const workspaceState = fixedWorkspaceState({
+      'varro.blockingRequests': [
+        {
+          id: 'permission-1',
+          sessionID: 'session-1',
+          kind: 'permission',
+          props: { id: 'permission-1', sessionID: 'session-1' },
+          directory: '/repo-a',
+          workspaceScope: 'workspace',
+        },
+      ],
+    });
     const manager = createQuietManager(workspaceState);
 
     const recovery = manager.consumeRecoverySnapshot();
@@ -2426,35 +2151,27 @@ describe('SessionStateManager notifications', () => {
 
   it('does not resurrect a persisted request replied to during recovery', async () => {
     let releaseBlockingRemove: (() => void) | undefined;
-    const workspaceState: WorkspaceStateMock = {
-      get: vi.fn((key: string) =>
-        key === 'varro.blockingRequests'
-          ? [
-              {
-                id: 'permission-1',
-                sessionID: 'session-1',
-                kind: 'permission',
-                props: { id: 'permission-1', sessionID: 'session-1' },
-              },
-            ]
-          : undefined
-      ),
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn((key: string) => {
-        if (key !== 'varro.blockingRequests') return Promise.resolve();
-        return new Promise<void>((resolve) => {
-          releaseBlockingRemove = resolve;
-        });
-      }),
-    };
+    const workspaceState = fixedWorkspaceState({
+      'varro.blockingRequests': [
+        {
+          id: 'permission-1',
+          sessionID: 'session-1',
+          kind: 'permission',
+          props: { id: 'permission-1', sessionID: 'session-1' },
+        },
+      ],
+    });
+    workspaceState.remove.mockImplementation((key: string) => {
+      if (key !== 'varro.blockingRequests') return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        releaseBlockingRemove = resolve;
+      });
+    });
     const manager = createQuietManager(workspaceState);
 
     const recovery = manager.consumeRecoverySnapshot();
     await vi.waitFor(() => expect(releaseBlockingRemove).toBeDefined());
-    manager.handleServerEvent({
-      type: 'permission.replied',
-      properties: { id: 'permission-1', sessionID: 'session-1' },
-    });
+    emit(manager, 'permission.replied', { id: 'permission-1', sessionID: 'session-1' });
     releaseBlockingRemove?.();
 
     await expect(recovery).resolves.toMatchObject({ blockingRequests: [] });
@@ -2462,35 +2179,26 @@ describe('SessionStateManager notifications', () => {
   });
 
   it('skips recovered requests for a session deleted before merge and prunes the tombstone', async () => {
-    const workspaceState: WorkspaceStateMock = {
-      get: vi.fn((key: string) =>
-        key === 'varro.blockingRequests'
-          ? [
-              {
-                id: 'permission-deleted',
-                sessionID: 'session-deleted',
-                kind: 'permission',
-                props: { id: 'permission-deleted', sessionID: 'session-deleted' },
-              },
-              {
-                id: 'permission-live',
-                sessionID: 'session-live',
-                kind: 'permission',
-                props: { id: 'permission-live', sessionID: 'session-live' },
-              },
-            ]
-          : undefined
-      ),
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const workspaceState = fixedWorkspaceState({
+      'varro.blockingRequests': [
+        {
+          id: 'permission-deleted',
+          sessionID: 'session-deleted',
+          kind: 'permission',
+          props: { id: 'permission-deleted', sessionID: 'session-deleted' },
+        },
+        {
+          id: 'permission-live',
+          sessionID: 'session-live',
+          kind: 'permission',
+          props: { id: 'permission-live', sessionID: 'session-live' },
+        },
+      ],
+    });
     const manager = createQuietManager(workspaceState);
 
     const recovery = manager.consumeRecoverySnapshot();
-    manager.handleServerEvent({
-      type: 'session.deleted',
-      properties: { info: { id: 'session-deleted' } },
-    });
+    emit(manager, 'session.deleted', { info: { id: 'session-deleted' } });
 
     await expect(recovery).resolves.toMatchObject({
       blockingRequests: [{ id: 'permission-live', sessionID: 'session-live' }],
@@ -2505,15 +2213,9 @@ describe('SessionStateManager notifications', () => {
     const manager = createManager(() => false);
 
     for (let i = 0; i < 250; i += 1) {
-      manager.handleServerEvent({
-        type: 'session.updated',
-        properties: { info: { id: `session-${i}`, title: `Session ${i}` } },
-      });
-      manager.handleServerEvent({
-        type: 'message.updated',
-        properties: {
-          info: { sessionID: `session-${i}`, role: 'assistant', agent: 'plan' },
-        },
+      emit(manager, 'session.updated', { info: { id: `session-${i}`, title: `Session ${i}` } });
+      emit(manager, 'message.updated', {
+        info: { sessionID: `session-${i}`, role: 'assistant', agent: 'plan' },
       });
     }
 
@@ -2528,25 +2230,13 @@ describe('SessionStateManager notifications', () => {
   it('refreshes session metadata recency on access and update', () => {
     const manager = createManager(() => false);
     for (let i = 0; i < 200; i += 1) {
-      manager.handleServerEvent({
-        type: 'session.updated',
-        properties: { info: { id: `session-${i}`, title: `Session ${i}` } },
-      });
+      emit(manager, 'session.updated', { info: { id: `session-${i}`, title: `Session ${i}` } });
     }
 
     expect(manager.titleFor('session-0')).toBe('Session 0');
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'session-1', title: 'Updated session 1' } },
-    });
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'session-200', title: 'Session 200' } },
-    });
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'session-201', title: 'Session 201' } },
-    });
+    emit(manager, 'session.updated', { info: { id: 'session-1', title: 'Updated session 1' } });
+    emit(manager, 'session.updated', { info: { id: 'session-200', title: 'Session 200' } });
+    emit(manager, 'session.updated', { info: { id: 'session-201', title: 'Session 201' } });
 
     expect(manager.titleFor('session-0')).toBe('Session 0');
     expect(manager.titleFor('session-1')).toBe('Updated session 1');
@@ -2558,44 +2248,26 @@ describe('SessionStateManager notifications', () => {
     'retains %s session ancestry during metadata eviction and releases it after deletion',
     (status) => {
       const manager = createManager(() => false);
-      manager.handleServerEvent({
-        type: 'session.updated',
-        properties: {
-          info: { id: 'ancestor', title: 'Root chat', directory: '/repo', agent: 'plan' },
-        },
+      emit(manager, 'session.updated', {
+        info: { id: 'ancestor', title: 'Root chat', directory: '/repo', agent: 'plan' },
       });
-      manager.handleServerEvent({
-        type: 'session.updated',
-        properties: { info: { id: 'parent', parentID: 'ancestor' } },
-      });
-      manager.handleServerEvent({
-        type: 'session.updated',
-        properties: { info: { id: 'leaf', parentID: 'parent' } },
-      });
+      emit(manager, 'session.updated', { info: { id: 'parent', parentID: 'ancestor' } });
+      emit(manager, 'session.updated', { info: { id: 'leaf', parentID: 'parent' } });
       if (status === 'busy') manager.markSessionBusy('leaf');
       else if (status === 'error') {
-        manager.handleServerEvent({
-          type: 'session.error',
-          properties: { sessionID: 'leaf', error: { name: 'UnknownError' } },
-        });
+        emit(manager, 'session.error', { sessionID: 'leaf', error: { name: 'UnknownError' } });
       } else {
-        manager.handleServerEvent({
-          type: 'question.asked',
-          properties: { id: 'question-1', sessionID: 'leaf', questions: [] },
-        });
+        emit(manager, 'question.asked', { id: 'question-1', sessionID: 'leaf', questions: [] });
       }
       const loadCatalog = (prefix: string) => {
         for (let index = 0; index < 250; index += 1) {
-          manager.handleServerEvent({
-            type: 'session.updated',
-            properties: {
-              info: {
-                id: `${prefix}-${index}`,
-                title: 'Old chat',
-                directory: '/other',
-                parentID: `old-parent-${index}`,
-                agent: 'build',
-              },
+          emit(manager, 'session.updated', {
+            info: {
+              id: `${prefix}-${index}`,
+              title: 'Old chat',
+              directory: '/other',
+              parentID: `old-parent-${index}`,
+              agent: 'build',
             },
           });
         }
@@ -2605,7 +2277,7 @@ describe('SessionStateManager notifications', () => {
       expect(manager.titleFor('ancestor')).toBe('Root chat');
       expect(manager.directoryFor('leaf')).toBe('/repo');
       expect(manager.isPlanSession('ancestor')).toBe(true);
-      manager.handleServerEvent({ type: 'session.deleted', properties: { info: { id: 'leaf' } } });
+      emit(manager, 'session.deleted', { info: { id: 'leaf' } });
       loadCatalog('later');
       expect(manager.directoryFor('ancestor')).toBeUndefined();
       manager.dispose();
@@ -2614,25 +2286,17 @@ describe('SessionStateManager notifications', () => {
 
   it('pins busy and pending session directories during metadata eviction', () => {
     const manager = createManager(() => false);
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'busy-session', directory: '/repo' } },
-    });
+    emit(manager, 'session.updated', { info: { id: 'busy-session', directory: '/repo' } });
     manager.markSessionBusy('busy-session');
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'pending-session', directory: '/repo' } },
-    });
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: { id: 'permission-1', sessionID: 'pending-session', title: 'Use Bash' },
+    emit(manager, 'session.updated', { info: { id: 'pending-session', directory: '/repo' } });
+    emit(manager, 'permission.asked', {
+      id: 'permission-1',
+      sessionID: 'pending-session',
+      title: 'Use Bash',
     });
 
     for (let i = 0; i < 250; i += 1) {
-      manager.handleServerEvent({
-        type: 'session.updated',
-        properties: { info: { id: `other-${i}`, directory: `/other-${i}` } },
-      });
+      emit(manager, 'session.updated', { info: { id: `other-${i}`, directory: `/other-${i}` } });
     }
 
     expect(manager.isSessionInWorkspace('busy-session', '/repo')).toBe(true);
@@ -2642,17 +2306,13 @@ describe('SessionStateManager notifications', () => {
   it('scopes pending session state to the current workspace directory', () => {
     const manager = createManager(() => false);
 
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'session-1', title: 'Workspace A', directory: '/repo-a' } },
+    emit(manager, 'session.updated', {
+      info: { id: 'session-1', title: 'Workspace A', directory: '/repo-a' },
     });
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: {
-        id: 'perm-1',
-        sessionID: 'session-1',
-        title: 'Use Bash',
-      },
+    emit(manager, 'permission.asked', {
+      id: 'perm-1',
+      sessionID: 'session-1',
+      title: 'Use Bash',
     });
 
     expect(manager.isSessionInWorkspace('session-1', '/repo-a///')).toBe(true);
@@ -2661,38 +2321,26 @@ describe('SessionStateManager notifications', () => {
 
   it('aggregates only actionable sibling alert candidates by session tree', () => {
     const manager = createManager(() => false);
-    manager.handleServerEvent({
-      type: 'session.created',
-      properties: { info: { id: 'root', directory: '/repo-b', title: 'Root' } },
+    emit(manager, 'session.created', { info: { id: 'root', directory: '/repo-b', title: 'Root' } });
+    emit(manager, 'session.created', {
+      info: { id: 'child', parentID: 'root', directory: '/repo-b' },
     });
-    manager.handleServerEvent({
-      type: 'session.created',
-      properties: { info: { id: 'child', parentID: 'root', directory: '/repo-b' } },
+    emit(manager, 'question.asked', {
+      id: 'question-1',
+      sessionID: 'child',
+      questions: [{ header: 'Choice', question: 'Choose an option', options: [] }],
     });
-    manager.handleServerEvent({
-      type: 'question.asked',
-      properties: {
-        id: 'question-1',
-        sessionID: 'child',
-        questions: [{ header: 'Choice', question: 'Choose an option', options: [] }],
-      },
+    emit(manager, 'session.error', {
+      sessionID: 'root',
+      error: { name: 'UnknownError', data: { message: 'Failed' } },
     });
-    manager.handleServerEvent({
-      type: 'session.error',
-      properties: {
-        sessionID: 'root',
-        error: { name: 'UnknownError', data: { message: 'Failed' } },
-      },
-    });
-    manager.handleServerEvent({
-      type: 'session.created',
-      properties: { info: { id: 'plan', directory: '/repo-c', title: 'Plan', agent: 'plan' } },
+    emit(manager, 'session.created', {
+      info: { id: 'plan', directory: '/repo-c', title: 'Plan', agent: 'plan' },
     });
     markBusy(manager, 'plan');
     markIdle(manager, 'plan');
-    manager.handleServerEvent({
-      type: 'session.created',
-      properties: { info: { id: 'regular', directory: '/repo-c', title: 'Regular' } },
+    emit(manager, 'session.created', {
+      info: { id: 'regular', directory: '/repo-c', title: 'Regular' },
     });
     markBusy(manager, 'regular');
     markIdle(manager, 'regular');
@@ -2737,32 +2385,26 @@ describe('SessionStateManager notifications', () => {
 
   it('updates a completed sibling event when its agent switches to plan', () => {
     const manager = createManager(() => false);
-    manager.handleServerEvent({
-      type: 'session.created',
-      properties: { info: { id: 'session-1', directory: '/repo-b' } },
-    });
+    emit(manager, 'session.created', { info: { id: 'session-1', directory: '/repo-b' } });
     markBusy(manager, 'session-1');
     markIdle(manager, 'session-1');
 
     expect(manager.getSiblingAlertCandidates()[0]?.kinds).toEqual(['completed']);
 
-    manager.handleServerEvent({
-      type: 'session.next.agent.switched',
-      properties: { sessionID: 'session-1', agent: 'plan' },
-    });
+    emit(manager, 'session.next.agent.switched', { sessionID: 'session-1', agent: 'plan' });
 
     expect(manager.getSiblingAlertCandidates()[0]?.kinds).toEqual(['plan-ready']);
   });
 
   it('alerts for a sibling permission only while it is actionable and pending', () => {
     const manager = createManager(() => false);
-    manager.handleServerEvent({
-      type: 'session.created',
-      properties: { info: { id: 'session-1', directory: '/repo-b', title: 'Permission' } },
+    emit(manager, 'session.created', {
+      info: { id: 'session-1', directory: '/repo-b', title: 'Permission' },
     });
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: { id: 'permission-1', sessionID: 'session-1', permission: 'bash' },
+    emit(manager, 'permission.asked', {
+      id: 'permission-1',
+      sessionID: 'session-1',
+      permission: 'bash',
     });
 
     expect(manager.getSiblingAlertCandidates()).toEqual([]);
@@ -2777,22 +2419,16 @@ describe('SessionStateManager notifications', () => {
       },
     ]);
 
-    manager.handleServerEvent({
-      type: 'permission.replied',
-      properties: { permissionID: 'permission-1', sessionID: 'session-1' },
-    });
+    emit(manager, 'permission.replied', { permissionID: 'permission-1', sessionID: 'session-1' });
     expect(manager.getSiblingAlertCandidates()).toEqual([]);
   });
 
   it('matches UNC workspace identity case-insensitively', () => {
     const manager = createManager(() => false);
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: {
-        info: {
-          id: 'session-unc',
-          directory: '\\\\BuildServer\\Projects\\Varro',
-        },
+    emit(manager, 'session.updated', {
+      info: {
+        id: 'session-unc',
+        directory: '\\\\BuildServer\\Projects\\Varro',
       },
     });
 
@@ -2802,11 +2438,8 @@ describe('SessionStateManager notifications', () => {
   it('treats nested session directories as out of workspace', () => {
     const manager = createManager(() => false);
 
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: {
-        info: { id: 'session-1', title: 'Nested workspace session', directory: '/repo/project-a' },
-      },
+    emit(manager, 'session.updated', {
+      info: { id: 'session-1', title: 'Nested workspace session', directory: '/repo/project-a' },
     });
 
     expect(manager.isSessionInWorkspace('session-1', '/repo')).toBe(false);
@@ -2814,29 +2447,21 @@ describe('SessionStateManager notifications', () => {
   });
 
   it('treats restored blocking requests without a directory as out of workspace', async () => {
-    const manager = new SessionStateManager(
-      {
-        get: vi.fn((key: string) =>
-          key === 'varro.blockingRequests'
-            ? [
-                {
-                  id: 'perm-1',
-                  sessionID: 'session-1',
-                  kind: 'permission',
-                  props: {
-                    id: 'perm-1',
-                    sessionID: 'session-1',
-                    title: 'Use Bash',
-                  },
-                },
-              ]
-            : undefined
-        ),
-        set: vi.fn(() => Promise.resolve()),
-        remove: vi.fn(() => Promise.resolve()),
-      } as never,
-      { onStatusChange: vi.fn() },
-      { shouldShow: () => false }
+    const manager = createQuietManager(
+      fixedWorkspaceState({
+        'varro.blockingRequests': [
+          {
+            id: 'perm-1',
+            sessionID: 'session-1',
+            kind: 'permission',
+            props: {
+              id: 'perm-1',
+              sessionID: 'session-1',
+              title: 'Use Bash',
+            },
+          },
+        ],
+      })
     );
 
     await manager.consumeRecoverySnapshot();
@@ -2847,21 +2472,17 @@ describe('SessionStateManager notifications', () => {
 
   it('replays only current-workspace prompts and clears stale embedded foreign prompts', () => {
     const manager = createManager(() => false);
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'local-session', directory: '/repo' } },
+    emit(manager, 'session.updated', { info: { id: 'local-session', directory: '/repo' } });
+    emit(manager, 'permission.asked', {
+      id: 'local-permission',
+      sessionID: 'local-session',
+      title: 'Local',
     });
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: { id: 'local-permission', sessionID: 'local-session', title: 'Local' },
-    });
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'foreign-session', directory: '/other' } },
-    });
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: { id: 'foreign-permission', sessionID: 'foreign-session', title: 'Foreign' },
+    emit(manager, 'session.updated', { info: { id: 'foreign-session', directory: '/other' } });
+    emit(manager, 'permission.asked', {
+      id: 'foreign-permission',
+      sessionID: 'foreign-session',
+      title: 'Foreign',
     });
     const post = vi.fn();
 
@@ -2919,13 +2540,11 @@ describe('SessionStateManager notifications', () => {
       ['workspace-session', '/workspaces'],
       ['foreign-session', '/repo-a'],
     ] as const) {
-      manager.handleServerEvent({
-        type: 'session.updated',
-        properties: { info: { id: sessionID, directory } },
-      });
-      manager.handleServerEvent({
-        type: 'permission.asked',
-        properties: { id: `${sessionID}-permission`, sessionID, title: sessionID },
+      emit(manager, 'session.updated', { info: { id: sessionID, directory } });
+      emit(manager, 'permission.asked', {
+        id: `${sessionID}-permission`,
+        sessionID,
+        title: sessionID,
       });
     }
     const post = vi.fn();
@@ -2962,35 +2581,23 @@ describe('SessionStateManager notifications', () => {
 
   it('uses workspace scope to avoid replaying ordinary first-root prompts across folders', () => {
     const manager = createManager(() => false);
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'ordinary-session', directory: '/repo-a' } },
-    });
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: {
-        info: {
-          id: 'workspace-session',
-          directory: '/repo-a',
-          metadata: { varro: { workspaceScope: 'workspace', schemaVersion: 1 } },
-        },
+    emit(manager, 'session.updated', { info: { id: 'ordinary-session', directory: '/repo-a' } });
+    emit(manager, 'session.updated', {
+      info: {
+        id: 'workspace-session',
+        directory: '/repo-a',
+        metadata: { varro: { workspaceScope: 'workspace', schemaVersion: 1 } },
       },
     });
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: {
-        id: 'ordinary-permission',
-        sessionID: 'ordinary-session',
-        title: 'Ordinary',
-      },
+    emit(manager, 'permission.asked', {
+      id: 'ordinary-permission',
+      sessionID: 'ordinary-session',
+      title: 'Ordinary',
     });
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: {
-        id: 'workspace-permission',
-        sessionID: 'workspace-session',
-        title: 'Workspace',
-      },
+    emit(manager, 'permission.asked', {
+      id: 'workspace-permission',
+      sessionID: 'workspace-session',
+      title: 'Workspace',
     });
     const post = vi.fn();
 
@@ -3013,14 +2620,11 @@ describe('SessionStateManager notifications', () => {
   it('reads projected top-level workspace scope after session metadata is stripped', () => {
     const manager = createManager(() => false);
 
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: {
-        info: {
-          id: 'workspace-session',
-          directory: '/repo-a',
-          workspaceScope: 'workspace',
-        },
+    emit(manager, 'session.updated', {
+      info: {
+        id: 'workspace-session',
+        directory: '/repo-a',
+        workspaceScope: 'workspace',
       },
     });
 
@@ -3029,9 +2633,10 @@ describe('SessionStateManager notifications', () => {
 
   it('clears an embedded prompt whose session directory is still unknown', () => {
     const manager = createManager(() => false);
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: { id: 'unknown-permission', sessionID: 'unknown-session', title: 'Unknown' },
+    emit(manager, 'permission.asked', {
+      id: 'unknown-permission',
+      sessionID: 'unknown-session',
+      title: 'Unknown',
     });
     const post = vi.fn();
 
@@ -3068,18 +2673,18 @@ describe('SessionStateManager notifications', () => {
     ['clears a catalog prompt whose reply already arrived', false, 1],
   ] as const)('%s on boot replay', (_label, stillPending, replies) => {
     const manager = createManager(() => false);
-    manager.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'worktree-session', directory: '/repo/.worktrees/a' } },
+    emit(manager, 'session.updated', {
+      info: { id: 'worktree-session', directory: '/repo/.worktrees/a' },
     });
-    manager.handleServerEvent({
-      type: 'question.asked',
-      properties: { id: 'worktree-question', sessionID: 'worktree-session', questions: [] },
+    emit(manager, 'question.asked', {
+      id: 'worktree-question',
+      sessionID: 'worktree-session',
+      questions: [],
     });
     if (!stillPending) {
-      manager.handleServerEvent({
-        type: 'question.replied',
-        properties: { requestID: 'worktree-question', sessionID: 'worktree-session' },
+      emit(manager, 'question.replied', {
+        requestID: 'worktree-question',
+        sessionID: 'worktree-session',
       });
     }
     const post = vi.fn();
@@ -3119,18 +2724,11 @@ describe('SessionStateManager.reconcileStaleBusySessions', () => {
     expect(stale).toEqual([]);
   });
 
-  it('does not reconcile on the first server-idle observation (starts grace)', () => {
+  it('starts grace on the first server-idle observation and reconciles once it elapses', () => {
     const manager = createManager();
     markBusy(manager, 's1');
-    const stale = manager.reconcileStaleBusySessions({}, GRACE_MS, 1000);
-    expect(stale).toEqual([]);
+    expect(manager.reconcileStaleBusySessions({}, GRACE_MS, 1000)).toEqual([]);
     expect(manager.busy.has('s1')).toBe(true);
-  });
-
-  it('reconciles after the grace window elapses with sustained server-idle', () => {
-    const manager = createManager();
-    markBusy(manager, 's1');
-    manager.reconcileStaleBusySessions({}, GRACE_MS, 1000);
     const stale = manager.reconcileStaleBusySessions({}, GRACE_MS, 1000 + GRACE_MS);
     expect(stale).toEqual(['s1']);
     expect(manager.busy.has('s1')).toBe(false);
@@ -3177,10 +2775,7 @@ describe('SessionStateManager.reconcileStaleBusySessions', () => {
   it('does not reconcile sessions awaiting input', () => {
     const manager = createManager();
     markBusy(manager, 's1');
-    manager.handleServerEvent({
-      type: 'permission.asked',
-      properties: { id: 'perm-1', sessionID: 's1', title: 'Use Bash' },
-    });
+    emit(manager, 'permission.asked', { id: 'perm-1', sessionID: 's1', title: 'Use Bash' });
     const stale = manager.reconcileStaleBusySessions({}, GRACE_MS, 1000 + GRACE_MS + 1);
     expect(stale).toEqual([]);
   });

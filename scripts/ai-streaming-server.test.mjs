@@ -219,6 +219,8 @@ test('native v2 capture detaches fork metadata and exposes only delivered parall
 
 test('session updates detach fork ancestry without accepting foreign nested event routing', async (t) => {
   const input = fixture();
+  // Pacing is irrelevant to routing; skip the fixture's 200 ms of scheduled gaps.
+  for (const entry of input.timeline) entry.delayMs = 0;
   const session = {
     ...input.capture.session,
     fork: { sessionID: 'parent', messageID: 'fork-point' },

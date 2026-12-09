@@ -43,6 +43,26 @@ function availableLimit(
   };
 }
 
+function win(
+  id: string,
+  label: string,
+  unit: ProviderLimitWindow['unit'],
+  remaining: number,
+  limit: number | null,
+  extra: { resetAt?: number; percent?: number } = {}
+): ProviderLimitWindow {
+  const window: ProviderLimitWindow = {
+    id,
+    label,
+    unit,
+    remaining,
+    limit,
+    resetAt: extra.resetAt ?? null,
+  };
+  if (extra.percent !== undefined) window.percent = extra.percent;
+  return window;
+}
+
 describe('format helpers', () => {
   it.each(['zai', 'zai-coding-plan'])(
     'hides %s failure badges while preserving diagnostic details',
@@ -84,16 +104,7 @@ describe('format helpers', () => {
 
   it('labels retained quotas stale and removes expired quota values', () => {
     const limit: ProviderLimitStatus = {
-      ...availableLimit([
-        {
-          id: 'five_hour',
-          label: '5-Hour Limit',
-          unit: 'unknown',
-          remaining: 75,
-          limit: 100,
-          resetAt: null,
-        },
-      ]),
+      ...availableLimit([win('five_hour', '5-Hour Limit', 'unknown', 75, 100)]),
       providerID: 'zai',
       checkedAt: Date.now(),
       stale: true,
@@ -184,16 +195,7 @@ describe('format helpers', () => {
   });
 
   it('omits routine polling metadata from available limit tooltips', () => {
-    const limit = availableLimit([
-      {
-        id: 'requests',
-        label: 'Requests',
-        unit: 'requests',
-        remaining: 70,
-        limit: 100,
-        resetAt: null,
-      },
-    ]);
+    const limit = availableLimit([win('requests', 'Requests', 'requests', 70, 100)]);
     expect(formatProviderLimitTitle({ ...limit, note: 'Polled provider quota endpoint' })).toBe(
       'Requests: 30% used'
     );
@@ -201,22 +203,8 @@ describe('format helpers', () => {
 
   it('selects the most constrained provider limit window', () => {
     const limit = availableLimit([
-      {
-        id: 'requests',
-        label: 'Requests',
-        unit: 'requests',
-        remaining: 40,
-        limit: 100,
-        resetAt: 60_000,
-      },
-      {
-        id: 'tokens',
-        label: 'Tokens',
-        unit: 'tokens',
-        remaining: 12_000,
-        limit: 20_000,
-        resetAt: 90_000,
-      },
+      win('requests', 'Requests', 'requests', 40, 100, { resetAt: 60_000 }),
+      win('tokens', 'Tokens', 'tokens', 12_000, 20_000, { resetAt: 90_000 }),
     ]);
 
     expect(getPrimaryProviderLimitWindow(limit)).toEqual(limit.windows[0]);
@@ -239,14 +227,7 @@ describe('format helpers', () => {
   it('breaks tied provider windows by priority', () => {
     const limit = availableLimit([
       { id: 'tokens', label: 'Tokens', unit: 'tokens', remaining: 10, limit: 20, resetAt: null },
-      {
-        id: 'messages',
-        label: 'Messages',
-        unit: 'messages',
-        remaining: 5,
-        limit: 10,
-        resetAt: null,
-      },
+      win('messages', 'Messages', 'messages', 5, 10),
       { id: 'credits', label: 'Credits', unit: 'credits', remaining: 3, limit: 6, resetAt: null },
     ]);
 
@@ -264,14 +245,7 @@ describe('format helpers', () => {
 
   it('formats compact provider limit badges and tooltips', () => {
     const limit = availableLimit([
-      {
-        id: 'requests',
-        label: 'Requests',
-        unit: 'requests',
-        remaining: 12,
-        limit: 50,
-        resetAt: 120_000,
-      },
+      win('requests', 'Requests', 'requests', 12, 50, { resetAt: 120_000 }),
     ]);
 
     expect(formatProviderLimitCompactPrefix(limit)).toBe('D');
@@ -314,14 +288,7 @@ describe('format helpers', () => {
 
   it('keeps a compact badge for a single unprefixed window', () => {
     const limit = availableLimit([
-      {
-        id: 'messages',
-        label: 'Messages',
-        unit: 'messages',
-        remaining: 0,
-        limit: 40,
-        resetAt: 120_000,
-      },
+      win('messages', 'Messages', 'messages', 0, 40, { resetAt: 120_000 }),
     ]);
 
     expect(formatProviderLimitCompactPrefix(limit)).toBe('');
@@ -331,42 +298,10 @@ describe('format helpers', () => {
 
   it('omits 5h, W, and M prefixes in compact provider limit badge groups', () => {
     const limit = availableLimit([
-      {
-        id: 'month',
-        label: 'Monthly',
-        unit: 'requests',
-        remaining: 40,
-        limit: 100,
-        resetAt: null,
-        percent: 60,
-      },
-      {
-        id: 'five_hour',
-        label: '5-hour',
-        unit: 'requests',
-        remaining: 0,
-        limit: 100,
-        resetAt: null,
-        percent: 100,
-      },
-      {
-        id: 'week',
-        label: 'Weekly',
-        unit: 'requests',
-        remaining: 12,
-        limit: 100,
-        resetAt: null,
-        percent: 88,
-      },
-      {
-        id: 'day',
-        label: 'Daily',
-        unit: 'requests',
-        remaining: 8,
-        limit: 100,
-        resetAt: null,
-        percent: 92,
-      },
+      win('month', 'Monthly', 'requests', 40, 100, { percent: 60 }),
+      win('five_hour', '5-hour', 'requests', 0, 100, { percent: 100 }),
+      win('week', 'Weekly', 'requests', 12, 100, { percent: 88 }),
+      win('day', 'Daily', 'requests', 8, 100, { percent: 92 }),
     ]);
 
     expect(getProviderLimitCompactBadges(limit)).toEqual([
@@ -378,33 +313,9 @@ describe('format helpers', () => {
 
   it('keeps a non-period MCP quota out of compact period badges', () => {
     const limit = availableLimit([
-      {
-        id: 'five_hour',
-        label: '5 Hours Quota',
-        unit: 'unknown',
-        remaining: 87,
-        limit: null,
-        resetAt: null,
-        percent: 13,
-      },
-      {
-        id: 'weekly',
-        label: 'Weekly Quota',
-        unit: 'unknown',
-        remaining: 98,
-        limit: null,
-        resetAt: null,
-        percent: 2,
-      },
-      {
-        id: 'mcp',
-        label: 'MCP Quota',
-        unit: 'unknown',
-        remaining: 1_000,
-        limit: 1_000,
-        resetAt: null,
-        percent: 0,
-      },
+      win('five_hour', '5 Hours Quota', 'unknown', 87, null, { percent: 13 }),
+      win('weekly', 'Weekly Quota', 'unknown', 98, null, { percent: 2 }),
+      win('mcp', 'MCP Quota', 'unknown', 1_000, 1_000, { percent: 0 }),
     ]);
 
     expect(getProviderLimitCompactBadges(limit)).toEqual([
@@ -468,24 +379,8 @@ describe('format helpers', () => {
 
   it('orders Ollama Cloud session before weekly and includes both compact badges', () => {
     const limit = availableLimit([
-      {
-        id: 'weekly',
-        label: 'Weekly (7d)',
-        unit: 'unknown',
-        remaining: 97,
-        limit: 100,
-        resetAt: null,
-        percent: 3,
-      },
-      {
-        id: 'five_hour',
-        label: 'Session (5h)',
-        unit: 'unknown',
-        remaining: 95,
-        limit: 100,
-        resetAt: null,
-        percent: 5,
-      },
+      win('weekly', 'Weekly (7d)', 'unknown', 97, 100, { percent: 3 }),
+      win('five_hour', 'Session (5h)', 'unknown', 95, 100, { percent: 5 }),
     ]);
 
     expect(getOrderedProviderLimitWindows(limit).map((window) => window.id)).toEqual([
@@ -500,24 +395,10 @@ describe('format helpers', () => {
 
   it('treats the Claude Code current session as the first 5h window', () => {
     const limit = availableLimit([
-      {
-        id: 'current-week-all-models',
-        label: 'Current week (all models)',
-        unit: 'unknown',
-        remaining: 98,
-        limit: 100,
-        resetAt: null,
+      win('current-week-all-models', 'Current week (all models)', 'unknown', 98, 100, {
         percent: 2,
-      },
-      {
-        id: 'current-session',
-        label: 'Current session',
-        unit: 'unknown',
-        remaining: 100,
-        limit: 100,
-        resetAt: null,
-        percent: 0,
-      },
+      }),
+      win('current-session', 'Current session', 'unknown', 100, 100, { percent: 0 }),
     ]);
 
     expect(getOrderedProviderLimitWindows(limit).map((window) => window.id)).toEqual([
@@ -533,76 +414,28 @@ describe('format helpers', () => {
   it('derives period prefixes for weekly and monthly windows', () => {
     expect(
       formatProviderLimitCompactPrefix(
-        availableLimit([
-          {
-            id: 'seven_day',
-            label: 'Weekly All-Model',
-            unit: 'requests',
-            remaining: 68,
-            limit: 100,
-            resetAt: null,
-          },
-        ])
+        availableLimit([win('seven_day', 'Weekly All-Model', 'requests', 68, 100)])
       )
     ).toBe('W');
 
     expect(
       formatProviderLimitCompactPrefix(
-        availableLimit([
-          {
-            id: 'monthly_limit',
-            label: 'Monthly Limit',
-            unit: 'credits',
-            remaining: 40,
-            limit: 100,
-            resetAt: null,
-          },
-        ])
+        availableLimit([win('monthly_limit', 'Monthly Limit', 'credits', 40, 100)])
       )
     ).toBe('M');
 
     expect(
       formatProviderLimitCompactPrefix(
-        availableLimit([
-          {
-            id: 'five_hour',
-            label: '5-Hour Limit',
-            unit: 'requests',
-            remaining: 60,
-            limit: 100,
-            resetAt: null,
-          },
-        ])
+        availableLimit([win('five_hour', '5-Hour Limit', 'requests', 60, 100)])
       )
     ).toBe('5h');
   });
 
   it('resolves the selected window and overrides when another has lower remaining', () => {
     const limit = availableLimit([
-      {
-        id: 'five_hour',
-        label: '5-Hour Limit',
-        unit: 'requests',
-        remaining: 80,
-        limit: 100,
-        resetAt: null,
-      },
-      {
-        id: 'seven_day',
-        label: 'Weekly All-Model',
-        unit: 'requests',
-        remaining: 60,
-        limit: 100,
-        resetAt: null,
-      },
-      {
-        id: 'monthly_limit',
-        label: 'Monthly Limit',
-        unit: 'requests',
-        remaining: 90,
-        limit: 100,
-        resetAt: null,
-      },
+      win('five_hour', '5-Hour Limit', 'requests', 80, 100),
+      win('seven_day', 'Weekly All-Model', 'requests', 60, 100),
+      win('monthly_limit', 'Monthly Limit', 'requests', 90, 100),
     ]);
 
     // Selection respected when no smaller-remaining window exists.
@@ -620,30 +453,9 @@ describe('format helpers', () => {
 
   it('orders provider limit windows by narrowest period first', () => {
     const limit = availableLimit([
-      {
-        id: 'monthly_limit',
-        label: 'Monthly Limit',
-        unit: 'requests',
-        remaining: 1,
-        limit: 100,
-        resetAt: null,
-      },
-      {
-        id: 'seven_day',
-        label: 'Weekly All-Model',
-        unit: 'requests',
-        remaining: 1,
-        limit: 100,
-        resetAt: null,
-      },
-      {
-        id: 'five_hour',
-        label: '5-Hour Limit',
-        unit: 'requests',
-        remaining: 80,
-        limit: 100,
-        resetAt: null,
-      },
+      win('monthly_limit', 'Monthly Limit', 'requests', 1, 100),
+      win('seven_day', 'Weekly All-Model', 'requests', 1, 100),
+      win('five_hour', '5-Hour Limit', 'requests', 80, 100),
     ]);
 
     expect(getOrderedProviderLimitWindows(limit).map((window) => window.id)).toEqual([
@@ -655,38 +467,10 @@ describe('format helpers', () => {
 
   it('orders Spark provider limit windows after matching general windows', () => {
     const limit = availableLimit([
-      {
-        id: 'spark_five_hour',
-        label: '5-Hour Limit (Spark)',
-        unit: 'requests',
-        remaining: 5,
-        limit: 100,
-        resetAt: null,
-      },
-      {
-        id: 'five_hour',
-        label: '5-Hour Limit',
-        unit: 'requests',
-        remaining: 98,
-        limit: 100,
-        resetAt: null,
-      },
-      {
-        id: 'spark_seven_day',
-        label: 'Weekly Limit (Spark)',
-        unit: 'requests',
-        remaining: 2,
-        limit: 100,
-        resetAt: null,
-      },
-      {
-        id: 'seven_day',
-        label: 'Weekly All-Model',
-        unit: 'requests',
-        remaining: 92,
-        limit: 100,
-        resetAt: null,
-      },
+      win('spark_five_hour', '5-Hour Limit (Spark)', 'requests', 5, 100),
+      win('five_hour', '5-Hour Limit', 'requests', 98, 100),
+      win('spark_seven_day', 'Weekly Limit (Spark)', 'requests', 2, 100),
+      win('seven_day', 'Weekly All-Model', 'requests', 92, 100),
     ]);
 
     expect(getOrderedProviderLimitWindows(limit).map((window) => window.id)).toEqual([
@@ -699,80 +483,27 @@ describe('format helpers', () => {
 
   it('formats compact provider badges as remaining percent across units', () => {
     expect(
-      formatProviderLimitCompact(
-        availableLimit([
-          {
-            id: 'tokens',
-            label: 'Tokens',
-            unit: 'tokens',
-            remaining: 1_200,
-            limit: 2_000,
-            resetAt: null,
-          },
-        ])
-      )
+      formatProviderLimitCompact(availableLimit([win('tokens', 'Tokens', 'tokens', 1_200, 2_000)]))
     ).toBe('60%');
 
     expect(
-      formatProviderLimitCompact(
-        availableLimit([
-          {
-            id: 'messages',
-            label: 'Messages',
-            unit: 'messages',
-            remaining: 9.4,
-            limit: 10,
-            resetAt: null,
-          },
-        ])
-      )
+      formatProviderLimitCompact(availableLimit([win('messages', 'Messages', 'messages', 9.4, 10)]))
     ).toBe('94%');
 
-    expect(
-      formatProviderLimitCompact(
-        availableLimit([
-          {
-            id: 'usd',
-            label: 'USD',
-            unit: 'usd',
-            remaining: 12.5,
-            limit: 40,
-            resetAt: null,
-          },
-        ])
-      )
-    ).toBe('31%');
+    expect(formatProviderLimitCompact(availableLimit([win('usd', 'USD', 'usd', 12.5, 40)]))).toBe(
+      '31%'
+    );
   });
 
   it('falls back to remaining count when no ratio is computable', () => {
     expect(
       formatProviderLimitCompact(
-        availableLimit([
-          {
-            id: 'credits',
-            label: 'Credits',
-            unit: 'credits',
-            remaining: 12_000_000,
-            limit: null,
-            resetAt: null,
-          },
-        ])
+        availableLimit([win('credits', 'Credits', 'credits', 12_000_000, null)])
       )
     ).toBe('12M cr');
 
     expect(
-      formatProviderLimitCompact(
-        availableLimit([
-          {
-            id: 'custom',
-            label: 'Custom',
-            unit: 'unknown',
-            remaining: 0.5,
-            limit: null,
-            resetAt: null,
-          },
-        ])
-      )
+      formatProviderLimitCompact(availableLimit([win('custom', 'Custom', 'unknown', 0.5, null)]))
     ).toBe('0.5 left');
 
     expect(formatProviderLimitCompact(null)).toBe('');
@@ -785,16 +516,7 @@ describe('format helpers', () => {
         status: 'available',
         source: 'provider',
         checkedAt: 0,
-        windows: [
-          {
-            id: 'requests',
-            label: 'Requests',
-            unit: 'requests',
-            remaining: 20,
-            limit: 100,
-            resetAt: null,
-          },
-        ],
+        windows: [win('requests', 'Requests', 'requests', 20, 100)],
       })
     ).toBe('warning');
 
@@ -804,16 +526,7 @@ describe('format helpers', () => {
         status: 'available',
         source: 'provider',
         checkedAt: 0,
-        windows: [
-          {
-            id: 'requests',
-            label: 'Requests',
-            unit: 'requests',
-            remaining: 5,
-            limit: 100,
-            resetAt: null,
-          },
-        ],
+        windows: [win('requests', 'Requests', 'requests', 5, 100)],
       })
     ).toBe('error');
 
@@ -823,16 +536,7 @@ describe('format helpers', () => {
         status: 'available',
         source: 'provider',
         checkedAt: 0,
-        windows: [
-          {
-            id: 'messages',
-            label: 'Messages',
-            unit: 'messages',
-            remaining: 0,
-            limit: null,
-            resetAt: null,
-          },
-        ],
+        windows: [win('messages', 'Messages', 'messages', 0, null)],
       })
     ).toBe('error');
 
@@ -842,17 +546,7 @@ describe('format helpers', () => {
         status: 'available',
         source: 'provider',
         checkedAt: 0,
-        windows: [
-          {
-            id: 'monthly-spend',
-            label: 'Monthly Spend',
-            unit: 'usd',
-            remaining: 8,
-            limit: null,
-            resetAt: null,
-            percent: 92,
-          },
-        ],
+        windows: [win('monthly-spend', 'Monthly Spend', 'usd', 8, null, { percent: 92 })],
       })
     ).toBe('error');
   });
@@ -860,46 +554,13 @@ describe('format helpers', () => {
   it('uses a default tone when there is no meaningful limit ratio', () => {
     expect(getProviderLimitTone(null)).toBe('default');
     expect(
-      getProviderLimitTone(
-        availableLimit([
-          {
-            id: 'requests',
-            label: 'Requests',
-            unit: 'requests',
-            remaining: 80,
-            limit: 100,
-            resetAt: null,
-          },
-        ])
-      )
+      getProviderLimitTone(availableLimit([win('requests', 'Requests', 'requests', 80, 100)]))
     ).toBe('default');
     expect(
-      getProviderLimitTone(
-        availableLimit([
-          {
-            id: 'requests',
-            label: 'Requests',
-            unit: 'requests',
-            remaining: 80,
-            limit: null,
-            resetAt: null,
-          },
-        ])
-      )
+      getProviderLimitTone(availableLimit([win('requests', 'Requests', 'requests', 80, null)]))
     ).toBe('default');
     expect(
-      getProviderLimitTone(
-        availableLimit([
-          {
-            id: 'requests',
-            label: 'Requests',
-            unit: 'requests',
-            remaining: 80,
-            limit: 0,
-            resetAt: null,
-          },
-        ])
-      )
+      getProviderLimitTone(availableLimit([win('requests', 'Requests', 'requests', 80, 0)]))
     ).toBe('default');
   });
 
@@ -916,38 +577,10 @@ describe('format helpers', () => {
     ).toBe('Rate limits unavailable');
 
     const limit = availableLimit([
-      {
-        id: 'subsec',
-        label: 'Subsec Quota',
-        unit: 'requests',
-        remaining: 1,
-        limit: 10,
-        resetAt: 500,
-      },
-      {
-        id: 'seconds',
-        label: 'Seconds',
-        unit: 'requests',
-        remaining: 2,
-        limit: null,
-        resetAt: 20_000,
-      },
-      {
-        id: 'hours',
-        label: 'Hours',
-        unit: 'requests',
-        remaining: 3,
-        limit: 3_000,
-        resetAt: 3_600_000,
-      },
-      {
-        id: 'days',
-        label: 'Days',
-        unit: 'requests',
-        remaining: 4,
-        limit: 40,
-        resetAt: 72 * 3_600_000,
-      },
+      win('subsec', 'Subsec Quota', 'requests', 1, 10, { resetAt: 500 }),
+      win('seconds', 'Seconds', 'requests', 2, null, { resetAt: 20_000 }),
+      win('hours', 'Hours', 'requests', 3, 3_000, { resetAt: 3_600_000 }),
+      win('days', 'Days', 'requests', 4, 40, { resetAt: 72 * 3_600_000 }),
     ]);
 
     expect(formatProviderLimitTitle(limit, 0)).toBe(
@@ -957,24 +590,8 @@ describe('format helpers', () => {
 
   it('uses explicit percent metadata when ranking and formatting provider limits', () => {
     const limit = availableLimit([
-      {
-        id: 'requests',
-        label: 'Requests',
-        unit: 'requests',
-        remaining: 80,
-        limit: null,
-        resetAt: null,
-        percent: 20,
-      },
-      {
-        id: 'monthly-spend',
-        label: 'Monthly Spend',
-        unit: 'usd',
-        remaining: 12.5,
-        limit: 40,
-        resetAt: 60_000,
-        percent: 68.75,
-      },
+      win('requests', 'Requests', 'requests', 80, null, { percent: 20 }),
+      win('monthly-spend', 'Monthly Spend', 'usd', 12.5, 40, { resetAt: 60_000, percent: 68.75 }),
     ]);
 
     expect(getPrimaryProviderLimitWindow(limit)).toEqual(limit.windows[1]);
@@ -985,22 +602,8 @@ describe('format helpers', () => {
 
   it('detects when any provider-limit window crosses the remaining threshold', () => {
     const limit = availableLimit([
-      {
-        id: 'five_hour',
-        label: '5-Hour Limit',
-        unit: 'requests',
-        remaining: 45,
-        limit: 100,
-        resetAt: null,
-      },
-      {
-        id: 'month',
-        label: 'Monthly Limit',
-        unit: 'requests',
-        remaining: 20,
-        limit: 100,
-        resetAt: null,
-      },
+      win('five_hour', '5-Hour Limit', 'requests', 45, 100),
+      win('month', 'Monthly Limit', 'requests', 20, 100),
     ]);
 
     expect(hasProviderLimitWindowWithinThreshold(limit, 40)).toBe(true);
@@ -1009,31 +612,13 @@ describe('format helpers', () => {
   });
 
   it('detects exhausted provider-limit windows without percentage metadata', () => {
-    const limit = availableLimit([
-      {
-        id: 'requests',
-        label: 'Requests',
-        unit: 'requests',
-        remaining: 0,
-        limit: null,
-        resetAt: null,
-      },
-    ]);
+    const limit = availableLimit([win('requests', 'Requests', 'requests', 0, null)]);
 
     expect(hasProviderLimitWindowWithinThreshold(limit, 40)).toBe(true);
   });
 
   it('treats a 100 percent threshold as show any available limit', () => {
-    const limit = availableLimit([
-      {
-        id: 'requests',
-        label: 'Requests',
-        unit: 'requests',
-        remaining: 7,
-        limit: null,
-        resetAt: null,
-      },
-    ]);
+    const limit = availableLimit([win('requests', 'Requests', 'requests', 7, null)]);
 
     expect(hasProviderLimitWindowWithinThreshold(limit, 100)).toBe(true);
   });

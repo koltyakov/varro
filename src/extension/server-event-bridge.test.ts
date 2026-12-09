@@ -223,8 +223,14 @@ function useParsedEvents() {
 describe('ServerEventBridge', () => {
   it('creates separate left attention and right OpenCode status items', () => {
     const { bridge } = createMocks();
+    const created = (id: string) => {
+      const index = mocks.createStatusBarItem.mock.calls.findLastIndex(([item]) => item === id);
+      return mocks.createStatusBarItem.mock.results[index]!.value;
+    };
     expect(mocks.createStatusBarItem).toHaveBeenCalledWith('varro.session-status', 1, 1000);
     expect(mocks.createStatusBarItem).toHaveBeenCalledWith('varro.opencode-version', 2, 1000);
+    expect(bridge.getStatusBarItem()).toBe(created('varro.session-status'));
+    expect(bridge.getOpenCodeStatusBarItem()).toBe(created('varro.opencode-version'));
     expect(bridge.getStatusBarItem()).toMatchObject({
       name: 'Varro Attention',
       command: 'varro.chat.statusBarClick',
@@ -238,22 +244,6 @@ describe('ServerEventBridge', () => {
   it('returns default status { state: "stopped" }', () => {
     const { bridge } = createMocks();
     expect(bridge.getStatus()).toEqual({ state: 'stopped' });
-  });
-
-  it('getStatusBarItem returns the created item', () => {
-    const { bridge } = createMocks();
-    const item = bridge.getStatusBarItem();
-    const lastResult = mocks.createStatusBarItem.mock.results.at(-1)!.value;
-    expect(item).toBe(lastResult);
-  });
-
-  it('returns the right-aligned OpenCode item separately', () => {
-    const { bridge } = createMocks();
-    const item = bridge.getOpenCodeStatusBarItem();
-    const openCodeCallIndex = mocks.createStatusBarItem.mock.calls.findLastIndex(
-      ([id]) => id === 'varro.opencode-version'
-    );
-    expect(item).toBe(mocks.createStatusBarItem.mock.results[openCodeCallIndex]!.value);
   });
 
   it('attach registers server handlers and calls updateStatusBarItem', () => {
@@ -274,12 +264,15 @@ describe('ServerEventBridge', () => {
     expect(updateStatusBarItem).toHaveBeenCalledOnce();
   });
 
-  it('status handler updates status and posts server/status', () => {
+  it.each([
+    ['running', RUNNING_STATUS],
+    ['error', ERROR_STATUS],
+  ])('status handler stores a %s status and posts server/status', (_state, status) => {
     const { bridge, handlers, post } = createMocks();
     bridge.attach();
-    handlers.status!(RUNNING_STATUS);
-    expect(bridge.getStatus()).toBe(RUNNING_STATUS);
-    expect(post).toHaveBeenCalledWith({ type: 'server/status', payload: RUNNING_STATUS });
+    handlers.status!(status);
+    expect(bridge.getStatus()).toBe(status);
+    expect(post).toHaveBeenCalledWith({ type: 'server/status', payload: status });
   });
 
   it('status handler clears provider limit cache when shouldClearCache returns true', () => {
@@ -312,16 +305,23 @@ describe('ServerEventBridge', () => {
     );
   });
 
-  it('event handler posts parsed event and calls handleServerEvent', () => {
-    const { bridge, handlers, post, sessionState } = createMocks();
-    const parsed = { type: 'session.created' as const };
-    mocks.parseServerEvent.mockReturnValue(parsed);
-    mocks.getSessionIdsForEvent.mockReturnValue([]);
-    bridge.attach();
-    handlers.event!({ type: 'session.created' });
-    expect(sessionState.handleServerEvent).toHaveBeenCalledWith(parsed);
-    expect(post).toHaveBeenCalledWith({ type: 'server/event', payload: parsed });
-  });
+  // Each row keeps the raw value its original test handed to the mocked parser.
+  it.each([
+    ['session.created', { type: 'session.created' }],
+    ['mcp.tools.changed', {}],
+  ] as const)(
+    'event handler posts and handles a parsed %s event without session IDs',
+    (type, raw) => {
+      const { bridge, handlers, post, sessionState } = createMocks();
+      const parsed = { type };
+      mocks.parseServerEvent.mockReturnValue(parsed);
+      mocks.getSessionIdsForEvent.mockReturnValue([]);
+      bridge.attach();
+      handlers.event!(raw);
+      expect(sessionState.handleServerEvent).toHaveBeenCalledWith(parsed);
+      expect(post).toHaveBeenCalledWith({ type: 'server/event', payload: parsed });
+    }
+  );
 
   it('clears provider limit caches when a plugin is added', () => {
     const { bridge, handlers, providerLimitService } = createMocks();
@@ -1156,16 +1156,6 @@ describe('ServerEventBridge', () => {
     expect(post).toHaveBeenCalledWith({ type: 'server/event', payload: parsed });
   });
 
-  it('event handler does not suppress when event has no session IDs', () => {
-    const { bridge, handlers, sessionState } = createMocks();
-    const parsed = { type: 'mcp.tools.changed' as const };
-    mocks.parseServerEvent.mockReturnValue(parsed);
-    mocks.getSessionIdsForEvent.mockReturnValue([]);
-    bridge.attach();
-    handlers.event!({});
-    expect(sessionState.handleServerEvent).toHaveBeenCalledWith(parsed);
-  });
-
   it('dispose persists session state', async () => {
     const { bridge, sessionState } = createMocks();
     bridge.attach();
@@ -1221,11 +1211,11 @@ describe('ServerEventBridge', () => {
   });
 
   it('dispose unregisters both server handlers', async () => {
-    const { bridge, server } = createMocks();
+    const { bridge, server, handlers } = createMocks();
     bridge.attach();
     await bridge.dispose();
-    expect(server.off).toHaveBeenCalledWith('status', expect.any(Function));
-    expect(server.off).toHaveBeenCalledWith('event', expect.any(Function));
+    expect(server.off).toHaveBeenCalledWith('status', handlers.status);
+    expect(server.off).toHaveBeenCalledWith('event', handlers.event);
   });
 
   it('dispose disposes the status bar item', async () => {
@@ -1236,25 +1226,6 @@ describe('ServerEventBridge', () => {
     await bridge.dispose();
     expect(attentionItem.dispose).toHaveBeenCalled();
     expect(openCodeItem.dispose).toHaveBeenCalled();
-  });
-
-  it('dispose clears handler references', async () => {
-    const { bridge, server } = createMocks();
-    bridge.attach();
-    await bridge.dispose();
-    const offCalls = server.off.mock.calls;
-    const statusHandler = offCalls.find((c: unknown[]) => (c as string[])[0] === 'status')?.[1];
-    const eventHandler = offCalls.find((c: unknown[]) => (c as string[])[0] === 'event')?.[1];
-    expect(statusHandler).toBeDefined();
-    expect(eventHandler).toBeDefined();
-  });
-
-  it('status handler works with error status', () => {
-    const { bridge, handlers, post } = createMocks();
-    bridge.attach();
-    handlers.status!(ERROR_STATUS);
-    expect(bridge.getStatus()).toBe(ERROR_STATUS);
-    expect(post).toHaveBeenCalledWith({ type: 'server/status', payload: ERROR_STATUS });
   });
 
   it('event handler handles event with multiple session IDs where some are hidden', () => {

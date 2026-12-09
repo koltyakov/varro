@@ -59,11 +59,8 @@ describe('StreamingPresentation', () => {
     vi.useFakeTimers();
     flushSolid();
     exits.clear();
-    flushSolid();
     beforeGroup.mockClear();
-    flushSolid();
     beforeLastExit.mockClear();
-    flushSolid();
     queue = new StreamingPresentation({
       beforeExit: vi.fn(),
       beforeGroup,
@@ -810,11 +807,7 @@ describe('StreamingPresentation', () => {
     flushSolid();
     update([activity('one', true), text('Waiting for approval.')]);
     flushSolid();
-    queue.update({
-      scope: 'session',
-      turn: 'turn',
-      items: [activity('one', true), text('Waiting for approval.')],
-      live: true,
+    update([activity('one', true), text('Waiting for approval.')], {
       immediate: true,
       keepRunningVisible: true,
     });

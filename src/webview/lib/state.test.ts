@@ -127,6 +127,21 @@ function pendingToolPart(id: string): ToolPart {
   };
 }
 
+/** An `external_directory` permission for `/tmp/*`, in the field order OpenCode sends. */
+function tmpPermission(id: string, created: number, call = 1): Permission {
+  return {
+    id,
+    type: 'external_directory',
+    pattern: '/tmp/*',
+    sessionID: 'session-1',
+    messageID: `message-${call}`,
+    callID: `call-${call}`,
+    title: 'external_directory /tmp/*',
+    metadata: { filepath: '/tmp/file-a', parentDir: '/tmp' },
+    time: { created },
+  };
+}
+
 function nextFrame() {
   return new Promise<void>((resolve) => {
     requestAnimationFrame(() => resolve());
@@ -814,30 +829,7 @@ describe('permission deduping', () => {
   });
 
   it('groups identical permissions into one visible prompt', () => {
-    const permissions: Permission[] = [
-      {
-        id: 'perm-1',
-        type: 'external_directory',
-        pattern: '/tmp/*',
-        sessionID: 'session-1',
-        messageID: 'message-1',
-        callID: 'call-1',
-        title: 'external_directory /tmp/*',
-        metadata: { filepath: '/tmp/file-a', parentDir: '/tmp' },
-        time: { created: 2 },
-      },
-      {
-        id: 'perm-2',
-        type: 'external_directory',
-        pattern: '/tmp/*',
-        sessionID: 'session-1',
-        messageID: 'message-1',
-        callID: 'call-1',
-        title: 'external_directory /tmp/*',
-        metadata: { filepath: '/tmp/file-a', parentDir: '/tmp' },
-        time: { created: 1 },
-      },
-    ];
+    const permissions: Permission[] = [tmpPermission('perm-1', 2), tmpPermission('perm-2', 1)];
 
     expect(groupPermissions(permissions)).toEqual([
       expect.objectContaining({
@@ -852,30 +844,7 @@ describe('permission deduping', () => {
   });
 
   it('groups identical permissions across different tool calls while both are pending', () => {
-    const permissions: Permission[] = [
-      {
-        id: 'perm-1',
-        type: 'external_directory',
-        pattern: '/tmp/*',
-        sessionID: 'session-1',
-        messageID: 'message-1',
-        callID: 'call-1',
-        title: 'external_directory /tmp/*',
-        metadata: { filepath: '/tmp/file-a', parentDir: '/tmp' },
-        time: { created: 1 },
-      },
-      {
-        id: 'perm-2',
-        type: 'external_directory',
-        pattern: '/tmp/*',
-        sessionID: 'session-1',
-        messageID: 'message-2',
-        callID: 'call-2',
-        title: 'external_directory /tmp/*',
-        metadata: { filepath: '/tmp/file-a', parentDir: '/tmp' },
-        time: { created: 1.4 },
-      },
-    ];
+    const permissions: Permission[] = [tmpPermission('perm-1', 1), tmpPermission('perm-2', 1.4, 2)];
 
     expect(groupPermissions(permissions)).toEqual([
       expect.objectContaining({
@@ -890,30 +859,7 @@ describe('permission deduping', () => {
   });
 
   it('groups identical permissions that arrive later while the earlier one is still pending', () => {
-    const permissions: Permission[] = [
-      {
-        id: 'perm-1',
-        type: 'external_directory',
-        pattern: '/tmp/*',
-        sessionID: 'session-1',
-        messageID: 'message-1',
-        callID: 'call-1',
-        title: 'external_directory /tmp/*',
-        metadata: { filepath: '/tmp/file-a', parentDir: '/tmp' },
-        time: { created: 1 },
-      },
-      {
-        id: 'perm-2',
-        type: 'external_directory',
-        pattern: '/tmp/*',
-        sessionID: 'session-1',
-        messageID: 'message-2',
-        callID: 'call-2',
-        title: 'external_directory /tmp/*',
-        metadata: { filepath: '/tmp/file-a', parentDir: '/tmp' },
-        time: { created: 3 },
-      },
-    ];
+    const permissions: Permission[] = [tmpPermission('perm-1', 1), tmpPermission('perm-2', 3, 2)];
 
     expect(groupPermissions(permissions)).toEqual([
       expect.objectContaining({
@@ -928,17 +874,7 @@ describe('permission deduping', () => {
   });
 
   it('keeps distinct permission payloads separate', () => {
-    const first: Permission = {
-      id: 'perm-1',
-      type: 'external_directory',
-      pattern: '/tmp/*',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      callID: 'call-1',
-      title: 'external_directory /tmp/*',
-      metadata: { filepath: '/tmp/file-a', parentDir: '/tmp' },
-      time: { created: 1 },
-    };
+    const first: Permission = tmpPermission('perm-1', 1);
     const second: Permission = {
       ...first,
       id: 'perm-2',
@@ -950,29 +886,9 @@ describe('permission deduping', () => {
   });
 
   it('dedupes identical permissions added live', () => {
-    addPermission({
-      id: 'perm-1',
-      type: 'external_directory',
-      pattern: '/tmp/*',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      callID: 'call-1',
-      title: 'external_directory /tmp/*',
-      metadata: { filepath: '/tmp/file-a', parentDir: '/tmp' },
-      time: { created: 2 },
-    });
+    addPermission(tmpPermission('perm-1', 2));
     flushSolid();
-    addPermission({
-      id: 'perm-2',
-      type: 'external_directory',
-      pattern: '/tmp/*',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      callID: 'call-1',
-      title: 'external_directory /tmp/*',
-      metadata: { filepath: '/tmp/file-a', parentDir: '/tmp' },
-      time: { created: 1 },
-    });
+    addPermission(tmpPermission('perm-2', 1));
     flushSolid();
 
     expect(state.permissions).toEqual([
@@ -987,15 +903,7 @@ describe('permission deduping', () => {
     setState(
       storePath('permissions', [
         {
-          id: 'perm-1',
-          type: 'external_directory',
-          pattern: '/tmp/*',
-          sessionID: 'session-1',
-          messageID: 'message-1',
-          callID: 'call-1',
-          title: 'external_directory /tmp/*',
-          metadata: { filepath: '/tmp/file-a', parentDir: '/tmp' },
-          time: { created: 1 },
+          ...tmpPermission('perm-1', 1),
           duplicateIDs: ['perm-1', 'perm-2'],
           groupMembers: [
             { id: 'perm-1', sessionID: 'session-1', messageID: 'message-1', callID: 'call-1' },
@@ -1020,15 +928,7 @@ describe('permission deduping', () => {
     setState(
       storePath('permissions', [
         {
-          id: 'perm-1',
-          type: 'external_directory',
-          pattern: '/tmp/*',
-          sessionID: 'session-1',
-          messageID: 'message-1',
-          callID: 'call-1',
-          title: 'external_directory /tmp/*',
-          metadata: { filepath: '/tmp/file-a', parentDir: '/tmp' },
-          time: { created: 1 },
+          ...tmpPermission('perm-1', 1),
           duplicateIDs: ['perm-1', 'perm-2'],
           groupMembers: [
             { id: 'perm-1', sessionID: 'session-1', messageID: 'message-1', callID: 'call-1' },

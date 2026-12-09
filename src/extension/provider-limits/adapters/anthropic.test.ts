@@ -63,6 +63,9 @@ const localProxyProvider: ProviderMetadata = {
   models: {},
 };
 
+// Credential writes settle within a few event-loop turns; poll often instead of every 50 ms.
+const settle = (assertion: () => void) => vi.waitFor(assertion, { interval: 5 });
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((res) => {
@@ -578,18 +581,15 @@ describe('createAnthropicAdapter', () => {
       })
     );
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          monthly_limit: {
-            utilization: 70,
-            monthly_limit: 100,
-            used_credits: 70,
-            resets_at: '2026-03-31T23:59:59Z',
-            is_enabled: true,
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        monthly_limit: {
+          utilization: 70,
+          monthly_limit: 100,
+          used_credits: 70,
+          resets_at: '2026-03-31T23:59:59Z',
+          is_enabled: true,
+        },
+      })
     );
 
     const status = await fetchStatus({
@@ -676,30 +676,27 @@ describe('createAnthropicAdapter', () => {
     const coordinate = vi.fn();
     vi.mocked(stat).mockRejectedValue(new Error('missing statusline file'));
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          buckets: [
-            {
-              type: 'five_hour',
-              utilization: 0.42,
-              resetsAt: 1_766_000_000_000,
-            },
-            {
-              type: 'seven_day_sonnet',
-              utilization: 0.15,
-              resetsAt: 1_766_400_000_000,
-            },
-          ],
-          extraUsage: {
-            isEnabled: true,
-            monthlyLimit: 50,
-            usedCredits: 12.5,
-            utilization: 0.25,
-            currency: 'USD',
+      Response.json({
+        buckets: [
+          {
+            type: 'five_hour',
+            utilization: 0.42,
+            resetsAt: 1_766_000_000_000,
           },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+          {
+            type: 'seven_day_sonnet',
+            utilization: 0.15,
+            resetsAt: 1_766_400_000_000,
+          },
+        ],
+        extraUsage: {
+          isEnabled: true,
+          monthlyLimit: 50,
+          usedCredits: 12.5,
+          utilization: 0.25,
+          currency: 'USD',
+        },
+      })
     );
 
     const status = await fetchStatus({
@@ -782,29 +779,26 @@ describe('createAnthropicAdapter', () => {
         JSON.stringify({ claudeAiOauth: { accessToken: 'anthropic-file-token' } })
       );
       vi.mocked(fetch).mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            five_hour: {
-              utilization: 45.2,
-              resets_at: '2026-03-04T10:00:00Z',
-              is_enabled: true,
-            },
-            seven_day: {
-              utilization: 12.8,
-              resets_at: '2026-03-11T10:00:00Z',
-              is_enabled: true,
-            },
-            extra_usage: {
-              utilization: 8,
-              is_enabled: false,
-            },
-            unknown_key: {
-              utilization: 99,
-              is_enabled: true,
-            },
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
+        Response.json({
+          five_hour: {
+            utilization: 45.2,
+            resets_at: '2026-03-04T10:00:00Z',
+            is_enabled: true,
+          },
+          seven_day: {
+            utilization: 12.8,
+            resets_at: '2026-03-11T10:00:00Z',
+            is_enabled: true,
+          },
+          extra_usage: {
+            utilization: 8,
+            is_enabled: false,
+          },
+          unknown_key: {
+            utilization: 99,
+            is_enabled: true,
+          },
+        })
       );
 
       const status = await fetchStatus({
@@ -855,18 +849,15 @@ describe('createAnthropicAdapter', () => {
   it('uses direct monthly credit bounds when Anthropic exposes them', async () => {
     vi.mocked(stat).mockRejectedValue(new Error('missing statusline file'));
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          monthly_limit: {
-            utilization: 70,
-            monthly_limit: 100,
-            used_credits: 70,
-            resets_at: '2026-03-31T23:59:59Z',
-            is_enabled: true,
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        monthly_limit: {
+          utilization: 70,
+          monthly_limit: 100,
+          used_credits: 70,
+          resets_at: '2026-03-31T23:59:59Z',
+          is_enabled: true,
+        },
+      })
     );
 
     const status = await fetchStatus({
@@ -996,21 +987,15 @@ describe('createAnthropicAdapter', () => {
       vi.mocked(fetch)
         .mockResolvedValueOnce(new Response('{}', { status: 401 }))
         .mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              access_token: 'anthropic-refreshed-access-token',
-              refresh_token: 'anthropic-refreshed-refresh-token',
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          )
+          Response.json({
+            access_token: 'anthropic-refreshed-access-token',
+            refresh_token: 'anthropic-refreshed-refresh-token',
+          })
         )
         .mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              five_hour: { utilization: 12, is_enabled: true },
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          )
+          Response.json({
+            five_hour: { utilization: 12, is_enabled: true },
+          })
         );
 
       const status = await fetchStatus({
@@ -1069,20 +1054,12 @@ describe('createAnthropicAdapter', () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(new Response('{}', { status: 401 }))
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            access_token: 'stale-refreshed-access',
-            refresh_token: 'stale-refreshed-refresh',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-      )
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ five_hour: { utilization: 10, is_enabled: true } }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
+        Response.json({
+          access_token: 'stale-refreshed-access',
+          refresh_token: 'stale-refreshed-refresh',
         })
-      );
+      )
+      .mockResolvedValueOnce(Response.json({ five_hour: { utilization: 10, is_enabled: true } }));
 
     const status = await fetchStatus();
 
@@ -1124,31 +1101,16 @@ describe('createAnthropicAdapter', () => {
       if (authorization === 'Bearer old-access') {
         return Promise.resolve(new Response('{}', { status: 401 }));
       }
-      return Promise.resolve(
-        new Response(JSON.stringify({ five_hour: { utilization: 10, is_enabled: true } }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      );
+      return Promise.resolve(Response.json({ five_hour: { utilization: 10, is_enabled: true } }));
     });
 
     const first = adapter.fetch({ provider, authStore: {}, modelID: null, checkedAt: 1_000 });
     const second = adapter.fetch({ provider, authStore: {}, modelID: null, checkedAt: 1_000 });
-    await vi.waitFor(() => expect(refreshRequests).toBe(2));
+    await settle(() => expect(refreshRequests).toBe(2));
 
-    firstRefresh.resolve(
-      new Response(JSON.stringify({ access_token: 'access-a', refresh_token: 'refresh-a' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-    await vi.waitFor(() => expect(rename).toHaveBeenCalledOnce());
-    secondRefresh.resolve(
-      new Response(JSON.stringify({ access_token: 'access-b', refresh_token: 'refresh-b' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
+    firstRefresh.resolve(Response.json({ access_token: 'access-a', refresh_token: 'refresh-a' }));
+    await settle(() => expect(rename).toHaveBeenCalledOnce());
+    secondRefresh.resolve(Response.json({ access_token: 'access-b', refresh_token: 'refresh-b' }));
     await Promise.resolve();
     expect(writeFile).toHaveBeenCalledTimes(1);
 
@@ -1180,10 +1142,7 @@ describe('createAnthropicAdapter', () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(new Response('{}', { status: 401 }))
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ access_token: 'new-access', refresh_token: 'new-refresh' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
+        Response.json({ access_token: 'new-access', refresh_token: 'new-refresh' })
       );
 
     const status = await fetchStatus();
@@ -1224,17 +1183,9 @@ describe('createAnthropicAdapter', () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(new Response('{}', { status: 401 }))
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ access_token: 'new-access', refresh_token: 'new-refresh' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
+        Response.json({ access_token: 'new-access', refresh_token: 'new-refresh' })
       )
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ five_hour: { utilization: 10, is_enabled: true } }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      );
+      .mockResolvedValueOnce(Response.json({ five_hour: { utilization: 10, is_enabled: true } }));
 
     const status = await fetchStatus();
 
@@ -1263,17 +1214,9 @@ describe('createAnthropicAdapter', () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(new Response('{}', { status: 401 }))
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ access_token: 'new-access', refresh_token: 'new-refresh' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
+        Response.json({ access_token: 'new-access', refresh_token: 'new-refresh' })
       )
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ five_hour: { utilization: 10, is_enabled: true } }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      );
+      .mockResolvedValueOnce(Response.json({ five_hour: { utilization: 10, is_enabled: true } }));
 
     const status = await fetchStatus();
 
@@ -1298,12 +1241,12 @@ describe('createAnthropicAdapter', () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(new Response('{}', { status: 401 }))
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
+        Response.json(
+          {
             error: 'invalid_grant',
             error_description: 'refresh token expired',
-          }),
-          { status: 400, headers: { 'Content-Type': 'application/json' } }
+          },
+          { status: 400 }
         )
       );
 
@@ -1327,16 +1270,13 @@ describe('createAnthropicAdapter', () => {
       mtimeMs: Date.now() - 10 * 60_000,
     } as Awaited<ReturnType<typeof stat>>);
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          five_hour: {
-            utilization: 45.2,
-            resets_at: '2026-03-04T10:00:00Z',
-            is_enabled: true,
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        five_hour: {
+          utilization: 45.2,
+          resets_at: '2026-03-04T10:00:00Z',
+          is_enabled: true,
+        },
+      })
     );
 
     const status = await fetchStatus({

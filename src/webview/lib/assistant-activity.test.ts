@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ReasoningPart, ToolPart } from '../types';
+import type { AssistantMessage, ReasoningPart, ToolPart } from '../types';
 import {
   formatAssistantActivitySummary,
   getAssistantActivityGroupMap,
@@ -11,6 +11,27 @@ import {
 } from './assistant-activity';
 import type { UnknownRecord } from '../../shared/type-utils';
 import { STEP_FILES_TOOL } from './tool-normalization';
+
+function assistantInfo(
+  id: string,
+  created: number,
+  completed: number,
+  parentID: string
+): AssistantMessage {
+  return {
+    id,
+    sessionID: 'session-1',
+    role: 'assistant',
+    time: { created, completed },
+    parentID,
+    modelID: 'model-1',
+    providerID: 'provider-1',
+    mode: 'default',
+    path: { cwd: '/', root: '/' },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  };
+}
 
 function completedTool(id: string, tool: string, input: UnknownRecord = {}): ToolPart {
   return {
@@ -376,35 +397,11 @@ describe('assistant activity summaries', () => {
         parts: [],
       },
       {
-        info: {
-          id: 'assistant-1',
-          sessionID: 'session-1',
-          role: 'assistant' as const,
-          time: { created: 1, completed: 2 },
-          parentID: 'user-1',
-          modelID: 'model-1',
-          providerID: 'provider-1',
-          mode: 'default',
-          path: { cwd: '/', root: '/' },
-          cost: 0,
-          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-        },
+        info: assistantInfo('assistant-1', 1, 2, 'user-1'),
         parts: [command],
       },
       {
-        info: {
-          id: 'assistant-2',
-          sessionID: 'session-1',
-          role: 'assistant' as const,
-          time: { created: 3, completed: 4 },
-          parentID: 'user-1',
-          modelID: 'model-1',
-          providerID: 'provider-1',
-          mode: 'default',
-          path: { cwd: '/', root: '/' },
-          cost: 0,
-          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-        },
+        info: assistantInfo('assistant-2', 3, 4, 'user-1'),
         parts: [thought],
       },
     ];
@@ -566,19 +563,7 @@ describe('assistant activity summaries', () => {
     const thought = reasoning('reasoning-1', 2);
     const messages = [
       {
-        info: {
-          id: 'assistant-1',
-          sessionID: 'session-1',
-          role: 'assistant' as const,
-          time: { created: 1, completed: 2 },
-          parentID: 'user-1',
-          modelID: 'model-1',
-          providerID: 'provider-1',
-          mode: 'default',
-          path: { cwd: '/', root: '/' },
-          cost: 0,
-          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-        },
+        info: assistantInfo('assistant-1', 1, 2, 'user-1'),
         parts: [
           command,
           {
@@ -603,19 +588,7 @@ describe('assistant activity summaries', () => {
   it('keeps completed questions between separate activity groups', () => {
     const messages = [
       {
-        info: {
-          id: 'assistant-1',
-          sessionID: 'session-1',
-          role: 'assistant' as const,
-          time: { created: 1, completed: 2 },
-          parentID: 'user-1',
-          modelID: 'model-1',
-          providerID: 'provider-1',
-          mode: 'default',
-          path: { cwd: '/', root: '/' },
-          cost: 0,
-          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-        },
+        info: assistantInfo('assistant-1', 1, 2, 'user-1'),
         parts: [
           completedTool('read-1', 'read'),
           completedTool('question-1', 'question'),

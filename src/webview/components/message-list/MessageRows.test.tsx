@@ -60,6 +60,45 @@ function clickPlanMenuItem(moreLabel: string, item: string) {
 
 let cleanup: (() => void) | undefined;
 
+type SummaryProps = Parameters<typeof AssistantDialogSummaryForMessage>[0];
+const workedSummary = { durationMs: 1_000, inputTokens: 10, outputTokens: 5, agentCount: 0 };
+const idleSummary = { ...workedSummary, inputTokens: 0, outputTokens: 0 };
+
+/**
+ * Renders a Worked summary, by default for a non-plan `assistant-1` reply in `session-1`. The
+ * summary is copied so no test shares an object with another, as the inline literals did not.
+ */
+function renderSummary({ summary = workedSummary, ...props }: Partial<SummaryProps> = {}): void {
+  cleanup = render(
+    () => (
+      <AssistantDialogSummaryForMessage
+        summary={{ ...summary }}
+        msg={{ info: assistantMessage('assistant-1', { sessionID: 'session-1' }), parts: [] }}
+        hasBuildAgent={false}
+        latestPlanImplementationMessageId={null}
+        {...props}
+      />
+    ),
+    container
+  );
+  flushSolid();
+}
+
+/** Renders the Worked summary of the latest plan response `messageId` with Build available. */
+function renderPlanSummary(
+  sessionID: string,
+  messageId: string,
+  parts: MessageEntry['parts'] = [],
+  props: Partial<SummaryProps> = {}
+): void {
+  renderSummary({
+    msg: { info: assistantMessage(messageId, { sessionID, agent: 'plan' }), parts },
+    hasBuildAgent: true,
+    latestPlanImplementationMessageId: messageId,
+    ...props,
+  });
+}
+
 beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -187,21 +226,7 @@ describe('AssistantDialogSummaryForMessage', () => {
       ])
     );
     flushSolid();
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{ durationMs: 1_000, inputTokens: 10, outputTokens: 5, agentCount: 0 }}
-          msg={{
-            info: assistantMessage('plan-1', { sessionID: 'session-1', agent: 'plan' }),
-            parts: [],
-          }}
-          hasBuildAgent={true}
-          latestPlanImplementationMessageId="plan-1"
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderPlanSummary('session-1', 'plan-1');
 
     expect(container.querySelector('.assistant-dialog-summary-plan-skipped')).toBeNull();
     const skip = container.querySelector<HTMLButtonElement>(
@@ -243,41 +268,17 @@ describe('AssistantDialogSummaryForMessage', () => {
       );
       flushSolid();
       skipPlanSession('session-1');
-      cleanup = render(
-        () => (
-          <AssistantDialogSummaryForMessage
-            summary={{ durationMs: 1_000, inputTokens: 10, outputTokens: 5, agentCount: 0 }}
-            msg={{
-              info: assistantMessage(messageId, { sessionID: 'session-1', agent }),
-              parts: [],
-            }}
-            hasBuildAgent={true}
-            latestPlanImplementationMessageId="plan-1"
-          />
-        ),
-        container
-      );
-      flushSolid();
+      renderSummary({
+        msg: { info: assistantMessage(messageId, { sessionID: 'session-1', agent }), parts: [] },
+        hasBuildAgent: true,
+        latestPlanImplementationMessageId: 'plan-1',
+      });
       expect(container.querySelector('.assistant-dialog-summary-plan-skipped')).toBeNull();
     }
   );
 
   it('uses themed plan actions with shared button states and preserves loading availability', () => {
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{ durationMs: 1_000, inputTokens: 10, outputTokens: 5, agentCount: 0 }}
-          msg={{
-            info: assistantMessage('plan-1', { sessionID: 'session-1', agent: 'plan' }),
-            parts: [],
-          }}
-          hasBuildAgent={true}
-          latestPlanImplementationMessageId="plan-1"
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderPlanSummary('session-1', 'plan-1');
 
     const actions = container.querySelectorAll<HTMLButtonElement>(
       '.assistant-dialog-summary-actions button:not(.assistant-dialog-summary-action-more)'
@@ -319,21 +320,7 @@ describe('AssistantDialogSummaryForMessage', () => {
     );
     setState(storePath('activeSessionId', 'session-1'));
     flushSolid();
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{ durationMs: 1_000, inputTokens: 10, outputTokens: 5, agentCount: 0 }}
-          msg={{
-            info: assistantMessage('plan-1', { sessionID: 'session-1', agent: 'plan' }),
-            parts: [textPart('plan-text', '1. Change the file')],
-          }}
-          hasBuildAgent={true}
-          latestPlanImplementationMessageId="plan-1"
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderPlanSummary('session-1', 'plan-1', [textPart('plan-text', '1. Change the file')]);
 
     clickPlanMenuItem('More ways to implement the plan', 'Implement in new chat');
     await vi.waitFor(() => expect(planImplementationDraftRequest()).not.toBeNull());
@@ -359,21 +346,7 @@ describe('AssistantDialogSummaryForMessage', () => {
     flushSolid();
     skipPlanSession('plan-handoff');
     recordPlanHandoff('plan-handed-off');
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{ durationMs: 1_000, inputTokens: 10, outputTokens: 5, agentCount: 0 }}
-          msg={{
-            info: assistantMessage('plan-handed-off', { sessionID: 'plan-handoff', agent: 'plan' }),
-            parts: [],
-          }}
-          hasBuildAgent={true}
-          latestPlanImplementationMessageId="plan-handed-off"
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderPlanSummary('plan-handoff', 'plan-handed-off');
 
     const label = container.querySelector('.assistant-dialog-summary-plan-skipped-label');
     expect(label?.textContent).toBe('Side implementation');
@@ -397,24 +370,12 @@ describe('AssistantDialogSummaryForMessage', () => {
     );
     setState(storePath('activeSessionId', 'session-later'));
     flushSolid();
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{ durationMs: 1_000, inputTokens: 10, outputTokens: 5, agentCount: 0 }}
-          msg={{
-            info: assistantMessage('plan-earlier', { sessionID: 'session-later', agent: 'plan' }),
-            parts: [textPart('plan-earlier-text', '1. Change the file')],
-          }}
-          hasBuildAgent={true}
-          latestPlanImplementationMessageId="plan-earlier"
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderPlanSummary('session-later', 'plan-earlier', [
+      textPart('plan-earlier-text', '1. Change the file'),
+    ]);
     clickPlanMenuItem('More ways to implement the plan', 'Implement in new chat');
     await vi.waitFor(() => expect(planImplementationDraftRequest()).not.toBeNull());
-    cleanup();
+    cleanup?.();
 
     // A newer plan in the same chat is skipped here instead of handed off.
     setState(
@@ -424,21 +385,7 @@ describe('AssistantDialogSummaryForMessage', () => {
     );
     flushSolid();
     skipPlanSession('session-later');
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{ durationMs: 1_000, inputTokens: 10, outputTokens: 5, agentCount: 0 }}
-          msg={{
-            info: assistantMessage('plan-later', { sessionID: 'session-later', agent: 'plan' }),
-            parts: [],
-          }}
-          hasBuildAgent={true}
-          latestPlanImplementationMessageId="plan-later"
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderPlanSummary('session-later', 'plan-later');
 
     const label = container.querySelector('.assistant-dialog-summary-plan-skipped-label');
     expect(label?.textContent).toBe('Plan skipped');
@@ -462,21 +409,7 @@ describe('AssistantDialogSummaryForMessage', () => {
     );
     flushSolid();
     skipPlanSession('session-menu');
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{ durationMs: 1_000, inputTokens: 10, outputTokens: 5, agentCount: 0 }}
-          msg={{
-            info: assistantMessage('plan-menu', { sessionID: 'session-menu', agent: 'plan' }),
-            parts: [],
-          }}
-          hasBuildAgent={true}
-          latestPlanImplementationMessageId="plan-menu"
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderPlanSummary('session-menu', 'plan-menu');
 
     const split = () =>
       container.querySelectorAll<HTMLElement>(
@@ -500,21 +433,7 @@ describe('AssistantDialogSummaryForMessage', () => {
     setState(storePath('messages', [turn('user-1')]));
     flushSolid();
     const apiCall = vi.spyOn(bridge, 'apiCall').mockResolvedValue({ text: '# Summary' });
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{ durationMs: 1_000, inputTokens: 10, outputTokens: 5, agentCount: 0 }}
-          msg={{
-            info: assistantMessage('plan-1', { sessionID: 'session-1', agent: 'plan' }),
-            parts: [textPart('plan-text', 'Final response')],
-          }}
-          hasBuildAgent={true}
-          latestPlanImplementationMessageId="plan-1"
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderPlanSummary('session-1', 'plan-1', [textPart('plan-text', 'Final response')]);
     expect(container.querySelector('[aria-label="More ways to open the plan"]')).toBeNull();
 
     setState(storePath('messages', [turn('user-1'), turn('user-2')]));
@@ -537,21 +456,7 @@ describe('AssistantDialogSummaryForMessage', () => {
   });
 
   it('offers to edit the implementation prompt in Build from the implement menu', () => {
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{ durationMs: 1_000, inputTokens: 10, outputTokens: 5, agentCount: 0 }}
-          msg={{
-            info: assistantMessage('plan-1', { sessionID: 'session-1', agent: 'plan' }),
-            parts: [],
-          }}
-          hasBuildAgent={true}
-          latestPlanImplementationMessageId="plan-1"
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderPlanSummary('session-1', 'plan-1');
 
     const more = container.querySelector<HTMLButtonElement>(
       '.assistant-dialog-summary-action-more'
@@ -593,24 +498,7 @@ describe('AssistantDialogSummaryForMessage', () => {
   ])(
     'shows rounded valid TPS with the dashboard icon: $tokensPerSecond',
     ({ tokensPerSecond, expected }) => {
-      cleanup = render(
-        () => (
-          <AssistantDialogSummaryForMessage
-            summary={{
-              durationMs: 1_000,
-              inputTokens: 10,
-              outputTokens: 5,
-              agentCount: 0,
-              tokensPerSecond,
-            }}
-            msg={{ info: assistantMessage('assistant-1', { sessionID: 'session-1' }), parts: [] }}
-            hasBuildAgent={false}
-            latestPlanImplementationMessageId={null}
-          />
-        ),
-        container
-      );
-      flushSolid();
+      renderSummary({ summary: { ...workedSummary, tokensPerSecond } });
       const metric = container.querySelector('.assistant-dialog-summary-tps');
       if (expected !== null) {
         expect(metric?.textContent).toBe(expected);
@@ -618,67 +506,22 @@ describe('AssistantDialogSummaryForMessage', () => {
         expect(metric?.getAttribute('title')).toContain('Estimated generation speed');
       } else {
         expect(metric).toBeNull();
+        expect(container.querySelector('[aria-label="Tokens per second"]')).toBeNull();
       }
     }
   );
 
   it('hides the TPS icon and value when generation timestamps are unavailable', () => {
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{
-            durationMs: 15_000,
-            inputTokens: 11_982,
-            outputTokens: 357,
-            agentCount: 0,
-          }}
-          msg={{ info: assistantMessage('assistant-1', { sessionID: 'session-1' }), parts: [] }}
-          hasBuildAgent={false}
-          latestPlanImplementationMessageId={null}
-        />
-      ),
-      container
-    );
-    flushSolid();
-    const metric = container.querySelector('.assistant-dialog-summary-tps');
-    expect(metric).toBeNull();
+    // The speed field is absent here, not an explicit undefined as in the table above.
+    renderSummary({
+      summary: { durationMs: 15_000, inputTokens: 11_982, outputTokens: 357, agentCount: 0 },
+    });
+    expect(container.querySelector('.assistant-dialog-summary-tps')).toBeNull();
     expect(container.querySelector('[aria-label="Tokens per second"]')).toBeNull();
   });
 
-  it('shows only the turn cost without a parenthesized total', () => {
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{
-            durationMs: 1_000,
-            inputTokens: 10,
-            outputTokens: 5,
-            agentCount: 1,
-            cost: 0.07,
-          }}
-          msg={{ info: assistantMessage('assistant-1', { sessionID: 'session-1' }), parts: [] }}
-          hasBuildAgent={false}
-          latestPlanImplementationMessageId={null}
-        />
-      ),
-      container
-    );
-    flushSolid();
-    expect(container.querySelector('.assistant-dialog-summary-cost')?.textContent).toBe('0.07');
-  });
   it.each([undefined, 0, 0.07, 1.25])('shows reported spending after turn tokens: %s', (cost) => {
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{ durationMs: 1_000, inputTokens: 10, outputTokens: 5, agentCount: 1, cost }}
-          msg={{ info: assistantMessage('assistant-1', { sessionID: 'session-1' }), parts: [] }}
-          hasBuildAgent={false}
-          latestPlanImplementationMessageId={null}
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderSummary({ summary: { ...workedSummary, agentCount: 1, cost } });
     const spending = container.querySelector('.assistant-dialog-summary-cost');
     expect(container.querySelector('.assistant-dialog-summary-cumulative-cost')).toBeNull();
     if (!cost) {
@@ -699,27 +542,11 @@ describe('AssistantDialogSummaryForMessage', () => {
     vi.setSystemTime(completedAt);
     flushSolid();
     const onWorkedSummaryHoverChange = vi.fn();
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{
-            durationMs: 1_000,
-            completedAt,
-            promptMessageId: 'user-1',
-            inputTokens: 10,
-            outputTokens: 5,
-            agentCount: 0,
-          }}
-          msg={{ info: assistantMessage('assistant-1', { sessionID: 'session-1' }), parts: [] }}
-          hasBuildAgent={false}
-          latestPlanImplementationMessageId={null}
-          onWorkedSummaryHoverChange={onWorkedSummaryHoverChange}
-          showCompletedTime={true}
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderSummary({
+      summary: { ...workedSummary, completedAt, promptMessageId: 'user-1' },
+      onWorkedSummaryHoverChange,
+      showCompletedTime: true,
+    });
 
     const summary = container.querySelector<HTMLElement>('.assistant-dialog-summary');
     const completedTime = summary?.querySelector<HTMLTimeElement>(
@@ -762,29 +589,10 @@ describe('AssistantDialogSummaryForMessage', () => {
   it('does not treat hovering plan actions as hovering the turn', () => {
     vi.useFakeTimers();
     const onWorkedSummaryHoverChange = vi.fn();
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{
-            durationMs: 1_000,
-            completedAt: Date.now(),
-            promptMessageId: 'user-1',
-            inputTokens: 10,
-            outputTokens: 5,
-            agentCount: 0,
-          }}
-          msg={{
-            info: assistantMessage('plan-1', { sessionID: 'session-1', agent: 'plan' }),
-            parts: [],
-          }}
-          hasBuildAgent={true}
-          latestPlanImplementationMessageId="plan-1"
-          onWorkedSummaryHoverChange={onWorkedSummaryHoverChange}
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderPlanSummary('session-1', 'plan-1', [], {
+      summary: { ...workedSummary, completedAt: Date.now(), promptMessageId: 'user-1' },
+      onWorkedSummaryHoverChange,
+    });
 
     const summary = container.querySelector<HTMLElement>('.assistant-dialog-summary');
     for (const button of container.querySelectorAll('.assistant-dialog-summary-actions button')) {
@@ -810,27 +618,10 @@ describe('AssistantDialogSummaryForMessage', () => {
     vi.setSystemTime(new Date(2026, 0, 16, 13, 45));
     flushSolid();
     const onWorkedSummaryHoverChange = vi.fn();
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{
-            durationMs: 1_000,
-            completedAt,
-            promptMessageId: 'user-1',
-            inputTokens: 0,
-            outputTokens: 0,
-            agentCount: 0,
-            interrupted: true,
-          }}
-          msg={{ info: assistantMessage('assistant-1', { sessionID: 'session-1' }), parts: [] }}
-          hasBuildAgent={false}
-          latestPlanImplementationMessageId={null}
-          onWorkedSummaryHoverChange={onWorkedSummaryHoverChange}
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderSummary({
+      summary: { ...idleSummary, completedAt, promptMessageId: 'user-1', interrupted: true },
+      onWorkedSummaryHoverChange,
+    });
 
     const summary = container.querySelector<HTMLElement>('.assistant-dialog-summary');
     expect(summary?.textContent).toContain('Interrupted');
@@ -912,18 +703,7 @@ describe('AssistantDialogSummaryForMessage', () => {
   });
 
   it('forks the session from the summarized assistant message', () => {
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{ durationMs: 1_000, inputTokens: 0, outputTokens: 0, agentCount: 0 }}
-          msg={{ info: assistantMessage('assistant-1', { sessionID: 'session-1' }), parts: [] }}
-          hasBuildAgent={false}
-          latestPlanImplementationMessageId={null}
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderSummary({ summary: idleSummary });
 
     const button = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Fork chat from here"]'
@@ -943,18 +723,7 @@ describe('AssistantDialogSummaryForMessage', () => {
   it('forks a completed response while a later turn is active', () => {
     startLoading();
     flushSolid();
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{ durationMs: 1_000, inputTokens: 0, outputTokens: 0, agentCount: 0 }}
-          msg={{ info: assistantMessage('assistant-1', { sessionID: 'session-1' }), parts: [] }}
-          hasBuildAgent={false}
-          latestPlanImplementationMessageId={null}
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderSummary({ summary: idleSummary });
 
     const button = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Fork chat from here"]'
@@ -975,31 +744,17 @@ describe('AssistantDialogSummaryForMessage', () => {
         configurable: true,
         value: { writeText },
       });
-      cleanup = render(
-        () => (
-          <AssistantDialogSummaryForMessage
-            summary={{
-              durationMs: 1_000,
-              inputTokens: 0,
-              outputTokens: 0,
-              agentCount: 0,
-              interrupted,
-            }}
-            msg={{
-              info: assistantMessage('assistant-1', { sessionID: 'session-1' }),
-              parts: [
-                textPart('text-1', 'First paragraph'),
-                textPart('synthetic', 'Internal text', { synthetic: true }),
-                textPart('text-2', 'Second paragraph'),
-              ],
-            }}
-            hasBuildAgent={false}
-            latestPlanImplementationMessageId={null}
-          />
-        ),
-        container
-      );
-      flushSolid();
+      renderSummary({
+        summary: { ...idleSummary, interrupted },
+        msg: {
+          info: assistantMessage('assistant-1', { sessionID: 'session-1' }),
+          parts: [
+            textPart('text-1', 'First paragraph'),
+            textPart('synthetic', 'Internal text', { synthetic: true }),
+            textPart('text-2', 'Second paragraph'),
+          ],
+        },
+      });
 
       const button = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Copy final response"]'
@@ -1032,18 +787,7 @@ describe('AssistantDialogSummaryForMessage', () => {
 
   it('shows the custom fork tooltip after 500ms', async () => {
     vi.useFakeTimers();
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{ durationMs: 1_000, inputTokens: 0, outputTokens: 0, agentCount: 0 }}
-          msg={{ info: assistantMessage('assistant-1', { sessionID: 'session-1' }), parts: [] }}
-          hasBuildAgent={false}
-          latestPlanImplementationMessageId={null}
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderSummary({ summary: idleSummary });
 
     const button = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Fork chat from here"]'
@@ -1075,32 +819,11 @@ describe('AssistantDialogSummaryForMessage', () => {
           info: assistantMessage('child-assistant', { sessionID: 'child-session' }),
           parts: [],
         },
-        {
-          info: {
-            id: 'user-2',
-            sessionID: 'session-1',
-            role: 'user',
-            time: { created: 2 },
-            agent: 'build',
-            model: { providerID: 'openai', modelID: 'gpt-5.4' },
-          },
-          parts: [],
-        },
+        { info: { ...userMessage('user-2'), time: { created: 2 } }, parts: [] },
       ])
     );
     flushSolid();
-    cleanup = render(
-      () => (
-        <AssistantDialogSummaryForMessage
-          summary={{ durationMs: 1_000, inputTokens: 0, outputTokens: 0, agentCount: 0 }}
-          msg={summarized}
-          hasBuildAgent={false}
-          latestPlanImplementationMessageId={null}
-        />
-      ),
-      container
-    );
-    flushSolid();
+    renderSummary({ summary: idleSummary, msg: summarized });
 
     container.querySelector<HTMLButtonElement>('button[aria-label="Fork chat from here"]')?.click();
     flushSolid();
@@ -1122,28 +845,8 @@ describe('getForkBoundaryMessageId', () => {
 describe('getUserMessageSeriesEndId', () => {
   it('uses the last message in a consecutive user series', () => {
     const messages = [
-      {
-        info: {
-          id: 'user-1',
-          sessionID: 'session-1',
-          role: 'user' as const,
-          time: { created: 1 },
-          agent: 'build',
-          model: { providerID: 'openai', modelID: 'gpt-5.4' },
-        },
-        parts: [],
-      },
-      {
-        info: {
-          id: 'user-2',
-          sessionID: 'session-1',
-          role: 'user' as const,
-          time: { created: 2 },
-          agent: 'build',
-          model: { providerID: 'openai', modelID: 'gpt-5.4' },
-        },
-        parts: [],
-      },
+      { info: userMessage('user-1'), parts: [] },
+      { info: { ...userMessage('user-2'), time: { created: 2 } }, parts: [] },
       { info: assistantMessage('assistant-1', { sessionID: 'session-1' }), parts: [] },
     ];
 

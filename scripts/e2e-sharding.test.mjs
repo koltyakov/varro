@@ -286,18 +286,22 @@ await test('generated lists round-trip through Playwright with exclusive spec-fi
       for (const title of ${JSON.stringify(titles)}) test(title, () => {});`
     );
   }
+  // Shards are independent processes that write separate assignment files, so list them together.
+  const listShards = (args) =>
+    Promise.all(
+      [1, 2, 3, 4].map((shard) =>
+        exec(process.execPath, [cli, '--config', config, '--list', ...args(shard)], {
+          cwd: directory,
+          env,
+          timeout: 30_000,
+        })
+      )
+    );
   const collected = [];
   const fileOwners = new Set();
-  for (let shard = 1; shard <= 4; shard++) {
-    const { stdout, stderr } = await exec(
-      process.execPath,
-      [cli, '--config', config, '--list', '--reporter', 'json', '--shard', `${shard}/4`],
-      {
-        cwd: directory,
-        env,
-        timeout: 30_000,
-      }
-    );
+  const listed = await listShards((shard) => ['--reporter', 'json', '--shard', `${shard}/4`]);
+  for (const [index, { stdout, stderr }] of listed.entries()) {
+    const shard = index + 1;
     const entries = reportTests(JSON.parse(stdout));
     assert.equal(entries.length, [5, 2, 1, 1][shard - 1]);
     const files = new Set(entries.map((entry) => entry.file));
@@ -344,12 +348,9 @@ await test('generated lists round-trip through Playwright with exclusive spec-fi
   );
   const weighted = [];
   const weightedOwners = new Set();
-  for (let shard = 1; shard <= 4; shard++) {
-    const { stdout, stderr } = await exec(
-      process.execPath,
-      [cli, '--config', config, '--list', '--reporter=json', `--shard=${shard}/4`],
-      { cwd: directory, env, timeout: 30_000 }
-    );
+  const weightedListed = await listShards((shard) => ['--reporter=json', `--shard=${shard}/4`]);
+  for (const [index, { stdout, stderr }] of weightedListed.entries()) {
+    const shard = index + 1;
     const entries = reportTests(JSON.parse(stdout));
     assert.equal(entries.length, [1, 5, 2, 1][shard - 1]);
     if (shard === 1) assert.ok(entries[0].key.includes('priority.spec'));

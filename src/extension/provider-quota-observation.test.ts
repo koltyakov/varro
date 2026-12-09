@@ -45,6 +45,9 @@ describe.skipIf(process.platform === 'win32')('shared quota observation', () => 
     await fs.rm(root, { recursive: true, force: true });
   });
 
+  // Observation work awaits real file I/O, so poll often instead of at the 50 ms default.
+  const settle = (assertion: () => void) => vi.waitFor(assertion, { interval: 5 });
+
   function available(remaining: number): ProviderLimitStatus {
     return {
       providerID: 'openrouter',
@@ -150,12 +153,12 @@ describe.skipIf(process.platform === 'win32')('shared quota observation', () => 
       await second.service.get(providerID, 'remote');
       await fs.writeFile(path, credentials('account-b'));
       await vi.advanceTimersByTimeAsync(2_000);
-      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+      await settle(() => expect(vi.getTimerCount()).toBe(1));
       expect(notify).not.toHaveBeenCalled();
       // The same observation still delivers when its actual credential scope is restored.
       await fs.writeFile(path, credentials('account-a'));
       await vi.advanceTimersByTimeAsync(2_000);
-      await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce());
+      await settle(() => expect(notify).toHaveBeenCalledOnce());
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(first.server.request).toHaveBeenCalledOnce();
     }
@@ -183,7 +186,7 @@ describe.skipIf(process.platform === 'win32')('shared quota observation', () => 
     fetchMock.mockImplementation(async () => Response.json({ seven_day: { utilization: 24 } }));
     await service(undefined, 'anthropic').service.get('anthropic', 'remote');
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce());
+    await settle(() => expect(notify).toHaveBeenCalledOnce());
 
     expect(notify.mock.calls[0]?.[0].status).toMatchObject({
       status: 'available',
@@ -255,7 +258,7 @@ describe.skipIf(process.platform === 'win32')('shared quota observation', () => 
     await second.service.get('openrouter', 'remote', '/repo');
     const requests = first.server.request.mock.calls.length;
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
+    await settle(() => expect(notify).toHaveBeenCalledTimes(2));
     expect(notify.mock.calls.map(([update]) => update)).toEqual([
       {
         directory: '/repo',
@@ -303,7 +306,7 @@ describe.skipIf(process.platform === 'win32')('shared quota observation', () => 
     );
     await vi.advanceTimersByTimeAsync(2_000);
     // Wait for a full reconciliation, including the asynchronous credential read.
-    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+    await settle(() => expect(vi.getTimerCount()).toBe(1));
     expect(notify).not.toHaveBeenCalled();
     first.service.dispose();
     expect(vi.getTimerCount()).toBe(0);
@@ -321,7 +324,7 @@ describe.skipIf(process.platform === 'win32')('shared quota observation', () => 
     expect(vi.getTimerCount()).toBe(1);
     await coordinator.get('token', 'a', async () => available(3));
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(128));
+    await settle(() => expect(notify).toHaveBeenCalledTimes(128));
     now += 5 * 60_000;
     await vi.advanceTimersByTimeAsync(2_000);
     expect(vi.getTimerCount()).toBe(0);
@@ -341,10 +344,10 @@ describe.skipIf(process.platform === 'win32')('shared quota observation', () => 
     now += 30_001;
     await coordinator.get('token', 'a', async () => available(3));
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce());
+    await settle(() => expect(notify).toHaveBeenCalledOnce());
     await fs.writeFile(snapshotPath, previous);
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+    await settle(() => expect(vi.getTimerCount()).toBe(1));
     expect(notify).toHaveBeenCalledOnce();
   });
 
@@ -358,9 +361,9 @@ describe.skipIf(process.platform === 'win32')('shared quota observation', () => 
     now += 30_001;
     await coordinator.get('token', 'a', async () => available(3));
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce());
+    await settle(() => expect(notify).toHaveBeenCalledOnce());
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
+    await settle(() => expect(notify).toHaveBeenCalledTimes(2));
   });
 
   it.each(['clearCache', 'dispose'] as const)(
@@ -381,7 +384,7 @@ describe.skipIf(process.platform === 'win32')('shared quota observation', () => 
       const notify = vi.fn();
       const first = service(notify);
       const pending = first.service.get('openrouter', 'a', '/repo');
-      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+      await settle(() => expect(fetchMock).toHaveBeenCalledOnce());
       first.service[operation]();
       release(new Response(JSON.stringify({ data: { limit: 10, usage: 2 } })));
       await pending;
@@ -404,7 +407,7 @@ describe.skipIf(process.platform === 'win32')('shared quota observation', () => 
     now += 30_001;
     await new ProviderQuotaCoordinator(root).get('token', 'a', async () => available(3));
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce());
+    await settle(() => expect(notify).toHaveBeenCalledOnce());
     expect(current?.()).toBe(true);
     coordinator.observe(owner, 'scope', 'new-account', initial, notify);
     expect(current?.()).toBe(false);

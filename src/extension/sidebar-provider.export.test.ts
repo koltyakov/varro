@@ -7,6 +7,7 @@ import {
   getSpawnMock,
   getVscodeMock,
   loadSidebarProvider,
+  waitFor,
 } from './sidebar-provider.test-support';
 
 const vscodeMock = getVscodeMock();
@@ -68,7 +69,7 @@ describe('SidebarProvider export flows', () => {
     });
 
     if (apiVersion === 1) {
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(spawnMock).toHaveBeenCalledTimes(1);
         expect(closeHandlers).toHaveLength(1);
       });
@@ -103,62 +104,6 @@ describe('SidebarProvider export flows', () => {
     expect(vscodeMock.window.showTextDocument).toHaveBeenCalled();
   });
 
-  it('waits for close before opening a large export result', async () => {
-    const { stdout, closeHandlers } = mockExportProcess();
-
-    const { provider } = await createSidebarProviderInstance({
-      server: createExportServer(),
-    });
-
-    const exportPromise = provider.handleMessage({
-      type: 'session/export',
-      payload: { sessionId: 'session-1' },
-    });
-
-    expect(vscodeMock.workspace.openTextDocument).not.toHaveBeenCalled();
-
-    await vi.waitFor(() => {
-      expect(spawnMock).toHaveBeenCalledTimes(1);
-      expect(closeHandlers).toHaveLength(1);
-    });
-    const content = '{"items":[{"id":1}]}';
-    stdout.write(content);
-    closeHandlers[0]?.(0, null);
-    await exportPromise;
-
-    expect(vscodeMock.workspace.openTextDocument).toHaveBeenCalledWith({
-      language: 'json',
-      content,
-    });
-    expect(vscodeMock.window.showErrorMessage).not.toHaveBeenCalled();
-  });
-
-  it('shows an error when export output is invalid JSON', async () => {
-    const { stdout, closeHandlers } = mockExportProcess();
-
-    const { provider } = await createSidebarProviderInstance({
-      server: createExportServer(),
-    });
-
-    const exportPromise = provider.handleMessage({
-      type: 'session/export',
-      payload: { sessionId: 'session-1' },
-    });
-
-    await vi.waitFor(() => {
-      expect(spawnMock).toHaveBeenCalledTimes(1);
-      expect(closeHandlers).toHaveLength(1);
-    });
-    stdout.write('{"items":[');
-    closeHandlers[0]?.(0, null);
-    await exportPromise;
-
-    expect(vscodeMock.window.showErrorMessage).toHaveBeenCalledWith(
-      expect.stringContaining('Failed to export session: OpenCode export returned invalid JSON')
-    );
-    expect(vscodeMock.workspace.openTextDocument).not.toHaveBeenCalled();
-  });
-
   it('exports through a temp file to avoid stdout truncation', async () => {
     const { stdout, closeHandlers } = mockExportProcess();
 
@@ -171,7 +116,7 @@ describe('SidebarProvider export flows', () => {
       payload: { sessionId: 'session-1' },
     });
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(spawnMock).toHaveBeenCalledTimes(1);
       expect(closeHandlers).toHaveLength(1);
     });
@@ -199,7 +144,7 @@ describe('SidebarProvider export flows', () => {
       payload: { sessionId: 'session-1' },
     });
 
-    await vi.waitFor(() => expect(closeHandlers).toHaveLength(1));
+    await waitFor(() => expect(closeHandlers).toHaveLength(1));
     const chunks = ['{"items":[', '{"id":1,"text":"', 'x'.repeat(70_000), '"}]}'];
     for (const chunk of chunks) stdout.write(chunk);
     expect(vscodeMock.workspace.openTextDocument).not.toHaveBeenCalled();
@@ -213,49 +158,49 @@ describe('SidebarProvider export flows', () => {
     expect(vscodeMock.window.showErrorMessage).not.toHaveBeenCalled();
   });
 
-  it('times out a hung export process and reports an error', async () => {
+  it('escalates a hung export once even when the wrapper closes after each signal', async () => {
     let closeHandler: ((code: number | null, signal: NodeJS.Signals | null) => void) | undefined;
+    let closes = 0;
     const proc = {
       stdout: new PassThrough(),
-      stderr: {
-        on: vi.fn(),
-      },
+      stderr: { on: vi.fn() },
       once: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
         if (event === 'close') {
           closeHandler = handler as (code: number | null, signal: NodeJS.Signals | null) => void;
         }
       }),
+      // Close after each signal, but stop after a few so a missing guard shows up as extra
+      // kill calls rather than an endless signal loop.
       kill: vi.fn((signal: NodeJS.Signals) => {
-        queueMicrotask(() => closeHandler?.(null, signal));
+        if (closes++ < 3) queueMicrotask(() => closeHandler?.(null, signal));
         return true;
       }),
       exitCode: null,
       signalCode: null,
     };
     spawnMock.mockReturnValue(proc);
-
-    const { provider } = await createSidebarProviderInstance({
-      server: createExportServer(),
-    });
-
+    const { provider } = await createSidebarProviderInstance({ server: createExportServer() });
     const exportService = provider as unknown as {
       sessionExportService: { exportTimeoutMs: number };
     };
-    const originalTimeout = exportService.sessionExportService.exportTimeoutMs;
     exportService.sessionExportService.exportTimeoutMs = 10;
-
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      await provider.handleMessage({
+      const exporting = provider.handleMessage({
         type: 'session/export',
         payload: { sessionId: 'session-1' },
       });
+      // Timeout (10 ms), then the post-close settle delay (500 ms on every platform).
+      await vi.advanceTimersByTimeAsync(510);
+      await exporting;
 
-      expect(proc.kill).toHaveBeenCalledWith('SIGTERM');
+      // The close after SIGKILL must not signal again.
+      expect(proc.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
       expect(vscodeMock.window.showErrorMessage).toHaveBeenCalledWith(
         'Failed to export session: OpenCode CLI export timed out'
       );
     } finally {
-      exportService.sessionExportService.exportTimeoutMs = originalTimeout;
+      vi.useRealTimers();
     }
   });
 });

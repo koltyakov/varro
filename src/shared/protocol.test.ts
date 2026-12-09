@@ -8,8 +8,16 @@ import {
   isSessionWorkspaceScope,
   parseServerEvent,
   type ExtensionMessage,
-  type WebviewMessage,
 } from './protocol';
+
+/**
+ * Asserts that a direct event already in the normalized shape passes through unchanged. The
+ * expected value is cloned first, so a parser that mutates its input cannot rewrite it.
+ */
+function expectEventUnchanged<Event>(event: Event) {
+  const expected = structuredClone(event);
+  expect(parseServerEvent(event)).toEqual(expected);
+}
 
 describe('protocol parsers', () => {
   it('recognizes only supported permission modes', () => {
@@ -34,26 +42,6 @@ describe('protocol parsers', () => {
         'session\u007fother',
       ].some(isSafePersistedSessionId)
     ).toBe(false);
-  });
-
-  it('keeps permission automation session ownership outside the OpenCode body', () => {
-    const message: WebviewMessage = {
-      type: 'api/request',
-      payload: {
-        id: 1,
-        method: 'POST',
-        path: '/permission/permission-1/reply',
-        body: { reply: 'once' },
-        permissionAutomationLease: 4,
-        permissionAutomationSessionID: 'session-1',
-      },
-    };
-
-    expect(message.payload).toMatchObject({
-      permissionAutomationLease: 4,
-      permissionAutomationSessionID: 'session-1',
-      body: { reply: 'once' },
-    });
   });
 
   it('recognizes only supported session workspace scopes', () => {
@@ -134,7 +122,7 @@ describe('protocol parsers', () => {
         },
       },
     };
-    expect(parseServerEvent(event)).toEqual(event);
+    expectEventUnchanged(event);
   });
 
   it('drops oversized server event IDs before they enter dedupe caches', () => {
@@ -293,16 +281,7 @@ describe('protocol parsers', () => {
   });
 
   it('preserves Varro sequence-only event upgrades', () => {
-    expect(
-      parseServerEvent({
-        id: 'event-1',
-        type: 'session.updated',
-        seq: 2,
-        sequenceOnly: true,
-        sequenceStart: 1,
-        properties: { sessionID: 'session-1', info: { id: 'session-1' } },
-      })
-    ).toEqual({
+    expectEventUnchanged({
       id: 'event-1',
       type: 'session.updated',
       seq: 2,
@@ -390,13 +369,7 @@ describe('protocol parsers', () => {
   });
 
   it('parses direct v2 lifecycle events', () => {
-    expect(
-      parseServerEvent({
-        id: 'evt_1',
-        type: 'server.connected',
-        properties: {},
-      })
-    ).toEqual({
+    expectEventUnchanged({
       id: 'evt_1',
       type: 'server.connected',
       properties: {},
@@ -424,16 +397,7 @@ describe('protocol parsers', () => {
       },
     });
 
-    expect(
-      parseServerEvent({
-        id: 'evt_2',
-        type: 'lsp.client.diagnostics',
-        properties: {
-          serverID: 'tsserver',
-          path: '/repo/src/app.ts',
-        },
-      })
-    ).toEqual({
+    expectEventUnchanged({
       id: 'evt_2',
       type: 'lsp.client.diagnostics',
       properties: {
@@ -444,15 +408,7 @@ describe('protocol parsers', () => {
   });
 
   it('parses OpenCode session.error events', () => {
-    expect(
-      parseServerEvent({
-        type: 'session.error',
-        properties: {
-          sessionID: 'session-1',
-          error: { name: 'UnknownError', data: { message: 'Command failed' } },
-        },
-      })
-    ).toEqual({
+    expectEventUnchanged({
       type: 'session.error',
       properties: {
         sessionID: 'session-1',

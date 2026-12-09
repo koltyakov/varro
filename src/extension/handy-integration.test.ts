@@ -121,6 +121,11 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+/** The awaited step settles within a few ticks, so poll tightly instead of idling for 50 ms. */
+function waitFor(check: () => void | Promise<void>) {
+  return vi.waitFor(check, { interval: 1 });
+}
+
 describe('HandyIntegration', () => {
   it('never discovers or activates on a remote host', async () => {
     mocks.env.remoteName = 'ssh-remote';
@@ -325,7 +330,7 @@ describe('HandyIntegration', () => {
     const integration = new HandyIntegration();
     const probe = integration.request('status');
     const start = integration.request('start');
-    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    await waitFor(() => expect(release).toBeTypeOf('function'));
     release?.({ stdout: '123\n', stderr: '' });
     await probe;
     expect(await start).toMatchObject({ state: 'recording' });

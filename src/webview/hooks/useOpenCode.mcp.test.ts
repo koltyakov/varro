@@ -1,6 +1,6 @@
 import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { ExtensionMessage, McpStatus } from '../../shared/protocol';
 import {
   captureServerEventHandlers,
@@ -9,6 +9,7 @@ import {
   loadModules,
   mountUseOpenCode,
   session,
+  waitFor,
 } from './useOpenCode.test-support';
 import { deferred } from '../test-fixtures';
 
@@ -276,7 +277,7 @@ describe('useOpenCode mcp flows', () => {
       handlers.get('session.idle')?.({ properties: { sessionID: 'background' } });
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(clientMocks.mcpDisconnect).toHaveBeenCalledWith('alpha');
       });
       flushSolid();

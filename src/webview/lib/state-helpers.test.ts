@@ -3,7 +3,7 @@ import { storePath } from '@solidjs/signals';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WebviewMessage } from '../../shared/protocol';
 import { parseExtensionMessage } from '../../shared/extension-message';
-import type { AssistantMessage, Part, Provider, UserMessage } from '../types';
+import type { AssistantMessage, Part, Provider, Session, UserMessage } from '../types';
 
 type TestBridgeWindow = Window & {
   __sendToExtension?: (message: WebviewMessage) => void;
@@ -52,6 +52,24 @@ function userMessage(id: string, sessionID = 'session-1', created = 0): UserMess
   };
 }
 
+function sessionRecord(
+  id: string,
+  directory: string,
+  time: Session['time'],
+  fields: { projectID?: string; title?: string; parentID?: string } = {}
+): Session {
+  const record: Session = {
+    id,
+    projectID: fields.projectID ?? 'project-1',
+    directory,
+    title: fields.title ?? id,
+    version: '1',
+    time,
+  };
+  if (fields.parentID !== undefined) record.parentID = fields.parentID;
+  return record;
+}
+
 function provider(id: string, modelIds: string[]): Provider {
   return {
     id,
@@ -72,8 +90,11 @@ function provider(id: string, modelIds: string[]): Provider {
   };
 }
 
+/** Imports a fresh state module (after `vi.resetModules()`) and flushes its initial writes. */
 async function loadState() {
-  return import('./state');
+  const stateModule = await import('./state');
+  flushSolid();
+  return stateModule;
 }
 
 function nextFrame() {
@@ -140,7 +161,6 @@ describe('state helpers', () => {
   });
   it('manages queued messages and loading timestamps', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.enqueueMessage({ id: 'q1', sessionId: 'session-1', text: 'first' });
     flushSolid();
@@ -180,7 +200,6 @@ describe('state helpers', () => {
 
   it('invalidates loading ownership on a new start or stop, even at the same timestamp', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const ownsFirst = stateModule.startLoading(100);
     flushSolid();
     stateModule.markLoadingActivity(100);
@@ -200,7 +219,6 @@ describe('state helpers', () => {
 
   it('replaces queued messages without changing their position', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.enqueueMessage({ id: 'q1', sessionId: 'session-1', text: 'first' });
     flushSolid();
@@ -231,7 +249,6 @@ describe('state helpers', () => {
 
   it('pauses queued messages individually or across one session', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.enqueueMessage({ id: 'q1', sessionId: 'session-1', text: 'first' });
     flushSolid();
@@ -272,7 +289,6 @@ describe('state helpers', () => {
 
   it('persists queued messages and restores their session-aware order', async () => {
     let stateModule = await loadState();
-    flushSolid();
 
     stateModule.enqueueMessage({
       id: 'q1',
@@ -328,7 +344,6 @@ describe('state helpers', () => {
     vi.resetModules();
     flushSolid();
     stateModule = await loadState();
-    flushSolid();
 
     expect(stateModule.state.queuedMessages.map((item) => item.id)).toEqual(['q2', 'other']);
     expect(stateModule.state.queuedMessages[0]?.agent).toBe('build');
@@ -418,7 +433,6 @@ describe('state helpers', () => {
 
     try {
       const stateModule = await loadState();
-      flushSolid();
 
       expect(stateModule.state.queuedMessages.map((message) => message.id)).toEqual(['host']);
       expect(stateModule.state.queuedMessages[0]?.messageId).toBe('msg_host');
@@ -508,7 +522,6 @@ describe('state helpers', () => {
     );
     flushSolid();
     const stateModule = await loadState();
-    flushSolid();
     expect(stateModule.state.queuedMessages[0]?.inlineProblems).toEqual([reference]);
     expect(stateModule.state.queuedMessages[0]?.attachedDiagnostics).toEqual(attachedDiagnostics);
   });
@@ -533,14 +546,12 @@ describe('state helpers', () => {
     );
     flushSolid();
     const stateModule = await loadState();
-    flushSolid();
     expect(stateModule.state.queuedMessages[0]?.attachedDiagnostics?.diagnostics).toHaveLength(30);
     expect(stateModule.state.queuedMessages[0]?.attachedDiagnostics?.inline).toBe(true);
   });
 
   it('keeps queued images live without serializing them', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const imageMessage = {
       id: 'image-message',
       sessionId: 'session-1',
@@ -616,7 +627,6 @@ describe('state helpers', () => {
     flushSolid();
 
     const stateModule = await loadState();
-    flushSolid();
 
     expect(stateModule.state.queuedMessages).toEqual([
       {
@@ -649,7 +659,6 @@ describe('state helpers', () => {
 
   it('persists active session state and unread markers', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const sent: unknown[] = [];
     const bridgeWindow = getTestBridgeWindow();
     bridgeWindow.__sendToExtension = (message) => sent.push(message);
@@ -713,21 +722,11 @@ describe('state helpers', () => {
 
   it('persists skipped plan sessions by session update time', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const sent: unknown[] = [];
     const bridgeWindow = getTestBridgeWindow();
     bridgeWindow.__sendToExtension = (message) => sent.push(message);
 
-    stateModule.setSessions([
-      {
-        id: 'session-1',
-        projectID: 'project-1',
-        directory: '/repo',
-        title: 'session-1',
-        version: '1',
-        time: { created: 100, updated: 200 },
-      },
-    ]);
+    stateModule.setSessions([sessionRecord('session-1', '/repo', { created: 100, updated: 200 })]);
     flushSolid();
 
     stateModule.skipPlanSession('session-1');
@@ -765,22 +764,12 @@ describe('state helpers', () => {
 
   it('prunes stale skipped session markers on a complete refresh', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.setState(storePath('skippedPlanSessions', { stale: 3, 'session-1': 4 }));
     flushSolid();
 
     stateModule.setSessions(
-      [
-        {
-          id: 'session-1',
-          projectID: 'project-1',
-          directory: '/repo',
-          title: 'session-1',
-          version: '1',
-          time: { created: 100, updated: 200 },
-        },
-      ],
+      [sessionRecord('session-1', '/repo', { created: 100, updated: 200 })],
       true
     );
     flushSolid();
@@ -790,20 +779,17 @@ describe('state helpers', () => {
 
   it('keeps session markers scoped per workspace', async () => {
     const stateModule = await loadState();
-    flushSolid();
     vi.spyOn(Date, 'now').mockReturnValue(1_000);
 
     stateModule.syncSessionMarkersForWorkspace('/repo-a');
     flushSolid();
     stateModule.setSessions([
-      {
-        id: 'session-a',
-        projectID: 'project-a',
-        directory: '/repo-a',
-        title: 'session-a',
-        version: '1',
-        time: { created: 100, updated: 200 },
-      },
+      sessionRecord(
+        'session-a',
+        '/repo-a',
+        { created: 100, updated: 200 },
+        { projectID: 'project-a' }
+      ),
     ]);
     flushSolid();
     stateModule.markSessionSeen('session-a');
@@ -817,14 +803,12 @@ describe('state helpers', () => {
     stateModule.syncSessionMarkersForWorkspace('/repo-b');
     flushSolid();
     stateModule.setSessions([
-      {
-        id: 'session-b',
-        projectID: 'project-b',
-        directory: '/repo-b',
-        title: 'session-b',
-        version: '1',
-        time: { created: 300, updated: 400 },
-      },
+      sessionRecord(
+        'session-b',
+        '/repo-b',
+        { created: 300, updated: 400 },
+        { projectID: 'project-b' }
+      ),
     ]);
     flushSolid();
 
@@ -867,7 +851,6 @@ describe('state helpers', () => {
     };
 
     const stateModule = await loadState();
-    flushSolid();
 
     expect(stateModule.state.lastSeenSessions).toEqual({ legacy: 123 });
     expect(stateModule.state.skippedPlanSessions).toEqual({ legacy: 456 });
@@ -881,7 +864,6 @@ describe('state helpers', () => {
 
   it('tracks draft and per-session permission modes by workspace', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.syncDraftPermissionForWorkspace('/repo');
     flushSolid();
@@ -925,7 +907,6 @@ describe('state helpers', () => {
     };
 
     const stateModule = await loadState();
-    flushSolid();
 
     expect(stateModule.draftPermissionMode()).toBe('full');
 
@@ -944,7 +925,6 @@ describe('state helpers', () => {
 
   it('preserves a pending permission mode over an older host snapshot', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.setPermissionModeForSession('session-1', 'full');
     flushSolid();
@@ -963,7 +943,6 @@ describe('state helpers', () => {
 
   it('does not let an old permission-mode acknowledgement clear a newer selection', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     const firstGeneration = stateModule.setPendingSessionPermissionMode('session-1', 'auto');
     flushSolid();
@@ -1001,25 +980,14 @@ describe('state helpers', () => {
 
   it('treats a pending ancestor permission mode as pending for descendants', async () => {
     const stateModule = await loadState();
-    flushSolid();
     stateModule.setSessions([
-      {
-        id: 'session-1',
-        projectID: 'project-1',
-        directory: '/repo',
-        title: 'Parent',
-        version: '1',
-        time: { created: 0, updated: 0 },
-      },
-      {
-        id: 'child-1',
-        projectID: 'project-1',
-        directory: '/repo',
-        parentID: 'session-1',
-        title: 'Child',
-        version: '1',
-        time: { created: 0, updated: 0 },
-      },
+      sessionRecord('session-1', '/repo', { created: 0, updated: 0 }, { title: 'Parent' }),
+      sessionRecord(
+        'child-1',
+        '/repo',
+        { created: 0, updated: 0 },
+        { title: 'Child', parentID: 'session-1' }
+      ),
     ]);
     flushSolid();
 
@@ -1033,26 +1001,15 @@ describe('state helpers', () => {
 
   it('inherits a parent session permission mode for child sessions', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.setSessions([
-      {
-        id: 'session-1',
-        projectID: 'project-1',
-        directory: '/repo',
-        title: 'Parent',
-        version: '1',
-        time: { created: 0, updated: 0 },
-      },
-      {
-        id: 'child-1',
-        projectID: 'project-1',
-        directory: '/repo',
-        parentID: 'session-1',
-        title: 'Child',
-        version: '1',
-        time: { created: 1, updated: 1 },
-      },
+      sessionRecord('session-1', '/repo', { created: 0, updated: 0 }, { title: 'Parent' }),
+      sessionRecord(
+        'child-1',
+        '/repo',
+        { created: 1, updated: 1 },
+        { title: 'Child', parentID: 'session-1' }
+      ),
     ]);
     flushSolid();
 
@@ -1064,26 +1021,15 @@ describe('state helpers', () => {
 
   it('prefers an explicit child permission mode over the parent mode', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.setSessions([
-      {
-        id: 'session-1',
-        projectID: 'project-1',
-        directory: '/repo',
-        title: 'Parent',
-        version: '1',
-        time: { created: 0, updated: 0 },
-      },
-      {
-        id: 'child-1',
-        projectID: 'project-1',
-        directory: '/repo',
-        parentID: 'session-1',
-        title: 'Child',
-        version: '1',
-        time: { created: 1, updated: 1 },
-      },
+      sessionRecord('session-1', '/repo', { created: 0, updated: 0 }, { title: 'Parent' }),
+      sessionRecord(
+        'child-1',
+        '/repo',
+        { created: 1, updated: 1 },
+        { title: 'Child', parentID: 'session-1' }
+      ),
     ]);
     flushSolid();
 
@@ -1097,27 +1043,20 @@ describe('state helpers', () => {
 
   it('falls back to default when session ancestry is cyclic', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.setSessions([
-      {
-        id: 'session-a',
-        projectID: 'project-1',
-        directory: '/repo',
-        parentID: 'session-b',
-        title: 'Session A',
-        version: '1',
-        time: { created: 0, updated: 0 },
-      },
-      {
-        id: 'session-b',
-        projectID: 'project-1',
-        directory: '/repo',
-        parentID: 'session-a',
-        title: 'Session B',
-        version: '1',
-        time: { created: 1, updated: 1 },
-      },
+      sessionRecord(
+        'session-a',
+        '/repo',
+        { created: 0, updated: 0 },
+        { title: 'Session A', parentID: 'session-b' }
+      ),
+      sessionRecord(
+        'session-b',
+        '/repo',
+        { created: 1, updated: 1 },
+        { title: 'Session B', parentID: 'session-a' }
+      ),
     ]);
     flushSolid();
 
@@ -1127,7 +1066,6 @@ describe('state helpers', () => {
 
   it('persists problem context independently by project and restores it after reload', async () => {
     let stateModule = await loadState();
-    flushSolid();
     stateModule.setState(storePath('editorContext', 'workspacePath', '/repo/'));
     flushSolid();
     stateModule.syncCurrentDocumentForWorkspace('/repo/');
@@ -1146,7 +1084,6 @@ describe('state helpers', () => {
     vi.resetModules();
     flushSolid();
     stateModule = await loadState();
-    flushSolid();
     stateModule.syncCurrentDocumentForWorkspace('/repo');
     flushSolid();
     expect(stateModule.state.issuesEnabled).toBe(false);
@@ -1163,7 +1100,6 @@ describe('state helpers', () => {
       },
     };
     let stateModule = await loadState();
-    flushSolid();
 
     stateModule.setState(storePath('activeSessionId', null));
     flushSolid();
@@ -1214,7 +1150,6 @@ describe('state helpers', () => {
     vi.resetModules();
     flushSolid();
     stateModule = await loadState();
-    flushSolid();
     expect(stateModule.getCurrentDocumentEnabled()).toBe(false);
 
     stateModule.toggleCurrentDocumentEnabled();
@@ -1222,7 +1157,6 @@ describe('state helpers', () => {
     vi.resetModules();
     flushSolid();
     stateModule = await loadState();
-    flushSolid();
     expect(stateModule.getCurrentDocumentEnabled()).toBe(true);
   });
 
@@ -1230,7 +1164,6 @@ describe('state helpers', () => {
     window.localStorage.clear();
     flushSolid();
     let stateModule = await loadState();
-    flushSolid();
 
     stateModule.addContextFile({ path: '/repo/a.ts', relativePath: 'a.ts', type: 'file' });
     flushSolid();
@@ -1341,7 +1274,6 @@ describe('state helpers', () => {
     vi.resetModules();
     flushSolid();
     stateModule = await loadState();
-    flushSolid();
     expect(stateModule.state.droppedFiles).toEqual([
       expect.objectContaining({
         path: '/repo/a.ts',
@@ -1398,7 +1330,6 @@ describe('state helpers', () => {
 
   it('caps clipboard images when a draft is restored over the limit', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     const restored = Array.from({ length: stateModule.MAX_CLIPBOARD_IMAGES + 3 }, (_, index) => ({
       id: `restored-${index + 1}`,
@@ -1448,7 +1379,6 @@ describe('state helpers', () => {
 
   it('tracks global and per-session selected models independently', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.setSelectedModel({ providerID: 'openai', modelID: 'gpt-5' });
     flushSolid();
@@ -1481,7 +1411,6 @@ describe('state helpers', () => {
     window.localStorage.clear();
     flushSolid();
     const stateModule = await loadState();
-    flushSolid();
     const repoAModel = { providerID: 'openai', modelID: 'repo-a-model' };
     const repoBModel = { providerID: 'anthropic', modelID: 'repo-b-model' };
 
@@ -1512,7 +1441,6 @@ describe('state helpers', () => {
 
   it('syncs the last choice from another view without changing the active composer', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const selected = { providerID: 'openai', modelID: 'current' };
     const lastSelectedModel = { providerID: 'openai', modelID: 'other-view', variant: 'high' };
     stateModule.setSelectedModel(selected);
@@ -1528,7 +1456,6 @@ describe('state helpers', () => {
 
   it('does not promote a temporary session model or reasoning to global defaults', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const defaultModel = {
       providerID: 'openai',
       modelID: 'gpt-5',
@@ -1560,7 +1487,6 @@ describe('state helpers', () => {
 
   it('switches between global defaults and active-session routing with the session picker', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const defaultModel = {
       providerID: 'openai',
       modelID: 'gpt-5',
@@ -1643,7 +1569,6 @@ describe('state helpers', () => {
     flushSolid();
 
     const stateModule = await loadState();
-    flushSolid();
 
     expect(stateModule.state.hiddenProviders).toEqual(['openai']);
     expect(stateModule.state.hiddenModels).toEqual(['openai:gpt-4o']);
@@ -1691,7 +1616,6 @@ describe('state helpers', () => {
 
     try {
       const stateModule = await loadState();
-      flushSolid();
 
       expect(stateModule.state.hiddenProviders).toEqual([]);
       expect(stateModule.state.hiddenModels).toEqual(['openai:gpt-4o']);
@@ -1711,7 +1635,6 @@ describe('state helpers', () => {
 
   it('remembers reasoning variants independently per model', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.setSelectedModel({ providerID: 'openai', modelID: 'gpt-5.4', variant: 'medium' });
     flushSolid();
@@ -1724,7 +1647,6 @@ describe('state helpers', () => {
 
   it('applies a host model snapshot to the active session composer', async () => {
     const stateModule = await loadState();
-    flushSolid();
     stateModule.setState(storePath('activeSessionId', 'session-1'));
     flushSolid();
     stateModule.setSelectedModel(
@@ -1752,7 +1674,6 @@ describe('state helpers', () => {
 
   it('keeps local model choices until the latest selection is acknowledged', async () => {
     const stateModule = await loadState();
-    flushSolid();
     stateModule.setState(storePath('activeSessionId', 'session-1'));
     flushSolid();
     const model = { providerID: 'openai', modelID: 'gpt-6.1-sol', variant: 'high' };
@@ -1785,7 +1706,6 @@ describe('state helpers', () => {
 
   it('preserves acknowledged composer selections through active-turn snapshots and hydration', async () => {
     const stateModule = await loadState();
-    flushSolid();
     stateModule.setState(storePath('activeSessionId', 'session-1'));
     flushSolid();
     stateModule.setState(storePath('sessionStatus', 'session-1', { type: 'busy' }));
@@ -1818,7 +1738,6 @@ describe('state helpers', () => {
 
   it('does not apply a session model snapshot to the new-chat composer', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const draftModel = { providerID: 'openai', modelID: 'gpt-5.6-sol' };
     stateModule.setSelectedModel(draftModel);
     flushSolid();
@@ -1842,7 +1761,6 @@ describe('state helpers', () => {
 
   it('protects the sent model across routing and releases it after the turn settles', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const selected = { providerID: 'openai', modelID: 'gpt-6.1-sol', variant: 'high' };
     const previous = { providerID: 'openai', modelID: 'gpt-6-luna-fast' };
     stateModule.setState(storePath('activeSessionId', 'session-1'));
@@ -1882,7 +1800,6 @@ describe('state helpers', () => {
 
   it('does not replace a newer busy composer choice when protecting a queued send model', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const queued = { providerID: 'openai', modelID: 'gpt-6-luna-fast' };
     const next = { providerID: 'openai', modelID: 'gpt-6.1-sol', variant: 'high' };
     stateModule.setState(storePath('activeSessionId', 'session-1'));
@@ -1913,7 +1830,6 @@ describe('state helpers', () => {
 
   it('remembers an explicit default reasoning selection', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.setSelectedModel(
       { providerID: 'openai', modelID: 'gpt-5', variant: 'max' },
@@ -1942,7 +1858,6 @@ describe('state helpers', () => {
 
   it('tracks global and per-session selected agents independently', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const sent: unknown[] = [];
     const bridgeWindow = getTestBridgeWindow();
     bridgeWindow.__sendToExtension = (message) => sent.push(message);
@@ -1981,7 +1896,6 @@ describe('state helpers', () => {
 
   it('updates session agent metadata without changing the visible selection', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.setSelectedAgent('build');
     flushSolid();
@@ -1999,7 +1913,6 @@ describe('state helpers', () => {
 
   it('skips no-op local writes while publishing an explicit agent selection', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const sent: unknown[] = [];
     const bridgeWindow = getTestBridgeWindow();
     bridgeWindow.__sendToExtension = (message) => sent.push(message);
@@ -2038,7 +1951,6 @@ describe('state helpers', () => {
     window.localStorage.removeItem('varro.sessionSelectedAgents');
     flushSolid();
     const stateModule = await loadState();
-    flushSolid();
     const setItem = vi.spyOn(Storage.prototype, 'setItem');
 
     stateModule.hydrateSessionSelectedAgents({
@@ -2069,7 +1981,6 @@ describe('state helpers', () => {
 
   it('applies host agent updates to the active session selection', async () => {
     const stateModule = await loadState();
-    flushSolid();
     stateModule.setState(storePath('activeSessionId', 'session-1'));
     flushSolid();
     stateModule.setSelectedAgent('plan');
@@ -2087,7 +1998,6 @@ describe('state helpers', () => {
 
   it('ignores stale agent echoes and snapshots until the latest selection is acknowledged', async () => {
     const stateModule = await loadState();
-    flushSolid();
     stateModule.setState(storePath('activeSessionId', 'session-1'));
     flushSolid();
     const sent: unknown[] = [];
@@ -2133,7 +2043,6 @@ describe('state helpers', () => {
 
   it('keeps a pending agent choice when session loading applies older metadata', async () => {
     const stateModule = await loadState();
-    flushSolid();
     stateModule.setState(storePath('activeSessionId', 'session-1'));
     flushSolid();
     stateModule.setSelectedAgent('build', { sessionId: 'session-1' });
@@ -2152,7 +2061,6 @@ describe('state helpers', () => {
 
   it('preserves an acknowledged composer agent through active-turn metadata updates', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const { syncSessionAgent } = await import('../hooks/session/session-event-utils');
     flushSolid();
     stateModule.setState(storePath('activeSessionId', 'session-1'));
@@ -2208,7 +2116,6 @@ describe('state helpers', () => {
 
   it('releases agent synchronization after a failed selection write', async () => {
     const stateModule = await loadState();
-    flushSolid();
     stateModule.setState(storePath('activeSessionId', 'session-1'));
     flushSolid();
     const sent: unknown[] = [];
@@ -2235,7 +2142,6 @@ describe('state helpers', () => {
 
   it('keeps the visible agent when a host update targets another session', async () => {
     const stateModule = await loadState();
-    flushSolid();
     stateModule.setState(storePath('activeSessionId', 'session-1'));
     flushSolid();
     stateModule.setSelectedAgent('plan');
@@ -2250,7 +2156,6 @@ describe('state helpers', () => {
 
   it('tracks per-session selected mcps independently', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.setSelectedMcpsForSession('session-1', ['browser-bridge', 'docs']);
     flushSolid();
@@ -2263,7 +2168,6 @@ describe('state helpers', () => {
 
   it('updates questions and model visibility state', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const providers = [
       provider('openai', ['gpt-4.1', 'gpt-4o']),
       provider('anthropic', ['claude']),
@@ -2350,7 +2254,6 @@ describe('state helpers', () => {
 
   it('keeps an answered question resolved until a new ask event arrives', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const question = { id: 'answered', sessionID: 'session-1', questions: [] };
     stateModule.resetQuestionResolutionState();
     flushSolid();
@@ -2390,7 +2293,6 @@ describe('state helpers', () => {
 
   it('treats a question omitted by an authoritative snapshot as resolved', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const question = { id: 'snapshot-resolved', sessionID: 'session-1', questions: [] };
     stateModule.resetQuestionResolutionState();
     flushSolid();
@@ -2412,7 +2314,6 @@ describe('state helpers', () => {
 
   it('does not reopen a cleared transition for duplicate resolution evidence', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const question = { id: 'duplicate', sessionID: 'session-1', questions: [] };
     stateModule.resetQuestionResolutionState();
     flushSolid();
@@ -2433,7 +2334,6 @@ describe('state helpers', () => {
 
   it('keeps status evidence that arrives while a question response is in flight', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const question = { id: 'in-flight', sessionID: 'session-1', questions: [] };
     stateModule.resetQuestionResolutionState();
     flushSolid();
@@ -2457,7 +2357,6 @@ describe('state helpers', () => {
 
   it('rolls back the transition when a question response fails', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const question = { id: 'failed-response', sessionID: 'session-1', questions: [] };
     stateModule.resetQuestionResolutionState();
     flushSolid();
@@ -2477,7 +2376,6 @@ describe('state helpers', () => {
 
   it('ignores late response callbacks after an explicit ask reuses the request ID', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const first = { id: 'reused', sessionID: 'session-1', questions: [] };
     const second = {
       ...first,
@@ -2511,7 +2409,6 @@ describe('state helpers', () => {
 
   it('keeps the response generation stable for a duplicate ask delivery', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const question = { id: 'duplicate-ask', sessionID: 'session-1', questions: [] };
     stateModule.resetQuestionResolutionState();
     flushSolid();
@@ -2534,7 +2431,6 @@ describe('state helpers', () => {
 
   it('lists only explicitly added models from large provider catalogs', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const openRouter = provider(
       'openrouter',
       Array.from({ length: 101 }, (_, index) => `model-${index}`)
@@ -2571,7 +2467,7 @@ describe('state helpers', () => {
   });
 
   it('replaces a quota failure with an older retained snapshot', async () => {
-    const stateModule = await loadState();
+    const stateModule = await import('./state');
     const failure = {
       providerID: 'zai',
       modelID: 'glm-5.3',
@@ -2598,7 +2494,6 @@ describe('state helpers', () => {
 
   it('tracks provider limits independently per provider and model', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     const gpt4oLimit = {
       providerID: 'openai',
@@ -2662,7 +2557,6 @@ describe('state helpers', () => {
 
   it('treats permission and question state as awaiting input', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.setState(
       storePath('permissions', [
@@ -2695,27 +2589,16 @@ describe('state helpers', () => {
 
   it('treats root-session prompts as awaiting input on child sessions', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.setState(
       storePath('sessions', [
-        {
-          id: 'session-1',
-          projectID: 'project-1',
-          directory: '/',
-          title: 'Session 1',
-          version: '1',
-          time: { created: 0, updated: 10 },
-        },
-        {
-          id: 'child-1',
-          projectID: 'project-1',
-          directory: '/',
-          title: 'Child 1',
-          version: '1',
-          parentID: 'session-1',
-          time: { created: 0, updated: 20 },
-        },
+        sessionRecord('session-1', '/', { created: 0, updated: 10 }, { title: 'Session 1' }),
+        sessionRecord(
+          'child-1',
+          '/',
+          { created: 0, updated: 20 },
+          { title: 'Child 1', parentID: 'session-1' }
+        ),
       ])
     );
     flushSolid();
@@ -2739,7 +2622,6 @@ describe('state helpers', () => {
 
   it('handles incremental message updates and subagent grouping', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.clearMessages();
     flushSolid();
@@ -2875,7 +2757,6 @@ describe('state helpers', () => {
 
   it('reconciles optimistic user messages when the server user message arrives', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const optimisticParts: Part[] = [
       {
         id: 'message-1-part-0',
@@ -2909,7 +2790,6 @@ describe('state helpers', () => {
 
   it('preserves optimistic user image parts when server metadata arrives first', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const optimisticParts: Part[] = [
       {
         id: 'message-1-part-0',
@@ -2964,7 +2844,6 @@ describe('state helpers', () => {
 
   it('replaces an optimistic user image part when the server file part arrives', async () => {
     const stateModule = await loadState();
-    flushSolid();
     stateModule.upsertMessage({
       info: userMessage('message-1'),
       parts: [
@@ -3009,7 +2888,6 @@ describe('state helpers', () => {
 
   it('does not preserve optimistic user text when an incremental sync replaces it', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const optimisticParts: Part[] = [
       {
         id: 'optimistic-user-1-part-0',
@@ -3067,7 +2945,6 @@ describe('state helpers', () => {
 
   it('prunes and restores only one session subsequence across interleaved child rows', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const childBefore = { info: userMessage('child-before', 'child-1', 2), parts: [] };
     const childAfter = { info: userMessage('child-after', 'child-1', 4), parts: [] };
     const messages = [
@@ -3129,7 +3006,6 @@ describe('state helpers', () => {
 
   it('removes one recycled child tree without disturbing unrelated rows or streaming', async () => {
     const stateModule = await loadState();
-    flushSolid();
     const unrelatedPart: Part = {
       id: 'unrelated-stream',
       sessionID: 'child-keep',
@@ -3166,7 +3042,6 @@ describe('state helpers', () => {
 
   it('toggles local ui helpers and persists ui display preferences', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     expect(stateModule.composerFocusKey()).toBe(0);
     expect(stateModule.openAttentionSessionsKey()).toBe(0);
@@ -3205,7 +3080,6 @@ describe('state helpers', () => {
 
   it('updates incremental message entries when only metadata changes', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.setMessagesIncremental([
       {
@@ -3285,7 +3159,6 @@ describe('state helpers', () => {
 
   it('preserves newer local parts during incremental snapshot refreshes', async () => {
     const stateModule = await loadState();
-    flushSolid();
 
     stateModule.setMessagesIncremental([
       {
@@ -3343,7 +3216,6 @@ describe('state helpers', () => {
     };
 
     const stateModule = await loadState();
-    flushSolid();
 
     expect(stateModule.desktopSessionPaneSide()).toBe('right');
   });

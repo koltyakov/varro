@@ -59,8 +59,8 @@ describe('getFileTypeIcon', () => {
       expect(fileArtwork(`/workspace/${path}`)).toBe(artwork(gradleIcon));
       expect(hasRecognizedFileType(path)).toBe(true);
     }
-    expect(getFileTypeIcon('other.properties')).not.toBe(gradleIcon);
-    expect(getFileTypeIcon('script.kts')).not.toBe(gradleIcon);
+    expect(fileArtwork('other.properties')).not.toBe(artwork(gradleIcon));
+    expect(fileArtwork('script.kts')).not.toBe(artwork(gradleIcon));
   });
 
   it('uses filename-specific icons for common manifests and project files', () => {
@@ -68,8 +68,8 @@ describe('getFileTypeIcon', () => {
     expect(fileArtwork('README.md')).toBe(artwork(readmeIcon));
     expect(fileArtwork('docker-compose.yml')).toBe(artwork(dockerIcon));
     expect(fileArtwork('compose.yaml')).toBe(artwork(dockerIcon));
-    expect(getFileTypeIcon('notes.md')).not.toBe(readmeIcon);
-    expect(getFileTypeIcon('other.yml')).not.toBe(dockerIcon);
+    expect(fileArtwork('notes.md')).not.toBe(artwork(readmeIcon));
+    expect(fileArtwork('other.yml')).not.toBe(artwork(dockerIcon));
   });
 });
 

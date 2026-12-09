@@ -13,6 +13,7 @@ import {
   mountUseOpenCode,
   session,
   userMessage,
+  waitFor,
 } from './useOpenCode.test-support';
 import { deferred } from '../test-fixtures';
 
@@ -65,6 +66,17 @@ async function mountRuntimeInAutoMode() {
   return { stateModule, hookModule, dispose };
 }
 
+/** Loads fresh modules with session-1 listed and in auto mode, without mounting the runtime. */
+async function loadWithSession1InAutoMode() {
+  const modules = await loadModules();
+  flushSolid();
+  modules.stateModule.setState(storePath('sessions', [session('session-1')]));
+  flushSolid();
+  modules.stateModule.setPermissionModeForSession('session-1', 'auto');
+  flushSolid();
+  return modules;
+}
+
 describe('useOpenCode permission and config flows', () => {
   it.each(['default', 'auto', 'full'] as const)(
     'leaves required asks actionable on both events and snapshots in %s mode',
@@ -84,11 +96,11 @@ describe('useOpenCode permission and config flows', () => {
       flushSolid();
       try {
         handlers.get('server.connected')?.({});
-        await vi.waitFor(() => expect(stateModule.state.permissions[0]?.id).toBe(pending.id));
+        await waitFor(() => expect(stateModule.state.permissions[0]?.id).toBe(pending.id));
         handlers.get('permission.asked')?.({
           properties: { ...pending, id: 'perm-event', patterns: 'distinct request' },
         });
-        await vi.waitFor(() => expect(stateModule.state.permissions).toHaveLength(2));
+        await waitFor(() => expect(stateModule.state.permissions).toHaveLength(2));
         expect(clientMocks.varroJudgePermission).not.toHaveBeenCalled();
         expect(clientMocks.sessionRespondPermission).not.toHaveBeenCalled();
       } finally {
@@ -252,7 +264,7 @@ describe('useOpenCode permission and config flows', () => {
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
 
-      await vi.waitFor(() => expect(stateModule.state.permissions).toEqual([]));
+      await waitFor(() => expect(stateModule.state.permissions).toEqual([]));
       flushSolid();
     } finally {
       dispose();
@@ -279,9 +291,9 @@ describe('useOpenCode permission and config flows', () => {
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
 
-      await vi.waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledTimes(1));
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(bridgeMocks.postMessage).toHaveBeenCalledWith(
           expect.objectContaining({
             payload: expect.objectContaining({ error: error.message }),
@@ -318,7 +330,7 @@ describe('useOpenCode permission and config flows', () => {
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toEqual([
           expect.objectContaining({
             id: 'perm-1',
@@ -358,7 +370,7 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toEqual([
           expect.objectContaining({ id: 'perm-unowned' }),
         ])
@@ -407,7 +419,7 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toEqual([
           expect.objectContaining({ id: 'perm-direct-unowned', type }),
         ])
@@ -447,7 +459,7 @@ describe('useOpenCode permission and config flows', () => {
       try {
         serverEventHandlers.get('permission.asked')?.({ properties: pending });
         flushSolid();
-        await vi.waitFor(() => expect(clientMocks.sessionRespondPermission).toHaveBeenCalledOnce());
+        await waitFor(() => expect(clientMocks.sessionRespondPermission).toHaveBeenCalledOnce());
         flushSolid();
         bridge.send({
           type: 'permission-automation/update',
@@ -457,7 +469,7 @@ describe('useOpenCode permission and config flows', () => {
         response.reject(new Error('Permission automation ownership changed'));
         flushSolid();
 
-        await vi.waitFor(() =>
+        await waitFor(() =>
           expect(stateModule.state.permissions).toEqual([
             expect.objectContaining({ id: 'perm-handoff' }),
           ])
@@ -475,9 +487,7 @@ describe('useOpenCode permission and config flows', () => {
           payload: { owner: true, lease: 3 },
         });
         flushSolid();
-        await vi.waitFor(() =>
-          expect(clientMocks.sessionRespondPermission).toHaveBeenCalledTimes(2)
-        );
+        await waitFor(() => expect(clientMocks.sessionRespondPermission).toHaveBeenCalledTimes(2));
         flushSolid();
         expect(clientMocks.sessionRespondPermission).toHaveBeenLastCalledWith(
           'session-1',
@@ -485,7 +495,7 @@ describe('useOpenCode permission and config flows', () => {
           'once',
           { permissionAutomationLease: 3 }
         );
-        await vi.waitFor(() => expect(stateModule.state.permissions).toEqual([]));
+        await waitFor(() => expect(stateModule.state.permissions).toEqual([]));
         flushSolid();
         expect(stateModule.error()).toBeNull();
       } finally {
@@ -637,9 +647,7 @@ describe('useOpenCode permission and config flows', () => {
 
       bridge.send({ type: 'permission-automation/update', payload: { owner: true, lease: 2 } });
       flushSolid();
-      await vi.waitFor(() =>
-        expect(clientMocks.permissionList).toHaveBeenCalledTimes(listCalls + 1)
-      );
+      await waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledTimes(listCalls + 1));
     } finally {
       dispose();
       flushSolid();
@@ -666,7 +674,7 @@ describe('useOpenCode permission and config flows', () => {
         properties: permissionListItem('perm-failover'),
       });
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toEqual([
           expect.objectContaining({ id: 'perm-failover' }),
         ])
@@ -679,9 +687,9 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
+      await waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toEqual([
           expect.objectContaining({
             id: 'perm-failover',
@@ -723,7 +731,7 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(clientMocks.sessionRespondPermission).toHaveBeenCalledWith(
           'session-1',
           'perm-rejected',
@@ -761,7 +769,7 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toEqual([
           expect.objectContaining({
             id: 'perm-judge-failed',
@@ -793,13 +801,18 @@ describe('useOpenCode permission and config flows', () => {
     flushSolid();
     stateModule.addPermission(permission('perm-restored'));
     flushSolid();
+    vi.useFakeTimers();
     const dispose = mountUseOpenCode(hookModule);
     flushSolid();
 
     try {
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
+      // Hidden, with no attention, for the judge's whole budget.
+      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
       flushSolid();
       expect(stateModule.state.permissions).toEqual([]);
       expect(deriveSessionIndicators(stateModule.state.sessions).attentionIds).not.toContain(
@@ -808,18 +821,18 @@ describe('useOpenCode permission and config flows', () => {
 
       judge.resolve({ decision: 'ask', reason: 'Needs confirmation.' });
       flushSolid();
-      await vi.waitFor(() =>
-        expect(stateModule.state.permissions).toEqual([
-          expect.objectContaining({ id: 'perm-restored' }),
-        ])
-      );
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
+      expect(stateModule.state.permissions).toEqual([
+        expect.objectContaining({ id: 'perm-restored' }),
+      ]);
       expect(deriveSessionIndicators(stateModule.state.sessions).attentionIds).toContain(
         'session-1'
       );
     } finally {
       dispose();
       flushSolid();
+      vi.useRealTimers();
     }
   });
 
@@ -837,12 +850,7 @@ describe('useOpenCode permission and config flows', () => {
     const judge = deferred<{ decision: 'ask'; reason: string }>();
     clientMocks.varroJudgePermission.mockReturnValue(judge.promise);
 
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    stateModule.setState(storePath('sessions', [session('session-1')]));
-    flushSolid();
-    stateModule.setPermissionModeForSession('session-1', 'auto');
-    flushSolid();
+    const { stateModule, hookModule } = await loadWithSession1InAutoMode();
     stateModule.addPermission({
       ...permission('perm-restored-child'),
       sessionID: 'child-1',
@@ -856,7 +864,7 @@ describe('useOpenCode permission and config flows', () => {
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
 
-      await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
+      await waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
       flushSolid();
       expect(stateModule.state.permissions).toEqual([
         expect.objectContaining({ id: 'perm-restored-child', sessionID: 'child-1' }),
@@ -864,7 +872,7 @@ describe('useOpenCode permission and config flows', () => {
 
       judge.resolve({ decision: 'ask', reason: 'Needs confirmation.' });
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toEqual([
           expect.objectContaining({ id: 'perm-restored-child', sessionID: 'child-1' }),
         ])
@@ -914,7 +922,7 @@ describe('useOpenCode permission and config flows', () => {
       try {
         serverEventHandlers.get('server.connected')?.({});
         flushSolid();
-        await vi.waitFor(() => {
+        await waitFor(() => {
           flushSolid();
           expect(stateModule.state.sessions).toContainEqual(
             expect.objectContaining({ id: 'child-1', parentID: 'session-1' })
@@ -980,7 +988,7 @@ describe('useOpenCode permission and config flows', () => {
     try {
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
-      await vi.waitFor(() => {
+      await waitFor(() => {
         flushSolid();
         expect(stateModule.state.sessions.map((item) => item.id)).toEqual(
           expect.arrayContaining(['session-1', 'child-1', 'grandchild-1'])
@@ -1029,7 +1037,7 @@ describe('useOpenCode permission and config flows', () => {
 
     try {
       serverEventHandlers.get('server.connected')?.({});
-      await vi.waitFor(() => {
+      await waitFor(() => {
         flushSolid();
         expect(stateModule.state.sessions.map((item) => item.id)).not.toContain('stale');
       });
@@ -1093,7 +1101,7 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         flushSolid();
         expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
       });
@@ -1150,14 +1158,14 @@ describe('useOpenCode permission and config flows', () => {
 
     try {
       serverEventHandlers.get('server.connected')?.({});
-      await vi.waitFor(() => {
+      await waitFor(() => {
         flushSolid();
         expect(clientMocks.sessionGet).toHaveBeenCalledWith('child-1', expect.anything());
         expect(clientMocks.sessionGet).toHaveBeenCalledWith('child-2', expect.anything());
       });
       // Both walks finish in the same turn, before the store commits either write.
       reads.resolve();
-      await vi.waitFor(() => {
+      await waitFor(() => {
         flushSolid();
         expect(stateModule.state.sessions.map((item) => item.id)).toEqual(
           expect.arrayContaining(['session-1', 'child-1', 'child-2'])
@@ -1188,12 +1196,12 @@ describe('useOpenCode permission and config flows', () => {
         properties: permissionListItem('perm-canceled'),
       });
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
+      await waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
       flushSolid();
 
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.getPermissionReconciliationMetadataSize().activeReconciliations).toBe(0)
       );
       flushSolid();
@@ -1223,25 +1231,25 @@ describe('useOpenCode permission and config flows', () => {
     try {
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledOnce());
+      await waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledOnce());
       flushSolid();
 
       serverEventHandlers.get('permission.asked')?.({
         properties: permissionListItem('perm-current'),
       });
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
+      await waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
       flushSolid();
       pendingPermissions.resolve([]);
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.getPermissionReconciliationMetadataSize().activeReconciliations).toBe(0)
       );
       flushSolid();
 
       judge.resolve({ decision: 'ask', reason: 'Needs confirmation.' });
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toEqual([
           expect.objectContaining({ id: 'perm-current' }),
         ])
@@ -1271,6 +1279,7 @@ describe('useOpenCode permission and config flows', () => {
     flushSolid();
     stateModule.addPermission(permission('perm-restored'));
     flushSolid();
+    vi.useFakeTimers();
     const dispose = mountUseOpenCode(hookModule);
     flushSolid();
 
@@ -1282,27 +1291,35 @@ describe('useOpenCode permission and config flows', () => {
 
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(clientMocks.permissionList).toHaveBeenCalledOnce();
+      // Still hidden while the pending list read stays unresolved.
+      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
       flushSolid();
       expect(stateModule.state.permissions).toEqual([]);
 
       pendingPermissions.resolve([permissionListItem('perm-restored')]);
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
+      // Still hidden for the judge's whole budget.
+      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
       flushSolid();
       expect(stateModule.state.permissions).toEqual([]);
 
       judge.resolve({ decision: 'ask', reason: 'Needs confirmation.' });
       flushSolid();
-      await vi.waitFor(() =>
-        expect(stateModule.state.permissions).toEqual([
-          expect.objectContaining({ id: 'perm-restored' }),
-        ])
-      );
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
+      expect(stateModule.state.permissions).toEqual([
+        expect.objectContaining({ id: 'perm-restored' }),
+      ]);
     } finally {
       dispose();
       flushSolid();
+      vi.useRealTimers();
     }
   });
 
@@ -1325,7 +1342,7 @@ describe('useOpenCode permission and config flows', () => {
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toEqual([
           expect.objectContaining({ id: 'perm-restored' }),
         ])
@@ -1344,12 +1361,7 @@ describe('useOpenCode permission and config flows', () => {
     clientMocks.varroSessionUpdatePermissionMode.mockReturnValue(modeUpdate.promise);
     clientMocks.permissionList.mockRejectedValue(new Error('Permission list failed'));
 
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    stateModule.setState(storePath('sessions', [session('session-1')]));
-    flushSolid();
-    stateModule.setPermissionModeForSession('session-1', 'auto');
-    flushSolid();
+    const { stateModule, hookModule } = await loadWithSession1InAutoMode();
     stateModule.addPermission(permission('perm-pending-full'));
     flushSolid();
     const dispose = mountUseOpenCode(hookModule);
@@ -1359,7 +1371,7 @@ describe('useOpenCode permission and config flows', () => {
       expect(stateModule.state.permissions).toEqual([]);
       const update = hookModule.updatePermissionModeForSession('full', 'session-1');
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(clientMocks.varroSessionUpdatePermissionMode).toHaveBeenCalledWith(
           'session-1',
           'full',
@@ -1370,7 +1382,7 @@ describe('useOpenCode permission and config flows', () => {
 
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toContainEqual(
           expect.objectContaining({ id: 'perm-pending-full' })
         )
@@ -1419,14 +1431,14 @@ describe('useOpenCode permission and config flows', () => {
     try {
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledOnce());
+      await waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledOnce());
       flushSolid();
       bridge.send({
         type: 'permission/actionable',
         payload: { permissionId: 'perm-restored' },
       });
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledTimes(2));
       flushSolid();
 
       firstList.resolve([]);
@@ -1436,7 +1448,7 @@ describe('useOpenCode permission and config flows', () => {
       secondList.reject(new Error('newer sync failed'));
       flushSolid();
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toEqual([
           expect.objectContaining({ id: 'perm-restored' }),
         ])
@@ -1493,9 +1505,9 @@ describe('useOpenCode permission and config flows', () => {
 
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledOnce());
+      await waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledOnce());
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.getPermissionReconciliationMetadataSize().activeReconciliations).toBe(0)
       );
       flushSolid();
@@ -1522,9 +1534,9 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledTimes(2));
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toEqual([
           expect.objectContaining({ id: 'perm-restored-a' }),
         ])
@@ -1588,7 +1600,7 @@ describe('useOpenCode permission and config flows', () => {
 
       judge.resolve({ decision: 'allow', reason: 'Late approval.' });
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(clientMocks.sessionRespondPermission).toHaveBeenCalledWith(
           'session-1',
           'perm-timeout',
@@ -1639,7 +1651,7 @@ describe('useOpenCode permission and config flows', () => {
 
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.getPermissionReconciliationMetadataSize().activeReconciliations).toBe(0)
       );
       flushSolid();
@@ -1654,7 +1666,7 @@ describe('useOpenCode permission and config flows', () => {
 
       judge.resolve({ decision: 'ask', reason: 'Needs confirmation.' });
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toEqual([
           expect.objectContaining({
             id: 'perm-timeout-sync',
@@ -1699,7 +1711,7 @@ describe('useOpenCode permission and config flows', () => {
 
       judge.resolve({ decision: 'allow', reason: 'Late approval.' });
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(clientMocks.sessionRespondPermission).toHaveBeenCalledWith(
           'session-1',
           'perm-timeout-response',
@@ -1714,7 +1726,7 @@ describe('useOpenCode permission and config flows', () => {
 
       response.resolve(undefined);
       flushSolid();
-      await vi.waitFor(() => expect(stateModule.state.permissions).toEqual([]));
+      await waitFor(() => expect(stateModule.state.permissions).toEqual([]));
       flushSolid();
     } finally {
       dispose();
@@ -1794,7 +1806,7 @@ describe('useOpenCode permission and config flows', () => {
         properties: permissionListItem('perm-replied-first'),
       });
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
+      await waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
       flushSolid();
       expect(stateModule.state.sessionAutoPermissionActivity['session-1']).toEqual([
         expect.objectContaining({ permissionId: 'perm-replied-first', status: 'reviewing' }),
@@ -1836,7 +1848,7 @@ describe('useOpenCode permission and config flows', () => {
         properties: permissionListItem('perm-snapshot-resolved'),
       });
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
+      await waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
       flushSolid();
       expect(stateModule.state.sessionAutoPermissionActivity['session-1']).toEqual([
         expect.objectContaining({ permissionId: 'perm-snapshot-resolved', status: 'reviewing' }),
@@ -1845,7 +1857,7 @@ describe('useOpenCode permission and config flows', () => {
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.sessionAutoPermissionActivity['session-1']).toEqual([])
       );
       flushSolid();
@@ -1866,6 +1878,7 @@ describe('useOpenCode permission and config flows', () => {
   });
 
   it('keeps a child-session permission hidden while resolving inherited auto mode', async () => {
+    vi.useFakeTimers();
     const serverEventHandlers = captureServerEventHandlers();
     configureReconciliationMocks();
     const childSession = deferred<ReturnType<typeof session>>();
@@ -1874,12 +1887,7 @@ describe('useOpenCode permission and config flows', () => {
     clientMocks.varroJudgePermission.mockReturnValue(judge.promise);
     clientMocks.sessionRespondPermission.mockResolvedValue(undefined);
 
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    stateModule.setState(storePath('sessions', [session('session-1')]));
-    flushSolid();
-    stateModule.setPermissionModeForSession('session-1', 'auto');
-    flushSolid();
+    const { stateModule, hookModule } = await loadWithSession1InAutoMode();
     const dispose = mountUseOpenCode(hookModule);
     flushSolid();
 
@@ -1889,17 +1897,21 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() =>
-        expect(clientMocks.sessionGet).toHaveBeenCalledWith('child-1', { directory: undefined })
-      );
+      // Time zero: the ancestry read has started and its timeout is armed.
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(clientMocks.sessionGet).toHaveBeenCalledWith('child-1', { directory: undefined });
+      // The prompt stays hidden for the whole ancestry budget while the read is pending.
+      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
       flushSolid();
       expect(clientMocks.varroJudgePermission).not.toHaveBeenCalled();
       expect(stateModule.state.permissions).toEqual([]);
 
       childSession.resolve({ ...session('child-1'), parentID: 'session-1' });
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
+      expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
       expect(stateModule.state.permissions).toEqual([]);
       expect(bridgeMocks.postMessage).not.toHaveBeenCalledWith({
         type: 'permission/reveal',
@@ -1908,19 +1920,19 @@ describe('useOpenCode permission and config flows', () => {
 
       judge.resolve({ decision: 'allow', reason: 'Safe child action.' });
       flushSolid();
-      await vi.waitFor(() =>
-        expect(clientMocks.sessionRespondPermission).toHaveBeenCalledWith(
-          'child-1',
-          'perm-child',
-          'once',
-          { permissionAutomationLease: 1 }
-        )
-      );
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
+      expect(clientMocks.sessionRespondPermission).toHaveBeenCalledWith(
+        'child-1',
+        'perm-child',
+        'once',
+        { permissionAutomationLease: 1 }
+      );
       expect(stateModule.state.permissions).toEqual([]);
     } finally {
       dispose();
       flushSolid();
+      vi.useRealTimers();
     }
   });
 
@@ -1931,12 +1943,7 @@ describe('useOpenCode permission and config flows', () => {
     const childSession = deferred<ReturnType<typeof session>>();
     clientMocks.sessionGet.mockReturnValue(childSession.promise);
 
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    stateModule.setState(storePath('sessions', [session('session-1')]));
-    flushSolid();
-    stateModule.setPermissionModeForSession('session-1', 'auto');
-    flushSolid();
+    const { stateModule, hookModule } = await loadWithSession1InAutoMode();
     const dispose = mountUseOpenCode(hookModule);
     flushSolid();
 
@@ -1946,13 +1953,22 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() =>
-        expect(clientMocks.sessionGet).toHaveBeenCalledWith('child-1', { directory: undefined })
-      );
+      // Time zero: drain startup microtasks so the ancestry read and its timeout have started.
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
+      expect(clientMocks.sessionGet).toHaveBeenCalledWith('child-1', { directory: undefined });
       expect(stateModule.state.permissions).toEqual([]);
 
-      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
+      flushSolid();
+      expect(stateModule.state.permissions).toEqual([]);
+      expect(clientMocks.varroJudgePermission).not.toHaveBeenCalled();
+      expect(bridgeMocks.postMessage).not.toHaveBeenCalledWith({
+        type: 'permission/reveal',
+        payload: { permissionId: 'perm-child-timeout' },
+      });
+
+      await vi.advanceTimersByTimeAsync(1);
       flushSolid();
 
       expect(stateModule.state.permissions).toEqual([
@@ -1990,6 +2006,7 @@ describe('useOpenCode permission and config flows', () => {
     flushSolid();
     stateModule.setPermissionModeForSession('session-1', 'auto');
     flushSolid();
+    vi.useFakeTimers();
     const dispose = mountUseOpenCode(hookModule);
     flushSolid();
 
@@ -1999,7 +2016,11 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
+      // Hidden and unrevealed for the judge's whole budget.
+      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
       flushSolid();
       expect(stateModule.state.permissions).toEqual([]);
       expect(bridgeMocks.postMessage).not.toHaveBeenCalledWith({
@@ -2009,12 +2030,11 @@ describe('useOpenCode permission and config flows', () => {
 
       judge.resolve({ decision: 'ask', reason: 'Needs confirmation.' });
       flushSolid();
-      await vi.waitFor(() =>
-        expect(stateModule.state.permissions).toEqual([
-          expect.objectContaining({ id: 'perm-child-ask', sessionID: 'child-1' }),
-        ])
-      );
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
+      expect(stateModule.state.permissions).toEqual([
+        expect.objectContaining({ id: 'perm-child-ask', sessionID: 'child-1' }),
+      ]);
       expect(
         getStandalonePermissionPrompts([], stateModule.state.permissions, 'session-1')
       ).toEqual([expect.objectContaining({ id: 'perm-child-ask' })]);
@@ -2034,6 +2054,7 @@ describe('useOpenCode permission and config flows', () => {
     } finally {
       dispose();
       flushSolid();
+      vi.useRealTimers();
     }
   });
 
@@ -2056,7 +2077,7 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toEqual([
           expect.objectContaining({
             id: 'perm-response-failed',
@@ -2106,12 +2127,8 @@ describe('useOpenCode permission and config flows', () => {
     clientMocks.varroJudgePermission.mockReturnValue(judge.promise);
     clientMocks.sessionRespondPermission.mockResolvedValue(undefined);
 
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    stateModule.setState(storePath('sessions', [session('session-1')]));
-    flushSolid();
-    stateModule.setPermissionModeForSession('session-1', 'auto');
-    flushSolid();
+    const { stateModule, hookModule } = await loadWithSession1InAutoMode();
+    vi.useFakeTimers();
     const dispose = mountUseOpenCode(hookModule);
     flushSolid();
 
@@ -2121,32 +2138,33 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() => {
-        expect(clientMocks.sessionGet).toHaveBeenCalledWith('grandchild-1', {
-          directory: undefined,
-        });
-        expect(clientMocks.sessionGet).toHaveBeenCalledWith('child-1', { directory: undefined });
-      });
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
+      expect(clientMocks.sessionGet).toHaveBeenCalledWith('grandchild-1', {
+        directory: undefined,
+      });
+      expect(clientMocks.sessionGet).toHaveBeenCalledWith('child-1', { directory: undefined });
+      expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
+      // Hidden for the judge's whole budget.
+      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
       flushSolid();
       expect(stateModule.state.permissions).toEqual([]);
 
       judge.resolve({ decision: 'allow', reason: 'Safe nested child action.' });
       flushSolid();
-      await vi.waitFor(() =>
-        expect(clientMocks.sessionRespondPermission).toHaveBeenCalledWith(
-          'grandchild-1',
-          'perm-grandchild',
-          'once',
-          { permissionAutomationLease: 1 }
-        )
-      );
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
+      expect(clientMocks.sessionRespondPermission).toHaveBeenCalledWith(
+        'grandchild-1',
+        'perm-grandchild',
+        'once',
+        { permissionAutomationLease: 1 }
+      );
       expect(stateModule.state.permissions).toEqual([]);
     } finally {
       dispose();
       flushSolid();
+      vi.useRealTimers();
     }
   });
 
@@ -2182,14 +2200,14 @@ describe('useOpenCode permission and config flows', () => {
       try {
         serverEventHandlers.get('server.connected')?.({});
         flushSolid();
-        await vi.waitFor(() => expect(serverEventHandlers.has('permission.asked')).toBe(true));
+        await waitFor(() => expect(serverEventHandlers.has('permission.asked')).toBe(true));
         flushSolid();
 
         serverEventHandlers.get('permission.asked')?.({
           properties: permissionListItem('perm-manual'),
         });
         flushSolid();
-        await vi.waitFor(() =>
+        await waitFor(() =>
           expect(stateModule.state.permissions).toEqual([
             expect.objectContaining({ id: 'perm-manual' }),
           ])
@@ -2209,7 +2227,7 @@ describe('useOpenCode permission and config flows', () => {
         });
         flushSolid();
 
-        await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(2));
         flushSolid();
         expect(clientMocks.varroJudgePermission.mock.calls[1]?.[0]).toEqual(
           expect.objectContaining({
@@ -2222,7 +2240,7 @@ describe('useOpenCode permission and config flows', () => {
             ],
           })
         );
-        await vi.waitFor(() =>
+        await waitFor(() =>
           expect(clientMocks.sessionRespondPermission).toHaveBeenCalledWith(
             'child-1',
             'perm-similar',
@@ -2249,7 +2267,7 @@ describe('useOpenCode permission and config flows', () => {
           properties: { ...permissionListItem('perm-other'), sessionID: 'session-2' },
         });
         flushSolid();
-        await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(3));
+        await waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(3));
         flushSolid();
         expect(clientMocks.varroJudgePermission.mock.calls[2]?.[0]).toEqual(
           expect.objectContaining({ approvedReferences: [] })
@@ -2293,7 +2311,7 @@ describe('useOpenCode permission and config flows', () => {
           properties: { ...permissionListItem('perm-manual'), sessionID: 'child-1' },
         });
         flushSolid();
-        await vi.waitFor(() => expect(stateModule.state.permissions).toHaveLength(1));
+        await waitFor(() => expect(stateModule.state.permissions).toHaveLength(1));
         flushSolid();
         await hookModule.respondPermission('child-1', 'perm-manual', response);
         flushSolid();
@@ -2309,14 +2327,14 @@ describe('useOpenCode permission and config flows', () => {
           properties: permissionListItem('perm-same-turn'),
         });
         flushSolid();
-        await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(2));
         flushSolid();
         expect(clientMocks.varroJudgePermission.mock.calls[1]?.[0]).toEqual(
           expect.objectContaining({
             approvedReferences: [expect.objectContaining({ response })],
           })
         );
-        await vi.waitFor(() => expect(stateModule.state.permissions).toHaveLength(1));
+        await waitFor(() => expect(stateModule.state.permissions).toHaveLength(1));
         flushSolid();
 
         serverEventHandlers.get('message.updated')?.({
@@ -2327,7 +2345,7 @@ describe('useOpenCode permission and config flows', () => {
           properties: { ...permissionListItem('perm-retry'), sessionID: 'child-1' },
         });
         flushSolid();
-        await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(3));
+        await waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(3));
         flushSolid();
         expect(clientMocks.varroJudgePermission.mock.calls[2]?.[0]).toEqual(
           expect.objectContaining({
@@ -2335,7 +2353,7 @@ describe('useOpenCode permission and config flows', () => {
               response === 'reject' ? [] : [expect.objectContaining({ response })],
           })
         );
-        await vi.waitFor(() =>
+        await waitFor(() =>
           expect(stateModule.state.permissions).toContainEqual(
             expect.objectContaining({ id: 'perm-retry' })
           )
@@ -2378,10 +2396,10 @@ describe('useOpenCode permission and config flows', () => {
           properties: permissionListItem('perm-manual'),
         });
         flushSolid();
-        await vi.waitFor(() => expect(stateModule.state.permissions).toHaveLength(1));
+        await waitFor(() => expect(stateModule.state.permissions).toHaveLength(1));
         flushSolid();
         const rejection = hookModule.respondPermission('session-1', 'perm-manual', 'reject');
-        await vi.waitFor(() => expect(clientMocks.sessionRespondPermission).toHaveBeenCalledOnce());
+        await waitFor(() => expect(clientMocks.sessionRespondPermission).toHaveBeenCalledOnce());
         flushSolid();
 
         if (race === 'automatic review') {
@@ -2392,7 +2410,7 @@ describe('useOpenCode permission and config flows', () => {
             properties: permissionListItem('perm-reviewing'),
           });
           flushSolid();
-          await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(2));
+          await waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(2));
           flushSolid();
         }
         flushSolid();
@@ -2414,7 +2432,7 @@ describe('useOpenCode permission and config flows', () => {
         } else {
           review.resolve({ decision: 'reject', reason: 'Matches the old rejection.' });
           flushSolid();
-          await vi.waitFor(() =>
+          await waitFor(() =>
             expect(stateModule.state.permissions).toContainEqual(
               expect.objectContaining({
                 id: 'perm-reviewing',
@@ -2433,7 +2451,7 @@ describe('useOpenCode permission and config flows', () => {
           properties: permissionListItem('perm-retry'),
         });
         flushSolid();
-        await vi.waitFor(() =>
+        await waitFor(() =>
           expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(
             race === 'manual reply' ? 2 : 3
           )
@@ -2442,7 +2460,7 @@ describe('useOpenCode permission and config flows', () => {
         expect(clientMocks.varroJudgePermission.mock.lastCall?.[0]).toEqual(
           expect.objectContaining({ approvedReferences: [] })
         );
-        await vi.waitFor(() =>
+        await waitFor(() =>
           expect(
             stateModule.state.permissions.flatMap(
               (item) => item.groupMembers?.map((member) => member.id) ?? [item.id]
@@ -2480,7 +2498,7 @@ describe('useOpenCode permission and config flows', () => {
     try {
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
-      await vi.waitFor(() => expect(serverEventHandlers.has('permission.asked')).toBe(true));
+      await waitFor(() => expect(serverEventHandlers.has('permission.asked')).toBe(true));
       flushSolid();
 
       serverEventHandlers.get('permission.asked')?.({
@@ -2503,7 +2521,7 @@ describe('useOpenCode permission and config flows', () => {
         },
       });
       flushSolid();
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(2);
         expect(stateModule.state.permissions).toEqual(
           expect.arrayContaining([
@@ -2517,7 +2535,7 @@ describe('useOpenCode permission and config flows', () => {
       await hookModule.respondPermission('session-1', 'perm-first', 'always');
       flushSolid();
 
-      await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(3));
       flushSolid();
       expect(stateModule.state.permissions).toContainEqual(
         expect.objectContaining({ id: 'perm-second' })
@@ -2537,7 +2555,7 @@ describe('useOpenCode permission and config flows', () => {
       );
       recheck.resolve({ decision: 'allow', reason: 'matches the always preference' });
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(clientMocks.sessionRespondPermission).toHaveBeenCalledWith(
           'session-1',
           'perm-second',
@@ -2572,7 +2590,7 @@ describe('useOpenCode permission and config flows', () => {
     try {
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(1));
       flushSolid();
 
       stateModule.setPermissionModeForSession('session-1', 'default');
@@ -2610,7 +2628,7 @@ describe('useOpenCode permission and config flows', () => {
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(clientMocks.sessionRespondPermission).toHaveBeenCalledWith(
           'session-1',
           'perm-1',
@@ -2644,7 +2662,7 @@ describe('useOpenCode permission and config flows', () => {
     try {
       const update = hookModule.updatePermissionModeForSession('full', 'session-1');
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(clientMocks.varroSessionUpdatePermissionMode).toHaveBeenCalledWith(
           'session-1',
           'full',
@@ -2663,7 +2681,7 @@ describe('useOpenCode permission and config flows', () => {
       );
 
       modeUpdate.resolve(session('session-1'));
-      await vi.waitFor(() => expect(clientMocks.sessionRespondPermission).toHaveBeenCalledOnce());
+      await waitFor(() => expect(clientMocks.sessionRespondPermission).toHaveBeenCalledOnce());
       expect(stateModule.state.permissions).toContainEqual(
         expect.objectContaining({ id: 'perm-during-patch' })
       );
@@ -2752,7 +2770,7 @@ describe('useOpenCode permission and config flows', () => {
     try {
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledTimes(1));
       flushSolid();
 
       await hookModule.respondPermission('session-1', 'perm-answered', 'once');
@@ -2763,7 +2781,7 @@ describe('useOpenCode permission and config flows', () => {
       ]);
       flushSolid();
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toEqual([
           expect.objectContaining({ id: 'perm-current' }),
         ])
@@ -2807,143 +2825,85 @@ describe('useOpenCode permission and config flows', () => {
     }
   });
 
-  it('restores pending permission prompts from initial webview state after reload', async () => {
-    const bridge = captureBridgeHandler();
+  it.each([
+    { title: 'from initial webview state', idField: 'id', permissionId: 'perm-1', status: 'idle' },
+    {
+      title: 'that use permissionID',
+      idField: 'permissionID',
+      permissionId: 'perm-2',
+      status: 'busy',
+    },
+  ] as const)(
+    'restores pending permission prompts $title after reload',
+    async ({ idField, permissionId, status }) => {
+      const bridge = captureBridgeHandler();
 
-    // SAFETY: The fixture provides the unknown fields read by this statement.
-    (window as { __initialWebviewState?: unknown }).__initialWebviewState = {
-      theme: 'dark',
-      serverStatus: { state: 'stopped' },
-      editorContext: {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      },
-      terminalSelection: null,
-      droppedFiles: [],
-      emptyStateLogoUri: '',
-      interruptedSessionIds: ['session-1'],
-      pendingPermissions: [
-        {
-          id: 'perm-1',
-          permission: 'apply_patch',
-          sessionID: 'session-1',
-          title: 'apply_patch',
-          metadata: {},
-          tool: { messageID: 'message-1', callID: 'call-1' },
-          time: { created: 123 },
+      // SAFETY: The fixture provides the unknown fields read by this statement.
+      (window as { __initialWebviewState?: unknown }).__initialWebviewState = {
+        theme: 'dark',
+        serverStatus: { state: 'stopped' },
+        editorContext: {
+          workspacePath: '/repo',
+          activeFile: null,
+          selection: null,
+          diagnostics: [],
         },
-      ],
-    };
-
-    clientMocks.health.mockResolvedValue({ healthy: true, version: '1.0.0' });
-    clientMocks.sessionList.mockResolvedValue([session('session-1')]);
-    clientMocks.sessionStatus.mockResolvedValue({ 'session-1': { type: 'idle' } });
-    clientMocks.agentList.mockResolvedValue([]);
-    clientMocks.providerList.mockResolvedValue({ providers: [], default: {} });
-    clientMocks.questionList.mockResolvedValue([]);
-    clientMocks.sessionMessages.mockResolvedValue([{ info: userMessage('user-1'), parts: [] }]);
-    clientMocks.sessionSendAsync.mockResolvedValue(undefined);
-    clientMocks.sessionGet.mockResolvedValue(session('session-1'));
-
-    const { stateModule, dispose } = await loadAndMountUseOpenCode();
-
-    try {
-      bridge.send({
-        type: 'server/status',
-        payload: { state: 'running', url: 'http://127.0.0.1:4096' },
-      });
-      flushSolid();
-
-      await vi.waitFor(() => {
-        expect(stateModule.state.permissions).toEqual([
-          expect.objectContaining({
-            id: 'perm-1',
+        terminalSelection: null,
+        droppedFiles: [],
+        emptyStateLogoUri: '',
+        interruptedSessionIds: ['session-1'],
+        pendingPermissions: [
+          {
+            [idField]: permissionId,
+            permission: 'apply_patch',
             sessionID: 'session-1',
-            messageID: 'message-1',
-            callID: 'call-1',
-            type: 'apply_patch',
-          }),
-        ]);
-      });
-      flushSolid();
-      expect(stateModule.isSessionAwaitingInput('session-1')).toBe(true);
-      expect(clientMocks.sessionSendAsync).not.toHaveBeenCalled();
-    } finally {
-      dispose();
-      flushSolid();
+            title: 'apply_patch',
+            metadata: {},
+            tool: { messageID: 'message-1', callID: 'call-1' },
+            time: { created: 123 },
+          },
+        ],
+      };
+
+      clientMocks.health.mockResolvedValue({ healthy: true, version: '1.0.0' });
+      clientMocks.sessionList.mockResolvedValue([session('session-1')]);
+      clientMocks.sessionStatus.mockResolvedValue({ 'session-1': { type: status } });
+      clientMocks.agentList.mockResolvedValue([]);
+      clientMocks.providerList.mockResolvedValue({ providers: [], default: {} });
+      clientMocks.questionList.mockResolvedValue([]);
+      clientMocks.sessionMessages.mockResolvedValue([{ info: userMessage('user-1'), parts: [] }]);
+      clientMocks.sessionSendAsync.mockResolvedValue(undefined);
+      clientMocks.sessionGet.mockResolvedValue(session('session-1'));
+
+      const { stateModule, dispose } = await loadAndMountUseOpenCode();
+
+      try {
+        bridge.send({
+          type: 'server/status',
+          payload: { state: 'running', url: 'http://127.0.0.1:4096' },
+        });
+        flushSolid();
+
+        await waitFor(() => {
+          expect(stateModule.state.permissions).toEqual([
+            expect.objectContaining({
+              id: permissionId,
+              sessionID: 'session-1',
+              messageID: 'message-1',
+              callID: 'call-1',
+              type: 'apply_patch',
+            }),
+          ]);
+        });
+        flushSolid();
+        expect(stateModule.isSessionAwaitingInput('session-1')).toBe(true);
+        expect(clientMocks.sessionSendAsync).not.toHaveBeenCalled();
+      } finally {
+        dispose();
+        flushSolid();
+      }
     }
-  });
-
-  it('restores pending permission prompts that use permissionID after reload', async () => {
-    const bridge = captureBridgeHandler();
-
-    // SAFETY: The fixture provides the unknown fields read by this statement.
-    (window as { __initialWebviewState?: unknown }).__initialWebviewState = {
-      theme: 'dark',
-      serverStatus: { state: 'stopped' },
-      editorContext: {
-        workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      },
-      terminalSelection: null,
-      droppedFiles: [],
-      emptyStateLogoUri: '',
-      interruptedSessionIds: ['session-1'],
-      pendingPermissions: [
-        {
-          permissionID: 'perm-2',
-          permission: 'apply_patch',
-          sessionID: 'session-1',
-          title: 'apply_patch',
-          metadata: {},
-          tool: { messageID: 'message-1', callID: 'call-1' },
-          time: { created: 123 },
-        },
-      ],
-    };
-
-    clientMocks.health.mockResolvedValue({ healthy: true, version: '1.0.0' });
-    clientMocks.sessionList.mockResolvedValue([session('session-1')]);
-    clientMocks.sessionStatus.mockResolvedValue({ 'session-1': { type: 'busy' } });
-    clientMocks.agentList.mockResolvedValue([]);
-    clientMocks.providerList.mockResolvedValue({ providers: [], default: {} });
-    clientMocks.questionList.mockResolvedValue([]);
-    clientMocks.sessionMessages.mockResolvedValue([{ info: userMessage('user-1'), parts: [] }]);
-    clientMocks.sessionSendAsync.mockResolvedValue(undefined);
-    clientMocks.sessionGet.mockResolvedValue(session('session-1'));
-
-    const { stateModule, dispose } = await loadAndMountUseOpenCode();
-
-    try {
-      bridge.send({
-        type: 'server/status',
-        payload: { state: 'running', url: 'http://127.0.0.1:4096' },
-      });
-      flushSolid();
-
-      await vi.waitFor(() => {
-        expect(stateModule.state.permissions).toEqual([
-          expect.objectContaining({
-            id: 'perm-2',
-            sessionID: 'session-1',
-            messageID: 'message-1',
-            callID: 'call-1',
-            type: 'apply_patch',
-          }),
-        ]);
-      });
-      flushSolid();
-      expect(stateModule.isSessionAwaitingInput('session-1')).toBe(true);
-      expect(clientMocks.sessionSendAsync).not.toHaveBeenCalled();
-    } finally {
-      dispose();
-      flushSolid();
-    }
-  });
+  );
 
   it('normalizes live permission events with nested tool metadata', async () => {
     const bridge = captureBridgeHandler();
@@ -2967,7 +2927,7 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(serverEventHandlers.has('permission.asked')).toBe(true);
       });
       flushSolid();
@@ -2985,7 +2945,7 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.state.permissions).toEqual([
           expect.objectContaining({
             id: 'perm-live-1',

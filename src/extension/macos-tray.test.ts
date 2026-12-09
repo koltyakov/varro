@@ -237,6 +237,22 @@ describe.skipIf(process.platform === 'win32')(
       await chmod(socketPath, 0o600);
     }
 
+    /**
+     * Waits for the connection's first frame, then controls the publisher's 200 ms update
+     * coalescing and its clock. Socket delivery stays real.
+     */
+    async function controlUpdatesAfterFirstFrame(): Promise<void> {
+      await vi.waitFor(() => expect(frames).toHaveLength(1), { interval: 5 });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    }
+
+    /** Requests an update, lets the coalescing delay elapse, and waits for the real frame. */
+    async function publishUpdate(tray: MacOSTray, check: () => void): Promise<void> {
+      tray.update();
+      await vi.advanceTimersByTimeAsync(200);
+      await vi.waitFor(check, { interval: 5 });
+    }
+
     describe('native filesystem notification integration', () => {
       it(
         'tolerates an absent app and connects later with a full snapshot',
@@ -310,14 +326,13 @@ describe.skipIf(process.platform === 'win32')(
           );
           await listen();
           watcher.emit('change', 'change', 'tray.sock');
-          await vi.waitFor(() => expect(frames).toHaveLength(1));
+          await controlUpdatesAfterFirstFrame();
 
           // The initial lookup completed before creation, but its result arrived later.
           rejectMissing(new Error('ENOENT'));
           await missing.catch(() => {});
           rows = [row('completed', 123)];
-          publisher.update();
-          await vi.waitFor(() => expect(frames).toHaveLength(2));
+          await publishUpdate(publisher, () => expect(frames).toHaveLength(2));
           expect(frames[1]?.sessions[0]?.status).toBe('completed');
           expect(clients.size).toBe(1);
         } finally {
@@ -384,9 +399,16 @@ describe.skipIf(process.platform === 'win32')(
       expect(sessions).not.toHaveBeenCalled();
       tray.update();
       tray.update();
+      // Real observation window: one coalesced projection, and nothing written or repeated later.
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(sessions).toHaveBeenCalledTimes(1);
       expect(frames).toHaveLength(1);
+      // Socket delivery is ordered, so a changed frame arriving second also proves the unchanged
+      // snapshot above was never written.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      sessions.mockReturnValue([row('completed', 123)]);
+      await publishUpdate(tray, () => expect(frames).toHaveLength(2));
+      expect(frames[1]?.sessions[0]?.status).toBe('completed');
     });
 
     it('refuses a shared socket directory', async () => {
@@ -410,15 +432,13 @@ describe.skipIf(process.platform === 'win32')(
         () => projects
       );
       publisher = tray;
-      await vi.waitFor(() => expect(frames).toHaveLength(1));
+      await controlUpdatesAfterFirstFrame();
       expect(frames[0]).toMatchObject({ available: false, sessions: [], projects });
       projects = [{ id: '/added', name: 'Added project', url: 'vscode://file/added' }];
-      tray.update();
-      await vi.waitFor(() => expect(frames).toHaveLength(2));
+      await publishUpdate(tray, () => expect(frames).toHaveLength(2));
       expect(frames.at(-1)?.projects).toEqual(projects);
       projects = [];
-      tray.update();
-      await vi.waitFor(() => expect(frames).toHaveLength(3));
+      await publishUpdate(tray, () => expect(frames).toHaveLength(3));
       expect(frames.at(-1)?.projects).toEqual([]);
     });
 
@@ -427,32 +447,27 @@ describe.skipIf(process.platform === 'win32')(
       let rows = [row()];
       const tray = new MacOSTray(() => rows, socketPath);
       publisher = tray;
-      await vi.waitFor(() => expect(frames).toHaveLength(1));
+      await controlUpdatesAfterFirstFrame();
       const startedAt = frames[0]?.sessions[0]?.updatedAt;
       rows = [{ ...row(), title: 'Renamed chat' }];
       tray.update();
-      tray.update();
-      await vi.waitFor(() => expect(frames).toHaveLength(2));
+      await publishUpdate(tray, () => expect(frames).toHaveLength(2));
       expect(frames.at(-1)?.sessions[0]?.updatedAt).toBe(startedAt);
       rows = [row('plan-ready', Date.now())];
-      tray.update();
-      await vi.waitFor(() => expect(frames.at(-1)?.sessions[0]?.status).toBe('plan-ready'));
+      await publishUpdate(tray, () =>
+        expect(frames.at(-1)?.sessions[0]?.status).toBe('plan-ready')
+      );
       rows = [];
-      tray.update();
-      await vi.waitFor(() => expect(frames.at(-1)?.sessions).toEqual([]));
+      await publishUpdate(tray, () => expect(frames.at(-1)?.sessions).toEqual([]));
       rows = [row('completed', Date.now())];
-      tray.update();
-      await vi.waitFor(() => expect(frames.at(-1)?.sessions[0]?.status).toBe('completed'));
+      await publishUpdate(tray, () => expect(frames.at(-1)?.sessions[0]?.status).toBe('completed'));
       rows = [];
-      tray.update();
-      await vi.waitFor(() => expect(frames.at(-1)?.sessions).toEqual([]));
+      await publishUpdate(tray, () => expect(frames.at(-1)?.sessions).toEqual([]));
       rows = [row('running')];
-      tray.update();
-      await vi.waitFor(() => expect(frames.at(-1)?.sessions[0]?.status).toBe('running'));
+      await publishUpdate(tray, () => expect(frames.at(-1)?.sessions[0]?.status).toBe('running'));
       expect(frames.at(-1)?.sessions).toHaveLength(1);
       rows = [];
-      tray.update();
-      await vi.waitFor(() => expect(frames.at(-1)?.sessions).toEqual([]));
+      await publishUpdate(tray, () => expect(frames.at(-1)?.sessions).toEqual([]));
     });
 
     it('preserves turn time across attention and resets for a coalesced successor turn', async () => {
@@ -461,24 +476,20 @@ describe.skipIf(process.platform === 'win32')(
       let current = { ...row(), turnStartedAt: firstStart };
       const tray = new MacOSTray(() => [current], socketPath);
       publisher = tray;
-      await vi.waitFor(() => expect(frames).toHaveLength(1));
+      await controlUpdatesAfterFirstFrame();
       expect(frames[0]?.sessions[0]?.turnStartedAt).toBe(firstStart);
       current = { ...current, status: 'question' };
-      tray.update();
-      await vi.waitFor(() => expect(frames).toHaveLength(2));
+      await publishUpdate(tray, () => expect(frames).toHaveLength(2));
       current = { ...current, status: 'running' };
-      tray.update();
-      await vi.waitFor(() => expect(frames).toHaveLength(3));
+      await publishUpdate(tray, () => expect(frames).toHaveLength(3));
       expect(frames.at(-1)?.sessions[0]?.turnStartedAt).toBe(firstStart);
       const previousUpdate = frames.at(-1)?.sessions[0]?.updatedAt;
       current = { ...current, turnStartedAt: Date.now() };
-      tray.update();
-      await vi.waitFor(() => expect(frames).toHaveLength(4));
+      await publishUpdate(tray, () => expect(frames).toHaveLength(4));
       expect(frames.at(-1)?.sessions[0]?.turnStartedAt).toBe(current.turnStartedAt);
       expect(frames.at(-1)?.sessions[0]?.updatedAt).toBeGreaterThan(previousUpdate ?? 0);
       current = { ...current, title: 'Renamed chat' };
-      tray.update();
-      await vi.waitFor(() => expect(frames).toHaveLength(5));
+      await publishUpdate(tray, () => expect(frames).toHaveLength(5));
       expect(frames.at(-1)?.sessions[0]?.turnStartedAt).toBe(current.turnStartedAt);
       expect(frames.at(-1)?.sessions[0]?.updatedAt).toBe(frames.at(-2)?.sessions[0]?.updatedAt);
     });
@@ -487,12 +498,11 @@ describe.skipIf(process.platform === 'win32')(
       await listen();
       let rows = [row()];
       publisher = new MacOSTray(() => rows, socketPath);
-      await vi.waitFor(() => expect(frames).toHaveLength(1));
+      await controlUpdatesAfterFirstFrame();
       rows = [row('completed', Date.now())];
       publisher.update();
       rows = [];
-      publisher.update();
-      await vi.waitFor(() => expect(frames).toHaveLength(2));
+      await publishUpdate(publisher, () => expect(frames).toHaveLength(2));
       expect(frames.at(-1)?.sessions).toEqual([]);
     });
 
@@ -503,15 +513,13 @@ describe.skipIf(process.platform === 'win32')(
         let rows = [row(status, 123)];
         const tray = new MacOSTray(() => rows, socketPath);
         publisher = tray;
-        await vi.waitFor(() => expect(frames).toHaveLength(1));
+        await controlUpdatesAfterFirstFrame();
         expect(frames[0]?.sessions[0]?.status).toBe(status);
         rows = [{ ...row(status, 123), title: 'Renamed chat' }];
-        tray.update();
-        await vi.waitFor(() => expect(frames).toHaveLength(2));
+        await publishUpdate(tray, () => expect(frames).toHaveLength(2));
         expect(frames.at(-1)?.sessions[0]?.status).toBe(status);
         rows = [];
-        tray.update();
-        await vi.waitFor(() => expect(frames.at(-1)?.sessions).toEqual([]));
+        await publishUpdate(tray, () => expect(frames.at(-1)?.sessions).toEqual([]));
       }
     );
 

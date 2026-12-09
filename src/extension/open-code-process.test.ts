@@ -24,7 +24,7 @@ import { createServer, type AddressInfo } from 'net';
 import { homedir, tmpdir } from 'os';
 import type * as OsModule from 'os';
 import { dirname, join, resolve as resolvePath } from 'path';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { TestContext } from 'vitest';
 import type { ManagedServerOwnershipLease } from '../shared/server-ownership';
 import { asRecord } from '../shared/type-utils';
@@ -36,7 +36,12 @@ import { getVarroStateDirectory } from './varro-state-paths';
 import { ServerConnectionAdmission } from './server-connection-admission';
 import { hasStoredWebSearchPreference } from './websearch-preference';
 
-const { loggerMock, spawnMock, vscodeMock, waitForProcessExitMock } = vi.hoisted(() => ({
+const { delayMode, loggerMock, spawnMock, vscodeMock, waitForProcessExitMock } = vi.hoisted(() => ({
+  delayMode: {
+    fast: false,
+    clock: undefined as { now: number } | undefined,
+    requested: [] as number[],
+  },
   loggerMock: {
     info: vi.fn(),
     warn: vi.fn(),
@@ -139,8 +144,34 @@ vi.mock('os', async () => {
 });
 vi.mock('./server-utils', async () => {
   const actual = await vi.importActual<typeof ServerUtils>('./server-utils');
-  return { ...actual, waitForProcessExit: waitForProcessExitMock };
+  return {
+    ...actual,
+    waitForProcessExit: waitForProcessExitMock,
+    // Tests opt in with useFastPolling() or useVirtualClock().
+    delay: (ms: number) => {
+      // Recorded as requested, before fast polling shortens it.
+      delayMode.requested.push(ms);
+      if (!delayMode.clock) return actual.delay(delayMode.fast ? Math.min(ms, 1) : ms);
+      delayMode.clock.now += ms;
+      return actual.delay(0);
+    },
+  };
 });
+
+/**
+ * Polls and retries keep their order and every Date.now() deadline, but stop waiting out their real
+ * intervals. Only for waits whose length the test does not observe.
+ */
+function useFastPolling() {
+  delayMode.fast = true;
+}
+
+/** Each production delay() advances Date.now() by its length at once, so waits pass in virtual time. */
+function useVirtualClock() {
+  const clock = { now: Date.now() };
+  delayMode.clock = clock;
+  vi.spyOn(Date, 'now').mockImplementation(() => clock.now);
+}
 
 import {
   appendBoundedCliOutput,
@@ -181,12 +212,70 @@ const originalPath = process.env.PATH;
 const MOCK_LINUX_PID = 1_073_000_000 + process.pid;
 const MOCK_WINDOWS_PID = 100_000 + process.pid;
 
+/** A fresh directory in the isolated temp root, removed when the current test finishes. */
+async function temporaryDirectory(prefix: string) {
+  const directory = await mkdtemp(join(tmpdir(), prefix));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+
 function fakeChild<T extends object>(extra?: T) {
   return Object.assign(
     new EventEmitter(),
     { stdout: new EventEmitter(), stderr: new EventEmitter() },
     extra
   );
+}
+
+/** A spawned process that has not exited; tests set exitCode or signalCode to end it. */
+function runningChild(pid: number) {
+  return fakeChild({
+    pid,
+    kill: vi.fn(),
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+  });
+}
+
+/**
+ * Serves OS inspection commands: `answer` returns what the command prints before a clean exit, or
+ * nothing to print. A command named in `launched` returns that process instead.
+ */
+function answerCommands(
+  answer: (command: string, args: string[]) => string | undefined | void,
+  launched: Record<string, object> = {}
+) {
+  spawnMock.mockImplementation((command: string, args: string[]) => {
+    if (command in launched) return launched[command];
+    const result = fakeChild({ kill: vi.fn() });
+    queueMicrotask(() => {
+      const output = answer(command, args);
+      if (output !== undefined) result.stdout.emit('data', Buffer.from(output));
+      result.emit('close', 0);
+    });
+    return result;
+  });
+}
+
+/** The Windows CIM fallback's answers for `C:\\OpenCode\\opencode.exe` born at tick 123456. */
+function windowsCimIdentity(command: string, args: string[]) {
+  const script = args.at(-1) || '';
+  if (command !== 'powershell.exe') return undefined;
+  if (script.includes('VARRO_EXECUTABLE='))
+    return 'VARRO_EXECUTABLE=C:\\OpenCode\\opencode.exe\nVARRO_BIRTH=123456\n';
+  if (script.includes('ExecutablePath')) return 'C:\\OpenCode\\opencode.exe\n';
+  if (script.includes('CreationDate')) return '123456\n';
+  return undefined;
+}
+
+/** The PowerShell answer that identifies a managed Windows listener and its host. */
+function windowsListenerIdentity(pid: number) {
+  return [
+    `VARRO_PID=${pid}`,
+    'VARRO_EXECUTABLE=C:\\OpenCode\\opencode.exe',
+    'VARRO_BIRTH=123456',
+    'VARRO_HOST_BIRTH=654321',
+  ].join('\n');
 }
 
 function launchCallbacks(workspaceCwd?: string) {
@@ -273,7 +362,7 @@ describe('v2 shared service routing', () => {
   });
 
   it('does not use discovered credentials for a different endpoint', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'varro-credential-discovery-'));
+    const root = await temporaryDirectory('varro-credential-discovery-');
     const manager = new OpenCodeProcess(4096, true, '', false, join(root, 'lease.json'));
     const originalAuthorization = manager.serverAuthorization;
     vi.mocked(Service.discover).mockResolvedValue({
@@ -289,7 +378,6 @@ describe('v2 shared service routing', () => {
       expect(spawnMock).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();
-      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -313,7 +401,7 @@ describe('v2 shared service routing', () => {
   it.each(['2.0.5', '2.0.7'])(
     'shares validated %s service credentials between extension instances',
     async (version) => {
-      const root = await mkdtemp(join(tmpdir(), 'varro-shared-credentials-'));
+      const root = await temporaryDirectory('varro-shared-credentials-');
       vi.stubEnv('XDG_STATE_HOME', root);
       const registration = JSON.stringify({
         url: 'http://127.0.0.1:4096',
@@ -350,7 +438,6 @@ describe('v2 shared service routing', () => {
         expect(stale.serverAuthorization).toBe(previousAuthorization);
       } finally {
         vi.unstubAllEnvs();
-        await rm(root, { recursive: true, force: true });
       }
     }
   );
@@ -406,7 +493,7 @@ describe('v2 shared service routing', () => {
   ])(
     'validates $name when the newer client cannot discover it',
     async ({ host, pid, version, status, expected }) => {
-      const root = await mkdtemp(join(tmpdir(), 'varro-legacy-discovery-'));
+      const root = await temporaryDirectory('varro-legacy-discovery-');
       await mkdir(join(root, 'opencode'));
       const registration = JSON.stringify({
         url: `http://${host}:43123`,
@@ -449,7 +536,6 @@ describe('v2 shared service routing', () => {
         expect(manager.managedProcess).toBe(false);
       } finally {
         vi.unstubAllEnvs();
-        await rm(root, { recursive: true, force: true });
       }
     }
   );
@@ -497,7 +583,7 @@ describe('v2 shared service routing', () => {
   });
 
   it('prefers the private registration and keeps rediscovery off the Desktop service', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'varro-private-service-'));
+    const root = await temporaryDirectory('varro-private-service-');
     vi.stubEnv('VARRO_TEST_STATE_ROOT', root);
     const privateFile = join(root, 'servers/opencode-service/opencode/service.json');
     const globalFile = join(process.env.XDG_STATE_HOME!, 'opencode/service.json');
@@ -548,12 +634,11 @@ describe('v2 shared service routing', () => {
       expect(spawnMock).not.toHaveBeenCalled();
     } finally {
       await rm(globalFile);
-      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('does not wait for global service credentials on a private v2 launch', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'varro-private-launch-'));
+    const root = await temporaryDirectory('varro-private-launch-');
     vi.stubEnv('VARRO_TEST_STATE_ROOT', root);
     const privateFile = join(root, 'servers/opencode-service/opencode/service.json');
     vi.mocked(Service.discover).mockImplementation(async (options) =>
@@ -569,16 +654,12 @@ describe('v2 shared service routing', () => {
     manager.rememberInstalledCliVersion('2.0.26');
     const child = manager.launchServer(launchCallbacks('/repo'));
     const authorization = manager.serverAuthorization;
-    try {
-      expect(await manager.prepareManagedServerHealth(child)).toBe(false);
-      expect(manager.serverAuthorization).toBe(authorization);
-      expect(Service.discover).toHaveBeenCalledExactlyOnceWith({
-        file: privateFile,
-        version: expect.any(Function),
-      });
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    expect(await manager.prepareManagedServerHealth(child)).toBe(false);
+    expect(manager.serverAuthorization).toBe(authorization);
+    expect(Service.discover).toHaveBeenCalledExactlyOnceWith({
+      file: privateFile,
+      version: expect.any(Function),
+    });
   });
 
   it.each(['ready', 'cancelled', 'changed endpoint'] as const)(
@@ -633,6 +714,9 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  delayMode.fast = false;
+  delayMode.clock = undefined;
+  delayMode.requested.length = 0;
   vi.useRealTimers();
   vi.clearAllMocks();
   vi.restoreAllMocks();
@@ -796,19 +880,11 @@ describe('OpenCodeProcess Windows termination', () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     waitForProcessExitMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     let listenerQueries = 0;
-    spawnMock.mockImplementation((command: string) => {
-      const child = fakeChild({ kill: vi.fn() });
-      queueMicrotask(() => {
-        if (command === 'netstat.exe') {
-          listenerQueries += 1;
-          if (listenerQueries === 1)
-            child.stdout.emit('data', Buffer.from('TCP 127.0.0.1:4096 0.0.0.0:0 LISTENING 777\n'));
-        } else if (command === 'powershell.exe') {
-          child.stdout.emit('data', Buffer.from('opencode serve --port 4096\n'));
-        }
-        child.emit('close', 0);
-      });
-      return child;
+    answerCommands((command) => {
+      if (command === 'netstat.exe')
+        return ++listenerQueries === 1 ? 'TCP 127.0.0.1:4096 0.0.0.0:0 LISTENING 777\n' : undefined;
+      if (command === 'powershell.exe') return 'opencode serve --port 4096\n';
+      return undefined;
     });
     const manager = new OpenCodeProcess(4096, true);
     const kill = vi.fn();
@@ -836,29 +912,18 @@ describe('OpenCodeProcess Windows termination', () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     waitForProcessExitMock.mockResolvedValue(true);
     let listening = true;
-    const wrapper = fakeChild({
-      pid: 123,
-      kill: vi.fn(),
-      exitCode: null as number | null,
-      signalCode: null as NodeJS.Signals | null,
-    });
-    spawnMock.mockImplementation((command: string, args: string[]) => {
-      if (command === 'C:\\OpenCode\\opencode.cmd') return wrapper;
-      const child = fakeChild({ kill: vi.fn() });
-      queueMicrotask(() => {
-        const script = args.at(-1) || '';
-        if (command === 'netstat.exe') {
-          if (listening)
-            child.stdout.emit('data', Buffer.from('TCP 127.0.0.1:4096 0.0.0.0:0 LISTENING 777\n'));
-        } else if (command === 'powershell.exe' && script.includes('ParentProcessId')) {
-          child.stdout.emit('data', Buffer.from('123\n'));
-        } else if (command === 'taskkill.exe' && args[1] === '777') {
-          listening = false;
-        }
-        child.emit('close', 0);
-      });
-      return child;
-    });
+    const wrapper = runningChild(123);
+    answerCommands(
+      (command, args) => {
+        if (command === 'netstat.exe')
+          return listening ? 'TCP 127.0.0.1:4096 0.0.0.0:0 LISTENING 777\n' : undefined;
+        if (command === 'powershell.exe' && (args.at(-1) || '').includes('ParentProcessId'))
+          return '123\n';
+        if (command === 'taskkill.exe' && args[1] === '777') listening = false;
+        return undefined;
+      },
+      { 'C:\\OpenCode\\opencode.cmd': wrapper }
+    );
     const manager = new OpenCodeProcess(4096, true, 'C:\\OpenCode\\opencode.cmd');
     manager.launchServer(launchCallbacks('/repo'));
 
@@ -882,16 +947,9 @@ describe('OpenCodeProcess Windows termination', () => {
 
   it('reports an unmanaged occupied port without terminating its listener', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    spawnMock.mockImplementation((command: string) => {
-      const child = fakeChild({ kill: vi.fn() });
-      queueMicrotask(() => {
-        if (command === 'netstat.exe') {
-          child.stdout.emit('data', Buffer.from('TCP 127.0.0.1:4096 0.0.0.0:0 LISTENING 777\n'));
-        }
-        child.emit('close', 0);
-      });
-      return child;
-    });
+    answerCommands((command) =>
+      command === 'netstat.exe' ? 'TCP 127.0.0.1:4096 0.0.0.0:0 LISTENING 777\n' : undefined
+    );
     const manager = new OpenCodeProcess(4096, true);
 
     await expect(manager.stopServerForRestart()).rejects.toThrow(
@@ -1094,25 +1152,15 @@ describe('OpenCodeProcess startup termination', () => {
     const listenerPid = MOCK_LINUX_PID + 2;
     let groupAlive = true;
     let listening = true;
-    const child = fakeChild({
-      pid: wrapperPid,
-      kill: vi.fn(),
-      exitCode: null as number | null,
-      signalCode: null as NodeJS.Signals | null,
-    });
-    spawnMock.mockImplementation((command: string, args: string[]) => {
-      if (command === '/usr/bin/opencode-wrapper') return child;
-      const result = fakeChild({ kill: vi.fn() });
-      queueMicrotask(() => {
-        if (command === 'lsof' && listening) {
-          result.stdout.emit('data', Buffer.from(`${listenerPid}\n`));
-        } else if (command === 'ps' && args.includes('pgid=')) {
-          result.stdout.emit('data', Buffer.from(`${wrapperPid}\n`));
-        }
-        result.emit('close', 0);
-      });
-      return result;
-    });
+    const child = runningChild(wrapperPid);
+    answerCommands(
+      (command, args) => {
+        if (command === 'lsof' && listening) return `${listenerPid}\n`;
+        if (command === 'ps' && args.includes('pgid=')) return `${wrapperPid}\n`;
+        return undefined;
+      },
+      { '/usr/bin/opencode-wrapper': child }
+    );
     const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
       if (pid !== -wrapperPid) return true;
       if (signal === 0) {
@@ -1147,12 +1195,7 @@ describe('OpenCodeProcess startup termination', () => {
 
   it('allows a later cleanup attempt after bounded termination fails', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const child = fakeChild({
-      pid: 124,
-      kill: vi.fn(),
-      exitCode: null as number | null,
-      signalCode: null as NodeJS.Signals | null,
-    });
+    const child = runningChild(124);
     spawnMock.mockReturnValue(child);
     const manager = new OpenCodeProcess(4096, true, 'opencode');
     manager.launchServer(launchCallbacks('/repo'));
@@ -1184,7 +1227,7 @@ describe('OpenCodeProcess server ownership leases', () => {
       Object.defineProperty(process, 'platform', { value: platform, configurable: true });
       vi.stubEnv('OPENCODE_SERVER_PASSWORD', undefined);
       vi.stubEnv('OPENCODE_SERVER_USERNAME', undefined);
-      const root = await mkdtemp(join(tmpdir(), 'varro-credential-reconnection-'));
+      const root = await temporaryDirectory('varro-credential-reconnection-');
       vi.stubEnv('VARRO_TEST_STATE_ROOT', root);
       const directory = join(root, 'servers');
       await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -1236,49 +1279,41 @@ describe('OpenCodeProcess server ownership leases', () => {
     it.each(['active', 'relinquished'] as const)(
       'recovers original Varro ownership after transient inspection with an %s lease',
       async (state) => {
-        const { root, path, lease, listeners, authorization, manager } = await fixture(
+        const { path, lease, listeners, authorization, manager } = await fixture(
           'linux',
           51197,
           42424
         );
         await writeFile(path, JSON.stringify({ ...lease, state }), { mode: 0o600 });
         listeners.mockResolvedValue([]);
-        try {
-          await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
-          expect(manager.hasCredentialVerifiedConnection).toBe(true);
-          expect(manager.serverOwnership).toBe('unmanaged');
+        await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
+        expect(manager.hasCredentialVerifiedConnection).toBe(true);
+        expect(manager.serverOwnership).toBe('unmanaged');
 
-          listeners.mockResolvedValue([lease.pid]);
-          vi.spyOn(processInspection, 'readProcessExecutable').mockResolvedValue(lease.executable);
-          await manager.prepareForHealthyExistingServer();
+        listeners.mockResolvedValue([lease.pid]);
+        vi.spyOn(processInspection, 'readProcessExecutable').mockResolvedValue(lease.executable);
+        await manager.prepareForHealthyExistingServer();
 
-          expect(manager.hasCredentialVerifiedConnection).toBe(false);
-          expect(manager.serverOwnership).toBe(state === 'active' ? 'other-host' : 'current-host');
-          expect(manager.serverAuthorization).toBe(authorization);
-          expect(vi.mocked(process.kill).mock.calls.every(([, signal]) => signal === 0)).toBe(true);
-        } finally {
-          await rm(root, { recursive: true, force: true });
-        }
+        expect(manager.hasCredentialVerifiedConnection).toBe(false);
+        expect(manager.serverOwnership).toBe(state === 'active' ? 'other-host' : 'current-host');
+        expect(manager.serverAuthorization).toBe(authorization);
+        expect(vi.mocked(process.kill).mock.calls.every(([, signal]) => signal === 0)).toBe(true);
       }
     );
 
     it('does not report a live managed process as replaced after one empty listener observation', async () => {
-      const { root, path, lease, raw, listeners, manager } = await fixture('linux', 51197, 42424);
+      const { path, lease, raw, listeners, manager } = await fixture('linux', 51197, 42424);
       listeners.mockResolvedValue([lease.pid]);
       vi.spyOn(processInspection, 'readProcessExecutable').mockResolvedValue(lease.executable);
-      try {
-        await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
-        listeners.mockResolvedValueOnce([]);
-        await expect(manager.verifyManagedServerConnection(true)).rejects.toMatchObject({
-          name: 'Error',
-          message: expect.stringContaining('observed listening PIDs: none'),
-        });
-        await expect(manager.verifyManagedServerConnection(true)).resolves.toBeUndefined();
-        expect(manager.hasCredentialVerifiedConnection).toBe(false);
-        expect(await readFile(path, 'utf8')).toBe(raw);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
+      listeners.mockResolvedValueOnce([]);
+      await expect(manager.verifyManagedServerConnection(true)).rejects.toMatchObject({
+        name: 'Error',
+        message: expect.stringContaining('observed listening PIDs: none'),
+      });
+      await expect(manager.verifyManagedServerConnection(true)).resolves.toBeUndefined();
+      expect(manager.hasCredentialVerifiedConnection).toBe(false);
+      expect(await readFile(path, 'utf8')).toBe(raw);
     });
 
     it.each(['lease', 'marker'] as const)(
@@ -1301,19 +1336,15 @@ describe('OpenCodeProcess server ownership leases', () => {
               }
         );
         if (record === 'marker') await rm(path);
-        try {
-          expect(await manager.refreshStartupRegistration()).toBe(true);
-          await rm(privateFile);
-          manager.rememberInstalledCliVersion('2.0.26');
-          expect(await manager.discoverSharedServer()).toBe(false);
-          expect(Service.discover).toHaveBeenCalledExactlyOnceWith({
-            file: privateFile,
-            version: expect.any(Function),
-          });
-          expect(await readFile(`${path}.managed`, 'utf8')).toBe(raw);
-        } finally {
-          await rm(root, { recursive: true, force: true });
-        }
+        expect(await manager.refreshStartupRegistration()).toBe(true);
+        await rm(privateFile);
+        manager.rememberInstalledCliVersion('2.0.26');
+        expect(await manager.discoverSharedServer()).toBe(false);
+        expect(Service.discover).toHaveBeenCalledExactlyOnceWith({
+          file: privateFile,
+          version: expect.any(Function),
+        });
+        expect(await readFile(`${path}.managed`, 'utf8')).toBe(raw);
       }
     );
 
@@ -1327,55 +1358,49 @@ describe('OpenCodeProcess server ownership leases', () => {
     )(
       'reconnects quietly on $platform after $change without stop authority',
       async ({ platform, change }) => {
-        const { root, path, lease, raw, listeners, authorization, fetchMock, manager } =
+        const { path, lease, raw, listeners, authorization, fetchMock, manager } =
           await fixture(platform);
-        try {
-          if (change === 'reused-pid') {
-            listeners.mockResolvedValue([lease.pid]);
-            vi.spyOn(processInspection, 'readProcessExecutable').mockResolvedValue(
-              lease.executable
-            );
-            vi.spyOn(processInspection, 'readProcessBirthIdentity').mockResolvedValue(
-              `${lease.birthIdentity}-new-boot`
-            );
-            vi.spyOn(processInspection, 'readWindowsProcessIdentity').mockResolvedValue({
-              executable: lease.executable,
-              birthIdentity: `${lease.birthIdentity}-new-boot`,
-            });
-          }
-          if (change === 'inspection-unavailable')
-            listeners.mockRejectedValue(new Error('Process inspection unavailable'));
-          await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
-          expect(manager.hasCredentialVerifiedConnection).toBe(true);
-          expect(manager.serverAuthorization).toBe(authorization);
-          const confirm = vi.fn(async () => true);
-          const admission = new ServerConnectionAdmission(
-            () => manager.url,
-            async () => ({ kind: 'unknown' }),
-            confirm,
-            () => manager.verifyManagedServerAdmission()
+        if (change === 'reused-pid') {
+          listeners.mockResolvedValue([lease.pid]);
+          vi.spyOn(processInspection, 'readProcessExecutable').mockResolvedValue(lease.executable);
+          vi.spyOn(processInspection, 'readProcessBirthIdentity').mockResolvedValue(
+            `${lease.birthIdentity}-new-boot`
           );
-          await admission.admit();
-          await admission.verify(true);
-          await admission.verify(true);
-          expect(confirm).not.toHaveBeenCalled();
-          expect(admission.isExternal).toBe(false);
-          expect(manager.connectionIdentity).toBeUndefined();
-          expect(manager.managedProcess).toBe(false);
-          await manager.prepareForHealthyExistingServer();
-          await expect(manager.takeOwnershipOfExistingServer()).resolves.toBe(false);
-          await expect(manager.recoverManagedServerOwnership()).resolves.toBe(false);
-          await expect(manager.refreshManagedServerOwnership()).resolves.toBe(false);
-          expect(fetchMock.mock.calls.every(([url]) => String(url).startsWith(manager.url))).toBe(
-            true
-          );
-          await manager.disposeProcess({ stopProcess: true });
-          expect(await readFile(path, 'utf8')).toBe(raw);
-          expect(await readFile(`${path}.managed`, 'utf8')).toBe(raw);
-          expect(vi.mocked(process.kill).mock.calls.every(([, signal]) => signal === 0)).toBe(true);
-        } finally {
-          await rm(root, { recursive: true, force: true });
+          vi.spyOn(processInspection, 'readWindowsProcessIdentity').mockResolvedValue({
+            executable: lease.executable,
+            birthIdentity: `${lease.birthIdentity}-new-boot`,
+          });
         }
+        if (change === 'inspection-unavailable')
+          listeners.mockRejectedValue(new Error('Process inspection unavailable'));
+        await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
+        expect(manager.hasCredentialVerifiedConnection).toBe(true);
+        expect(manager.serverAuthorization).toBe(authorization);
+        const confirm = vi.fn(async () => true);
+        const admission = new ServerConnectionAdmission(
+          () => manager.url,
+          async () => ({ kind: 'unknown' }),
+          confirm,
+          () => manager.verifyManagedServerAdmission()
+        );
+        await admission.admit();
+        await admission.verify(true);
+        await admission.verify(true);
+        expect(confirm).not.toHaveBeenCalled();
+        expect(admission.isExternal).toBe(false);
+        expect(manager.connectionIdentity).toBeUndefined();
+        expect(manager.managedProcess).toBe(false);
+        await manager.prepareForHealthyExistingServer();
+        await expect(manager.takeOwnershipOfExistingServer()).resolves.toBe(false);
+        await expect(manager.recoverManagedServerOwnership()).resolves.toBe(false);
+        await expect(manager.refreshManagedServerOwnership()).resolves.toBe(false);
+        expect(fetchMock.mock.calls.every(([url]) => String(url).startsWith(manager.url))).toBe(
+          true
+        );
+        await manager.disposeProcess({ stopProcess: true });
+        expect(await readFile(path, 'utf8')).toBe(raw);
+        expect(await readFile(`${path}.managed`, 'utf8')).toBe(raw);
+        expect(vi.mocked(process.kill).mock.calls.every(([, signal]) => signal === 0)).toBe(true);
       }
     );
 
@@ -1387,45 +1412,41 @@ describe('OpenCodeProcess server ownership leases', () => {
       'changed-record',
       'public-record',
     ] as const)('does not grant credential reconnection with %s', async (failure) => {
-      const { root, path, lease, raw, authorization, fetchMock, manager } = await fixture();
-      try {
-        if (failure === 'anonymous-access') fetchMock.mockResolvedValue(new Response('{}'));
-        if (failure === 'arbitrary-password')
-          fetchMock.mockImplementation(async (_url, options) =>
-            options?.headers ? new Response('{}') : new Response(null, { status: 401 })
+      const { path, lease, raw, authorization, fetchMock, manager } = await fixture();
+      if (failure === 'anonymous-access') fetchMock.mockResolvedValue(new Response('{}'));
+      if (failure === 'arbitrary-password')
+        fetchMock.mockImplementation(async (_url, options) =>
+          options?.headers ? new Response('{}') : new Response(null, { status: 401 })
+        );
+      if (failure === 'rejected-password')
+        fetchMock.mockImplementation(async () => new Response(null, { status: 401 }));
+      if (failure === 'unsupported-version' || failure === 'changed-record')
+        fetchMock.mockImplementation(async (_url, options) => {
+          if (new Headers(options?.headers).get('Authorization') !== authorization)
+            return new Response(null, { status: 401 });
+          if (failure === 'changed-record')
+            await writeFile(path, JSON.stringify({ ...lease, password: 'changed-password' }), {
+              mode: 0o600,
+            });
+          return new Response(
+            JSON.stringify({
+              version: failure === 'unsupported-version' ? '9.0.0' : '2.0.24',
+              pid: 42424,
+            })
           );
-        if (failure === 'rejected-password')
-          fetchMock.mockImplementation(async () => new Response(null, { status: 401 }));
-        if (failure === 'unsupported-version' || failure === 'changed-record')
-          fetchMock.mockImplementation(async (_url, options) => {
-            if (new Headers(options?.headers).get('Authorization') !== authorization)
-              return new Response(null, { status: 401 });
-            if (failure === 'changed-record')
-              await writeFile(path, JSON.stringify({ ...lease, password: 'changed-password' }), {
-                mode: 0o600,
-              });
-            return new Response(
-              JSON.stringify({
-                version: failure === 'unsupported-version' ? '9.0.0' : '2.0.24',
-                pid: 42424,
-              })
-            );
-          });
-        if (failure === 'public-record') await chmod(path, 0o644);
-        await expect(manager.refreshStartupRegistration()).rejects.toThrow();
-        expect(manager.hasCredentialVerifiedConnection).toBe(false);
-        expect(manager.serverAuthorization).toBeUndefined();
-        if (failure !== 'changed-record') expect(await readFile(path, 'utf8')).toBe(raw);
-        if (failure === 'public-record') expect(fetchMock).not.toHaveBeenCalled();
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+        });
+      if (failure === 'public-record') await chmod(path, 0o644);
+      await expect(manager.refreshStartupRegistration()).rejects.toThrow();
+      expect(manager.hasCredentialVerifiedConnection).toBe(false);
+      expect(manager.serverAuthorization).toBeUndefined();
+      if (failure !== 'changed-record') expect(await readFile(path, 'utf8')).toBe(raw);
+      if (failure === 'public-record') expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it.each(['lease', 'connection'] as const)(
       'keeps concurrent credential verification valid after refreshing the same %s',
       async (source) => {
-        const { root, path, lease, manager, fetchMock } = await fixture();
+        const { path, lease, manager, fetchMock } = await fixture();
         if (source === 'connection') {
           await writeFile(`${path}.credentials`, JSON.stringify(lease), { mode: 0o600 });
           await rm(path);
@@ -1463,33 +1484,28 @@ describe('OpenCodeProcess server ownership leases', () => {
           expect(manager.connectionIdentity).toBeUndefined();
         } finally {
           release();
-          await rm(root, { recursive: true, force: true });
         }
       }
     );
 
     it('invalidates same-port credentials on endpoint or saved-password changes', async () => {
-      const { root, path, lease, manager } = await fixture();
-      try {
-        await manager.refreshStartupRegistration();
-        manager.port += 1;
-        await expect(manager.verifyManagedServerConnection()).rejects.toThrow('endpoint changed');
-        manager.port = lease.port;
-        await writeFile(path, JSON.stringify({ ...lease, password: 'changed-password' }), {
-          mode: 0o600,
-        });
-        await expect(manager.verifyManagedServerConnection(true)).rejects.toThrow(
-          'credentials changed'
-        );
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      const { path, lease, manager } = await fixture();
+      await manager.refreshStartupRegistration();
+      manager.port += 1;
+      await expect(manager.verifyManagedServerConnection()).rejects.toThrow('endpoint changed');
+      manager.port = lease.port;
+      await writeFile(path, JSON.stringify({ ...lease, password: 'changed-password' }), {
+        mode: 0o600,
+      });
+      await expect(manager.verifyManagedServerConnection(true)).rejects.toThrow(
+        'credentials changed'
+      );
     });
 
     it.each(['reset', 'password', 'username', 'endpoint'] as const)(
       'rejects concurrent credential verification after a real %s change',
       async (change) => {
-        const { root, path, lease, manager, fetchMock } = await fixture();
+        const { path, lease, manager, fetchMock } = await fixture();
         let release = () => {};
         const pending = new Promise<void>((done) => {
           release = done;
@@ -1524,7 +1540,6 @@ describe('OpenCodeProcess server ownership leases', () => {
           expect(manager.managedProcess).toBe(false);
         } finally {
           release();
-          await rm(root, { recursive: true, force: true });
         }
       }
     );
@@ -1532,7 +1547,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     it.each(['missing', 'html', 'public-html'] as const)(
       'verifies V1 credentials with %s obsolete health routes',
       async (route) => {
-        const { root, manager, fetchMock, authorization } = await fixture();
+        const { manager, fetchMock, authorization } = await fixture();
         fetchMock.mockImplementation(async (url, options) => {
           if (route === 'public-html' && !String(url).endsWith('/global/health'))
             return new Response('<html>OpenCode frontend</html>', {
@@ -1548,31 +1563,23 @@ describe('OpenCodeProcess server ownership leases', () => {
                 })
               : new Response(null, { status: 404 });
         });
-        try {
-          await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
-          expect(manager.hasCredentialVerifiedConnection).toBe(true);
-          expect(manager.managedProcess).toBe(false);
-        } finally {
-          await rm(root, { recursive: true, force: true });
-        }
+        await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
+        expect(manager.hasCredentialVerifiedConnection).toBe(true);
+        expect(manager.managedProcess).toBe(false);
       }
     );
 
     it('cancels credential recovery without publishing a connection', async () => {
-      const { root, manager, fetchMock } = await fixture();
+      const { manager, fetchMock } = await fixture();
       const controller = new AbortController();
       fetchMock.mockImplementation(async () => {
         controller.abort(new Error('cancelled credential recovery'));
         throw controller.signal.reason;
       });
-      try {
-        await expect(manager.refreshStartupRegistration(controller.signal)).rejects.toThrow(
-          'cancelled credential recovery'
-        );
-        expect(manager.hasCredentialVerifiedConnection).toBe(false);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      await expect(manager.refreshStartupRegistration(controller.signal)).rejects.toThrow(
+        'cancelled credential recovery'
+      );
+      expect(manager.hasCredentialVerifiedConnection).toBe(false);
     });
 
     it.each(
@@ -1582,51 +1589,47 @@ describe('OpenCodeProcess server ownership leases', () => {
     )(
       'attaches a fresh $platform launch when ownership inspection $inspection and recovers without a lease',
       async ({ platform, inspection }) => {
-        const { root, path, lease, authorization, listeners } = await fixture(platform);
-        try {
-          await rm(path);
-          await rm(`${path}.managed`);
-          vi.stubEnv('OPENCODE_SERVER_PASSWORD', lease.password);
-          vi.stubEnv('OPENCODE_SERVER_USERNAME', lease.username);
-          const manager = new OpenCodeProcess('auto', true, 'fixture-opencode');
-          manager.port = lease.port;
-          const child = fakeChild({ pid: 42424, exitCode: null, signalCode: null, kill: vi.fn() });
-          spawnMock.mockReturnValue(child);
-          const proc = manager.launchServer(launchCallbacks());
-          const confirm = vi.spyOn(manager, 'confirmManagedServerOwnership');
-          if (inspection === 'throws')
-            confirm.mockRejectedValue(
-              new Error(
-                "The shell cannot be started. The type initializer for 'System.Net.ServicePointManager' threw an exception."
-              )
-            );
-          else confirm.mockResolvedValue(false);
-          await expect(manager.confirmManagedServerConnection(proc)).resolves.toBe(true);
-          expect(manager.managedProcess).toBe(false);
-          expect(manager.hasCredentialVerifiedConnection).toBe(true);
-          expect(manager.process).toBeNull();
-          expect(manager.serverAuthorization).toBe(authorization);
-          const connection = asRecord(JSON.parse(await readFile(`${path}.credentials`, 'utf8')));
-          expect(connection?.port).toBe(lease.port);
-          expect(connection?.password === lease.password).toBe(true);
-          expect(connection?.pid).toBeUndefined();
-          await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
-          await manager.terminateLaunchAttempt(proc);
-          await manager.disposeProcess({ stopProcess: true });
-          expect(child.kill).not.toHaveBeenCalled();
-          // A stale marker must not resurrect the same blocking error on the next reload.
-          await writeFile(`${path}.managed`, JSON.stringify(lease), { mode: 0o600 });
-          listeners.mockRejectedValue(new Error('Windows process inspection unavailable'));
-          vi.stubEnv('OPENCODE_SERVER_PASSWORD', undefined);
-          vi.stubEnv('OPENCODE_SERVER_USERNAME', undefined);
-          const reloaded = new OpenCodeProcess('auto', true);
-          await expect(reloaded.refreshStartupRegistration()).resolves.toBe(true);
-          await expect(reloaded.verifyManagedServerAdmission()).resolves.toBe(true);
-          expect(reloaded.serverAuthorization).toBe(authorization);
-          expect(reloaded.managedProcess).toBe(false);
-        } finally {
-          await rm(root, { recursive: true, force: true });
-        }
+        const { path, lease, authorization, listeners } = await fixture(platform);
+        await rm(path);
+        await rm(`${path}.managed`);
+        vi.stubEnv('OPENCODE_SERVER_PASSWORD', lease.password);
+        vi.stubEnv('OPENCODE_SERVER_USERNAME', lease.username);
+        const manager = new OpenCodeProcess('auto', true, 'fixture-opencode');
+        manager.port = lease.port;
+        const child = runningChild(42424);
+        spawnMock.mockReturnValue(child);
+        const proc = manager.launchServer(launchCallbacks());
+        const confirm = vi.spyOn(manager, 'confirmManagedServerOwnership');
+        if (inspection === 'throws')
+          confirm.mockRejectedValue(
+            new Error(
+              "The shell cannot be started. The type initializer for 'System.Net.ServicePointManager' threw an exception."
+            )
+          );
+        else confirm.mockResolvedValue(false);
+        await expect(manager.confirmManagedServerConnection(proc)).resolves.toBe(true);
+        expect(manager.managedProcess).toBe(false);
+        expect(manager.hasCredentialVerifiedConnection).toBe(true);
+        expect(manager.process).toBeNull();
+        expect(manager.serverAuthorization).toBe(authorization);
+        const connection = asRecord(JSON.parse(await readFile(`${path}.credentials`, 'utf8')));
+        expect(connection?.port).toBe(lease.port);
+        expect(connection?.password === lease.password).toBe(true);
+        expect(connection?.pid).toBeUndefined();
+        await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+        await manager.terminateLaunchAttempt(proc);
+        await manager.disposeProcess({ stopProcess: true });
+        expect(child.kill).not.toHaveBeenCalled();
+        // A stale marker must not resurrect the same blocking error on the next reload.
+        await writeFile(`${path}.managed`, JSON.stringify(lease), { mode: 0o600 });
+        listeners.mockRejectedValue(new Error('Windows process inspection unavailable'));
+        vi.stubEnv('OPENCODE_SERVER_PASSWORD', undefined);
+        vi.stubEnv('OPENCODE_SERVER_USERNAME', undefined);
+        const reloaded = new OpenCodeProcess('auto', true);
+        await expect(reloaded.refreshStartupRegistration()).resolves.toBe(true);
+        await expect(reloaded.verifyManagedServerAdmission()).resolves.toBe(true);
+        expect(reloaded.serverAuthorization).toBe(authorization);
+        expect(reloaded.managedProcess).toBe(false);
       }
     );
 
@@ -1638,84 +1641,80 @@ describe('OpenCodeProcess server ownership leases', () => {
           64344,
           7016
         );
-        try {
-          const discoveredUrl = 'http://127.0.0.1:63516';
-          if (source === 'connection-only' || source === 'legacy-vault') {
-            await rm(path);
-            if (source === 'connection-only')
-              await writeFile(
-                `${path}.credentials`,
-                JSON.stringify({
-                  version: 1,
-                  owner: lease.owner,
-                  createdAt: lease.createdAt,
-                  port: lease.port,
-                  password: lease.password,
-                  username: lease.username,
-                }),
-                { mode: 0o600 }
-              );
-          }
-          listeners.mockRejectedValue(new Error('PowerShell initialization failed'));
-          vi.mocked(Service.discover).mockResolvedValue({
-            url: discoveredUrl,
-            auth: {
-              type: 'basic',
-              username: lease.username!,
-              password: lease.password!,
-            },
-          });
-          fetchMock.mockImplementation(async (url, options) => {
-            if (!String(url).startsWith(discoveredUrl)) throw new Error('Old listener is gone');
-            return new Headers(options?.headers).get('Authorization') === authorization
-              ? new Response(JSON.stringify({ version: '2.0.24', pid: 16616 }))
-              : new Response(null, { status: 401 });
-          });
-          const manager = new OpenCodeProcess(
-            'auto',
-            true,
-            '',
-            false,
-            source === 'different-key'
-              ? join(root, 'servers/varro-opencode-server-4196.json')
-              : undefined
-          );
-          if (source === 'legacy-vault')
-            await manager.recoverLegacyConnectionCredentials({
-              get: vi.fn(async () =>
-                JSON.stringify({
-                  owner: lease.owner,
-                  password: lease.password,
-                  username: lease.username,
-                })
-              ),
-            });
-          if (source === 'different-key') {
-            manager.rememberInstalledCliVersion('2.0.24');
-            await expect(manager.discoverSharedServer()).resolves.toBe(true);
-            await expect(manager.refreshDiscoveredServerRegistration()).resolves.toBe(true);
-          } else await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
-          expect(manager.url).toBe(discoveredUrl);
-          expect(manager.serverAuthorization).toBe(authorization);
-          expect(manager.managedProcess).toBe(false);
-          expect(manager.connectionIdentity).toBeUndefined();
-          await expect(manager.verifyManagedServerAdmission()).resolves.toBe(true);
-          await expect(manager.verifyManagedServerConnection(true)).resolves.toBeUndefined();
-          await manager.disposeProcess({ stopProcess: true });
-          if (source !== 'connection-only' && source !== 'legacy-vault')
-            expect(await readFile(path, 'utf8')).toBe(raw);
-          expect(await readFile(`${path}.managed`, 'utf8')).toBe(raw);
-          expect(vi.mocked(process.kill).mock.calls.every(([, signal]) => signal === 0)).toBe(true);
-        } finally {
-          await rm(root, { recursive: true, force: true });
+        const discoveredUrl = 'http://127.0.0.1:63516';
+        if (source === 'connection-only' || source === 'legacy-vault') {
+          await rm(path);
+          if (source === 'connection-only')
+            await writeFile(
+              `${path}.credentials`,
+              JSON.stringify({
+                version: 1,
+                owner: lease.owner,
+                createdAt: lease.createdAt,
+                port: lease.port,
+                password: lease.password,
+                username: lease.username,
+              }),
+              { mode: 0o600 }
+            );
         }
+        listeners.mockRejectedValue(new Error('PowerShell initialization failed'));
+        vi.mocked(Service.discover).mockResolvedValue({
+          url: discoveredUrl,
+          auth: {
+            type: 'basic',
+            username: lease.username!,
+            password: lease.password!,
+          },
+        });
+        fetchMock.mockImplementation(async (url, options) => {
+          if (!String(url).startsWith(discoveredUrl)) throw new Error('Old listener is gone');
+          return new Headers(options?.headers).get('Authorization') === authorization
+            ? new Response(JSON.stringify({ version: '2.0.24', pid: 16616 }))
+            : new Response(null, { status: 401 });
+        });
+        const manager = new OpenCodeProcess(
+          'auto',
+          true,
+          '',
+          false,
+          source === 'different-key'
+            ? join(root, 'servers/varro-opencode-server-4196.json')
+            : undefined
+        );
+        if (source === 'legacy-vault')
+          await manager.recoverLegacyConnectionCredentials({
+            get: vi.fn(async () =>
+              JSON.stringify({
+                owner: lease.owner,
+                password: lease.password,
+                username: lease.username,
+              })
+            ),
+          });
+        if (source === 'different-key') {
+          manager.rememberInstalledCliVersion('2.0.24');
+          await expect(manager.discoverSharedServer()).resolves.toBe(true);
+          await expect(manager.refreshDiscoveredServerRegistration()).resolves.toBe(true);
+        } else await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
+        expect(manager.url).toBe(discoveredUrl);
+        expect(manager.serverAuthorization).toBe(authorization);
+        expect(manager.managedProcess).toBe(false);
+        expect(manager.connectionIdentity).toBeUndefined();
+        await expect(manager.verifyManagedServerAdmission()).resolves.toBe(true);
+        await expect(manager.verifyManagedServerConnection(true)).resolves.toBeUndefined();
+        await manager.disposeProcess({ stopProcess: true });
+        if (source !== 'connection-only' && source !== 'legacy-vault')
+          expect(await readFile(path, 'utf8')).toBe(raw);
+        expect(await readFile(`${path}.managed`, 'utf8')).toBe(raw);
+        expect(vi.mocked(process.kill).mock.calls.every(([, signal]) => signal === 0)).toBe(true);
       }
     );
 
     it.each(['unchanged', 'changed-password'] as const)(
       'keeps changed-port credential preparation on the selected endpoint with %s evidence during SSE admission',
       async (evidence) => {
-        const { root, path, lease, manager, fetchMock, authorization } = await fixture();
+        const { path, lease, manager, fetchMock, authorization } = await fixture();
         const discoveredUrl = 'http://127.0.0.1:63516';
         let release = () => {};
         const pending = new Promise<void>((done) => {
@@ -1795,95 +1794,78 @@ describe('OpenCodeProcess server ownership leases', () => {
           release();
           // Settle the operation before removing its fixture, including expected rejection.
           await Promise.allSettled(preparation ? [preparation] : []);
-          await rm(root, { recursive: true, force: true });
         }
       }
     );
 
     it('keeps the discovered endpoint when an older registered listener is still alive', async () => {
-      const { root, path, lease, raw, listeners, manager } = await fixture('linux');
-      try {
-        const url = 'http://127.0.0.1:63516';
-        listeners.mockImplementation(async (port) => [port === lease.port ? lease.pid : 16616]);
-        vi.spyOn(processInspection, 'readProcessExecutable').mockResolvedValue(lease.executable);
-        vi.spyOn(processInspection, 'inspectLocalServerAccount').mockResolvedValue({
-          kind: 'unknown',
-        });
-        vi.mocked(Service.discover).mockResolvedValue({
-          url,
-          auth: {
-            type: 'basic',
-            username: lease.username!,
-            password: lease.password!,
-          },
-        });
-        manager.rememberInstalledCliVersion('2.0.24');
-        await manager.discoverSharedServer();
-        await expect(manager.refreshDiscoveredServerRegistration()).resolves.toBe(true);
-        expect(manager.url).toBe(url);
-        expect(manager.hasCredentialVerifiedConnection).toBe(true);
-        expect(manager.managedProcess).toBe(false);
-        expect(await readFile(path, 'utf8')).toBe(raw);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      const { path, lease, raw, listeners, manager } = await fixture('linux');
+      const url = 'http://127.0.0.1:63516';
+      listeners.mockImplementation(async (port) => [port === lease.port ? lease.pid : 16616]);
+      vi.spyOn(processInspection, 'readProcessExecutable').mockResolvedValue(lease.executable);
+      vi.spyOn(processInspection, 'inspectLocalServerAccount').mockResolvedValue({
+        kind: 'unknown',
+      });
+      vi.mocked(Service.discover).mockResolvedValue({
+        url,
+        auth: {
+          type: 'basic',
+          username: lease.username!,
+          password: lease.password!,
+        },
+      });
+      manager.rememberInstalledCliVersion('2.0.24');
+      await manager.discoverSharedServer();
+      await expect(manager.refreshDiscoveredServerRegistration()).resolves.toBe(true);
+      expect(manager.url).toBe(url);
+      expect(manager.hasCredentialVerifiedConnection).toBe(true);
+      expect(manager.managedProcess).toBe(false);
+      expect(await readFile(path, 'utf8')).toBe(raw);
     });
 
     it('does not transfer a saved password to a differently authenticated discovered service', async () => {
-      const { root, manager, listeners, fetchMock } = await fixture('win32');
-      try {
-        listeners.mockRejectedValue(new Error('Windows process inspection unavailable'));
-        fetchMock.mockImplementation(async () => {
-          throw new Error('Old port is closed');
-        });
-        vi.mocked(Service.discover).mockResolvedValue({
-          url: 'http://127.0.0.1:63516',
-          auth: {
-            type: 'basic',
-            username: 'fixture-user',
-            password: 'unrelated-service-password',
-          },
-        });
-        await expect(manager.refreshStartupRegistration()).rejects.toThrow(
-          'Windows process inspection unavailable'
-        );
-        expect(manager.hasCredentialVerifiedConnection).toBe(false);
-        expect(manager.port).toBe(51197);
-        expect(fetchMock.mock.calls.every(([url]) => !String(url).includes(':63516'))).toBe(true);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      const { manager, listeners, fetchMock } = await fixture('win32');
+      listeners.mockRejectedValue(new Error('Windows process inspection unavailable'));
+      fetchMock.mockImplementation(async () => {
+        throw new Error('Old port is closed');
+      });
+      vi.mocked(Service.discover).mockResolvedValue({
+        url: 'http://127.0.0.1:63516',
+        auth: {
+          type: 'basic',
+          username: 'fixture-user',
+          password: 'unrelated-service-password',
+        },
+      });
+      await expect(manager.refreshStartupRegistration()).rejects.toThrow(
+        'Windows process inspection unavailable'
+      );
+      expect(manager.hasCredentialVerifiedConnection).toBe(false);
+      expect(manager.port).toBe(51197);
+      expect(fetchMock.mock.calls.every(([url]) => !String(url).includes(':63516'))).toBe(true);
     });
 
     it('does not use a surviving marker to recover credentials belonging to another launch', async () => {
-      const { root, path, manager, lease, fetchMock } = await fixture('win32');
-      try {
-        await rm(path);
-        const get = vi.fn(async () =>
-          JSON.stringify({
-            owner: 'unrelated-launch',
-            password: lease.password,
-            username: lease.username,
-          })
-        );
-        await manager.recoverLegacyConnectionCredentials({ get });
-        expect(get).toHaveBeenCalledOnce();
-        await expect(stat(`${path}.credentials`)).rejects.toMatchObject({ code: 'ENOENT' });
-        expect(fetchMock).not.toHaveBeenCalled();
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      const { path, manager, lease, fetchMock } = await fixture('win32');
+      await rm(path);
+      const get = vi.fn(async () =>
+        JSON.stringify({
+          owner: 'unrelated-launch',
+          password: lease.password,
+          username: lease.username,
+        })
+      );
+      await manager.recoverLegacyConnectionCredentials({ get });
+      expect(get).toHaveBeenCalledOnce();
+      await expect(stat(`${path}.credentials`)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('does not query the credential vault when a private lease already carries a password', async () => {
-      const { root, manager } = await fixture('win32');
-      try {
-        const get = vi.fn(async (): Promise<never> => new Promise<never>(() => {}));
-        await manager.recoverLegacyConnectionCredentials({ get });
-        expect(get).not.toHaveBeenCalled();
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      const { manager } = await fixture('win32');
+      const get = vi.fn(async (): Promise<never> => new Promise<never>(() => {}));
+      await manager.recoverLegacyConnectionCredentials({ get });
+      expect(get).not.toHaveBeenCalled();
     });
   });
 
@@ -1898,7 +1880,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'reconnects quietly on $platform using real $record ownership records',
     async ({ platform, record }) => {
       Object.defineProperty(process, 'platform', { value: platform, configurable: true });
-      const root = await mkdtemp(join(tmpdir(), `varro-${platform}-reconnect-`));
+      const root = await temporaryDirectory(`varro-${platform}-reconnect-`);
       vi.stubEnv('VARRO_TEST_STATE_ROOT', root);
       const directory = join(root, 'servers');
       await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -1944,40 +1926,35 @@ describe('OpenCodeProcess server ownership leases', () => {
         kind: 'unknown',
       }));
       const confirm = vi.fn(async () => true);
-      try {
-        if (record !== 'late-lease') {
-          await writeFile(`${path}.managed`, JSON.stringify(marker), { mode: 0o600 });
-          if (record === 'lease') await writeFile(path, JSON.stringify(lease), { mode: 0o600 });
-        }
-        for (let editor = 0; editor < 2; editor += 1) {
-          const manager = new OpenCodeProcess('auto', true);
-          manager.port = lease.port;
-          if (record === 'discovered-marker') await manager.refreshDiscoveredServerRegistration();
-          else await manager.refreshStartupRegistration();
-          if (record === 'late-lease')
-            await writeFile(path, JSON.stringify(lease), { mode: 0o600 });
-          const admission = new ServerConnectionAdmission(
-            () => manager.url,
-            inspect,
-            confirm,
-            () => manager.verifyManagedServerAdmission()
-          );
-          await admission.admit();
-          await admission.verify(true);
-          await admission.verify(true);
-          await admission.verify(false, true);
-          expect(confirm).not.toHaveBeenCalled();
-          expect(admission.isExternal).toBe(false);
-          expect(admission.confirmedAccount).toEqual({ kind: 'unknown' });
-          // Quiet attachment alone must not claim lifecycle ownership or create a lease.
-          expect(manager.managedProcess).toBe(false);
-          if (record === 'marker-only' || record === 'discovered-marker')
-            await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
-          else expect(manager.serverAuthorization).toBeDefined();
-          await manager.disposeProcess({ stopProcess: false });
-        }
-      } finally {
-        await rm(root, { recursive: true, force: true });
+      if (record !== 'late-lease') {
+        await writeFile(`${path}.managed`, JSON.stringify(marker), { mode: 0o600 });
+        if (record === 'lease') await writeFile(path, JSON.stringify(lease), { mode: 0o600 });
+      }
+      for (let editor = 0; editor < 2; editor += 1) {
+        const manager = new OpenCodeProcess('auto', true);
+        manager.port = lease.port;
+        if (record === 'discovered-marker') await manager.refreshDiscoveredServerRegistration();
+        else await manager.refreshStartupRegistration();
+        if (record === 'late-lease') await writeFile(path, JSON.stringify(lease), { mode: 0o600 });
+        const admission = new ServerConnectionAdmission(
+          () => manager.url,
+          inspect,
+          confirm,
+          () => manager.verifyManagedServerAdmission()
+        );
+        await admission.admit();
+        await admission.verify(true);
+        await admission.verify(true);
+        await admission.verify(false, true);
+        expect(confirm).not.toHaveBeenCalled();
+        expect(admission.isExternal).toBe(false);
+        expect(admission.confirmedAccount).toEqual({ kind: 'unknown' });
+        // Quiet attachment alone must not claim lifecycle ownership or create a lease.
+        expect(manager.managedProcess).toBe(false);
+        if (record === 'marker-only' || record === 'discovered-marker')
+          await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+        else expect(manager.serverAuthorization).toBeDefined();
+        await manager.disposeProcess({ stopProcess: false });
       }
     }
   );
@@ -1996,7 +1973,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'checks $platform $record ownership handoff during admission with $change',
     async ({ platform, record, change }) => {
       Object.defineProperty(process, 'platform', { value: platform, configurable: true });
-      const root = await mkdtemp(join(tmpdir(), `varro-${platform}-admission-handoff-`));
+      const root = await temporaryDirectory(`varro-${platform}-admission-handoff-`);
       vi.stubEnv('VARRO_TEST_STATE_ROOT', root);
       const directory = join(root, 'servers');
       const path = join(directory, 'varro-opencode-server-4096.json');
@@ -2050,68 +2027,62 @@ describe('OpenCodeProcess server ownership leases', () => {
       }
       vi.spyOn(process, 'kill').mockReturnValue(true);
       const confirm = vi.fn(async () => true);
-      try {
-        await mkdir(directory, { recursive: true, mode: 0o700 });
-        await writeFile(`${path}.managed`, JSON.stringify(lease), { mode: 0o600 });
-        if (record === 'lease') await writeFile(path, JSON.stringify(lease), { mode: 0o600 });
-        const manager = new OpenCodeProcess('auto', true);
-        await manager.refreshStartupRegistration();
-        let inspections = 0;
-        let claimed = false;
-        const inspectDuringHandoff = async () => {
-          inspections += 1;
-          if (!claimed && inspections === (record === 'marker' ? 2 : 1)) {
-            claimed = true;
-            if (record === 'lease')
-              await expect(manager.recoverManagedServerOwnership()).resolves.toBe(true);
-            else await expect(manager.takeOwnershipOfExistingServer()).resolves.toBe(true);
-            if (change === 'new-launch-token') {
-              const current = JSON.parse(
-                await readFile(path, 'utf8')
-              ) as ManagedServerOwnershipLease;
-              await writeFile(path, JSON.stringify({ ...current, owner: 'replacement-launch' }), {
-                mode: 0o600,
-              });
-              await manager.refreshStartupRegistration();
-            }
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      await writeFile(`${path}.managed`, JSON.stringify(lease), { mode: 0o600 });
+      if (record === 'lease') await writeFile(path, JSON.stringify(lease), { mode: 0o600 });
+      const manager = new OpenCodeProcess('auto', true);
+      await manager.refreshStartupRegistration();
+      let inspections = 0;
+      let claimed = false;
+      const inspectDuringHandoff = async () => {
+        inspections += 1;
+        if (!claimed && inspections === (record === 'marker' ? 2 : 1)) {
+          claimed = true;
+          if (record === 'lease')
+            await expect(manager.recoverManagedServerOwnership()).resolves.toBe(true);
+          else await expect(manager.takeOwnershipOfExistingServer()).resolves.toBe(true);
+          if (change === 'new-launch-token') {
+            const current = JSON.parse(await readFile(path, 'utf8')) as ManagedServerOwnershipLease;
+            await writeFile(path, JSON.stringify({ ...current, owner: 'replacement-launch' }), {
+              mode: 0o600,
+            });
+            await manager.refreshStartupRegistration();
           }
-          return lease.birthIdentity;
-        };
-        if (platform === 'win32')
-          readWindowsIdentity.mockImplementation(async () => ({
-            executable: lease.executable,
-            birthIdentity: await inspectDuringHandoff(),
-          }));
-        else readBirth.mockImplementation(inspectDuringHandoff);
-        const admission = new ServerConnectionAdmission(
-          () => manager.url,
-          async () =>
-            platform === 'win32'
-              ? processInspection.inspectLocalServerAccount(manager.port)
-              : { kind: 'unknown' },
-          confirm,
-          () => manager.verifyManagedServerAdmission()
-        );
-        if (change === 'new-launch-token') {
-          await expect(admission.admit()).rejects.toThrow('changed');
-          await expect(admission.verify()).rejects.toThrow('not been approved');
-        } else {
-          await admission.admit();
-          await admission.verify(true);
-          await admission.verify(true);
-          expect(admission.isExternal).toBe(false);
         }
-        expect(claimed).toBe(true);
-        expect(confirm).not.toHaveBeenCalled();
-        expect(manager.managedProcess).toBe(true);
-        if (platform === 'win32')
-          expect(loggerMock.warn.mock.calls.flat().join('\n')).toContain(
-            'System.Net.ServicePointManager'
-          );
-        await manager.disposeProcess({ stopProcess: false });
-      } finally {
-        await rm(root, { recursive: true, force: true });
+        return lease.birthIdentity;
+      };
+      if (platform === 'win32')
+        readWindowsIdentity.mockImplementation(async () => ({
+          executable: lease.executable,
+          birthIdentity: await inspectDuringHandoff(),
+        }));
+      else readBirth.mockImplementation(inspectDuringHandoff);
+      const admission = new ServerConnectionAdmission(
+        () => manager.url,
+        async () =>
+          platform === 'win32'
+            ? processInspection.inspectLocalServerAccount(manager.port)
+            : { kind: 'unknown' },
+        confirm,
+        () => manager.verifyManagedServerAdmission()
+      );
+      if (change === 'new-launch-token') {
+        await expect(admission.admit()).rejects.toThrow('changed');
+        await expect(admission.verify()).rejects.toThrow('not been approved');
+      } else {
+        await admission.admit();
+        await admission.verify(true);
+        await admission.verify(true);
+        expect(admission.isExternal).toBe(false);
       }
+      expect(claimed).toBe(true);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(manager.managedProcess).toBe(true);
+      if (platform === 'win32')
+        expect(loggerMock.warn.mock.calls.flat().join('\n')).toContain(
+          'System.Net.ServicePointManager'
+        );
+      await manager.disposeProcess({ stopProcess: false });
     }
   );
 
@@ -2119,7 +2090,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'recreates a Linux marker lease with credentials confined to the %s',
     async (endpoint) => {
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-linux-marker-credentials-'));
+      const root = await temporaryDirectory('varro-linux-marker-credentials-');
       vi.stubEnv('VARRO_TEST_STATE_ROOT', root);
       const directory = join(root, 'servers');
       const path = join(directory, 'varro-opencode-server-4096.json');
@@ -2142,33 +2113,29 @@ describe('OpenCodeProcess server ownership leases', () => {
         marker.birthIdentity
       );
       vi.spyOn(process, 'kill').mockReturnValue(true);
-      try {
-        await mkdir(directory, { recursive: true, mode: 0o700 });
-        await writeFile(`${path}.managed`, JSON.stringify(marker), { mode: 0o600 });
-        const manager = new OpenCodeProcess('auto', true);
-        manager.rememberInstalledCliVersion('2.0.24');
-        await expect(manager.discoverSharedServer()).resolves.toBe(true);
-        await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
-        await expect(manager.verifyManagedServerAdmission()).resolves.toBe(true);
-        await manager.prepareForHealthyExistingServer();
-        expect(manager.managedProcess).toBe(true);
-        const recovered = JSON.parse(await readFile(path, 'utf8')) as ManagedServerOwnershipLease;
-        if (endpoint === 'matching-endpoint') {
-          expect(recovered.password).toBe(password);
-          expect(recovered.username).toBe('fixture-user');
-          await manager.disposeProcess({ stopProcess: false });
-          const reconnected = new OpenCodeProcess('auto', true);
-          await expect(reconnected.refreshStartupRegistration()).resolves.toBe(true);
-          expect(reconnected.serverAuthorization).toBe(
-            `Basic ${Buffer.from(`fixture-user:${password}`).toString('base64')}`
-          );
-        } else {
-          expect(recovered.password).toBeUndefined();
-          expect(recovered.username).toBeUndefined();
-          await manager.disposeProcess({ stopProcess: false });
-        }
-      } finally {
-        await rm(root, { recursive: true, force: true });
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      await writeFile(`${path}.managed`, JSON.stringify(marker), { mode: 0o600 });
+      const manager = new OpenCodeProcess('auto', true);
+      manager.rememberInstalledCliVersion('2.0.24');
+      await expect(manager.discoverSharedServer()).resolves.toBe(true);
+      await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
+      await expect(manager.verifyManagedServerAdmission()).resolves.toBe(true);
+      await manager.prepareForHealthyExistingServer();
+      expect(manager.managedProcess).toBe(true);
+      const recovered = JSON.parse(await readFile(path, 'utf8')) as ManagedServerOwnershipLease;
+      if (endpoint === 'matching-endpoint') {
+        expect(recovered.password).toBe(password);
+        expect(recovered.username).toBe('fixture-user');
+        await manager.disposeProcess({ stopProcess: false });
+        const reconnected = new OpenCodeProcess('auto', true);
+        await expect(reconnected.refreshStartupRegistration()).resolves.toBe(true);
+        expect(reconnected.serverAuthorization).toBe(
+          `Basic ${Buffer.from(`fixture-user:${password}`).toString('base64')}`
+        );
+      } else {
+        expect(recovered.password).toBeUndefined();
+        expect(recovered.username).toBeUndefined();
+        await manager.disposeProcess({ stopProcess: false });
       }
     }
   );
@@ -2181,7 +2148,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'wrong-executable',
   ] as const)('does not quietly admit a Windows ownership marker with %s', async (failure) => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    const root = await mkdtemp(join(tmpdir(), 'varro-windows-marker-rejection-'));
+    const root = await temporaryDirectory('varro-windows-marker-rejection-');
     const path = join(root, 'varro-opencode-server-4096.json');
     const marker = {
       pid: 42424,
@@ -2200,30 +2167,26 @@ describe('OpenCodeProcess server ownership leases', () => {
     });
     vi.spyOn(processInspection, 'readProcessBirthIdentity').mockResolvedValue(marker.birthIdentity);
     vi.spyOn(process, 'kill').mockReturnValue(true);
-    try {
-      await writeFile(
-        `${path}.managed`,
-        JSON.stringify(
-          failure === 'missing-identity'
-            ? { pid: marker.pid, owner: marker.owner, createdAt: marker.createdAt }
-            : marker
-        )
-      );
-      const manager = new OpenCodeProcess('auto', true, '', false, path);
-      manager.port = 51197;
-      await expect(manager.verifyManagedServerAdmission()).rejects.toThrow();
-      expect(manager.managedProcess).toBe(false);
-      await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    await writeFile(
+      `${path}.managed`,
+      JSON.stringify(
+        failure === 'missing-identity'
+          ? { pid: marker.pid, owner: marker.owner, createdAt: marker.createdAt }
+          : marker
+      )
+    );
+    const manager = new OpenCodeProcess('auto', true, '', false, path);
+    manager.port = 51197;
+    await expect(manager.verifyManagedServerAdmission()).rejects.toThrow();
+    expect(manager.managedProcess).toBe(false);
+    await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it.each(['removed', 'replaced'] as const)(
     'blocks quiet Windows admission when the marker is %s during inspection',
     async (change) => {
       Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-windows-marker-change-'));
+      const root = await temporaryDirectory('varro-windows-marker-change-');
       const path = join(root, 'varro-opencode-server-4096.json');
       const marker = {
         pid: 42424,
@@ -2245,29 +2208,25 @@ describe('OpenCodeProcess server ownership leases', () => {
         return { executable: marker.executable, birthIdentity: marker.birthIdentity };
       });
       const confirm = vi.fn(async () => true);
-      try {
-        await writeFile(`${path}.managed`, JSON.stringify(marker));
-        const manager = new OpenCodeProcess('auto', true, '', false, path);
-        manager.port = marker.port;
-        const admission = new ServerConnectionAdmission(
-          () => manager.url,
-          async () => ({ kind: 'unknown' }),
-          confirm,
-          () => manager.verifyManagedServerAdmission()
-        );
-        await expect(admission.admit()).rejects.toThrow('marker changed');
-        expect(confirm).not.toHaveBeenCalled();
-        await expect(admission.verify()).rejects.toThrow('not been approved');
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      await writeFile(`${path}.managed`, JSON.stringify(marker));
+      const manager = new OpenCodeProcess('auto', true, '', false, path);
+      manager.port = marker.port;
+      const admission = new ServerConnectionAdmission(
+        () => manager.url,
+        async () => ({ kind: 'unknown' }),
+        confirm,
+        () => manager.verifyManagedServerAdmission()
+      );
+      await expect(admission.admit()).rejects.toThrow('marker changed');
+      expect(confirm).not.toHaveBeenCalled();
+      await expect(admission.verify()).rejects.toThrow('not been approved');
     }
   );
 
   describe('credential-backed shared-service replacement', () => {
     async function fixture(automaticKey = false) {
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-credential-replacement-'));
+      const root = await temporaryDirectory('varro-credential-replacement-');
       vi.stubEnv('VARRO_TEST_STATE_ROOT', root);
       const directory = join(root, 'servers');
       await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -2321,82 +2280,78 @@ describe('OpenCodeProcess server ownership leases', () => {
       'recovers a replacement through %s without restarting or carrying obsolete config',
       async (mode) => {
         const state = await fixture(mode === 'automatic-key');
-        const { root, path, lease, manager, kill, fetchMock } = state;
+        const { path, lease, manager, kill, fetchMock } = state;
         let selectedPath = path;
-        try {
-          if (mode === 'unknown-account') state.account.mockResolvedValue({ kind: 'unknown' });
-          if (mode === 'v2-floor-status')
-            fetchMock.mockImplementation(async (url, options) => {
-              if (!options?.headers) return new Response(null, { status: 401 });
-              return String(url).endsWith('/api/info')
-                ? new Response(null, { status: 404 })
-                : new Response(JSON.stringify({ pid: MOCK_LINUX_PID, version: '2.0.5' }));
-            });
-          if (mode === 'reused-pid') {
-            kill.mockImplementation(() => true);
-            vi.spyOn(processInspection, 'readProcessBirthIdentity').mockImplementation(
-              async (pid) => (pid === lease.pid ? 'linux:a-reused-pid' : lease.birthIdentity)
-            );
-          }
-          if (mode === 'multiple-retired-records') {
-            selectedPath = join(state.directory, 'varro-opencode-server-4197.json');
-            await writeFile(
-              selectedPath,
-              JSON.stringify({ ...lease, owner: 'newer-launch', createdAt: lease.createdAt + 1 }),
-              { mode: 0o600 }
-            );
-          }
-          await expect(manager.refreshDiscoveredServerRegistration()).resolves.toBe(true);
-          const recovered = JSON.parse(
-            await readFile(selectedPath, 'utf8')
-          ) as ManagedServerOwnershipLease;
-          expect(recovered).toMatchObject({
-            pid: MOCK_LINUX_PID,
-            port: 49374,
-            password: lease.password,
-            portMode: 'auto',
-            state: 'active',
+        if (mode === 'unknown-account') state.account.mockResolvedValue({ kind: 'unknown' });
+        if (mode === 'v2-floor-status')
+          fetchMock.mockImplementation(async (url, options) => {
+            if (!options?.headers) return new Response(null, { status: 401 });
+            return String(url).endsWith('/api/info')
+              ? new Response(null, { status: 404 })
+              : new Response(JSON.stringify({ pid: MOCK_LINUX_PID, version: '2.0.5' }));
           });
-          expect(recovered.owner).not.toBe(lease.owner);
-          expect(recovered.configPath).toBeUndefined();
-          await (
-            manager as unknown as {
-              clearManagedServerOwnership: (owner: string, host: string) => Promise<void>;
-            }
-          ).clearManagedServerOwnership(lease.owner, lease.host);
-          expect(JSON.parse(await readFile(selectedPath, 'utf8'))).toEqual(recovered);
-          expect(manager.serverOwnership).toBe('current-host');
-          expect(manager.managedProcessId).toBe(MOCK_LINUX_PID);
-          await expect(manager.verifyManagedServerConnection(true)).resolves.toBeUndefined();
-          await expect(manager.verifyManagedServerAdmission()).resolves.toBe(true);
-          expect(fetchMock).toHaveBeenCalledWith(
-            `http://127.0.0.1:49374/api/${mode === 'v2-floor-status' ? 'status' : 'info'}`,
-            expect.objectContaining({
-              headers: {
-                Authorization: `Basic ${Buffer.from(`opencode:${lease.password}`).toString('base64')}`,
-              },
-              redirect: 'error',
-            })
+        if (mode === 'reused-pid') {
+          kill.mockImplementation(() => true);
+          vi.spyOn(processInspection, 'readProcessBirthIdentity').mockImplementation(async (pid) =>
+            pid === lease.pid ? 'linux:a-reused-pid' : lease.birthIdentity
           );
-          await expect(stat(`${selectedPath}.claim`)).rejects.toMatchObject({ code: 'ENOENT' });
-          if (mode === 'multiple-retired-records')
-            expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
-          await manager.disposeProcess({ stopProcess: false });
-          const reconnected = new OpenCodeProcess('auto', true);
-          reconnected.rememberInstalledCliVersion('2.0.21');
-          await reconnected.discoverSharedServer();
-          await expect(reconnected.refreshDiscoveredServerRegistration()).resolves.toBe(true);
-          await expect(reconnected.recoverManagedServerOwnership()).resolves.toBe(true);
-          expect(reconnected.serverOwnership).toBe('current-host');
-          expect(
-            (reconnected as unknown as { ownershipLeasePath: string }).ownershipLeasePath
-          ).toBe(selectedPath);
-          expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
-          expect(JSON.stringify(loggerMock.info.mock.calls)).not.toContain(lease.password);
-          await reconnected.disposeProcess({ stopProcess: false });
-        } finally {
-          await rm(root, { recursive: true, force: true });
         }
+        if (mode === 'multiple-retired-records') {
+          selectedPath = join(state.directory, 'varro-opencode-server-4197.json');
+          await writeFile(
+            selectedPath,
+            JSON.stringify({ ...lease, owner: 'newer-launch', createdAt: lease.createdAt + 1 }),
+            { mode: 0o600 }
+          );
+        }
+        await expect(manager.refreshDiscoveredServerRegistration()).resolves.toBe(true);
+        const recovered = JSON.parse(
+          await readFile(selectedPath, 'utf8')
+        ) as ManagedServerOwnershipLease;
+        expect(recovered).toMatchObject({
+          pid: MOCK_LINUX_PID,
+          port: 49374,
+          password: lease.password,
+          portMode: 'auto',
+          state: 'active',
+        });
+        expect(recovered.owner).not.toBe(lease.owner);
+        expect(recovered.configPath).toBeUndefined();
+        await (
+          manager as unknown as {
+            clearManagedServerOwnership: (owner: string, host: string) => Promise<void>;
+          }
+        ).clearManagedServerOwnership(lease.owner, lease.host);
+        expect(JSON.parse(await readFile(selectedPath, 'utf8'))).toEqual(recovered);
+        expect(manager.serverOwnership).toBe('current-host');
+        expect(manager.managedProcessId).toBe(MOCK_LINUX_PID);
+        await expect(manager.verifyManagedServerConnection(true)).resolves.toBeUndefined();
+        await expect(manager.verifyManagedServerAdmission()).resolves.toBe(true);
+        expect(fetchMock).toHaveBeenCalledWith(
+          `http://127.0.0.1:49374/api/${mode === 'v2-floor-status' ? 'status' : 'info'}`,
+          expect.objectContaining({
+            headers: {
+              Authorization: `Basic ${Buffer.from(`opencode:${lease.password}`).toString('base64')}`,
+            },
+            redirect: 'error',
+          })
+        );
+        await expect(stat(`${selectedPath}.claim`)).rejects.toMatchObject({ code: 'ENOENT' });
+        if (mode === 'multiple-retired-records')
+          expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
+        await manager.disposeProcess({ stopProcess: false });
+        const reconnected = new OpenCodeProcess('auto', true);
+        reconnected.rememberInstalledCliVersion('2.0.21');
+        await reconnected.discoverSharedServer();
+        await expect(reconnected.refreshDiscoveredServerRegistration()).resolves.toBe(true);
+        await expect(reconnected.recoverManagedServerOwnership()).resolves.toBe(true);
+        expect(reconnected.serverOwnership).toBe('current-host');
+        expect((reconnected as unknown as { ownershipLeasePath: string }).ownershipLeasePath).toBe(
+          selectedPath
+        );
+        expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
+        expect(JSON.stringify(loggerMock.info.mock.calls)).not.toContain(lease.password);
+        await reconnected.disposeProcess({ stopProcess: false });
       }
     );
 
@@ -2423,85 +2378,81 @@ describe('OpenCodeProcess server ownership leases', () => {
       'unknown-account-changed-record',
       'unknown-to-foreign',
     ])('does not recover a replacement with %s evidence', async (scenario) => {
-      const { root, path, lease, manager, kill, account, fetchMock } = await fixture();
+      const { path, lease, manager, kill, account, fetchMock } = await fixture();
       const mode = scenario.replace('unknown-account-', '');
-      try {
-        if (scenario.startsWith('unknown-account-')) account.mockResolvedValue({ kind: 'unknown' });
-        if (mode === 'unknown-to-foreign')
-          account
-            .mockResolvedValueOnce({ kind: 'unknown' })
-            .mockResolvedValue({ kind: 'different-user', identity: 'foreign' });
-        if (mode === 'wrong-password' || mode === 'wrong-username' || mode === 'wrong-executable') {
-          const altered = { ...lease };
-          if (mode === 'wrong-password') altered.password = 'unrelated-password';
-          if (mode === 'wrong-username') altered.username = 'another-user';
-          if (mode === 'wrong-executable') altered.executable = '/other/opencode';
-          await writeFile(path, JSON.stringify(altered));
-        }
-        if (mode === 'anonymous-access') fetchMock.mockResolvedValue(new Response('{}'));
-        if (mode === 'rejected-password')
-          fetchMock.mockResolvedValue(new Response(null, { status: 401 }));
-        if (mode === 'wrong-http-pid')
-          fetchMock.mockImplementation(async (_url, options) =>
-            options?.headers
-              ? new Response(JSON.stringify({ pid: MOCK_LINUX_PID + 2, version: '2.0.21' }))
-              : new Response(null, { status: 401 })
-          );
-        if (mode === 'foreign-user')
-          account.mockResolvedValue({ kind: 'different-user', identity: 'foreign' });
-        if (mode === 'live-original' || mode === 'unknown-original')
-          kill.mockImplementation(() => true);
-        if (mode === 'unknown-original')
-          vi.spyOn(processInspection, 'readProcessBirthIdentity').mockImplementation(async (pid) =>
-            pid === lease.pid ? '' : lease.birthIdentity
-          );
-        if (mode === 'missing-record') await rm(path);
-        if (mode === 'public-record') await chmod(path, 0o644);
-        if (mode === 'busy-claim')
-          await writeFile(
-            `${path}.claim`,
-            JSON.stringify({
-              version: 1,
-              host: 'busy-editor',
-              hostPid: process.pid,
-              createdAt: Date.now(),
-            }),
-            { mode: 0o600 }
-          );
-        if (mode === 'changed-listener')
-          account
-            .mockResolvedValueOnce({
-              kind: 'same-user',
-              identity: `${MOCK_LINUX_PID}:${lease.birthIdentity}:1000`,
-            })
-            .mockResolvedValue({ kind: 'same-user', identity: 'replacement-listener' });
-        if (mode === 'changed-record')
-          fetchMock.mockImplementation(async (_url, options) => {
-            if (!options?.headers) return new Response(null, { status: 401 });
-            await writeFile(path, JSON.stringify({ ...lease, owner: 'competing-owner' }));
-            return new Response(JSON.stringify({ pid: MOCK_LINUX_PID, version: '2.0.21' }));
-          });
-        const before = await readFile(path, 'utf8').catch(() => null);
-        const marker = await readFile(`${path}.managed`, 'utf8');
-        if (
-          [
-            'public-record',
-            'busy-claim',
-            'changed-listener',
-            'changed-record',
-            'unknown-to-foreign',
-          ].includes(mode)
-        )
-          await expect(manager.refreshDiscoveredServerRegistration()).rejects.toThrow();
-        else await expect(manager.refreshDiscoveredServerRegistration()).resolves.toBe(false);
-        expect(manager.serverOwnership).toBe('unmanaged');
-        if (mode !== 'changed-record')
-          expect(await readFile(path, 'utf8').catch(() => null)).toBe(before);
-        expect(await readFile(`${path}.managed`, 'utf8')).toBe(marker);
-        expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
-      } finally {
-        await rm(root, { recursive: true, force: true });
+      if (scenario.startsWith('unknown-account-')) account.mockResolvedValue({ kind: 'unknown' });
+      if (mode === 'unknown-to-foreign')
+        account
+          .mockResolvedValueOnce({ kind: 'unknown' })
+          .mockResolvedValue({ kind: 'different-user', identity: 'foreign' });
+      if (mode === 'wrong-password' || mode === 'wrong-username' || mode === 'wrong-executable') {
+        const altered = { ...lease };
+        if (mode === 'wrong-password') altered.password = 'unrelated-password';
+        if (mode === 'wrong-username') altered.username = 'another-user';
+        if (mode === 'wrong-executable') altered.executable = '/other/opencode';
+        await writeFile(path, JSON.stringify(altered));
       }
+      if (mode === 'anonymous-access') fetchMock.mockResolvedValue(new Response('{}'));
+      if (mode === 'rejected-password')
+        fetchMock.mockResolvedValue(new Response(null, { status: 401 }));
+      if (mode === 'wrong-http-pid')
+        fetchMock.mockImplementation(async (_url, options) =>
+          options?.headers
+            ? new Response(JSON.stringify({ pid: MOCK_LINUX_PID + 2, version: '2.0.21' }))
+            : new Response(null, { status: 401 })
+        );
+      if (mode === 'foreign-user')
+        account.mockResolvedValue({ kind: 'different-user', identity: 'foreign' });
+      if (mode === 'live-original' || mode === 'unknown-original')
+        kill.mockImplementation(() => true);
+      if (mode === 'unknown-original')
+        vi.spyOn(processInspection, 'readProcessBirthIdentity').mockImplementation(async (pid) =>
+          pid === lease.pid ? '' : lease.birthIdentity
+        );
+      if (mode === 'missing-record') await rm(path);
+      if (mode === 'public-record') await chmod(path, 0o644);
+      if (mode === 'busy-claim')
+        await writeFile(
+          `${path}.claim`,
+          JSON.stringify({
+            version: 1,
+            host: 'busy-editor',
+            hostPid: process.pid,
+            createdAt: Date.now(),
+          }),
+          { mode: 0o600 }
+        );
+      if (mode === 'changed-listener')
+        account
+          .mockResolvedValueOnce({
+            kind: 'same-user',
+            identity: `${MOCK_LINUX_PID}:${lease.birthIdentity}:1000`,
+          })
+          .mockResolvedValue({ kind: 'same-user', identity: 'replacement-listener' });
+      if (mode === 'changed-record')
+        fetchMock.mockImplementation(async (_url, options) => {
+          if (!options?.headers) return new Response(null, { status: 401 });
+          await writeFile(path, JSON.stringify({ ...lease, owner: 'competing-owner' }));
+          return new Response(JSON.stringify({ pid: MOCK_LINUX_PID, version: '2.0.21' }));
+        });
+      const before = await readFile(path, 'utf8').catch(() => null);
+      const marker = await readFile(`${path}.managed`, 'utf8');
+      if (
+        [
+          'public-record',
+          'busy-claim',
+          'changed-listener',
+          'changed-record',
+          'unknown-to-foreign',
+        ].includes(mode)
+      )
+        await expect(manager.refreshDiscoveredServerRegistration()).rejects.toThrow();
+      else await expect(manager.refreshDiscoveredServerRegistration()).resolves.toBe(false);
+      expect(manager.serverOwnership).toBe('unmanaged');
+      if (mode !== 'changed-record')
+        expect(await readFile(path, 'utf8').catch(() => null)).toBe(before);
+      expect(await readFile(`${path}.managed`, 'utf8')).toBe(marker);
+      expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
     });
 
     it.each([
@@ -2517,109 +2468,97 @@ describe('OpenCodeProcess server ownership leases', () => {
       'reused-pid',
       'endpoint-change',
     ])('blocks quiet managed admission with %s', async (mode) => {
-      const { root, path, manager } = await fixture();
-      try {
-        await expect(manager.refreshDiscoveredServerRegistration()).resolves.toBe(true);
-        const recorded = JSON.parse(await readFile(path, 'utf8')) as ManagedServerOwnershipLease;
-        if (mode === 'missing-record') await rm(path);
-        if (mode === 'public-record') await chmod(path, 0o644);
-        if (mode.startsWith('changed-')) {
-          const changed = { ...recorded };
-          if (mode === 'changed-owner') changed.owner = 'unrelated-owner';
-          if (mode === 'changed-pid') changed.pid += 1;
-          if (mode === 'changed-port') changed.port += 1;
-          if (mode === 'changed-birth') changed.birthIdentity = 'linux:replacement-birth';
-          if (mode === 'changed-executable') changed.executable = '/unrelated/executable';
-          await writeFile(path, JSON.stringify(changed));
-        }
-        if (mode === 'ambiguous-listener' || mode === 'replaced-listener')
-          vi.spyOn(processInspection, 'findListeningPids').mockResolvedValue(
-            mode === 'ambiguous-listener' ? [recorded.pid, recorded.pid + 1] : [recorded.pid + 1]
-          );
-        if (mode === 'reused-pid')
-          vi.spyOn(processInspection, 'readProcessBirthIdentity').mockResolvedValue('linux:reused');
-        if (mode === 'endpoint-change') {
-          const find = processInspection.findListeningPids;
-          vi.spyOn(processInspection, 'findListeningPids').mockImplementation(async (...args) => {
-            const listeners = await find(...args);
-            manager.port += 1;
-            return listeners;
-          });
-        }
-        await expect(manager.verifyManagedServerAdmission()).rejects.toThrow();
-      } finally {
-        await rm(root, { recursive: true, force: true });
+      const { path, manager } = await fixture();
+      await expect(manager.refreshDiscoveredServerRegistration()).resolves.toBe(true);
+      const recorded = JSON.parse(await readFile(path, 'utf8')) as ManagedServerOwnershipLease;
+      if (mode === 'missing-record') await rm(path);
+      if (mode === 'public-record') await chmod(path, 0o644);
+      if (mode.startsWith('changed-')) {
+        const changed = { ...recorded };
+        if (mode === 'changed-owner') changed.owner = 'unrelated-owner';
+        if (mode === 'changed-pid') changed.pid += 1;
+        if (mode === 'changed-port') changed.port += 1;
+        if (mode === 'changed-birth') changed.birthIdentity = 'linux:replacement-birth';
+        if (mode === 'changed-executable') changed.executable = '/unrelated/executable';
+        await writeFile(path, JSON.stringify(changed));
       }
+      if (mode === 'ambiguous-listener' || mode === 'replaced-listener')
+        vi.spyOn(processInspection, 'findListeningPids').mockResolvedValue(
+          mode === 'ambiguous-listener' ? [recorded.pid, recorded.pid + 1] : [recorded.pid + 1]
+        );
+      if (mode === 'reused-pid')
+        vi.spyOn(processInspection, 'readProcessBirthIdentity').mockResolvedValue('linux:reused');
+      if (mode === 'endpoint-change') {
+        const find = processInspection.findListeningPids;
+        vi.spyOn(processInspection, 'findListeningPids').mockImplementation(async (...args) => {
+          const listeners = await find(...args);
+          manager.port += 1;
+          return listeners;
+        });
+      }
+      await expect(manager.verifyManagedServerAdmission()).rejects.toThrow();
     });
 
     it('does not grant managed admission from discovered credentials without a Varro lease', async () => {
-      const { root, directory, path, manager } = await fixture();
-      try {
-        await rm(path);
-        await rm(`${path}.managed`);
-        const unregistered = new OpenCodeProcess(
-          'auto',
-          true,
-          '',
-          false,
-          join(directory, 'absent.json')
-        );
-        unregistered.rememberInstalledCliVersion('2.0.21');
-        await expect(unregistered.discoverSharedServer()).resolves.toBe(true);
-        expect(unregistered.serverAuthorization).toBe(manager.serverAuthorization);
-        await expect(unregistered.verifyManagedServerAdmission()).resolves.toBe(false);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      const { directory, path, manager } = await fixture();
+      await rm(path);
+      await rm(`${path}.managed`);
+      const unregistered = new OpenCodeProcess(
+        'auto',
+        true,
+        '',
+        false,
+        join(directory, 'absent.json')
+      );
+      unregistered.rememberInstalledCliVersion('2.0.21');
+      await expect(unregistered.discoverSharedServer()).resolves.toBe(true);
+      expect(unregistered.serverAuthorization).toBe(manager.serverAuthorization);
+      await expect(unregistered.verifyManagedServerAdmission()).resolves.toBe(false);
     });
 
     it.each(['during-authentication', 'before-publication', 'during-publication'])(
       'does not retain active ownership after cancellation %s',
       async (stage) => {
-        const { root, path, lease, manager, account, fetchMock } = await fixture();
+        const { path, lease, manager, account, fetchMock } = await fixture();
         const controller = new AbortController();
         const before = await readFile(path, 'utf8');
         const identity = {
           kind: 'same-user' as const,
           identity: `${MOCK_LINUX_PID}:${lease.birthIdentity}:1000`,
         };
-        try {
-          if (stage === 'during-authentication')
-            fetchMock.mockImplementation(async (_url, options) => {
-              if (!options?.headers) return new Response(null, { status: 401 });
-              controller.abort(new Error('cancelled'));
-              return new Response(JSON.stringify({ pid: MOCK_LINUX_PID, version: '2.0.21' }));
-            });
-          if (stage === 'before-publication')
-            account.mockResolvedValueOnce(identity).mockImplementation(async () => {
-              controller.abort(new Error('cancelled'));
-              return identity;
-            });
-          if (stage === 'during-publication') {
-            const privateManager = manager as unknown as {
-              writeOwnershipLease: (value: ManagedServerOwnershipLease) => Promise<void>;
-            };
-            const writeLease = privateManager.writeOwnershipLease.bind(privateManager);
-            vi.spyOn(privateManager, 'writeOwnershipLease').mockImplementation(async (value) => {
-              await writeLease(value);
-              if (value.state === 'active') controller.abort(new Error('cancelled'));
-            });
-          }
-          await expect(
-            manager.refreshDiscoveredServerRegistration(controller.signal)
-          ).rejects.toThrow('cancelled');
-          expect(manager.serverOwnership).toBe('unmanaged');
-          if (stage === 'during-publication')
-            expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({
-              pid: MOCK_LINUX_PID,
-              port: 49374,
-              state: 'relinquished',
-            });
-          else expect(await readFile(path, 'utf8')).toBe(before);
-          await expect(stat(`${path}.claim`)).rejects.toMatchObject({ code: 'ENOENT' });
-        } finally {
-          await rm(root, { recursive: true, force: true });
+        if (stage === 'during-authentication')
+          fetchMock.mockImplementation(async (_url, options) => {
+            if (!options?.headers) return new Response(null, { status: 401 });
+            controller.abort(new Error('cancelled'));
+            return new Response(JSON.stringify({ pid: MOCK_LINUX_PID, version: '2.0.21' }));
+          });
+        if (stage === 'before-publication')
+          account.mockResolvedValueOnce(identity).mockImplementation(async () => {
+            controller.abort(new Error('cancelled'));
+            return identity;
+          });
+        if (stage === 'during-publication') {
+          const privateManager = manager as unknown as {
+            writeOwnershipLease: (value: ManagedServerOwnershipLease) => Promise<void>;
+          };
+          const writeLease = privateManager.writeOwnershipLease.bind(privateManager);
+          vi.spyOn(privateManager, 'writeOwnershipLease').mockImplementation(async (value) => {
+            await writeLease(value);
+            if (value.state === 'active') controller.abort(new Error('cancelled'));
+          });
         }
+        await expect(
+          manager.refreshDiscoveredServerRegistration(controller.signal)
+        ).rejects.toThrow('cancelled');
+        expect(manager.serverOwnership).toBe('unmanaged');
+        if (stage === 'during-publication')
+          expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({
+            pid: MOCK_LINUX_PID,
+            port: 49374,
+            state: 'relinquished',
+          });
+        else expect(await readFile(path, 'utf8')).toBe(before);
+        await expect(stat(`${path}.claim`)).rejects.toMatchObject({ code: 'ENOENT' });
       }
     );
 
@@ -2628,31 +2567,25 @@ describe('OpenCodeProcess server ownership leases', () => {
       const contender = new OpenCodeProcess('auto', true);
       contender.rememberInstalledCliVersion('2.0.21');
       await contender.discoverSharedServer();
-      try {
-        const results = await Promise.allSettled([
-          manager.refreshDiscoveredServerRegistration(),
-          contender.refreshDiscoveredServerRegistration(),
-        ]);
-        expect(results.some((result) => result.status === 'fulfilled' && result.value)).toBe(true);
-        for (const editor of [manager, contender]) {
-          await expect(editor.refreshDiscoveredServerRegistration()).resolves.toBe(true);
-          if (editor.hasOwnershipLeaseCandidate) await editor.recoverManagedServerOwnership();
-          expect((editor as unknown as { ownershipLeasePath: string }).ownershipLeasePath).toBe(
-            path
-          );
-        }
-        expect(new Set([manager.serverOwnership, contender.serverOwnership])).toEqual(
-          new Set(['current-host', 'other-host'])
-        );
-        expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
-        expect(
-          (await readdir(join(root, 'servers'))).filter((name) => name.endsWith('.json'))
-        ).toEqual(['varro-opencode-server-4196.json']);
-        await manager.disposeProcess({ stopProcess: false });
-        await contender.disposeProcess({ stopProcess: false });
-      } finally {
-        await rm(root, { recursive: true, force: true });
+      const results = await Promise.allSettled([
+        manager.refreshDiscoveredServerRegistration(),
+        contender.refreshDiscoveredServerRegistration(),
+      ]);
+      expect(results.some((result) => result.status === 'fulfilled' && result.value)).toBe(true);
+      for (const editor of [manager, contender]) {
+        await expect(editor.refreshDiscoveredServerRegistration()).resolves.toBe(true);
+        if (editor.hasOwnershipLeaseCandidate) await editor.recoverManagedServerOwnership();
+        expect((editor as unknown as { ownershipLeasePath: string }).ownershipLeasePath).toBe(path);
       }
+      expect(new Set([manager.serverOwnership, contender.serverOwnership])).toEqual(
+        new Set(['current-host', 'other-host'])
+      );
+      expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
+      expect(
+        (await readdir(join(root, 'servers'))).filter((name) => name.endsWith('.json'))
+      ).toEqual(['varro-opencode-server-4196.json']);
+      await manager.disposeProcess({ stopProcess: false });
+      await contender.disposeProcess({ stopProcess: false });
     });
   });
 
@@ -2660,7 +2593,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'keeps %s discovery ownership on the same path across editor reconnects',
     async (location) => {
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-reconnect-discovery-'));
+      const root = await temporaryDirectory('varro-reconnect-discovery-');
       vi.stubEnv('XDG_STATE_HOME', root);
       const directory = location === 'legacy' ? tmpdir() : join(root, 'varro', 'servers');
       await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -2693,7 +2626,6 @@ describe('OpenCodeProcess server ownership leases', () => {
         ).rejects.toMatchObject({ code: 'ENOENT' });
       } finally {
         await rm(path, { force: true });
-        await rm(root, { recursive: true, force: true });
       }
     }
   );
@@ -2702,7 +2634,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'recovers a discovered shared service from its original %s coordination key',
     async (record) => {
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-discovered-ownership-'));
+      const root = await temporaryDirectory('varro-discovered-ownership-');
       const automaticPath = join(root, 'varro-opencode-server-4096.json');
       const discoveredLeasePath = join(root, 'varro-opencode-server-4196.json');
       const lease = linuxLease({
@@ -2733,32 +2665,28 @@ describe('OpenCodeProcess server ownership leases', () => {
       );
       manager.port = lease.port;
       const kill = vi.spyOn(process, 'kill');
-      try {
-        const release = await manager.acquireManagedServerLaunchClaim(new AbortController().signal);
-        await expect(manager.refreshDiscoveredServerRegistration()).resolves.toBe(true);
-        expect((manager as unknown as { ownershipLeasePath: string }).ownershipLeasePath).toBe(
-          discoveredLeasePath
-        );
-        expect(manager.port).toBe(lease.port);
-        await release();
-        await expect(stat(`${automaticPath}.claim`)).rejects.toMatchObject({ code: 'ENOENT' });
-        if (manager.hasOwnershipLeaseCandidate) await manager.recoverManagedServerOwnership();
-        await manager.prepareForHealthyExistingServer();
-        expect(manager.serverOwnership).toBe(
-          record === 'active-lease' ? 'other-host' : 'current-host'
-        );
-        await expect(manager.verifyManagedServerConnection(true)).resolves.toBeUndefined();
-        expect(JSON.parse(await readFile(discoveredLeasePath, 'utf8'))).toMatchObject(marker);
-        if (record === 'active-lease')
-          expect(JSON.parse(await readFile(discoveredLeasePath, 'utf8'))).toEqual(lease);
-        expect(JSON.parse(await readFile(`${discoveredLeasePath}.managed`, 'utf8'))).toMatchObject(
-          marker
-        );
-        await expect(stat(automaticPath)).rejects.toMatchObject({ code: 'ENOENT' });
-        expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      const release = await manager.acquireManagedServerLaunchClaim(new AbortController().signal);
+      await expect(manager.refreshDiscoveredServerRegistration()).resolves.toBe(true);
+      expect((manager as unknown as { ownershipLeasePath: string }).ownershipLeasePath).toBe(
+        discoveredLeasePath
+      );
+      expect(manager.port).toBe(lease.port);
+      await release();
+      await expect(stat(`${automaticPath}.claim`)).rejects.toMatchObject({ code: 'ENOENT' });
+      if (manager.hasOwnershipLeaseCandidate) await manager.recoverManagedServerOwnership();
+      await manager.prepareForHealthyExistingServer();
+      expect(manager.serverOwnership).toBe(
+        record === 'active-lease' ? 'other-host' : 'current-host'
+      );
+      await expect(manager.verifyManagedServerConnection(true)).resolves.toBeUndefined();
+      expect(JSON.parse(await readFile(discoveredLeasePath, 'utf8'))).toMatchObject(marker);
+      if (record === 'active-lease')
+        expect(JSON.parse(await readFile(discoveredLeasePath, 'utf8'))).toEqual(lease);
+      expect(JSON.parse(await readFile(`${discoveredLeasePath}.managed`, 'utf8'))).toMatchObject(
+        marker
+      );
+      await expect(stat(automaticPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
     }
   );
 
@@ -2766,7 +2694,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'does not adopt discovered ownership with a %s mismatch or ambiguity',
     async (mismatch) => {
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-discovered-mismatch-'));
+      const root = await temporaryDirectory('varro-discovered-mismatch-');
       vi.stubEnv('VARRO_TEST_STATE_ROOT', root);
       const directory = join(root, 'servers');
       await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -2789,32 +2717,26 @@ describe('OpenCodeProcess server ownership leases', () => {
       mockLinuxLeaseProcess({ port: lease.port });
       const manager = new OpenCodeProcess('auto', true);
       manager.port = lease.port;
-      try {
-        if (mismatch === 'public')
-          await expect(manager.refreshDiscoveredServerRegistration()).rejects.toThrow(
-            'not private'
-          );
-        else if (mismatch === 'conflict')
-          await expect(manager.refreshDiscoveredServerRegistration()).rejects.toThrow(
-            'Conflicting Varro registrations'
-          );
-        else await expect(manager.refreshDiscoveredServerRegistration()).resolves.toBe(false);
-        expect(manager.port).toBe(lease.port);
-        expect(manager.serverOwnership).toBe('unmanaged');
-        expect(manager.hasOwnershipLeaseCandidate).toBe(false);
-        expect(await readFile(discoveredLeasePath, 'utf8')).toBe(raw);
-        await expect(
-          stat(join(directory, 'varro-opencode-server-4096.json'))
-        ).rejects.toMatchObject({ code: 'ENOENT' });
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      if (mismatch === 'public')
+        await expect(manager.refreshDiscoveredServerRegistration()).rejects.toThrow('not private');
+      else if (mismatch === 'conflict')
+        await expect(manager.refreshDiscoveredServerRegistration()).rejects.toThrow(
+          'Conflicting Varro registrations'
+        );
+      else await expect(manager.refreshDiscoveredServerRegistration()).resolves.toBe(false);
+      expect(manager.port).toBe(lease.port);
+      expect(manager.serverOwnership).toBe('unmanaged');
+      expect(manager.hasOwnershipLeaseCandidate).toBe(false);
+      expect(await readFile(discoveredLeasePath, 'utf8')).toBe(raw);
+      await expect(stat(join(directory, 'varro-opencode-server-4096.json'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
     }
   );
 
   it('does not discover production or legacy ownership records from an AI test scope', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const root = await mkdtemp(join(tmpdir(), 'varro-discovery-isolation-'));
+    const root = await temporaryDirectory('varro-discovery-isolation-');
     vi.stubEnv('VARRO_TEST_STATE_ROOT', root);
     const path = join(tmpdir(), 'varro-opencode-server-49374.json');
     const lease = linuxLease({
@@ -2833,37 +2755,32 @@ describe('OpenCodeProcess server ownership leases', () => {
       expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
     } finally {
       await rm(path);
-      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('rejects public and symlinked default ownership records without altering them', async (context) => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const root = await mkdtemp(join(tmpdir(), 'varro-private-record-'));
+    const root = await temporaryDirectory('varro-private-record-');
     vi.stubEnv('XDG_STATE_HOME', root);
     const path = join(root, 'varro', 'servers', 'varro-opencode-server-59997.json');
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     const victim = join(root, 'original');
     await writeFile(victim, 'keep');
-    try {
-      await writeFile(path, '{broken', { mode: 0o644 });
-      const manager = new OpenCodeProcess(59997, true);
-      await expect(manager.refreshStartupRegistration()).rejects.toThrow('not private');
-      expect(await readFile(path, 'utf8')).toBe('{broken');
-      await chmod(path, 0o600);
-      await expect(manager.refreshStartupRegistration()).rejects.toThrow('left untouched');
-      await rm(path);
-      await requireFileSymlink(context, victim, path);
-      await expect(manager.refreshStartupRegistration()).rejects.toThrow('not private');
-      expect(await readFile(victim, 'utf8')).toBe('keep');
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    await writeFile(path, '{broken', { mode: 0o644 });
+    const manager = new OpenCodeProcess(59997, true);
+    await expect(manager.refreshStartupRegistration()).rejects.toThrow('not private');
+    expect(await readFile(path, 'utf8')).toBe('{broken');
+    await chmod(path, 0o600);
+    await expect(manager.refreshStartupRegistration()).rejects.toThrow('left untouched');
+    await rm(path);
+    await requireFileSymlink(context, victim, path);
+    await expect(manager.refreshStartupRegistration()).rejects.toThrow('not private');
+    expect(await readFile(victim, 'utf8')).toBe('keep');
   });
 
   it('uses verified private lease credentials without waiting for the editor vault', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const root = await mkdtemp(join(tmpdir(), 'varro-managed-secrets-'));
+    const root = await temporaryDirectory('varro-managed-secrets-');
     const path = join(root, 'lease.json');
     const lease = linuxLease({
       owner: 'existing-launch',
@@ -2877,31 +2794,27 @@ describe('OpenCodeProcess server ownership leases', () => {
     mockLinuxLeaseProcess({ port: lease.port });
     const manager = new OpenCodeProcess('auto', true, '', false, path, join(root, 'proc'));
     const secrets = { get: vi.fn(), store: vi.fn().mockResolvedValue(undefined) };
-    try {
-      await manager.refreshStartupRegistration();
-      await expect(manager.recoverManagedServerOwnership()).resolves.toBe(true);
-      await manager.persistManagedServerCredentials(secrets);
-      expect(secrets.store).toHaveBeenCalledWith(
-        `varro.opencode.managedCredentials:${path}`,
-        JSON.stringify({ owner: lease.owner, username: lease.username, password: lease.password })
-      );
-      const authorization = manager.serverAuthorization;
-      secrets.get.mockImplementation(() => new Promise<string | undefined>(() => {}));
-      await manager.restoreManagedServerCredentials(secrets);
-      expect(secrets.get).not.toHaveBeenCalled();
-      expect(manager.serverAuthorization).toBe(authorization);
-      expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({
-        password: lease.password,
-        username: lease.username,
-      });
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    await manager.refreshStartupRegistration();
+    await expect(manager.recoverManagedServerOwnership()).resolves.toBe(true);
+    await manager.persistManagedServerCredentials(secrets);
+    expect(secrets.store).toHaveBeenCalledWith(
+      `varro.opencode.managedCredentials:${path}`,
+      JSON.stringify({ owner: lease.owner, username: lease.username, password: lease.password })
+    );
+    const authorization = manager.serverAuthorization;
+    secrets.get.mockImplementation(() => new Promise<string | undefined>(() => {}));
+    await manager.restoreManagedServerCredentials(secrets);
+    expect(secrets.get).not.toHaveBeenCalled();
+    expect(manager.serverAuthorization).toBe(authorization);
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({
+      password: lease.password,
+      username: lease.username,
+    });
   });
 
   it('restores vault credentials only for the matching credentialless lease', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const root = await mkdtemp(join(tmpdir(), 'varro-managed-secrets-fallback-'));
+    const root = await temporaryDirectory('varro-managed-secrets-fallback-');
     const path = join(root, 'lease.json');
     const lease = linuxLease({
       owner: 'existing-launch',
@@ -2953,7 +2866,6 @@ describe('OpenCodeProcess server ownership leases', () => {
       );
     } finally {
       vi.useRealTimers();
-      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -2961,7 +2873,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'reuses a live legacy fallback with %s without rewriting its lease',
     async (port) => {
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-port-migration-'));
+      const root = await temporaryDirectory('varro-port-migration-');
       const path = join(root, 'lease.json');
       const lease = linuxLease({
         owner: 'legacy',
@@ -2973,18 +2885,14 @@ describe('OpenCodeProcess server ownership leases', () => {
       const raw = JSON.stringify(lease);
       await writeFile(path, raw);
       mockLinuxLeaseProcess({ port: lease.port });
-      try {
-        const manager = new OpenCodeProcess(port, true, '', false, path, join(root, 'proc'));
-        await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
-        expect(manager.port).toBe(50001);
-        expect(manager.serverAuthorization).toBe(
-          `Basic ${Buffer.from('opencode:existing-password').toString('base64')}`
-        );
-        expect(await readFile(path, 'utf8')).toBe(raw);
-        expect(manager.managedProcess).toBe(false);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      const manager = new OpenCodeProcess(port, true, '', false, path, join(root, 'proc'));
+      await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
+      expect(manager.port).toBe(50001);
+      expect(manager.serverAuthorization).toBe(
+        `Basic ${Buffer.from('opencode:existing-password').toString('base64')}`
+      );
+      expect(await readFile(path, 'utf8')).toBe(raw);
+      expect(manager.managedProcess).toBe(false);
     }
   );
 
@@ -2999,7 +2907,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'forgets a retired %s lease with its file %s before shared-service attachment',
     async (cache, record) => {
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-retired-cache-'));
+      const root = await temporaryDirectory('varro-retired-cache-');
       const path = join(root, 'lease.json');
       const lease = linuxLease({
         owner: 'previous-server',
@@ -3011,40 +2919,36 @@ describe('OpenCodeProcess server ownership leases', () => {
       mockLinuxLeaseProcess({ port: lease.port });
       const manager = new OpenCodeProcess('auto', true, '', false, path, join(root, 'proc'));
       const kill = vi.spyOn(process, 'kill');
-      try {
-        await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
-        if (cache !== 'candidate') {
-          await expect(manager.recoverManagedServerOwnership()).resolves.toBe(cache === 'owned');
-          expect(manager.serverOwnership).toBe(cache === 'owned' ? 'current-host' : 'other-host');
-        }
-        const raw = await readFile(path, 'utf8');
-        if (record === 'removed') await rm(path);
-        mockLinuxLeaseProcess({ pid: MOCK_LINUX_PID + 1, port: 49374 });
-        await expect(manager.refreshStartupRegistration()).resolves.toBe(false);
-        expect(manager.serverOwnership).toBe('unmanaged');
-        expect(manager.hasOwnershipLeaseCandidate).toBe(false);
-        if (record === 'present') expect(await readFile(path, 'utf8')).toBe(raw);
-        else await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
-        (
-          manager as unknown as { installedCliVersionCache: { value: string; checkedAt: number } }
-        ).installedCliVersionCache = {
-          value: '2.0.20',
-          checkedAt: Date.now(),
-        };
-        vi.mocked(Service.discover).mockResolvedValue({
-          url: 'http://127.0.0.1:49374',
-          auth: { type: 'basic', username: 'opencode', password: 'new-service-password' },
-        });
-        await expect(manager.discoverSharedServer()).resolves.toBe(true);
-        await expect(manager.verifyManagedServerConnection(true)).resolves.toBeUndefined();
-        expect(manager.serverOwnership).toBe('unmanaged');
-        expect(manager.serverAuthorization).toBe(
-          `Basic ${Buffer.from('opencode:new-service-password').toString('base64')}`
-        );
-        expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
-      } finally {
-        await rm(root, { recursive: true, force: true });
+      await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
+      if (cache !== 'candidate') {
+        await expect(manager.recoverManagedServerOwnership()).resolves.toBe(cache === 'owned');
+        expect(manager.serverOwnership).toBe(cache === 'owned' ? 'current-host' : 'other-host');
       }
+      const raw = await readFile(path, 'utf8');
+      if (record === 'removed') await rm(path);
+      mockLinuxLeaseProcess({ pid: MOCK_LINUX_PID + 1, port: 49374 });
+      await expect(manager.refreshStartupRegistration()).resolves.toBe(false);
+      expect(manager.serverOwnership).toBe('unmanaged');
+      expect(manager.hasOwnershipLeaseCandidate).toBe(false);
+      if (record === 'present') expect(await readFile(path, 'utf8')).toBe(raw);
+      else await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+      (
+        manager as unknown as { installedCliVersionCache: { value: string; checkedAt: number } }
+      ).installedCliVersionCache = {
+        value: '2.0.20',
+        checkedAt: Date.now(),
+      };
+      vi.mocked(Service.discover).mockResolvedValue({
+        url: 'http://127.0.0.1:49374',
+        auth: { type: 'basic', username: 'opencode', password: 'new-service-password' },
+      });
+      await expect(manager.discoverSharedServer()).resolves.toBe(true);
+      await expect(manager.verifyManagedServerConnection(true)).resolves.toBeUndefined();
+      expect(manager.serverOwnership).toBe('unmanaged');
+      expect(manager.serverAuthorization).toBe(
+        `Basic ${Buffer.from('opencode:new-service-password').toString('base64')}`
+      );
+      expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
     }
   );
 
@@ -3052,7 +2956,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'retains cached evidence when a removed lease is %s',
     async (state) => {
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-live-cache-'));
+      const root = await temporaryDirectory('varro-live-cache-');
       const path = join(root, 'lease.json');
       const lease = linuxLease({
         owner: 'live-server',
@@ -3063,30 +2967,26 @@ describe('OpenCodeProcess server ownership leases', () => {
       await writeFile(path, JSON.stringify(lease));
       mockLinuxLeaseProcess({ port: lease.port });
       const manager = new OpenCodeProcess('auto', true, '', false, path, join(root, 'proc'));
-      try {
-        await manager.refreshStartupRegistration();
-        await manager.recoverManagedServerOwnership();
-        await rm(path);
-        if (state === 'healthy') {
-          await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
-          expect(manager.port).toBe(lease.port);
-          await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
-        } else if (state === 'uncertain') {
-          mockLinuxLeaseProcess({ port: lease.port, birthIdentity: () => '' });
-          const alive = vi.spyOn(process, 'kill').mockReturnValue(true);
-          await expect(manager.refreshStartupRegistration()).rejects.toThrow(
-            'Cannot verify process start identity'
-          );
-          alive.mockRestore();
-        } else {
-          await writeFile(path, '{corrupt replacement');
-          await expect(manager.refreshStartupRegistration()).rejects.toThrow('left untouched');
-          expect(await readFile(path, 'utf8')).toBe('{corrupt replacement');
-        }
-        expect(manager.serverOwnership).toBe('other-host');
-      } finally {
-        await rm(root, { recursive: true, force: true });
+      await manager.refreshStartupRegistration();
+      await manager.recoverManagedServerOwnership();
+      await rm(path);
+      if (state === 'healthy') {
+        await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
+        expect(manager.port).toBe(lease.port);
+        await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+      } else if (state === 'uncertain') {
+        mockLinuxLeaseProcess({ port: lease.port, birthIdentity: () => '' });
+        const alive = vi.spyOn(process, 'kill').mockReturnValue(true);
+        await expect(manager.refreshStartupRegistration()).rejects.toThrow(
+          'Cannot verify process start identity'
+        );
+        alive.mockRestore();
+      } else {
+        await writeFile(path, '{corrupt replacement');
+        await expect(manager.refreshStartupRegistration()).rejects.toThrow('left untouched');
+        expect(await readFile(path, 'utf8')).toBe('{corrupt replacement');
       }
+      expect(manager.serverOwnership).toBe('other-host');
     }
   );
 
@@ -3094,7 +2994,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'selects the next launch port after a legacy server exits with setting %s',
     async (port) => {
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-retired-registration-'));
+      const root = await temporaryDirectory('varro-retired-registration-');
       const path = join(root, 'varro-opencode-server-4096.json');
       const lease = linuxLease({
         owner: 'legacy',
@@ -3105,29 +3005,25 @@ describe('OpenCodeProcess server ownership leases', () => {
       const raw = JSON.stringify(lease);
       await writeFile(path, raw);
       const manager = new OpenCodeProcess(port, true, '', false, path);
-      try {
-        await expect(manager.refreshStartupRegistration()).resolves.toBe(false);
-        manager.selectAutomaticPort();
-        if (port === 'auto') {
-          expect(manager.port).toBeGreaterThanOrEqual(49152);
-          expect(manager.port).toBeLessThanOrEqual(65535);
-        } else {
-          expect(manager.port).toBe(4096);
-        }
-        expect(await readFile(path, 'utf8')).toBe(raw);
-        const release = await manager.acquireManagedServerLaunchClaim(new AbortController().signal);
-        expect(asRecord(JSON.parse(await readFile(`${path}.claim`, 'utf8')))?.version).toBe(1);
-        await release();
-        await expect(stat(`${path}.claim`)).rejects.toMatchObject({ code: 'ENOENT' });
-      } finally {
-        await rm(root, { recursive: true, force: true });
+      await expect(manager.refreshStartupRegistration()).resolves.toBe(false);
+      manager.selectAutomaticPort();
+      if (port === 'auto') {
+        expect(manager.port).toBeGreaterThanOrEqual(49152);
+        expect(manager.port).toBeLessThanOrEqual(65535);
+      } else {
+        expect(manager.port).toBe(4096);
       }
+      expect(await readFile(path, 'utf8')).toBe(raw);
+      const release = await manager.acquireManagedServerLaunchClaim(new AbortController().signal);
+      expect(asRecord(JSON.parse(await readFile(`${path}.claim`, 'utf8')))?.version).toBe(1);
+      await release();
+      await expect(stat(`${path}.claim`)).rejects.toMatchObject({ code: 'ENOENT' });
     }
   );
 
   it('restores a marked fallback when its lease was lost', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const root = await mkdtemp(join(tmpdir(), 'varro-marker-migration-'));
+    const root = await temporaryDirectory('varro-marker-migration-');
     const path = join(root, 'lease.json');
     const marker = {
       pid: MOCK_LINUX_PID,
@@ -3139,22 +3035,18 @@ describe('OpenCodeProcess server ownership leases', () => {
     };
     await writeFile(`${path}.managed`, JSON.stringify(marker));
     mockLinuxLeaseProcess();
-    try {
-      const manager = new OpenCodeProcess('auto', true, '', false, path, join(root, 'proc'));
-      await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
-      expect(manager.port).toBe(50001);
-      expect(JSON.parse(await readFile(`${path}.managed`, 'utf8'))).toEqual(marker);
-      await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    const manager = new OpenCodeProcess('auto', true, '', false, path, join(root, 'proc'));
+    await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
+    expect(manager.port).toBe(50001);
+    expect(JSON.parse(await readFile(`${path}.managed`, 'utf8'))).toEqual(marker);
+    await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it.each(['unchanged', 'different-file', 'missing-file', 'changed-birth', 'changed-listener'])(
     'verifies alternating hard-linked executable paths with %s identity',
     async (identity) => {
       Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'ownership-hard-links-'));
+      const root = await temporaryDirectory('ownership-hard-links-');
       const path = join(root, 'lease.json');
       const executable = join(root, 'opencode.exe');
       const alias = join(root, 'opencode');
@@ -3169,47 +3061,43 @@ describe('OpenCodeProcess server ownership leases', () => {
         state: 'active',
         createdAt: Date.now(),
       };
-      try {
-        await writeFile(executable, 'executable fixture');
-        await createHardLink(executable, alias);
-        const raw = JSON.stringify(lease);
-        await writeFile(path, raw);
-        const listeners = vi
-          .spyOn(processInspection, 'findListeningPids')
-          .mockResolvedValue([lease.pid]);
-        const birth = vi
-          .spyOn(processInspection, 'readProcessBirthIdentity')
-          .mockResolvedValue(lease.birthIdentity);
-        const observed = vi
-          .spyOn(processInspection, 'readProcessExecutable')
-          .mockResolvedValue(executable);
-        const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
-        const manager = new OpenCodeProcess(4096, true, '', false, path);
-        for (const reportedPath of [executable, alias, executable, alias]) {
-          observed.mockResolvedValue(reportedPath);
-          await expect(manager.verifyManagedServerConnection(true)).resolves.toBeUndefined();
-        }
-        expect(birth).toHaveBeenCalledTimes(4);
-
-        if (identity === 'different-file' || identity === 'missing-file') {
-          await rm(alias);
-          if (identity === 'different-file') await writeFile(alias, 'executable fixture');
-        } else if (identity === 'changed-birth') {
-          birth.mockResolvedValue('darwin:replacement-process');
-        } else if (identity === 'changed-listener') {
-          listeners.mockResolvedValue([lease.pid + 1]);
-        }
-        if (identity !== 'unchanged') {
-          await expect(manager.verifyManagedServerConnection(true)).rejects.toMatchObject({
-            name: 'ManagedServerConnectionChangedError',
-          });
-        }
-        expect(await readFile(path, 'utf8')).toBe(raw);
-        expect(manager.managedProcess).toBe(false);
-        expect(kill).not.toHaveBeenCalled();
-      } finally {
-        await rm(root, { recursive: true, force: true });
+      await writeFile(executable, 'executable fixture');
+      await createHardLink(executable, alias);
+      const raw = JSON.stringify(lease);
+      await writeFile(path, raw);
+      const listeners = vi
+        .spyOn(processInspection, 'findListeningPids')
+        .mockResolvedValue([lease.pid]);
+      const birth = vi
+        .spyOn(processInspection, 'readProcessBirthIdentity')
+        .mockResolvedValue(lease.birthIdentity);
+      const observed = vi
+        .spyOn(processInspection, 'readProcessExecutable')
+        .mockResolvedValue(executable);
+      const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+      const manager = new OpenCodeProcess(4096, true, '', false, path);
+      for (const reportedPath of [executable, alias, executable, alias]) {
+        observed.mockResolvedValue(reportedPath);
+        await expect(manager.verifyManagedServerConnection(true)).resolves.toBeUndefined();
       }
+      expect(birth).toHaveBeenCalledTimes(4);
+
+      if (identity === 'different-file' || identity === 'missing-file') {
+        await rm(alias);
+        if (identity === 'different-file') await writeFile(alias, 'executable fixture');
+      } else if (identity === 'changed-birth') {
+        birth.mockResolvedValue('darwin:replacement-process');
+      } else if (identity === 'changed-listener') {
+        listeners.mockResolvedValue([lease.pid + 1]);
+      }
+      if (identity !== 'unchanged') {
+        await expect(manager.verifyManagedServerConnection(true)).rejects.toMatchObject({
+          name: 'ManagedServerConnectionChangedError',
+        });
+      }
+      expect(await readFile(path, 'utf8')).toBe(raw);
+      expect(manager.managedProcess).toBe(false);
+      expect(kill).not.toHaveBeenCalled();
     }
   );
 
@@ -3224,7 +3112,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'explains a live $record verification failure for $mismatch without changing it',
     async ({ record, mismatch }) => {
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-ownership-diagnostics-'));
+      const root = await temporaryDirectory('varro-ownership-diagnostics-');
       const path = join(root, 'lease.json');
       const lease = linuxLease({
         owner: 'existing-launch',
@@ -3245,63 +3133,50 @@ describe('OpenCodeProcess server ownership leases', () => {
           : [mismatch === 'different-listener' ? MOCK_LINUX_PID + 1 : MOCK_LINUX_PID];
       vi.spyOn(processInspection, 'findListeningPids').mockResolvedValue(listeners);
       const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+      const manager = new OpenCodeProcess('auto', true, '', false, path, join(root, 'proc'));
+      let failure: unknown;
       try {
-        const manager = new OpenCodeProcess('auto', true, '', false, path, join(root, 'proc'));
-        let failure: unknown;
-        try {
-          await manager.refreshStartupRegistration();
-        } catch (error) {
-          failure = error;
-        }
-        expect(failure).toBeInstanceOf(Error);
-        const message = failure instanceof Error ? failure.message : '';
-        expect(message).toContain(`PID ${lease.pid} on port ${lease.port}`);
-        if (mismatch === 'executable') {
-          expect(message).toContain('Executable identity differs');
-          expect(message).toContain('expected "/usr/bin/opencode", observed "/other/opencode"');
-        } else {
-          expect(message).toContain(`observed listening PIDs: ${listeners.join(', ') || 'none'}`);
-        }
-        expect(message).not.toContain(lease.password);
-        expect(message).not.toContain(lease.owner);
-        expect(await readFile(recordPath, 'utf8')).toBe(raw);
-        expect(kill).toHaveBeenCalled();
-        expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
-        expect(manager.managedProcess).toBe(false);
-      } finally {
-        await rm(root, { recursive: true, force: true });
+        await manager.refreshStartupRegistration();
+      } catch (error) {
+        failure = error;
       }
+      expect(failure).toBeInstanceOf(Error);
+      const message = failure instanceof Error ? failure.message : '';
+      expect(message).toContain(`PID ${lease.pid} on port ${lease.port}`);
+      if (mismatch === 'executable') {
+        expect(message).toContain('Executable identity differs');
+        expect(message).toContain('expected "/usr/bin/opencode", observed "/other/opencode"');
+      } else {
+        expect(message).toContain(`observed listening PIDs: ${listeners.join(', ') || 'none'}`);
+      }
+      expect(message).not.toContain(lease.password);
+      expect(message).not.toContain(lease.owner);
+      expect(await readFile(recordPath, 'utf8')).toBe(raw);
+      expect(kill).toHaveBeenCalled();
+      expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
+      expect(manager.managedProcess).toBe(false);
     }
   );
 
   it('does not redirect an explicit port to a newly registered automatic endpoint', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const root = await mkdtemp(join(tmpdir(), 'varro-fixed-migration-'));
+    const root = await temporaryDirectory('varro-fixed-migration-');
     const path = join(root, 'lease.json');
-    const lease = {
-      version: 1,
-      pid: MOCK_LINUX_PID,
+    const lease = linuxLease({
       port: 50001,
-      executable: '/usr/bin/opencode',
-      birthIdentity: 'linux:Fri Jul 10 12:00:00 2026',
       owner: 'automatic',
       host: 'other-window',
       state: 'active',
-      createdAt: Date.now(),
       portMode: 'auto',
-    };
+    });
     await writeFile(path, JSON.stringify(lease));
     mockLinuxLeaseProcess();
-    try {
-      const manager = new OpenCodeProcess(4096, true, '', false, path, join(root, 'proc'));
-      expect(manager.port).toBe(4096);
-      await expect(manager.refreshStartupRegistration()).rejects.toThrow(
-        'Clear varro.server.port to reuse it'
-      );
-      expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    const manager = new OpenCodeProcess(4096, true, '', false, path, join(root, 'proc'));
+    expect(manager.port).toBe(4096);
+    await expect(manager.refreshStartupRegistration()).rejects.toThrow(
+      'Clear varro.server.port to reuse it'
+    );
+    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
   });
 
   it.each(
@@ -3315,7 +3190,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'retains live ownership credentials during $action with $mismatch evidence',
     async ({ action, mismatch }) => {
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-live-lease-retention-'));
+      const root = await temporaryDirectory('varro-live-lease-retention-');
       const path = join(root, 'lease.json');
       const procRoot = join(root, 'proc');
       const manager = new OpenCodeProcess('auto', true, '', false, path, procRoot);
@@ -3335,65 +3210,52 @@ describe('OpenCodeProcess server ownership leases', () => {
         .spyOn(processInspection, 'findListeningPids')
         .mockResolvedValue(mismatch === 'executable' ? [lease.pid] : []);
       const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
-      try {
-        if (action === 'refresh')
-          await expect(manager.refreshManagedServerOwnership()).resolves.toBe(false);
-        else await manager.disposeProcess({ stopProcess: false });
+      if (action === 'refresh')
+        await expect(manager.refreshManagedServerOwnership()).resolves.toBe(false);
+      else await manager.disposeProcess({ stopProcess: false });
 
-        expect(await readFile(path, 'utf8')).toBe(raw);
-        expect(await readFile(`${path}.managed`, 'utf8')).toBe(raw);
-        expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
+      expect(await readFile(path, 'utf8')).toBe(raw);
+      expect(await readFile(`${path}.managed`, 'utf8')).toBe(raw);
+      expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
 
-        // A fresh editor can verify the same server once inspection recovers,
-        // without stopping it or recovering a credentialless marker.
-        listeners.mockResolvedValue([lease.pid]);
-        mockLinuxLeaseProcess();
-        const reloaded = new OpenCodeProcess('auto', true, '', false, path, procRoot);
-        await expect(reloaded.refreshStartupRegistration()).resolves.toBe(true);
-        expect(reloaded.serverAuthorization).toBe(
-          `Basic ${Buffer.from(`opencode:${lease.password}`).toString('base64')}`
-        );
-        expect(await readFile(path, 'utf8')).toBe(raw);
-        expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      // A fresh editor can verify the same server once inspection recovers,
+      // without stopping it or recovering a credentialless marker.
+      listeners.mockResolvedValue([lease.pid]);
+      mockLinuxLeaseProcess();
+      const reloaded = new OpenCodeProcess('auto', true, '', false, path, procRoot);
+      await expect(reloaded.refreshStartupRegistration()).resolves.toBe(true);
+      expect(reloaded.serverAuthorization).toBe(
+        `Basic ${Buffer.from(`opencode:${lease.password}`).toString('base64')}`
+      );
+      expect(await readFile(path, 'utf8')).toBe(raw);
+      expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
     }
   );
 
   it('does not start over corrupt registration or failed process inspection', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const root = await mkdtemp(join(tmpdir(), 'varro-corrupt-migration-'));
+    const root = await temporaryDirectory('varro-corrupt-migration-');
     const path = join(root, 'lease.json');
     await writeFile(path, '{broken');
-    try {
-      const manager = new OpenCodeProcess('auto', true, '', false, path, join(root, 'proc'));
-      await expect(manager.refreshStartupRegistration()).rejects.toThrow('left untouched');
-      expect(await readFile(path, 'utf8')).toBe('{broken');
-      const lease = {
-        version: 1,
-        pid: MOCK_LINUX_PID,
-        port: 4096,
-        executable: '/usr/bin/opencode',
-        birthIdentity: 'linux:original',
-        owner: 'legacy',
-        host: 'old',
-        state: 'active',
-        createdAt: Date.now(),
-      };
-      await writeFile(path, JSON.stringify(lease));
-      mockLinuxLeaseProcess({ birthIdentity: () => '' });
-      const alive = vi.spyOn(process, 'kill').mockReturnValue(true);
-      await expect(manager.refreshStartupRegistration()).rejects.toThrow(
-        'Cannot verify process start identity'
-      );
-      expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
-      alive.mockRestore();
-      // The same failed read for a process that is gone is an answer, not an error.
-      await expect(manager.refreshStartupRegistration()).resolves.toBe(false);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    const manager = new OpenCodeProcess('auto', true, '', false, path, join(root, 'proc'));
+    await expect(manager.refreshStartupRegistration()).rejects.toThrow('left untouched');
+    expect(await readFile(path, 'utf8')).toBe('{broken');
+    const lease = linuxLease({
+      birthIdentity: 'linux:original',
+      owner: 'legacy',
+      host: 'old',
+      state: 'active',
+    });
+    await writeFile(path, JSON.stringify(lease));
+    mockLinuxLeaseProcess({ birthIdentity: () => '' });
+    const alive = vi.spyOn(process, 'kill').mockReturnValue(true);
+    await expect(manager.refreshStartupRegistration()).rejects.toThrow(
+      'Cannot verify process start identity'
+    );
+    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
+    alive.mockRestore();
+    // The same failed read for a process that is gone is an answer, not an error.
+    await expect(manager.refreshStartupRegistration()).resolves.toBe(false);
   });
 
   it.each(
@@ -3404,7 +3266,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'retires ownership during $action after verified $retirement',
     async ({ action, retirement }) => {
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-retired-lease-cleanup-'));
+      const root = await temporaryDirectory('varro-retired-lease-cleanup-');
       const path = join(root, 'lease.json');
       const manager = new OpenCodeProcess('auto', true, '', false, path, join(root, 'proc'));
       await setAdoptedOwnership(manager, path, 'linux:original-process');
@@ -3415,49 +3277,39 @@ describe('OpenCodeProcess server ownership leases', () => {
           throw Object.assign(new Error('Process exited'), { code: 'ESRCH' });
         return true;
       });
-      try {
-        if (action === 'refresh')
-          await expect(manager.refreshManagedServerOwnership()).resolves.toBe(false);
-        else await manager.disposeProcess({ stopProcess: false });
+      if (action === 'refresh')
+        await expect(manager.refreshManagedServerOwnership()).resolves.toBe(false);
+      else await manager.disposeProcess({ stopProcess: false });
 
-        await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
-        expect(manager.managedProcess).toBe(false);
-        expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(manager.managedProcess).toBe(false);
+      expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
     }
   );
 
   it('serializes competing initial launches and releases the claim idempotently', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'varro-launch-claim-'));
+    const root = await temporaryDirectory('varro-launch-claim-');
     const path = join(root, 'lease.json');
     const first = new OpenCodeProcess('auto', true, '', false, path);
     const second = new OpenCodeProcess('auto', true, '', false, path);
     // Birth inspection may be unavailable; the real current host PID still protects its claim.
     mockLinuxLeaseProcess();
-    try {
-      const releaseFirst = await first.acquireManagedServerLaunchClaim(
-        new AbortController().signal
-      );
-      let acquired = false;
-      const pending = second
-        .acquireManagedServerLaunchClaim(new AbortController().signal)
-        .then((release) => {
-          acquired = true;
-          return release;
-        });
-      await readFile(`${path}.claim`, 'utf8');
-      expect(acquired).toBe(false);
-      await releaseFirst();
-      await releaseFirst();
-      const releaseSecond = await pending;
-      expect(acquired).toBe(true);
-      await releaseSecond();
-      await expect(stat(`${path}.claim`)).rejects.toMatchObject({ code: 'ENOENT' });
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    const releaseFirst = await first.acquireManagedServerLaunchClaim(new AbortController().signal);
+    let acquired = false;
+    const pending = second
+      .acquireManagedServerLaunchClaim(new AbortController().signal)
+      .then((release) => {
+        acquired = true;
+        return release;
+      });
+    await readFile(`${path}.claim`, 'utf8');
+    expect(acquired).toBe(false);
+    await releaseFirst();
+    await releaseFirst();
+    const releaseSecond = await pending;
+    expect(acquired).toBe(true);
+    await releaseSecond();
+    await expect(stat(`${path}.claim`)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   describe.skipIf(process.platform === 'win32')('launches of a dead window', () => {
@@ -3537,6 +3389,71 @@ describe('OpenCodeProcess server ownership leases', () => {
         clearTimeout(timer);
       }
     };
+    /**
+     * Has `window` try the claim with Date.now() set to each of `times` in turn, and rejects with
+     * "still deferred" once the attempt at the last time is refused. No attempt may signal anything.
+     * Every refused attempt before the last must be followed by the loop's poll: 100 ms, or 500 ms
+     * once a second has passed, when the loop also reports the wait. The processes and files stay
+     * real; only the clock is controlled, so polls take no real time and no inspection has to fit a
+     * wall-clock budget.
+     */
+    const claimAt = async (window: OpenCodeProcess, times: number[]) => {
+      useFastPolling();
+      const controller = new AbortController();
+      const pending = [...times];
+      const now = vi.spyOn(Date, 'now').mockReturnValue(pending[0]!);
+      const kill = vi.spyOn(process, 'kill');
+      const signalled = () => kill.mock.calls.filter(([, signal]) => signal !== 0);
+      const onWaiting = vi.fn();
+      const firstPoll = delayMode.requested.length;
+      const internals = window as unknown as {
+        tryOwnershipClaim(): Promise<{ claim: unknown }>;
+      };
+      const tryClaim = internals.tryOwnershipClaim.bind(window);
+      const attempts = vi.spyOn(internals, 'tryOwnershipClaim').mockImplementation(async () => {
+        now.mockReturnValue(pending.shift()!);
+        const result = await tryClaim();
+        expect(signalled()).toEqual([]);
+        if (!result.claim && !pending.length) {
+          const refused = times.slice(0, -1);
+          expect(delayMode.requested.slice(firstPoll)).toEqual(
+            refused.map((time) => (time - times[0]! >= 1000 ? 500 : 100))
+          );
+          expect(onWaiting).toHaveBeenCalledTimes(
+            refused.some((t) => t - times[0]! >= 1000) ? 1 : 0
+          );
+          controller.abort(new Error('still deferred'));
+        }
+        return result;
+      });
+      try {
+        await (
+          await window.acquireManagedServerLaunchClaim(controller.signal, onWaiting)
+        )();
+        expect(signalled()).toEqual([]);
+      } finally {
+        attempts.mockRestore();
+        kill.mockRestore();
+        now.mockRestore();
+      }
+    };
+    /**
+     * Refused attempts before the deadline: the claim's own time, one 100 ms poll, and the poll at
+     * one second, which reports the wait and must not be aborted. With the final attempt, the
+     * window inspects the claim four times.
+     */
+    const pollInstants = (from: number) => [from, from + 100, from + 1000];
+    /** No other program listens on the recorded launch port, whatever the host has on port 1. */
+    const freeLaunchPort = () => {
+      const find = processInspection.findListeningPids;
+      vi.spyOn(processInspection, 'findListeningPids').mockImplementation((port, ...rest) =>
+        port === 1 ? Promise.resolve([]) : find(port, ...rest)
+      );
+    };
+    /** The longest a launch that cannot be identified holds up the next one (server-ownership.md). */
+    const UNCERTAIN_ORPHAN_WAIT_MS = 60_000;
+    const claimCreatedAt = async () =>
+      Number(JSON.parse(await readFile(`${path}.claim`, 'utf8')).createdAt);
 
     it('stops one that was never published', async () => {
       const orphan = await launchOrphan();
@@ -3562,7 +3479,16 @@ describe('OpenCodeProcess server ownership leases', () => {
     it('signals nothing and waits while a publication cannot be read', async () => {
       const orphan = await launchOrphan();
       await writeFile(`${path}.credentials`, '{"version":1,');
-      await expect(claimOnce()).rejects.toThrow('still deferred');
+      freeLaunchPort();
+      const createdAt = await claimCreatedAt();
+      const window = new OpenCodeProcess('auto', true, '', false, path);
+      // The same window keeps polling and keeps being refused, up to just before the minute.
+      await expect(
+        claimAt(window, [...pollInstants(createdAt), createdAt + UNCERTAIN_ORPHAN_WAIT_MS - 1])
+      ).rejects.toThrow('still deferred');
+      expect(isRunning(orphan)).toBe(true);
+      // After a minute its next launch goes ahead, still without a signal.
+      await claimAt(window, [createdAt + UNCERTAIN_ORPHAN_WAIT_MS]);
       expect(isRunning(orphan)).toBe(true);
     });
 
@@ -3751,7 +3677,16 @@ describe('OpenCodeProcess server ownership leases', () => {
 
     it('signals nothing for a live PID without verified birth or launch token', async () => {
       const unproven = await launchOrphan({ birthIdentity: '' });
-      await expect(claimOnce()).rejects.toThrow('still deferred');
+      freeLaunchPort();
+      const createdAt = await claimCreatedAt();
+      const window = new OpenCodeProcess('auto', true, '', false, path);
+      // The same window keeps polling and keeps being refused, up to just before the minute.
+      await expect(
+        claimAt(window, [...pollInstants(createdAt), createdAt + UNCERTAIN_ORPHAN_WAIT_MS - 1])
+      ).rejects.toThrow('still deferred');
+      expect(isRunning(unproven)).toBe(true);
+      // After a minute its next launch goes ahead, still without a signal.
+      await claimAt(window, [createdAt + UNCERTAIN_ORPHAN_WAIT_MS]);
       expect(isRunning(unproven)).toBe(true);
     });
 
@@ -3768,7 +3703,14 @@ describe('OpenCodeProcess server ownership leases', () => {
       await writeFile(`${lock}-0`, claim);
       const live = JSON.stringify({ ...JSON.parse(claim), host: 'live', hostPid: process.pid });
       await writeFile(`${lock}-1`, live);
-      await expect(claimOnce()).rejects.toThrow('still deferred');
+      // A live holder keeps its lock however long it takes, within the 10-minute claim wait.
+      const createdAt = Number(JSON.parse(claim).createdAt);
+      await expect(
+        claimAt(new OpenCodeProcess('auto', true, '', false, path), [
+          ...pollInstants(createdAt),
+          createdAt + 9 * 60_000,
+        ])
+      ).rejects.toThrow('still deferred');
       expect(await readFile(`${lock}-1`, 'utf8')).toBe(live);
 
       await rm(`${lock}-1`);
@@ -3786,7 +3728,7 @@ describe('OpenCodeProcess server ownership leases', () => {
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     'reports an unwritable state directory instead of blaming another window',
     async () => {
-      const root = await mkdtemp(join(tmpdir(), 'varro-unwritable-claim-'));
+      const root = await temporaryDirectory('varro-unwritable-claim-');
       const manager = new OpenCodeProcess('auto', true, '', false, join(root, 'lease.json'));
       mockLinuxLeaseProcess();
       const onWaiting = vi.fn();
@@ -3798,112 +3740,101 @@ describe('OpenCodeProcess server ownership leases', () => {
         expect(onWaiting).not.toHaveBeenCalled();
       } finally {
         await chmod(root, 0o700);
-        await rm(root, { recursive: true, force: true });
       }
     }
   );
 
   it('lets only one of many windows reclaim the claim of a dead window', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'varro-reclaim-race-'));
+    const root = await temporaryDirectory('varro-reclaim-race-');
     const path = join(root, 'lease.json');
     mockLinuxLeaseProcess();
-    try {
-      for (let round = 0; round < 25; round += 1) {
-        await writeFile(
-          `${path}.claim`,
-          JSON.stringify({
-            version: 1,
-            host: `dead-window-${round}`,
-            hostPid: 2_147_483_000,
-            createdAt: Date.now(),
-          })
-        );
-        let holders = 0;
-        let most = 0;
-        await Promise.all(
-          Array.from({ length: 6 }, async () => {
-            const manager = new OpenCodeProcess('auto', true, '', false, path);
-            const release = await manager.acquireManagedServerLaunchClaim(
-              new AbortController().signal
-            );
-            holders += 1;
-            most = Math.max(most, holders);
-            await new Promise<void>((resolve) => setTimeout(resolve, 1));
-            await manager.assertLaunchClaimHeld();
-            holders -= 1;
-            await release();
-          })
-        );
-        expect(most).toBe(1);
-      }
-      expect(await readdir(root)).toEqual([]);
-    } finally {
-      await rm(root, { recursive: true, force: true });
+    // Waiting windows poll without the real interval, so they contend more often, not less.
+    useFastPolling();
+    for (let round = 0; round < 25; round += 1) {
+      await writeFile(
+        `${path}.claim`,
+        JSON.stringify({
+          version: 1,
+          host: `dead-window-${round}`,
+          hostPid: 2_147_483_000,
+          createdAt: Date.now(),
+        })
+      );
+      let holders = 0;
+      let most = 0;
+      await Promise.all(
+        Array.from({ length: 6 }, async () => {
+          const manager = new OpenCodeProcess('auto', true, '', false, path);
+          const release = await manager.acquireManagedServerLaunchClaim(
+            new AbortController().signal
+          );
+          holders += 1;
+          most = Math.max(most, holders);
+          await new Promise<void>((resolve) => setTimeout(resolve, 1));
+          await manager.assertLaunchClaimHeld();
+          holders -= 1;
+          await release();
+        })
+      );
+      expect(most).toBe(1);
     }
+    expect(await readdir(root)).toEqual([]);
   }, 60_000);
 
   it('reclaims its own claim after the release failed', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'varro-failed-release-'));
+    const root = await temporaryDirectory('varro-failed-release-');
     const path = join(root, 'lease.json');
     const manager = new OpenCodeProcess('auto', true, '', false, path);
     mockLinuxLeaseProcess();
-    try {
-      const release = await manager.acquireManagedServerLaunchClaim(new AbortController().signal);
-      const claim = await readFile(`${path}.claim`, 'utf8');
-      await release();
-      await writeFile(`${path}.claim`, claim);
-      const again = await manager.acquireManagedServerLaunchClaim(new AbortController().signal);
-      await again();
-      expect(await readdir(root)).toEqual([]);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    const release = await manager.acquireManagedServerLaunchClaim(new AbortController().signal);
+    const claim = await readFile(`${path}.claim`, 'utf8');
+    await release();
+    await writeFile(`${path}.claim`, claim);
+    const again = await manager.acquireManagedServerLaunchClaim(new AbortController().signal);
+    await again();
+    expect(await readdir(root)).toEqual([]);
   });
 
   it('shares launch failures between windows and ignores damaged or old ones', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'varro-launch-failure-'));
+    const root = await temporaryDirectory('varro-launch-failure-');
     const path = join(root, 'lease.json');
     const first = new OpenCodeProcess('auto', true, '', false, path);
     const second = new OpenCodeProcess('auto', true, '', false, path);
-    try {
-      expect(await second.readLaunchFailure()).toBeNull();
-      await first.recordLaunchFailure(2, 'fatal: disk is full');
-      expect(await second.readLaunchFailure()).toMatchObject({
-        count: 2,
-        reason: 'fatal: disk is full',
-      });
-      if (process.platform !== 'win32')
-        expect((await stat(`${path}.failure`)).mode & 0o077).toBe(0);
-      await writeFile(
-        `${path}.failure`,
-        JSON.stringify({ count: 2, reason: 'old', at: Date.now() - 60 * 60_000 })
-      );
-      expect(await second.readLaunchFailure()).toBeNull();
-      await writeFile(`${path}.failure`, 'not json');
-      expect(await second.readLaunchFailure()).toBeNull();
-      // A report delayed past the user's restart must not bring the old count back.
-      const crashedAt = Date.now();
-      await new Promise<void>((resolve) => setTimeout(resolve, 5));
-      await second.clearLaunchFailure();
-      expect(await first.readLaunchFailure()).toBeNull();
-      await first.recordLaunchFailure(3, 'fatal: late report', crashedAt);
-      expect(await first.readLaunchFailure()).toBeNull();
-      await new Promise<void>((resolve) => setTimeout(resolve, 5));
-      await first.recordLaunchFailure(1, 'fatal: new failure');
-      expect(await second.readLaunchFailure()).toMatchObject({ count: 1 });
-      await second.recordLaunchFailure(3, 'fatal: another late report', crashedAt);
-      expect(await second.readLaunchFailure()).toMatchObject({ count: 1 });
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    expect(await second.readLaunchFailure()).toBeNull();
+    await first.recordLaunchFailure(2, 'fatal: disk is full');
+    expect(await second.readLaunchFailure()).toMatchObject({
+      count: 2,
+      reason: 'fatal: disk is full',
+    });
+    if (process.platform !== 'win32') expect((await stat(`${path}.failure`)).mode & 0o077).toBe(0);
+    await writeFile(
+      `${path}.failure`,
+      JSON.stringify({ count: 2, reason: 'old', at: Date.now() - 60 * 60_000 })
+    );
+    expect(await second.readLaunchFailure()).toBeNull();
+    await writeFile(`${path}.failure`, 'not json');
+    expect(await second.readLaunchFailure()).toBeNull();
+    // A report delayed past the user's restart must not bring the old count back.
+    const crashedAt = Date.now();
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    await second.clearLaunchFailure();
+    expect(await first.readLaunchFailure()).toBeNull();
+    await first.recordLaunchFailure(3, 'fatal: late report', crashedAt);
+    expect(await first.readLaunchFailure()).toBeNull();
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    await first.recordLaunchFailure(1, 'fatal: new failure');
+    expect(await second.readLaunchFailure()).toMatchObject({ count: 1 });
+    await second.recordLaunchFailure(3, 'fatal: another late report', crashedAt);
+    expect(await second.readLaunchFailure()).toMatchObject({ count: 1 });
   });
 
   it('waits past 30 seconds for a live window and reclaims the claim once it is released', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'varro-launch-claim-wait-'));
+    const root = await temporaryDirectory('varro-launch-claim-wait-');
     const path = join(root, 'lease.json');
     const first = new OpenCodeProcess('auto', true, '', false, path);
     const second = new OpenCodeProcess('auto', true, '', false, path);
     mockLinuxLeaseProcess();
+    useFastPolling();
     const startedAt = Date.now();
     const now = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
     try {
@@ -3937,7 +3868,6 @@ describe('OpenCodeProcess server ownership leases', () => {
       await releaseAgain();
     } finally {
       now.mockRestore();
-      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -3981,7 +3911,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'isolates AI claims from persistent and legacy editor records on %s',
     async (platform) => {
       Object.defineProperty(process, 'platform', { value: platform, configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-test-claims-'));
+      const root = await temporaryDirectory('varro-test-claims-');
       const legacy = join(tmpdir(), 'varro-opencode-server-49879.json');
       const raw = '{existing editor record must remain untouched}';
       await writeFile(legacy, raw);
@@ -4000,7 +3930,6 @@ describe('OpenCodeProcess server ownership leases', () => {
         expect(await readFile(legacy, 'utf8')).toBe(raw);
       } finally {
         await rm(legacy);
-        await rm(root, { recursive: true, force: true });
       }
     }
   );
@@ -4027,7 +3956,7 @@ describe('OpenCodeProcess server ownership leases', () => {
 
   it('recovers a legacy marker after macOS loses the replaced executable path', async (context) => {
     Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-    const root = await realpath(await mkdtemp(join(tmpdir(), 'ownership-macos-update-')));
+    const root = await realpath(await temporaryDirectory('ownership-macos-update-'));
     const executable = join(root, 'opencode.exe');
     const command = join(root, 'opencode2');
     await writeFile(executable, 'updated binary');
@@ -4070,7 +3999,6 @@ describe('OpenCodeProcess server ownership leases', () => {
       await expect(manager.refreshManagedServerOwnership()).resolves.toBe(false);
       await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
-      await rm(root, { recursive: true, force: true });
       await rm(path, { force: true });
       await rm(`${path}.managed`, { force: true });
     }
@@ -4080,7 +4008,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'recovers a crashed host and elects one competing window on %s',
     async (platform) => {
       Object.defineProperty(process, 'platform', { value: platform, configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'ownership-recovery-'));
+      const root = await temporaryDirectory('ownership-recovery-');
       const path = join(root, 'lease.json');
       const executable = platform === 'win32' ? 'C:\\OpenCode\\opencode.exe' : '/usr/bin/opencode';
       const lease: ManagedServerOwnershipLease = {
@@ -4101,73 +4029,59 @@ describe('OpenCodeProcess server ownership leases', () => {
         if (pid === process.pid && signal === 0) return true;
         throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
       });
-      spawnMock.mockImplementation((command: string, args: string[]) => {
-        const result = fakeChild({ kill: vi.fn() });
-        queueMicrotask(() => {
-          const script = args.at(-1) ?? '';
-          let output = '';
-          if (command === 'netstat.exe')
-            output = `TCP 127.0.0.1:4096 0.0.0.0:0 LISTENING ${MOCK_LINUX_PID}`;
-          else if (script.includes('VARRO_EXECUTABLE='))
-            output = `VARRO_EXECUTABLE=${executable.toLowerCase()}\nVARRO_BIRTH=123456`;
-          else if (
-            (command === 'lsof' && args.some((arg) => arg.startsWith('-tiTCP:'))) ||
-            script.includes('Get-NetTCPConnection')
-          )
-            output = String(MOCK_LINUX_PID);
-          else if (
-            command === 'readlink' ||
-            args.includes('comm=') ||
-            script.includes('ExecutablePath')
-          )
-            output = executable.toLowerCase();
-          else if (args.includes('lstart=') || script.includes('CreationDate')) output = '123456';
-          result.stdout.emit('data', Buffer.from(`${output}\n`));
-          result.emit('close', 0);
-        });
-        return result;
+      answerCommands((command, args) => {
+        const script = args.at(-1) ?? '';
+        let output = '';
+        if (command === 'netstat.exe')
+          output = `TCP 127.0.0.1:4096 0.0.0.0:0 LISTENING ${MOCK_LINUX_PID}`;
+        else if (script.includes('VARRO_EXECUTABLE='))
+          output = `VARRO_EXECUTABLE=${executable.toLowerCase()}\nVARRO_BIRTH=123456`;
+        else if (
+          (command === 'lsof' && args.some((arg) => arg.startsWith('-tiTCP:'))) ||
+          script.includes('Get-NetTCPConnection')
+        )
+          output = String(MOCK_LINUX_PID);
+        else if (
+          command === 'readlink' ||
+          args.includes('comm=') ||
+          script.includes('ExecutablePath')
+        )
+          output = executable.toLowerCase();
+        else if (args.includes('lstart=') || script.includes('CreationDate')) output = '123456';
+        return `${output}\n`;
       });
       const createManager = () =>
         new OpenCodeProcess(4096, true, '', false, path, join(root, 'proc'));
-      try {
-        const first = createManager();
-        const second = createManager();
-        const results = await Promise.all([
-          first.recoverManagedServerOwnership(),
-          second.recoverManagedServerOwnership(),
-        ]);
-        expect(results.filter(Boolean)).toHaveLength(1);
-        const owner = first.managedProcess ? first : second;
-        const observer = owner === first ? second : first;
-        await expect(observer.refreshManagedServerOwnership()).resolves.toBe(false);
-        expect(observer.serverOwnership).toBe('other-host');
+      const first = createManager();
+      const second = createManager();
+      const results = await Promise.all([
+        first.recoverManagedServerOwnership(),
+        second.recoverManagedServerOwnership(),
+      ]);
+      expect(results.filter(Boolean)).toHaveLength(1);
+      const owner = first.managedProcess ? first : second;
+      const observer = owner === first ? second : first;
+      await expect(observer.refreshManagedServerOwnership()).resolves.toBe(false);
+      expect(observer.serverOwnership).toBe('other-host');
 
-        await owner.disposeProcess({ stopProcess: false });
-        expect(JSON.parse(await readFile(path, 'utf8')).state).toBe('relinquished');
-        const restarted = createManager();
-        await expect(restarted.recoverManagedServerOwnership()).resolves.toBe(true);
-        expect(restarted.managedProcessId).toBe(MOCK_LINUX_PID);
-        await expect(observer.refreshManagedServerOwnership()).resolves.toBe(false);
-        expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
-        expect(spawnMock.mock.calls.some(([command]) => command === 'taskkill.exe')).toBe(false);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      await owner.disposeProcess({ stopProcess: false });
+      expect(JSON.parse(await readFile(path, 'utf8')).state).toBe('relinquished');
+      const restarted = createManager();
+      await expect(restarted.recoverManagedServerOwnership()).resolves.toBe(true);
+      expect(restarted.managedProcessId).toBe(MOCK_LINUX_PID);
+      await expect(observer.refreshManagedServerOwnership()).resolves.toBe(false);
+      expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
+      expect(spawnMock.mock.calls.some(([command]) => command === 'taskkill.exe')).toBe(false);
     }
   );
 
   it('does not stop or clean up a launched process after another window takes ownership', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const root = await mkdtemp(join(tmpdir(), 'ownership-transfer-'));
+    const root = await temporaryDirectory('ownership-transfer-');
     const path = join(root, 'lease.json');
     mockLinuxLeaseProcess();
     const inspect = spawnMock.getMockImplementation()!;
-    const child = fakeChild({
-      pid: MOCK_LINUX_PID,
-      kill: vi.fn(),
-      exitCode: null,
-      signalCode: null,
-    });
+    const child = runningChild(MOCK_LINUX_PID);
     spawnMock.mockImplementation((command: string, args: string[]) =>
       command === '/usr/bin/opencode' ? child : inspect(command, args)
     );
@@ -4180,33 +4094,29 @@ describe('OpenCodeProcess server ownership leases', () => {
       join(root, 'proc')
     );
     first.launchServer(launchCallbacks(root));
+    await expect(first.confirmManagedServerOwnership()).resolves.toBe(true);
+    await rm(path);
+    await expect(first.refreshManagedServerOwnership()).resolves.toBe(true);
+    await expect(stat(path)).resolves.toBeTruthy();
+    const releaseStartup = await first.acquireManagedServerRestartOwnership();
     try {
       await expect(first.confirmManagedServerOwnership()).resolves.toBe(true);
-      await rm(path);
-      await expect(first.refreshManagedServerOwnership()).resolves.toBe(true);
-      await expect(stat(path)).resolves.toBeTruthy();
-      const releaseStartup = await first.acquireManagedServerRestartOwnership();
-      try {
-        await expect(first.confirmManagedServerOwnership()).resolves.toBe(true);
-      } finally {
-        await releaseStartup();
-      }
-      const second = new OpenCodeProcess(4096, true, '', false, path, join(root, 'proc'));
-      await expect(second.recoverManagedServerOwnership()).resolves.toBe(false);
-      const release = await second.acquireManagedServerRestartOwnership();
-      try {
-        await expect(first.refreshManagedServerOwnership()).resolves.toBe(false);
-        expect(first.serverOwnership).toBe('other-host');
-        const current = await readFile(path, 'utf8');
-        await first.disposeProcess({ stopProcess: true });
-        expect(child.kill).not.toHaveBeenCalled();
-        expect(await readFile(path, 'utf8')).toBe(current);
-        await expect(stat(`${path}.managed`)).resolves.toBeTruthy();
-      } finally {
-        await release();
-      }
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await releaseStartup();
+    }
+    const second = new OpenCodeProcess(4096, true, '', false, path, join(root, 'proc'));
+    await expect(second.recoverManagedServerOwnership()).resolves.toBe(false);
+    const release = await second.acquireManagedServerRestartOwnership();
+    try {
+      await expect(first.refreshManagedServerOwnership()).resolves.toBe(false);
+      expect(first.serverOwnership).toBe('other-host');
+      const current = await readFile(path, 'utf8');
+      await first.disposeProcess({ stopProcess: true });
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(await readFile(path, 'utf8')).toBe(current);
+      await expect(stat(`${path}.managed`)).resolves.toBeTruthy();
+    } finally {
+      await release();
     }
   });
 
@@ -4216,7 +4126,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     { name: 'legacy ticks within the current boot', oldBoot: false, legacy: true, expected: true },
   ])('validates Linux identity for $name', async ({ oldBoot, legacy, expected }) => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const root = await mkdtemp(join(tmpdir(), 'ownership-boot-'));
+    const root = await temporaryDirectory('ownership-boot-');
     const procRoot = join(root, 'proc');
     const bootId = '12345678-1234-1234-1234-123456789abc';
     const path = join(root, 'lease.json');
@@ -4231,31 +4141,24 @@ describe('OpenCodeProcess server ownership leases', () => {
     await writeFile(join(procRoot, 'sys/kernel/random/boot_id'), bootId);
     await writeFile(
       path,
-      JSON.stringify({
-        version: 1,
-        pid: MOCK_LINUX_PID,
-        port: 4096,
-        executable: '/usr/bin/opencode',
-        birthIdentity: legacy
-          ? 'linux:123456'
-          : `linux:${oldBoot ? bootId.replace('abc', 'def') : bootId}:123456`,
-        owner: 'boot-owner',
-        host: 'old-host',
-        state: 'relinquished',
-        createdAt: Date.now(),
-      })
+      JSON.stringify(
+        linuxLease({
+          birthIdentity: legacy
+            ? 'linux:123456'
+            : `linux:${oldBoot ? bootId.replace('abc', 'def') : bootId}:123456`,
+          owner: 'boot-owner',
+          host: 'old-host',
+          state: 'relinquished',
+        })
+      )
     );
     mockLinuxLeaseProcess({ executable: '/usr/bin/opencode (deleted)' });
-    try {
-      const manager = new OpenCodeProcess(4096, true, '', false, path, procRoot);
-      await expect(manager.recoverManagedServerOwnership()).resolves.toBe(expected);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    const manager = new OpenCodeProcess(4096, true, '', false, path, procRoot);
+    await expect(manager.recoverManagedServerOwnership()).resolves.toBe(expected);
   });
 
   it('atomically writes complete leases from two managers in the same extension host', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'ownership-writes-'));
+    const root = await temporaryDirectory('ownership-writes-');
     const path = join(root, 'state', 'lease.json');
     const lease = linuxLease({
       owner: 'same-server',
@@ -4271,44 +4174,36 @@ describe('OpenCodeProcess server ownership leases', () => {
           writeOwnershipLease(value: ManagedServerOwnershipLease): Promise<void>;
         }
       ).writeOwnershipLease({ ...lease, host });
-    try {
-      await Promise.all([write(first, 'first'), write(second, 'second')]);
-      expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(
-        expect.objectContaining({ owner: 'same-server', birthIdentity: 'linux:123' })
-      );
-      const reader = new OpenCodeProcess(4096, true, '', false, path);
-      expect(reader.hasOwnershipLeaseCandidate).toBe(true);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    await Promise.all([write(first, 'first'), write(second, 'second')]);
+    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(
+      expect.objectContaining({ owner: 'same-server', birthIdentity: 'linux:123' })
+    );
+    const reader = new OpenCodeProcess(4096, true, '', false, path);
+    expect(reader.hasOwnershipLeaseCandidate).toBe(true);
   });
 
   it('retains ownership evidence when process inspection temporarily fails', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const root = await mkdtemp(join(tmpdir(), 'ownership-inspection-'));
+    const root = await temporaryDirectory('ownership-inspection-');
     const path = join(root, 'lease.json');
     const lease = linuxLease({ owner: 'same-server', host: 'old-host', state: 'relinquished' });
     await writeFile(path, JSON.stringify(lease));
     mockLinuxLeaseProcess({ birthIdentity: () => '' });
     const alive = vi.spyOn(process, 'kill').mockReturnValue(true);
-    try {
-      const manager = new OpenCodeProcess(4096, true, '', false, path, join(root, 'proc'));
-      await expect(manager.recoverManagedServerOwnership()).rejects.toThrow(
-        'Cannot verify process start identity'
-      );
-      alive.mockRestore();
-      expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
-      expect(manager.hasOwnershipLeaseCandidate).toBe(true);
-      mockLinuxLeaseProcess();
-      await expect(manager.recoverManagedServerOwnership()).resolves.toBe(true);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    const manager = new OpenCodeProcess(4096, true, '', false, path, join(root, 'proc'));
+    await expect(manager.recoverManagedServerOwnership()).rejects.toThrow(
+      'Cannot verify process start identity'
+    );
+    alive.mockRestore();
+    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
+    expect(manager.hasOwnershipLeaseCandidate).toBe(true);
+    mockLinuxLeaseProcess();
+    await expect(manager.recoverManagedServerOwnership()).resolves.toBe(true);
   });
 
   it('retains a live lease and credentials after a missed listener observation during reload', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const root = await mkdtemp(join(tmpdir(), 'ownership-reload-inspection-'));
+    const root = await temporaryDirectory('ownership-reload-inspection-');
     const path = join(root, 'lease.json');
     const lease = linuxLease({
       owner: 'same-server',
@@ -4320,25 +4215,21 @@ describe('OpenCodeProcess server ownership leases', () => {
     await writeFile(path, JSON.stringify(lease));
     mockLinuxLeaseProcess({ port: lease.port });
     const manager = new OpenCodeProcess(4097, true, '', false, path, join(root, 'proc'));
-    try {
-      await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
-      const authorization = manager.serverAuthorization;
-      const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
-      vi.spyOn(processInspection, 'findListeningPids').mockResolvedValueOnce([]);
-      await expect(manager.recoverManagedServerOwnership()).resolves.toBe(false);
-      expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
-      expect(manager.hasOwnershipLeaseCandidate).toBe(true);
-      expect(manager.managedProcess).toBe(false);
-      expect(manager.serverAuthorization).toBe(authorization);
-      expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
+    await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
+    const authorization = manager.serverAuthorization;
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    vi.spyOn(processInspection, 'findListeningPids').mockResolvedValueOnce([]);
+    await expect(manager.recoverManagedServerOwnership()).resolves.toBe(false);
+    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
+    expect(manager.hasOwnershipLeaseCandidate).toBe(true);
+    expect(manager.managedProcess).toBe(false);
+    expect(manager.serverAuthorization).toBe(authorization);
+    expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
 
-      await manager.prepareForHealthyExistingServer();
-      expect(manager.serverOwnership).toBe('current-host');
-      expect(manager.serverAuthorization).toBe(authorization);
-      expect(manager.hasOwnershipLeaseCandidate).toBe(false);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    await manager.prepareForHealthyExistingServer();
+    expect(manager.serverOwnership).toBe('current-host');
+    expect(manager.serverAuthorization).toBe(authorization);
+    expect(manager.hasOwnershipLeaseCandidate).toBe(false);
   });
 
   it.each([
@@ -4349,7 +4240,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'revalidates a Windows managed connection after an inspection failure: %j',
     async ({ birth, failure }) => {
       Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'ownership-windows-inspection-'));
+      const root = await temporaryDirectory('ownership-windows-inspection-');
       const path = join(root, 'lease.json');
       const lease: ManagedServerOwnershipLease = {
         version: 1,
@@ -4389,30 +4280,26 @@ describe('OpenCodeProcess server ownership leases', () => {
         });
         return child;
       });
-      try {
-        const manager = new OpenCodeProcess(4096, true, '', false, path);
-        const alive = vi.spyOn(process, 'kill').mockReturnValue(true);
-        const verification = manager.verifyManagedServerConnection(true);
-        if (failure) await expect(verification).rejects.toThrow(failure);
-        else await expect(verification).resolves.toBeUndefined();
-        alive.mockRestore();
-        expect(inspections).toBe(2);
-        expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
-        expect(manager.hasOwnershipLeaseCandidate).toBe(true);
-        expect(spawnMock.mock.calls.map(([command]) => command)).toEqual([
-          'netstat.exe',
-          'powershell.exe',
-          'powershell.exe',
-        ]);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      const manager = new OpenCodeProcess(4096, true, '', false, path);
+      const alive = vi.spyOn(process, 'kill').mockReturnValue(true);
+      const verification = manager.verifyManagedServerConnection(true);
+      if (failure) await expect(verification).rejects.toThrow(failure);
+      else await expect(verification).resolves.toBeUndefined();
+      alive.mockRestore();
+      expect(inspections).toBe(2);
+      expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(lease);
+      expect(manager.hasOwnershipLeaseCandidate).toBe(true);
+      expect(spawnMock.mock.calls.map(([command]) => command)).toEqual([
+        'netstat.exe',
+        'powershell.exe',
+        'powershell.exe',
+      ]);
     }
   );
 
   it('keeps adopted ownership when its listener identity is still alive', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     const manager = new OpenCodeProcess(4096, true, 'opencode', false, leasePath);
     await setAdoptedOwnership(manager, leasePath);
@@ -4427,12 +4314,11 @@ describe('OpenCodeProcess server ownership leases', () => {
     expect(kill).not.toHaveBeenCalled();
     await expect(stat(leasePath)).resolves.toBeDefined();
     kill.mockRestore();
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('cleans adopted ownership when its listener disappears without signalling a PID', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     const manager = new OpenCodeProcess(4096, true, 'opencode', false, leasePath);
     await setAdoptedOwnership(manager, leasePath);
@@ -4450,12 +4336,11 @@ describe('OpenCodeProcess server ownership leases', () => {
     expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
     await expect(stat(leasePath)).rejects.toMatchObject({ code: 'ENOENT' });
     kill.mockRestore();
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('cleans a reused adopted PID without signalling the replacement process', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     const manager = new OpenCodeProcess(4096, true, 'opencode', false, leasePath);
     await setAdoptedOwnership(manager, leasePath, 'linux:old-process');
@@ -4469,20 +4354,19 @@ describe('OpenCodeProcess server ownership leases', () => {
     expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
     await expect(stat(leasePath)).rejects.toMatchObject({ code: 'ENOENT' });
     kill.mockRestore();
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('confirms a spawned Linux descendant through procfs when inspection tools are unavailable', async (context) => {
     if (originalPlatform === 'win32')
       context.skip('Linux procfs fixtures require POSIX socket symlinks');
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     const procRoot = join(directory, 'proc');
     const wrapperPid = MOCK_WINDOWS_PID;
     const listenerPid = MOCK_WINDOWS_PID + 1;
     const socketInode = '987654';
-    const child = fakeChild({ pid: wrapperPid, kill: vi.fn(), exitCode: null, signalCode: null });
+    const child = runningChild(wrapperPid);
     const statFields = Array.from({ length: 20 }, () => '0');
     statFields[0] = 'S';
     statFields[1] = String(wrapperPid);
@@ -4555,23 +4439,16 @@ describe('OpenCodeProcess server ownership leases', () => {
       executable: procExecutable,
       birthIdentity: 'linux:123456',
     });
-
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('lets an attached host claim after the owner relinquishes without reloading', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     const procRoot = join(directory, 'proc');
     let listening = true;
     let serverEnv: NodeJS.ProcessEnv | undefined;
-    const child = fakeChild({
-      pid: MOCK_WINDOWS_PID,
-      kill: vi.fn(),
-      exitCode: null,
-      signalCode: null,
-    });
+    const child = runningChild(MOCK_WINDOWS_PID);
     spawnMock.mockImplementation(
       (command: string, args: string[], options?: { env?: NodeJS.ProcessEnv }) => {
         if (command === 'opencode' || command.endsWith('/opencode')) {
@@ -4640,28 +4517,26 @@ describe('OpenCodeProcess server ownership leases', () => {
     expect(second.hasForeignActiveOwnership).toBe(false);
     expect(second.managedProcessId).toBe(MOCK_WINDOWS_PID);
 
-    // It closes its port at once and needs a moment longer to exit.
-    let exited = false;
+    // It closes its port at once and needs 250 ms longer to exit, which pass in virtual time.
+    useVirtualClock();
+    let exitsAt = Infinity;
     const kill = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
       if (signal === 0) {
-        if (exited) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+        if (Date.now() >= exitsAt) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
         return true;
       }
       listening = false;
-      setTimeout(() => {
-        exited = true;
-      }, 250);
+      exitsAt = Date.now() + 250;
       return true;
     });
     await second.stopServerForRestart();
 
-    expect(exited).toBe(true);
+    expect(Date.now()).toBeGreaterThanOrEqual(exitsAt);
     expect(kill).toHaveBeenCalledWith(MOCK_WINDOWS_PID, 'SIGTERM');
     expect(kill).not.toHaveBeenCalledWith(MOCK_WINDOWS_PID, 'SIGKILL');
     await expect(stat(leasePath)).rejects.toThrow();
     await expect(stat(`${leasePath}.managed`)).rejects.toThrow();
     kill.mockRestore();
-    await rm(directory, { recursive: true, force: true });
   });
 
   it.each([
@@ -4673,7 +4548,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     'handles identity disappearing after SIGTERM without trusting a live PID: %j',
     async ({ missing, alive }) => {
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'ownership-stop-race-'));
+      const root = await temporaryDirectory('ownership-stop-race-');
       const leasePath = join(root, 'lease.json');
       const manager = new OpenCodeProcess(4096, true, 'opencode', false, leasePath);
       const lease = await setAdoptedOwnership(manager, leasePath, 'linux:100');
@@ -4703,27 +4578,23 @@ describe('OpenCodeProcess server ownership leases', () => {
         stopping = true;
         return true;
       });
-      try {
-        const stopped = manager.stopManagedProcessForRestart();
-        if (alive) {
-          await expect(stopped).rejects.toThrow(
-            missing === 'executable'
-              ? 'Cannot verify executable identity'
-              : 'Cannot verify process start identity'
-          );
-          expect(JSON.parse(await readFile(leasePath, 'utf8'))).toEqual(lease);
-          expect(manager.managedProcess).toBe(true);
-        } else {
-          await expect(stopped).resolves.toBeUndefined();
-          await expect(stat(leasePath)).rejects.toMatchObject({ code: 'ENOENT' });
-          expect(manager.managedProcess).toBe(false);
-        }
-        expect(kill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([
-          [lease.pid, 'SIGTERM'],
-        ]);
-      } finally {
-        await rm(root, { recursive: true, force: true });
+      const stopped = manager.stopManagedProcessForRestart();
+      if (alive) {
+        await expect(stopped).rejects.toThrow(
+          missing === 'executable'
+            ? 'Cannot verify executable identity'
+            : 'Cannot verify process start identity'
+        );
+        expect(JSON.parse(await readFile(leasePath, 'utf8'))).toEqual(lease);
+        expect(manager.managedProcess).toBe(true);
+      } else {
+        await expect(stopped).resolves.toBeUndefined();
+        await expect(stat(leasePath)).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(manager.managedProcess).toBe(false);
       }
+      expect(kill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([
+        [lease.pid, 'SIGTERM'],
+      ]);
     }
   );
 
@@ -4733,7 +4604,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     // birth with an unverified executable, not confirmed PID reuse/retirement.
     vi.spyOn(processInspection, 'readProcessBirthIdentity').mockResolvedValue('linux:100');
     vi.spyOn(processInspection, 'readProcessExecutable').mockResolvedValue('/foreign/opencode');
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     await writeFile(
       leasePath,
@@ -4750,17 +4621,10 @@ describe('OpenCodeProcess server ownership leases', () => {
       }),
       'utf-8'
     );
-    spawnMock.mockImplementation((command: string, args: string[]) => {
-      const result = fakeChild({ kill: vi.fn() });
-      queueMicrotask(() => {
-        if (command === 'lsof') {
-          result.stdout.emit('data', Buffer.from('777\n'));
-        } else if (command === 'ps' && args.includes('comm=')) {
-          result.stdout.emit('data', Buffer.from('/foreign/opencode\n'));
-        }
-        result.emit('close', 0);
-      });
-      return result;
+    answerCommands((command, args) => {
+      if (command === 'lsof') return '777\n';
+      if (command === 'ps' && args.includes('comm=')) return '/foreign/opencode\n';
+      return undefined;
     });
     const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
     const manager = new OpenCodeProcess(4096, true, 'opencode', false, leasePath);
@@ -4774,51 +4638,28 @@ describe('OpenCodeProcess server ownership leases', () => {
     expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
     await expect(stat(leasePath)).resolves.toBeDefined();
     kill.mockRestore();
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('retries Windows ownership confirmation while the listener becomes visible', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
-    const child = fakeChild({
-      pid: MOCK_WINDOWS_PID,
-      kill: vi.fn(),
-      exitCode: null,
-      signalCode: null,
-    });
+    const child = runningChild(MOCK_WINDOWS_PID);
     let listenerQueries = 0;
-    spawnMock.mockImplementation((command: string, _args: string[]) => {
-      if (command === 'C:\\OpenCode\\opencode.exe') return child;
-      const result = fakeChild({ kill: vi.fn() });
-      queueMicrotask(() => {
-        if (command === 'netstat.exe') {
-          listenerQueries += 1;
-          if (listenerQueries > 1) {
-            result.stdout.emit(
-              'data',
-              Buffer.from(`TCP  127.0.0.1:4096  0.0.0.0:0  LISTENING  ${MOCK_WINDOWS_PID}\n`)
-            );
-          }
-        } else if (command === 'powershell.exe') {
-          result.stdout.emit(
-            'data',
-            Buffer.from(
-              [
-                `VARRO_PID=${MOCK_WINDOWS_PID}`,
-                'VARRO_EXECUTABLE=C:\\OpenCode\\opencode.exe',
-                'VARRO_BIRTH=123456',
-                'VARRO_HOST_BIRTH=654321',
-              ].join('\n')
-            )
-          );
-        }
-        result.emit('close', 0);
-      });
-      return result;
-    });
+    answerCommands(
+      (command) => {
+        if (command === 'netstat.exe')
+          return ++listenerQueries > 1
+            ? `TCP  127.0.0.1:4096  0.0.0.0:0  LISTENING  ${MOCK_WINDOWS_PID}\n`
+            : undefined;
+        if (command === 'powershell.exe') return windowsListenerIdentity(MOCK_WINDOWS_PID);
+        return undefined;
+      },
+      { 'C:\\OpenCode\\opencode.exe': child }
+    );
     const manager = new OpenCodeProcess(4096, true, 'C:\\OpenCode\\opencode.exe', false, leasePath);
     manager.launchServer(launchCallbacks());
+    useFastPolling();
 
     await expect(manager.confirmManagedServerOwnership()).resolves.toBe(true);
 
@@ -4827,48 +4668,28 @@ describe('OpenCodeProcess server ownership leases', () => {
     expect(JSON.parse(await readFile(leasePath, 'utf-8'))).toEqual(
       expect.objectContaining({ pid: MOCK_WINDOWS_PID, state: 'active' })
     );
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('uses exact netstat listeners with one Windows process snapshot', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     const wrapperPid = MOCK_WINDOWS_PID;
     const listenerPid = MOCK_WINDOWS_PID + 1;
-    const child = fakeChild({ pid: wrapperPid, kill: vi.fn(), exitCode: null, signalCode: null });
-    spawnMock.mockImplementation((command: string, _args: string[]) => {
-      if (command === 'C:\\OpenCode\\opencode.exe') return child;
-      const result = fakeChild({ kill: vi.fn() });
-      queueMicrotask(() => {
-        if (command === 'netstat.exe') {
-          result.stdout.emit(
-            'data',
-            Buffer.from(
-              [
-                `TCP    0.0.0.0:40960    0.0.0.0:0    LISTENING    ${listenerPid + 1}`,
-                `UDP    0.0.0.0:4096     *:*                       ${listenerPid + 2}`,
-                `TCP    [::]:4096        [::]:0         ABHÖREN      ${listenerPid}`,
-              ].join('\r\n')
-            )
-          );
-        } else if (command === 'powershell.exe') {
-          result.stdout.emit(
-            'data',
-            Buffer.from(
-              [
-                `VARRO_PID=${listenerPid}`,
-                'VARRO_EXECUTABLE=C:\\OpenCode\\opencode.exe',
-                'VARRO_BIRTH=123456',
-                'VARRO_HOST_BIRTH=654321',
-              ].join('\n')
-            )
-          );
-        }
-        result.emit('close', 0);
-      });
-      return result;
-    });
+    const child = runningChild(wrapperPid);
+    answerCommands(
+      (command) => {
+        if (command === 'netstat.exe')
+          return [
+            `TCP    0.0.0.0:40960    0.0.0.0:0    LISTENING    ${listenerPid + 1}`,
+            `UDP    0.0.0.0:4096     *:*                       ${listenerPid + 2}`,
+            `TCP    [::]:4096        [::]:0         ABHÖREN      ${listenerPid}`,
+          ].join('\r\n');
+        if (command === 'powershell.exe') return windowsListenerIdentity(listenerPid);
+        return undefined;
+      },
+      { 'C:\\OpenCode\\opencode.exe': child }
+    );
     const manager = new OpenCodeProcess(4096, true, 'C:\\OpenCode\\opencode.exe', false, leasePath);
     manager.launchServer(launchCallbacks());
 
@@ -4885,32 +4706,25 @@ describe('OpenCodeProcess server ownership leases', () => {
         birthIdentity: 'win32:123456',
       })
     );
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('rejects a netstat listener that is not descended from the launched Windows process', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     const wrapperPid = MOCK_WINDOWS_PID;
     const listenerPid = MOCK_WINDOWS_PID + 1;
-    const child = fakeChild({ pid: wrapperPid, kill: vi.fn(), exitCode: null, signalCode: null });
-    spawnMock.mockImplementation((command: string, _args: string[]) => {
-      if (command === 'C:\\OpenCode\\opencode.exe') return child;
-      const result = fakeChild({ kill: vi.fn() });
-      queueMicrotask(() => {
-        if (command === 'netstat.exe') {
-          result.stdout.emit(
-            'data',
-            Buffer.from(`TCP  127.0.0.1:4096  0.0.0.0:0  LISTENING  ${listenerPid}\n`)
-          );
-        }
-        result.emit('close', 0);
-      });
-      return result;
-    });
+    const child = runningChild(wrapperPid);
+    answerCommands(
+      (command) =>
+        command === 'netstat.exe'
+          ? `TCP  127.0.0.1:4096  0.0.0.0:0  LISTENING  ${listenerPid}\n`
+          : undefined,
+      { 'C:\\OpenCode\\opencode.exe': child }
+    );
     const manager = new OpenCodeProcess(4096, true, 'C:\\OpenCode\\opencode.exe', false, leasePath);
     manager.launchServer(launchCallbacks());
+    useFastPolling();
 
     await expect(manager.confirmManagedServerOwnership()).resolves.toBe(false);
 
@@ -4918,20 +4732,14 @@ describe('OpenCodeProcess server ownership leases', () => {
     const inspections = spawnMock.mock.calls.filter(([command]) => command === 'powershell.exe');
     expect(inspections).toHaveLength(3);
     expect(inspections.every(([, args]) => args.at(-1)?.includes('Get-CimInstance'))).toBe(true);
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('allows slow Windows process inspection to finish', async () => {
     vi.useFakeTimers();
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
-    const child = fakeChild({
-      pid: MOCK_WINDOWS_PID,
-      kill: vi.fn(),
-      exitCode: null,
-      signalCode: null,
-    });
+    const child = runningChild(MOCK_WINDOWS_PID);
     const inspectionKills: Array<ReturnType<typeof vi.fn>> = [];
     spawnMock.mockImplementation((command: string, _args: string[]) => {
       if (command === 'C:\\OpenCode\\opencode.exe') return child;
@@ -4948,17 +4756,7 @@ describe('OpenCodeProcess server ownership leases', () => {
         });
       } else {
         setTimeout(() => {
-          result.stdout.emit(
-            'data',
-            Buffer.from(
-              [
-                `VARRO_PID=${MOCK_WINDOWS_PID}`,
-                'VARRO_EXECUTABLE=C:\\OpenCode\\opencode.exe',
-                'VARRO_BIRTH=123456',
-                'VARRO_HOST_BIRTH=654321',
-              ].join('\n')
-            )
-          );
+          result.stdout.emit('data', Buffer.from(windowsListenerIdentity(MOCK_WINDOWS_PID)));
           result.emit('close', 0);
         }, 3_000);
       }
@@ -4973,12 +4771,11 @@ describe('OpenCodeProcess server ownership leases', () => {
     await expect(confirmation).resolves.toBe(true);
     expect(inspectionKills).toHaveLength(1);
     expect(inspectionKills.every((kill) => kill.mock.calls.length === 0)).toBe(true);
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('taskkills only a recovered Windows listener matching the lease', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     await writeFile(
       leasePath,
@@ -4996,28 +4793,11 @@ describe('OpenCodeProcess server ownership leases', () => {
       'utf-8'
     );
     let listening = true;
-    spawnMock.mockImplementation((command: string, args: string[]) => {
-      const result = fakeChild({ kill: vi.fn() });
-      queueMicrotask(() => {
-        const script = args.at(-1) || '';
-        if (command === 'netstat.exe') {
-          if (listening)
-            result.stdout.emit('data', Buffer.from('TCP 127.0.0.1:4096 0.0.0.0:0 LISTENING 777\n'));
-        } else if (command === 'powershell.exe' && script.includes('VARRO_EXECUTABLE=')) {
-          result.stdout.emit(
-            'data',
-            Buffer.from('VARRO_EXECUTABLE=C:\\OpenCode\\opencode.exe\nVARRO_BIRTH=123456\n')
-          );
-        } else if (command === 'powershell.exe' && script.includes('ExecutablePath')) {
-          result.stdout.emit('data', Buffer.from('C:\\OpenCode\\opencode.exe\n'));
-        } else if (command === 'powershell.exe' && script.includes('CreationDate')) {
-          result.stdout.emit('data', Buffer.from('123456\n'));
-        } else if (command === 'taskkill.exe') {
-          listening = false;
-        }
-        result.emit('close', 0);
-      });
-      return result;
+    answerCommands((command, args) => {
+      if (command === 'netstat.exe')
+        return listening ? 'TCP 127.0.0.1:4096 0.0.0.0:0 LISTENING 777\n' : undefined;
+      if (command === 'taskkill.exe') listening = false;
+      return windowsCimIdentity(command, args);
     });
     const manager = new OpenCodeProcess(4096, true, 'opencode', false, leasePath);
 
@@ -5030,12 +4810,11 @@ describe('OpenCodeProcess server ownership leases', () => {
       expect.anything()
     );
     await expect(stat(leasePath)).rejects.toThrow();
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('cleans a stale lease and restores the configured port', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     await writeFile(
       leasePath,
@@ -5069,11 +4848,10 @@ describe('OpenCodeProcess server ownership leases', () => {
     expect(manager.port).toBe(4096);
     expect(manager.managedProcess).toBe(false);
     await expect(stat(leasePath)).rejects.toThrow();
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('rejects an old lease without a process birth identity', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     await writeFile(
       leasePath,
@@ -5094,26 +4872,22 @@ describe('OpenCodeProcess server ownership leases', () => {
     await expect(manager.recoverManagedServerOwnership()).resolves.toBe(false);
     // Readers reject unknown/incomplete records without deleting a concurrent replacement.
     await expect(stat(leasePath)).resolves.toBeTruthy();
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('rejects a reused PID even when its listener and executable match', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     await writeFile(
       leasePath,
-      JSON.stringify({
-        version: 1,
-        pid: MOCK_LINUX_PID,
-        port: 4096,
-        executable: '/usr/bin/opencode',
-        birthIdentity: 'linux:old-process',
-        owner: 'reused-pid-nonce',
-        host: 'old-host',
-        state: 'relinquished',
-        createdAt: Date.now(),
-      }),
+      JSON.stringify(
+        linuxLease({
+          birthIdentity: 'linux:old-process',
+          owner: 'reused-pid-nonce',
+          host: 'old-host',
+          state: 'relinquished',
+        })
+      ),
       'utf-8'
     );
     mockLinuxLeaseProcess({ birthIdentity: () => 'new-process' });
@@ -5126,26 +4900,22 @@ describe('OpenCodeProcess server ownership leases', () => {
     expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
     await expect(stat(leasePath)).rejects.toThrow();
     kill.mockRestore();
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('rechecks birth identity immediately before signalling a matching executable', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     await writeFile(
       leasePath,
-      JSON.stringify({
-        version: 1,
-        pid: MOCK_LINUX_PID,
-        port: 4096,
-        executable: '/usr/bin/opencode',
-        birthIdentity: 'linux:original-process',
-        owner: 'signal-race-nonce',
-        host: 'old-host',
-        state: 'relinquished',
-        createdAt: Date.now(),
-      }),
+      JSON.stringify(
+        linuxLease({
+          birthIdentity: 'linux:original-process',
+          owner: 'signal-race-nonce',
+          host: 'old-host',
+          state: 'relinquished',
+        })
+      ),
       'utf-8'
     );
     let birthQueries = 0;
@@ -5163,27 +4933,20 @@ describe('OpenCodeProcess server ownership leases', () => {
 
     expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
     kill.mockRestore();
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('attaches as unmanaged while another extension host has an active lease', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     const procRoot = join(directory, 'proc');
-    const activeLease = {
-      version: 1,
-      pid: MOCK_LINUX_PID,
-      port: 4096,
-      executable: '/usr/bin/opencode',
-      birthIdentity: 'linux:Fri Jul 10 12:00:00 2026',
+    const activeLease = linuxLease({
       owner: 'active-nonce',
       host: 'active-host',
       hostPid: process.pid,
       hostBirthIdentity: 'linux:Fri Jul 10 12:00:00 2026',
       state: 'active',
-      createdAt: Date.now(),
-    };
+    });
     await writeFile(leasePath, JSON.stringify(activeLease), 'utf-8');
     mockLinuxLeaseProcess();
     const kill = vi.spyOn(process, 'kill');
@@ -5216,30 +4979,25 @@ describe('OpenCodeProcess server ownership leases', () => {
     expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
 
     kill.mockRestore();
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('reclaims an active lease after its extension host exits unexpectedly', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     const procRoot = join(directory, 'proc');
     const deadHostPid = MOCK_LINUX_PID - 1;
     await writeFile(
       leasePath,
-      JSON.stringify({
-        version: 1,
-        pid: MOCK_LINUX_PID,
-        port: 4096,
-        executable: '/usr/bin/opencode',
-        birthIdentity: 'linux:Fri Jul 10 12:00:00 2026',
-        owner: 'active-nonce',
-        host: 'dead-host',
-        hostPid: deadHostPid,
-        hostBirthIdentity: 'linux:old-host-process',
-        state: 'active',
-        createdAt: Date.now(),
-      }),
+      JSON.stringify(
+        linuxLease({
+          owner: 'active-nonce',
+          host: 'dead-host',
+          hostPid: deadHostPid,
+          hostBirthIdentity: 'linux:old-host-process',
+          state: 'active',
+        })
+      ),
       'utf-8'
     );
     mockLinuxLeaseProcess();
@@ -5269,7 +5027,6 @@ describe('OpenCodeProcess server ownership leases', () => {
     expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
 
     kill.mockRestore();
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('coalesces a forced maintenance request while a check is running', async () => {
@@ -5509,7 +5266,7 @@ describe('OpenCodeProcess server ownership leases', () => {
 
   it('recovers and restarts a Varro-marked server when its lease is missing', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     await Promise.all([
       writeFile(
@@ -5554,13 +5311,11 @@ describe('OpenCodeProcess server ownership leases', () => {
       state: 'active',
     });
     await expect(stat(`${leasePath}.claim`)).rejects.toMatchObject({ code: 'ENOENT' });
-
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('keeps a live host claim and does not remove a replacement claim', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     await writeFile(
       `${leasePath}.managed`,
@@ -5609,12 +5364,11 @@ describe('OpenCodeProcess server ownership leases', () => {
     expect(JSON.parse(await readFile(claimPath, 'utf-8'))).toMatchObject({
       host: 'replacement-host',
     });
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('does not take ownership of an unmarked listener when auto-start is enabled', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     mockLinuxLeaseProcess();
     const manager = new OpenCodeProcess(4096, true, '/usr/bin/opencode', false, leasePath);
@@ -5623,13 +5377,12 @@ describe('OpenCodeProcess server ownership leases', () => {
 
     expect(manager.managedProcess).toBe(false);
     await expect(readFile(leasePath, 'utf-8')).rejects.toMatchObject({ code: 'ENOENT' });
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('recovers a legacy marked server on macOS from its inherited environment', async () => {
     Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
-    const configDirectory = await mkdtemp(join(tmpdir(), 'varro-opencode-config-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
+    const configDirectory = await temporaryDirectory('varro-opencode-config-');
     const leasePath = join(directory, 'lease.json');
     const configPath = join(configDirectory, 'opencode.json');
     const pid = MOCK_WINDOWS_PID;
@@ -5641,28 +5394,15 @@ describe('OpenCodeProcess server ownership leases', () => {
         'utf-8'
       ),
     ]);
-    spawnMock.mockImplementation((command: string, args: string[]) => {
-      const result = fakeChild({ kill: vi.fn() });
-      queueMicrotask(() => {
-        if (command === 'lsof' && args.some((arg) => arg.includes('-tiTCP:4096'))) {
-          result.stdout.emit('data', Buffer.from(`${pid}\n`));
-        } else if (command === 'lsof') {
-          result.stdout.emit('data', Buffer.from(`p${pid}\nftxt\nn/usr/bin/opencode\n`));
-        } else if (command === 'ps' && args.includes('lstart=')) {
-          result.stdout.emit('data', Buffer.from('Fri Jul 10 12:00:00 2026\n'));
-        } else if (command === 'ps' && args.includes('comm=')) {
-          result.stdout.emit('data', Buffer.from('/usr/bin/opencode\n'));
-        } else if (command === 'ps' && args.includes('command=')) {
-          result.stdout.emit(
-            'data',
-            Buffer.from(
-              `/usr/bin/opencode serve --port 4096 OPENCODE_CONFIG=${configPath} VARRO_SERVER_OWNER=legacy-owner\n`
-            )
-          );
-        }
-        result.emit('close', 0);
-      });
-      return result;
+    answerCommands((command, args) => {
+      if (command === 'lsof' && args.some((arg) => arg.includes('-tiTCP:4096'))) return `${pid}\n`;
+      if (command === 'lsof') return `p${pid}\nftxt\nn/usr/bin/opencode\n`;
+      if (command !== 'ps') return undefined;
+      if (args.includes('lstart=')) return 'Fri Jul 10 12:00:00 2026\n';
+      if (args.includes('comm=')) return '/usr/bin/opencode\n';
+      if (args.includes('command='))
+        return `/usr/bin/opencode serve --port 4096 OPENCODE_CONFIG=${configPath} VARRO_SERVER_OWNER=legacy-owner\n`;
+      return undefined;
     });
     const manager = new OpenCodeProcess(4096, true, '/usr/bin/opencode', false, leasePath);
 
@@ -5674,16 +5414,12 @@ describe('OpenCodeProcess server ownership leases', () => {
       owner: 'legacy-owner',
       configPath,
     });
-    await Promise.all([
-      rm(directory, { recursive: true, force: true }),
-      rm(configDirectory, { recursive: true, force: true }),
-    ]);
   });
 
   it('recovers an identity-marked server on Windows without environment inspection', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
-    const configDirectory = await mkdtemp(join(tmpdir(), 'varro-opencode-config-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
+    const configDirectory = await temporaryDirectory('varro-opencode-config-');
     const leasePath = join(directory, 'lease.json');
     const configPath = join(configDirectory, 'opencode.json');
     const pid = MOCK_WINDOWS_PID;
@@ -5702,29 +5438,11 @@ describe('OpenCodeProcess server ownership leases', () => {
         'utf-8'
       ),
     ]);
-    spawnMock.mockImplementation((command: string, args: string[]) => {
-      const result = fakeChild({ kill: vi.fn() });
-      queueMicrotask(() => {
-        const script = args.at(-1) || '';
-        if (command === 'netstat.exe') {
-          result.stdout.emit(
-            'data',
-            Buffer.from(`TCP 127.0.0.1:4096 0.0.0.0:0 LISTENING ${pid}\n`)
-          );
-        } else if (command === 'powershell.exe' && script.includes('VARRO_EXECUTABLE=')) {
-          result.stdout.emit(
-            'data',
-            Buffer.from('VARRO_EXECUTABLE=C:\\OpenCode\\opencode.exe\nVARRO_BIRTH=123456\n')
-          );
-        } else if (command === 'powershell.exe' && script.includes('ExecutablePath')) {
-          result.stdout.emit('data', Buffer.from('C:\\OpenCode\\opencode.exe\n'));
-        } else if (command === 'powershell.exe' && script.includes('CreationDate')) {
-          result.stdout.emit('data', Buffer.from('123456\n'));
-        }
-        result.emit('close', 0);
-      });
-      return result;
-    });
+    answerCommands((command, args) =>
+      command === 'netstat.exe'
+        ? `TCP 127.0.0.1:4096 0.0.0.0:0 LISTENING ${pid}\n`
+        : windowsCimIdentity(command, args)
+    );
     const manager = new OpenCodeProcess(4096, true, 'C:\\OpenCode\\opencode.exe', false, leasePath);
 
     await expect(manager.takeOwnershipOfExistingServer()).resolves.toBe(true);
@@ -5735,15 +5453,11 @@ describe('OpenCodeProcess server ownership leases', () => {
       owner: 'windows-owner',
       configPath,
     });
-    await Promise.all([
-      rm(directory, { recursive: true, force: true }),
-      rm(configDirectory, { recursive: true, force: true }),
-    ]);
   });
 
   it('does not take ownership of an existing server when auto-start is disabled', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     mockLinuxLeaseProcess({ parentPid: 42 });
     const manager = new OpenCodeProcess(4096, false, '/usr/bin/opencode', false, leasePath);
@@ -5751,27 +5465,17 @@ describe('OpenCodeProcess server ownership leases', () => {
     await expect(manager.takeOwnershipOfExistingServer()).resolves.toBe(false);
     expect(manager.managedProcess).toBe(false);
     await expect(readFile(leasePath, 'utf-8')).rejects.toMatchObject({ code: 'ENOENT' });
-
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('falls back to ss when lsof is unavailable on Linux', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
     await writeFile(
       leasePath,
-      JSON.stringify({
-        version: 1,
-        pid: MOCK_LINUX_PID,
-        port: 4096,
-        executable: '/usr/bin/opencode',
-        birthIdentity: 'linux:Fri Jul 10 12:00:00 2026',
-        owner: 'fallback-nonce',
-        host: 'old-host',
-        state: 'relinquished',
-        createdAt: Date.now(),
-      }),
+      JSON.stringify(
+        linuxLease({ owner: 'fallback-nonce', host: 'old-host', state: 'relinquished' })
+      ),
       'utf-8'
     );
     mockLinuxLeaseProcess({ lsofMissing: true });
@@ -5779,15 +5483,13 @@ describe('OpenCodeProcess server ownership leases', () => {
 
     await expect(manager.recoverManagedServerOwnership()).resolves.toBe(true);
     expect(spawnMock).toHaveBeenCalledWith('ss', ['-ltnp'], expect.anything());
-
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('rejects a recovered config path outside a direct managed tmp directory', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
-    const victimDirectory = await mkdtemp(join(tmpdir(), 'varro-malicious-config-'));
+    const victimDirectory = await temporaryDirectory('varro-malicious-config-');
     const victimConfig = join(victimDirectory, 'opencode.json');
     await writeFile(victimConfig, '{"keep":true}', 'utf-8');
     await writeFile(
@@ -5797,18 +5499,14 @@ describe('OpenCodeProcess server ownership leases', () => {
     );
     await writeFile(
       leasePath,
-      JSON.stringify({
-        version: 1,
-        pid: MOCK_LINUX_PID,
-        port: 4096,
-        executable: '/usr/bin/opencode',
-        birthIdentity: 'linux:Fri Jul 10 12:00:00 2026',
-        owner: 'malicious-path-nonce',
-        host: 'old-host',
-        state: 'relinquished',
-        createdAt: Date.now(),
-        configPath: victimConfig,
-      }),
+      JSON.stringify(
+        linuxLease({
+          owner: 'malicious-path-nonce',
+          host: 'old-host',
+          state: 'relinquished',
+          configPath: victimConfig,
+        })
+      ),
       'utf-8'
     );
     mockLinuxLeaseProcess();
@@ -5833,8 +5531,8 @@ describe('OpenCodeProcess server ownership leases', () => {
     'recovers a Varro server with missing runtime config and %s',
     async (scenario) => {
       Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-      const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
-      const configDirectory = await mkdtemp(join(tmpdir(), 'varro-opencode-config-'));
+      const directory = await temporaryDirectory('varro-server-lease-test-');
+      const configDirectory = await temporaryDirectory('varro-opencode-config-');
       const leasePath = join(directory, 'lease.json');
       const configPath = join(configDirectory, 'opencode.json');
       const lease: ManagedServerOwnershipLease = {
@@ -5896,8 +5594,8 @@ describe('OpenCodeProcess config ownership', () => {
     'unsafe-path',
     'unreadable',
   ])('inspects recorded runtime config before recovery: %s', async (scenario, context) => {
-    const root = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
-    const configDirectory = await mkdtemp(join(tmpdir(), 'varro-opencode-config-'));
+    const root = await temporaryDirectory('varro-server-lease-test-');
+    const configDirectory = await temporaryDirectory('varro-opencode-config-');
     const manager = new OpenCodeProcess(4096, true, 'opencode', false, join(root, 'lease.json'));
     const state = manager as unknown as {
       hostOwner: string;
@@ -5979,26 +5677,21 @@ describe('OpenCodeProcess config ownership', () => {
       // The lease and identity mocks below model a Linux process. On Windows hosts the
       // native identity path would ignore those mocks and reject the fixture PID.
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
-      const configDirectory = await mkdtemp(join(tmpdir(), 'varro-opencode-config-'));
+      const root = await temporaryDirectory('varro-server-lease-test-');
+      const configDirectory = await temporaryDirectory('varro-opencode-config-');
       const leasePath = join(root, 'lease.json');
       const manager = new OpenCodeProcess(4096, true, 'opencode', false, leasePath);
       const state = manager as unknown as {
         hostOwner: string;
         ownershipLeaseCandidate: ManagedServerOwnershipLease;
       };
-      const lease: ManagedServerOwnershipLease = {
-        version: 1,
-        pid: MOCK_LINUX_PID,
-        port: 4096,
-        executable: '/usr/bin/opencode',
+      const lease: ManagedServerOwnershipLease = linuxLease({
         birthIdentity: 'fixture:1',
         owner: 'missing-config-owner',
         host: state.hostOwner,
         state: 'active',
-        createdAt: Date.now(),
         configPath: join(configDirectory, 'opencode.json'),
-      };
+      });
       state.ownershipLeaseCandidate = lease;
       const originalLease = JSON.stringify(lease);
       await writeFile(leasePath, originalLease);
@@ -6061,7 +5754,7 @@ describe('OpenCodeProcess config ownership', () => {
   ])(
     'reconciles the search fallback on config refresh without changing other settings: %s',
     async (scenario) => {
-      const root = await mkdtemp(join(tmpdir(), 'varro-search-refresh-'));
+      const root = await temporaryDirectory('varro-search-refresh-');
       process.env.XDG_CONFIG_HOME = join(root, 'config');
       const manager = new OpenCodeProcess(4096, true, 'opencode');
       await manager.syncInjectedConfigFile();
@@ -6122,7 +5815,6 @@ describe('OpenCodeProcess config ownership', () => {
         else expect(result).toBe(original);
       } finally {
         await manager.cleanupPreparedInjectedConfigFile();
-        await rm(root, { recursive: true, force: true });
       }
     }
   );
@@ -6130,21 +5822,15 @@ describe('OpenCodeProcess config ownership', () => {
   it.each(['2.0.5', '2.2.7', '1.19.5', 'unknown'])(
     'defaults web search to random only for managed V2 configuration: %s',
     async (version) => {
-      const root = await mkdtemp(join(tmpdir(), 'varro-search-version-'));
+      const root = await temporaryDirectory('varro-search-version-');
       process.env.XDG_CONFIG_HOME = root;
       const manager = new OpenCodeProcess(4096, true, 'opencode');
       manager.rememberInstalledCliVersion(version);
-      try {
-        const config = JSON.parse(await manager.serializeInjectedConfig());
-        expect(config.websearch).toEqual(
-          version.startsWith('2.') ? { provider: 'random' } : undefined
-        );
-        expect(hasStoredWebSearchPreference).toHaveBeenCalledTimes(
-          version.startsWith('2.') ? 1 : 0
-        );
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      const config = JSON.parse(await manager.serializeInjectedConfig());
+      expect(config.websearch).toEqual(
+        version.startsWith('2.') ? { provider: 'random' } : undefined
+      );
+      expect(hasStoredWebSearchPreference).toHaveBeenCalledTimes(version.startsWith('2.') ? 1 : 0);
     }
   );
 
@@ -6155,18 +5841,14 @@ describe('OpenCodeProcess config ownership', () => {
     '{"websearch":{"provider":"random"}}',
     '{broken',
   ])('preserves inherited web search configuration: %s', async (content) => {
-    const root = await mkdtemp(join(tmpdir(), 'varro-search-inherited-'));
+    const root = await temporaryDirectory('varro-search-inherited-');
     process.env.XDG_CONFIG_HOME = root;
     process.env.OPENCODE_CONFIG_CONTENT = content;
     const manager = new OpenCodeProcess(4096, true, 'opencode');
     manager.rememberInstalledCliVersion('2.2.7');
-    try {
-      const config = JSON.parse(await manager.serializeInjectedConfig());
-      expect(config.websearch).toEqual(content === '{}' ? { provider: 'random' } : undefined);
-      expect(process.env.OPENCODE_CONFIG_CONTENT).toBe(content);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    const config = JSON.parse(await manager.serializeInjectedConfig());
+    expect(config.websearch).toEqual(content === '{}' ? { provider: 'random' } : undefined);
+    expect(process.env.OPENCODE_CONFIG_CONTENT).toBe(content);
   });
 
   it.each([
@@ -6177,7 +5859,7 @@ describe('OpenCodeProcess config ownership', () => {
   ])(
     'preserves ancestor %s search settings above the Git root and rechecks on regeneration',
     async (filename) => {
-      const root = await mkdtemp(join(tmpdir(), 'varro-search-ancestor-'));
+      const root = await temporaryDirectory('varro-search-ancestor-');
       process.env.XDG_CONFIG_HOME = join(root, 'config');
       const workspace = join(root, 'parent/project');
       const path = join(root, 'parent', filename);
@@ -6186,28 +5868,24 @@ describe('OpenCodeProcess config ownership', () => {
       vscodeMock.workspace.workspaceFolders = [{ uri: { fsPath: workspace } }];
       const manager = new OpenCodeProcess(4096, true, 'opencode');
       manager.rememberInstalledCliVersion('2.2.7');
-      try {
-        expect(JSON.parse(await manager.serializeInjectedConfig()).websearch).toEqual({
-          provider: 'random',
-        });
-        const content = '{ // user preference\n "websearch": false, }';
-        await writeFile(path, content);
-        expect(JSON.parse(await manager.serializeInjectedConfig()).websearch).toBeUndefined();
-        expect(await readFile(path, 'utf-8')).toBe(content);
-        await rm(path);
-        expect(JSON.parse(await manager.serializeInjectedConfig()).websearch).toEqual({
-          provider: 'random',
-        });
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      expect(JSON.parse(await manager.serializeInjectedConfig()).websearch).toEqual({
+        provider: 'random',
+      });
+      const content = '{ // user preference\n "websearch": false, }';
+      await writeFile(path, content);
+      expect(JSON.parse(await manager.serializeInjectedConfig()).websearch).toBeUndefined();
+      expect(await readFile(path, 'utf-8')).toBe(content);
+      await rm(path);
+      expect(JSON.parse(await manager.serializeInjectedConfig()).websearch).toEqual({
+        provider: 'random',
+      });
     }
   );
 
   it.each(['opencode.json', 'opencode.jsonc'])(
     'preserves global %s search settings without changing the file',
     async (filename) => {
-      const root = await mkdtemp(join(tmpdir(), 'varro-search-global-'));
+      const root = await temporaryDirectory('varro-search-global-');
       process.env.XDG_CONFIG_HOME = root;
       const path = join(root, 'opencode', filename);
       await mkdir(dirname(path));
@@ -6215,34 +5893,26 @@ describe('OpenCodeProcess config ownership', () => {
       await writeFile(path, content);
       const manager = new OpenCodeProcess(4096, true, 'opencode');
       manager.rememberInstalledCliVersion('2.2.7');
-      try {
-        expect(JSON.parse(await manager.serializeInjectedConfig()).websearch).toBeUndefined();
-        expect(hasStoredWebSearchPreference).not.toHaveBeenCalled();
-        expect(await readFile(path, 'utf-8')).toBe(content);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      expect(JSON.parse(await manager.serializeInjectedConfig()).websearch).toBeUndefined();
+      expect(hasStoredWebSearchPreference).not.toHaveBeenCalled();
+      expect(await readFile(path, 'utf-8')).toBe(content);
     }
   );
 
   it.each(['saved', 'unreadable'])(
     'does not replace a %s stored web search preference',
     async (scenario) => {
-      const root = await mkdtemp(join(tmpdir(), 'varro-search-stored-'));
+      const root = await temporaryDirectory('varro-search-stored-');
       process.env.XDG_CONFIG_HOME = root;
       if (scenario === 'saved') vi.mocked(hasStoredWebSearchPreference).mockResolvedValue(true);
       else vi.mocked(hasStoredWebSearchPreference).mockRejectedValue(new Error('unavailable'));
       const manager = new OpenCodeProcess(4096, true, 'opencode');
       manager.rememberInstalledCliVersion('2.2.7');
-      try {
-        expect(JSON.parse(await manager.serializeInjectedConfig()).websearch).toBeUndefined();
-        if (scenario === 'unreadable')
-          expect(loggerMock.warn).toHaveBeenCalledWith(
-            expect.stringContaining('saved preference could not be inspected')
-          );
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      expect(JSON.parse(await manager.serializeInjectedConfig()).websearch).toBeUndefined();
+      if (scenario === 'unreadable')
+        expect(loggerMock.warn).toHaveBeenCalledWith(
+          expect.stringContaining('saved preference could not be inspected')
+        );
     }
   );
 
@@ -6278,7 +5948,7 @@ describe('OpenCodeProcess config ownership', () => {
   it.each(['missing', 'caller-config', 'native-ask', 'legacy-ask', 'malformed'])(
     'preserves caller configuration during runtime Ask recovery: %s',
     async (scenario) => {
-      const root = await mkdtemp(join(tmpdir(), 'varro-ask-recovery-'));
+      const root = await temporaryDirectory('varro-ask-recovery-');
       process.env.XDG_CONFIG_HOME = root;
       if (scenario === 'caller-config') process.env.OPENCODE_CONFIG = '/fixture/opencode.json';
       if (scenario === 'native-ask')
@@ -6287,11 +5957,7 @@ describe('OpenCodeProcess config ownership', () => {
         process.env.OPENCODE_CONFIG_CONTENT = '{"agent":{"ask":{"mode":"subagent"}}}';
       if (scenario === 'malformed') process.env.OPENCODE_CONFIG_CONTENT = '{broken';
       const manager = new OpenCodeProcess(4096, true, 'opencode');
-      try {
-        await expect(manager.shouldRestoreRuntimeAskAgent()).resolves.toBe(scenario === 'missing');
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      await expect(manager.shouldRestoreRuntimeAskAgent()).resolves.toBe(scenario === 'missing');
     }
   );
 
@@ -6301,18 +5967,14 @@ describe('OpenCodeProcess config ownership', () => {
   ])(
     'uses the running $running version instead of installed $installed for runtime rewrites',
     async ({ installed, running, expected }) => {
-      const root = await mkdtemp(join(tmpdir(), 'varro-stream-live-version-'));
+      const root = await temporaryDirectory('varro-stream-live-version-');
       process.env.XDG_CONFIG_HOME = root;
       const manager = new OpenCodeProcess(4096, true, 'opencode');
       manager.rememberInstalledCliVersion(installed);
       manager.rememberRunningServerVersion(running);
-      try {
-        expect(asRecord(JSON.parse(await manager.serializeInjectedConfig()))?.providers).toEqual(
-          expected ? { openai: { settings: { chunkTimeout: 300000 } } } : undefined
-        );
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      expect(asRecord(JSON.parse(await manager.serializeInjectedConfig()))?.providers).toEqual(
+        expected ? { openai: { settings: { chunkTimeout: 300000 } } } : undefined
+      );
     }
   );
 
@@ -6327,7 +5989,7 @@ describe('OpenCodeProcess config ownership', () => {
     'untrusted-owner',
     'old-version',
   ])('reconciles an owned reused timeout policy safely: %s', async (scenario) => {
-    const root = await mkdtemp(join(tmpdir(), 'varro-stream-reused-'));
+    const root = await temporaryDirectory('varro-stream-reused-');
     process.env.XDG_CONFIG_HOME = root;
     const manager = new OpenCodeProcess(4096, true, 'opencode', false, join(root, 'lease.json'));
     await manager.syncInjectedConfigFile();
@@ -6390,7 +6052,6 @@ describe('OpenCodeProcess config ownership', () => {
       else expect(result).toBe(original);
     } finally {
       await manager.cleanupPreparedInjectedConfigFile();
-      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -6418,25 +6079,21 @@ describe('OpenCodeProcess config ownership', () => {
     },
     { name: 'malformed config', content: '{broken', expected: false },
   ])('bounds managed V2 OpenAI silence while preserving $name', async ({ content, expected }) => {
-    const configHome = await mkdtemp(join(tmpdir(), 'varro-stream-timeout-'));
+    const configHome = await temporaryDirectory('varro-stream-timeout-');
     process.env.XDG_CONFIG_HOME = configHome;
     process.env.OPENCODE_CONFIG_CONTENT = content;
     const manager = new OpenCodeProcess(4096, true, 'opencode');
     manager.rememberInstalledCliVersion('2.0.20');
-    try {
-      const config = asRecord(JSON.parse(await manager.serializeInjectedConfig()));
-      expect(config?.providers).toEqual(
-        expected ? { openai: { settings: { chunkTimeout: 300000 } } } : undefined
-      );
-    } finally {
-      await rm(configHome, { recursive: true, force: true });
-    }
+    const config = asRecord(JSON.parse(await manager.serializeInjectedConfig()));
+    expect(config?.providers).toEqual(
+      expected ? { openai: { settings: { chunkTimeout: 300000 } } } : undefined
+    );
   });
 
   it.each(['opencode.jsonc', '.opencode/opencode.jsonc'])(
     'preserves an ancestor %s OpenAI timeout without modifying its config',
     async (filename) => {
-      const root = await mkdtemp(join(tmpdir(), 'varro-stream-ancestor-'));
+      const root = await temporaryDirectory('varro-stream-ancestor-');
       process.env.XDG_CONFIG_HOME = join(root, 'config');
       const workspace = join(root, 'parent/project');
       const configPath = join(root, 'parent', filename);
@@ -6449,31 +6106,23 @@ describe('OpenCodeProcess config ownership', () => {
       vscodeMock.workspace.workspaceFolders = [{ uri: { fsPath: workspace } }];
       const manager = new OpenCodeProcess(4096, true, 'opencode');
       manager.rememberInstalledCliVersion('2.0.20');
-      try {
-        expect(
-          asRecord(JSON.parse(await manager.serializeInjectedConfig()))?.providers
-        ).toBeUndefined();
-        expect(await readFile(configPath, 'utf-8')).toBe(content);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      expect(
+        asRecord(JSON.parse(await manager.serializeInjectedConfig()))?.providers
+      ).toBeUndefined();
+      expect(await readFile(configPath, 'utf-8')).toBe(content);
     }
   );
 
   it.each(['1.18.33', '2.0.5', '2.0.19'])(
     'does not inject unverified stream settings for OpenCode %s',
     async (version) => {
-      const root = await mkdtemp(join(tmpdir(), 'varro-stream-version-'));
+      const root = await temporaryDirectory('varro-stream-version-');
       process.env.XDG_CONFIG_HOME = root;
       const manager = new OpenCodeProcess(4096, true, 'opencode');
       manager.rememberInstalledCliVersion(version);
-      try {
-        expect(
-          asRecord(JSON.parse(await manager.serializeInjectedConfig()))?.providers
-        ).toBeUndefined();
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      expect(
+        asRecord(JSON.parse(await manager.serializeInjectedConfig()))?.providers
+      ).toBeUndefined();
     }
   );
 
@@ -6486,7 +6135,7 @@ describe('OpenCodeProcess config ownership', () => {
   });
 
   it('automatically injects the Ask agent only into the temporary runtime config', async () => {
-    const configHome = await mkdtemp(join(tmpdir(), 'varro-empty-config-'));
+    const configHome = await temporaryDirectory('varro-empty-config-');
     process.env.XDG_CONFIG_HOME = configHome;
     const manager = new OpenCodeProcess(4096, true, 'opencode');
 
@@ -6505,7 +6154,6 @@ describe('OpenCodeProcess config ownership', () => {
         grep: 'allow',
       },
     });
-    await rm(configHome, { recursive: true, force: true });
   });
 
   it.each(['agent', 'agents'])(
@@ -6523,7 +6171,7 @@ describe('OpenCodeProcess config ownership', () => {
   );
 
   it('prefers an Ask agent from an ancestor project OpenCode config', async () => {
-    const project = await mkdtemp(join(tmpdir(), 'varro-project-config-'));
+    const project = await temporaryDirectory('varro-project-config-');
     const workspace = join(project, 'packages', 'app');
     await mkdir(workspace, { recursive: true });
     await mkdir(join(project, '.git'));
@@ -6532,7 +6180,7 @@ describe('OpenCodeProcess config ownership', () => {
       '{ "agent": { "ask": { "description": "Project agent" } } }',
       'utf-8'
     );
-    const configHome = await mkdtemp(join(tmpdir(), 'varro-empty-config-'));
+    const configHome = await temporaryDirectory('varro-empty-config-');
     process.env.XDG_CONFIG_HOME = configHome;
     vscodeMock.workspace.workspaceFolders = [{ uri: { fsPath: workspace } }];
     const manager = new OpenCodeProcess(4096, true, 'opencode');
@@ -6548,7 +6196,7 @@ describe('OpenCodeProcess config ownership', () => {
   });
 
   it('checks nearer JSONC configs before JSON and ancestor configs', async () => {
-    const project = await mkdtemp(join(tmpdir(), 'varro-project-config-'));
+    const project = await temporaryDirectory('varro-project-config-');
     const workspace = join(project, 'packages', 'app');
     await mkdir(workspace, { recursive: true });
     await mkdir(join(project, '.git'));
@@ -6561,7 +6209,7 @@ describe('OpenCodeProcess config ownership', () => {
       mkdir(join(workspace, 'opencode.json')),
       mkdir(join(project, 'opencode.jsonc')),
     ]);
-    const configHome = await mkdtemp(join(tmpdir(), 'varro-empty-config-'));
+    const configHome = await temporaryDirectory('varro-empty-config-');
     process.env.XDG_CONFIG_HOME = configHome;
     vscodeMock.workspace.workspaceFolders = [{ uri: { fsPath: workspace } }];
     const manager = new OpenCodeProcess(4096, true, 'opencode');
@@ -6578,7 +6226,7 @@ describe('OpenCodeProcess config ownership', () => {
   });
 
   it('does not discover project configs above the git boundary', async () => {
-    const parent = await mkdtemp(join(tmpdir(), 'varro-project-config-'));
+    const parent = await temporaryDirectory('varro-project-config-');
     const project = join(parent, 'repo');
     const workspace = join(project, 'packages', 'app');
     await mkdir(workspace, { recursive: true });
@@ -6588,7 +6236,7 @@ describe('OpenCodeProcess config ownership', () => {
       '{ "agent": { "ask": { "description": "Outer agent" } } }',
       'utf-8'
     );
-    const configHome = await mkdtemp(join(tmpdir(), 'varro-empty-config-'));
+    const configHome = await temporaryDirectory('varro-empty-config-');
     process.env.XDG_CONFIG_HOME = configHome;
     vscodeMock.workspace.workspaceFolders = [{ uri: { fsPath: workspace } }];
     const manager = new OpenCodeProcess(4096, true, 'opencode');
@@ -6638,7 +6286,7 @@ describe('OpenCodeProcess config ownership', () => {
   });
 
   it('leaves inline and project continuation overrides for OpenCode to apply after defaults', async () => {
-    const project = await mkdtemp(join(tmpdir(), 'varro-project-config-'));
+    const project = await temporaryDirectory('varro-project-config-');
     const projectConfig = join(project, 'opencode.json');
     const override = JSON.stringify({ experimental: { continue_loop_on_deny: false } });
     await writeFile(projectConfig, override, 'utf-8');
@@ -6657,13 +6305,12 @@ describe('OpenCodeProcess config ownership', () => {
       expect(await readFile(projectConfig, 'utf-8')).toBe(override);
     } finally {
       await manager.cleanupPreparedInjectedConfigFile();
-      await rm(project, { recursive: true, force: true });
     }
   });
 
   it('binds exit cleanup to the config owned by that process', async () => {
-    const first = fakeChild({ pid: 101, kill: vi.fn(), exitCode: null, signalCode: null });
-    const second = fakeChild({ pid: 102, kill: vi.fn(), exitCode: null, signalCode: null });
+    const first = runningChild(101);
+    const second = runningChild(102);
     spawnMock.mockReturnValueOnce(first).mockReturnValueOnce(second);
     const manager = new OpenCodeProcess(4096, true, 'opencode', false);
     const callbacks = {
@@ -6702,12 +6349,7 @@ describe('OpenCodeProcess config ownership', () => {
   });
 
   it('refuses to overwrite a live tracked child', () => {
-    const child = fakeChild({
-      pid: 101,
-      kill: vi.fn(),
-      exitCode: null as number | null,
-      signalCode: null as NodeJS.Signals | null,
-    });
+    const child = runningChild(101);
     spawnMock.mockReturnValue(child);
     const manager = new OpenCodeProcess(4096, true, 'opencode');
     const callbacks = {
@@ -6735,7 +6377,7 @@ describe('OpenCodeProcess config ownership', () => {
 
   it('passes a special-character Windows shim path directly to cross-spawn', () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    const child = fakeChild({ pid: 101, kill: vi.fn(), exitCode: null, signalCode: null });
+    const child = runningChild(101);
     spawnMock.mockReturnValue(child);
     const command = 'C:\\Tools & More (x86)\\open^code%20!.cmd';
     const manager = new OpenCodeProcess(4096, true, command);
@@ -6818,12 +6460,7 @@ describe('OpenCodeProcess config ownership', () => {
   it('taskkills a timed-out Windows CLI shim process tree', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     vi.useFakeTimers();
-    const child = fakeChild({
-      pid: MOCK_WINDOWS_PID,
-      kill: vi.fn(),
-      exitCode: null,
-      signalCode: null,
-    });
+    const child = runningChild(MOCK_WINDOWS_PID);
     spawnMock.mockImplementation((command: string) => {
       if (command === 'C:\\OpenCode\\opencode.cmd') return child;
       const result = fakeChild({ kill: vi.fn(), exitCode: null, signalCode: null });
@@ -6846,12 +6483,7 @@ describe('OpenCodeProcess config ownership', () => {
   });
 
   it('preserves a child-owned config when disconnect leaves the child alive', async () => {
-    const child = fakeChild({
-      pid: MOCK_WINDOWS_PID,
-      kill: vi.fn(),
-      exitCode: null,
-      signalCode: null,
-    });
+    const child = runningChild(MOCK_WINDOWS_PID);
     spawnMock.mockReturnValueOnce(child);
     const manager = new OpenCodeProcess(4096, true, 'opencode', false);
     await manager.syncInjectedConfigFile();
@@ -6871,12 +6503,7 @@ describe('OpenCodeProcess config ownership', () => {
   });
 
   it('cleans a disconnected child-owned config when that child exits', async () => {
-    const child = fakeChild({
-      pid: MOCK_WINDOWS_PID + 1,
-      kill: vi.fn(),
-      exitCode: null,
-      signalCode: null,
-    });
+    const child = runningChild(MOCK_WINDOWS_PID + 1);
     spawnMock.mockReturnValueOnce(child);
     const manager = new OpenCodeProcess(4096, true, 'opencode', false);
     await manager.syncInjectedConfigFile();
@@ -6907,7 +6534,7 @@ describe('OpenCodeProcess config ownership', () => {
   });
 
   it('cleans prepared config when attaching to an existing server', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
     const manager = new OpenCodeProcess(
       4096,
       false,
@@ -6924,13 +6551,12 @@ describe('OpenCodeProcess config ownership', () => {
     await manager.prepareForHealthyExistingServer();
 
     await expect(stat(configPath)).rejects.toThrow();
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('takes ownership when attaching to a marked OpenCode server', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-server-lease-test-'));
-    const configDirectory = await mkdtemp(join(tmpdir(), 'varro-opencode-config-'));
+    const directory = await temporaryDirectory('varro-server-lease-test-');
+    const configDirectory = await temporaryDirectory('varro-opencode-config-');
     const leasePath = join(directory, 'lease.json');
     const configPath = join(configDirectory, 'opencode.json');
     await Promise.all([
@@ -6964,11 +6590,6 @@ describe('OpenCodeProcess config ownership', () => {
       state: 'active',
     });
     await expect(stat(configPath)).resolves.toBeDefined();
-
-    await Promise.all([
-      rm(directory, { recursive: true, force: true }),
-      rm(configDirectory, { recursive: true, force: true }),
-    ]);
   });
 
   it('cleans prepared config when spawn throws before returning a child', async () => {
@@ -7014,7 +6635,7 @@ describe('OpenCodeProcess config ownership', () => {
   });
 
   it('does not recursively delete through a managed-prefix directory symlink', async () => {
-    const victimDirectory = await mkdtemp(join(tmpdir(), 'varro-config-victim-'));
+    const victimDirectory = await temporaryDirectory('varro-config-victim-');
     const victimConfig = join(victimDirectory, 'opencode.json');
     const linkedDirectory = join(
       tmpdir(),
@@ -7036,13 +6657,12 @@ describe('OpenCodeProcess config ownership', () => {
 
     await expect(readFile(victimConfig, 'utf-8')).resolves.toBe('{"keep":true}');
     await rm(linkedDirectory, { force: true });
-    await rm(victimDirectory, { recursive: true, force: true });
   });
 
   it('sweeps only stale temporary config directories', async () => {
-    const stale = await mkdtemp(join(tmpdir(), 'varro-opencode-config-'));
-    const live = await mkdtemp(join(tmpdir(), 'varro-opencode-config-'));
-    const fresh = await mkdtemp(join(tmpdir(), 'varro-opencode-config-'));
+    const stale = await temporaryDirectory('varro-opencode-config-');
+    const live = await temporaryDirectory('varro-opencode-config-');
+    const fresh = await temporaryDirectory('varro-opencode-config-');
     await writeFile(join(stale, 'owner.json'), JSON.stringify({ pid: 999_999 }), 'utf-8');
     await writeFile(join(live, 'owner.json'), JSON.stringify({ pid: process.pid }), 'utf-8');
     const old = new Date(Date.now() - 8 * 24 * 60 * 60_000);
@@ -7058,7 +6678,7 @@ describe('OpenCodeProcess config ownership', () => {
     await expect(stat(stale)).rejects.toThrow();
     await expect(stat(live)).resolves.toBeTruthy();
     await expect(stat(fresh)).resolves.toBeTruthy();
-    const skipped = await mkdtemp(join(tmpdir(), 'varro-opencode-config-'));
+    const skipped = await temporaryDirectory('varro-opencode-config-');
     await writeFile(join(skipped, 'owner.json'), JSON.stringify({ pid: 999_999 }), 'utf-8');
     await utimes(skipped, old, old);
     await sweepStaleInjectedConfigDirectories(sweepTime + 1);
@@ -7091,7 +6711,7 @@ describe('OpenCodeProcess install resolution', () => {
     'verifies shadowed CLI candidates with $configured, $laterVersion, $brokenWrapper',
     async ({ configured, laterVersion, brokenWrapper }) => {
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-      const root = await mkdtemp(join(tmpdir(), 'varro-shadowed-cli-'));
+      const root = await temporaryDirectory('varro-shadowed-cli-');
       const early = join(root, 'early');
       const later = join(root, 'later');
       await mkdir(early);
@@ -7118,19 +6738,15 @@ describe('OpenCodeProcess install resolution', () => {
         });
         return child;
       });
-      try {
-        expect(manager.resolveCommand()).toBe(wrapper);
-        const useLater = !configured && laterVersion.startsWith('2.');
-        await expect(manager.readInstalledCliVersion()).resolves.toBe(
-          useLater ? laterVersion : '1.18.34'
-        );
-        expect(manager.resolveCommand()).toBe(useLater ? installed : wrapper);
-        expect(spawnMock).toHaveBeenCalledTimes(configured ? 1 : 2);
-        await manager.readInstalledCliVersion();
-        expect(spawnMock).toHaveBeenCalledTimes(configured ? 1 : 2);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      expect(manager.resolveCommand()).toBe(wrapper);
+      const useLater = !configured && laterVersion.startsWith('2.');
+      await expect(manager.readInstalledCliVersion()).resolves.toBe(
+        useLater ? laterVersion : '1.18.34'
+      );
+      expect(manager.resolveCommand()).toBe(useLater ? installed : wrapper);
+      expect(spawnMock).toHaveBeenCalledTimes(configured ? 1 : 2);
+      await manager.readInstalledCliVersion();
+      expect(spawnMock).toHaveBeenCalledTimes(configured ? 1 : 2);
     }
   );
 
@@ -7141,7 +6757,7 @@ describe('OpenCodeProcess install resolution', () => {
     { name: 'unmanaged server', configured: false, active: false, managed: false },
   ])('checks a newly installed v2 CLI for $name', async ({ configured, active, managed }) => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-opencode-discovery-'));
+    const directory = await temporaryDirectory('varro-opencode-discovery-');
     const v1 = join(directory, 'opencode');
     const v2 = join(directory, 'opencode2');
     await writeFile(v1, '');
@@ -7170,31 +6786,27 @@ describe('OpenCodeProcess install resolution', () => {
       restartServerForCliUpdate,
     };
     manager.managedProcess = managed;
-    try {
-      await expect(manager.readInstalledCliVersion()).resolves.toBe('1.18.26');
-      expect(manager.resolveCommand()).toBe(v1);
-      await writeFile(v2, '');
+    await expect(manager.readInstalledCliVersion()).resolves.toBe('1.18.26');
+    expect(manager.resolveCommand()).toBe(v1);
+    await writeFile(v2, '');
 
-      // Routine reads retain the short-lived version cache.
-      await expect(manager.readInstalledCliVersion()).resolves.toBe('1.18.26');
-      expect(spawnMock).toHaveBeenCalledOnce();
-      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60_000);
+    // Routine reads retain the short-lived version cache.
+    await expect(manager.readInstalledCliVersion()).resolves.toBe('1.18.26');
+    expect(spawnMock).toHaveBeenCalledOnce();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60_000);
+    await manager.runMaintenanceTick(callbacks);
+
+    expect(manager.resolveCommand()).toBe(configured ? v1 : v2);
+    if (!configured) expect(callbacks.maybeSuggestCliUpdate).not.toHaveBeenCalled();
+    if (!configured && managed && !active) {
+      expect(restartServerForCliUpdate).toHaveBeenCalledWith('1.18.26', '2.0.6');
+    } else {
+      expect(restartServerForCliUpdate).not.toHaveBeenCalled();
+    }
+    if (active) {
+      callbacks.hasActiveSessions.mockResolvedValue(false);
       await manager.runMaintenanceTick(callbacks);
-
-      expect(manager.resolveCommand()).toBe(configured ? v1 : v2);
-      if (!configured) expect(callbacks.maybeSuggestCliUpdate).not.toHaveBeenCalled();
-      if (!configured && managed && !active) {
-        expect(restartServerForCliUpdate).toHaveBeenCalledWith('1.18.26', '2.0.6');
-      } else {
-        expect(restartServerForCliUpdate).not.toHaveBeenCalled();
-      }
-      if (active) {
-        callbacks.hasActiveSessions.mockResolvedValue(false);
-        await manager.runMaintenanceTick(callbacks);
-        expect(restartServerForCliUpdate).toHaveBeenCalledWith('1.18.26', '2.0.6');
-      }
-    } finally {
-      await rm(directory, { recursive: true, force: true });
+      expect(restartServerForCliUpdate).toHaveBeenCalledWith('1.18.26', '2.0.6');
     }
   });
 
@@ -7206,7 +6818,7 @@ describe('OpenCodeProcess install resolution', () => {
     ['win32', '.bat'],
   ])('prefers v2 across search directories on %s with suffix %s', async (platform, suffix) => {
     Object.defineProperty(process, 'platform', { value: platform, configurable: true });
-    const directory = await mkdtemp(join(tmpdir(), 'varro-opencode-discovery-'));
+    const directory = await temporaryDirectory('varro-opencode-discovery-');
     const v1Directory = join(directory, 'v1');
     const v2Directory = join(directory, 'v2');
     await mkdir(v1Directory);
@@ -7220,31 +6832,27 @@ describe('OpenCodeProcess install resolution', () => {
       manager as unknown as { serverPathEntries(): string[] },
       'serverPathEntries'
     ).mockReturnValue([v1Directory, v2Directory]);
-    try {
-      expect(manager.resolveCommandInfo()).toEqual({ command: v2, found: true });
+    expect(manager.resolveCommandInfo()).toEqual({ command: v2, found: true });
 
-      manager.updateLaunchSettings({ autoStart: true, command: 'opencode' });
-      expect(manager.resolveCommandInfo()).toEqual({ command: v1, found: true });
+    manager.updateLaunchSettings({ autoStart: true, command: 'opencode' });
+    expect(manager.resolveCommandInfo()).toEqual({ command: v1, found: true });
 
-      manager.updateLaunchSettings({ autoStart: true, command: v1 });
-      expect(manager.resolveCommandInfo()).toEqual({ command: v1, found: true });
+    manager.updateLaunchSettings({ autoStart: true, command: v1 });
+    expect(manager.resolveCommandInfo()).toEqual({ command: v1, found: true });
 
-      manager.updateLaunchSettings({ autoStart: true, command: '' });
-      expect(manager.resolveCommandInfo()).toEqual({ command: v2, found: true });
+    manager.updateLaunchSettings({ autoStart: true, command: '' });
+    expect(manager.resolveCommandInfo()).toEqual({ command: v2, found: true });
 
-      await rm(v2);
-      manager.clearResolvedCommandCache();
-      expect(manager.resolveCommandInfo()).toEqual({ command: v1, found: true });
+    await rm(v2);
+    manager.clearResolvedCommandCache();
+    expect(manager.resolveCommandInfo()).toEqual({ command: v1, found: true });
 
-      await rm(v1);
-      manager.clearResolvedCommandCache();
-      expect(manager.resolveCommandInfo()).toEqual({
-        command: platform === 'win32' ? 'opencode.cmd' : 'opencode',
-        found: false,
-      });
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+    await rm(v1);
+    manager.clearResolvedCommandCache();
+    expect(manager.resolveCommandInfo()).toEqual({
+      command: platform === 'win32' ? 'opencode.cmd' : 'opencode',
+      found: false,
+    });
   });
 
   it('reports a configured path that does not exist as missing', () => {
@@ -7271,49 +6879,37 @@ describe('OpenCodeProcess install resolution', () => {
   });
 
   it('resolves a configured bare command through the server PATH', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'varro-opencode-path-'));
+    const directory = await temporaryDirectory('varro-opencode-path-');
     const binary = join(directory, 'opencode');
     await writeFile(binary, '#!/bin/sh\n', 'utf-8');
     // Windows worker environments are case-sensitive, unlike the native host.
     vi.stubEnv(getPathVariableKey(), directory);
-    try {
-      const manager = new OpenCodeProcess(4096, true, 'opencode');
+    const manager = new OpenCodeProcess(4096, true, 'opencode');
 
-      expect(manager.resolveCommand()).toBe(binary);
-      expect(manager.getInstallInfo().configuredCommandMissing).toBe(false);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+    expect(manager.resolveCommand()).toBe(binary);
+    expect(manager.getInstallInfo().configuredCommandMissing).toBe(false);
   });
 
   it('accepts a configured path that exists', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'varro-opencode-bin-'));
+    const directory = await temporaryDirectory('varro-opencode-bin-');
     const binary = join(directory, 'opencode');
     await writeFile(binary, '#!/bin/sh\n', 'utf-8');
-    try {
-      const manager = new OpenCodeProcess(4096, true, binary);
+    const manager = new OpenCodeProcess(4096, true, binary);
 
-      expect(manager.getInstallInfo().configuredCommandMissing).toBe(false);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+    expect(manager.getInstallInfo().configuredCommandMissing).toBe(false);
   });
 
   it('uses updated launch settings without recreating the process manager', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'varro-opencode-settings-'));
+    const directory = await temporaryDirectory('varro-opencode-settings-');
     const binary = join(directory, 'opencode');
     await writeFile(binary, '#!/bin/sh\n', 'utf-8');
-    try {
-      const manager = new OpenCodeProcess(4096, true, '/missing/opencode');
+    const manager = new OpenCodeProcess(4096, true, '/missing/opencode');
 
-      manager.updateLaunchSettings({ autoStart: false, command: binary });
+    manager.updateLaunchSettings({ autoStart: false, command: binary });
 
-      expect(manager.isAutoStartEnabled).toBe(false);
-      expect(manager.resolveCommand()).toBe(binary);
-      expect(manager.getInstallInfo().configuredCommandMissing).toBe(false);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+    expect(manager.isAutoStartEnabled).toBe(false);
+    expect(manager.resolveCommand()).toBe(binary);
+    expect(manager.getInstallInfo().configuredCommandMissing).toBe(false);
   });
 
   it('classifies an upgrade error into guidance that omits the failed command', () => {

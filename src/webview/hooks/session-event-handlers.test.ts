@@ -1,5 +1,6 @@
 import { flush as flushSolid } from 'solid-js';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { waitFor } from './wait-for.test-support';
 import type { MockedObject } from 'vitest';
 import type * as StateModule from '../lib/state';
 import type {
@@ -322,7 +323,12 @@ function createCompletedAssistantEntry(
   return createAssistantEntry({ time: { created, completed } });
 }
 
+/** First backoff of the missing-part and dirty-gap recovery retries in the handler. */
+const FIRST_RECOVERY_RETRY_MS = 100;
+
 describe('registerSessionEventHandlers', () => {
+  afterEach(() => vi.useRealTimers());
+
   it.each(['steer', 'queue'] as const)(
     'reconciles idle with trailing pending %s even after native todo handoff',
     (delivery) => {
@@ -420,7 +426,7 @@ describe('registerSessionEventHandlers', () => {
     handlers.get('permission.updated')?.({ properties: payload });
     flushSolid();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(judgePermission).toHaveBeenCalledOnce();
       expect(judgePermission).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'perm-auto', sessionID: 'session-1', type: 'bash' })
@@ -501,10 +507,10 @@ describe('registerSessionEventHandlers', () => {
         seq: 3,
         properties: { info: { id: 'session-1' } },
       });
-      await vi.waitFor(() => expect(syncSession).toHaveBeenCalledOnce());
+      await waitFor(() => expect(syncSession).toHaveBeenCalledOnce());
       flushSolid();
 
-      await vi.waitFor(() => expect(removeDeletedSessionTree).toHaveBeenCalledWith('session-1'));
+      await waitFor(() => expect(removeDeletedSessionTree).toHaveBeenCalledWith('session-1'));
       flushSolid();
     } finally {
       for (const cleanup of cleanups) cleanup();
@@ -536,7 +542,7 @@ describe('registerSessionEventHandlers', () => {
         seq: 3,
         properties: { info: { id: 'session-1' } },
       });
-      await vi.waitFor(() => expect(syncSession).toHaveBeenCalledOnce());
+      await waitFor(() => expect(syncSession).toHaveBeenCalledOnce());
       flushSolid();
 
       emitServerEvent(handlers, 'session.updated', {
@@ -574,7 +580,7 @@ describe('registerSessionEventHandlers', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(respondPermission).toHaveBeenCalledWith('session-1', `perm-${type}`, 'once', {
           rethrow: true,
         });
@@ -609,7 +615,7 @@ describe('registerSessionEventHandlers', () => {
     });
     flushSolid();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(addPermission).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'perm-auto-failed', sessionID: 'session-1' })
       );
@@ -641,7 +647,7 @@ describe('registerSessionEventHandlers', () => {
     });
     flushSolid();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(respondPermission).toHaveBeenCalledWith('session-1', 'perm-1', 'once', {
         rethrow: true,
       });
@@ -668,7 +674,7 @@ describe('registerSessionEventHandlers', () => {
     });
     flushSolid();
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(fullAccessReplyFailed).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'perm-1', sessionID: 'session-1' }),
         error
@@ -703,7 +709,7 @@ describe('registerSessionEventHandlers', () => {
     });
     flushSolid();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(addPermission).toHaveBeenCalledWith(
         expect.objectContaining({
           id: 'perm-1',
@@ -1274,7 +1280,7 @@ describe('registerSessionEventHandlers', () => {
     });
     flushSolid();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(respondPermission).toHaveBeenCalledWith('session-1', 'perm-2', 'once', {
         rethrow: true,
       });
@@ -1515,7 +1521,7 @@ describe('registerSessionEventHandlers', () => {
     expect(syncSessionMessages).toHaveBeenCalledWith('session-1');
     expect(upsertPart).not.toHaveBeenCalled();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(upsertPart).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'part-1', messageID: 'assistant-2' })
       );
@@ -1556,7 +1562,7 @@ describe('registerSessionEventHandlers', () => {
     });
     flushSolid();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(upsertPart).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'child-text', sessionID: 'child-1' })
       );
@@ -1786,7 +1792,7 @@ describe('registerSessionEventHandlers', () => {
     handlers.get('session.idle')?.({ properties: { sessionID: 'session-child' } });
     flushSolid();
 
-    await vi.waitFor(() => expect(syncSessionMessages).toHaveBeenCalledWith('session-child'));
+    await waitFor(() => expect(syncSessionMessages).toHaveBeenCalledWith('session-child'));
     flushSolid();
   });
 
@@ -2258,7 +2264,7 @@ describe('registerSessionEventHandlers', () => {
     expect(syncSessionMessages).toHaveBeenCalledWith('session-1');
     expect(applyMessagePartDelta).not.toHaveBeenCalled();
 
-    await vi.waitFor(() => expect(syncSessionMessages).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(syncSessionMessages).toHaveBeenCalledTimes(2));
     flushSolid();
 
     expect(applyMessagePartDelta).not.toHaveBeenCalled();
@@ -2320,7 +2326,7 @@ describe('registerSessionEventHandlers', () => {
       emitDelta('| Candidate | Files |\n');
       resolveInitialSync?.();
       flushSolid();
-      await vi.waitFor(() => expect(syncSessionMessages).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(syncSessionMessages).toHaveBeenCalledTimes(2));
       flushSolid();
       if (canonicalText) {
         expect(applyMessagePartDelta).not.toHaveBeenCalled();
@@ -2348,6 +2354,7 @@ describe('registerSessionEventHandlers', () => {
   it('backs off before recovering a delta that arrives after the follow-up snapshot', async () => {
     const handlers = installHandlers();
     flushSolid();
+    vi.useFakeTimers();
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     let messages: ReturnType<typeof createAssistantEntry>[] = [];
     let serverText = 'first second';
@@ -2440,8 +2447,9 @@ describe('registerSessionEventHandlers', () => {
 
     resolveInitialSync?.();
     flushSolid();
-    await vi.waitFor(() => expect(syncSessionMessages).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(0);
     flushSolid();
+    expect(syncSessionMessages).toHaveBeenCalledTimes(2);
 
     serverText = 'first second third';
     handlers.get('message.part.delta')?.({
@@ -2458,11 +2466,16 @@ describe('registerSessionEventHandlers', () => {
 
     resolveFollowUpSync?.();
     flushSolid();
-    await vi.waitFor(() => expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 100));
+    await vi.advanceTimersByTimeAsync(0);
+    flushSolid();
+    expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), FIRST_RECOVERY_RETRY_MS);
+    // The next recovery pass waits out the whole backoff.
+    await vi.advanceTimersByTimeAsync(FIRST_RECOVERY_RETRY_MS - 1);
     flushSolid();
     expect(syncSessionMessages).toHaveBeenCalledTimes(2);
-    await vi.waitFor(() => expect(syncSessionMessages).toHaveBeenCalledTimes(4));
+    await vi.advanceTimersByTimeAsync(1);
     flushSolid();
+    expect(syncSessionMessages).toHaveBeenCalledTimes(4);
 
     expect(messages[0]?.parts[0]).toMatchObject({ text: 'first second third' });
     expect(applyMessagePartDelta).not.toHaveBeenCalled();
@@ -2487,6 +2500,7 @@ describe('registerSessionEventHandlers', () => {
       'text'
     );
     setTimeoutSpy.mockRestore();
+    vi.useRealTimers();
   });
 
   it('creates and streams reasoning parts from session.next reasoning events', () => {
@@ -2617,7 +2631,7 @@ describe('registerSessionEventHandlers', () => {
     expect(syncSessionMessages).toHaveBeenCalledWith('session-1');
     expect(applyMessagePartDelta).not.toHaveBeenCalled();
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(upsertPart).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'reason-2', messageID: 'assistant-3', type: 'reasoning' })
       )
@@ -2796,7 +2810,7 @@ describe('registerSessionEventHandlers', () => {
     });
     flushSolid();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(syncSessionMessages).toHaveBeenCalledWith('session-1');
     });
     flushSolid();
@@ -2897,7 +2911,7 @@ describe('registerSessionEventHandlers', () => {
     expect(syncSessionMessages).toHaveBeenCalledTimes(1);
     resolveFirstSync?.();
     flushSolid();
-    await vi.waitFor(() => expect(syncSessionMessages).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(syncSessionMessages).toHaveBeenCalledTimes(2));
     flushSolid();
   });
 
@@ -2917,7 +2931,7 @@ describe('registerSessionEventHandlers', () => {
       );
       handlers.get(eventName)?.({ properties: { sessionID: 'session-1', timestamp: 3 }, seq: 1 });
       flushSolid();
-      await vi.waitFor(() => expect(syncSessionMessages).toHaveBeenCalledWith('session-1'));
+      await waitFor(() => expect(syncSessionMessages).toHaveBeenCalledWith('session-1'));
       flushSolid();
       loadingStartedAt.mockReturnValue(null);
     }
@@ -3011,7 +3025,7 @@ describe('registerSessionEventHandlers', () => {
         seq,
       });
     }
-    await vi.waitFor(() => expect(syncSession).toHaveBeenCalledOnce());
+    await waitFor(() => expect(syncSession).toHaveBeenCalledOnce());
     flushSolid();
     await Promise.resolve();
     flushSolid();
@@ -3043,7 +3057,7 @@ describe('registerSessionEventHandlers', () => {
         seq,
       });
     }
-    await vi.waitFor(() => expect(syncSession).toHaveBeenCalledOnce());
+    await waitFor(() => expect(syncSession).toHaveBeenCalledOnce());
     flushSolid();
     await Promise.resolve();
     flushSolid();
@@ -3090,6 +3104,7 @@ describe('registerSessionEventHandlers', () => {
   it('keeps a failed gap dirty and retries both reconciliations on a later durable event', async () => {
     const handlers = installHandlers();
     flushSolid();
+    vi.useFakeTimers();
     const failure = new Error('metadata unavailable');
     const syncSession = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue(undefined);
     const syncSessionMessages = vi.fn().mockResolvedValue(undefined);
@@ -3113,37 +3128,47 @@ describe('registerSessionEventHandlers', () => {
       seq: 3,
     });
 
-    await vi.waitFor(() => {
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
       expect(syncSession).toHaveBeenCalledOnce();
       expect(syncSessionMessages).toHaveBeenCalledOnce();
       expect(logError).toHaveBeenCalledWith('syncSession', failure);
-    });
-    flushSolid();
+      // The failed gap stays dirty without retrying before its backoff.
+      await vi.advanceTimersByTimeAsync(FIRST_RECOVERY_RETRY_MS - 1);
+      flushSolid();
+      expect(syncSession).toHaveBeenCalledOnce();
+      expect(syncSessionMessages).toHaveBeenCalledOnce();
 
-    emitServerEvent(handlers, 'session.next.step.started', {
-      properties: { sessionID: 'background-session', assistantMessageID: 'assistant-2' },
-      seq: 4,
-    });
-    await vi.waitFor(() => {
+      // The later durable event arrives during the backoff; both reconciliations retry once the
+      // backoff ends (the pending retry timer, not the event, starts them).
+      emitServerEvent(handlers, 'session.next.step.started', {
+        properties: { sessionID: 'background-session', assistantMessageID: 'assistant-2' },
+        seq: 4,
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      flushSolid();
       expect(syncSession).toHaveBeenCalledTimes(2);
       expect(syncSessionMessages).toHaveBeenCalledTimes(2);
-    });
-    flushSolid();
 
-    emitServerEvent(handlers, 'session.next.step.ended', {
-      properties: { sessionID: 'background-session', assistantMessageID: 'assistant-2' },
-      seq: 5,
-    });
-    await Promise.resolve();
-    flushSolid();
+      emitServerEvent(handlers, 'session.next.step.ended', {
+        properties: { sessionID: 'background-session', assistantMessageID: 'assistant-2' },
+        seq: 5,
+      });
+      await Promise.resolve();
+      flushSolid();
 
-    expect(syncSession).toHaveBeenCalledTimes(2);
-    expect(syncSessionMessages).toHaveBeenCalledTimes(2);
+      expect(syncSession).toHaveBeenCalledTimes(2);
+      expect(syncSessionMessages).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('coalesces later durable events while gap reconciliation is in flight', async () => {
     const handlers = installHandlers();
     flushSolid();
+    vi.useFakeTimers();
     let rejectSession: ((error: Error) => void) | undefined;
     let resolveMessages: (() => void) | undefined;
     const syncSession = vi
@@ -3183,23 +3208,31 @@ describe('registerSessionEventHandlers', () => {
     expect(syncSession).toHaveBeenCalledOnce();
     expect(syncSessionMessages).toHaveBeenCalledOnce();
 
-    rejectSession?.(new Error('offline'));
-    flushSolid();
-    resolveMessages?.();
-    flushSolid();
-    await vi.waitFor(() => {
+    try {
+      rejectSession?.(new Error('offline'));
+      flushSolid();
+      resolveMessages?.();
+      flushSolid();
+      // The coalesced events produce one retry after the failure's backoff, not one each.
+      await vi.advanceTimersByTimeAsync(FIRST_RECOVERY_RETRY_MS - 1);
+      flushSolid();
+      expect(syncSession).toHaveBeenCalledOnce();
+      expect(syncSessionMessages).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      flushSolid();
       expect(syncSession).toHaveBeenCalledTimes(2);
       expect(syncSessionMessages).toHaveBeenCalledTimes(2);
-    });
-    flushSolid();
 
-    emitServerEvent(handlers, 'session.next.step.ended', {
-      properties: { sessionID: 'background-session', assistantMessageID: 'assistant-5' },
-      seq: 6,
-    });
+      emitServerEvent(handlers, 'session.next.step.ended', {
+        properties: { sessionID: 'background-session', assistantMessageID: 'assistant-5' },
+        seq: 6,
+      });
 
-    expect(syncSession).toHaveBeenCalledTimes(2);
-    expect(syncSessionMessages).toHaveBeenCalledTimes(2);
+      expect(syncSession).toHaveBeenCalledTimes(2);
+      expect(syncSessionMessages).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('runs one trailing reconciliation after a durable event arrives during success', async () => {
@@ -3245,7 +3278,7 @@ describe('registerSessionEventHandlers', () => {
     flushSolid();
     resolveMessages?.();
     flushSolid();
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(syncSession).toHaveBeenCalledTimes(2);
       expect(syncSessionMessages).toHaveBeenCalledTimes(2);
     });
@@ -4856,7 +4889,7 @@ describe('registerSessionEventHandlers', () => {
     });
     flushSolid();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(upsertMessageInfo).toHaveBeenCalledWith(
         expect.objectContaining({
           id: 'assistant-1',
@@ -5811,7 +5844,7 @@ describe('registerSessionEventHandlers', () => {
     });
     flushSolid();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(logWarn).toHaveBeenCalledWith('session-event syncSession after session.idle', failure);
       expect(logWarn).toHaveBeenCalledWith(
         'session-event syncSession after session.error',

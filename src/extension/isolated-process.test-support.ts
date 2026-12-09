@@ -40,7 +40,14 @@ export class IsolatedProcessTree {
   private readonly identities = new Map<number, ProcessIdentity>();
   private readonly launchIdentity: Promise<void>;
 
-  constructor(private readonly child: ChildProcess) {
+  /**
+   * @param sigtermGraceMs How long POSIX teardown waits after SIGTERM before escalating to
+   * SIGKILL. Windows teardown always force-stops, so it keeps the default bound.
+   */
+  constructor(
+    private readonly child: ChildProcess,
+    private readonly sigtermGraceMs = 3000
+  ) {
     this.launchIdentity = child.pid ? this.remember(child.pid) : Promise.resolve();
     // stop/capture still surface inspection failure, including launches that fail early.
     void this.launchIdentity.catch(() => {});
@@ -117,7 +124,9 @@ export class IsolatedProcessTree {
           }
         }
       }
-      const deadline = Date.now() + 3000;
+      const graceMs =
+        signal === 'SIGTERM' && process.platform !== 'win32' ? this.sigtermGraceMs : 3000;
+      const deadline = Date.now() + graceMs;
       do {
         const alive = await Promise.all(
           [...this.identities.values()].map((value) => this.matches(value))

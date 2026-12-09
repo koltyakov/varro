@@ -12,6 +12,24 @@ import { getFileTypeIcon } from './FileTypeIcon';
 
 vi.mock('../hooks/useOpenCode', () => ({ selectSession: vi.fn() }));
 
+// Path checks flush on a zero-delay timer; poll faster than the 50 ms default, same timeout.
+function waitFor<T>(callback: () => T | Promise<T>) {
+  return vi.waitFor(callback, { interval: 2 });
+}
+
+// Fast polls observe a result within milliseconds. Before asserting that a result was not applied,
+// wait one frame so an incorrect deferred application would have run.
+function nextFrame() {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+}
+
+// Fast polls reuse a cache entry within milliseconds of storing it. Age the caches' clock so a
+// reuse check also proves the entry outlives a short expiry.
+function ageCitationCaches(ms = 250) {
+  const now = Date.now.bind(Date);
+  vi.spyOn(Date, 'now').mockImplementation(() => now() + ms);
+}
+
 describe('MarkdownRenderer exact citation validation', () => {
   let root: HTMLDivElement;
   let dispose: (() => void) | undefined;
@@ -53,6 +71,7 @@ describe('MarkdownRenderer exact citation validation', () => {
     citationSymbolLookups.clear();
     flushSolid();
     delete window.__sendToExtension;
+    vi.restoreAllMocks();
   });
 
   function requests() {
@@ -63,7 +82,7 @@ describe('MarkdownRenderer exact citation validation', () => {
   }
 
   async function respond(values: Array<string | null>, index = 0) {
-    await vi.waitFor(() => expect(requests().length).toBeGreaterThan(index));
+    await waitFor(() => expect(requests().length).toBeGreaterThan(index));
     const request = requests()[index];
     const body = asRecord(request?.body);
     const paths = body?.paths;
@@ -79,7 +98,7 @@ describe('MarkdownRenderer exact citation validation', () => {
     );
     await Promise.resolve();
     await Promise.resolve();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(
         citationPathChecks.peek(firstPath, {
           directory: getString(body?.directory) || undefined,
@@ -100,7 +119,7 @@ describe('MarkdownRenderer exact citation validation', () => {
     expect(root.querySelector('code')?.textContent).toBe(path);
     await respond([absolutePath]);
     flushSolid();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(root.querySelector('a[data-file]')?.getAttribute('href')).toBe(absolutePath)
     );
     flushSolid();
@@ -121,6 +140,7 @@ describe('MarkdownRenderer exact citation validation', () => {
     const icon = root.querySelector<HTMLImageElement>('code.citation-path .file-path-icon');
     expect(icon?.getAttribute('src')).toBe(getFileTypeIcon(path));
     await respond([null]);
+    await nextFrame();
     flushSolid();
     expect(root.querySelector('code.citation-path .file-path-icon')).toBe(icon);
     expect(root.querySelector('a[data-file]')).toBeNull();
@@ -143,7 +163,7 @@ describe('MarkdownRenderer exact citation validation', () => {
     await respond([path]);
     flushSolid();
     const anchor = root.querySelector<HTMLAnchorElement>('a[data-file]');
-    await vi.waitFor(() => expect(anchor?.dataset.fileValidated).toBe('true'));
+    await waitFor(() => expect(anchor?.dataset.fileValidated).toBe('true'));
     flushSolid();
 
     const data = new Map([
@@ -198,7 +218,7 @@ describe('MarkdownRenderer exact citation validation', () => {
     await respond(['/repo/src/app.ts']);
     flushSolid();
     const anchor = root.querySelector<HTMLAnchorElement>('a[data-file]');
-    await vi.waitFor(() => expect(anchor?.href).toContain('/repo/src/app.ts:10-12'));
+    await waitFor(() => expect(anchor?.href).toContain('/repo/src/app.ts:10-12'));
     flushSolid();
     anchor?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     flushSolid();
@@ -280,23 +300,21 @@ describe('MarkdownRenderer exact citation validation', () => {
       root
     );
     flushSolid();
-    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    await waitFor(() => expect(requests()).toHaveLength(1));
     flushSolid();
     setContent('Updated `src/app.ts`.\n\nWorking without waiting for the filesystem.');
     flushSolid();
-    await vi.waitFor(() =>
-      expect(root.textContent).toContain('without waiting for the filesystem')
-    );
+    await waitFor(() => expect(root.textContent).toContain('without waiting for the filesystem'));
     flushSolid();
     expect(root.querySelector('a[data-file]')).toBeNull();
     await respond(['/repo/src/app.ts']);
     flushSolid();
-    await vi.waitFor(() => expect(root.querySelector('a[data-file]')).not.toBeNull());
+    await waitFor(() => expect(root.querySelector('a[data-file]')).not.toBeNull());
     flushSolid();
     const anchor = root.querySelector('a[data-file]');
     setContent('Updated `src/app.ts`.\n\nWorking without waiting for the filesystem. More text.');
     flushSolid();
-    await vi.waitFor(() => expect(root.textContent).toContain('More text.'));
+    await waitFor(() => expect(root.textContent).toContain('More text.'));
     flushSolid();
     expect(root.querySelector('a[data-file]')).toBe(anchor);
     expect(requests()).toHaveLength(1);
@@ -310,8 +328,9 @@ describe('MarkdownRenderer exact citation validation', () => {
     flushSolid();
     await respond(['/repo/src/app.ts', null]);
     flushSolid();
-    await vi.waitFor(() => expect(root.querySelectorAll('a[data-file]')).toHaveLength(1));
+    await waitFor(() => expect(root.querySelectorAll('a[data-file]')).toHaveLength(1));
     flushSolid();
+    ageCitationCaches();
     dispose();
     flushSolid();
     root.replaceChildren();
@@ -332,12 +351,13 @@ describe('MarkdownRenderer exact citation validation', () => {
   it('ignores a late result after the component is disposed', async () => {
     dispose = render(() => <MarkdownRenderer content="`src/app.ts`" />, root);
     flushSolid();
-    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    await waitFor(() => expect(requests()).toHaveLength(1));
     flushSolid();
     dispose();
     flushSolid();
     dispose = undefined;
     await respond(['/repo/src/app.ts']);
+    await nextFrame();
     flushSolid();
     expect(root.querySelector('a[data-file]')).toBeNull();
   });
@@ -355,19 +375,20 @@ describe('MarkdownRenderer exact citation validation', () => {
       root
     );
     flushSolid();
-    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    await waitFor(() => expect(requests()).toHaveLength(1));
     flushSolid();
     const oldCode = root.querySelector('code');
     setDirectory('/repo-b');
     flushSolid();
-    await vi.waitFor(() => expect(root.querySelector('code')).not.toBe(oldCode));
+    await waitFor(() => expect(root.querySelector('code')).not.toBe(oldCode));
     flushSolid();
     await respond(['/repo-a/src/app.ts']);
+    await nextFrame();
     flushSolid();
     expect(root.querySelector('a[data-file]')).toBeNull();
     await respond(['/repo-b/src/app.ts'], 1);
     flushSolid();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(root.querySelector('a[data-file]')?.getAttribute('href')).toBe('/repo-b/src/app.ts')
     );
     flushSolid();
@@ -390,7 +411,7 @@ describe('MarkdownRenderer exact citation validation', () => {
   });
 
   async function respondSymbols(values: unknown[], index = 0) {
-    await vi.waitFor(() => expect(requests().length).toBeGreaterThan(index));
+    await waitFor(() => expect(requests().length).toBeGreaterThan(index));
     const request = requests()[index];
     expect(request?.path).toBe('/varro/citation-symbols');
     window.dispatchEvent(
@@ -427,7 +448,7 @@ describe('MarkdownRenderer exact citation validation', () => {
       { path: '/repo/env.py', line: 78 },
     ]);
     flushSolid();
-    await vi.waitFor(() => expect(root.querySelectorAll('a[data-file]')).toHaveLength(4));
+    await waitFor(() => expect(root.querySelectorAll('a[data-file]')).toHaveLength(4));
     flushSolid();
     expect([...root.querySelectorAll('code')]).toEqual(codes);
     expect(codes[0]?.parentElement?.tagName).not.toBe('A');
@@ -460,6 +481,7 @@ describe('MarkdownRenderer exact citation validation', () => {
       flushSolid();
       const code = root.querySelector('code');
       await respondSymbols([value]);
+      await nextFrame();
       flushSolid();
       expect(root.querySelector('a')).toBeNull();
       expect(root.querySelector('code')).toBe(code);
@@ -490,7 +512,7 @@ describe('MarkdownRenderer exact citation validation', () => {
       }
       // About 30s after the first request, beyond the old 5s retry window.
       await respondSymbols([{ path: '/repo/loss.py', line: 12 }], 5);
-      await vi.waitFor(() => expect(root.querySelector('a[data-file]')).not.toBeNull());
+      await waitFor(() => expect(root.querySelector('a[data-file]')).not.toBeNull());
       expect(root.querySelector('a code')).toBe(code);
       expect(root.querySelector('a')?.getAttribute('href')).toBe('/repo/loss.py:12');
     }));
@@ -525,7 +547,7 @@ describe('MarkdownRenderer exact citation validation', () => {
       root.replaceChildren();
       dispose = mount();
       await respondSymbols([{ path: '/repo/loss.py', line: 12 }], RETRY_DELAYS_MS.length + 1);
-      await vi.waitFor(() => expect(root.querySelector('a[data-file]')).not.toBeNull());
+      await waitFor(() => expect(root.querySelector('a[data-file]')).not.toBeNull());
     }));
 
   it('stops polling when no rendered node remains and never retries a miss', () =>
@@ -541,7 +563,7 @@ describe('MarkdownRenderer exact citation validation', () => {
       // A later remount starts a fresh chain for the unresolved symbol.
       dispose = render(() => <MarkdownRenderer content="`stack_on_channel()`" />, root);
       await respondSymbols([{ path: '/repo/stack.py', line: 56 }], 1);
-      await vi.waitFor(() => expect(root.querySelector('a[data-file]')).not.toBeNull());
+      await waitFor(() => expect(root.querySelector('a[data-file]')).not.toBeNull());
       dispose();
       root.replaceChildren();
 
@@ -559,12 +581,13 @@ describe('MarkdownRenderer exact citation validation', () => {
     flushSolid();
     await respondSymbols([{ path: '/repo/loss.py', line: 12 }]);
     flushSolid();
-    await vi.waitFor(() => expect(root.querySelector('a')).not.toBeNull());
+    await waitFor(() => expect(root.querySelector('a')).not.toBeNull());
     flushSolid();
     const anchor = root.querySelector('a');
+    ageCitationCaches();
     setContent('`loss_weights()`\n\nWorking on more text');
     flushSolid();
-    await vi.waitFor(() => expect(root.textContent).toContain('more text'));
+    await waitFor(() => expect(root.textContent).toContain('more text'));
     flushSolid();
     expect(root.querySelector('a')).toBe(anchor);
     dispose();
@@ -584,22 +607,24 @@ describe('MarkdownRenderer exact citation validation', () => {
       root
     );
     flushSolid();
-    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    await waitFor(() => expect(requests()).toHaveLength(1));
     flushSolid();
     const oldCode = root.querySelector('code');
     setDirectory('/repo-b');
     flushSolid();
-    await vi.waitFor(() => expect(root.querySelector('code')).not.toBe(oldCode));
+    await waitFor(() => expect(root.querySelector('code')).not.toBe(oldCode));
     flushSolid();
     await respondSymbols([{ path: '/repo-a/loss.py', line: 12 }]);
+    await nextFrame();
     flushSolid();
     expect(root.querySelector('a')).toBeNull();
-    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    await waitFor(() => expect(requests()).toHaveLength(2));
     flushSolid();
     dispose();
     flushSolid();
     dispose = undefined;
     await respondSymbols([{ path: '/repo-b/loss.py', line: 12 }], 1);
+    await nextFrame();
     flushSolid();
     expect(root.querySelector('a')).toBeNull();
   });
@@ -610,11 +635,12 @@ describe('MarkdownRenderer exact citation validation', () => {
     flushSolid();
     await respondSymbols([{ path: '/repo/loss.py', line: 12 }]);
     flushSolid();
-    await vi.waitFor(() => expect(root.querySelectorAll('a[data-file]')).toHaveLength(1));
+    await waitFor(() => expect(root.querySelectorAll('a[data-file]')).toHaveLength(1));
     flushSolid();
+    ageCitationCaches();
     setContent('`loss_weights()`\n\nAlso `loss_weights()`\n\nWorking');
     flushSolid();
-    await vi.waitFor(() => expect(root.querySelectorAll('a[data-file]')).toHaveLength(2));
+    await waitFor(() => expect(root.querySelectorAll('a[data-file]')).toHaveLength(2));
     flushSolid();
     expect(requests()).toHaveLength(1);
   });

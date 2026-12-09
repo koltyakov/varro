@@ -517,9 +517,28 @@ test('launcher shutdown waits for process exit, escalating when SIGTERM is ignor
   });
   await once(child.stdout, 'data');
   // Windows terminates the child on SIGTERM even when it has a signal handler.
-  const signal = process.platform === 'win32' ? 'SIGTERM' : 'SIGKILL';
-  assert.equal((await stopLauncher(child, exit)).signal, signal);
-  assert.equal(child.signalCode, signal);
+  if (process.platform === 'win32') {
+    assert.equal((await stopLauncher(child, exit)).signal, 'SIGTERM');
+    assert.equal(child.signalCode, 'SIGTERM');
+    return;
+  }
+  // Fake only the grace timer; the child, its signals, and its exit stay real.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const kill = t.mock.method(child, 'kill');
+  const stopped = stopLauncher(child, exit);
+  t.mock.timers.tick(2_999);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    kill.mock.calls.map((call) => call.arguments[0]),
+    ['SIGTERM']
+  );
+  t.mock.timers.tick(1);
+  assert.equal((await stopped).signal, 'SIGKILL');
+  assert.deepEqual(
+    kill.mock.calls.map((call) => call.arguments[0]),
+    ['SIGTERM', 'SIGKILL']
+  );
+  assert.equal(child.signalCode, 'SIGKILL');
 });
 
 test(

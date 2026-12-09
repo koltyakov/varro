@@ -1,5 +1,5 @@
 /* oxlint-disable anti-slop/no-module-mocking, anti-slop/no-unknown-parameters, anti-slop/require-safety-comment-for-type-assertion -- These tests verify the VS Code search boundary with partial workspace and cancellation fixtures. */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'child_process';
 import type * as ChildProcess from 'child_process';
 import { mkdtemp, mkdir, rm, writeFile } from 'fs/promises';
@@ -54,6 +54,16 @@ async function loadModule() {
   return import('./file-search-service');
 }
 
+/**
+ * Results arrive within a few ticks, so poll tightly. Every test runs on a fake clock, and
+ * 50 ms of it then pass, so a late cache clear, watcher, or stale delivery surfaces before the
+ * test's next assertion without real waiting.
+ */
+async function waitFor(check: () => void) {
+  await vi.waitFor(check, { interval: 1 });
+  await vi.advanceTimersByTimeAsync(50);
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -84,10 +94,14 @@ function search(
 }
 
 describe('FileSearchService', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
-    vi.useRealTimers();
+    vi.useFakeTimers();
     gitMock.execFile
       .mockReset()
       .mockImplementation(
@@ -139,7 +153,7 @@ describe('FileSearchService', () => {
 
     const onResult = vi.fn();
     search(service, 1, '', 10, onResult);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(onResult).toHaveBeenCalledTimes(1);
     });
 
@@ -187,7 +201,7 @@ describe('FileSearchService', () => {
       );
       const onResult = vi.fn();
       search(service, 1, 'README', 12, onResult, root);
-      await vi.waitFor(() => expect(onResult).toHaveBeenCalledOnce());
+      await waitFor(() => expect(onResult).toHaveBeenCalledOnce());
       expect(onResult).toHaveBeenCalledWith({
         requestId: 1,
         query: 'README',
@@ -214,14 +228,14 @@ describe('FileSearchService', () => {
     const secondResult = vi.fn();
 
     search(service, 1, '', 10, firstResult);
-    await vi.waitFor(() => expect(firstResult).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(firstResult).toHaveBeenCalledTimes(1));
 
     const watcher = vscodeMock.workspace.createFileSystemWatcher.mock.results[0]?.value as {
       fireChange: () => void;
     };
     watcher.fireChange();
     search(service, 2, '', 10, secondResult);
-    await vi.waitFor(() => expect(secondResult).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(secondResult).toHaveBeenCalledTimes(1));
 
     expect(vscodeMock.workspace.findFiles).toHaveBeenCalledTimes(1);
     service.dispose();
@@ -234,7 +248,7 @@ describe('FileSearchService', () => {
     const onResult = vi.fn();
     try {
       search(service, 1, '', 10, onResult);
-      await vi.waitFor(() => expect(onResult).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(onResult).toHaveBeenCalledTimes(1));
       const watcher = vscodeMock.workspace.createFileSystemWatcher.mock.results[0]!.value as {
         fireCreate(path: string): void;
         fireDelete(path: string): void;
@@ -243,11 +257,11 @@ describe('FileSearchService', () => {
         watcher[event](`/repo/packages/app/${directory}/output.js`);
       }
       search(service, 2, '', 10, onResult);
-      await vi.waitFor(() => expect(onResult).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(onResult).toHaveBeenCalledTimes(2));
       expect(vscodeMock.workspace.findFiles).toHaveBeenCalledTimes(1);
       watcher[event]('/repo/src/new-file.ts');
       search(service, 3, '', 10, onResult);
-      await vi.waitFor(() => expect(onResult).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(onResult).toHaveBeenCalledTimes(3));
       expect(vscodeMock.workspace.findFiles).toHaveBeenCalledTimes(2);
     } finally {
       service.dispose();
@@ -289,7 +303,7 @@ describe('FileSearchService', () => {
     search(service, 1, 'first', 10, onResult);
     search(service, 2, 'reader', 10, onResult);
     pendingFiles.resolve([{ fsPath: '/repo/docs/readme.md' }, { fsPath: '/repo/src/reader.ts' }]);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(onResult).toHaveBeenCalledTimes(1);
     });
 
@@ -331,7 +345,7 @@ describe('FileSearchService', () => {
     const onResult = vi.fn();
     try {
       search(service, 1, 'last-file.ts', 10, onResult);
-      await vi.waitFor(() => expect(onResult).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(onResult).toHaveBeenCalledTimes(1));
       expect(onResult).toHaveBeenCalledWith({
         requestId: 1,
         query: 'last-file.ts',
@@ -355,7 +369,7 @@ describe('FileSearchService', () => {
     const onResult = vi.fn();
     try {
       search(service, 1, 'ReAd', 12, onResult);
-      await vi.waitFor(() => expect(onResult).toHaveBeenCalledOnce());
+      await waitFor(() => expect(onResult).toHaveBeenCalledOnce());
       expect(onResult).toHaveBeenCalledWith({
         requestId: 1,
         query: 'ReAd',
@@ -389,7 +403,7 @@ describe('FileSearchService', () => {
     const onResult = vi.fn();
     try {
       search(service, 1, 'src', 10, onResult);
-      await vi.waitFor(() => expect(onResult).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(onResult).toHaveBeenCalledTimes(1));
       expect(onResult).toHaveBeenCalledWith({
         requestId: 1,
         query: 'src',
@@ -429,11 +443,11 @@ describe('FileSearchService', () => {
     const thirdResult = vi.fn();
 
     search(service, 1, '', 0, firstResult);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(firstResult).toHaveBeenCalledTimes(1);
     });
     search(service, 2, '', 5, secondResult);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(secondResult).toHaveBeenCalledTimes(1);
     });
 
@@ -461,7 +475,7 @@ describe('FileSearchService', () => {
     service.dispose();
 
     search(service, 3, '', 5, thirdResult);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(thirdResult).toHaveBeenCalledTimes(1);
     });
 
@@ -479,7 +493,7 @@ describe('FileSearchService', () => {
     const secondResult = vi.fn();
 
     search(service, 1, '', 10, firstResult);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(firstResult).toHaveBeenCalledTimes(1);
     });
 
@@ -490,7 +504,7 @@ describe('FileSearchService', () => {
     watcher.fireCreate();
 
     search(service, 2, '', 10, secondResult);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(secondResult).toHaveBeenCalledTimes(1);
     });
 
@@ -530,11 +544,11 @@ describe('FileSearchService', () => {
     };
     watcher.fireCreate();
     staleFiles.resolve([{ fsPath: '/repo/src/stale.ts' }]);
-    await vi.waitFor(() => expect(vscodeMock.workspace.findFiles).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(vscodeMock.workspace.findFiles).toHaveBeenCalledTimes(2));
 
     expect(onResult).not.toHaveBeenCalled();
     freshFiles.resolve([{ fsPath: '/repo/src/fresh.ts' }]);
-    await vi.waitFor(() => expect(onResult).toHaveBeenCalledOnce());
+    await waitFor(() => expect(onResult).toHaveBeenCalledOnce());
     expect(onResult).toHaveBeenCalledWith({
       requestId: 1,
       query: '',
@@ -592,7 +606,7 @@ describe('FileSearchService', () => {
     const secondResult = vi.fn();
 
     search(service, 1, '', 10, firstResult);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(firstResult).toHaveBeenCalledTimes(1);
     });
 
@@ -604,7 +618,7 @@ describe('FileSearchService', () => {
     watcher.fireDelete();
 
     search(service, 2, '', 10, secondResult);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(secondResult).toHaveBeenCalledTimes(1);
     });
 
@@ -625,7 +639,7 @@ describe('FileSearchService', () => {
     const thirdResult = vi.fn();
 
     search(service, 1, '', 10, firstResult);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(firstResult).toHaveBeenCalledTimes(1);
     });
 
@@ -637,7 +651,7 @@ describe('FileSearchService', () => {
     watcher.fireCreate();
 
     search(service, 2, '', 10, secondResult);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(secondResult).toHaveBeenCalledTimes(1);
     });
 
@@ -646,7 +660,7 @@ describe('FileSearchService', () => {
     await vi.advanceTimersByTimeAsync(100);
 
     search(service, 3, '', 10, thirdResult);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(thirdResult).toHaveBeenCalledTimes(1);
     });
 
@@ -668,6 +682,55 @@ describe('FileSearchService', () => {
       ],
     });
 
+    service.dispose();
+  });
+
+  it('keeps the rediscovered cache after a quiet debounce and invalidates on the next file event', async () => {
+    vi.useFakeTimers();
+    vscodeMock.workspace.findFiles
+      .mockResolvedValueOnce([{ fsPath: '/repo/src/first.ts' }])
+      .mockResolvedValueOnce([{ fsPath: '/repo/src/second.ts' }])
+      .mockResolvedValueOnce([{ fsPath: '/repo/src/third.ts' }]);
+    const { FileSearchService } = await loadModule();
+    const service = new FileSearchService();
+    const results = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
+
+    search(service, 1, '', 10, results[0]!);
+    await waitFor(() => expect(results[0]).toHaveBeenCalledOnce());
+    const watcher = vscodeMock.workspace.createFileSystemWatcher.mock.results[0]?.value as {
+      fireCreate: () => void;
+    };
+    watcher.fireCreate();
+    search(service, 2, '', 10, results[1]!);
+    await waitFor(() => expect(results[1]).toHaveBeenCalledOnce());
+
+    await vi.advanceTimersByTimeAsync(100);
+    search(service, 3, '', 10, results[2]!);
+    await waitFor(() => expect(results[2]).toHaveBeenCalledOnce());
+
+    expect(vscodeMock.workspace.findFiles).toHaveBeenCalledTimes(2);
+    expect(results[2]).toHaveBeenCalledWith({
+      requestId: 3,
+      query: '',
+      files: [
+        { path: '/repo/src', relativePath: 'src', type: 'directory' },
+        { path: '/repo/src/second.ts', relativePath: 'src/second.ts', type: 'file' },
+      ],
+    });
+
+    // After a quiet expiry, the next real file event must invalidate the cache again.
+    watcher.fireCreate();
+    search(service, 4, '', 10, results[3]!);
+    await waitFor(() => expect(results[3]).toHaveBeenCalledOnce());
+    expect(vscodeMock.workspace.findFiles).toHaveBeenCalledTimes(3);
+    expect(results[3]).toHaveBeenCalledWith({
+      requestId: 4,
+      query: '',
+      files: [
+        { path: '/repo/src', relativePath: 'src', type: 'directory' },
+        { path: '/repo/src/third.ts', relativePath: 'src/third.ts', type: 'file' },
+      ],
+    });
     service.dispose();
   });
 
@@ -700,7 +763,7 @@ describe('FileSearchService', () => {
     const onResult = vi.fn();
 
     search(service, 1, '', 10, onResult);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(onResult).toHaveBeenCalledTimes(1);
     });
 
@@ -745,9 +808,9 @@ describe('FileSearchService', () => {
     const docsResult = vi.fn();
 
     search(service, 1, '', 10, repoResult, '/repo');
-    await vi.waitFor(() => expect(repoResult).toHaveBeenCalledOnce());
+    await waitFor(() => expect(repoResult).toHaveBeenCalledOnce());
     search(service, 2, '', 10, docsResult, '/docs');
-    await vi.waitFor(() => expect(docsResult).toHaveBeenCalledOnce());
+    await waitFor(() => expect(docsResult).toHaveBeenCalledOnce());
 
     expect(vscodeMock.workspace.findFiles).toHaveBeenCalledTimes(2);
     expect(vscodeMock.workspace.createFileSystemWatcher).toHaveBeenCalledTimes(2);
@@ -787,7 +850,7 @@ describe('FileSearchService', () => {
     try {
       const onResult = vi.fn();
       search(service, 1, 'todo', 10, onResult, scratch);
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(onResult).toHaveBeenCalledWith({
           requestId: 1,
           query: 'todo',
@@ -817,7 +880,7 @@ describe('FileSearchService', () => {
     const service = new FileSearchService();
 
     search(service, 7, 'missing', 10, onResult);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(onResult).toHaveBeenCalledTimes(1);
     });
 
@@ -833,12 +896,12 @@ describe('FileSearchService', () => {
     const secondResult = vi.fn();
 
     search(service, 1, 'missing', 5, firstResult);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(firstResult).toHaveBeenCalledTimes(1);
     });
 
     search(service, 2, 'missing', 5, secondResult);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(secondResult).toHaveBeenCalledTimes(1);
     });
 

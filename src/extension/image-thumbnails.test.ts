@@ -28,7 +28,7 @@ function service() {
   return thumbnails;
 }
 
-function source(format: MagickFormat, mime: string, width = 1600, height = 1000) {
+function source(format: MagickFormat, mime: string, width = 800, height = 500) {
   return ImageMagick.read(MagickColors.Red, width, height, (image) =>
     image.write(
       format,

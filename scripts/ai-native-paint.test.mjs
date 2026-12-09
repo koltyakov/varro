@@ -46,20 +46,22 @@ test('later success or incomplete evidence cannot clear a prior paint failure', 
   assert.equal(verdict([], true), 'PASS');
   assert.equal(failures.length, 1);
 });
-test('frame analysis retains early blanks and missing glyphs after later correct paints', async () => {
-  const width = 600,
-    height = 700;
+/** A dark frame with painted paragraphs at y=120 and y=300, and its blank twin. */
+function paragraphFrames() {
+  const width = 200,
+    height = 350;
   const good = { width, height, data: new Uint8Array(width * height * 3).fill(20) };
-  for (const [left, top] of [
-    [20, 120],
-    [20, 300],
-  ]) {
+  for (const top of [120, 300]) {
     for (let y = top; y < top + 10; y++)
-      for (let x = left; x < left + 100; x++) {
+      for (let x = 20; x < 120; x++) {
         if ((x + y) % 3 === 0) good.data.fill(200, (y * width + x) * 3, (y * width + x) * 3 + 3);
       }
   }
   const blank = { ...good, data: new Uint8Array(good.data.length).fill(20) };
+  return { width, height, good, blank };
+}
+test('frame analysis retains early blanks and missing glyphs after later correct paints', async () => {
+  const { width, height, good, blank } = paragraphFrames();
   const samples = Array.from({ length: 12 }, (_, i) => ({
     epoch: i * 100,
     label: 'first-top',
@@ -110,19 +112,7 @@ test('frame analysis retains early blanks and missing glyphs after later correct
   assert.equal(result.retained.nodeChanges[0].to, 2);
 });
 test('retained text verdict needs post-prepend comparisons; earlier mismatches stay diagnostic', async () => {
-  const width = 600,
-    height = 700;
-  const good = { width, height, data: new Uint8Array(width * height * 3).fill(20) };
-  for (const [left, top] of [
-    [20, 120],
-    [20, 300],
-  ]) {
-    for (let y = top; y < top + 10; y++)
-      for (let x = left; x < left + 100; x++) {
-        if ((x + y) % 3 === 0) good.data.fill(200, (y * width + x) * 3, (y * width + x) * 3 + 3);
-      }
-  }
-  const blank = { ...good, data: new Uint8Array(good.data.length).fill(20) };
+  const { width, height, good, blank } = paragraphFrames();
   const samples = Array.from({ length: 12 }, (_, i) => ({
     epoch: i * 100,
     label: 'first-top',
@@ -349,8 +339,8 @@ test('text eligibility uses the actual opaque sticky footprint, not hit testing 
   );
 });
 test('either sticky-covered bracket excludes a marker from references and failures', async () => {
-  const width = 600;
-  const height = 700;
+  const width = 200;
+  const height = 350;
   const rect = { x: 20, y: 120, width: 100, height: 10 };
   const good = { width, height, data: new Uint8Array(width * height * 3).fill(20) };
   for (let y = rect.y; y < rect.y + rect.height; y++) {

@@ -825,7 +825,13 @@ describe('trimmed transcript archive', () => {
     }
   );
 
-  it.each([false, 0, '', [], {}])('rejects invalid non-null next cursors %#', async (next) => {
+  it.each([
+    ['false', false],
+    ['0', 0],
+    ['an empty string', ''],
+    ['an array', []],
+    ['an object', {}],
+  ])('rejects an invalid non-null next cursor: %s', async (_name, next) => {
     const f = await fixture();
     f.request.mockResolvedValue({ data: [], cursor: { previous: null, next } });
     await expect(f.archive.archive([f.session])).rejects.toThrow('Malformed transcript pagination');

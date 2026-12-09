@@ -608,17 +608,25 @@ describe('OpenCodeTransport request timeouts', () => {
       ];
       const wire = events.map((event) => `data: ${JSON.stringify(event)}${delimiter}`).join('');
       const scan = vi.spyOn(serverUtils, 'findSseChunkBoundary');
-      let offset = 0;
+      // The first 28 KiB arrive at once. The rest, with every delimiter, arrive one character at a
+      // time, so each read lands on a buffer that is already large.
+      let offset = 28 * 1024;
+      let first = true;
       vi.stubGlobal(
         'fetch',
         vi.fn(async () => ({
           ok: true,
           body: {
             getReader: () => ({
-              read: async () =>
-                offset < wire.length
+              read: async () => {
+                if (first) {
+                  first = false;
+                  return { done: false, value: new TextEncoder().encode(wire.slice(0, offset)) };
+                }
+                return offset < wire.length
                   ? { done: false, value: new TextEncoder().encode(wire.slice(offset, ++offset)) }
-                  : { done: true, value: undefined },
+                  : { done: true, value: undefined };
+              },
             }),
           },
         }))
@@ -745,6 +753,8 @@ describe('OpenCodeTransport request timeouts', () => {
     { method: 'post', path: '/provider/openai/oauth/callback?directory=/repo', expected: 310_000 },
     { method: 'POST', path: '/session/demo/prompt_async?directory=/repo', expected: 35_000 },
     { method: 'POST', path: '/session/demo/summarize', expected: 35_000 },
+    { method: 'POST', path: '/api/session/ses_demo/generate?directory=/repo', expected: 180_000 },
+    { method: 'GET', path: '/api/session/ses_demo/generate', expected: 30_000 },
     { method: 'GET', path: '/mcp/demo/auth/authenticate', expected: 30_000 },
     { method: 'GET', path: '/provider/openai/oauth/callback', expected: 30_000 },
     { method: 'GET', path: '/session/demo/prompt_async', expected: 30_000 },
@@ -1055,36 +1065,28 @@ describe('OpenCodeTransport event stream path', () => {
     expect(transport.lastEventId).toBe('');
   });
 
-  it('subscribes to the global event stream', async () => {
-    const fetchMock = vi.fn().mockRejectedValue(new Error('stop'));
-    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+  it.each([undefined, '/repo'])(
+    'subscribes to the unscoped global stream with workspace %s',
+    async (workspace) => {
+      const fetchMock = vi.fn().mockRejectedValue(new Error('stop'));
+      vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 
-    const transport = createTransport({ getStatus: () => ({ state: 'stopped' }) });
+      const transport = createTransport({
+        getWorkspaceCwd: () => workspace,
+        getStatus: () => ({ state: 'stopped' }),
+      });
 
-    await transport.startEventStream();
+      await transport.startEventStream();
 
-    expect(fetchMock.mock.calls[0]?.[0]).toBe('http://localhost:4096/global/event');
-  });
-
-  it('keeps the global stream unscoped', async () => {
-    const fetchMock = vi.fn().mockRejectedValue(new Error('stop'));
-    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-
-    const transport = createTransport({
-      getWorkspaceCwd: () => '/repo',
-      getStatus: () => ({ state: 'stopped' }),
-    });
-
-    await transport.startEventStream();
-
-    expect(fetchMock.mock.calls[0]?.[0]).toBe('http://localhost:4096/global/event');
-    expect(scopeOpenCodeRequest).toHaveBeenCalledWith(
-      'http://localhost:4096',
-      '/global/event',
-      undefined
-    );
-    expect(getOpenCodeDirectoryHeaders).toHaveBeenCalledWith(undefined);
-  });
+      expect(fetchMock.mock.calls[0]?.[0]).toBe('http://localhost:4096/global/event');
+      expect(scopeOpenCodeRequest).toHaveBeenCalledWith(
+        'http://localhost:4096',
+        '/global/event',
+        undefined
+      );
+      expect(getOpenCodeDirectoryHeaders).toHaveBeenCalledWith(undefined);
+    }
+  );
 
   it('continues forwarding sibling workspace envelopes after the REST scope changes', async () => {
     const transport = createTransport() as unknown as {
@@ -1361,6 +1363,11 @@ describe('OpenCodeTransport event stream path', () => {
   it('does not restore an obsolete REST scope when the global stream connects', async () => {
     let resolveEventStream!: (response: Response) => void;
     let eventSignal: AbortSignal | undefined;
+    // The fetch and stream-state callbacks announce each step instead of being polled for.
+    let requested!: () => void;
+    const eventRequested = new Promise<void>((done) => (requested = done));
+    let connected!: () => void;
+    const healthy = new Promise<void>((done) => (connected = done));
     const fetchMock = vi.fn((input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(String(input));
       if (url.pathname !== '/global/event') {
@@ -1369,16 +1376,26 @@ describe('OpenCodeTransport event stream path', () => {
       eventSignal = init!.signal as AbortSignal;
       return new Promise<Response>((resolve) => {
         resolveEventStream = resolve;
+        requested();
       });
     });
     vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-    const transport = createTransport({ getWorkspaceCwd: () => '/repo-a' });
+    const transport = createTransport({
+      getWorkspaceCwd: () => '/repo-a',
+      updateEventStreamState: (state) => {
+        updateEventStreamStateMock(state);
+        if (state === 'healthy') connected();
+      },
+    });
 
     void transport.startEventStream();
-    await vi.waitFor(() => expect(resolveEventStream).toBeTypeOf('function'));
+    await eventRequested;
     await transport.rescopeEventStream('/repo-b');
     resolveEventStream(createPendingEventResponse(eventSignal!));
-    await vi.waitFor(() => expect(updateEventStreamStateMock).toHaveBeenCalledWith('healthy'));
+    await healthy;
+    // Let work the handshake queued in the same turn land before the next request.
+    await new Promise<void>((done) => setImmediate(done));
+    expect(updateEventStreamStateMock).toHaveBeenCalledWith('healthy');
     await transport.request('POST', '/session', {});
     expect(scopeOpenCodeRequest).toHaveBeenLastCalledWith(
       'http://localhost:4096',
@@ -2027,6 +2044,11 @@ describe('OpenCodeTransport request scoping', () => {
       '/session/session-1/prompt_async',
       'C:\\Users\\Andrew\\Projects\\Varro'
     );
+    expect(getOpenCodeDirectoryHeaders).toHaveBeenNthCalledWith(1, undefined);
+    expect(getOpenCodeDirectoryHeaders).toHaveBeenNthCalledWith(
+      4,
+      'C:\\Users\\Andrew\\Projects\\Varro'
+    );
   });
 
   it('does not scope session metadata and message fetches on Windows', async () => {
@@ -2091,27 +2113,6 @@ describe('OpenCodeTransport request scoping', () => {
     );
   });
 
-  it('scopes prompt_async session sends to the current workspace directory', async () => {
-    stubPlatform('win32');
-    const fetchMock = vi.fn(async () => ({ ok: true, text: async () => '{}' }));
-    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-
-    const transport = createTransport({
-      getWorkspaceCwd: () => 'C:\\Users\\Andrew\\Projects\\Varro',
-    });
-
-    await transport.request('POST', '/session/session-1/prompt_async', { parts: [] });
-
-    expect(scopeOpenCodeRequest).toHaveBeenLastCalledWith(
-      'http://localhost:4096',
-      '/session/session-1/prompt_async',
-      'C:\\Users\\Andrew\\Projects\\Varro'
-    );
-    expect(getOpenCodeDirectoryHeaders).toHaveBeenLastCalledWith(
-      'C:\\Users\\Andrew\\Projects\\Varro'
-    );
-  });
-
   it('uses a request-specific workspace directory instead of the global workspace', async () => {
     const fetchMock = vi.fn(async () => ({ ok: true, text: async () => '{}' }));
     vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
@@ -2132,24 +2133,6 @@ describe('OpenCodeTransport request scoping', () => {
       '/repo-b'
     );
     expect(getOpenCodeDirectoryHeaders).toHaveBeenLastCalledWith('/repo-b');
-  });
-
-  it('still scopes session creation to the current workspace directory', async () => {
-    stubPlatform('win32');
-    const fetchMock = vi.fn(async () => ({ ok: true, text: async () => '{}' }));
-    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-
-    const transport = createTransport({
-      getWorkspaceCwd: () => 'C:\\Users\\Andrew\\Projects\\Varro',
-    });
-
-    await transport.request('POST', '/session', {});
-
-    expect(scopeOpenCodeRequest).toHaveBeenLastCalledWith(
-      'http://localhost:4096',
-      '/session',
-      'C:\\Users\\Andrew\\Projects\\Varro'
-    );
   });
 });
 

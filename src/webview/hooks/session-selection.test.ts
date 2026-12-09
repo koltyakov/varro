@@ -5,6 +5,8 @@ import {
   syncSessionMessagesWithDependencies,
 } from './session/session-selection';
 import { deferred } from '../test-fixtures';
+import { waitFor } from './wait-for.test-support';
+import { STARTUP_GOAL_TIMEOUT_MS, STARTUP_PROVIDER_LIMIT_TIMEOUT_MS } from '../../shared/startup';
 
 function assistantMessage(id: string): Extract<Message, { role: 'assistant' }> {
   return {
@@ -499,7 +501,7 @@ describe('session-selection helpers', () => {
       'session-1'
     );
 
-    await vi.waitFor(() => expect(setMessagesLoading).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(setMessagesLoading).toHaveBeenCalledWith(true));
     expect(setMessagesLoading).not.toHaveBeenCalledWith(false);
 
     resolveLoad({
@@ -513,7 +515,7 @@ describe('session-selection helpers', () => {
       },
       messages: [{ info: assistantMessage('assistant-1'), parts: [] }],
     });
-    await vi.waitFor(() => expect(setMessagesIncremental).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(setMessagesIncremental).toHaveBeenCalledTimes(1));
 
     expect(setMessagesLoading).not.toHaveBeenCalledWith(false);
     expect(requestMessageListScrollToBottom).not.toHaveBeenCalled();
@@ -567,6 +569,7 @@ describe('session-selection helpers', () => {
   });
 
   it('keeps messages loading until the goal read started with selection settles', async () => {
+    vi.useFakeTimers();
     const goal = deferred<null>();
     const setMessagesLoading = vi.fn();
     const loadSessionGoal = vi.fn(
@@ -583,17 +586,25 @@ describe('session-selection helpers', () => {
     });
     expect(loadSessionGoal).toHaveBeenCalledWith('session-1', '/repo', expect.any(AbortSignal));
     const signal = loadSessionGoal.mock.calls[0]?.[2];
-    await vi.waitFor(() => expect(deps.setMessagesIncremental).toHaveBeenCalled());
-    await Promise.resolve();
-    expect(setMessagesLoading).not.toHaveBeenCalledWith(false);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deps.setMessagesIncremental).toHaveBeenCalled();
+      // Loading holds for the goal read's whole reveal budget.
+      await vi.advanceTimersByTimeAsync(STARTUP_GOAL_TIMEOUT_MS - 1);
+      expect(setMessagesLoading).not.toHaveBeenCalledWith(false);
 
-    goal.resolve(null);
-    await selection;
-    expect(setMessagesLoading.mock.lastCall).toEqual([false]);
-    expect(signal?.aborted).toBe(true);
+      goal.resolve(null);
+      await vi.advanceTimersByTimeAsync(0);
+      await selection;
+      expect(setMessagesLoading.mock.lastCall).toEqual([false]);
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps messages loading until an unknown quota for the loaded model is read', async () => {
+    vi.useFakeTimers();
     const quota = deferred<undefined>();
     const calls: string[] = [];
     const setMessagesLoading = vi.fn();
@@ -618,14 +629,21 @@ describe('session-selection helpers', () => {
     const selection = selectSessionWithDependencies(deps, { next: () => 1 }, 'session-1');
     // The read starts before the transcript load so its latency overlaps.
     expect(calls).toEqual(['quota', 'load']);
-    load.resolve(loadedSession('session-1'));
-    await vi.waitFor(() => expect(calls).toEqual(['quota', 'load', 'model:loaded', 'quota']));
-    await Promise.resolve();
-    expect(setMessagesLoading).not.toHaveBeenCalledWith(false);
+    try {
+      load.resolve(loadedSession('session-1'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual(['quota', 'load', 'model:loaded', 'quota']);
+      // Loading holds for the quota read's whole reveal budget.
+      await vi.advanceTimersByTimeAsync(STARTUP_PROVIDER_LIMIT_TIMEOUT_MS - 1);
+      expect(setMessagesLoading).not.toHaveBeenCalledWith(false);
 
-    quota.resolve(undefined);
-    await selection;
-    expect(setMessagesLoading.mock.lastCall).toEqual([false]);
+      quota.resolve(undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      await selection;
+      expect(setMessagesLoading.mock.lastCall).toEqual([false]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reveals the session when the quota read outlasts its deadline', async () => {
@@ -747,7 +765,7 @@ describe('session-selection helpers', () => {
         'session-1'
       );
 
-      await vi.waitFor(() => expect(setMessagesLoading).toHaveBeenCalledWith(true));
+      await waitFor(() => expect(setMessagesLoading).toHaveBeenCalledWith(true));
       activeSession.value = null;
       if (outcome === 'success') {
         response.resolve(loadedSession('session-1'));
@@ -839,7 +857,7 @@ describe('session-selection helpers', () => {
       'session-1'
     );
 
-    await vi.waitFor(() => expect(setMessagesIncremental).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(setMessagesIncremental).toHaveBeenCalledTimes(1));
     expect(syncTodosForSession).toHaveBeenCalledWith('session-1', [
       { info: assistantMessage('assistant-1'), parts: [] },
     ]);
@@ -868,11 +886,11 @@ describe('session-selection helpers', () => {
 
     const selection = selectSessionWithDependencies(deps, { next: () => 1 }, 'session-1');
 
-    await vi.waitFor(() => expect(loadSessionStatuses).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(loadSessionStatuses).toHaveBeenCalledTimes(1));
     statuses.resolve({ 'session-1': { type: 'idle' } });
     loaded.resolve(loadedSession('session-1'));
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(mergeSessionStatuses).toHaveBeenCalledWith(
         { 'session-1': { type: 'idle' } },
         { snapshotStartedAt: expect.any(Number) }

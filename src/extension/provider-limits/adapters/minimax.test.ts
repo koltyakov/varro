@@ -67,33 +67,30 @@ describe('createMiniMaxAdapter', () => {
         'User-Agent': VARRO_USER_AGENT,
       });
 
-      return new Response(
-        JSON.stringify({
-          base_resp: { status_code: 0, status_msg: 'success' },
-          model_remains: [
-            {
-              model_name: 'MiniMax-M2',
-              start_time: 1771218000000,
-              end_time: 1771236000000,
-              remains_time: 60_000,
-              current_interval_total_count: 15000,
-              current_interval_usage_count: 14000,
-              current_weekly_total_count: 50000,
-              current_weekly_usage_count: 49000,
-              weekly_end_time: 1771832400000,
-            },
-            {
-              model_name: 'MiniMax-M2.5',
-              start_time: 1771218000000,
-              end_time: 1771236000000,
-              remains_time: 60_000,
-              current_interval_total_count: 15000,
-              current_interval_usage_count: 14000,
-            },
-          ],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
+      return Response.json({
+        base_resp: { status_code: 0, status_msg: 'success' },
+        model_remains: [
+          {
+            model_name: 'MiniMax-M2',
+            start_time: 1771218000000,
+            end_time: 1771236000000,
+            remains_time: 60_000,
+            current_interval_total_count: 15000,
+            current_interval_usage_count: 14000,
+            current_weekly_total_count: 50000,
+            current_weekly_usage_count: 49000,
+            weekly_end_time: 1771832400000,
+          },
+          {
+            model_name: 'MiniMax-M2.5',
+            start_time: 1771218000000,
+            end_time: 1771236000000,
+            remains_time: 60_000,
+            current_interval_total_count: 15000,
+            current_interval_usage_count: 14000,
+          },
+        ],
+      });
     });
 
     const status = await fetchStatus();
@@ -130,13 +127,10 @@ describe('createMiniMaxAdapter', () => {
 
   it('treats body-level auth failures as unsupported', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          base_resp: { status_code: 1004, status_msg: 'invalid token' },
-          model_remains: [],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        base_resp: { status_code: 1004, status_msg: 'invalid token' },
+        model_remains: [],
+      })
     );
 
     const status = await fetchStatus({ modelID: 'MiniMax-M2' });
@@ -179,13 +173,10 @@ describe('createMiniMaxAdapter', () => {
 
   it('reports unsupported when the endpoint exposes no bounded quotas', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          base_resp: { status_code: 0, status_msg: 'success' },
-          model_remains: [],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        base_resp: { status_code: 0, status_msg: 'success' },
+        model_remains: [],
+      })
     );
 
     const status = await fetchStatus();
@@ -202,25 +193,22 @@ describe('createMiniMaxAdapter', () => {
 
   it('normalizes camelCase payload fields and falls back to absolute reset times', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          baseResp: { statusCode: '0', statusMsg: 'success' },
-          modelRemains: [
-            {
-              currentIntervalUsageCount: null,
-              currentWeeklyTotalCount: '10',
-              currentWeeklyUsageCount: '-3',
-              weeklyEndTime: '2026-05-04T00:00:00.000Z',
-            },
-            {
-              currentIntervalTotalCount: '0',
-              currentIntervalUsageCount: '5',
-              endTime: '2026-05-03T00:00:00.000Z',
-            },
-          ],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        baseResp: { statusCode: '0', statusMsg: 'success' },
+        modelRemains: [
+          {
+            currentIntervalUsageCount: null,
+            currentWeeklyTotalCount: '10',
+            currentWeeklyUsageCount: '-3',
+            weeklyEndTime: '2026-05-04T00:00:00.000Z',
+          },
+          {
+            currentIntervalTotalCount: '0',
+            currentIntervalUsageCount: '5',
+            endTime: '2026-05-03T00:00:00.000Z',
+          },
+        ],
+      })
     );
 
     const status = await fetchStatus({ modelID: 'MiniMax-M2.5' });
@@ -272,20 +260,17 @@ describe('createMiniMaxAdapter', () => {
   it('reports API failures, malformed payloads, and non-ok responses as errors', async () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            base_resp: {
-              status_code: 500,
-              status_msg: 'quota temporarily unavailable',
-            },
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
+        Response.json({
+          base_resp: {
+            status_code: 500,
+            status_msg: 'quota temporarily unavailable',
+          },
+        })
       )
       .mockResolvedValueOnce(new Response('{invalid-json', { status: 200 }))
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
+        Response.json(
+          {
             base_resp: { status_code: 0, status_msg: 'success' },
             model_remains: [
               {
@@ -294,8 +279,8 @@ describe('createMiniMaxAdapter', () => {
                 remains_time: 1_000,
               },
             ],
-          }),
-          { status: 429, headers: { 'Content-Type': 'application/json' } }
+          },
+          { status: 429 }
         )
       );
 

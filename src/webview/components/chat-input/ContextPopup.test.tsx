@@ -42,6 +42,16 @@ function cacheStatus() {
   return countdown ? `${text} ${countdown}` : value?.textContent;
 }
 
+// Runs every timer across a long gap, so callbacks scheduled inside it (such as a clock that
+// stops early) still fire. The bulk runs synchronously, which is fast; the final two minutes run
+// asynchronously so effects near the boundary settle between ticks as they would live.
+async function advanceAcross(ms: number) {
+  const asyncTailMs = 2 * 60_000;
+  vi.advanceTimersByTime(ms - asyncTailMs);
+  flushSolid();
+  await vi.advanceTimersByTimeAsync(asyncTailMs);
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000_000);
@@ -62,7 +72,7 @@ describe('ContextPopup prompt cache', () => {
     mount(() => ({ lastUsedAt: 1_000_000 - 60_000, inUse: false, ...LIFETIME }));
     expect(cacheStatus()).toBe('Warm 4:00');
 
-    await vi.advanceTimersByTimeAsync(3 * 60_000 + 30_000);
+    await advanceAcross(3 * 60_000 + 30_000);
     flushSolid();
     expect(cacheStatus()).toBe('Warm 0:30');
 
@@ -95,11 +105,11 @@ describe('ContextPopup prompt cache', () => {
     }));
     expect(cacheStatus()).toBe('Warm 30:00');
 
-    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    await advanceAcross(31 * 60_000);
     flushSolid();
     expect(cacheStatus()).toBe('May be warm');
 
-    await vi.advanceTimersByTimeAsync(150 * 60_000);
+    await advanceAcross(150 * 60_000);
     flushSolid();
     expect(cacheStatus()).toBe('Likely expired');
   });

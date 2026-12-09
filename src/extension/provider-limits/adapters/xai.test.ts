@@ -8,6 +8,9 @@ const provider: ProviderMetadata = {
   id: 'xai',
   models: { 'grok-code-fast-1': { api: { url: 'https://api.x.ai/v1' } } },
 };
+
+const fetchStatus = (overrides: Partial<Parameters<typeof adapter.fetch>[0]> = {}) =>
+  adapter.fetch({ provider, authStore: {}, modelID: null, checkedAt: 1_000, ...overrides });
 const oauthStore = {
   xai: { type: 'oauth' as const, access: 'supergrok-access-token' },
 };
@@ -39,8 +42,7 @@ describe('createXaiAdapter', () => {
       })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: oauthStore,
       modelID: 'grok-code-fast-1',
       checkedAt: 5_000,
@@ -94,12 +96,7 @@ describe('createXaiAdapter', () => {
     vi.mocked(fetch).mockResolvedValue(
       Response.json({ config: { creditUsagePercent: 0, currentPeriod: { end: resetAt } } })
     );
-    const status = await adapter.fetch({
-      provider,
-      authStore: oauthStore,
-      modelID: null,
-      checkedAt,
-    });
+    const status = await fetchStatus({ authStore: oauthStore, checkedAt });
     expect(status).toMatchObject({
       status: 'available',
       windows: [
@@ -127,8 +124,7 @@ describe('createXaiAdapter', () => {
       );
     const setProviderAuth = vi.fn(async () => {});
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: {
         xai: {
           type: 'oauth',
@@ -183,8 +179,7 @@ describe('createXaiAdapter', () => {
         })
       );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: {
         xai: {
           type: 'oauth',
@@ -192,7 +187,6 @@ describe('createXaiAdapter', () => {
           refresh: 'stored-refresh-token',
         },
       },
-      modelID: null,
       checkedAt: 5_000,
       setProviderAuth: vi.fn(async () => {}),
     });
@@ -215,8 +209,7 @@ describe('createXaiAdapter', () => {
       );
       const setProviderAuth = vi.fn(async () => {});
 
-      const status = await adapter.fetch({
-        provider,
+      const status = await fetchStatus({
         authStore: {
           xai: {
             type: 'oauth',
@@ -225,7 +218,6 @@ describe('createXaiAdapter', () => {
             expires: tokenState === 'expired' ? 1 : Date.now() + 3_600_000,
           },
         },
-        modelID: null,
         checkedAt: 5_000,
         setProviderAuth,
       });
@@ -243,12 +235,10 @@ describe('createXaiAdapter', () => {
     vi.mocked(fetch).mockResolvedValueOnce(new Response('Service unavailable', { status: 503 }));
     const setProviderAuth = vi.fn(async () => {});
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: {
         xai: { type: 'oauth', access: 'expired', refresh: 'stored-refresh-token', expires: 1 },
       },
-      modelID: null,
       checkedAt: 5_000,
       setProviderAuth,
     });
@@ -276,12 +266,7 @@ describe('createXaiAdapter', () => {
       })
     );
 
-    const status = await adapter.fetch({
-      provider,
-      authStore: oauthStore,
-      modelID: null,
-      checkedAt: 5_000,
-    });
+    const status = await fetchStatus({ authStore: oauthStore, checkedAt: 5_000 });
 
     expect(status).toMatchObject({
       status: 'available',
@@ -317,10 +302,8 @@ describe('createXaiAdapter', () => {
         )
       );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: oauthStore,
-      modelID: null,
       checkedAt: Date.parse('2026-09-09T12:00:00Z'),
     });
 
@@ -372,12 +355,7 @@ describe('createXaiAdapter', () => {
       .mockResolvedValueOnce(Response.json({ config: { creditUsagePercent: 11 } }))
       .mockResolvedValueOnce(response());
 
-    const status = await adapter.fetch({
-      provider,
-      authStore: oauthStore,
-      modelID: null,
-      checkedAt: 5_000,
-    });
+    const status = await fetchStatus({ authStore: oauthStore, checkedAt: 5_000 });
 
     expect(status).toMatchObject({ status: 'available', windows: [{ percent: 11 }] });
     expect(status).not.toHaveProperty('usageLimitResets');
@@ -400,8 +378,7 @@ describe('createXaiAdapter', () => {
         )
         .mockResolvedValueOnce(new Response(createCreditsResponseFrame(resetAt)));
 
-      const status = await adapter.fetch({
-        provider,
+      const status = await fetchStatus({
         authStore: oauthStore,
         modelID: 'grok-code-fast-1',
         checkedAt: Date.parse(checkedAt),
@@ -430,9 +407,7 @@ describe('createXaiAdapter', () => {
 
   it('reports rejected or unbounded billing responses as unsupported', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(new Response('', { status: 401 }));
-    await expect(
-      adapter.fetch({ provider, authStore: oauthStore, modelID: null, checkedAt: 5_000 })
-    ).resolves.toMatchObject({
+    await expect(fetchStatus({ authStore: oauthStore, checkedAt: 5_000 })).resolves.toMatchObject({
       status: 'unsupported',
       note: 'SuperGrok billing endpoint rejected credentials (401)',
     });
@@ -441,9 +416,7 @@ describe('createXaiAdapter', () => {
       .mockResolvedValueOnce(Response.json({ config: {} }))
       .mockResolvedValueOnce(Response.json({ config: {} }))
       .mockResolvedValueOnce(new Response(new Uint8Array(5)));
-    await expect(
-      adapter.fetch({ provider, authStore: oauthStore, modelID: null, checkedAt: 5_000 })
-    ).resolves.toMatchObject({
+    await expect(fetchStatus({ authStore: oauthStore, checkedAt: 5_000 })).resolves.toMatchObject({
       status: 'unsupported',
       note: 'SuperGrok billing endpoint did not expose a bounded quota',
     });

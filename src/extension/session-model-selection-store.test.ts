@@ -1,20 +1,50 @@
-/* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/require-safety-comment-for-type-assertion -- Test persistence accepts and returns fixtures through the generic storage boundary. */
+/* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- Test persistence returns fixtures through the generic storage boundary. */
 import { describe, expect, it, vi } from 'vitest';
 import type { Persistence } from '../shared/persistence';
 import { SessionModelSelectionStore } from './session-model-selection-store';
 
+const MODELS = 'varro.sessionSelectedModels';
+const MIGRATION = 'varro.sessionSelectedModels.hostMigration.v1';
+
+/** Stored selections, including malformed ones the store must drop. */
+type StoredSelections = Record<
+  string,
+  { providerID: string; modelID: string | number; variant?: string }
+>;
+
+/**
+ * Persistence whose reads always return `stored` and never echo writes, so a store that read
+ * selections back from persistence instead of keeping them live would see stale values.
+ */
+function fixedPersistence(stored: { [MODELS]?: StoredSelections; [MIGRATION]?: object } = {}) {
+  const values = new Map<string, unknown>(Object.entries(stored));
+  return {
+    get: <T>(key: string) => values.get(key) as T | undefined,
+    set: vi.fn<Persistence['set']>(async () => {}),
+    remove: vi.fn<Persistence['remove']>(async () => {}),
+  } satisfies Persistence;
+}
+
+/** Persistence backed by a Map, so a new store reads what an earlier one saved. */
+function memoryPersistence() {
+  const saved = new Map<string, unknown>();
+  return {
+    get: <T>(key: string) => saved.get(key) as T | undefined,
+    set: vi.fn<Persistence['set']>(async (key, value) => {
+      saved.set(key, value);
+    }),
+    remove: vi.fn<Persistence['remove']>(async () => {}),
+  } satisfies Persistence;
+}
+
 describe('SessionModelSelectionStore', () => {
   it('restores valid model variants and persists updates', async () => {
-    const persistence: Persistence = {
-      get<T>() {
-        return {
-          valid: { providerID: 'openai', modelID: 'gpt-5.6-sol', variant: 'xhigh' },
-          invalid: { providerID: 'openai', modelID: 1 },
-        } as T;
-      },
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
+    const stored = {
+      valid: { providerID: 'openai', modelID: 'gpt-5.6-sol', variant: 'xhigh' },
+      invalid: { providerID: 'openai', modelID: 1 },
     };
+    // Every key reads this dictionary, as before; the migration marker is therefore not `true`.
+    const persistence = fixedPersistence({ [MODELS]: stored, [MIGRATION]: stored });
     const store = new SessionModelSelectionStore(persistence);
 
     expect(store.list()).toEqual({
@@ -30,17 +60,14 @@ describe('SessionModelSelectionStore', () => {
       'session-1': { providerID: 'anthropic', modelID: 'claude-sonnet', variant: 'high' },
     });
     await store.set('valid', null);
-    expect(persistence.set).toHaveBeenLastCalledWith('varro.sessionSelectedModels', {
+    expect(persistence.set).toHaveBeenLastCalledWith(MODELS, {
       'session-1': { providerID: 'anthropic', modelID: 'claude-sonnet', variant: 'high' },
     });
   });
 
   it('updates its in-memory snapshot before persistence completes', () => {
-    const persistence: Persistence = {
-      get: vi.fn(),
-      set: vi.fn(() => new Promise<void>(() => undefined)),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const persistence = fixedPersistence();
+    persistence.set.mockReturnValue(new Promise<void>(() => undefined));
     const store = new SessionModelSelectionStore(persistence);
 
     void store.set('session-1', {
@@ -55,14 +82,13 @@ describe('SessionModelSelectionStore', () => {
   });
 
   it('removes the persisted selection for a deleted session', async () => {
-    const persistence: Persistence = {
-      get: vi.fn(),
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const persistence = fixedPersistence();
     const store = new SessionModelSelectionStore(persistence);
     await store.set('session-1', { providerID: 'openai', modelID: 'gpt-5.6-sol' });
+    // A selection restored from session history is live but was never persisted.
+    store.restore('session-2', { providerID: 'anthropic', modelID: 'claude-sonnet' });
 
+    await store.removeSession('session-2');
     await store.removeSession('session-1');
 
     expect(store.list()).toEqual({});
@@ -70,13 +96,7 @@ describe('SessionModelSelectionStore', () => {
 
   it('does not replace a persisted selection when opening an editor', async () => {
     const persisted = { providerID: 'anthropic', modelID: 'claude-sonnet', variant: 'high' };
-    const persistence: Persistence = {
-      get: vi.fn((key: string) =>
-        key === 'varro.sessionSelectedModels' ? { 'session-1': persisted } : undefined
-      ) as Persistence['get'],
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const persistence = fixedPersistence({ [MODELS]: { 'session-1': persisted } });
     const store = new SessionModelSelectionStore(persistence);
 
     await store.setIfAbsent('session-1', {
@@ -90,19 +110,10 @@ describe('SessionModelSelectionStore', () => {
   });
 
   it('retries an initial model selection after persistence fails', async () => {
-    const saved = new Map<string, unknown>();
-    const persistence: Persistence = {
-      get<T>(key: string) {
-        return saved.get(key) as T | undefined;
-      },
-      set: vi.fn<Persistence['set']>(async (key, value) => {
-        saved.set(key, value);
-      }),
-      remove: vi.fn(),
-    };
+    const persistence = memoryPersistence();
     const store = new SessionModelSelectionStore(persistence);
     const model = { providerID: 'openai', modelID: 'fixture-model', variant: 'high' };
-    vi.mocked(persistence.set).mockRejectedValueOnce(new Error('Storage unavailable'));
+    persistence.set.mockRejectedValueOnce(new Error('Storage unavailable'));
 
     await expect(store.setIfAbsent('session-1', model)).rejects.toThrow('Storage unavailable');
     await store.setIfAbsent('session-1', model);
@@ -113,7 +124,6 @@ describe('SessionModelSelectionStore', () => {
   it.each(['session-1', 'session-2'])(
     'preserves a newer selection for %s when initialization fails',
     async (sessionId) => {
-      const saved = new Map<string, unknown>();
       let fail!: (error: Error) => void;
       let begin!: () => void;
       const pending = new Promise<void>((_resolve, reject) => {
@@ -122,16 +132,8 @@ describe('SessionModelSelectionStore', () => {
       const started = new Promise<void>((resolve) => {
         begin = resolve;
       });
-      const persistence: Persistence = {
-        get<T>(key: string) {
-          return saved.get(key) as T | undefined;
-        },
-        set: vi.fn<Persistence['set']>(async (key, value) => {
-          saved.set(key, value);
-        }),
-        remove: vi.fn(),
-      };
-      vi.mocked(persistence.set).mockImplementationOnce(() => {
+      const persistence = memoryPersistence();
+      persistence.set.mockImplementationOnce(() => {
         begin();
         return pending;
       });
@@ -151,11 +153,7 @@ describe('SessionModelSelectionStore', () => {
   );
 
   it('does not lose updates queued while legacy models migrate', async () => {
-    const persistence: Persistence = {
-      get: vi.fn(),
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const persistence = fixedPersistence();
     const store = new SessionModelSelectionStore(persistence);
 
     const migration = store.migrateLegacy({
@@ -168,7 +166,7 @@ describe('SessionModelSelectionStore', () => {
       legacy: { providerID: 'anthropic', modelID: 'claude-sonnet' },
       current: { providerID: 'openai', modelID: 'gpt-5.6-sol' },
     });
-    expect(persistence.set).toHaveBeenLastCalledWith('varro.sessionSelectedModels', store.list());
+    expect(persistence.set).toHaveBeenLastCalledWith(MODELS, store.list());
   });
 
   it('does not overwrite an overlapping update while migration persistence is delayed', async () => {
@@ -176,14 +174,8 @@ describe('SessionModelSelectionStore', () => {
     const migrationWrite = new Promise<void>((resolve) => {
       releaseMigration = resolve;
     });
-    const persistence: Persistence = {
-      get: vi.fn(),
-      set: vi
-        .fn<(key: string, value: unknown) => Promise<void>>()
-        .mockReturnValueOnce(migrationWrite)
-        .mockResolvedValue(undefined),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const persistence = fixedPersistence();
+    persistence.set.mockReturnValueOnce(migrationWrite);
     const store = new SessionModelSelectionStore(persistence);
 
     const migration = store.migrateLegacy({
@@ -202,7 +194,7 @@ describe('SessionModelSelectionStore', () => {
       providerID: 'openai',
       modelID: 'current-model',
     });
-    expect(persistence.set).toHaveBeenLastCalledWith('varro.sessionSelectedModels', store.list());
+    expect(persistence.set).toHaveBeenLastCalledWith(MODELS, store.list());
   });
 
   it('drops unsafe persisted session IDs and rejects new ones', async () => {
@@ -220,13 +212,7 @@ describe('SessionModelSelectionStore', () => {
       value: { providerID: 'openai', modelID: 'unsafe' },
       enumerable: true,
     });
-    const persistence: Persistence = {
-      get: vi.fn((key: string) =>
-        key === 'varro.sessionSelectedModels' ? stored : undefined
-      ) as Persistence['get'],
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const persistence = fixedPersistence({ [MODELS]: stored });
     const store = new SessionModelSelectionStore(persistence);
 
     expect(store.list()).toEqual({

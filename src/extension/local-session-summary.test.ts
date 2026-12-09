@@ -110,9 +110,7 @@ describe(
           // Insert backwards to check that reading follows ordinal, not insertion order.
           for (let ordinal = storedCount - 1; ordinal >= 0; ordinal--) {
             const part = content[ordinal]!;
-            database
-              .prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-              .run(messageID, sessionID, ordinal, part.type, null, 1, 2, JSON.stringify(part));
+            addStoredPart(database, messageID, sessionID, ordinal, part.type, JSON.stringify(part));
           }
           return content.slice(storedCount);
         };
@@ -122,12 +120,9 @@ describe(
         database
           .prepare('INSERT INTO message VALUES (?, ?, ?, ?)')
           .run('legacy', 'root', 1, JSON.stringify({ role: 'assistant', tokens: { input: 999 } }));
-        const insertSession = database.prepare(
-          'INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-        );
-        insertSession.run('root', null, 100, 20, 5, 10, 2, null, null);
-        insertSession.run('child', 'root', 40, 8, 1, 4, 1, null, null);
-        insertSession.run('unrelated', null, 900, 100, 0, 0, 0, null, null);
+        addV2Session(database, 'root', null, [100, 20, 5, 10, 2]);
+        addV2Session(database, 'child', 'root', [40, 8, 1, 4, 1]);
+        addV2Session(database, 'unrelated', null, [900, 100, 0, 0, 0]);
         const insertMessage = database.prepare(
           'INSERT INTO session_message VALUES (?, ?, ?, ?, ?)'
         );
@@ -190,9 +185,14 @@ describe(
         );
         insertMessage.run('unrelated-reply', 'unrelated', 'assistant', 1, 'invalid excluded JSON');
         if (storage !== 'inline') {
-          database
-            .prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-            .run('unrelated-reply', 'unrelated', 0, 'text', null, 1, 2, 'invalid excluded JSON');
+          addStoredPart(
+            database,
+            'unrelated-reply',
+            'unrelated',
+            0,
+            'text',
+            'invalid excluded JSON'
+          );
         }
         const before = database.prepare('SELECT * FROM session_message ORDER BY id').all();
         const partsBefore =
@@ -258,12 +258,9 @@ describe(
       async (partSessionID) => {
         const databasePath = createV2Database(true);
         const database = new DatabaseSync(databasePath);
-        const insertSession = database.prepare(
-          'INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-        );
-        insertSession.run('root', null, 0, 0, 0, 0, 0, null, null);
-        insertSession.run('child', 'root', 0, 0, 0, 0, 0, null, null);
-        insertSession.run('unrelated', null, 0, 0, 0, 0, 0, null, null);
+        addV2Session(database, 'root');
+        addV2Session(database, 'child', 'root');
+        addV2Session(database, 'unrelated');
         if (partSessionID) {
           database
             .prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)')
@@ -274,18 +271,14 @@ describe(
               1,
               JSON.stringify({ time: { created: 1, completed: 2 }, content: [] })
             );
-          database
-            .prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-            .run(
-              'reply',
-              partSessionID,
-              0,
-              'text',
-              null,
-              1,
-              2,
-              JSON.stringify({ type: 'text', text: 'Done' })
-            );
+          addStoredPart(
+            database,
+            'reply',
+            partSessionID,
+            0,
+            'text',
+            JSON.stringify({ type: 'text', text: 'Done' })
+          );
         }
         const before = database.prepare('SELECT * FROM session_part').all();
         database.close();
@@ -308,9 +301,7 @@ describe(
     it('keeps stored tool order before inline content and counts completed, failed, and streaming output', async () => {
       const databasePath = createV2Database(true);
       const database = new DatabaseSync(databasePath);
-      database
-        .prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run('root', null, 0, 0, 0, 0, 0, null, null);
+      addV2Session(database, 'root');
       database.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)').run(
         'reply',
         'root',
@@ -322,29 +313,24 @@ describe(
           ],
         })
       );
-      const insert = database.prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-      insert.run(
+      addStoredPart(
+        database,
         'reply',
         'root',
         7,
         'tool',
-        null,
-        1,
-        2,
         JSON.stringify({
           type: 'tool',
           name: 'edit',
           state: { status: 'error', input: { filePath: 'probe.ts' }, error: { message: 'bad' } },
         })
       );
-      insert.run(
+      addStoredPart(
+        database,
         'reply',
         'root',
         2,
         'tool',
-        null,
-        1,
-        2,
         JSON.stringify({
           type: 'tool',
           name: 'shell',
@@ -370,9 +356,7 @@ describe(
       async (pausedAt) => {
         const databasePath = createV2Database();
         const database = new DatabaseSync(databasePath);
-        database
-          .prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .run('root', null, 0, 0, 0, 0, 0, null, null);
+        addV2Session(database, 'root');
         database.exec('ALTER TABLE session_v2 ADD COLUMN metadata TEXT');
         const metadata = { varro: { pauses: [{ messageId: 'paused', pausedAt: 11_000 }] } };
         database.prepare('UPDATE session_v2 SET metadata = ?').run(JSON.stringify(metadata));
@@ -451,9 +435,7 @@ describe(
       async (column) => {
         const databasePath = createV2Database();
         const database = new DatabaseSync(databasePath);
-        database
-          .prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .run('root', null, 0, 0, 0, 0, 0, null, null);
+        addV2Session(database, 'root');
         database
           .prepare(`UPDATE session_v2 SET ${column} = ? WHERE id = ?`)
           .run(column === 'revert' ? '{}' : 'source', 'root');
@@ -468,9 +450,7 @@ describe(
         const databasePath = createV2Database(storage === 'stored');
         const database = new DatabaseSync(databasePath);
         database.exec('DROP TABLE part; DROP TABLE message; DROP TABLE session;');
-        database
-          .prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .run('root', null, 10, 3, 0, 0, 0, null, null);
+        addV2Session(database, 'root', null, [10, 3, 0, 0, 0]);
         const content = {
           type: 'tool',
           name: 'edit',
@@ -481,9 +461,7 @@ describe(
           },
         };
         if (storage === 'stored') {
-          database
-            .prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-            .run('reply', 'root', 0, 'tool', null, 1, 2, JSON.stringify(content));
+          addStoredPart(database, 'reply', 'root', 0, 'tool', JSON.stringify(content));
         }
         database.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)').run(
           'reply',
@@ -505,138 +483,75 @@ describe(
       }
     );
 
-    it.each([
-      {
-        name: 'invalid JSON',
-        data: '{invalid',
-        type: 'text',
-        ordinal: 0,
-        messageID: 'reply',
-        owner: 'root',
-        messageType: 'assistant',
-        reason: 'using API:',
-      },
-      {
-        name: 'non-object JSON',
-        data: '[]',
-        type: 'text',
-        ordinal: 0,
-        messageID: 'reply',
-        owner: 'root',
-        messageType: 'assistant',
-        reason: 'invalid JSON',
-      },
-      {
-        name: 'type mismatch',
-        data: '{"type":"reasoning","text":"x"}',
-        type: 'text',
-        ordinal: 0,
-        messageID: 'reply',
-        owner: 'root',
-        messageType: 'assistant',
-        reason: 'Malformed or unsupported',
-      },
-      {
-        name: 'unknown type',
-        data: '{"type":"future"}',
-        type: 'future',
-        ordinal: 0,
-        messageID: 'reply',
-        owner: 'root',
-        messageType: 'assistant',
-        reason: 'Malformed or unsupported',
-      },
-      {
-        name: 'invalid text',
-        data: '{"type":"text","text":1}',
-        type: 'text',
-        ordinal: 0,
-        messageID: 'reply',
-        owner: 'root',
-        messageType: 'assistant',
-        reason: 'stored text part',
-      },
-      {
-        name: 'invalid tool',
-        data: '{"type":"tool","name":"edit","state":[]}',
-        type: 'tool',
-        ordinal: 0,
-        messageID: 'reply',
-        owner: 'root',
-        messageType: 'assistant',
-        reason: 'stored tool part',
-      },
-      {
-        name: 'negative ordinal',
-        data: '{"type":"text","text":"x"}',
-        type: 'text',
-        ordinal: -1,
-        messageID: 'reply',
-        owner: 'root',
-        messageType: 'assistant',
-        reason: 'ownership or ordinal',
-      },
-      {
-        name: 'fractional ordinal',
-        data: '{"type":"text","text":"x"}',
-        type: 'text',
-        ordinal: 0.5,
-        messageID: 'reply',
-        owner: 'root',
-        messageType: 'assistant',
-        reason: 'ownership or ordinal',
-      },
-      {
-        name: 'missing message',
-        data: '{"type":"text","text":"x"}',
-        type: 'text',
-        ordinal: 0,
-        messageID: 'missing',
-        owner: 'root',
-        messageType: 'assistant',
-        reason: 'no assistant message',
-      },
-      {
-        name: 'wrong owner',
-        data: '{"type":"text","text":"x"}',
-        type: 'text',
-        ordinal: 0,
-        messageID: 'reply',
-        owner: 'child',
-        messageType: 'assistant',
-        reason: 'does not belong',
-      },
-      {
-        name: 'non-assistant message',
-        data: '{"type":"text","text":"x"}',
-        type: 'text',
-        ordinal: 0,
-        messageID: 'reply',
-        owner: 'root',
-        messageType: 'user',
-        reason: 'does not belong',
-      },
-    ])('falls back with diagnostics for a v2 stored part with $name', async (fixture) => {
+    it.each(
+      [
+        { name: 'invalid JSON', data: '{invalid', reason: 'using API:' },
+        { name: 'non-object JSON', data: '[]', reason: 'invalid JSON' },
+        {
+          name: 'type mismatch',
+          data: '{"type":"reasoning","text":"x"}',
+          reason: 'Malformed or unsupported',
+        },
+        {
+          name: 'unknown type',
+          data: '{"type":"future"}',
+          type: 'future',
+          reason: 'Malformed or unsupported',
+        },
+        { name: 'invalid text', data: '{"type":"text","text":1}', reason: 'stored text part' },
+        {
+          name: 'invalid tool',
+          data: '{"type":"tool","name":"edit","state":[]}',
+          type: 'tool',
+          reason: 'stored tool part',
+        },
+        {
+          name: 'negative ordinal',
+          data: '{"type":"text","text":"x"}',
+          ordinal: -1,
+          reason: 'ownership or ordinal',
+        },
+        {
+          name: 'fractional ordinal',
+          data: '{"type":"text","text":"x"}',
+          ordinal: 0.5,
+          reason: 'ownership or ordinal',
+        },
+        {
+          name: 'missing message',
+          data: '{"type":"text","text":"x"}',
+          messageID: 'missing',
+          reason: 'no assistant message',
+        },
+        {
+          name: 'wrong owner',
+          data: '{"type":"text","text":"x"}',
+          owner: 'child',
+          reason: 'does not belong',
+        },
+        {
+          name: 'non-assistant message',
+          data: '{"type":"text","text":"x"}',
+          messageType: 'user',
+          reason: 'does not belong',
+        },
+      ].map((row) => ({ ...STORED_PART_DEFAULTS, ...row }))
+    )('falls back with diagnostics for a v2 stored part with $name', async (fixture) => {
       const databasePath = createV2Database(true);
       const database = new DatabaseSync(databasePath);
-      const insert = database.prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
-      insert.run('root', null, 0, 0, 0, 0, 0, null, null);
-      insert.run('child', 'root', 0, 0, 0, 0, 0, null, null);
+      addV2Session(database, 'root');
+      addV2Session(database, 'child', 'root');
       database
         .prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)')
         .run('reply', 'root', fixture.messageType, 1, JSON.stringify({ content: [] }));
-      database
-        .prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(
-          fixture.messageID,
-          fixture.owner,
-          fixture.ordinal,
-          fixture.type,
-          null,
-          1,
-          2,
-          fixture.data
-        );
+      addStoredPart(
+        database,
+        fixture.messageID,
+        fixture.owner,
+        fixture.ordinal,
+        fixture.type,
+        fixture.data
+      );
       database.close();
 
       await expect(readLocalSessionSummary('root', databasePath, 2)).resolves.toBeNull();
@@ -649,9 +564,7 @@ describe(
     it('applies one part-count limit across stored and inline v2 content', async () => {
       const databasePath = createV2Database(true);
       const database = new DatabaseSync(databasePath);
-      database
-        .prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run('root', null, 0, 0, 0, 0, 0, null, null);
+      addV2Session(database, 'root');
       database.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)').run(
         'reply',
         'root',
@@ -661,9 +574,7 @@ describe(
           content: Array.from({ length: 250_000 }, () => ({ type: 'text', text: '' })),
         })
       );
-      database
-        .prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run('reply', 'root', 0, 'text', null, 1, 2, '{"type":"text","text":""}');
+      addStoredPart(database, 'reply', 'root', 0, 'text', '{"type":"text","text":""}');
       database.close();
 
       await expect(readLocalSessionSummary('root', databasePath, 2)).resolves.toBeNull();
@@ -676,9 +587,7 @@ describe(
     it('falls back for an unsupported v2 stored-part schema', async () => {
       const databasePath = createV2Database();
       const database = new DatabaseSync(databasePath);
-      database
-        .prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run('root', null, 0, 0, 0, 0, 0, null, null);
+      addV2Session(database, 'root');
       database.exec('CREATE TABLE session_part (message_id TEXT)');
       database.close();
 
@@ -735,6 +644,41 @@ describe(
     });
   }
 );
+
+/** The well-formed values a malformed stored-part row differs from. */
+const STORED_PART_DEFAULTS = {
+  type: 'text',
+  ordinal: 0,
+  messageID: 'reply',
+  owner: 'root',
+  messageType: 'assistant',
+};
+
+/** Adds a native v2 session row with the given token totals and no history boundary. */
+function addV2Session(
+  database: DatabaseSync,
+  id: string,
+  parentID: string | null = null,
+  tokens: [number, number, number, number, number] = [0, 0, 0, 0, 0]
+) {
+  database
+    .prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, parentID, ...tokens, null, null);
+}
+
+/** Adds a separately stored v2 part row. */
+function addStoredPart(
+  database: DatabaseSync,
+  messageID: string,
+  sessionID: string,
+  ordinal: number,
+  type: string,
+  data: string
+) {
+  database
+    .prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(messageID, sessionID, ordinal, type, null, 1, 2, data);
+}
 
 function createDatabase(): string {
   const directory = mkdtempSync(join(tmpdir(), 'varro-session-summary-'));

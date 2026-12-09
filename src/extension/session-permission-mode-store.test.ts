@@ -3,9 +3,38 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Persistence } from '../shared/persistence';
 import { SessionPermissionModeStore } from './session-permission-mode-store';
 
+const MODES = 'varro.sessionPermissionModes';
+const FALLBACKS = 'varro.sessionPermissionModeFallbacks';
+
+/**
+ * Persistence whose reads always return `stored` and never echo writes, so a store that read its
+ * modes back from persistence instead of keeping them live would see stale values.
+ */
+function fixedPersistence(stored: { [MODES]?: object; [FALLBACKS]?: object } = {}) {
+  const values = new Map<string, unknown>(Object.entries(stored));
+  return {
+    get: <T>(key: string) => values.get(key) as T | undefined,
+    set: vi.fn<Persistence['set']>(async () => {}),
+    remove: vi.fn<Persistence['remove']>(async () => {}),
+  } satisfies Persistence;
+}
+
+/** Persistence backed by a Map, so a new store reads what an earlier one saved. */
+function memoryPersistence(stored: { [MODES]?: object; [FALLBACKS]?: object } = {}) {
+  const saved = new Map<string, unknown>(Object.entries(stored));
+  const persistence = {
+    get: <T>(key: string) => saved.get(key) as T | undefined,
+    set: vi.fn<Persistence['set']>(async (key, value) => {
+      saved.set(key, value);
+    }),
+    remove: vi.fn<Persistence['remove']>(async () => {}),
+  } satisfies Persistence;
+  return { persistence, saved };
+}
+
 describe('SessionPermissionModeStore', () => {
   it('rejects an older metadata snapshot after a confirmed mode change', async () => {
-    const persistence: Persistence = { get: vi.fn(), set: vi.fn(), remove: vi.fn() };
+    const persistence = fixedPersistence();
     const store = new SessionPermissionModeStore(persistence);
     await store.set('session-1', 'default', { time: { updated: 200 } });
     expect(
@@ -34,7 +63,7 @@ describe('SessionPermissionModeStore', () => {
   });
 
   it('uses valid metadata over local selections without guessing from rules', async () => {
-    const persistence: Persistence = { get: vi.fn(), set: vi.fn(), remove: vi.fn() };
+    const persistence = fixedPersistence();
     const store = new SessionPermissionModeStore(persistence);
     await store.set('session-1', 'full');
     expect(
@@ -66,13 +95,9 @@ describe('SessionPermissionModeStore', () => {
   });
 
   it('restores valid modes and persists updates', async () => {
-    const persistence: Persistence = {
-      get<T>() {
-        return { valid: 'auto', invalid: 'unknown' } as T;
-      },
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    // Every key reads the same stored value, including the fallback list.
+    const stored = { valid: 'auto', invalid: 'unknown' };
+    const persistence = fixedPersistence({ [MODES]: stored, [FALLBACKS]: stored });
     const store = new SessionPermissionModeStore(persistence);
 
     expect(store.list()).toEqual({ valid: 'auto' });
@@ -81,57 +106,52 @@ describe('SessionPermissionModeStore', () => {
       'session-1': 'full',
     });
     await expect(store.set('valid', null)).resolves.toEqual({ 'session-1': 'full' });
-    expect(persistence.set).toHaveBeenLastCalledWith('varro.sessionPermissionModes', {
+    expect(persistence.set).toHaveBeenLastCalledWith(MODES, {
       'session-1': 'full',
     });
   });
 
   it('migrates only modes still absent when the operation runs', async () => {
-    const persistence: Persistence = {
-      get: vi.fn(),
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const persistence = fixedPersistence();
     const store = new SessionPermissionModeStore(persistence);
 
     await store.set('session-1', 'full');
+    // Session metadata is authoritative even though restoring it writes nothing.
+    store.restoreSessionMetadata({
+      id: 'session-restored',
+      metadata: { varro: { permissionMode: 'default' } },
+    });
     await expect(
-      store.setIfAbsent({ 'session-1': 'auto', 'session-legacy': 'default' })
+      store.setIfAbsent({
+        'session-1': 'auto',
+        'session-legacy': 'default',
+        'session-restored': 'full',
+      })
     ).resolves.toEqual({
       'session-1': 'full',
       'session-legacy': 'default',
+      'session-restored': 'default',
     });
   });
 
   it('migrates removed edit modes to recoverable defaults', async () => {
-    const values = new Map<string, unknown>([
-      ['varro.sessionPermissionModes', { 'session-legacy': 'edits' }],
-    ]);
-    const persistence: Persistence = {
-      get: <T>(key: string) => values.get(key) as T | undefined,
-      set: vi.fn(async <T>(key: string, value: T) => {
-        values.set(key, value);
-      }),
-      remove: vi.fn(),
-    };
+    const { persistence, saved: values } = memoryPersistence({
+      [MODES]: { 'session-legacy': 'edits' },
+    });
 
     const store = new SessionPermissionModeStore(persistence);
     await store.dispose();
 
     expect(store.list()).toEqual({ 'session-legacy': 'default' });
     expect(store.pendingSafeFallbackSessionIds()).toEqual(['session-legacy']);
-    expect(values.get('varro.sessionPermissionModes')).toEqual({
+    expect(values.get(MODES)).toEqual({
       'session-legacy': 'default',
     });
-    expect(values.get('varro.sessionPermissionModeFallbacks')).toEqual(['session-legacy']);
+    expect(values.get(FALLBACKS)).toEqual(['session-legacy']);
   });
 
   it('removes the persisted mode for a deleted session', async () => {
-    const persistence: Persistence = {
-      get: vi.fn(),
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const persistence = fixedPersistence();
     const store = new SessionPermissionModeStore(persistence);
     await store.set('session-1', 'full');
 
@@ -151,11 +171,7 @@ describe('SessionPermissionModeStore', () => {
       })
     );
     Object.defineProperty(stored, '__proto__', { value: 'full', enumerable: true });
-    const persistence: Persistence = {
-      get: vi.fn(() => stored) as Persistence['get'],
-      set: vi.fn(() => Promise.resolve()),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const persistence = fixedPersistence({ [MODES]: stored, [FALLBACKS]: stored });
     const store = new SessionPermissionModeStore(persistence);
 
     expect(store.list()).toEqual({ valid: 'auto' });
@@ -165,11 +181,8 @@ describe('SessionPermissionModeStore', () => {
   });
 
   it('retains a server-confirmed mode in memory when persistence fails', async () => {
-    const persistence: Persistence = {
-      get: vi.fn(),
-      set: vi.fn(() => Promise.reject(new Error('disk full'))),
-      remove: vi.fn(() => Promise.resolve()),
-    };
+    const persistence = fixedPersistence();
+    persistence.set.mockRejectedValue(new Error('disk full'));
     const store = new SessionPermissionModeStore(persistence);
 
     await expect(store.set('session-1', 'full')).rejects.toThrow('disk full');
@@ -178,17 +191,11 @@ describe('SessionPermissionModeStore', () => {
   });
 
   it('keeps a staged fallback conservative until remote recovery is durable', async () => {
-    const values = new Map<string, unknown>([
-      ['varro.sessionPermissionModes', { 'session-1': 'full' }],
-    ]);
-    const persistence: Persistence = {
-      get: <T>(key: string) => values.get(key) as T | undefined,
-      set: vi.fn(async <T>(key: string, value: T) => {
-        if (key === 'varro.sessionPermissionModes') throw new Error('disk full');
-        values.set(key, value);
-      }),
-      remove: vi.fn(),
-    };
+    const { persistence, saved } = memoryPersistence({ [MODES]: { 'session-1': 'full' } });
+    persistence.set.mockImplementation(async (key, value) => {
+      if (key === MODES) throw new Error('disk full');
+      saved.set(key, value);
+    });
     const store = new SessionPermissionModeStore(persistence);
 
     await store.stageSafeFallback('session-1');

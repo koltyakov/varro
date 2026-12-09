@@ -48,6 +48,11 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
+/** Service steps settle within a few ticks, so poll tightly instead of idling for 50 ms. */
+function waitFor(check: () => void | Promise<void>) {
+  return vi.waitFor(check, { interval: 1 });
+}
+
 function setup() {
   let currentAnswer = source.answer;
   let currentUserPrompt = source.userPrompt;
@@ -295,7 +300,7 @@ describe('FollowupService', () => {
       try {
         vi.mocked(readPromptTrace).mockReturnValue(true);
         const pending = service.suggest(input);
-        await vi.waitFor(() => expect(started).toBe(true));
+        await waitFor(() => expect(started).toBe(true));
         expect(timeout).toHaveBeenCalledWith(2_000);
         if (kind === 'timeout')
           deadline.abort(new DOMException('Lookup timed out', 'TimeoutError'));
@@ -389,7 +394,7 @@ describe('FollowupService', () => {
     );
     const service = new FollowupService(server);
     const pending = service.suggest(input);
-    await vi.waitFor(() => expect(finish).toBeDefined());
+    await waitFor(() => expect(finish).toBeDefined());
     for (const reader of [service, new FollowupService(server)]) {
       expect(await reader.suggest({ ...input, cacheOnly: true })).toEqual(
         EMPTY_FOLLOWUP_SUGGESTIONS
@@ -414,10 +419,10 @@ describe('FollowupService', () => {
         : original(...args)
     );
     const first = new FollowupService(server).suggest(input);
-    await vi.waitFor(() => expect(finish).toBeDefined());
+    await waitFor(() => expect(finish).toBeDefined());
     const reads = vi.spyOn(FollowupCache.prototype, 'getState');
     const second = new FollowupService(server).suggest({ ...input, allowGenerate: false });
-    await vi.waitFor(async () => expect(await reads.mock.results[0]?.value).toBe('pending'));
+    await waitFor(async () => expect(await reads.mock.results[0]?.value).toBe('pending'));
     finish({ data: { text: JSON.stringify(suggestions) } });
     expect(await first).toEqual(suggestions);
     expect(await second).toEqual(suggestions);
@@ -442,11 +447,11 @@ describe('FollowupService', () => {
     );
     const controller = new AbortController();
     const first = new FollowupService(server).suggest({ ...input, signal: controller.signal });
-    await vi.waitFor(() => expect(finish).toBeDefined());
+    await waitFor(() => expect(finish).toBeDefined());
     const reads = vi.spyOn(FollowupCache.prototype, 'getState');
     reads.mockClear();
     const second = new FollowupService({ ...server }).suggest({ ...input, allowGenerate: false });
-    await vi.waitFor(async () => expect(await reads.mock.results[0]?.value).toBe('pending'));
+    await waitFor(async () => expect(await reads.mock.results[0]?.value).toBe('pending'));
     controller.abort();
     const generation = request.mock.calls.find(([, path]) => path === '/api/experimental/generate');
     expect(generation?.[3]?.signal?.aborted).toBe(false);
@@ -476,7 +481,7 @@ describe('FollowupService', () => {
     const service = new FollowupService(server);
     const controller = new AbortController();
     const first = service.suggest({ ...input, signal: controller.signal });
-    await vi.waitFor(() => expect(waiting).toBe(true));
+    await waitFor(() => expect(waiting).toBe(true));
     controller.abort();
     const second = service.suggest(input);
     expect(await first).toEqual(EMPTY_FOLLOWUP_SUGGESTIONS);
@@ -733,7 +738,7 @@ describe('FollowupService', () => {
       const secondService = new FollowupService({ ...server }, persistence);
       const controller = new AbortController();
       const first = firstService.suggest({ ...input, signal: controller.signal });
-      await vi.waitFor(() => expect(finish).toBeDefined());
+      await waitFor(() => expect(finish).toBeDefined());
       const second = secondService.suggest({ ...input, allowGenerate });
       controller.abort();
       const generation = request.mock.calls.find(
@@ -849,7 +854,7 @@ describe('FollowupService', () => {
     );
     try {
       const pending = new FollowupService(server).suggest(input);
-      await vi.waitFor(() => expect(finish).toBeDefined());
+      await waitFor(() => expect(finish).toBeDefined());
       await vi.advanceTimersByTimeAsync(10_000);
       const generation = request.mock.calls.find(
         ([, path]) => path === '/api/experimental/generate'
@@ -880,7 +885,7 @@ describe('FollowupService', () => {
     try {
       const service = new FollowupService(server);
       const pending = service.suggest(input);
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(request.mock.calls.some(([, path]) => path === '/api/experimental/generate')).toBe(
           true
         )
@@ -948,11 +953,35 @@ describe('FollowupService', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it.each(['busy', 'changed', 'invalid', 'unavailable'])(
+  it('abstains for busy without fallback or retries', async () => {
+    // The idle poll sleeps through node:timers/promises, so fake that too.
+    vi.useFakeTimers({ fakeNodeBuiltins: true });
+    const { server, request, input, setStatus } = setup();
+    setStatus('busy');
+    const service = new FollowupService(server);
+    const statusReads = () =>
+      request.mock.calls.filter(([, path]) => path === '/session/status').length;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const before = statusReads();
+      const pending = service.suggest(input);
+      await waitFor(() => expect(statusReads()).toBeGreaterThan(before));
+      // The backend stays busy through every poll of the 2 s idle wait, so the turn abstains
+      // instead of generating, and the whole poll sequence ends inside that wait.
+      await vi.advanceTimersByTimeAsync(2_100);
+      const reads = statusReads();
+      expect(reads - before).toBeGreaterThan(10);
+      // Settles without more fake time; only the real cache read remains.
+      expect(await pending).toEqual(EMPTY_FOLLOWUP_SUGGESTIONS);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(statusReads()).toBe(reads);
+    }
+    expect(request.mock.calls.some(([method]) => method === 'POST')).toBe(false);
+  });
+
+  it.each(['changed', 'invalid', 'unavailable'])(
     'abstains for %s without fallback or retries',
     async (kind) => {
-      const { server, request, input, setAnswer, setStatus, setOutput } = setup();
-      if (kind === 'busy') setStatus('busy');
+      const { server, request, input, setAnswer, setOutput } = setup();
       if (kind === 'changed') setAnswer('Already fixed.');
       if (kind === 'invalid') setOutput('run tools instead');
       if (kind === 'unavailable') {
@@ -985,7 +1014,7 @@ describe('FollowupService', () => {
     const controller = new AbortController();
     const first = service.suggest({ ...input, signal: controller.signal });
     const second = service.suggest(input);
-    await vi.waitFor(() => expect(finish).toBeDefined());
+    await waitFor(() => expect(finish).toBeDefined());
     controller.abort();
     const generation = request.mock.calls.find(([, path]) => path === '/api/experimental/generate');
     expect(generation?.[3]?.signal?.aborted).toBe(false);

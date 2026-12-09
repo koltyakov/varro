@@ -105,9 +105,8 @@ const { configInspectMock, configUpdateMock, registeredCommands, vscodeMock } = 
 });
 
 vi.mock('vscode', () => vscodeMock);
-const { readAboutDatabaseMock, invalidateAboutDatabaseMock } = vi.hoisted(() => ({
-  invalidateAboutDatabaseMock: vi.fn(),
-  readAboutDatabaseMock: vi.fn(async () => ({
+const { databaseDetails, readAboutDatabaseMock, invalidateAboutDatabaseMock } = vi.hoisted(() => {
+  const details = () => ({
     location: '/Users/alex/.local/share/opencode/opencode.db',
     size: '1.2 GB',
     reusable: '300.0 MB',
@@ -115,19 +114,16 @@ const { readAboutDatabaseMock, invalidateAboutDatabaseMock } = vi.hoisted(() => 
     projects: '12',
     sessions: '345',
     note: 'Stored V1 and V2 records. Size includes the SQLite WAL.',
-  })),
-}));
+  });
+  return {
+    databaseDetails: details,
+    invalidateAboutDatabaseMock: vi.fn(),
+    readAboutDatabaseMock: vi.fn(async () => details()),
+  };
+});
 vi.mock('./about-database', () => ({
   AboutDatabase: class {
-    private details = {
-      location: '/Users/alex/.local/share/opencode/opencode.db',
-      size: '1.2 GB',
-      reusable: '300.0 MB',
-      age: '9 months',
-      projects: '12',
-      sessions: '345',
-      note: 'Stored V1 and V2 records. Size includes the SQLite WAL.',
-    };
+    private details = databaseDetails();
     async read() {
       this.details = await readAboutDatabaseMock();
       return this.details;
@@ -232,6 +228,11 @@ function register(
     ) => void
   )(context, sidebar, contextProvider, server, revealSidebar);
   return { contextProvider, sidebar };
+}
+
+/** The awaited step settles within a few ticks, so poll tightly instead of idling for 50 ms. */
+function waitFor(check: () => void | Promise<void>) {
+  return vi.waitFor(check, { interval: 1 });
 }
 
 describe('varro.chat.openSession', () => {
@@ -372,8 +373,7 @@ describe('About command', () => {
       })),
     });
     await runCommand('varro.about');
-    const panel = vscodeMock.window.createWebviewPanel.mock.results.at(-1)!.value;
-    const receive = panel.webview.onDidReceiveMessage.mock.calls[0]![0];
+    const { receive } = aboutPanel();
     await receive({ action: 'compactDatabase' });
     expect(vscodeMock.commands.executeCommand).toHaveBeenCalledWith('varro.database.compact');
     await runCommand('varro.database.compact');
@@ -382,12 +382,7 @@ describe('About command', () => {
   });
 
   it('renders the page synchronously before server reads or report creation finish', async () => {
-    const info = {
-      status: { state: 'running', url: 'http://localhost:4096' },
-      url: 'http://localhost:4096',
-      health: { healthy: true, version: '1.18.4' },
-      installMethod: 'bun',
-    };
+    const info = runningServerInfo();
     let finishServer!: (value: typeof info) => void;
     const readServerInfo = vi.fn(
       () =>
@@ -419,12 +414,7 @@ describe('About command', () => {
   });
 
   it('opens and refreshes About while database counts are still pending', async () => {
-    const info = {
-      status: { state: 'running', url: 'http://localhost:4096' },
-      url: 'http://localhost:4096',
-      health: { healthy: true, version: '1.18.4' },
-      installMethod: 'bun',
-    };
+    const info = runningServerInfo();
     let finishDatabase!: (details: Awaited<ReturnType<typeof readAboutDatabaseMock>>) => void;
     const databaseRead = new Promise<Awaited<ReturnType<typeof readAboutDatabaseMock>>>(
       (resolve) => {
@@ -439,8 +429,7 @@ describe('About command', () => {
         timeout: 200,
       });
       await opening;
-      const panel = vscodeMock.window.createWebviewPanel.mock.results.at(-1)!.value;
-      const receive = panel.webview.onDidReceiveMessage.mock.calls[0]![0];
+      const { panel, receive } = aboutPanel();
       await receive({ action: 'refresh' });
       expect(panel.webview.postMessage).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'about-update' })
@@ -457,27 +446,16 @@ describe('About command', () => {
       });
       await opening;
       readAboutDatabaseMock.mockReset();
-      readAboutDatabaseMock.mockResolvedValue({
-        location: '/Users/alex/.local/share/opencode/opencode.db',
-        size: '1.2 GB',
-        reusable: '300.0 MB',
-        age: '9 months',
-        projects: '12',
-        sessions: '345',
-        note: 'Stored V1 and V2 records. Size includes the SQLite WAL.',
-      });
+      readAboutDatabaseMock.mockResolvedValue(databaseDetails());
     }
   });
 
   it('refreshes visible page data and diagnostic exports without reloading the page', async () => {
     const info = {
-      status: { state: 'running', url: 'http://localhost:4096' },
-      url: 'http://localhost:4096',
-      health: { healthy: true, version: '1.18.4' },
+      ...runningServerInfo(),
       cliVersion: '1.18.4',
       activeAgentCount: 0,
       processId: 1234,
-      installMethod: 'bun',
       cliInstalledAt: new Date(2026, 8, 30, 12, 34, 56).getTime(),
       connections: {
         startedAt: new Date(2026, 8, 30, 12).getTime(),
@@ -488,8 +466,7 @@ describe('About command', () => {
     const readServerInfo = vi.fn().mockResolvedValue(info);
     const { sidebar } = register('/repo', { readServerInfo });
     await runCommand('varro.about');
-    const panel = vscodeMock.window.createWebviewPanel.mock.results.at(-1)!.value;
-    const receive = panel.webview.onDidReceiveMessage.mock.calls[0]![0];
+    const { panel, receive } = aboutPanel();
     const html = panel.webview.html;
     const installedOn = new Date(2026, 8, 30, 12, 34, 56).toLocaleString(undefined, {
       year: 'numeric',
@@ -594,13 +571,7 @@ describe('About command', () => {
     'shows Unknown when the CLI installation timestamp is %s',
     async (cliInstalledAt) => {
       register('/repo', {
-        readServerInfo: vi.fn().mockResolvedValue({
-          status: { state: 'running', url: 'http://localhost:4096' },
-          url: 'http://localhost:4096',
-          health: { healthy: true, version: '1.18.4' },
-          installMethod: 'bun',
-          cliInstalledAt,
-        }),
+        readServerInfo: vi.fn().mockResolvedValue({ ...runningServerInfo(), cliInstalledAt }),
       });
       await runCommand('varro.about');
       const panel = vscodeMock.window.createWebviewPanel.mock.results.at(-1)!.value;
@@ -610,12 +581,7 @@ describe('About command', () => {
   );
 
   it('skips hidden, overlapping and disposed refresh requests', async () => {
-    const info = {
-      status: { state: 'running', url: 'http://localhost:4096' },
-      url: 'http://localhost:4096',
-      health: { healthy: true, version: '1.18.4' },
-      installMethod: 'bun',
-    };
+    const info = runningServerInfo();
     const readServerInfo = vi.fn().mockResolvedValue(info);
     register('/repo', { readServerInfo });
     await runCommand('varro.about');
@@ -648,12 +614,7 @@ describe('About command', () => {
   });
 
   it('keeps the last snapshot after a failed refresh and retries on the next request', async () => {
-    const info = {
-      status: { state: 'running', url: 'http://localhost:4096' },
-      url: 'http://localhost:4096',
-      health: { healthy: true, version: '1.18.4' },
-      installMethod: 'bun',
-    };
+    const info = runningServerInfo();
     const readServerInfo = vi.fn().mockResolvedValue(info);
     register('/repo', { readServerInfo });
     await runCommand('varro.about');
@@ -681,18 +642,14 @@ describe('About command', () => {
   it('copies and saves the same redacted snapshot with optional local paths', async () => {
     register('/repo', {
       readServerInfo: vi.fn().mockResolvedValue({
-        status: { state: 'running', url: 'http://localhost:4096' },
-        url: 'http://localhost:4096',
-        health: { healthy: true, version: '1.18.4' },
+        ...runningServerInfo(),
         cliVersion: '1.18.4',
-        installMethod: 'bun',
         resolvedCommand: '/Users/alex/opencode',
         activeAgentError: 'api_key=secret-credential',
       }),
     });
     await runCommand('varro.about');
-    const panel = vscodeMock.window.createWebviewPanel.mock.results.at(-1)!.value;
-    const receive = panel.webview.onDidReceiveMessage.mock.calls[0]![0];
+    const { panel, receive } = aboutPanel();
     const root = document.createElement('div');
     root.innerHTML = panel.webview.html;
     expect(root.querySelector('#copy-diagnostics')?.textContent).toBe('Copy diagnostics');
@@ -735,20 +692,9 @@ describe('About command', () => {
   it('shows OpenCode server details without redundant diagnostics', async () => {
     const { sidebar } = register('/repo', {
       readServerInfo: vi.fn().mockResolvedValue({
-        status: { state: 'running', url: 'http://127.0.0.1:4096' },
-        url: 'http://127.0.0.1:4096',
-        port: 4096,
-        command: 'opencode',
-        managedProcess: true,
-        cliVersion: '1.18.4',
-        cliVersionError: null,
-        installMethod: 'bun',
-        resolvedCommand: '/home/me/.bun/bin/opencode',
+        ...localServerInfo(),
         searchedPaths: ['/home/me/.bun/bin'],
         activeAgentCount: 1,
-        activeAgentError: null,
-        health: { healthy: true, version: '1.18.4' },
-        workspaceCwd: '/repo',
       }),
     });
 
@@ -847,23 +793,9 @@ describe('About command', () => {
 
   it('shows the manual update command for a server Varro does not manage', async () => {
     const { sidebar } = register('/repo', {
-      readServerInfo: vi.fn().mockResolvedValue({
-        status: { state: 'running', url: 'http://127.0.0.1:4096' },
-        url: 'http://127.0.0.1:4096',
-        port: 4096,
-        command: 'opencode',
-        managedProcess: false,
-        ownership: 'unmanaged',
-        cliVersion: '1.18.4',
-        cliVersionError: null,
-        installMethod: 'bun',
-        resolvedCommand: '/home/me/.bun/bin/opencode',
-        searchedPaths: [],
-        activeAgentCount: 0,
-        activeAgentError: null,
-        health: { healthy: true, version: '1.18.4' },
-        workspaceCwd: '/repo',
-      }),
+      readServerInfo: vi
+        .fn()
+        .mockResolvedValue({ ...localServerInfo(), managedProcess: false, ownership: 'unmanaged' }),
     });
 
     await runCommand('varro.about');
@@ -882,21 +814,14 @@ describe('About command', () => {
   it('reports a managed restart pending after a newer CLI is installed', async () => {
     const { sidebar } = register('/repo', {
       readServerInfo: vi.fn().mockResolvedValue({
-        status: { state: 'running', url: 'http://127.0.0.1:4096' },
-        url: 'http://127.0.0.1:4096',
-        port: 4096,
+        ...localServerInfo(),
         command: 'opencode2',
         managedProcess: false,
         ownership: 'other-host',
         cliVersion: '2.0.99',
-        cliVersionError: null,
-        installMethod: 'bun',
         resolvedCommand: '/home/me/.bun/bin/opencode2',
-        searchedPaths: [],
         activeAgentCount: 1,
-        activeAgentError: null,
         health: { healthy: true, version: '2.0.22' },
-        workspaceCwd: '/repo',
       }),
     });
 
@@ -914,21 +839,13 @@ describe('About command', () => {
   it('does not distinguish which Varro window manages the server', async () => {
     register('/repo', {
       readServerInfo: vi.fn().mockResolvedValue({
-        status: { state: 'running', url: 'http://127.0.0.1:4096' },
-        url: 'http://127.0.0.1:4096',
-        port: 4096,
-        command: 'opencode',
+        ...localServerInfo(),
         managedProcess: false,
         ownership: 'other-host',
         cliVersion: '1.18.9',
-        cliVersionError: null,
         installMethod: 'curl',
         resolvedCommand: '/home/me/.opencode/bin/opencode',
-        searchedPaths: [],
-        activeAgentCount: 0,
-        activeAgentError: null,
         health: { healthy: true, version: '1.18.9' },
-        workspaceCwd: '/repo',
       }),
     });
 
@@ -947,20 +864,9 @@ describe('About command', () => {
       const testedVersion = readMaximumTestedOpenCodeVersion(undefined, apiVersion);
       register('/repo', {
         readServerInfo: vi.fn().mockResolvedValue({
-          status: { state: 'running', url: 'http://127.0.0.1:4096' },
-          url: 'http://127.0.0.1:4096',
-          port: 4096,
-          command: 'opencode',
-          managedProcess: true,
+          ...localServerInfo(),
           cliVersion: testedVersion,
-          cliVersionError: null,
-          installMethod: 'bun',
-          resolvedCommand: '/home/me/.bun/bin/opencode',
-          searchedPaths: [],
-          activeAgentCount: 0,
-          activeAgentError: null,
           health: { healthy: true, version: testedVersion },
-          workspaceCwd: '/repo',
         }),
       });
 
@@ -974,6 +880,43 @@ describe('About command', () => {
     }
   );
 });
+
+/** Server details as a running local server reports them to About. */
+function runningServerInfo() {
+  return {
+    status: { state: 'running', url: 'http://localhost:4096' },
+    url: 'http://localhost:4096',
+    health: { healthy: true, version: '1.18.4' },
+    installMethod: 'bun',
+  };
+}
+
+/** Complete server details for a Bun-installed CLI managed by this Varro host. */
+function localServerInfo() {
+  return {
+    status: { state: 'running', url: 'http://127.0.0.1:4096' },
+    url: 'http://127.0.0.1:4096',
+    port: 4096,
+    command: 'opencode',
+    managedProcess: true,
+    cliVersion: '1.18.4',
+    cliVersionError: null,
+    installMethod: 'bun',
+    resolvedCommand: '/home/me/.bun/bin/opencode',
+    searchedPaths: [],
+    activeAgentCount: 0,
+    activeAgentError: null,
+    health: { healthy: true, version: '1.18.4' },
+    workspaceCwd: '/repo',
+  };
+}
+
+/** The most recent About panel and its webview message handler. */
+function aboutPanel() {
+  const panel = vscodeMock.window.createWebviewPanel.mock.results.at(-1)!.value;
+  const receive = panel.webview.onDidReceiveMessage.mock.calls[0]![0];
+  return { panel, receive };
+}
 
 function renderedAbout(panel: ReturnType<typeof vscodeMock.window.createWebviewPanel>): Document {
   const page = document.implementation.createHTMLDocument();
@@ -1831,7 +1774,7 @@ describe('context reveal completion', () => {
       const operation = runCommand(command, ...args).then(() => {
         settled = true;
       });
-      await vi.waitFor(() => expect(revealSidebar).toHaveBeenCalledOnce());
+      await waitFor(() => expect(revealSidebar).toHaveBeenCalledOnce());
 
       expect(settled).toBe(false);
       finishReveal();

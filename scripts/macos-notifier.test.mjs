@@ -14,47 +14,38 @@ let directory = '';
 let executable = '';
 let dismissalExecutable = '';
 
+/** @param {string} source @param {string} output */
+function compile(source, output) {
+  return run(
+    '/usr/bin/xcrun',
+    [
+      'clang',
+      '-fobjc-arc',
+      '-framework',
+      'Cocoa',
+      '-framework',
+      'CoreGraphics',
+      '-framework',
+      'UserNotifications',
+      '-mmacosx-version-min=11.0',
+      join(root, 'native/macos-notifications', source),
+      '-o',
+      output,
+    ],
+    { timeout: 30_000 }
+  );
+}
+
 before(async () => {
   if (process.platform !== 'darwin') return;
   directory = await mkdtemp(join(tmpdir(), 'varro-notification-response-'));
   executable = join(directory, 'response-test');
-  await run(
-    '/usr/bin/xcrun',
-    [
-      'clang',
-      '-fobjc-arc',
-      '-framework',
-      'Cocoa',
-      '-framework',
-      'CoreGraphics',
-      '-framework',
-      'UserNotifications',
-      '-mmacosx-version-min=11.0',
-      join(root, 'native/macos-notifications/response.test.m'),
-      '-o',
-      executable,
-    ],
-    { timeout: 30_000 }
-  );
   dismissalExecutable = join(directory, 'dismissal-test');
-  await run(
-    '/usr/bin/xcrun',
-    [
-      'clang',
-      '-fobjc-arc',
-      '-framework',
-      'Cocoa',
-      '-framework',
-      'CoreGraphics',
-      '-framework',
-      'UserNotifications',
-      '-mmacosx-version-min=11.0',
-      join(root, 'native/macos-notifications/dismissal.test.m'),
-      '-o',
-      dismissalExecutable,
-    ],
-    { timeout: 30_000 }
-  );
+  // The helpers are independent, so compile them in parallel.
+  await Promise.all([
+    compile('response.test.m', executable),
+    compile('dismissal.test.m', dismissalExecutable),
+  ]);
 });
 
 after(async () => {

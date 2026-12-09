@@ -64,7 +64,62 @@ afterEach(() => {
   document.body.replaceChildren();
   flushSolid();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
+
+// Bridge replies settle through a short promise chain; poll every millisecond instead of
+// sleeping through the default 50 ms interval after each reply. With real timers the next render
+// frame then runs, or with `quiet` the full 50 ms poll window passes for absence, count and
+// identity checks, and the condition is checked again. The fake-clock tests below control their
+// clock explicitly around each wait.
+async function settled(assertion: () => void, options: { quiet?: boolean } = {}) {
+  await vi.waitFor(assertion, { interval: 1 });
+  if (vi.isFakeTimers()) return;
+  if (options.quiet) await new Promise<void>((resolve) => setTimeout(resolve, 50));
+  else await nextFrame();
+  flushSolid();
+  assertion();
+}
+
+// Markdown applies some updates on the next animation frame. Assertions that something stayed
+// on screen must run after that frame, not merely after the request was observed.
+async function nextFrame() {
+  // jsdom's frame timer can stall after a fake-timer test; never wait more than two frames.
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 34);
+    requestAnimationFrame(() => resolve());
+  });
+  await Promise.resolve();
+  flushSolid();
+}
+
+// Detail reads are throttled to one per 100 ms by setTimeout and Date.now.
+function useThrottleClock() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+}
+
+// Also fakes animation frames, so highlight commits run inside the advanced interval.
+function useThrottleAndFrameClock() {
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'Date', 'requestAnimationFrame', 'cancelAnimationFrame'],
+  });
+}
+
+// Runs queued promise work and zero-delay timers without moving the fake clock.
+async function settleWithoutTime() {
+  await vi.advanceTimersByTimeAsync(0);
+  flushSolid();
+}
+
+// A coalesced read must wait exactly 100 ms after the previous read began: none at 99 ms, one at 100.
+async function expectReadsAtThrottleBoundary(previousReadAt: number, expected: number) {
+  await vi.advanceTimersByTimeAsync(previousReadAt + 99 - Date.now());
+  flushSolid();
+  expect(requests).toHaveLength(expected - 1);
+  await vi.advanceTimersByTimeAsync(1);
+  flushSolid();
+  expect(requests).toHaveLength(expected);
+}
 
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- The bridge fixture deliberately exercises its untrusted response boundary.
 function respond(request: ApiRequestPayload, data: unknown, error?: string) {
@@ -106,11 +161,11 @@ it('requests only a thumbnail near the viewport and the original only when the p
     [fixture<IntersectionObserverEntry>({ isIntersecting: true })],
     fixture<IntersectionObserver>({})
   );
-  await vi.waitFor(() => expect(requests).toHaveLength(1));
+  await settled(() => expect(requests).toHaveLength(1), { quiet: true });
   flushSolid();
   expect(requests[0]?.path).toBe(`${path}?view=thumbnail`);
   respond(requests[0]!, { url: 'data:image/png;base64,THUMBNAIL' });
-  await vi.waitFor(() =>
+  await settled(() =>
     expect(container.querySelector('img')?.getAttribute('src')).toBe(
       'data:image/png;base64,THUMBNAIL'
     )
@@ -118,11 +173,11 @@ it('requests only a thumbnail near the viewport and the original only when the p
   flushSolid();
   setOpen(true);
   flushSolid();
-  await vi.waitFor(() => expect(requests).toHaveLength(2));
+  await settled(() => expect(requests).toHaveLength(2), { quiet: true });
   flushSolid();
   expect(requests[1]?.path).toBe(path);
   respond(requests[1]!, { type: 'file', url: 'data:image/png;base64,ORIGINAL' });
-  await vi.waitFor(() =>
+  await settled(() =>
     expect(document.querySelector('.chat-image-preview-img')?.getAttribute('src')).toBe(
       'data:image/png;base64,ORIGINAL'
     )
@@ -151,7 +206,9 @@ it('loads thinking only when expanded, reports failures, and retries without sho
   expect(requests).toHaveLength(1);
   expect(container.textContent).toContain('Loading thinking');
   respond(requests[0]!, undefined, 'Detail request failed');
-  await vi.waitFor(() => expect(container.querySelector('[role="alert"]')).not.toBeNull());
+  await settled(() => expect(container.querySelector('[role="alert"]')).not.toBeNull(), {
+    quiet: true,
+  });
   flushSolid();
   container.querySelector<HTMLButtonElement>('[role="alert"] button')!.click();
   flushSolid();
@@ -161,8 +218,9 @@ it('loads thinking only when expanded, reports failures, and retries without sho
     deferred: undefined,
     text: '**Checking**\n\nThe complete thinking transcript.',
   });
-  await vi.waitFor(() =>
-    expect(container.textContent).toContain('The complete thinking transcript.')
+  await settled(
+    () => expect(container.textContent).toContain('The complete thinking transcript.'),
+    { quiet: true }
   );
   flushSolid();
   container.querySelector<HTMLButtonElement>('.thinking-header')!.click();
@@ -193,30 +251,31 @@ it.each(['loads', 'fails'] as const)(
 
     setPart({ ...streamed, text: 'The thinking', deferred: path });
     flushSolid();
-    await vi.waitFor(() => expect(requests).toHaveLength(1));
-    flushSolid();
+    await settled(() => expect(requests).toHaveLength(1), { quiet: true });
+    // The detail request stays pending across a render frame.
+    await nextFrame();
     expect(container.querySelector('.thinking-content')).toBe(viewport);
     expect(viewport.querySelector('p')).toBe(paragraph);
     expect(viewport.textContent?.trim()).toBe(streamed.text);
 
     if (outcome === 'fails') {
       respond(requests[0]!, undefined, 'Detail request failed');
-      await vi.waitFor(() => expect(viewport.querySelector('[role="alert"]')).not.toBeNull());
+      await settled(() => expect(viewport.querySelector('[role="alert"]')).not.toBeNull(), {
+        quiet: true,
+      });
+      await nextFrame();
       expect(viewport.querySelector('p')).toBe(paragraph);
       viewport.querySelector<HTMLButtonElement>('[role="alert"] button')!.click();
       flushSolid();
       expect(requests).toHaveLength(2);
+      await nextFrame();
       expect(viewport.querySelector('p')).toBe(paragraph);
       respond(requests[1]!, { ...streamed, text: 'The authoritative thinking.' });
-      await vi.waitFor(() =>
-        expect(viewport.textContent?.trim()).toBe('The authoritative thinking.')
-      );
+      await settled(() => expect(viewport.textContent?.trim()).toBe('The authoritative thinking.'));
       return;
     }
     respond(requests[0]!, { ...streamed, text: 'The authoritative thinking.' });
-    await vi.waitFor(() =>
-      expect(viewport.textContent?.trim()).toBe('The authoritative thinking.')
-    );
+    await settled(() => expect(viewport.textContent?.trim()).toBe('The authoritative thinking.'));
   }
 );
 
@@ -255,7 +314,7 @@ it('requests the completed path once when a running tool becomes deferred with n
   await Promise.resolve();
   expect(requests.map((r) => r.path)).toEqual([path]);
   respond(requests[0]!, { ...summary, state: { ...summary.state, output: 'full' } });
-  await vi.waitFor(() => expect(readPart?.().state).toMatchObject({ output: 'full' }));
+  await settled(() => expect(readPart?.().state).toMatchObject({ output: 'full' }));
   expect(requests.map((r) => r.path)).toEqual([path]);
 });
 
@@ -326,11 +385,12 @@ it('fetches full tool input and output on expansion', async () => {
     deferred: undefined,
     state: { ...part.state, output: 'Full test output, including the final result.' },
   });
-  await vi.waitFor(() => expect(container.textContent).toContain('including the final result.'));
+  await settled(() => expect(container.textContent).toContain('including the final result.'));
   flushSolid();
 });
 
 it('acquires the selected completed edit detail while the projected stream is paused', async () => {
+  useThrottleAndFrameClock();
   const messageID = 'msg_1e6a277b9001WB6ZwmZ102jLTi';
   const callID = 'call_1f47779630b847e79792e307';
   const directory = '/replay';
@@ -467,14 +527,18 @@ it('acquires the selected completed edit detail while the projected stream is pa
       },
     },
   });
-  await vi.waitFor(() =>
-    expect(lines()).toEqual(Array.from({ length: 12 }, (_, i) => String(39 + i)))
+  await settled(
+    () => expect(lines()).toEqual(Array.from({ length: 12 }, (_, i) => String(39 + i))),
+    { quiet: true }
   );
   expect(viewport()).toBe(overlay);
   expect(container.querySelector('[aria-label="Collapse changes in bom.test.ts"]')).toBe(toggle);
   // A completed response must not invalidate its own owner on the next refresh interval.
-  await new Promise((resolve) => setTimeout(resolve, 125));
+  await vi.advanceTimersByTimeAsync(125);
+  flushSolid();
   expect(requests).toHaveLength(3);
+  expect(viewport()).toBe(overlay);
+  expect(lines()).toEqual(Array.from({ length: 12 }, (_, i) => String(39 + i)));
 });
 
 it('retains loaded inline diffs across lightweight core transitions', async () => {
@@ -513,7 +577,9 @@ it('retains loaded inline diffs across lightweight core transitions', async () =
       },
     },
   });
-  await vi.waitFor(() => expect(container.querySelector('.diff-view-widget')).not.toBeNull());
+  await settled(() => expect(container.querySelector('.diff-view-widget')).not.toBeNull(), {
+    quiet: true,
+  });
   flushSolid();
   const diff = container.querySelector('.diff-view-widget');
   for (const value of [true, false, true, false]) {
@@ -531,6 +597,7 @@ it('retains loaded inline diffs across lightweight core transitions', async () =
 });
 
 it('keeps streaming summaries local, coalesces open-detail reads, and releases them on collapse', async () => {
+  useThrottleClock();
   const [part, setPart] = createStore<ToolPart>({
     id: 'p1',
     sessionID: 's1',
@@ -563,6 +630,7 @@ it('keeps streaming summaries local, coalesces open-detail reads, and releases t
   container.querySelector<HTMLButtonElement>('.tool-invocation-header')!.click();
   flushSolid();
   expect(requests).toHaveLength(1);
+  const firstReadAt = Date.now();
   for (let index = 0; index < 100; index++) {
     setPart(
       storePath('state', {
@@ -580,10 +648,11 @@ it('keeps streaming summaries local, coalesces open-detail reads, and releases t
     deferred: undefined,
     state: { ...part.state, metadata: { output: 'Full running output' } },
   });
-  await vi.waitFor(() => expect(container.textContent).toContain('Full running output'));
-  flushSolid();
-  await vi.waitFor(() => expect(requests).toHaveLength(2));
-  flushSolid();
+  await settleWithoutTime();
+  expect(container.textContent).toContain('Full running output');
+  // Updates made while the first read was in flight refresh once, 100 ms after that read began.
+  await expectReadsAtThrottleBoundary(firstReadAt, 2);
+  const secondReadAt = Date.now();
   setPart(
     storePath('state', {
       status: 'completed',
@@ -596,14 +665,17 @@ it('keeps streaming summaries local, coalesces open-detail reads, and releases t
   );
   flushSolid();
   respond(requests[1]!, { ...part, deferred: undefined });
-  await vi.waitFor(() => expect(requests).toHaveLength(3));
-  flushSolid();
+  await settleWithoutTime();
+  // The completed summary arrived during that read, so one more read follows the interval.
+  await expectReadsAtThrottleBoundary(secondReadAt, 3);
   respond(requests[2]!, {
     ...part,
     deferred: undefined,
     state: { ...part.state, output: 'Full final output' },
   });
-  await vi.waitFor(() => expect(container.textContent).toContain('Full final output'));
+  await settled(() => expect(container.textContent).toContain('Full final output'), {
+    quiet: true,
+  });
   flushSolid();
   expect(part.state).toMatchObject({ output: 'Final summary' });
   container.querySelector<HTMLButtonElement>('.tool-invocation-header')!.click();
@@ -652,7 +724,7 @@ it('ignores a late detail response after the disclosure closes', async () => {
   flushSolid();
   expect(requests).toHaveLength(2);
   respond(requests[1]!, { ...part, deferred: undefined, text: 'Fresh complete detail' });
-  await vi.waitFor(() => expect(container.textContent).toContain('Fresh complete detail'));
+  await settled(() => expect(container.textContent).toContain('Fresh complete detail'));
   flushSolid();
 });
 
@@ -692,7 +764,7 @@ it('resolves a deferred text attachment before creating an editable draft', asyn
   expect(requests).toHaveLength(1);
   expect(editingMessage()).toBeNull();
   respond(requests[0]!, { type: 'file', url: 'data:text/plain;base64,Y29tcGxldGUgbm90ZXM=' });
-  await vi.waitFor(() =>
+  await settled(() =>
     expect(editingMessage()?.context.files[0]?.pastedText).toBe('complete notes')
   );
   flushSolid();

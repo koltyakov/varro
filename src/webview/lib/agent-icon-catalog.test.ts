@@ -8,8 +8,9 @@ describe('agent icon catalog', () => {
     ['binocular', binocularSvg],
     ['cube-scan-solid', cubeScanSolidSvg],
   ])('lazily resolves %s to its SVG data URL', async (name, svg) => {
-    await vi.waitFor(() =>
-      expect(getCatalogIcon(name)).toBe(`data:image/svg+xml,${encodeURIComponent(svg)}`)
+    await vi.waitFor(
+      () => expect(getCatalogIcon(name)).toBe(`data:image/svg+xml,${encodeURIComponent(svg)}`),
+      { interval: 1 }
     );
   });
 

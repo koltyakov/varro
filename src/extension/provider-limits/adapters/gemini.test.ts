@@ -55,28 +55,25 @@ describe('createGeminiAdapter', () => {
       })
     );
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          buckets: [
-            {
-              remainingFraction: 1,
-              resetTime: '2026-03-18T10:00:00Z',
-              modelId: 'gemini-2.5-pro',
-            },
-            {
-              remainingFraction: 0.993,
-              resetTime: '2026-03-18T10:00:00Z',
-              modelId: 'gemini-2.5-flash',
-            },
-            {
-              remainingFraction: 0.999,
-              resetTime: '2026-03-18T10:00:00Z',
-              modelId: 'gemini-2.5-flash-lite',
-            },
-          ],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        buckets: [
+          {
+            remainingFraction: 1,
+            resetTime: '2026-03-18T10:00:00Z',
+            modelId: 'gemini-2.5-pro',
+          },
+          {
+            remainingFraction: 0.993,
+            resetTime: '2026-03-18T10:00:00Z',
+            modelId: 'gemini-2.5-flash',
+          },
+          {
+            remainingFraction: 0.999,
+            resetTime: '2026-03-18T10:00:00Z',
+            modelId: 'gemini-2.5-flash-lite',
+          },
+        ],
+      })
     );
 
     const status = await adapter.fetch({
@@ -138,18 +135,15 @@ describe('createGeminiAdapter', () => {
 
   it('uses an OAuth token from either Gemini provider alias in the auth store', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          buckets: [
-            {
-              remainingFraction: 0.5,
-              resetTime: '2026-03-18T10:00:00Z',
-              modelId: 'gemini-3-pro-preview',
-            },
-          ],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        buckets: [
+          {
+            remainingFraction: 0.5,
+            resetTime: '2026-03-18T10:00:00Z',
+            modelId: 'gemini-3-pro-preview',
+          },
+        ],
+      })
     );
 
     await adapter.fetch({
@@ -176,18 +170,15 @@ describe('createGeminiAdapter', () => {
     vi.mocked(readFile).mockRejectedValue(new Error('missing oauth_creds.json'));
     vi.stubEnv('GEMINI_ACCESS_TOKEN', 'gemini-env-token');
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          buckets: [
-            {
-              remainingFraction: 0.75,
-              resetTime: '2026-03-18T10:00:00Z',
-              modelId: 'gemini-2.5-flash',
-            },
-          ],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        buckets: [
+          {
+            remainingFraction: 0.75,
+            resetTime: '2026-03-18T10:00:00Z',
+            modelId: 'gemini-2.5-flash',
+          },
+        ],
+      })
     );
 
     const status = await adapter.fetch({

@@ -1,7 +1,8 @@
 /** Typed question only. Captured context counts toward MAX_SIDE_QUESTION_CONTEXT_LENGTH. */
 export const MAX_SIDE_QUESTION_LENGTH = 8_000;
 export const MAX_SIDE_QUESTION_ANSWER_LENGTH = 64_000;
-export const SIDE_QUESTION_TIMEOUT_MS = 35_000;
+/** Outlasts the transport's 180s session-generate limit so its timeout message wins. */
+export const SIDE_QUESTION_TIMEOUT_MS = 185_000;
 export const MAX_SIDE_QUESTION_TURNS = 12;
 /** The question, its captured context, and all earlier side questions and answers. */
 export const MAX_SIDE_QUESTION_CONTEXT_LENGTH = 128_000;

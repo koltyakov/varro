@@ -52,6 +52,32 @@ import {
 let container: HTMLDivElement | null = null;
 let cleanup: (() => void) | undefined;
 
+type StickyCardProps = Parameters<typeof StickyUserMessagePreviewCard>[0];
+
+/** Renders a sticky card for prompt `msg-1`; `preview` overrides its text, index, and counters. */
+function renderStickyCard(
+  preview: Partial<StickyUserMessagePreview> = {},
+  props: Partial<StickyCardProps> = {}
+): void {
+  cleanup = render(
+    () => (
+      <StickyUserMessagePreviewCard
+        preview={{
+          id: 'msg-1',
+          index: 3,
+          text: 'A prompt.',
+          attachmentCount: 0,
+          imageCount: 0,
+          ...preview,
+        }}
+        {...props}
+      />
+    ),
+    container!
+  );
+  flushSolid();
+}
+
 describe('MessageListChrome', () => {
   beforeEach(() => {
     container = document.createElement('div');
@@ -586,21 +612,7 @@ describe('MessageListChrome', () => {
   });
 
   it('renders the sticky user message preview shell with hidden semantics', () => {
-    cleanup = render(
-      () => (
-        <StickyUserMessagePreviewCard
-          preview={{
-            id: 'msg-1',
-            index: 3,
-            text: 'Summarize the latest failing test output.',
-            attachmentCount: 0,
-            imageCount: 0,
-          }}
-        />
-      ),
-      container!
-    );
-    flushSolid();
+    renderStickyCard({ text: 'Summarize the latest failing test output.' });
 
     const wrapper = container?.querySelector('.latest-user-message-sticky-wrap');
 
@@ -612,23 +624,12 @@ describe('MessageListChrome', () => {
   });
 
   it('renders XML and SVG sticky previews as compact format chips', () => {
-    cleanup = render(
-      () => (
-        <StickyUserMessagePreviewCard
-          preview={{
-            id: 'msg-svg',
-            index: 3,
-            text: '<svg>...</svg>',
-            format: { kind: 'svg', byteSize: 18 * 1024 },
-            formatPrefix: 'Change the agent chip icon to',
-            attachmentCount: 0,
-            imageCount: 0,
-          }}
-        />
-      ),
-      container!
-    );
-    flushSolid();
+    renderStickyCard({
+      id: 'msg-svg',
+      text: '<svg>...</svg>',
+      format: { kind: 'svg', byteSize: 18 * 1024 },
+      formatPrefix: 'Change the agent chip icon to',
+    });
 
     expect(container?.querySelector('.latest-user-message-sticky-text')?.textContent).toBe(
       'Change the agent chip icon to SVG18 KB'
@@ -682,22 +683,7 @@ describe('MessageListChrome', () => {
   });
 
   it('renders a prompt number counter on the sticky card when provided', () => {
-    cleanup = render(
-      () => (
-        <StickyUserMessagePreviewCard
-          preview={{
-            id: 'msg-1',
-            index: 3,
-            text: 'A numbered prompt.',
-            attachmentCount: 0,
-            imageCount: 0,
-          }}
-          promptNumber={4}
-        />
-      ),
-      container!
-    );
-    flushSolid();
+    renderStickyCard({ text: 'A numbered prompt.' }, { promptNumber: 4 });
 
     expect(
       container?.querySelector('.latest-user-message-sticky-shell > .prompt-number-badge')
@@ -1113,21 +1099,7 @@ describe('MessageListChrome', () => {
   });
 
   it('toggles the overflow fade as the preview scrolls', async () => {
-    cleanup = render(
-      () => (
-        <StickyUserMessagePreviewCard
-          preview={{
-            id: 'msg-1',
-            index: 3,
-            text: 'A very long prompt that overflows the preview window.',
-            attachmentCount: 0,
-            imageCount: 0,
-          }}
-        />
-      ),
-      container!
-    );
-    flushSolid();
+    renderStickyCard({ text: 'A very long prompt that overflows the preview window.' });
 
     const clip = container?.querySelector<HTMLElement>('.latest-user-message-sticky-text-clip');
     const text = container?.querySelector<HTMLElement>('.latest-user-message-sticky-text');
@@ -1163,22 +1135,10 @@ describe('MessageListChrome', () => {
       }
     );
     const onGeometryChange = vi.fn();
-    cleanup = render(
-      () => (
-        <StickyUserMessagePreviewCard
-          preview={{
-            id: 'msg-1',
-            index: 3,
-            text: 'A sticky prompt that changes height when the chat width changes.',
-            attachmentCount: 0,
-            imageCount: 0,
-          }}
-          onGeometryChange={onGeometryChange}
-        />
-      ),
-      container!
+    renderStickyCard(
+      { text: 'A sticky prompt that changes height when the chat width changes.' },
+      { onGeometryChange }
     );
-    flushSolid();
 
     for (let index = 0; index < 20; index += 1) {
       // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
@@ -1288,21 +1248,7 @@ describe('MessageListChrome', () => {
   );
 
   it('is not clickable without an onClick handler', () => {
-    cleanup = render(
-      () => (
-        <StickyUserMessagePreviewCard
-          preview={{
-            id: 'msg-1',
-            index: 3,
-            text: 'A prompt.',
-            attachmentCount: 0,
-            imageCount: 0,
-          }}
-        />
-      ),
-      container!
-    );
-    flushSolid();
+    renderStickyCard();
 
     const card = container?.querySelector<HTMLElement>('.latest-user-message-sticky');
     expect(card?.classList.contains('latest-user-message-sticky-clickable')).toBe(false);
@@ -1310,23 +1256,7 @@ describe('MessageListChrome', () => {
 
   it('shows loading feedback and ignores repeat clicks', () => {
     const onClick = vi.fn();
-    cleanup = render(
-      () => (
-        <StickyUserMessagePreviewCard
-          preview={{
-            id: 'msg-1',
-            index: -1,
-            text: 'A prompt behind history.',
-            attachmentCount: 0,
-            imageCount: 0,
-          }}
-          loading
-          onClick={onClick}
-        />
-      ),
-      container!
-    );
-    flushSolid();
+    renderStickyCard({ index: -1, text: 'A prompt behind history.' }, { loading: true, onClick });
 
     const card = container?.querySelector<HTMLElement>('.latest-user-message-sticky');
     expect(card?.classList.contains('is-loading')).toBe(true);
@@ -1338,21 +1268,7 @@ describe('MessageListChrome', () => {
   });
 
   it('renders attachment and image counters when the preview contains them', () => {
-    cleanup = render(
-      () => (
-        <StickyUserMessagePreviewCard
-          preview={{
-            id: 'msg-1',
-            index: 3,
-            text: 'See attached.',
-            attachmentCount: 2,
-            imageCount: 1,
-          }}
-        />
-      ),
-      container!
-    );
-    flushSolid();
+    renderStickyCard({ text: 'See attached.', attachmentCount: 2, imageCount: 1 });
 
     const meta = container?.querySelector('.latest-user-message-sticky-meta');
     expect(meta).not.toBeNull();
@@ -1369,21 +1285,7 @@ describe('MessageListChrome', () => {
   });
 
   it('omits the meta row when there are no attachments or images', () => {
-    cleanup = render(
-      () => (
-        <StickyUserMessagePreviewCard
-          preview={{
-            id: 'msg-1',
-            index: 3,
-            text: 'A prompt.',
-            attachmentCount: 0,
-            imageCount: 0,
-          }}
-        />
-      ),
-      container!
-    );
-    flushSolid();
+    renderStickyCard();
 
     expect(container?.querySelector('.latest-user-message-sticky-meta')).toBeNull();
   });

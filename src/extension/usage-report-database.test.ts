@@ -24,19 +24,76 @@ const reportWork = vi.hoisted(() => ({
   tempStore: -1,
   tempCache: -1,
 }));
+// Scaled row caps let cap-bypass tests prove the same branches with thousands of rows instead of
+// a million. `passed` records the production caps the host sent before the override.
+type WorkerCaps = {
+  override:
+    | { maxAssistantRows?: number; maxScannedAssistantRows?: number; maxCsvRows?: number }
+    | undefined;
+  passed: Array<{
+    maxAssistantRows: unknown;
+    maxScannedAssistantRows: unknown;
+    maxCsvRows: unknown;
+  }>;
+};
+const workerCaps = vi.hoisted((): WorkerCaps => ({ override: undefined, passed: [] }));
+// When `observe` is set, each report or CSV worker reports how it ran the compact assistant usage
+// projection (result columns sessionID, messageID and fields): the statement method (`iterate`
+// streams, `all` materializes) and the bound trailing LIMIT (-1 means unbounded).
+type AssistantScanLog = {
+  observe: boolean;
+  runs: Array<Array<{ method: unknown; limit: unknown }>>;
+};
+const assistantScans = vi.hoisted((): AssistantScanLog => ({ observe: false, runs: [] }));
+// JSON extraction calls made before the first all-time prompt is stored for aggregation.
+const aggregationStart = vi.hoisted(() => ({ jsonCalls: -1 }));
 vi.mock('node:worker_threads', async (importOriginal) => {
   const original = await importOriginal<typeof workerThreads>();
   return {
     ...original,
     Worker: class extends original.Worker {
-      constructor(filename: string | URL, options?: WorkerOptions) {
+      constructor(filename: string | URL, requestedOptions?: WorkerOptions) {
+        const data = asRecord(requestedOptions?.workerData);
+        let options = requestedOptions;
+        if (data && workerCaps.override) {
+          workerCaps.passed.push({
+            maxAssistantRows: data.maxAssistantRows,
+            maxScannedAssistantRows: data.maxScannedAssistantRows,
+            maxCsvRows: data.maxCsvRows,
+          });
+          options = { ...requestedOptions, workerData: { ...data, ...workerCaps.override } };
+        }
         let source = filename;
         if (
           typeof source === 'string' &&
           options?.eval &&
           Array.isArray(asRecord(options.workerData)?.windows)
         ) {
+          if (assistantScans.observe) {
+            source = source.replace(
+              "const { DatabaseSync } = require('node:sqlite');",
+              String.raw`const { DatabaseSync, StatementSync } = require('node:sqlite');
+            const usageScans = [];
+            for (const method of ['iterate', 'all']) {
+              const run = StatementSync.prototype[method];
+              StatementSync.prototype[method] = function(...args) {
+                const columns = new Set(this.columns().map((column) => column.name));
+                if (['sessionID', 'messageID', 'fields'].every((name) => columns.has(name)) && /\blimit\s+\?\s*;?\s*$/i.test(this.sourceSQL)) usageScans.push({ method, limit: args.at(-1) });
+                return run.apply(this, args);
+              };
+            }`
+            );
+          } else {
+            source = source.replace(
+              "const { DatabaseSync } = require('node:sqlite');",
+              "const { DatabaseSync } = require('node:sqlite'); const usageScans = undefined;"
+            );
+          }
           source = source
+            .replace(
+              'parentPort.postMessage({ error: error instanceof Error ? error.message : String(error) });',
+              'parentPort.postMessage({ error: error instanceof Error ? error.message : String(error), usageScans });'
+            )
             .replace(
               '\n      timing = new OriginalUsageTimingStore(workerData.archivePath);',
               String.raw`
@@ -58,10 +115,13 @@ vi.mock('node:worker_threads', async (importOriginal) => {
               'parentPort.postMessage({ archived: archiveSessions.length });',
               'parentPort.postMessage({ archived: archiveSessions.length, probe });'
             )
-            .replace('rowCount: csvGroups.size });', 'rowCount: csvGroups.size, probe });')
+            .replace(
+              'rowCount: csvGroups.size });',
+              'rowCount: csvGroups.size, probe, usageScans });'
+            )
             .replace(
               'insertReportPrompt.run(index, promptID, route);',
-              'probe.promptInserts = (probe.promptInserts ?? 0) + 1; insertReportPrompt.run(index, promptID, route);'
+              'probe.firstPromptJsonCalls ??= probe.jsonCalls; probe.promptInserts = (probe.promptInserts ?? 0) + 1; insertReportPrompt.run(index, promptID, route);'
             )
             .replace(
               'sessionCount: Number(sessionCount),',
@@ -71,11 +131,20 @@ vi.mock('node:worker_threads', async (importOriginal) => {
                 promptInserts: probe.promptInserts ?? 0,
                 tempStore: database.prepare('PRAGMA temp_store').get().temp_store,
                 tempCache: database.prepare('PRAGMA temp.cache_size').get().cache_size,
-              }, sessionCount: Number(sessionCount),`
+              }, usageScans, sessionCount: Number(sessionCount),`
             );
         }
         super(source, options);
         this.on('message', (value: unknown) => {
+          const scans = asRecord(value)?.usageScans;
+          if (Array.isArray(scans)) {
+            assistantScans.runs.push(
+              scans.map((scan) => ({
+                method: asRecord(scan)?.method,
+                limit: asRecord(scan)?.limit,
+              }))
+            );
+          }
           const probe = asRecord(asRecord(value)?.probe);
           if (
             typeof probe?.metadataReads === 'number' &&
@@ -84,6 +153,8 @@ vi.mock('node:worker_threads', async (importOriginal) => {
             archiveWork.metadataReads = probe.metadataReads;
             archiveWork.originalRoleReads = probe.originalRoleReads;
             if (typeof probe.jsonCalls === 'number') archiveWork.jsonCalls = probe.jsonCalls;
+            if (typeof probe.firstPromptJsonCalls === 'number')
+              aggregationStart.jsonCalls = probe.firstPromptJsonCalls;
             for (const key of [
               'promptSetEntries',
               'promptRows',
@@ -122,6 +193,11 @@ vi.mock('vscode', () => ({
 
 const directories: string[] = [];
 afterEach(async () => {
+  workerCaps.override = undefined;
+  workerCaps.passed = [];
+  assistantScans.observe = false;
+  assistantScans.runs = [];
+  aggregationStart.jsonCalls = -1;
   vi.unstubAllEnvs();
   await Promise.all(
     directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))
@@ -528,9 +604,12 @@ describe('local usage database versions', () => {
     }
   );
 
-  it('reports over one million assistant messages without the recent-report aggregation or scan caps', async () => {
+  it('reports all-time history beyond the recent-report aggregation and scan caps', async () => {
     const { database, report, now } = await fixture([2]);
-    const count = 1_000_001;
+    workerCaps.override = { maxAssistantRows: 10, maxScannedAssistantRows: 40 };
+    assistantScans.observe = true;
+    // Two rows past the scan cap also catch an all-time query that keeps the cap + 1 SQL limit.
+    const count = 42;
     database.prepare("INSERT INTO session_v2 VALUES ('all-history',?,NULL)").run(now);
     database.exec("INSERT INTO session_message VALUES ('prompt','all-history','user',0,'{}');");
     const body = JSON.stringify({
@@ -545,13 +624,31 @@ describe('local usage database versions', () => {
       .run(count, body);
     await expect(
       new UsageReportService({ request: vi.fn() }, vi.fn()).openReport()
-    ).rejects.toThrow('250,000-message local aggregation limit');
+    ).rejects.toThrow('10-message local aggregation limit');
     const content = await report(true);
     for (const title of ['Today', 'Last 7 rolling days', 'Last 30 rolling days', 'All time']) {
       expect(content.split(`## ${title}\n`)[1]?.split('\n## ')[0]).toContain(
-        '| provider | model | 1 | 15M | <1s | 10M | 5M |'
+        '| provider | model | 1 | 630 | <1s | 420 | 210 |'
       );
     }
+    const productionCaps = {
+      maxAssistantRows: 250_000,
+      maxScannedAssistantRows: 1_000_000,
+      maxCsvRows: 100_000,
+    };
+    expect(workerCaps.passed).toEqual([productionCaps, productionCaps]);
+    // The recent report binds the configured scan cap + 1; the all-time report binds no limit at
+    // all (a fixed literal would also show here) and streams rows instead of materializing them.
+    expect(assistantScans.runs).toEqual([
+      [{ method: 'iterate', limit: 41 }],
+      [{ method: 'iterate', limit: -1 }],
+    ]);
+    // Aggregation starts before every row has been projected, so rows are consumed as they
+    // stream rather than collected first.
+    expect(aggregationStart.jsonCalls).toBeGreaterThanOrEqual(0);
+    expect(aggregationStart.jsonCalls).toBeLessThan(count);
+    // The counter must observe the projection: the completed scan called it at least per row.
+    expect(archiveWork.jsonCalls).toBeGreaterThanOrEqual(count);
     expect(reportWork).toEqual({
       promptSetEntries: 0,
       promptRows: 4,
@@ -559,7 +656,7 @@ describe('local usage database versions', () => {
       tempStore: 1,
       tempCache: -8192,
     });
-  }, 60_000);
+  });
 
   it('deduplicates all-time prompts across models, nonconsecutive replies, sessions, and windows', async () => {
     const { database, report, now } = await fixture([2]);
@@ -636,13 +733,21 @@ describe('local usage database versions', () => {
         model: { providerID: 'provider', id: 'model' },
         time: { created: now - 1000, completed: now },
         tokens: { input: 10, output: 5 },
-        content: 'x'.repeat(8 * 1024),
+        // Most rows stay small to keep seeding cheap (8 KiB on every row cost about 80 ms).
+        content: 'x'.repeat(1024),
       });
       database
         .prepare(
           "WITH RECURSIVE n(value) AS (VALUES(1) UNION ALL SELECT value+1 FROM n WHERE value < ?) INSERT INTO session_message SELECT 'reply-'||value,'long-history','assistant',value,? FROM n"
         )
         .run(count, body);
+      // One ordinary 8 KiB message must still count; a per-message size cap set far below the
+      // 1 MiB limit would drop it and change the total duration below.
+      database
+        .prepare(
+          "UPDATE session_message SET data = json_set(data, '$.content', ?) WHERE id = 'reply-1'"
+        )
+        .run('x'.repeat(8 * 1024));
       archiveWork.jsonCalls = 0;
       const content = await report(allTime);
       expect(content).toContain('| provider | model | 1 | 30K | 33m 21s |');
@@ -676,9 +781,18 @@ describe('local usage database versions', () => {
     database.close();
   });
 
-  it('exports over 190,000 assistant records with one compact JSON projection per record', async () => {
+  it('exports more assistant records than the report aggregation cap with one compact JSON projection per record', async () => {
     const { database } = await fixture([2]);
-    const count = 200_001;
+    // Input records exceed the scaled report aggregation cap and daily output-row cap, but not
+    // the scan cap, which is the only input bound CSV export applies.
+    assistantScans.observe = true;
+    workerCaps.override = {
+      maxAssistantRows: 1_000,
+      maxCsvRows: 1_000,
+      maxScannedAssistantRows: 30_000,
+    };
+    // Two 10,000-row progress intervals.
+    const count = 20_001;
     database.exec(
       "INSERT INTO session_v2 VALUES ('large-history',1,NULL); INSERT INTO session_message VALUES ('prompt','large-history','user',0,'{}');"
     );
@@ -697,13 +811,23 @@ describe('local usage database versions', () => {
     const result = await readAllTimeUsageCsv((message) => progress.push(message));
     expect(result.rowCount).toBe(1);
     expect(result.csv).toContain(
-      '2025-01-01,provider,model,high,200001,2000010,1000005,400002,600003,200001,4200021,,0,assistant,0,0\r\n'
+      '2025-01-01,provider,model,high,20001,200010,100005,40002,60003,20001,420021,,0,assistant,0,0\r\n'
     );
     expect(archiveWork.jsonCalls).toBeLessThanOrEqual(count + 5);
-    expect(progress).toContain(`Read ${(200_000).toLocaleString()} assistant messages`);
+    // Row progress keeps arriving through the scan; time-based messages may be interleaved.
+    const reads = progress.filter((message) => message.startsWith('Read '));
+    const first = reads.indexOf(`Read ${(10_000).toLocaleString()} assistant messages`);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(reads.indexOf(`Read ${(20_000).toLocaleString()} assistant messages`)).toBeGreaterThan(
+      first
+    );
     expect(progress.at(-1)).toBe('Formatting daily CSV');
+    expect(workerCaps.passed).toEqual([
+      { maxAssistantRows: 250_000, maxScannedAssistantRows: 1_000_000, maxCsvRows: 100_000 },
+    ]);
+    expect(assistantScans.runs).toEqual([[{ method: 'iterate', limit: 30_001 }]]);
     database.close();
-  }, 30_000);
+  });
 
   it('exports all-time UTC day/model/reasoning rows with separate token and cost columns', async () => {
     const { add, database, now } = await fixture([1, 2]);
@@ -993,16 +1117,18 @@ describe('local usage database versions', () => {
   it('archives usage from large image/tool messages without copying their payloads', async () => {
     const { add, report, now, database } = await fixture([2]);
     add(2, 'large', now, 'large-model');
+    // Above the 1 MiB per-message bound that interactive reports apply but archival must not.
+    const payloadBytes = 1024 * 1024 + 64 * 1024;
     database
       .prepare(
         "UPDATE session_message SET data = json_set(data, '$.content', ?) WHERE type = 'assistant'"
       )
-      .run('x'.repeat(2 * 1024 * 1024));
+      .run('x'.repeat(payloadBytes));
     database
       .prepare(
         "UPDATE session_message SET data = json_set(data, '$.files', json(?)) WHERE type = 'user'"
       )
-      .run(JSON.stringify([{ url: `data:image/png;base64,${'A'.repeat(2 * 1024 * 1024)}` }]));
+      .run(JSON.stringify([{ url: `data:image/png;base64,${'A'.repeat(payloadBytes)}` }]));
     await archiveSessionUsage([{ id: 'large', directory: '/project', updated: now }]);
     database.exec('DELETE FROM session_message; DELETE FROM session_v2;');
     const content = await report(true);

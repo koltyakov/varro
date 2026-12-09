@@ -102,6 +102,9 @@ describe('batched artifact recovery', () => {
     { timeout: 30_000 },
     async () => {
       const f = await fixture();
+      // 876 names exceed SQLite's 500-term compound SELECT limit, so batching the journal
+      // lookups that way would fail. The 200 short history rows still separate one includes()
+      // pass per name (876) from a pass per matching row.
       const ids = Array.from({ length: 876 }, (_, index) => `old-${index}`);
       // Seed the journal in one transaction rather than 876 durable commits.
       f.archive.exec('BEGIN');
@@ -114,13 +117,13 @@ describe('batched artifact recovery', () => {
       // Once found, a common name must leave the regexp as well as the name set.
       f.database
         .prepare(
-          'WITH RECURSIVE n(value) AS (VALUES(1) UNION ALL SELECT value+1 FROM n WHERE value < 1000) INSERT INTO message SELECT ? FROM n'
+          'WITH RECURSIVE n(value) AS (VALUES(1) UNION ALL SELECT value+1 FROM n WHERE value < 200) INSERT INTO message SELECT ? FROM n'
         )
-        .run(JSON.stringify({ text: 'tool_common and unrelated tool_state '.repeat(1000) }));
+        .run(JSON.stringify({ text: 'tool_common and unrelated tool_state '.repeat(10) }));
       const result = await readUsageCleanupArtifacts(ids);
       expect(result.get(ids[0]!)).toEqual([]);
       expect([...result.values()].flat()).toHaveLength(875);
-      expect(scanWork.matcherCalls).toBe(1000);
+      expect(scanWork.matcherCalls).toBe(200);
       expect(scanWork.includesCalls).toBe(876);
     }
   );

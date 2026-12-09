@@ -1,6 +1,6 @@
 import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   assistantMessage,
   captureServerEventHandlers,
@@ -9,6 +9,7 @@ import {
   session,
   todoPart,
   userMessage,
+  waitFor,
 } from './useOpenCode.test-support';
 
 const clientMocks = getClientMocks();
@@ -117,7 +118,7 @@ describe('useOpenCode todo synchronization', () => {
       handlers.get('session.idle')?.({ properties: { sessionID: 'session-1' } });
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(stateModule.state.todos).toEqual([
           {
             id: 'todo-part-1-todo',
@@ -281,7 +282,7 @@ describe('useOpenCode todo synchronization', () => {
       handlers.get('session.idle')?.({ properties: { sessionID: 'session-1' } });
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(stateModule.state.todos).toEqual([]);
       });
       flushSolid();

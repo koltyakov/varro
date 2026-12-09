@@ -210,6 +210,29 @@ import * as varroStatePaths from './varro-state-paths';
 
 function noop() {}
 
+/** One open `/repo` workspace in which every path exists and reads as `text`. */
+function openRepoWithFile(text: string) {
+  vscodeMock.workspace.workspaceFolders = [{ name: 'repo', uri: { fsPath: '/repo' } }];
+  vscodeMock.workspace.getWorkspaceFolder.mockReturnValue({ uri: { fsPath: '/repo' } });
+  vscodeMock.workspace.fs.stat.mockResolvedValue({ type: 0 });
+  vscodeMock.workspace.openTextDocument.mockResolvedValue({ getText: () => text });
+}
+
+// An empty terminal selection polls the clipboard for 40 + 80 + 120 + 160 + 200 ms.
+const COPY_POLLING_MS = 600;
+
+/** Captures under fake timers, elapsing the copy polling that an empty selection waits out. */
+async function captureElapsingCopyPolling(provider: ContextProvider) {
+  const capture = provider.captureTerminalSelection();
+  await vi.advanceTimersByTimeAsync(COPY_POLLING_MS);
+  return capture;
+}
+
+/** The awaited step settles within a few ticks, so poll tightly instead of idling for 50 ms. */
+function waitFor(check: () => void | Promise<void>) {
+  return vi.waitFor(check, { interval: 1 });
+}
+
 describe('ContextProvider', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -492,20 +515,25 @@ describe('ContextProvider', () => {
     }
   });
 
-  it('does not reuse stale clipboard text when terminal copy captures nothing', async () => {
+  it('does not reuse stale clipboard text or surface the priming sentinel when terminal copy captures nothing', async () => {
     clipboardState.current = 'existing clipboard';
     clipboardState.terminalSelection = null;
+    vi.useFakeTimers();
     const provider = new ContextProvider(vi.fn());
 
     try {
-      const result = await provider.captureTerminalSelection();
+      const result = await captureElapsingCopyPolling(provider);
 
       expect(result).toEqual({ ok: false, reason: 'empty-selection' });
       expect(provider.terminalSelection).toBeNull();
+      expect(
+        clipboardState.writes.some((value) => value.includes('varro-terminal-selection-'))
+      ).toBe(true);
       expect(vscodeMock.env.clipboard.writeText).toHaveBeenCalledWith('existing clipboard');
       expect(clipboardState.current).toBe('existing clipboard');
     } finally {
       provider.dispose();
+      vi.useRealTimers();
     }
   });
 
@@ -572,25 +600,6 @@ describe('ContextProvider', () => {
     }
   });
 
-  it('never surfaces the priming sentinel as a terminal selection', async () => {
-    clipboardState.current = 'existing clipboard';
-    clipboardState.terminalSelection = null;
-    const provider = new ContextProvider(vi.fn());
-
-    try {
-      const result = await provider.captureTerminalSelection();
-
-      expect(result).toEqual({ ok: false, reason: 'empty-selection' });
-      expect(provider.terminalSelection).toBeNull();
-      expect(
-        clipboardState.writes.some((value) => value.includes('varro-terminal-selection-'))
-      ).toBe(true);
-      expect(clipboardState.current).not.toContain('varro-terminal-selection-');
-    } finally {
-      provider.dispose();
-    }
-  });
-
   it('serializes overlapping captures so neither reads the other sentinel', async () => {
     clipboardState.current = 'existing clipboard';
     clipboardState.terminalSelection = 'terminal output';
@@ -618,14 +627,18 @@ describe('ContextProvider', () => {
   it('does not strand a sentinel when overlapping captures find no selection', async () => {
     clipboardState.current = 'existing clipboard';
     clipboardState.terminalSelection = null;
+    vi.useFakeTimers();
     const provider = new ContextProvider(vi.fn());
 
     try {
-      const results = await Promise.all([
+      const captures = Promise.all([
         provider.captureTerminalSelection(),
         provider.captureTerminalSelection(),
         provider.captureTerminalSelection(),
       ]);
+      // Serialized captures each wait out the full copy polling.
+      await vi.advanceTimersByTimeAsync(3 * COPY_POLLING_MS);
+      const results = await captures;
 
       for (const result of results) {
         expect(result).toEqual({ ok: false, reason: 'empty-selection' });
@@ -633,6 +646,7 @@ describe('ContextProvider', () => {
       expect(clipboardState.current).toBe('existing clipboard');
     } finally {
       provider.dispose();
+      vi.useRealTimers();
     }
   });
 
@@ -843,10 +857,7 @@ describe('ContextProvider', () => {
   it('allows a contained entry whose name begins with dots', async () => {
     const provider = new ContextProvider(vi.fn());
 
-    vscodeMock.workspace.workspaceFolders = [{ name: 'repo', uri: { fsPath: '/repo' } }];
-    vscodeMock.workspace.fs.stat.mockResolvedValue({ type: 0 });
-    vscodeMock.workspace.getWorkspaceFolder.mockReturnValue({ uri: { fsPath: '/repo' } });
-    vscodeMock.workspace.openTextDocument.mockResolvedValue({ getText: () => 'config' });
+    openRepoWithFile('config');
 
     try {
       // `..config` is a real entry inside the workspace, not a climb out of it.
@@ -861,22 +872,24 @@ describe('ContextProvider', () => {
   it('clears stale terminal selection when a later capture fails', async () => {
     clipboardState.current = 'existing clipboard';
     clipboardState.terminalSelection = 'new terminal output';
+    vi.useFakeTimers();
     const provider = new ContextProvider(vi.fn());
 
     try {
-      await provider.captureTerminalSelection();
+      await captureElapsingCopyPolling(provider);
       expect(provider.terminalSelection).toEqual({
         text: 'new terminal output',
         terminalName: 'Terminal 1',
       });
 
       clipboardState.terminalSelection = null;
-      const result = await provider.captureTerminalSelection();
+      const result = await captureElapsingCopyPolling(provider);
 
       expect(result).toEqual({ ok: false, reason: 'empty-selection' });
       expect(provider.terminalSelection).toBeNull();
     } finally {
       provider.dispose();
+      vi.useRealTimers();
     }
   });
 
@@ -940,10 +953,7 @@ describe('ContextProvider', () => {
   it('still reads restricted absolute paths inside the workspace', async () => {
     const provider = new ContextProvider(vi.fn());
 
-    vscodeMock.workspace.workspaceFolders = [{ name: 'repo', uri: { fsPath: '/repo' } }];
-    vscodeMock.workspace.fs.stat.mockResolvedValue({ type: 0 });
-    vscodeMock.workspace.getWorkspaceFolder.mockReturnValue({ uri: { fsPath: '/repo' } });
-    vscodeMock.workspace.openTextDocument.mockResolvedValue({ getText: () => 'source' });
+    openRepoWithFile('source');
 
     try {
       await expect(
@@ -1136,11 +1146,8 @@ describe('ContextProvider', () => {
   it('refuses a relative path that reaches outside via a workspace symlink', async () => {
     const provider = new ContextProvider(vi.fn());
 
-    vscodeMock.workspace.workspaceFolders = [{ name: 'repo', uri: { fsPath: '/repo' } }];
     fsState.symlinks.set('/repo/vendor', '/etc');
-    vscodeMock.workspace.fs.stat.mockResolvedValue({ type: 0 });
-    vscodeMock.workspace.getWorkspaceFolder.mockReturnValue({ uri: { fsPath: '/repo' } });
-    vscodeMock.workspace.openTextDocument.mockResolvedValue({ getText: () => 'secret' });
+    openRepoWithFile('secret');
 
     try {
       await expect(
@@ -1152,35 +1159,16 @@ describe('ContextProvider', () => {
     }
   });
 
-  it('allows a symlink that stays inside the workspace', async () => {
+  it('allows a symlink that stays inside the workspace and opens its verified canonical path', async () => {
     const provider = new ContextProvider(vi.fn());
 
-    vscodeMock.workspace.workspaceFolders = [{ name: 'repo', uri: { fsPath: '/repo' } }];
     fsState.symlinks.set('/repo/link', '/repo/real');
-    vscodeMock.workspace.fs.stat.mockResolvedValue({ type: 0 });
-    vscodeMock.workspace.getWorkspaceFolder.mockReturnValue({ uri: { fsPath: '/repo' } });
-    vscodeMock.workspace.openTextDocument.mockResolvedValue({ getText: () => 'source' });
+    openRepoWithFile('source');
 
     try {
       await expect(
         provider.readFile('/repo/link/app.ts', { restrictToWorkspace: true })
       ).resolves.toBe('source');
-    } finally {
-      provider.dispose();
-    }
-  });
-
-  it('opens the verified canonical path, not the unverified symlink path', async () => {
-    const provider = new ContextProvider(vi.fn());
-
-    vscodeMock.workspace.workspaceFolders = [{ name: 'repo', uri: { fsPath: '/repo' } }];
-    fsState.symlinks.set('/repo/link', '/repo/real');
-    vscodeMock.workspace.fs.stat.mockResolvedValue({ type: 0 });
-    vscodeMock.workspace.getWorkspaceFolder.mockReturnValue({ uri: { fsPath: '/repo' } });
-    vscodeMock.workspace.openTextDocument.mockResolvedValue({ getText: () => 'source' });
-
-    try {
-      await provider.readFile('/repo/link/app.ts', { restrictToWorkspace: true });
 
       // Reading the original path would leave a window for the symlink to be
       // repointed between the containment check and the open.
@@ -1195,11 +1183,8 @@ describe('ContextProvider', () => {
   it('opens the requested path unchanged when the caller is unrestricted', async () => {
     const provider = new ContextProvider(vi.fn());
 
-    vscodeMock.workspace.workspaceFolders = [{ name: 'repo', uri: { fsPath: '/repo' } }];
     fsState.symlinks.set('/repo/link', '/repo/real');
-    vscodeMock.workspace.fs.stat.mockResolvedValue({ type: 0 });
-    vscodeMock.workspace.getWorkspaceFolder.mockReturnValue({ uri: { fsPath: '/repo' } });
-    vscodeMock.workspace.openTextDocument.mockResolvedValue({ getText: () => 'source' });
+    openRepoWithFile('source');
 
     try {
       await provider.readFile('/repo/link/app.ts');
@@ -1241,11 +1226,8 @@ describe('ContextProvider', () => {
     const provider = new ContextProvider(vi.fn());
 
     // The workspace folder path is a symlink; both sides canonicalize together.
-    vscodeMock.workspace.workspaceFolders = [{ name: 'repo', uri: { fsPath: '/repo' } }];
     fsState.symlinks.set('/repo', '/private/repo');
-    vscodeMock.workspace.fs.stat.mockResolvedValue({ type: 0 });
-    vscodeMock.workspace.getWorkspaceFolder.mockReturnValue({ uri: { fsPath: '/repo' } });
-    vscodeMock.workspace.openTextDocument.mockResolvedValue({ getText: () => 'source' });
+    openRepoWithFile('source');
 
     try {
       await expect(
@@ -1259,11 +1241,8 @@ describe('ContextProvider', () => {
   it('still follows a workspace symlink when the caller is unrestricted', async () => {
     const provider = new ContextProvider(vi.fn());
 
-    vscodeMock.workspace.workspaceFolders = [{ name: 'repo', uri: { fsPath: '/repo' } }];
     fsState.symlinks.set('/repo/vendor', '/etc');
-    vscodeMock.workspace.fs.stat.mockResolvedValue({ type: 0 });
-    vscodeMock.workspace.getWorkspaceFolder.mockReturnValue({ uri: { fsPath: '/repo' } });
-    vscodeMock.workspace.openTextDocument.mockResolvedValue({ getText: () => 'contents' });
+    openRepoWithFile('contents');
 
     try {
       await expect(provider.readFile('/repo/vendor/passwd')).resolves.toBe('contents');
@@ -1275,10 +1254,7 @@ describe('ContextProvider', () => {
   it('refuses workspace-relative paths that climb out of the folder', async () => {
     const provider = new ContextProvider(vi.fn());
 
-    vscodeMock.workspace.workspaceFolders = [{ name: 'repo', uri: { fsPath: '/repo' } }];
-    vscodeMock.workspace.getWorkspaceFolder.mockReturnValue({ uri: { fsPath: '/repo' } });
-    vscodeMock.workspace.fs.stat.mockResolvedValue({ type: 0 });
-    vscodeMock.workspace.openTextDocument.mockResolvedValue({ getText: () => 'secret' });
+    openRepoWithFile('secret');
 
     try {
       await expect(
@@ -1999,9 +1975,12 @@ describe('ContextProvider', () => {
     vscodeMock.workspace.fs.stat.mockRejectedValue(new Error('File not found'));
     vscodeMock.workspace.findFiles.mockReturnValue(new Promise(() => {}));
 
+    // A fake clock holds discovery open past any premature fallback before disposal.
+    vi.useFakeTimers();
     try {
       const result = provider.openPath('missing.py', { sessionDirectory: '/repo' });
-      await vi.waitFor(() => expect(vscodeMock.workspace.findFiles).toHaveBeenCalledOnce());
+      await waitFor(() => expect(vscodeMock.workspace.findFiles).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(50);
       provider.dispose();
 
       await expect(result).resolves.toBe('cancelled');
@@ -2014,6 +1993,7 @@ describe('ContextProvider', () => {
       );
     } finally {
       provider.dispose();
+      vi.useRealTimers();
     }
   });
 

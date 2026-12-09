@@ -8,6 +8,7 @@ import {
   createStoredWorkspaceState,
   createWorkspaceState,
   getVscodeMock,
+  waitFor,
 } from './sidebar-provider.test-support';
 import type {
   DroppedFile,
@@ -126,6 +127,14 @@ function createPanel() {
 
 type TestProvider = Awaited<ReturnType<typeof createSidebarProviderInstance>>['provider'];
 
+/** A provider whose global workspace is `/repo-a`, with the sidebar view attached. */
+async function createRepoAProvider() {
+  const contextProvider = createContextProvider();
+  contextProvider.context.workspacePath = '/repo-a';
+  const instance = await createSidebarProviderInstance({ contextProvider });
+  return { ...instance, posted: attachTestView(instance.provider).posted };
+}
+
 async function openNewEditorPanel(provider: TestProvider) {
   const editor = createPanel();
   getVscodeMock().window.createWebviewPanel.mockReturnValue(editor.panel);
@@ -145,8 +154,8 @@ async function restoreTwoEditors(provider: TestProvider, workspacePaths?: [strin
     'varro.editorViewId': 'editor-second',
     ...(workspacePaths && { 'varro.workspacePath': workspacePaths[1] }),
   });
-  await vi.waitFor(() => expect(first.panel.webview.html).toContain('varro-editor-surface'));
-  await vi.waitFor(() => expect(second.panel.webview.html).toContain('varro-editor-surface'));
+  await waitFor(() => expect(first.panel.webview.html).toContain('varro-editor-surface'));
+  await waitFor(() => expect(second.panel.webview.html).toContain('varro-editor-surface'));
   return { first, second };
 }
 
@@ -155,7 +164,7 @@ async function restoreTwoReadyEditors(provider: TestProvider) {
   const editors = await restoreTwoEditors(provider);
   editors.first.receive({ type: 'ready' });
   editors.second.receive({ type: 'ready' });
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(editors.first.panel.webview.postMessage).toHaveBeenCalledWith({
       type: 'permission-automation/update',
       payload: expect.objectContaining({ owner: true }),
@@ -169,7 +178,7 @@ function sessionStateOf(provider: TestProvider) {
 }
 
 function waitForEditorWorkspace(editor: ReturnType<typeof createPanel>, workspacePath: string) {
-  return vi.waitFor(() =>
+  return waitFor(() =>
     expect(
       lastEditorContext(editor.panel.webview.postMessage.mock.calls.map(([message]) => message))
         ?.workspacePath
@@ -186,7 +195,7 @@ describe('SidebarProvider editor panels', () => {
     const editor = createPanel();
     try {
       await provider.resolveWebviewView(sidebar.panel as never, {} as never, {} as never);
-      await vi.waitFor(() => expect(sidebar.panel.webview.html).toContain('documentId'));
+      await waitFor(() => expect(sidebar.panel.webview.html).toContain('documentId'));
       sidebar.ready();
       sidebar.receive({
         type: 'commands/state',
@@ -196,11 +205,11 @@ describe('SidebarProvider editor panels', () => {
           model: { providerID: 'openai', modelID: 'gpt' },
         },
       });
-      await vi.waitFor(() => expect(excluded).toHaveBeenLastCalledWith(['openai']));
+      await waitFor(() => expect(excluded).toHaveBeenLastCalledWith(['openai']));
 
       getVscodeMock().window.createWebviewPanel.mockReturnValue(editor.panel);
       await provider.openNewEditor();
-      await vi.waitFor(() => expect(editor.panel.webview.html).toContain('documentId'));
+      await waitFor(() => expect(editor.panel.webview.html).toContain('documentId'));
       editor.ready();
       editor.receive({
         type: 'commands/state',
@@ -210,7 +219,7 @@ describe('SidebarProvider editor panels', () => {
           model: { providerID: 'anthropic', modelID: 'claude' },
         },
       });
-      await vi.waitFor(() => expect(excluded).toHaveBeenLastCalledWith(['openai', 'anthropic']));
+      await waitFor(() => expect(excluded).toHaveBeenLastCalledWith(['openai', 'anthropic']));
       editor.setVisible(false);
       expect(excluded).toHaveBeenLastCalledWith(['openai']);
       editor.setVisible(true);
@@ -320,7 +329,7 @@ describe('SidebarProvider editor panels', () => {
           properties: { sessionID: 'session-1', location: { directory: '/outside' } },
         },
       });
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(workspaceState.update).toHaveBeenCalledWith('varro.sessionTransfers', [
           expect.objectContaining({
             origins: ['/repo'],
@@ -351,7 +360,7 @@ describe('SidebarProvider editor panels', () => {
     getVscodeMock().window.createWebviewPanel.mockReturnValue(editor.panel);
     try {
       await provider.openSessionInEditor('foreign', undefined, undefined, undefined, '/repo');
-      await vi.waitFor(() => expect(editor.panel.webview.html).toContain('documentId'));
+      await waitFor(() => expect(editor.panel.webview.html).toContain('documentId'));
       editor.ready();
       provider.post({
         type: 'server/event',
@@ -413,7 +422,7 @@ describe('SidebarProvider editor panels', () => {
           undefined,
           '/repo'
         );
-        await vi.waitFor(() => expect(editor.panel.webview.html).toContain('documentId'));
+        await waitFor(() => expect(editor.panel.webview.html).toContain('documentId'));
         editor.ready();
         const move = {
           type: 'server/event',
@@ -424,22 +433,30 @@ describe('SidebarProvider editor panels', () => {
             properties: { sessionID: 'session-1', location: { directory } },
           },
         } as const;
-        provider.post(move);
-        expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
-          type: 'server/event',
-          payload: {
-            type: 'session.next.moved',
-            properties: { sessionID: 'session-1' },
-            seq: 9,
-            sequenceOnly: true,
-          },
-        });
-        await vi.waitFor(() =>
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          provider.post(move);
           expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
-            type: 'session/transferred',
-            payload: { sessionId: 'session-1', directory, available },
-          })
-        );
+            type: 'server/event',
+            payload: {
+              type: 'session.next.moved',
+              properties: { sessionID: 'session-1' },
+              seq: 9,
+              sequenceOnly: true,
+            },
+          });
+          // Under fake timers each poll also advances the fake clock.
+          await vi.waitFor(() =>
+            expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
+              type: 'session/transferred',
+              payload: { sessionId: 'session-1', directory, available },
+            })
+          );
+          // Let time pass so a delayed close of the moved conversation's panel would show.
+          await vi.advanceTimersByTimeAsync(1_000);
+        } finally {
+          vi.useRealTimers();
+        }
         expect(editor.panel.dispose).not.toHaveBeenCalled();
         if (directory === '/outside' || directory === '/unverified') {
           expect(server.request).toHaveBeenCalledWith(
@@ -474,7 +491,7 @@ describe('SidebarProvider editor panels', () => {
             expect.anything()
           );
           editor.receive({ type: 'session/open-transferred', payload: { sessionId: 'session-1' } });
-          await vi.waitFor(() =>
+          await waitFor(() =>
             expect(getVscodeMock().commands.executeCommand).toHaveBeenCalledWith(
               'vscode.openFolder',
               expect.objectContaining({ fsPath: directory }),
@@ -500,22 +517,39 @@ describe('SidebarProvider editor panels', () => {
     const { provider } = await createSidebarProviderInstance({ server, contextProvider });
     const editor = createPanel();
     getVscodeMock().window.createWebviewPanel.mockReturnValue(editor.panel);
+    // Move events start this handler without awaiting it.
+    const transfers = vi.spyOn(
+      provider as unknown as {
+        handleSessionTransfer(sessionId: string, directory: string): Promise<void>;
+      },
+      'handleSessionTransfer'
+    );
     try {
       await provider.openSessionInEditor('session-1', undefined, undefined, undefined, '/repo');
-      await vi.waitFor(() => expect(editor.panel.webview.html).toContain('documentId'));
+      await waitFor(() => expect(editor.panel.webview.html).toContain('documentId'));
       editor.ready();
-      for (const sessionID of ['foreign', 'session-1'])
-        provider.post({
-          type: 'server/event',
-          payload: {
-            type: 'session.next.moved',
-            workspaceDirectory: sessionID === 'session-1' ? '/repo' : '/outside',
-            properties: { sessionID, location: { directory: '/obsolete' } },
-          },
-        });
-      await vi.waitFor(() =>
-        expect(server.request).toHaveBeenCalledWith('GET', '/session/session-1')
-      );
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        for (const sessionID of ['foreign', 'session-1'])
+          provider.post({
+            type: 'server/event',
+            payload: {
+              type: 'session.next.moved',
+              workspaceDirectory: sessionID === 'session-1' ? '/repo' : '/outside',
+              properties: { sessionID, location: { directory: '/obsolete' } },
+            },
+          });
+        // Under fake timers each poll also advances the fake clock.
+        await vi.waitFor(() =>
+          expect(server.request).toHaveBeenCalledWith('GET', '/session/session-1')
+        );
+        expect(transfers).toHaveBeenCalledWith('session-1', '/obsolete', expect.anything());
+        await Promise.allSettled(transfers.mock.results.map((result) => result.value));
+        // Let time pass after the refused move, so a later transfer notice would show.
+        await vi.advanceTimersByTimeAsync(1_000);
+      } finally {
+        vi.useRealTimers();
+      }
       expect(server.request).not.toHaveBeenCalledWith('GET', '/session/foreign');
       expect(editor.panel.webview.postMessage).not.toHaveBeenCalledWith(
         expect.objectContaining({ type: 'session/transferred' })
@@ -556,13 +590,13 @@ describe('SidebarProvider editor panels', () => {
       expect(editor.panel.reveal).toHaveBeenCalledWith(2, false);
       expect(getVscodeMock().window.createWebviewPanel).toHaveBeenCalledOnce();
       expect(editor.panel.dispose).not.toHaveBeenCalled();
-      await vi.waitFor(() => expect(editor.panel.webview.html).toContain('documentId'));
+      await waitFor(() => expect(editor.panel.webview.html).toContain('documentId'));
       editor.ready();
       editor.receive({
         type: 'commands/state',
         payload: { canAbort: false, canSwitchSessions: false, model: null },
       });
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
           type: 'command/open-session',
           payload: { sessionId: 'child', directory: '/repo' },
@@ -642,9 +676,9 @@ describe('SidebarProvider editor panels', () => {
       const editor = createPanel();
       vscode.window.createWebviewPanel.mockReturnValue(editor.panel);
       await provider.openNewWindow();
-      await vi.waitFor(() => expect(editor.panel.webview.html).toContain('documentId'));
+      await waitFor(() => expect(editor.panel.webview.html).toContain('documentId'));
       editor.ready();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(editor.panel.webview.postMessage).toHaveBeenCalledWith(
           expect.objectContaining({
             type: 'theme/update',
@@ -669,9 +703,9 @@ describe('SidebarProvider editor panels', () => {
     await vscode.workspace.getConfiguration('workbench').update('colorTheme', 'Dark Modern');
     vscode.window.createWebviewPanel.mockReturnValue(editor.panel);
     await provider.openNewWindow();
-    await vi.waitFor(() => expect(editor.panel.webview.html).toContain('documentId'));
+    await waitFor(() => expect(editor.panel.webview.html).toContain('documentId'));
     editor.ready();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(editor.panel.webview.postMessage).toHaveBeenCalledWith(
         expect.objectContaining({
           type: 'theme/update',
@@ -692,7 +726,7 @@ describe('SidebarProvider editor panels', () => {
     try {
       vscode.window.activeColorTheme.kind = vscode.ColorThemeKind.Light;
       await changeConfiguredTheme('Light Modern');
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(editor.panel.webview.postMessage).toHaveBeenCalledWith(
           expect.objectContaining({
             type: 'theme/update',
@@ -705,7 +739,7 @@ describe('SidebarProvider editor panels', () => {
       );
       // A same-kind change has no active-color-theme event, but still changes the pair.
       await changeConfiguredTheme('Light+');
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(editor.panel.webview.postMessage).toHaveBeenCalledWith(
           expect.objectContaining({
             type: 'theme/update',
@@ -732,9 +766,9 @@ describe('SidebarProvider editor panels', () => {
       .mockReturnValueOnce(windowEditor.panel)
       .mockReturnValueOnce(regularEditor.panel);
     await provider.openNewWindow();
-    await vi.waitFor(() => expect(windowEditor.panel.webview.html).toContain('documentId'));
+    await waitFor(() => expect(windowEditor.panel.webview.html).toContain('documentId'));
     windowEditor.ready();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(windowEditor.panel.webview.postMessage).toHaveBeenCalledWith(
         expect.objectContaining({
           type: 'theme/update',
@@ -744,9 +778,9 @@ describe('SidebarProvider editor panels', () => {
     );
     windowEditor.panel.dispose();
     await provider.openNewEditor();
-    await vi.waitFor(() => expect(regularEditor.panel.webview.html).toContain('documentId'));
+    await waitFor(() => expect(regularEditor.panel.webview.html).toContain('documentId'));
     regularEditor.ready();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(regularEditor.panel.webview.postMessage).toHaveBeenCalledWith(
         expect.objectContaining({
           type: 'theme/update',
@@ -785,30 +819,34 @@ describe('SidebarProvider editor panels', () => {
     const editor = createPanel();
     const vscode = getVscodeMock();
     vscode.window.createWebviewPanel.mockReturnValue(editor.panel);
-    let finishMove!: () => void;
-    const moved = new Promise<void>((resolve) => {
-      finishMove = resolve;
-    });
+    const moveStarted = deferred<void>();
+    const moved = deferred<void>();
     vscode.commands.executeCommand.mockImplementation(async (command?: string) => {
-      if (command === 'workbench.action.moveEditorToNewWindow') await moved;
+      if (command === 'workbench.action.moveEditorToNewWindow') {
+        moveStarted.resolve();
+        await moved.promise;
+      }
       return undefined;
     });
 
-    const opening = provider.openNewWindow();
-    await vi.waitFor(() => {
-      expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
-        'workbench.action.moveEditorToNewWindow'
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const opening = provider.openNewWindow();
+      await moveStarted.promise;
+      // Let time pass while the move is still pending, so a delayed activation would show.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(editor.panel.reveal).toHaveBeenCalledWith(editor.panel.viewColumn, false);
+      expect(vscode.commands.executeCommand).not.toHaveBeenCalledWith(
+        'workbench.action.enableCompactAuxiliaryWindow'
       );
-    });
-    expect(editor.panel.reveal).toHaveBeenCalledWith(editor.panel.viewColumn, false);
-    expect(vscode.commands.executeCommand).not.toHaveBeenCalledWith(
-      'workbench.action.enableCompactAuxiliaryWindow'
-    );
-    finishMove();
-    await opening;
-    expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
-      'workbench.action.enableCompactAuxiliaryWindow'
-    );
+      moved.resolve();
+      await opening;
+      expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+        'workbench.action.enableCompactAuxiliaryWindow'
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('loads folder read status from global storage in a separate multi-root workspace', async () => {
@@ -861,7 +899,7 @@ describe('SidebarProvider editor panels', () => {
 
     executeCommand.mockClear();
     editor.receive({ type: 'webview/focus', payload: { focused: true } });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(focusContext()).toEqual([
         ['varro:chatFocused', true],
         ['varro:focusedChatSurface', 'editor'],
@@ -870,7 +908,7 @@ describe('SidebarProvider editor panels', () => {
 
     executeCommand.mockClear();
     editor.receive({ type: 'webview/focus', payload: { focused: false } });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(focusContext()).toEqual([
         ['varro:chatFocused', false],
         ['varro:focusedChatSurface', undefined],
@@ -878,7 +916,7 @@ describe('SidebarProvider editor panels', () => {
     );
 
     editor.receive({ type: 'webview/focus', payload: { focused: true } });
-    await vi.waitFor(() => expect(focusContext()).toHaveLength(4));
+    await waitFor(() => expect(focusContext()).toHaveLength(4));
     executeCommand.mockClear();
     editor.panel.dispose();
     expect(focusContext()).toEqual([
@@ -889,10 +927,7 @@ describe('SidebarProvider editor panels', () => {
   });
 
   it('routes external context to the last focused chat and clears only that workspace draft', async () => {
-    const contextProvider = createContextProvider();
-    contextProvider.context.workspacePath = '/repo-a';
-    const { provider } = await createSidebarProviderInstance({ contextProvider });
-    const { posted } = attachTestView(provider);
+    const { provider, posted } = await createRepoAProvider();
     const editor = await openNewEditorPanel(provider);
     editor.receive({ type: 'webview/focus', payload: { focused: true } });
     const targetViewId = provider.captureContextTarget();
@@ -1040,13 +1075,13 @@ describe('SidebarProvider editor panels', () => {
     const editor = createPanel();
     getVscodeMock().window.createWebviewPanel.mockReturnValue(editor.panel);
     await provider.openSessionInEditor('sibling');
-    await vi.waitFor(() => expect(editor.panel.webview.onDidReceiveMessage).toHaveBeenCalled());
+    await waitFor(() => expect(editor.panel.webview.onDidReceiveMessage).toHaveBeenCalled());
     editor.receive({
       type: 'editor/route-changed',
       payload: { route: { type: 'session', sessionId: 'sibling' } },
     });
 
-    await vi.waitFor(() => expect(lastSiblingWorkspaceAlerts(posted)).toEqual([]));
+    await waitFor(() => expect(lastSiblingWorkspaceAlerts(posted)).toEqual([]));
   });
 
   it('recomputes sibling alerts when workspace folders change', async () => {
@@ -1142,7 +1177,7 @@ describe('SidebarProvider editor panels', () => {
       if (surface === 'sidebar') await provider.handleMessage(selectionMessage);
       else editor.receive(selectionMessage);
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const messages =
           surface === 'sidebar'
             ? posted
@@ -1239,7 +1274,7 @@ describe('SidebarProvider editor panels', () => {
       payload: { id: 41, method: 'GET', path: '/config/providers' },
     });
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(server.request).toHaveBeenCalledWith(
         'GET',
         '/config/providers',
@@ -1259,7 +1294,7 @@ describe('SidebarProvider editor panels', () => {
     });
     editor.receive({ type: 'workspace/select', payload: { path: '/repo-b', requestId: 1 } });
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(server.request).toHaveBeenCalledWith(
         'GET',
         '/config/providers',
@@ -1277,7 +1312,7 @@ describe('SidebarProvider editor panels', () => {
 
     editor.receive({ type: 'vscode/open', payload: { path: 'src/app.ts', kind: 'file' } });
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(contextProvider.openPath).toHaveBeenCalledWith('src/app.ts', {
         line: undefined,
         kind: 'file',
@@ -1295,19 +1330,31 @@ describe('SidebarProvider editor panels', () => {
     const { provider, server } = await createSidebarProviderInstance({ contextProvider });
     const editor = await openNewEditorPanel(provider);
 
-    editor.receive({ type: 'workspace/select', payload: { path: '/outside', requestId: 1 } });
-    editor.receive({
-      type: 'api/request',
-      payload: { id: 42, method: 'GET', path: '/config/providers' },
-    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      editor.receive({ type: 'workspace/select', payload: { path: '/outside', requestId: 1 } });
+      editor.receive({
+        type: 'api/request',
+        payload: { id: 42, method: 'GET', path: '/config/providers' },
+      });
 
-    await vi.waitFor(() => expect(server.request).toHaveBeenCalled());
-    await vi.waitFor(() =>
-      expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
-        type: 'workspace/select-failed',
-        payload: { path: '/outside', requestId: 1, error: 'Selected workspace folder is not open' },
-      })
-    );
+      // Under fake timers each poll also advances the fake clock.
+      await vi.waitFor(() => expect(server.request).toHaveBeenCalled());
+      await vi.waitFor(() =>
+        expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
+          type: 'workspace/select-failed',
+          payload: {
+            path: '/outside',
+            requestId: 1,
+            error: 'Selected workspace folder is not open',
+          },
+        })
+      );
+      // Let time pass after the refusal, so a later request scoped to the folder would show.
+      await vi.advanceTimersByTimeAsync(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(server.request).not.toHaveBeenCalledWith(
       'GET',
       '/config/providers',
@@ -1317,10 +1364,7 @@ describe('SidebarProvider editor panels', () => {
   });
 
   it('routes session events only to endpoints in the matching workspace', async () => {
-    const contextProvider = createContextProvider();
-    contextProvider.context.workspacePath = '/repo-a';
-    const { provider } = await createSidebarProviderInstance({ contextProvider });
-    const { posted } = attachTestView(provider);
+    const { provider, posted } = await createRepoAProvider();
     const editor = await openNewEditorPanel(provider);
     editor.receive({ type: 'workspace/select', payload: { path: '/repo-b', requestId: 1 } });
     await waitForEditorWorkspace(editor, '/repo-b');
@@ -1417,10 +1461,7 @@ describe('SidebarProvider editor panels', () => {
   });
 
   it('projects sibling catalog events without detailed session data', async () => {
-    const contextProvider = createContextProvider();
-    contextProvider.context.workspacePath = '/repo-a';
-    const { provider } = await createSidebarProviderInstance({ contextProvider });
-    const { posted } = attachTestView(provider);
+    const { provider, posted } = await createRepoAProvider();
     const sessionState = sessionStateOf(provider);
     sessionState.handleServerEvent({
       type: 'session.created',
@@ -1639,7 +1680,7 @@ describe('SidebarProvider editor panels', () => {
     };
 
     provider.post({ type: 'server/event', payload: authorized });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(posted).toContainEqual({ type: 'server/event', payload: authorized })
     );
     provider.post({
@@ -1666,10 +1707,7 @@ describe('SidebarProvider editor panels', () => {
   });
 
   it('drops detailed events that have no provable workspace owner', async () => {
-    const contextProvider = createContextProvider();
-    contextProvider.context.workspacePath = '/repo-a';
-    const { provider } = await createSidebarProviderInstance({ contextProvider });
-    const { posted } = attachTestView(provider);
+    const { provider, posted } = await createRepoAProvider();
     const event = {
       type: 'message.updated' as const,
       properties: { info: { id: 'message-without-session', role: 'assistant' as const } },
@@ -1681,10 +1719,7 @@ describe('SidebarProvider editor panels', () => {
   });
 
   it('routes envelope-scoped workspace events only to the matching endpoint', async () => {
-    const contextProvider = createContextProvider();
-    contextProvider.context.workspacePath = '/repo-a';
-    const { provider } = await createSidebarProviderInstance({ contextProvider });
-    const { posted } = attachTestView(provider);
+    const { provider, posted } = await createRepoAProvider();
     const editor = await openNewEditorPanel(provider);
     editor.receive({ type: 'workspace/select', payload: { path: '/repo-b', requestId: 1 } });
     await waitForEditorWorkspace(editor, '/repo-b');
@@ -1702,10 +1737,7 @@ describe('SidebarProvider editor panels', () => {
   });
 
   it('broadcasts unscoped plugin-added events so provider catalogs refresh', async () => {
-    const contextProvider = createContextProvider();
-    contextProvider.context.workspacePath = '/repo-a';
-    const { provider } = await createSidebarProviderInstance({ contextProvider });
-    const { posted } = attachTestView(provider);
+    const { provider, posted } = await createRepoAProvider();
     const event = { type: 'plugin.added' as const, properties: {} };
 
     provider.post({ type: 'server/event', payload: event });
@@ -1747,10 +1779,7 @@ describe('SidebarProvider editor panels', () => {
   });
 
   it('does not defer message updates because their info id is a message id', async () => {
-    const contextProvider = createContextProvider();
-    contextProvider.context.workspacePath = '/repo-a';
-    const { provider } = await createSidebarProviderInstance({ contextProvider });
-    const { posted } = attachTestView(provider);
+    const { provider, posted } = await createRepoAProvider();
     const sessionState = sessionStateOf(provider);
     sessionState.handleServerEvent({
       type: 'session.created',
@@ -1842,7 +1871,7 @@ describe('SidebarProvider editor panels', () => {
     if (!failedPromptAttempt) throw new Error('Expected a busy attempt');
 
     const reconciliation = internals.runSessionReconcile();
-    await vi.waitFor(() => expect(server.request).toHaveBeenCalledOnce());
+    await waitFor(() => expect(server.request).toHaveBeenCalledOnce());
     internals.sessionState.deferPromptFailure(failedPromptAttempt);
     status.resolve({});
     await reconciliation;
@@ -1880,7 +1909,7 @@ describe('SidebarProvider editor panels', () => {
     });
 
     const first = internals.runSessionReconcile();
-    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    await waitFor(() => expect(requests).toHaveLength(1));
     const second = internals.runSessionReconcile();
     const third = internals.runSessionReconcile();
 
@@ -1888,7 +1917,7 @@ describe('SidebarProvider editor panels', () => {
     expect(third).toBe(first);
     expect(activePasses).toBe(1);
     requests[0]?.resolve({ 'session-a': { type: 'busy' } });
-    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    await waitFor(() => expect(requests).toHaveLength(2));
     expect(activePasses).toBe(1);
     requests[1]?.resolve({ 'session-a': { type: 'busy' } });
     await Promise.all([first, second, third]);
@@ -1916,7 +1945,7 @@ describe('SidebarProvider editor panels', () => {
     });
 
     const reconciliation = internals.runSessionReconcile();
-    await vi.waitFor(() => expect(server.request).toHaveBeenCalledOnce());
+    await waitFor(() => expect(server.request).toHaveBeenCalledOnce());
     void internals.runSessionReconcile();
     internals.disposing = true;
     status.resolve({});
@@ -1927,10 +1956,7 @@ describe('SidebarProvider editor panels', () => {
   });
 
   it('routes sibling session lifecycle events to the endpoint that owns its queue', async () => {
-    const contextProvider = createContextProvider();
-    contextProvider.context.workspacePath = '/repo-a';
-    const { provider, server } = await createSidebarProviderInstance({ contextProvider });
-    const { posted } = attachTestView(provider);
+    const { provider, server, posted } = await createRepoAProvider();
     await provider.handleMessage({ type: 'ready' });
     const internals = provider as unknown as {
       queuedMessages: { update(messages: QueuedMessageSnapshot[]): Promise<void> };
@@ -2066,16 +2092,13 @@ describe('SidebarProvider editor panels', () => {
   });
 
   it('elects one permission automation owner in each endpoint workspace', async () => {
-    const contextProvider = createContextProvider();
-    contextProvider.context.workspacePath = '/repo-a';
-    const { provider } = await createSidebarProviderInstance({ contextProvider });
-    const { posted } = attachTestView(provider);
+    const { provider, posted } = await createRepoAProvider();
     await provider.handleMessage({ type: 'ready' });
     const editor = await openNewEditorPanel(provider);
     editor.receive({ type: 'workspace/select', payload: { path: '/repo-b', requestId: 1 } });
     editor.receive({ type: 'ready' });
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const sidebarOwner = (posted as Array<{ type?: string; payload?: { owner?: boolean } }>)
         .filter((message) => message.type === 'permission-automation/update')
         .at(-1)?.payload?.owner;
@@ -2092,7 +2115,7 @@ describe('SidebarProvider editor panels', () => {
     const { provider } = await createSidebarProviderInstance();
     const editor = await openNewEditorPanel(provider);
     editor.receive({ type: 'ready' });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(editor.panel.webview.postMessage).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'permission-automation/update' })
       )
@@ -2105,15 +2128,12 @@ describe('SidebarProvider editor panels', () => {
 
     editor.receive({ type: 'workspace/select', payload: { path: '/repo-b', requestId: 1 } });
 
-    await vi.waitFor(() => expect(updates().at(-1)?.payload?.lease).not.toBe(initialLease));
+    await waitFor(() => expect(updates().at(-1)?.payload?.lease).not.toBe(initialLease));
     expect(updates().at(-1)?.payload?.lease).toBeGreaterThan(initialLease ?? -1);
   });
 
   it("keeps workspace A's permission automation lease when workspace B loses its owner", async () => {
-    const contextProvider = createContextProvider();
-    contextProvider.context.workspacePath = '/repo-a';
-    const { provider } = await createSidebarProviderInstance({ contextProvider });
-    const { posted } = attachTestView(provider);
+    const { provider, posted } = await createRepoAProvider();
     await provider.handleMessage({ type: 'ready' });
     const editor = await openNewEditorPanel(provider);
     editor.receive({ type: 'workspace/select', payload: { path: '/repo-b', requestId: 2 } });
@@ -2123,20 +2143,17 @@ describe('SidebarProvider editor panels', () => {
       (posted as Array<{ type?: string; payload?: { lease?: number } }>).filter(
         (message) => message.type === 'permission-automation/update'
       );
-    await vi.waitFor(() => expect(sidebarUpdates().at(-1)?.payload?.lease).toBeTypeOf('number'));
+    await waitFor(() => expect(sidebarUpdates().at(-1)?.payload?.lease).toBeTypeOf('number'));
     const workspaceALease = sidebarUpdates().at(-1)?.payload?.lease;
 
     editor.setVisible(false);
 
-    await vi.waitFor(() => expect(sidebarUpdates().length).toBeGreaterThan(1));
+    await waitFor(() => expect(sidebarUpdates().length).toBeGreaterThan(1));
     expect(sidebarUpdates().at(-1)?.payload?.lease).toBe(workspaceALease);
   });
 
   it('routes session deletion before removing its workspace metadata', async () => {
-    const contextProvider = createContextProvider();
-    contextProvider.context.workspacePath = '/repo-a';
-    const { provider, server } = await createSidebarProviderInstance({ contextProvider });
-    const { posted } = attachTestView(provider);
+    const { provider, server, posted } = await createRepoAProvider();
     const editor = await openNewEditorPanel(provider);
     editor.receive({ type: 'workspace/select', payload: { path: '/repo-b', requestId: 1 } });
     const sessionState = sessionStateOf(provider);
@@ -2161,10 +2178,7 @@ describe('SidebarProvider editor panels', () => {
   });
 
   it('defers unknown-session events until their workspace is known', async () => {
-    const contextProvider = createContextProvider();
-    contextProvider.context.workspacePath = '/repo-a';
-    const { provider } = await createSidebarProviderInstance({ contextProvider });
-    const { posted } = attachTestView(provider);
+    const { provider, posted } = await createRepoAProvider();
     const editor = await openNewEditorPanel(provider);
     editor.receive({ type: 'workspace/select', payload: { path: '/repo-b', requestId: 1 } });
     posted.length = 0;
@@ -2206,10 +2220,7 @@ describe('SidebarProvider editor panels', () => {
   });
 
   it('flushes deferred events when REST bootstrap learns the session workspace', async () => {
-    const contextProvider = createContextProvider();
-    contextProvider.context.workspacePath = '/repo-a';
-    const { provider, server } = await createSidebarProviderInstance({ contextProvider });
-    const { posted } = attachTestView(provider);
+    const { provider, server, posted } = await createRepoAProvider();
     const editor = await openNewEditorPanel(provider);
     editor.receive({ type: 'workspace/select', payload: { path: '/repo-b', requestId: 1 } });
     posted.length = 0;
@@ -2232,17 +2243,25 @@ describe('SidebarProvider editor panels', () => {
       throw new Error(`Unexpected path: ${path}`);
     });
 
-    editor.receive({
-      type: 'api/request',
-      payload: { id: 43, method: 'GET', path: '/session' },
-    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      editor.receive({
+        type: 'api/request',
+        payload: { id: 43, method: 'GET', path: '/session' },
+      });
 
-    await vi.waitFor(() =>
-      expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
-        type: 'server/event',
-        payload: event,
-      })
-    );
+      // Under fake timers each poll also advances the fake clock.
+      await vi.waitFor(() =>
+        expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
+          type: 'server/event',
+          payload: event,
+        })
+      );
+      // Let time pass with both views ready, so a later delivery to the sidebar would show.
+      await vi.advanceTimersByTimeAsync(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(posted).not.toContainEqual({ type: 'server/event', payload: event });
   });
 
@@ -2273,10 +2292,7 @@ describe('SidebarProvider editor panels', () => {
   });
 
   it('reassigns an actionable permission after its session workspace is discovered', async () => {
-    const contextProvider = createContextProvider();
-    contextProvider.context.workspacePath = '/repo-a';
-    const { provider } = await createSidebarProviderInstance({ contextProvider });
-    const { posted } = attachTestView(provider);
+    const { provider, posted } = await createRepoAProvider();
     await provider.handleMessage({ type: 'ready' });
     const sessionState = sessionStateOf(provider);
     const consumeRecoverySnapshot = vi.spyOn(sessionState, 'consumeRecoverySnapshot');
@@ -2286,7 +2302,7 @@ describe('SidebarProvider editor panels', () => {
     await consumeRecoverySnapshot.mock.results[0]!.value;
     editor.receive({ type: 'workspace/select', payload: { path: '/repo-b', requestId: 1 } });
     editor.receive({ type: 'ready' });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'permission-automation/update',
         payload: expect.objectContaining({ owner: true }),
@@ -2315,17 +2331,25 @@ describe('SidebarProvider editor panels', () => {
     posted.length = 0;
     editor.panel.webview.postMessage.mockClear();
 
-    sessionState.handleServerEvent({
-      type: 'session.created',
-      properties: { info: { id: 'session-late-workspace', directory: '/repo-b' } },
-    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      sessionState.handleServerEvent({
+        type: 'session.created',
+        properties: { info: { id: 'session-late-workspace', directory: '/repo-b' } },
+      });
 
-    await vi.waitFor(() =>
-      expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
-        type: 'permission/actionable',
-        payload: { permissionId: 'permission-late-workspace' },
-      })
-    );
+      // Under fake timers each poll also advances the fake clock.
+      await vi.waitFor(() =>
+        expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
+          type: 'permission/actionable',
+          payload: { permissionId: 'permission-late-workspace' },
+        })
+      );
+      // Let time pass with both views ready, so a later delivery to a non-owner would show.
+      await vi.advanceTimersByTimeAsync(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(posted).not.toContainEqual({
       type: 'permission/actionable',
       payload: { permissionId: 'permission-late-workspace' },
@@ -2336,10 +2360,7 @@ describe('SidebarProvider editor panels', () => {
   });
 
   it('exposes an external active file to workspace-scoped endpoints', async () => {
-    const contextProvider = createContextProvider();
-    contextProvider.context.workspacePath = '/repo-a';
-    const { provider } = await createSidebarProviderInstance({ contextProvider });
-    const { posted } = attachTestView(provider);
+    const { provider, posted, contextProvider } = await createRepoAProvider();
     const editor = await openNewEditorPanel(provider);
     editor.receive({ type: 'workspace/select', payload: { path: '/repo-b', requestId: 1 } });
     contextProvider.context.activeWorkspacePath = null;
@@ -2368,7 +2389,7 @@ describe('SidebarProvider editor panels', () => {
       payload: { command: 'opencode auth login', title: 'OpenCode' },
     });
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(getVscodeMock().window.createTerminal).toHaveBeenCalledWith({
         name: 'OpenCode',
         cwd: '/repo-b',
@@ -2409,7 +2430,7 @@ describe('SidebarProvider editor panels', () => {
       payload: { open: true, sessionIds: [], openSessionIds: [] },
     });
 
-    await vi.waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
+    await waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
     const visibleHtml = editor.panel.webview.html;
     editor.ready();
     const internals = provider as unknown as {
@@ -2419,7 +2440,7 @@ describe('SidebarProvider editor panels', () => {
       >;
     };
     const endpoint = [...internals.editorPanels.values()][0]!;
-    await vi.waitFor(() => expect(endpoint.ready).toBe(true));
+    await waitFor(() => expect(endpoint.ready).toBe(true));
     const generation = endpoint.webviewSession.getRequestGeneration();
 
     for (let cycle = 0; cycle < 3; cycle += 1) {
@@ -2457,7 +2478,7 @@ describe('SidebarProvider editor panels', () => {
       });
     }
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'server/status',
         payload: expect.anything(),
@@ -2480,7 +2501,7 @@ describe('SidebarProvider editor panels', () => {
         'varro.editorViewId': 'legacy-editor',
         'varro.lastOpenedView': { type: 'session', sessionId: 'session-1' },
       });
-      await vi.waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
+      await waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
       editor.ready();
       const internals = provider as unknown as {
         editorPanels: Map<
@@ -2489,7 +2510,7 @@ describe('SidebarProvider editor panels', () => {
         >;
       };
       const endpoint = [...internals.editorPanels.values()][0]!;
-      await vi.waitFor(() => expect(endpoint.ready).toBe(true));
+      await waitFor(() => expect(endpoint.ready).toBe(true));
       const generation = endpoint.webviewSession.getRequestGeneration();
       editor.setVisible(false);
       expect(endpoint.ready).toBe(false);
@@ -2503,7 +2524,14 @@ describe('SidebarProvider editor panels', () => {
         workspaceDirectory: '/repo',
         properties: { sessionID: 'session-1', status: { type: 'busy' } },
       };
-      provider.post({ type: 'server/event', payload: event });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        provider.post({ type: 'server/event', payload: event });
+        // Let time pass while the editor stays suspended, so a deferred delivery would show.
+        await vi.advanceTimersByTimeAsync(1_000);
+      } finally {
+        vi.useRealTimers();
+      }
       expect(editor.panel.webview.postMessage).not.toHaveBeenCalledWith({
         type: 'server/event',
         payload: event,
@@ -2513,7 +2541,7 @@ describe('SidebarProvider editor panels', () => {
       expect(endpoint.ready).toBe(false);
       expect(editor.panel.webview.onDidReceiveMessage).toHaveBeenCalledTimes(2);
       editor.ready();
-      await vi.waitFor(() => expect(endpoint.ready).toBe(true));
+      await waitFor(() => expect(endpoint.ready).toBe(true));
       expect(getVscodeMock().window.createWebviewPanel).not.toHaveBeenCalled();
       expect(editor.panel.dispose).not.toHaveBeenCalled();
     } finally {
@@ -2703,7 +2731,7 @@ describe('SidebarProvider editor panels', () => {
       'varro.lastOpenedView': { type: 'session', sessionId: 'session-1', timestamp: 1 },
     });
     restored.receive({ type: 'ready' });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(
         lastEditorContext(restored.panel.webview.postMessage.mock.calls.map(([message]) => message))
       ).toBeDefined()
@@ -2730,7 +2758,7 @@ describe('SidebarProvider editor panels', () => {
       'varro.lastOpenedView': { type: 'session', sessionId: 'session-1', timestamp: 1 },
     });
     restored.receive({ type: 'ready' });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(
         lastEditorContext(restored.panel.webview.postMessage.mock.calls.map(([message]) => message))
       ).toBeDefined()
@@ -2759,69 +2787,43 @@ describe('SidebarProvider editor panels', () => {
     );
   });
 
-  it('accepts header navigation after command state confirms the restored session', async () => {
-    const { provider } = await createSidebarProviderInstance();
-    const restored = createPanel();
+  it.each([
+    { source: 'header', route: { type: 'new-session' }, title: 'Varro: New Session' },
+    {
+      source: 'notification',
+      route: { type: 'session', sessionId: 'session-2', title: 'Notified session' },
+      title: 'Notified session',
+    },
+  ])(
+    'accepts $source navigation after command state confirms the restored session',
+    async ({ route, title }) => {
+      const { provider } = await createSidebarProviderInstance();
+      const restored = createPanel();
 
-    await provider.deserializeWebviewPanel(restored.panel as never, {
-      'varro.lastOpenedView': { type: 'session', sessionId: 'session-1', timestamp: 1 },
-    });
-    restored.receive({
-      type: 'commands/state',
-      payload: {
-        canAbort: true,
-        canSwitchSessions: true,
-        model: null,
-        sessionId: 'session-1',
-      },
-    });
-    await Promise.resolve();
-    restored.panel.webview.postMessage.mockClear();
+      await provider.deserializeWebviewPanel(restored.panel as never, {
+        'varro.lastOpenedView': { type: 'session', sessionId: 'session-1', timestamp: 1 },
+      });
+      restored.receive({
+        type: 'commands/state',
+        payload: {
+          canAbort: true,
+          canSwitchSessions: true,
+          model: null,
+          sessionId: 'session-1',
+        },
+      });
+      await Promise.resolve();
+      restored.panel.webview.postMessage.mockClear();
 
-    restored.receive({
-      type: 'editor/route-changed',
-      payload: { route: { type: 'new-session' } },
-    });
-    await Promise.resolve();
+      restored.receive({ type: 'editor/route-changed', payload: { route } });
+      await Promise.resolve();
 
-    expect(restored.panel.title).toBe('Varro: New Session');
-    expect(restored.panel.webview.postMessage).not.toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'command/open-session' })
-    );
-  });
-
-  it('accepts notification navigation after command state confirms the restored session', async () => {
-    const { provider } = await createSidebarProviderInstance();
-    const restored = createPanel();
-
-    await provider.deserializeWebviewPanel(restored.panel as never, {
-      'varro.lastOpenedView': { type: 'session', sessionId: 'session-1', timestamp: 1 },
-    });
-    restored.receive({
-      type: 'commands/state',
-      payload: {
-        canAbort: true,
-        canSwitchSessions: true,
-        model: null,
-        sessionId: 'session-1',
-      },
-    });
-    await Promise.resolve();
-    restored.panel.webview.postMessage.mockClear();
-
-    restored.receive({
-      type: 'editor/route-changed',
-      payload: {
-        route: { type: 'session', sessionId: 'session-2', title: 'Notified session' },
-      },
-    });
-    await Promise.resolve();
-
-    expect(restored.panel.title).toBe('Notified session');
-    expect(restored.panel.webview.postMessage).not.toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'command/open-session' })
-    );
-  });
+      expect(restored.panel.title).toBe(title);
+      expect(restored.panel.webview.postMessage).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'command/open-session' })
+      );
+    }
+  );
 
   it('releases a restored-session latch after authoritative deletion', async () => {
     const { provider, server } = await createSidebarProviderInstance();
@@ -2884,15 +2886,13 @@ describe('SidebarProvider editor panels', () => {
     await provider.openSessionInEditor('session-1');
     expect(editor.panel.reveal).toHaveBeenCalledWith(2, false);
     expect(editor.panel.webview.postMessage).not.toHaveBeenCalledWith(highlight);
-    await vi.waitFor(() => expect(editor.panel.webview.html).toContain('type="module"'));
+    await waitFor(() => expect(editor.panel.webview.html).toContain('type="module"'));
     editor.ready();
     editor.receive({
       type: 'commands/state',
       payload: { canAbort: false, canSwitchSessions: true, model: null },
     });
-    await vi.waitFor(() =>
-      expect(editor.panel.webview.postMessage).toHaveBeenCalledWith(highlight)
-    );
+    await waitFor(() => expect(editor.panel.webview.postMessage).toHaveBeenCalledWith(highlight));
     const delivered = editor.panel.webview.postMessage.mock.calls
       .map(([message]) => parseExtensionMessage(message))
       .find((message) => message?.type === highlight.type);
@@ -2915,13 +2915,13 @@ describe('SidebarProvider editor panels', () => {
     getVscodeMock().window.createWebviewPanel.mockReturnValue(editor.panel);
 
     await provider.openSessionInEditor('root-session', 'Root', undefined, 'root-session');
-    await vi.waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
+    await waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
     editor.receive({ type: 'ready' });
     editor.receive({
       type: 'commands/state',
       payload: { canAbort: false, canSwitchSessions: true, model: null },
     });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'permission-automation/update',
         payload: expect.objectContaining({ owner: true }),
@@ -2934,7 +2934,7 @@ describe('SidebarProvider editor panels', () => {
     await Promise.resolve();
     editor.panel.webview.postMessage.mockClear();
     await provider.openSessionInEditor('child-session', 'Child', undefined, 'root-session');
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'command/open-session',
         payload: { sessionId: 'child-session' },
@@ -2945,7 +2945,7 @@ describe('SidebarProvider editor panels', () => {
 
     expect(getVscodeMock().window.createWebviewPanel).toHaveBeenCalledOnce();
     expect(editor.panel.reveal).toHaveBeenCalledTimes(2);
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'command/open-session',
         payload: { sessionId: 'root-session' },
@@ -3060,7 +3060,7 @@ describe('SidebarProvider editor panels', () => {
 
     expect(isVisible('session-1')).toBe(false);
     await provider.resolveWebviewView(sidebar.panel as never, {} as never, {} as never);
-    await vi.waitFor(() => expect(sidebar.panel.webview.html).toContain('__initialWebviewState'));
+    await waitFor(() => expect(sidebar.panel.webview.html).toContain('__initialWebviewState'));
     expect(isVisible('session-1')).toBe(false);
 
     sidebar.receive({ type: 'ready' });
@@ -3073,27 +3073,27 @@ describe('SidebarProvider editor panels', () => {
         sessionId: 'session-1',
       },
     });
-    await vi.waitFor(() => expect(isVisible('session-1')).toBe(true));
+    await waitFor(() => expect(isVisible('session-1')).toBe(true));
     expect(isVisible('session-2')).toBe(false);
 
     sidebar.receive({
       type: 'commands/state',
       payload: { canAbort: false, canSwitchSessions: false, model: null },
     });
-    await vi.waitFor(() => expect(isVisible('session-1')).toBe(true));
+    await waitFor(() => expect(isVisible('session-1')).toBe(true));
 
     sidebar.receive({
       type: 'commands/state',
       payload: { canAbort: false, canSwitchSessions: false, model: null, sessionId: null },
     });
-    await vi.waitFor(() => expect(isVisible('session-1')).toBe(false));
+    await waitFor(() => expect(isVisible('session-1')).toBe(false));
   });
 
   it('shows status attention only while every Varro chat is hidden', async () => {
     const { provider } = await createSidebarProviderInstance();
     const sidebar = createPanel();
     await provider.resolveWebviewView(sidebar.panel as never, {} as never, {} as never);
-    await vi.waitFor(() => expect(sidebar.panel.webview.html).toContain('__initialWebviewState'));
+    await waitFor(() => expect(sidebar.panel.webview.html).toContain('__initialWebviewState'));
     sidebar.receive({ type: 'ready' });
     const sessionState = sessionStateOf(provider);
     const statusItem = getVscodeMock().window.createStatusBarItem.mock.results.find(
@@ -3210,7 +3210,7 @@ describe('SidebarProvider editor panels', () => {
     const { provider } = await createSidebarProviderInstance();
     const sidebar = createPanel();
     await provider.resolveWebviewView(sidebar.panel as never, {} as never, {} as never);
-    await vi.waitFor(() => expect(sidebar.panel.webview.html).toContain('__initialWebviewState'));
+    await waitFor(() => expect(sidebar.panel.webview.html).toContain('__initialWebviewState'));
     sidebar.receive({ type: 'ready' });
     sidebar.receive({
       type: 'commands/state',
@@ -3221,7 +3221,7 @@ describe('SidebarProvider editor panels', () => {
         sessionId: 'plan-1',
       },
     });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(
         (
           provider as unknown as {
@@ -3346,10 +3346,10 @@ describe('SidebarProvider editor panels', () => {
     ]);
 
     await provider.openSessionInEditor('session-1');
-    await vi.waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
+    await waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
     editor.receive({ type: 'ready' });
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'queued-messages/sync',
         payload: {
@@ -3373,7 +3373,7 @@ describe('SidebarProvider editor panels', () => {
     const { first, second } = await restoreTwoEditors(provider);
     first.receive({ type: 'ready' });
     second.receive({ type: 'ready' });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(second.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'permission-automation/update',
         payload: expect.any(Object),
@@ -3395,7 +3395,7 @@ describe('SidebarProvider editor panels', () => {
         ],
       },
     });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(first.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'queued-messages/sync',
         payload: {
@@ -3408,7 +3408,7 @@ describe('SidebarProvider editor panels', () => {
 
     first.setVisible(false);
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(second.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'queued-messages/sync',
         payload: {
@@ -3437,7 +3437,7 @@ describe('SidebarProvider editor panels', () => {
         ],
       },
     });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(first.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'queued-messages/sync',
         payload: { messages: [expect.objectContaining({ id: 'queue-1' })] },
@@ -3448,7 +3448,7 @@ describe('SidebarProvider editor panels', () => {
 
     provider.post({ type: 'command/focus-input' });
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(second.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'queued-messages/sync',
         payload: {
@@ -3479,7 +3479,7 @@ describe('SidebarProvider editor panels', () => {
     const queuedMessages = (
       provider as unknown as { queuedMessages: { whenIdle(): Promise<void> } }
     ).queuedMessages;
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(first.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'queued-messages/sync',
         payload: { messages: [expect.objectContaining({ id: 'queue-1' })] },
@@ -3499,7 +3499,7 @@ describe('SidebarProvider editor panels', () => {
 
     first.panel.dispose();
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(second.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'queued-messages/sync',
         payload: {
@@ -3520,7 +3520,7 @@ describe('SidebarProvider editor panels', () => {
       type: 'queued-messages/claim',
       payload: { requestId: 91, itemId: 'queue-1', sessionId: 'session-1' },
     });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(second.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'queued-messages/claim-result',
         payload: expect.objectContaining({ requestId: 91 }),
@@ -3563,7 +3563,7 @@ describe('SidebarProvider editor panels', () => {
     const queuedMessages = (
       provider as unknown as { queuedMessages: { whenIdle(): Promise<void> } }
     ).queuedMessages;
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(first.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'queued-messages/sync',
         payload: { messages: [expect.objectContaining({ id: 'queue-retry' })] },
@@ -3588,7 +3588,7 @@ describe('SidebarProvider editor panels', () => {
       type: 'queued-messages/claim',
       payload: { requestId: 92, itemId: 'queue-retry', sessionId: 'session-retry' },
     });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(second.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'queued-messages/claim-result',
         payload: expect.objectContaining({ requestId: 92, granted: true }),
@@ -3610,20 +3610,28 @@ describe('SidebarProvider editor panels', () => {
       expect.objectContaining({ type: 'recovery/interrupted-sessions' })
     );
 
-    first.receive({ type: 'ready' });
-    second.receive({ type: 'ready' });
-    await vi.waitFor(() =>
-      expect(first.panel.webview.postMessage).toHaveBeenCalledWith({
-        type: 'recovery/interrupted-sessions',
-        payload: { claimId: 1, sessionIds: ['session-1'] },
-      })
-    );
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      first.receive({ type: 'ready' });
+      second.receive({ type: 'ready' });
+      // Under fake timers each poll also advances the fake clock.
+      await vi.waitFor(() =>
+        expect(first.panel.webview.postMessage).toHaveBeenCalledWith({
+          type: 'recovery/interrupted-sessions',
+          payload: { claimId: 1, sessionIds: ['session-1'] },
+        })
+      );
+      // Let time pass with both views ready, so a later claim to the other view would show.
+      await vi.advanceTimersByTimeAsync(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(second.panel.webview.postMessage).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: 'recovery/interrupted-sessions' })
     );
 
     first.setVisible(false);
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(second.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'recovery/interrupted-sessions',
         payload: { claimId: 2, sessionIds: ['session-1'] },
@@ -3642,12 +3650,12 @@ describe('SidebarProvider editor panels', () => {
       type: 'recovery/interrupted-sessions-ack',
       payload: { claimId: 2, consumedSessionIds: ['session-1'] },
     });
-    await vi.waitFor(() => expect(storage.get('varro.interruptedSessions')).toEqual([]));
+    await waitFor(() => expect(storage.get('varro.interruptedSessions')).toEqual([]));
     await provider.dispose();
 
     const restarted = await createSidebarProviderInstance({ workspaceState });
     const third = await openNewEditorPanel(restarted.provider);
-    await vi.waitFor(() => expect(third.panel.webview.html).toContain('varro-editor-surface'));
+    await waitFor(() => expect(third.panel.webview.html).toContain('varro-editor-surface'));
     third.receive({ type: 'ready' });
     await Promise.resolve();
     expect(third.panel.webview.postMessage).not.toHaveBeenCalledWith(
@@ -3669,37 +3677,46 @@ describe('SidebarProvider editor panels', () => {
     const { provider } = await createSidebarProviderInstance({ workspaceState });
     const { first, second } = await restoreTwoEditors(provider, ['/repo-a', '/repo-b']);
 
-    first.receive({ type: 'ready' });
-    second.receive({ type: 'ready' });
-    await vi.waitFor(() =>
-      expect(first.panel.webview.postMessage).toHaveBeenCalledWith({
-        type: 'recovery/interrupted-sessions',
-        payload: { claimId: 1, sessionIds: ['session-a'] },
-      })
-    );
-    expect(second.panel.webview.postMessage).not.toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'recovery/interrupted-sessions',
-        payload: expect.objectContaining({ sessionIds: expect.arrayContaining(['session-a']) }),
-      })
-    );
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      first.receive({ type: 'ready' });
+      second.receive({ type: 'ready' });
+      // Under fake timers each poll also advances the fake clock.
+      await vi.waitFor(() =>
+        expect(first.panel.webview.postMessage).toHaveBeenCalledWith({
+          type: 'recovery/interrupted-sessions',
+          payload: { claimId: 1, sessionIds: ['session-a'] },
+        })
+      );
+      // Let time pass with both views ready, so a later claim to the other workspace would show.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(second.panel.webview.postMessage).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'recovery/interrupted-sessions',
+          payload: expect.objectContaining({ sessionIds: expect.arrayContaining(['session-a']) }),
+        })
+      );
 
-    first.receive({
-      type: 'recovery/interrupted-sessions-ack',
-      payload: { claimId: 1, consumedSessionIds: ['session-a'] },
-    });
-    await vi.waitFor(() =>
-      expect(second.panel.webview.postMessage).toHaveBeenCalledWith({
-        type: 'recovery/interrupted-sessions',
-        payload: { claimId: 2, sessionIds: ['session-b'] },
-      })
-    );
-    expect(first.panel.webview.postMessage).not.toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'recovery/interrupted-sessions',
-        payload: expect.objectContaining({ sessionIds: expect.arrayContaining(['session-b']) }),
-      })
-    );
+      first.receive({
+        type: 'recovery/interrupted-sessions-ack',
+        payload: { claimId: 1, consumedSessionIds: ['session-a'] },
+      });
+      await vi.waitFor(() =>
+        expect(second.panel.webview.postMessage).toHaveBeenCalledWith({
+          type: 'recovery/interrupted-sessions',
+          payload: { claimId: 2, sessionIds: ['session-b'] },
+        })
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(first.panel.webview.postMessage).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'recovery/interrupted-sessions',
+          payload: expect.objectContaining({ sessionIds: expect.arrayContaining(['session-b']) }),
+        })
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reassigns interrupted recovery when the claiming view changes workspace', async () => {
@@ -3714,7 +3731,7 @@ describe('SidebarProvider editor panels', () => {
     const { first, second } = await restoreTwoEditors(provider, ['/repo-a', '/repo-a']);
     first.receive({ type: 'ready' });
     second.receive({ type: 'ready' });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(first.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'recovery/interrupted-sessions',
         payload: { claimId: 1, sessionIds: ['session-a'] },
@@ -3723,7 +3740,7 @@ describe('SidebarProvider editor panels', () => {
 
     first.receive({ type: 'workspace/select', payload: { path: '/repo-b', requestId: 1 } });
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(second.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'recovery/interrupted-sessions',
         payload: { claimId: 2, sessionIds: ['session-a'] },
@@ -3742,7 +3759,7 @@ describe('SidebarProvider editor panels', () => {
       'varro.editorViewId': 'editor-legacy',
       'varro.workspacePath': '/repo-b',
     });
-    await vi.waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
+    await waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
     editor.receive({ type: 'ready' });
     await Promise.resolve();
     expect(editor.panel.webview.postMessage).not.toHaveBeenCalledWith(
@@ -3763,7 +3780,7 @@ describe('SidebarProvider editor panels', () => {
       payload: { id: 44, method: 'GET', path: '/session' },
     });
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'recovery/interrupted-sessions',
         payload: { claimId: 1, sessionIds: ['session-legacy'] },
@@ -3784,9 +3801,9 @@ describe('SidebarProvider editor panels', () => {
     await provider.deserializeWebviewPanel(editor.panel as never, {
       'varro.editorViewId': 'editor-recovery',
     });
-    await vi.waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
+    await waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
     editor.receive({ type: 'ready' });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'recovery/interrupted-sessions',
         payload: { claimId: 1, sessionIds: ['session-1'] },
@@ -3805,7 +3822,7 @@ describe('SidebarProvider editor panels', () => {
     await endpoint.webviewSession.reload();
     editor.receive({ type: 'ready' });
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'recovery/interrupted-sessions',
         payload: { claimId: 2, sessionIds: ['session-1'] },
@@ -3830,9 +3847,9 @@ describe('SidebarProvider editor panels', () => {
     await provider.deserializeWebviewPanel(editor.panel as never, {
       'varro.editorViewId': 'editor-recovery',
     });
-    await vi.waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
+    await waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
     editor.receive({ type: 'ready' });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'recovery/interrupted-sessions',
         payload: { claimId: 1, sessionIds: ['session-1'] },
@@ -3844,7 +3861,7 @@ describe('SidebarProvider editor panels', () => {
       type: 'recovery/interrupted-sessions-ack',
       payload: { claimId: 1, consumedSessionIds: [] },
     });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(workspaceState.update).toHaveBeenCalledWith('varro.interruptedSessions', [
         { id: 'session-1', title: 'Interrupted', directory: '/repo' },
       ])
@@ -3866,7 +3883,7 @@ describe('SidebarProvider editor panels', () => {
     if (!endpoint) throw new Error('Expected an editor endpoint');
     await endpoint.webviewSession.reload();
     editor.receive({ type: 'ready' });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'recovery/interrupted-sessions',
         payload: { claimId: 2, sessionIds: ['session-1'] },
@@ -3902,11 +3919,11 @@ describe('SidebarProvider editor panels', () => {
       'varro.editorViewId': 'editor-unrelated',
       'varro.workspacePath': '/repo-b',
     });
-    await vi.waitFor(() => expect(claimant.panel.webview.html).toContain('varro-editor-surface'));
-    await vi.waitFor(() => expect(unrelated.panel.webview.html).toContain('varro-editor-surface'));
+    await waitFor(() => expect(claimant.panel.webview.html).toContain('varro-editor-surface'));
+    await waitFor(() => expect(unrelated.panel.webview.html).toContain('varro-editor-surface'));
     claimant.receive({ type: 'ready' });
     unrelated.receive({ type: 'ready' });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(claimant.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'recovery/interrupted-sessions',
         payload: { claimId: 1, sessionIds: ['session-a'] },
@@ -3916,7 +3933,7 @@ describe('SidebarProvider editor panels', () => {
       type: 'recovery/interrupted-sessions-ack',
       payload: { claimId: 1, consumedSessionIds: [] },
     });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(workspaceState.update).toHaveBeenCalledWith(
         'varro.interruptedSessions',
         expect.any(Array)
@@ -3945,7 +3962,7 @@ describe('SidebarProvider editor panels', () => {
     await claimantEndpoint.webviewSession.reload();
     claimant.receive({ type: 'ready' });
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(claimant.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'recovery/interrupted-sessions',
         payload: { claimId: 2, sessionIds: ['session-a'] },
@@ -3961,7 +3978,7 @@ describe('SidebarProvider editor panels', () => {
       'varro.editorViewId': 'editor-draft',
     });
     editor.receive({ type: 'ready' });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(editor.panel.webview.postMessage).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'context/update' })
       )
@@ -4000,12 +4017,12 @@ describe('SidebarProvider editor panels', () => {
         ],
       },
     });
-    await vi.waitFor(() => expect(internals.draftImages.list('editor-draft')).toHaveLength(1));
+    await waitFor(() => expect(internals.draftImages.list('editor-draft')).toHaveLength(1));
     editor.receive({
       type: 'images/store',
       payload: { id: 'image-1', name: 'image.png', content: 'AA==', size: 1 },
     });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(internals.draftImages.list('editor-draft')[0]?.contextFile?.path).toBe(
         '/tmp/varro/image.png'
       )
@@ -4013,7 +4030,7 @@ describe('SidebarProvider editor panels', () => {
 
     editor.panel.dispose();
 
-    await vi.waitFor(() => expect(removeOwnedFiles).toHaveBeenCalledWith(['/tmp/varro/image.png']));
+    await waitFor(() => expect(removeOwnedFiles).toHaveBeenCalledWith(['/tmp/varro/image.png']));
     expect(internals.draftImages.list('editor-draft')).toEqual([]);
   });
 
@@ -4044,6 +4061,11 @@ describe('SidebarProvider editor panels', () => {
     const removeOwnedFiles = vi
       .spyOn(internals.droppedFilesService, 'removeOwnedFiles')
       .mockResolvedValue();
+    // The panel's dispose handler starts this release without awaiting it.
+    const transfer = vi.spyOn(
+      provider as unknown as { transferEditorDraftState(viewId: string): Promise<void> },
+      'transferEditorDraftState'
+    );
     await internals.draftImages.update([image], 'editor-draft');
     await internals.queuedMessages.update([
       {
@@ -4058,8 +4080,10 @@ describe('SidebarProvider editor panels', () => {
     ]);
 
     editor.panel.dispose();
-    await vi.waitFor(() => expect(removeOwnedFiles).toHaveBeenCalled());
+    expect(transfer).toHaveBeenCalledExactlyOnceWith('editor-draft');
+    await transfer.mock.results[0]?.value;
 
+    expect(removeOwnedFiles).toHaveBeenCalled();
     expect(removeOwnedFiles.mock.calls.flatMap(([paths]) => [...paths])).not.toContain(
       contextFile.path
     );
@@ -4105,17 +4129,16 @@ describe('SidebarProvider editor panels', () => {
   });
 
   it('waits for model persistence so delayed hints reach initial state and existing views', async () => {
-    let finishUpdate: (() => void) | undefined;
+    const updateStarted = deferred<void>();
+    const updated = deferred<void>();
     const workspaceState = {
       get: vi.fn((_key: string, fallback?: unknown) => fallback),
       update: vi
         .fn()
-        .mockImplementationOnce(
-          () =>
-            new Promise<void>((resolve) => {
-              finishUpdate = resolve;
-            })
-        )
+        .mockImplementationOnce(() => {
+          updateStarted.resolve();
+          return updated.promise;
+        })
         .mockResolvedValue(undefined),
     };
     const { provider } = await createSidebarProviderInstance({ workspaceState });
@@ -4123,19 +4146,26 @@ describe('SidebarProvider editor panels', () => {
     const editor = createPanel();
     getVscodeMock().window.createWebviewPanel.mockReturnValue(editor.panel);
 
-    const opening = provider.openSessionInEditor('session-1', 'Session 1', {
-      providerID: 'openai',
-      modelID: 'gpt-5.6-sol',
-      variant: 'xhigh',
-    });
-    await vi.waitFor(() => expect(workspaceState.update).toHaveBeenCalledOnce());
-
-    expect(getVscodeMock().window.createWebviewPanel).not.toHaveBeenCalled();
-    finishUpdate?.();
-    await opening;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const opening = provider.openSessionInEditor('session-1', 'Session 1', {
+        providerID: 'openai',
+        modelID: 'gpt-5.6-sol',
+        variant: 'xhigh',
+      });
+      await updateStarted.promise;
+      // Let time pass while persistence is still pending, so an early panel would show.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(workspaceState.update).toHaveBeenCalledOnce();
+      expect(getVscodeMock().window.createWebviewPanel).not.toHaveBeenCalled();
+      updated.resolve();
+      await opening;
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(getVscodeMock().window.createWebviewPanel).toHaveBeenCalledOnce();
-    await vi.waitFor(() => expect(editor.panel.webview.html).toContain('gpt-5.6-sol'));
+    await waitFor(() => expect(editor.panel.webview.html).toContain('gpt-5.6-sol'));
     expect(posted).toContainEqual({
       type: 'session-models/sync',
       payload: {
@@ -4205,12 +4235,12 @@ describe('SidebarProvider editor panels', () => {
       expect(panel.panel.webview.html).not.toContain('webview.mjs');
 
       panel.setVisible(true);
-      await vi.waitFor(() => expect(panel.panel.webview.html).toContain('type="module"'));
+      await waitFor(() => expect(panel.panel.webview.html).toContain('type="module"'));
       expect(panel.panel.webview.onDidReceiveMessage).toHaveBeenCalledTimes(retainsContext ? 1 : 2);
 
       panel.panel.webview.postMessage.mockClear();
       panel.ready();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(panel.panel.webview.postMessage).toHaveBeenCalledWith({
           type: 'server/status',
           payload: expect.anything(),
@@ -4226,11 +4256,11 @@ describe('SidebarProvider editor panels', () => {
     getVscodeMock().window.createWebviewPanel.mockReturnValue(editor.panel);
 
     await provider.openNewEditor();
-    await vi.waitFor(() => expect(editor.panel.webview.html).toContain('type="module"'));
+    await waitFor(() => expect(editor.panel.webview.html).toContain('type="module"'));
     editor.panel.webview.postMessage.mockClear();
     editor.ready();
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
         type: 'server/status',
         payload: expect.anything(),

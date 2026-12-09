@@ -43,6 +43,12 @@ vi.mock('../../hooks/useOpenCode', () => ({
   recheckSessionStatus: vi.fn(),
 }));
 
+// Lookups and highlighting settle on microtasks and zero-delay timers; poll faster than the
+// 50 ms default with the same timeout.
+function waitFor<T>(callback: () => T | Promise<T>) {
+  return vi.waitFor(callback, { interval: 2 });
+}
+
 let container: HTMLDivElement | null = null;
 let cleanup: (() => void) | undefined;
 beforeAll(installHighlightWorker);
@@ -931,7 +937,7 @@ describe('UserMessageContent', () => {
     const block = container?.querySelector('.user-message-code-block');
     const code = block?.querySelector('code');
     expect(code?.textContent).toBe('const userValue = 17;\n');
-    await vi.waitFor(() => expect(code?.querySelector('.hljs-keyword')?.textContent).toBe('const'));
+    await waitFor(() => expect(code?.querySelector('.hljs-keyword')?.textContent).toBe('const'));
     flushSolid();
     expect(container?.querySelector('.user-message-code-block')).toBe(block);
     expect(code?.textContent).toBe('const userValue = 17;\n');
@@ -1716,7 +1722,7 @@ describe('UserMessageContent', () => {
     }
 
     async function waitForExternalLink(): Promise<HTMLAnchorElement> {
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(container?.querySelector('a.session-reference-link')?.textContent).toBe(
           'Review release · other'
         )
@@ -1816,7 +1822,7 @@ describe('UserMessageContent', () => {
       );
       flushSolid();
       const link = () => container?.querySelector<HTMLAnchorElement>('a.session-reference-link');
-      await vi.waitFor(() => expect(link()?.title).toBe(`Open session ${external.id}`));
+      await waitFor(() => expect(link()?.title).toBe(`Open session ${external.id}`));
       flushSolid();
       link()?.click();
       flushSolid();
@@ -1845,9 +1851,11 @@ describe('UserMessageContent', () => {
       flushSolid();
       await waitForExternalLink();
       flushSolid();
-      await vi.waitFor(() => expect(lookup).toHaveBeenCalledWith('ses_missing456'));
+      await waitFor(() => expect(lookup).toHaveBeenCalledWith('ses_missing456'));
       flushSolid();
       await new Promise((resolve) => setTimeout(resolve, 0));
+      // The lookup settles at a fast poll; let a deferred link render a frame before asserting.
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
       flushSolid();
 
       expect(container?.querySelectorAll('a.session-reference-link')).toHaveLength(1);
@@ -1869,9 +1877,11 @@ describe('UserMessageContent', () => {
       link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
       flushSolid();
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(warn).toHaveBeenCalledExactlyOnceWith('Could not open the project window', 'warning')
       );
+      // The warning can appear at the first fast poll; give a deferred fallback one frame to run.
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
       flushSolid();
       expect(open).toHaveBeenCalledExactlyOnceWith('ses_external123');
       expect(selectSessionMock).not.toHaveBeenCalled();

@@ -125,6 +125,75 @@ function createState(overrides?: {
   };
 }
 
+type SendDependencies = Parameters<typeof sendMessageWithDependencies>[0];
+
+/**
+ * Required send dependencies with inert defaults for an active session-1 send of "hello".
+ * Optional dependencies stay absent unless a test passes them, because their absence changes
+ * the send path.
+ */
+function sendDeps(overrides: Partial<SendDependencies> = {}): SendDependencies {
+  return {
+    getActiveSessionId: () => 'session-1',
+    getDefaultPermissionMode: () => 'default',
+    createSession: vi.fn(async () => 'session-1'),
+    clearPendingAbort: vi.fn(),
+    syncSessionMcps: vi.fn(async () => {}),
+    buildSendPayload: () => ({
+      body: { parts: [{ type: 'text', text: 'hello' }] },
+      effectiveModel: null,
+    }),
+    requestMessageListScrollToBottom: vi.fn(),
+    startLoading: vi.fn(),
+    setError: vi.fn(),
+    applyEffectiveModel: vi.fn(),
+    resetTodoSync: vi.fn(),
+    clearTodos: vi.fn(),
+    clearSessionUsageLimit: vi.fn(),
+    setSessionFailed: vi.fn(),
+    sendAsync: vi.fn(async () => {}),
+    getMessageCount: () => 1,
+    clearDroppedFiles: vi.fn(),
+    clearTerminalSelection: vi.fn(),
+    clearClipboardImages: vi.fn(),
+    postFilesClear: vi.fn(),
+    postTerminalSelectionClear: vi.fn(),
+    syncSession: vi.fn(async () => {}),
+    syncSessionMessages: vi.fn(async () => {}),
+    recheckSessionStatus: vi.fn(async () => {}),
+    stopLoading: vi.fn(),
+    shouldClearComposerAfterSend: () => true,
+    ...overrides,
+  };
+}
+
+/** A session permission update that OpenCode accepts, echoing the new rules onto session-1. */
+function echoPermissionUpdate() {
+  return vi.fn(async (_sessionId: string, input: { permission: PermissionRule[] }) => ({
+    id: 'session-1',
+    projectID: 'project-1',
+    directory: '/repo',
+    title: 'Session',
+    version: '1',
+    time: { created: 1, updated: 1 },
+    permission: input.permission,
+  }));
+}
+
+/** Sent text parts as the persisted session-1 text parts a reloaded transcript would hold. */
+function asPersistedTextParts(
+  parts: SessionSendBody['parts'] | undefined,
+  messageID = 'message-1'
+): Part[] {
+  return (parts ?? []).map((part, index) => ({
+    id: `part-${index}`,
+    sessionID: 'session-1',
+    messageID,
+    type: 'text',
+    text: part.text ?? '',
+  }));
+}
+
 describe('session-send helpers', () => {
   it.each([false, true])(
     'ignores automatic active-file context while preserving manual files, with unsaved buffer %s',
@@ -508,13 +577,7 @@ describe('session-send helpers', () => {
       { type: 'text', text: formatSkillAttachment('unslop') },
       { type: 'text', text: '[Attached file: README.md]' },
     ]);
-    const persistedParts: Part[] = (result?.body.parts ?? []).map((part, index) => ({
-      id: `part-${index}`,
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'text',
-      text: part.text ?? '',
-    }));
+    const persistedParts: Part[] = asPersistedTextParts(result?.body.parts);
     expect(parseUserMessageContent(persistedParts).attachments).toEqual([
       { type: 'skill', name: 'browser-bridge' },
       { type: 'skill', name: 'unslop' },
@@ -607,13 +670,7 @@ describe('session-send helpers', () => {
       'Explain',
       () => false
     );
-    const parts: Part[] = (result?.body.parts ?? []).map((part, index) => ({
-      id: `part-${index}`,
-      sessionID: 'session-1',
-      messageID: 'msg-1',
-      type: 'text',
-      text: part.text ?? '',
-    }));
+    const parts: Part[] = asPersistedTextParts(result?.body.parts, 'msg-1');
     const parsed = parseUserMessageContent(parts);
     expect(parsed.messageTexts).toEqual(['Explain']);
     expect(parsed.attachments[0]).toMatchObject({
@@ -650,13 +707,7 @@ describe('session-send helpers', () => {
       'Explain this table',
       () => true
     );
-    const parts: Part[] = (result?.body.parts ?? []).map((part, index) => ({
-      id: `part-${index}`,
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'text',
-      text: part.text ?? '',
-    }));
+    const parts: Part[] = asPersistedTextParts(result?.body.parts);
     expect(result?.body.parts[1]?.text).toContain(JSON.stringify(ddl));
     expect(parseUserMessageContent(parts)).toMatchObject({
       messageTexts: ['Explain this table'],
@@ -686,13 +737,7 @@ describe('session-send helpers', () => {
       }),
     });
     const result = buildSessionSendBody(composer, 'session-1', 'Explain these rows', () => true);
-    const parts: Part[] = (result?.body.parts ?? []).map((part, index) => ({
-      id: `part-${index}`,
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'text',
-      text: part.text ?? '',
-    }));
+    const parts: Part[] = asPersistedTextParts(result?.body.parts);
     expect(parts).toHaveLength(2);
     expect(parseUserMessageContent(parts)).toMatchObject({
       messageTexts: ['Explain these rows'],
@@ -795,13 +840,7 @@ describe('session-send helpers', () => {
         prompt,
         () => true
       );
-      const parts: Part[] = (result?.body.parts ?? []).map((part, index) => ({
-        id: `part-${index}`,
-        sessionID: 'session-1',
-        messageID: 'message-1',
-        type: 'text',
-        text: part.text ?? '',
-      }));
+      const parts: Part[] = asPersistedTextParts(result?.body.parts);
       const parsed = parseUserMessageContent(parts);
       expect(parsed.messageTexts).toEqual([prompt]);
       expect(parsed.attachments).toHaveLength(1);
@@ -1491,37 +1530,13 @@ describe('session-send helpers', () => {
     const validateBeforeSend = vi.fn(async () => false);
     const publish = vi.fn();
     const result = await sendMessageWithDependencies(
-      {
-        getActiveSessionId: () => 'session-1',
-        getDefaultPermissionMode: () => 'default',
+      sendDeps({
         createSession: vi.fn(async () => null),
-        clearPendingAbort: vi.fn(),
         syncSessionMcps,
-        buildSendPayload: () => ({
-          body: { parts: [{ type: 'text', text: 'hello' }] },
-          effectiveModel: null,
-        }),
-        requestMessageListScrollToBottom: vi.fn(),
-        startLoading: vi.fn(),
-        setError: vi.fn(),
-        applyEffectiveModel: vi.fn(),
-        resetTodoSync: vi.fn(),
-        clearTodos: vi.fn(),
-        clearSessionUsageLimit: vi.fn(),
-        setSessionFailed: vi.fn(),
         sendAsync,
         getMessageCount: () => 0,
-        clearDroppedFiles: vi.fn(),
-        clearTerminalSelection: vi.fn(),
-        clearClipboardImages: vi.fn(),
-        postFilesClear: vi.fn(),
-        postTerminalSelectionClear: vi.fn(),
-        syncSession: vi.fn(async () => {}),
-        syncSessionMessages: vi.fn(async () => {}),
-        recheckSessionStatus: vi.fn(async () => {}),
-        stopLoading: vi.fn(),
         shouldClearComposerAfterSend: () => false,
-      },
+      }),
       'hello',
       { validateBeforeSend, onOptimisticPublish: publish }
     );
@@ -1541,41 +1556,21 @@ describe('session-send helpers', () => {
     const setSessionStatusEntry = vi.fn();
 
     await sendMessageWithDependencies(
-      {
+      sendDeps({
         getActiveSessionId: () => activeSessionId,
-        getDefaultPermissionMode: () => 'default',
         createSession: vi.fn(async () => {
           activeSessionId = 'session-2';
           return activeSessionId;
         }),
-        clearPendingAbort: vi.fn(),
         syncSessionMcps,
         buildSendPayload: () => ({
           body: { parts: [{ type: 'text', text: 'hello' }] },
           effectiveModel: { providerID: 'openai', modelID: 'gpt-4o' },
         }),
-        requestMessageListScrollToBottom: vi.fn(),
-        startLoading: vi.fn(),
-        setError: vi.fn(),
         applyEffectiveModel,
-        resetTodoSync: vi.fn(),
-        clearTodos: vi.fn(),
-        clearSessionUsageLimit: vi.fn(),
-        setSessionFailed: vi.fn(),
         sendAsync,
-        getMessageCount: () => 1,
-        clearDroppedFiles: vi.fn(),
-        clearTerminalSelection: vi.fn(),
-        clearClipboardImages: vi.fn(),
-        postFilesClear: vi.fn(),
-        postTerminalSelectionClear: vi.fn(),
-        syncSession: vi.fn(async () => {}),
-        syncSessionMessages: vi.fn(async () => {}),
-        recheckSessionStatus: vi.fn(async () => {}),
         setSessionStatusEntry,
-        stopLoading: vi.fn(),
-        shouldClearComposerAfterSend: () => true,
-      },
+      }),
       'hello'
     );
 
@@ -1611,13 +1606,8 @@ describe('session-send helpers', () => {
       const requestMessageListScrollToBottom = vi.fn();
 
       const promise = sendMessageWithDependencies(
-        {
-          getActiveSessionId: () => 'session-1',
-          getDefaultPermissionMode: () => 'default',
+        sendDeps({
           getSelectedAgent: () => 'build',
-          createSession: vi.fn(async () => 'session-1'),
-          clearPendingAbort: vi.fn(),
-          syncSessionMcps: vi.fn(async () => {}),
           buildSendPayload: () => ({
             body: {
               followupTitle,
@@ -1634,29 +1624,12 @@ describe('session-send helpers', () => {
             ],
           }),
           requestMessageListScrollToBottom,
-          startLoading: vi.fn(),
-          setError: vi.fn(),
-          applyEffectiveModel: vi.fn(),
-          resetTodoSync: vi.fn(),
-          clearTodos: vi.fn(),
-          clearSessionUsageLimit: vi.fn(),
-          setSessionFailed: vi.fn(),
           appendOptimisticMessage,
           removeOptimisticMessage: vi.fn(),
           sendAsync,
           getMessageCount: () => messageCount,
-          clearDroppedFiles: vi.fn(),
-          clearTerminalSelection: vi.fn(),
-          clearClipboardImages: vi.fn(),
-          postFilesClear: vi.fn(),
-          postTerminalSelectionClear: vi.fn(),
-          syncSession: vi.fn(async () => {}),
-          syncSessionMessages: vi.fn(async () => {}),
-          recheckSessionStatus: vi.fn(async () => {}),
           setSessionStatusEntry: vi.fn(),
-          stopLoading: vi.fn(),
-          shouldClearComposerAfterSend: () => true,
-        },
+        }),
         'hello'
       );
       await Promise.resolve();
@@ -1720,42 +1693,19 @@ describe('session-send helpers', () => {
 
     try {
       await sendMessageWithDependencies(
-        {
-          getActiveSessionId: () => 'session-1',
-          getDefaultPermissionMode: () => 'default',
+        sendDeps({
           getSelectedAgent: () => 'build',
-          createSession: vi.fn(async () => 'session-1'),
-          clearPendingAbort: vi.fn(),
-          syncSessionMcps: vi.fn(async () => {}),
           buildSendPayload: () => ({
             body: { parts: [{ type: 'text', text: 'follow up' }] },
             effectiveModel: null,
           }),
           requestMessageListScrollToBottom,
-          startLoading: vi.fn(),
-          setError: vi.fn(),
-          applyEffectiveModel: vi.fn(),
-          resetTodoSync: vi.fn(),
-          clearTodos: vi.fn(),
-          clearSessionUsageLimit: vi.fn(),
-          setSessionFailed: vi.fn(),
           beforeOptimisticPublish: () => setTrailingUserId('pruned-user'),
           appendOptimisticMessage: (entry) => setTrailingUserId(entry.info.id),
           removeOptimisticMessage: vi.fn(),
           sendAsync,
-          getMessageCount: () => 1,
-          clearDroppedFiles: vi.fn(),
-          clearTerminalSelection: vi.fn(),
-          clearClipboardImages: vi.fn(),
-          postFilesClear: vi.fn(),
-          postTerminalSelectionClear: vi.fn(),
-          syncSession: vi.fn(async () => {}),
-          syncSessionMessages: vi.fn(async () => {}),
-          recheckSessionStatus: vi.fn(async () => {}),
           setSessionStatusEntry: (_sessionId, status) => setBusy(status.type === 'busy'),
-          stopLoading: vi.fn(),
-          shouldClearComposerAfterSend: () => true,
-        },
+        }),
         'follow up',
         {
           optimisticModel: { providerID: 'openai', modelID: 'gpt-4o' },
@@ -1784,13 +1734,8 @@ describe('session-send helpers', () => {
     const setSessionFailed = vi.fn();
 
     const result = await sendMessageWithDependencies(
-      {
-        getActiveSessionId: () => 'session-1',
-        getDefaultPermissionMode: () => 'default',
+      sendDeps({
         getSelectedAgent: () => 'build',
-        createSession: vi.fn(async () => 'session-1'),
-        clearPendingAbort: vi.fn(),
-        syncSessionMcps: vi.fn(async () => {}),
         buildSendPayload: () => ({
           body: {
             parts: [{ type: 'text', text: 'hello' }],
@@ -1798,13 +1743,6 @@ describe('session-send helpers', () => {
           },
           effectiveModel: { providerID: 'openai', modelID: 'gpt-4o' },
         }),
-        requestMessageListScrollToBottom: vi.fn(),
-        startLoading: vi.fn(),
-        setError: vi.fn(),
-        applyEffectiveModel: vi.fn(),
-        resetTodoSync: vi.fn(),
-        clearTodos: vi.fn(),
-        clearSessionUsageLimit: vi.fn(),
         setSessionFailed,
         appendOptimisticMessage: vi.fn((entry: { info: Message; parts: Part[] }) => {
           optimisticId = entry.info.id;
@@ -1815,18 +1753,8 @@ describe('session-send helpers', () => {
           throw new Error('network failed');
         }),
         getMessageCount: () => messageCount,
-        clearDroppedFiles: vi.fn(),
-        clearTerminalSelection: vi.fn(),
-        clearClipboardImages: vi.fn(),
-        postFilesClear: vi.fn(),
-        postTerminalSelectionClear: vi.fn(),
-        syncSession: vi.fn(async () => {}),
-        syncSessionMessages: vi.fn(async () => {}),
-        recheckSessionStatus: vi.fn(async () => {}),
         setSessionStatusEntry: vi.fn(),
-        stopLoading: vi.fn(),
-        shouldClearComposerAfterSend: () => true,
-      },
+      }),
       'hello'
     );
 
@@ -1844,18 +1772,23 @@ describe('session-send helpers', () => {
   ])(
     'preserves scrolling and loading for steers, %j',
     async ({ active, preserveScrollPosition }) => {
+      vi.useFakeTimers();
       const startLoading = vi.fn();
       const setSessionStatusEntry = vi.fn();
       const appendOptimisticMessage = vi.fn<(entry: MessageEntry) => void>();
       const requestMessageListScrollToBottom = vi.fn();
+      // Records each post-send read as "<kind> <session> +<fake ms since dispatch>".
+      const syncLog: string[] = [];
+      const startedAt = Date.now();
+      const recordSync = (kind: string) =>
+        vi.fn(async (sessionId: string) => {
+          syncLog.push(`${kind} ${sessionId} +${Date.now() - startedAt}`);
+        });
+      const syncSessionMessages = recordSync('messages');
 
-      await sendMessageWithDependencies(
-        {
+      const sending = sendMessageWithDependencies(
+        sendDeps({
           getActiveSessionId: () => (active ? 'session-1' : 'other-session'),
-          getDefaultPermissionMode: () => 'default',
-          createSession: vi.fn(async () => 'session-1'),
-          clearPendingAbort: vi.fn(),
-          syncSessionMcps: vi.fn(async () => {}),
           buildSendPayload: () => ({
             body: { parts: [{ type: 'text', text: 'steer' }], delivery: 'steer' },
             effectiveModel: { providerID: 'openai', modelID: 'test-model' },
@@ -1863,30 +1796,29 @@ describe('session-send helpers', () => {
           appendOptimisticMessage,
           requestMessageListScrollToBottom,
           startLoading,
-          setError: vi.fn(),
-          applyEffectiveModel: vi.fn(),
-          resetTodoSync: vi.fn(),
-          clearTodos: vi.fn(),
-          clearSessionUsageLimit: vi.fn(),
-          setSessionFailed: vi.fn(),
-          sendAsync: vi.fn(async () => {}),
-          getMessageCount: () => 1,
-          clearDroppedFiles: vi.fn(),
-          clearTerminalSelection: vi.fn(),
-          clearClipboardImages: vi.fn(),
-          postFilesClear: vi.fn(),
-          postTerminalSelectionClear: vi.fn(),
-          syncSession: vi.fn(async () => {}),
-          syncSessionMessages: vi.fn(async () => {}),
-          recheckSessionStatus: vi.fn(async () => {}),
+          syncSession: recordSync('session'),
+          syncSessionMessages,
+          recheckSessionStatus: recordSync('status'),
           setSessionStatusEntry,
-          stopLoading: vi.fn(),
-          shouldClearComposerAfterSend: () => true,
-        },
+        }),
         'steer',
         { delivery: 'steer', targetSessionId: 'session-1', preserveScrollPosition }
       );
+      await vi.advanceTimersByTimeAsync(0);
+      // A steer joins the running turn, so history resyncs only after the delayed retries.
+      expect(syncSessionMessages).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await sending;
 
+      // Both retries run even though messages are already loaded: metadata and status first,
+      // then one history read at 250 ms and the second at 1,000 ms, all for the steer target.
+      expect(syncSessionMessages).toHaveBeenCalledTimes(2);
+      expect(syncLog).toEqual([
+        'session session-1 +0',
+        'status session-1 +0',
+        'messages session-1 +250',
+        'messages session-1 +1000',
+      ]);
       expect(startLoading).not.toHaveBeenCalled();
       expect(setSessionStatusEntry).not.toHaveBeenCalled();
       expect(appendOptimisticMessage).toHaveBeenCalledWith(
@@ -1904,39 +1836,11 @@ describe('session-send helpers', () => {
     const beforeOptimisticPublish = vi.fn();
 
     await sendMessageWithDependencies(
-      {
-        getActiveSessionId: () => 'session-1',
-        getDefaultPermissionMode: () => 'default',
-        createSession: vi.fn(async () => 'session-1'),
+      sendDeps({
         ensureSessionPermission,
-        clearPendingAbort: vi.fn(),
-        syncSessionMcps: vi.fn(async () => {}),
-        buildSendPayload: () => ({
-          body: { parts: [{ type: 'text', text: 'hello' }] },
-          effectiveModel: null,
-        }),
-        requestMessageListScrollToBottom: vi.fn(),
-        startLoading: vi.fn(),
-        setError: vi.fn(),
-        applyEffectiveModel: vi.fn(),
-        resetTodoSync: vi.fn(),
-        clearTodos: vi.fn(),
-        clearSessionUsageLimit: vi.fn(),
-        setSessionFailed: vi.fn(),
         beforeOptimisticPublish,
         sendAsync,
-        getMessageCount: () => 1,
-        clearDroppedFiles: vi.fn(),
-        clearTerminalSelection: vi.fn(),
-        clearClipboardImages: vi.fn(),
-        postFilesClear: vi.fn(),
-        postTerminalSelectionClear: vi.fn(),
-        syncSession: vi.fn(async () => {}),
-        syncSessionMessages: vi.fn(async () => {}),
-        recheckSessionStatus: vi.fn(async () => {}),
-        stopLoading: vi.fn(),
-        shouldClearComposerAfterSend: () => true,
-      },
+      }),
       'hello'
     );
 
@@ -1951,38 +1855,14 @@ describe('session-send helpers', () => {
     const sendAsync = vi.fn(async () => {});
 
     await sendMessageWithDependencies(
-      {
-        getActiveSessionId: () => 'session-1',
-        getDefaultPermissionMode: () => 'default',
-        createSession: vi.fn(async () => 'session-1'),
+      sendDeps({
         ensureSessionPermission: vi.fn(async () => false),
-        clearPendingAbort: vi.fn(),
-        syncSessionMcps: vi.fn(async () => {}),
         buildSendPayload: vi.fn(() => ({
           body: { parts: [{ type: 'text', text: 'hello' }] },
           effectiveModel: null,
         })),
-        requestMessageListScrollToBottom: vi.fn(),
-        startLoading: vi.fn(),
-        setError: vi.fn(),
-        applyEffectiveModel: vi.fn(),
-        resetTodoSync: vi.fn(),
-        clearTodos: vi.fn(),
-        clearSessionUsageLimit: vi.fn(),
-        setSessionFailed: vi.fn(),
         sendAsync,
-        getMessageCount: () => 1,
-        clearDroppedFiles: vi.fn(),
-        clearTerminalSelection: vi.fn(),
-        clearClipboardImages: vi.fn(),
-        postFilesClear: vi.fn(),
-        postTerminalSelectionClear: vi.fn(),
-        syncSession: vi.fn(async () => {}),
-        syncSessionMessages: vi.fn(async () => {}),
-        recheckSessionStatus: vi.fn(async () => {}),
-        stopLoading: vi.fn(),
-        shouldClearComposerAfterSend: () => true,
-      },
+      }),
       'hello'
     );
 
@@ -1990,17 +1870,7 @@ describe('session-send helpers', () => {
   });
 
   it('applies auto-approve permission rules to sessions that have none', async () => {
-    const updateSessionPermission = vi.fn(
-      async (_sessionId: string, input: { permission: PermissionRule[] }) => ({
-        id: 'session-1',
-        projectID: 'project-1',
-        directory: '/repo',
-        title: 'Session',
-        version: '1',
-        time: { created: 1, updated: 1 },
-        permission: input.permission,
-      })
-    );
+    const updateSessionPermission = echoPermissionUpdate();
     const upsertSession = vi.fn();
 
     const ok = await ensureSessionPermissionWithDependencies(
@@ -2023,17 +1893,7 @@ describe('session-send helpers', () => {
   });
 
   it('preserves session-scoped Always approvals when sending in default mode', async () => {
-    const updateSessionPermission = vi.fn(
-      async (_sessionId: string, input: { permission: PermissionRule[] }) => ({
-        id: 'session-1',
-        projectID: 'project-1',
-        directory: '/repo',
-        title: 'Session',
-        version: '1',
-        time: { created: 1, updated: 1 },
-        permission: input.permission,
-      })
-    );
+    const updateSessionPermission = echoPermissionUpdate();
 
     const ok = await ensureSessionPermissionWithDependencies(
       {
@@ -2058,15 +1918,7 @@ describe('session-send helpers', () => {
       { permission: '*', pattern: '*', action: 'allow' },
       { permission: 'bash', pattern: '*', action: 'ask' },
     ];
-    const updateSessionPermission = vi.fn(async (_sessionId, input) => ({
-      id: 'session-1',
-      projectID: 'project-1',
-      directory: '/repo',
-      title: 'Session',
-      version: '1',
-      time: { created: 1, updated: 1 },
-      permission: input.permission,
-    }));
+    const updateSessionPermission = echoPermissionUpdate();
 
     await ensureSessionPermissionWithDependencies(
       {
@@ -2107,17 +1959,7 @@ describe('session-send helpers', () => {
   });
 
   it('updates sessions missing current permission rules before sending', async () => {
-    const updateSessionPermission = vi.fn(
-      async (_sessionId: string, input: { permission: PermissionRule[] }) => ({
-        id: 'session-1',
-        projectID: 'project-1',
-        directory: '/repo',
-        title: 'Session',
-        version: '1',
-        time: { created: 1, updated: 1 },
-        permission: input.permission,
-      })
-    );
+    const updateSessionPermission = echoPermissionUpdate();
 
     const ok = await ensureSessionPermissionWithDependencies(
       {
@@ -2180,37 +2022,10 @@ describe('session-send helpers', () => {
       if (syncSessionMessages.mock.calls.length >= 2) messageCount = 2;
     });
     const sendPromise = sendMessageWithDependencies(
-      {
-        getActiveSessionId: () => 'session-1',
-        getDefaultPermissionMode: () => 'default',
-        createSession: vi.fn(async () => 'session-1'),
-        clearPendingAbort: vi.fn(),
-        syncSessionMcps: vi.fn(async () => {}),
-        buildSendPayload: () => ({
-          body: { parts: [{ type: 'text', text: 'hello' }] },
-          effectiveModel: null,
-        }),
-        requestMessageListScrollToBottom: vi.fn(),
-        startLoading: vi.fn(),
-        setError: vi.fn(),
-        applyEffectiveModel: vi.fn(),
-        resetTodoSync: vi.fn(),
-        clearTodos: vi.fn(),
-        clearSessionUsageLimit: vi.fn(),
-        setSessionFailed: vi.fn(),
-        sendAsync: vi.fn(async () => {}),
+      sendDeps({
         getMessageCount,
-        clearDroppedFiles: vi.fn(),
-        clearTerminalSelection: vi.fn(),
-        clearClipboardImages: vi.fn(),
-        postFilesClear: vi.fn(),
-        postTerminalSelectionClear: vi.fn(),
-        syncSession: vi.fn(async () => {}),
         syncSessionMessages,
-        recheckSessionStatus: vi.fn(async () => {}),
-        stopLoading: vi.fn(),
-        shouldClearComposerAfterSend: () => true,
-      },
+      }),
       'hello',
       { targetSessionId: 'session-target' }
     );
@@ -2226,6 +2041,45 @@ describe('session-send helpers', () => {
     );
   });
 
+  it('republishes the optimistic prompt when the post-send history has not persisted it yet', async () => {
+    vi.useFakeTimers();
+    const transcript: MessageEntry[] = [];
+    // The first history read replaces the transcript before OpenCode has stored the prompt.
+    const syncSessionMessages = vi.fn(async () => {
+      transcript.length = 0;
+    });
+    const sending = sendMessageWithDependencies(
+      sendDeps({
+        getSelectedAgent: () => 'build',
+        buildSendPayload: () => ({
+          body: {
+            parts: [{ type: 'text', text: 'hello' }],
+            model: { providerID: 'openai', modelID: 'gpt-4o' },
+          },
+          effectiveModel: { providerID: 'openai', modelID: 'gpt-4o' },
+        }),
+        appendOptimisticMessage: (entry) => transcript.push(entry),
+        removeOptimisticMessage: vi.fn(),
+        getMessageCount: () => transcript.length,
+        syncSessionMessages,
+        setSessionStatusEntry: vi.fn(),
+      }),
+      'hello'
+    );
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(sending).resolves.toBe(true);
+
+    expect(transcript).toEqual([
+      expect.objectContaining({
+        info: expect.objectContaining({ role: 'user', sessionID: 'session-1' }),
+        parts: [expect.objectContaining({ type: 'text', text: 'hello' })],
+      }),
+    ]);
+    // The republished prompt counts as loaded history, so no delayed resync replaces it again.
+    expect(syncSessionMessages).toHaveBeenCalledOnce();
+  });
+
   it('preserves the live composer when replaying a queued attachment snapshot', async () => {
     const clearDroppedFiles = vi.fn();
     const clearTerminalSelection = vi.fn();
@@ -2234,37 +2088,18 @@ describe('session-send helpers', () => {
     const postTerminalSelectionClear = vi.fn();
 
     await sendMessageWithDependencies(
-      {
-        getActiveSessionId: () => 'session-1',
-        getDefaultPermissionMode: () => 'default',
-        createSession: vi.fn(async () => 'session-1'),
-        clearPendingAbort: vi.fn(),
-        syncSessionMcps: vi.fn(async () => {}),
+      sendDeps({
         buildSendPayload: () => ({
           body: { parts: [{ type: 'text', text: 'queued' }] },
           effectiveModel: null,
         }),
-        requestMessageListScrollToBottom: vi.fn(),
-        startLoading: vi.fn(),
-        setError: vi.fn(),
-        applyEffectiveModel: vi.fn(),
-        resetTodoSync: vi.fn(),
-        clearTodos: vi.fn(),
-        clearSessionUsageLimit: vi.fn(),
-        setSessionFailed: vi.fn(),
-        sendAsync: vi.fn(async () => {}),
-        getMessageCount: () => 1,
         clearDroppedFiles,
         clearTerminalSelection,
         clearClipboardImages,
         postFilesClear,
         postTerminalSelectionClear,
-        syncSession: vi.fn(async () => {}),
-        syncSessionMessages: vi.fn(async () => {}),
-        recheckSessionStatus: vi.fn(async () => {}),
-        stopLoading: vi.fn(),
         shouldClearComposerAfterSend: () => false,
-      },
+      }),
       'queued',
       {
         preserveComposer: true,
@@ -2286,31 +2121,11 @@ describe('session-send helpers', () => {
     const logError = vi.fn();
 
     await sendMessageWithDependencies(
-      {
-        getActiveSessionId: () => 'session-1',
-        getDefaultPermissionMode: () => 'default',
-        createSession: vi.fn(async () => 'session-1'),
-        clearPendingAbort: vi.fn(),
-        syncSessionMcps: vi.fn(async () => {}),
+      sendDeps({
         buildSendPayload: () => ({
           body: { parts: [{ type: 'text', text: 'queued' }] },
           effectiveModel: null,
         }),
-        requestMessageListScrollToBottom: vi.fn(),
-        startLoading: vi.fn(),
-        setError: vi.fn(),
-        applyEffectiveModel: vi.fn(),
-        resetTodoSync: vi.fn(),
-        clearTodos: vi.fn(),
-        clearSessionUsageLimit: vi.fn(),
-        setSessionFailed: vi.fn(),
-        sendAsync: vi.fn(async () => {}),
-        getMessageCount: () => 1,
-        clearDroppedFiles: vi.fn(),
-        clearTerminalSelection: vi.fn(),
-        clearClipboardImages: vi.fn(),
-        postFilesClear: vi.fn(),
-        postTerminalSelectionClear: vi.fn(),
         syncSession: vi.fn(async () => {
           throw new Error('syncSession failed');
         }),
@@ -2321,9 +2136,8 @@ describe('session-send helpers', () => {
           throw new Error('recheckSessionStatus failed');
         }),
         stopLoading,
-        shouldClearComposerAfterSend: () => true,
         logError,
-      },
+      }),
       'queued'
     );
 

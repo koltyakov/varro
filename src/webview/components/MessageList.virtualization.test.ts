@@ -41,7 +41,7 @@ import {
   filePart,
   installMessageListTestEnvironment,
   installQueuedAnimationFrameMocks,
-  measureTranscriptRows,
+  measureTranscriptRowsUntilLastMounted,
   settleBottomFollow,
   reasoningPart,
   textPart,
@@ -54,6 +54,8 @@ import {
   conversationTurns,
   defineLayoutMetrics,
   backScrollTop,
+  openSession,
+  wheelThenScroll,
 } from './MessageList.test-utils';
 import { fixture } from '../test-fixtures';
 import { buildStopProcessPrompt } from '../lib/background-process-action';
@@ -78,6 +80,23 @@ function mountList(): HTMLDivElement {
   flushSolid();
   // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
   return container?.querySelector('.interactive-list') as HTMLDivElement;
+}
+
+/**
+ * Returns a message's current index in `state.messages`, like real layout without subscribing.
+ * Rect mocks run for every row read; a linear store scan per read dominated 200-row fixtures.
+ */
+function createMessageIndexLookup(): (messageId: string | undefined) => number {
+  const indexes = new Map<string, number>();
+  return (messageId) =>
+    untrack(() => {
+      if (!messageId) return -1;
+      const cached = indexes.get(messageId);
+      if (cached !== undefined && state.messages[cached]?.info.id === messageId) return cached;
+      indexes.clear();
+      state.messages.forEach((message, index) => indexes.set(message.info.id, index));
+      return indexes.get(messageId) ?? -1;
+    });
 }
 
 describe('inline preview virtualization signatures', () => {
@@ -689,15 +708,12 @@ describe('virtualized editing', () => {
       if (element.dataset.msgId) return new DOMRect(0, 0, 500, 100);
       return new DOMRect(0, 0, 500, 0);
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 60 }, (_, index) => ({
         info: userMessage(`user-${index}`),
         parts: [textPart(`text-${index}`, `Prompt ${index}`)],
       }))
     );
-    flushSolid();
     mountList();
     await Promise.resolve();
     flushSolid();
@@ -735,10 +751,7 @@ describe('retained row estimates', () => {
         parts: [{ ...textPart(`text-${index}`, `Response ${index}`), messageID: id }],
       };
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(messages);
-    flushSolid();
+    openSession(messages);
     mountList();
     for (let frame = 0; frame < 4; frame += 1) {
       await Promise.resolve();
@@ -824,6 +837,7 @@ describe('MessageList history pagination', () => {
     const messagesSpy = vi.spyOn(client.session, 'messages').mockReturnValue(pendingPage);
     let list: HTMLDivElement | null = null;
     const scrollTop = { value: 0 };
+    const messageIndex = createMessageIndexLookup();
 
     mockElementRects((element) => {
       if (element === list || element.classList.contains('interactive-list')) {
@@ -834,14 +848,12 @@ describe('MessageList history pagination', () => {
       }
       if (element.dataset.assistantRenderKey) {
         const messageId = element.closest<HTMLElement>('[data-msg-id]')?.dataset.msgId;
-        const index = state.messages.findIndex((message) => message.info.id === messageId);
+        const index = messageIndex(messageId);
         const documentTop = index * 100 + getMessageLayoutOffset(messageId || '');
         return new DOMRect(0, documentTop + 6 - scrollTop.value, 500, 40);
       }
       if (element.dataset.msgId) {
-        const index = state.messages.findIndex(
-          (message) => message.info.id === element.dataset.msgId
-        );
+        const index = messageIndex(element.dataset.msgId);
         const documentTop = index * 100 + getMessageLayoutOffset(element.dataset.msgId);
         return new DOMRect(0, documentTop - scrollTop.value, 500, 100);
       }
@@ -1053,7 +1065,7 @@ describe('MessageList history pagination', () => {
       });
       flushSolid();
       Object.defineProperty(harness.list, 'scrollHeight', { configurable: true, value: 20_000 });
-      await measureTranscriptRows(harness.list, harness.animationFrames);
+      await measureTranscriptRowsUntilLastMounted(harness.list, harness.animationFrames);
       flushSolid();
       for (let frame = 0; frame < 4; frame += 1) {
         await Promise.resolve();
@@ -1910,10 +1922,7 @@ describe('MessageList history pagination', () => {
     await Promise.resolve();
     flushSolid();
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(sessionOneMessages);
-    flushSolid();
+    openSession(sessionOneMessages);
     await Promise.resolve();
     flushSolid();
     await Promise.resolve();
@@ -2035,11 +2044,7 @@ describe('MessageList history pagination', () => {
     flushFrame(animationFrames);
     await Promise.resolve();
     flushSolid();
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -100 }));
-    flushSolid();
-    scrollTop.value = 20;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -100, 20, scrollTop);
     await vi.waitFor(() => {
       expect(client.session.messages).toHaveBeenCalledWith('session-1', {
         limit: 200,
@@ -2191,11 +2196,7 @@ describe('MessageList history pagination', () => {
     await Promise.resolve();
     flushSolid();
 
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -100 }));
-    flushSolid();
-    scrollTop.value = 20;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -100, 20, scrollTop);
     await vi.waitFor(() => {
       expect(client.session.messages).toHaveBeenCalledWith('session-1', {
         limit: 200,
@@ -2665,11 +2666,7 @@ describe('MessageList history pagination', () => {
       flushFrame(animationFrames);
     }
 
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-    flushSolid();
-    scrollTop.value = 20;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -200, 20, scrollTop);
     await vi.waitFor(() => {
       expect(messagesSpy).toHaveBeenCalledWith('session-1', {
         limit: 200,

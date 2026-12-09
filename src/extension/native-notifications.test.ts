@@ -40,6 +40,11 @@ function linuxNotifications(
   );
 }
 
+/** The awaited step settles within a few ticks, so poll tightly instead of idling for 50 ms. */
+function waitFor(check: () => void | Promise<void>) {
+  return vi.waitFor(check, { interval: 1 });
+}
+
 describe('NativeNotifications', () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -222,11 +227,15 @@ describe('NativeNotifications', () => {
         finish = resolve;
       });
       const run = vi.fn<RunCommand>(async () => {}).mockReturnValueOnce(pending);
+      // A fake clock lets the test hold the first delivery past any premature acceptance.
+      vi.useFakeTimers();
       const notifications = new NativeNotifications(SOUND, APP_ID, platform, run, '/storage');
       const delivery = notifications.show(NOTIFICATION);
-      await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+      await waitFor(() => expect(run).toHaveBeenCalledOnce());
       const dismissal = notifications.dismiss();
       await notifications.show(NOTIFICATION);
+      expect(run).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(50);
       expect(run).toHaveBeenCalledTimes(2);
       finish();
       await Promise.all([delivery, dismissal]);
@@ -270,7 +279,7 @@ describe('NativeNotifications', () => {
     const run = vi.fn<RunCommand>(async () => {});
     const notifications = new NativeNotifications(SOUND, APP_ID, 'darwin', run, '/storage');
     const delivery = notifications.show(NOTIFICATION);
-    await vi.waitFor(() => expect(helper).toHaveBeenCalledOnce());
+    await waitFor(() => expect(helper).toHaveBeenCalledOnce());
     await notifications.dismiss();
     finish('/notifier');
     await delivery;
@@ -292,7 +301,7 @@ describe('NativeNotifications', () => {
     });
     const notifications = linuxNotifications(run, { targetUrl: TARGET_URL });
     const delivery = notifications.show(NOTIFICATION);
-    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    await waitFor(() => expect(run).toHaveBeenCalledOnce());
     const dismissal = notifications.dismiss();
     const output = run.mock.calls[0]?.[0].onStdout;
     output?.('12');
@@ -323,9 +332,9 @@ describe('NativeNotifications', () => {
     const first = linuxNotifications(run);
     const other = linuxNotifications(run);
     const firstDelivery = first.show(NOTIFICATION);
-    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    await waitFor(() => expect(run).toHaveBeenCalledOnce());
     const otherDelivery = other.show(NOTIFICATION);
-    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
     await first.dismiss();
     await firstDelivery;
     expect(closed).toEqual(['1']);
@@ -432,7 +441,7 @@ describe('NativeNotifications', () => {
     delivery.catch(() => {
       failed = true;
     });
-    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    await waitFor(() => expect(run).toHaveBeenCalledOnce());
     await notifications.dismiss();
     expect(run.mock.calls[1]?.[0].args.slice(-2)).toEqual([
       'org.freedesktop.Notifications.CloseNotification',

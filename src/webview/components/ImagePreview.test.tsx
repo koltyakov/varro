@@ -22,6 +22,30 @@ function overlay() {
   return document.querySelector<HTMLElement>('.chat-image-preview-overlay');
 }
 
+/**
+ * `vi.waitFor` with a 1 ms poll instead of idling 50 ms per retry. The default poll advanced fake
+ * clocks by 50 ms before each check, so under fake timers the clock still moves 50 ms past the point
+ * where the condition held. Under real timers the next animation frame runs, or with `quiet` the
+ * full 50 ms poll window passes, for absence, count and identity checks that a defect acting a
+ * frame or a few timer ticks later must still fail. The condition is then checked again.
+ */
+async function waitFor<T>(
+  callback: () => T | Promise<T>,
+  options: { timeout?: number; quiet?: boolean } = {}
+) {
+  await vi.waitFor(callback, { timeout: options.timeout, interval: 1 });
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(50);
+  else
+    await new Promise<void>((resolve) => {
+      // jsdom's frame timer can stall after a fake-timer test; never wait more than two frames.
+      setTimeout(resolve, options.quiet ? 50 : 34);
+      if (!options.quiet && !vi.isMockFunction(requestAnimationFrame))
+        requestAnimationFrame(() => resolve());
+    });
+  flushSolid();
+  return callback();
+}
+
 describe('ImagePreviewOverlay focus management', () => {
   beforeEach(() => {
     container = document.createElement('div');
@@ -226,7 +250,7 @@ describe('ImagePreviewOverlay image copying', () => {
     flushSolid();
     expect(overlay()!.querySelector('[role="status"]')).toBeNull();
     finishWrite();
-    await vi.waitFor(() => expect(pendingCopyButton.disabled).toBe(false));
+    await waitFor(() => expect(pendingCopyButton.disabled).toBe(false), { quiet: true });
     flushSolid();
     expect(figure.innerHTML).toBe(figureContent);
     const feedback = overlay()!.querySelector('[role="status"]');
@@ -247,11 +271,14 @@ describe('ImagePreviewOverlay image copying', () => {
     openMenu().click();
     flushSolid();
     encode(new Blob(['pixels'], { type: 'image/png' }));
-    await vi.waitFor(() =>
-      expect(overlay()!.querySelector('[role="status"]')?.textContent).toBe('Image copied')
-    );
+    // Settle the clipboard write without moving the clock, then check both sides of 1,600 ms.
+    await vi.advanceTimersByTimeAsync(0);
     flushSolid();
-    vi.advanceTimersByTime(1_600);
+    expect(overlay()!.querySelector('[role="status"]')?.textContent).toBe('Image copied');
+    vi.advanceTimersByTime(1_599);
+    flushSolid();
+    expect(overlay()!.querySelector('[role="status"]')?.textContent).toBe('Image copied');
+    vi.advanceTimersByTime(1);
     flushSolid();
     expect(overlay()!.querySelector('[role="status"]')).toBeNull();
   });
@@ -263,8 +290,9 @@ describe('ImagePreviewOverlay image copying', () => {
     openMenu().click();
     flushSolid();
     encode(new Blob(['pixels'], { type: 'image/png' }));
-    await vi.waitFor(() =>
-      expect(overlay()!.querySelector('[role="status"]')?.textContent).toBe('Image copied')
+    await waitFor(
+      () => expect(overlay()!.querySelector('[role="status"]')?.textContent).toBe('Image copied'),
+      { quiet: true }
     );
     flushSolid();
     setCurrent({ ...image, url: 'data:image/jpeg;base64,BBBB', title: 'next.jpg' });
@@ -328,10 +356,12 @@ describe('ImagePreviewOverlay image copying', () => {
     openMenu().click();
     flushSolid();
     encode(new Blob(['pixels'], { type: 'image/png' }));
-    await vi.waitFor(() =>
-      expect(overlay()!.querySelector('[role="alert"]')?.textContent).toBe(
-        'Clipboard permission denied'
-      )
+    await waitFor(
+      () =>
+        expect(overlay()!.querySelector('[role="alert"]')?.textContent).toBe(
+          'Clipboard permission denied'
+        ),
+      { quiet: true }
     );
     flushSolid();
     expect(overlay()!.querySelector('[role="status"]')).toBeNull();

@@ -63,6 +63,12 @@ function limit(
 
 const bars: ProviderLimitStatusBar[] = [];
 
+// The bar settles within a few microtask turns; poll often instead of at the 50 ms default.
+const settle = (assertion: () => void) => vi.waitFor(assertion, { interval: 5 });
+// Each default-interval poll used to advance the fake clock by 50 ms. Tests asserting that
+// nothing appears advance this window explicitly instead.
+const PENDING_WINDOW_MS = 50;
+
 function setup(providerLimitPins: Record<string, string> = { anthropic: '', openai: 'Work' }) {
   const preferences = parseModelPreferences({ providerLimitPins });
   let status: ServerStatus = { state: 'running', url: 'http://localhost:4096' };
@@ -115,7 +121,7 @@ describe('pinned provider limit status bar', () => {
     mocks.configuration.displayMode = 'all';
     const { bar, get } = setup();
     bar.updateConnection('/repo');
-    await vi.waitFor(() =>
+    await settle(() =>
       expect(mocks.item.text).toBe('Work: 5h 50%, w 78% · Anthropic: 5h 50%, w 78%')
     );
     expect(mocks.createStatusBarItem).toHaveBeenCalledWith('varro.provider-limits', 2, 1001);
@@ -130,7 +136,7 @@ describe('pinned provider limit status bar', () => {
     const { bar, preferences } = setup();
     preferences.providerOrder = ['anthropic', 'openai'];
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(mocks.item.text).toMatch(/^Anthropic:/));
+    await settle(() => expect(mocks.item.text).toMatch(/^Anthropic:/));
     preferences.hiddenProviders = ['anthropic'];
     bar.preferencesChanged();
     expect(mocks.item.text).toMatch(/^Work:/);
@@ -155,7 +161,7 @@ describe('pinned provider limit status bar', () => {
     status.note = 'Polled provider quota endpoint';
     get.mockResolvedValue(status);
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(mocks.item.text).toBe('Claude: 5h 50%, w 78%'));
+    await settle(() => expect(mocks.item.text).toBe('Claude: 5h 50%, w 78%'));
     expect(mocks.item.tooltip).toBe(
       `Claude Agent: 5h 50%, w 78%\n5-hour reset in 3h 20m (at ${new Date(fiveHourReset).toLocaleTimeString([], timeOptions)})\nWeekly reset in 5d 3h (at ${new Date(weeklyReset).toLocaleDateString()} ${new Date(weeklyReset).toLocaleTimeString([], timeOptions)})`
     );
@@ -185,9 +191,10 @@ describe('pinned provider limit status bar', () => {
     }));
     get.mockResolvedValue(status);
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(mocks.item.tooltip).toContain('5-hour reset in 2m'));
+    await settle(() => expect(mocks.item.tooltip).toContain('5-hour reset in 2m'));
 
-    await vi.advanceTimersByTimeAsync(60_000);
+    // The countdown re-renders 50 ms after the minute boundary.
+    await vi.advanceTimersByTimeAsync(60_000 + 50);
     expect(mocks.item.tooltip).toContain('5-hour reset in 1m');
   });
 
@@ -198,7 +205,7 @@ describe('pinned provider limit status bar', () => {
       'Showing the last successful quota snapshot because the latest provider poll failed: timeout';
     get.mockResolvedValue(status);
     bar.updateConnection('/repo');
-    await vi.waitFor(() =>
+    await settle(() =>
       expect(mocks.item.tooltip).toContain('The latest quota refresh failed. Showing data from ')
     );
     expect(mocks.item.tooltip).not.toContain('timeout');
@@ -253,7 +260,7 @@ describe('pinned provider limit status bar', () => {
       status.windows = status.windows.map((window) => ({ ...window, resetAt }));
       get.mockResolvedValue(status);
       bar.updateConnection('/repo');
-      await vi.waitFor(() => expect(mocks.item.text).toBe('OpenAI: 5h 50%, w 78%'));
+      await settle(() => expect(mocks.item.text).toBe('OpenAI: 5h 50%, w 78%'));
       expect(mocks.item.tooltip).toBe('OpenAI: 5h 50%, w 78%');
     }
   );
@@ -261,7 +268,7 @@ describe('pinned provider limit status bar', () => {
   it('refreshes while no webview is open and ignores repeated connection updates', async () => {
     const { bar, request, get } = setup({ openai: '' });
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    await settle(() => expect(get).toHaveBeenCalledTimes(1));
     bar.updateConnection('/repo');
     expect(request).toHaveBeenCalledTimes(1);
     bar.preferencesChanged();
@@ -279,7 +286,7 @@ describe('pinned provider limit status bar', () => {
     expect(request).not.toHaveBeenCalled();
     preferences.providerLimitPins = { openai: '' };
     bar.preferencesChanged();
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    await settle(() => expect(get).toHaveBeenCalledTimes(1));
     preferences.providerLimitPins = {};
     bar.preferencesChanged();
     expect(mocks.item.hide).toHaveBeenCalled();
@@ -290,7 +297,7 @@ describe('pinned provider limit status bar', () => {
   it('uses workspace-matching provider-wide live updates only', async () => {
     const { bar } = setup({ openai: '' });
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(mocks.item.text).toBe('OpenAI: 5h 50%, w 78%'));
+    await settle(() => expect(mocks.item.text).toBe('OpenAI: 5h 50%, w 78%'));
     bar.acceptUpdate({ directory: '/other', status: limit('openai', 99) });
     bar.acceptUpdate({ directory: '/repo', status: { ...limit('openai', 99), modelID: 'gpt' } });
     expect(mocks.item.text).toContain('5h 50%');
@@ -307,7 +314,9 @@ describe('pinned provider limit status bar', () => {
       })
     );
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    await settle(() => expect(get).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(PENDING_WINDOW_MS);
+    expect(get).toHaveBeenCalledTimes(1);
     setStatus({ state: 'stopped' });
     bar.updateConnection('/repo');
     mocks.item.show.mockClear();
@@ -317,7 +326,7 @@ describe('pinned provider limit status bar', () => {
     expect(get).toHaveBeenCalledTimes(1);
     setStatus({ state: 'running', url: 'http://localhost:4096' });
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    await settle(() => expect(get).toHaveBeenCalledTimes(2));
     bar.dispose();
     mocks.item.show.mockClear();
     bar.acceptUpdate({ directory: '/repo', status: limit('openai', 99) });
@@ -338,7 +347,8 @@ describe('pinned provider limit status bar', () => {
         note: 'Quota request failed',
       });
       bar.updateConnection('/repo');
-      await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+      await settle(() => expect(get).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(PENDING_WINDOW_MS);
       expect(mocks.item.text).toBe('');
       expect(mocks.item.show).not.toHaveBeenCalled();
       expect(mocks.item.hide).toHaveBeenCalled();
@@ -359,7 +369,7 @@ describe('pinned provider limit status bar', () => {
           : limit(providerID)
     );
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(4));
+    await settle(() => expect(get).toHaveBeenCalledTimes(4));
     expect(mocks.item.text).toBe('OpenAI: 5h 50%, w 78% · Google: 5h 50%, w 78%');
     bar.acceptUpdate({ directory: '/repo', status: { ...limit('openai'), windows: [] } });
     expect(mocks.item.text).toBe('Google: 5h 50%, w 78%');
@@ -374,11 +384,15 @@ describe('pinned provider limit status bar', () => {
       })
     );
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    await settle(() => expect(get).toHaveBeenCalledTimes(1));
+    // Let time pass while the poll is still pending: nothing may appear in the meantime.
+    await vi.advanceTimersByTimeAsync(PENDING_WINDOW_MS);
     expect(mocks.item.text).toBe('');
     expect(mocks.item.show).not.toHaveBeenCalled();
+    // The pending poll must not have been duplicated while it stalled.
+    expect(get).toHaveBeenCalledTimes(1);
     resolve(limit('openai'));
-    await vi.waitFor(() => expect(mocks.item.text).toBe('OpenAI: 5h 50%, w 78%'));
+    await settle(() => expect(mocks.item.text).toBe('OpenAI: 5h 50%, w 78%'));
   });
 
   it('polls pinned Claude Agent while idle and recovers without selecting or using a model', async () => {
@@ -391,7 +405,8 @@ describe('pinned provider limit status bar', () => {
       note: 'Claude Code OAuth credentials are unavailable',
     });
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(get).toHaveBeenCalledWith('claude-agent', null, '/repo'));
+    await settle(() => expect(get).toHaveBeenCalledWith('claude-agent', null, '/repo'));
+    await vi.advanceTimersByTimeAsync(PENDING_WINDOW_MS);
     expect(mocks.item.text).toBe('');
     await vi.advanceTimersByTimeAsync(120_000);
     expect(get).toHaveBeenCalledTimes(2);
@@ -402,14 +417,15 @@ describe('pinned provider limit status bar', () => {
   it('hides disconnected pins and escapes status-bar icon syntax in aliases', async () => {
     const { bar } = setup({ missing: 'Missing', openai: '$(zap) Work' });
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(mocks.item.text).toBe('\\$(zap) Work: 5h 50%, w 78%'));
+    await settle(() => expect(mocks.item.text).toBe('\\$(zap) Work: 5h 50%, w 78%'));
   });
 
   it('hides a failed initial catalog lookup and recovers on refresh', async () => {
     const { bar, request } = setup({ openai: 'Work' });
     request.mockRejectedValueOnce(new Error('Catalog unavailable'));
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    await settle(() => expect(request).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(PENDING_WINDOW_MS);
     expect(mocks.item.text).toBe('');
     expect(mocks.item.show).not.toHaveBeenCalled();
     await bar.refresh();
@@ -494,7 +510,7 @@ describe('pinned provider limit status bar', () => {
   it('switches display modes immediately without polling or leaving a rotation timer', async () => {
     const { bar, request } = setup();
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(mocks.item.text).toMatch(/^Work:/));
+    await settle(() => expect(mocks.item.text).toMatch(/^Work:/));
     await vi.advanceTimersByTimeAsync(15_000);
     expect(mocks.item.text).toMatch(/^Anthropic:/);
     mocks.configuration.displayMode = 'all';
@@ -514,7 +530,7 @@ describe('pinned provider limit status bar', () => {
   it('keeps the current provider and rotation deadline when live quotas update', async () => {
     const { bar } = setup();
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(mocks.item.text).toMatch(/^Work:/));
+    await settle(() => expect(mocks.item.text).toMatch(/^Work:/));
     await vi.advanceTimersByTimeAsync(15_000);
     bar.acceptUpdate({ directory: '/repo', status: limit('anthropic', 80) });
     expect(mocks.item.text).toBe('Anthropic: 5h 20%, w 78%');
@@ -528,7 +544,7 @@ describe('pinned provider limit status bar', () => {
   it('skips unavailable providers and stops rotating when only one remains', async () => {
     const { bar } = setup({ openai: '', anthropic: '', google: '' });
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(mocks.item.text).toMatch(/^OpenAI:/));
+    await settle(() => expect(mocks.item.text).toMatch(/^OpenAI:/));
     bar.acceptUpdate({
       directory: '/repo',
       status: { ...limit('anthropic'), windows: [] },
@@ -545,7 +561,7 @@ describe('pinned provider limit status bar', () => {
   it('cleans up rotation after unpinning, disconnecting, and disposal', async () => {
     const { bar, preferences, setStatus } = setup();
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(mocks.item.text).toMatch(/^Work:/));
+    await settle(() => expect(mocks.item.text).toMatch(/^Work:/));
     expect(vi.getTimerCount()).toBe(2);
     preferences.providerLimitPins = {};
     bar.preferencesChanged();
@@ -553,14 +569,14 @@ describe('pinned provider limit status bar', () => {
     expect(mocks.item.text).toBe('');
     preferences.providerLimitPins = { openai: '', anthropic: '' };
     bar.preferencesChanged();
-    await vi.waitFor(() => expect(mocks.item.text).toMatch(/^OpenAI:/));
+    await settle(() => expect(mocks.item.text).toMatch(/^OpenAI:/));
     expect(vi.getTimerCount()).toBe(2);
     setStatus({ state: 'stopped' });
     bar.updateConnection('/repo');
     expect(vi.getTimerCount()).toBe(0);
     setStatus({ state: 'running', url: 'http://localhost:4096' });
     bar.updateConnection('/repo');
-    await vi.waitFor(() => expect(mocks.item.text).toMatch(/^OpenAI:/));
+    await settle(() => expect(mocks.item.text).toMatch(/^OpenAI:/));
     expect(vi.getTimerCount()).toBe(2);
     bar.dispose();
     expect(vi.getTimerCount()).toBe(0);

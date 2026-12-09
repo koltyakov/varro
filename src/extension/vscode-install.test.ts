@@ -87,7 +87,12 @@ describe('VS Code install helper', () => {
       npmExecPath: '/npm-cli.js',
       env: {},
     });
-    expect(plan.installCommands.map((command) => command.command)).toEqual(['code']);
+    expect(plan.installCommands).toHaveLength(1);
+    expect(plan.installCommands[0]).toMatchObject({
+      command: 'code',
+      args: ['--install-extension', '/src/varro/varro-0.33.2.vsix', '--force'],
+      shell: false,
+    });
   });
 
   it('accepts explicit --force while keeping force installation for every target', () => {
@@ -184,24 +189,6 @@ describe('VS Code install helper', () => {
     expect(plan.installCommands[0]).toMatchObject({
       command: vscodeCli,
       args: ['--install-extension', `${projectRoot}\\varro-0.23.5.vsix`, '--force'],
-      shell: false,
-    });
-  });
-
-  it('uses direct process execution on POSIX', () => {
-    const plan = createVscodeInstallPlan({
-      projectRoot: '/src/varro',
-      packageName: 'varro',
-      packageVersion: '0.23.5',
-      platform: 'linux',
-      nodePath: '/usr/bin/node',
-      npmExecPath: '/usr/lib/node_modules/npm/bin/npm-cli.js',
-      env: {},
-    });
-
-    expect(plan.installCommands[0]).toMatchObject({
-      command: 'code',
-      args: ['--install-extension', '/src/varro/varro-0.23.5.vsix', '--force'],
       shell: false,
     });
   });

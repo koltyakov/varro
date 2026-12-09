@@ -1,10 +1,20 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  access,
+  cp,
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { removeRunCreatedFiles } from './ai-fuzzy-fixture-cleanup.mjs';
 
 const relative = 'packages/core/test/wildcard.test.ts';
@@ -15,28 +25,53 @@ const proof = (file) => ({
   state: { status: 'completed', metadata: { files: [{ file, status: 'added' }] } },
 });
 
-async function fixture(t) {
+async function temporaryDirectory(prefix) {
   const temporary = path.join(os.tmpdir(), 'opencode');
   await mkdir(temporary, { recursive: true });
-  const directory = await mkdtemp(path.join(temporary, 'fixture-cleanup-'));
+  return mkdtemp(path.join(temporary, prefix));
+}
+
+const gitIn =
+  (workspace) =>
+  (...args) =>
+    execFileSync('git', ['-C', workspace, ...args], { encoding: 'utf8' }).trimEnd();
+
+// Committing once and copying the repository keeps each fixture to file copies.
+let template;
+let templateDirectory;
+after(() => templateDirectory && rm(templateDirectory, { recursive: true, force: true }));
+function baselineRepository() {
+  template ??= (async () => {
+    const directory = await temporaryDirectory('fixture-cleanup-template-');
+    templateDirectory = directory;
+    const workspace = path.join(directory, 'fixture');
+    await mkdir(workspace);
+    const git = gitIn(workspace);
+    git('init', '-q');
+    await writeFile(path.join(workspace, 'existing.ts'), 'original\n');
+    git('add', 'existing.ts');
+    git(
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.invalid',
+      'commit',
+      '-qm',
+      'baseline'
+    );
+    return { workspace, head: git('rev-parse', 'HEAD') };
+  })();
+  return template;
+}
+
+async function fixture(t) {
+  const repository = await baselineRepository();
+  const directory = await temporaryDirectory('fixture-cleanup-');
   t.after(() => rm(directory, { recursive: true, force: true }));
   const workspace = path.join(directory, 'fixture');
-  await mkdir(workspace);
-  const git = (...args) =>
-    execFileSync('git', ['-C', workspace, ...args], { encoding: 'utf8' }).trimEnd();
-  git('init', '-q');
-  await writeFile(path.join(workspace, 'existing.ts'), 'original\n');
-  git('add', 'existing.ts');
-  git(
-    '-c',
-    'user.name=Fixture',
-    '-c',
-    'user.email=fixture@example.invalid',
-    'commit',
-    '-qm',
-    'baseline'
-  );
-  const baseline = { head: git('rev-parse', 'HEAD'), status: '' };
+  await cp(repository.workspace, workspace, { recursive: true });
+  const git = gitIn(workspace);
+  const baseline = { head: repository.head, status: '' };
   await mkdir(path.dirname(path.join(workspace, relative)), { recursive: true });
   await writeFile(path.join(workspace, relative), 'run-created test\n');
   const options = {

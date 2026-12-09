@@ -76,7 +76,8 @@ describe('isolated process teardown', () => {
         detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'inherit'],
       });
-      const tree = new IsolatedProcessTree(child);
+      // The listener ignores SIGTERM, so a short grace still proves SIGKILL escalation.
+      const tree = new IsolatedProcessTree(child, 200);
       context.onTestFinished(() => tree.stop());
       const [chunk] = await once(child.stdout!, 'data');
       const port = Number(String(chunk).trim());

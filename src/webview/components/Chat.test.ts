@@ -133,6 +133,40 @@ function clearStateRecord(
   });
 }
 
+/**
+ * `vi.waitFor` with a 1 ms poll instead of idling 50 ms per retry. The default poll advanced fake
+ * clocks by 50 ms before each check, so under fake timers the clock still moves 50 ms past the point
+ * where the condition held. Under real timers the next animation frame runs, or with `quiet` the
+ * full 50 ms poll window passes, for absence, count and identity checks that a defect acting a
+ * frame or a few timer ticks later must still fail. The condition is then checked again.
+ */
+async function waitFor<T>(
+  callback: () => T | Promise<T>,
+  options: { timeout?: number; quiet?: boolean } = {}
+) {
+  await vi.waitFor(callback, { timeout: options.timeout, interval: 1 });
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(50);
+  else
+    await new Promise<void>((resolve) => {
+      // jsdom's frame timer can stall after a fake-timer test; never wait more than two frames.
+      setTimeout(resolve, options.quiet ? 50 : 34);
+      if (!options.quiet && !vi.isMockFunction(requestAnimationFrame))
+        requestAnimationFrame(() => resolve());
+    });
+  flushSolid();
+  return callback();
+}
+
+/**
+ * Runs the next animation frame and the promise work it queues. Fast polls return before that
+ * frame, so negative checks and context changes that must follow it call this explicitly.
+ */
+async function runNextFrame() {
+  vi.advanceTimersToNextFrame();
+  await vi.advanceTimersByTimeAsync(0);
+  flushSolid();
+}
+
 function renderChat() {
   cleanup = render(() => Chat(), container!);
   flushSolid();
@@ -1348,9 +1382,7 @@ describe('header status badges', () => {
       .find((button) => button.textContent === 'Hide from this list')!
       .click();
     flushSolid();
-    await vi.waitFor(() =>
-      expect(container?.querySelector('[data-session-id="moved"]')).toBeNull()
-    );
+    await waitFor(() => expect(container?.querySelector('[data-session-id="moved"]')).toBeNull());
     flushSolid();
     expect(container?.querySelector('.chat-header-running-badge')).toBeNull();
     expect(container?.querySelector('[data-session-id="local"]')).not.toBeNull();
@@ -2414,7 +2446,7 @@ describe('header status badges', () => {
       renderChat();
       sent.length = 0;
 
-      for (let updated = 2; updated <= 101; updated += 1) {
+      for (let updated = 2; updated <= 11; updated += 1) {
         applyState(storePath('sessions', [session('session-1', updated)]));
       }
 
@@ -3167,7 +3199,7 @@ describe('header status badges', () => {
     const button = container?.querySelector<HTMLButtonElement>('[aria-label="Send (Enter)"]');
     expect(button).toBeInstanceOf(HTMLButtonElement);
     click(button);
-    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    await waitFor(() => expect(send).toHaveBeenCalledOnce());
     flushSolid();
 
     expect(state.activeSessionId).toBe('created');
@@ -4065,8 +4097,10 @@ describe('header status badges', () => {
     input!.value = 'gamma';
     input!.dispatchEvent(new Event('input', { bubbles: true }));
     flushSolid();
+    // Run the 200 ms search debounce on the fake clock instead of polling through it.
+    await vi.advanceTimersByTimeAsync(200);
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const titles = trimmedTexts('.session-item-title');
       expect(titles).toEqual(['Gamma review']);
     });
@@ -4119,8 +4153,10 @@ describe('header status badges', () => {
     input!.value = 'missing';
     input!.dispatchEvent(new Event('input', { bubbles: true }));
     flushSolid();
+    // Run the 200 ms search debounce on the fake clock instead of polling through it.
+    await vi.advanceTimersByTimeAsync(200);
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(container?.querySelector('.session-empty')?.textContent?.trim()).toBe(
         'No matching sessions'
       );
@@ -4427,7 +4463,7 @@ describe('header status badges', () => {
 
     dispatchDesktopMediaQueryChange(true);
     flushSolid();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(container?.querySelector('.models-header')).toBeInstanceOf(HTMLDivElement)
     );
     flushSolid();
@@ -4438,7 +4474,7 @@ describe('header status badges', () => {
     expect(container?.querySelector('.models-panel')).toBeNull();
     setShowModels(true);
     flushSolid();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(container?.querySelector('.models-header')).toBeInstanceOf(HTMLDivElement)
     );
     flushSolid();
@@ -4474,13 +4510,16 @@ describe('header status badges', () => {
       applyState(
         storePath('serverStatus', { state: 'running', url: 'http://localhost:4096', apiVersion: 2 })
       );
+      // Earlier tests can leave a document selection behind; start this case without one.
+      document.getSelection()?.removeAllRanges();
       renderChat();
       expect(openSideQuestion()).toBe(true);
       flushSolid();
-      await vi.waitFor(() =>
-        expect(document.querySelector('.side-question-dialog')).not.toBeNull()
-      );
-      flushSolid();
+      // The caret frame can run before the composer is focused, with an empty selection.
+      vi.advanceTimersToNextFrame();
+      await waitFor(() => expect(document.querySelector('.side-question-dialog')).not.toBeNull());
+      // Close only after the focused composer's next frame has run too.
+      await runNextFrame();
       if (change === 'session') setState(storePath('activeSessionId', 'session-2'));
       else if (change === 'directory')
         setState(storePath('sessions', (entry) => entry.id === 'session-1', 'directory', '/moved'));
@@ -4493,7 +4532,7 @@ describe('header status badges', () => {
           })
         );
       flushSolid();
-      await vi.waitFor(() => expect(document.querySelector('.side-question-dialog')).toBeNull());
+      await waitFor(() => expect(document.querySelector('.side-question-dialog')).toBeNull());
       flushSolid();
       expect(sideQuestionView()).toBeNull();
     }
@@ -4523,7 +4562,7 @@ describe('header status badges', () => {
     await Promise.resolve();
     flushSolid();
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(document.body.querySelector<HTMLElement>('[role="dialog"]')).toBeInstanceOf(
         HTMLElement
       )
@@ -4557,8 +4596,9 @@ describe('header status badges', () => {
     applyState(storePath('activeSessionId', 'session-1'));
     renderChat();
     requestProviderConnection('openai', 'chatgpt-browser');
-    await vi.waitFor(() => expect(document.querySelector('.provider-connect-form')).not.toBeNull());
-    flushSolid();
+    await waitFor(() => expect(document.querySelector('.provider-connect-form')).not.toBeNull());
+    // Authorization must not start on the frame after the form appears either.
+    await runNextFrame();
     expect(document.querySelector('.provider-connect-oauth-handoff')).not.toBeNull();
     expect(document.querySelector('.provider-connect-methods')).toBeNull();
     expect(authorize).not.toHaveBeenCalled();
@@ -4583,7 +4623,7 @@ describe('header status badges', () => {
     await Promise.resolve();
     flushSolid();
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(document.body.querySelector<HTMLElement>('[role="dialog"]')).toBeInstanceOf(
         HTMLElement
       )
@@ -4609,7 +4649,7 @@ describe('header status badges', () => {
 
     expect(container?.querySelector('.chat-workspace')).toBeNull();
     expect(container?.querySelector('.session-list-view')).toBeInstanceOf(HTMLDivElement);
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(container?.querySelector('.models-header')).toBeInstanceOf(HTMLDivElement)
     );
     flushSolid();

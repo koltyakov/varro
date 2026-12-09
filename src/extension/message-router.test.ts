@@ -87,104 +87,85 @@ function createCallbacks(): MessageRouterCallbacks {
   };
 }
 
-describe('MessageRouter', () => {
-  it('persists a session permission mode update', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-
-    await router.handleMessage({
+/**
+ * Payload variants beyond the representative messages in `DISPATCH_EXPECTATIONS` below:
+ * absent optional fields, extra routing fields, and other enum values.
+ */
+const DISPATCH_VARIANTS: Array<{
+  title: string;
+  message: WebviewMessage;
+  callback: keyof MessageRouterCallbacks;
+  args: unknown[];
+}> = [
+  {
+    title: 'persists a session permission mode update',
+    message: {
       type: 'permission-mode/update',
       payload: { sessionId: 'session-1', mode: 'full' },
-    });
-
-    expect(cb.updatePermissionMode).toHaveBeenCalledWith({ sessionId: 'session-1', mode: 'full' });
-  });
-
-  it('dispatches legacy permission modes through the migration operation', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-
-    await router.handleMessage({
-      type: 'permission-modes/migrate',
-      payload: { modes: { 'session-1': 'auto' } },
-    });
-
-    expect(cb.migratePermissionModes).toHaveBeenCalledWith({ modes: { 'session-1': 'auto' } });
-    expect(cb.updatePermissionMode).not.toHaveBeenCalled();
-  });
-
-  it('persists composer image snapshots', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    const images = [
-      {
-        id: 'image-1',
-        url: 'data:image/png;base64,AA==',
-        mime: 'image/png',
-        filename: 'image.png',
-        size: 1,
+    },
+    callback: 'updatePermissionMode',
+    args: [{ sessionId: 'session-1', mode: 'full' }],
+  },
+  {
+    title: 'dispatches legacy permission modes through the migration operation',
+    message: { type: 'permission-modes/migrate', payload: { modes: { 'session-1': 'auto' } } },
+    callback: 'migratePermissionModes',
+    args: [{ modes: { 'session-1': 'auto' } }],
+  },
+  {
+    title: 'persists composer image snapshots',
+    message: {
+      type: 'composer/images-update',
+      payload: {
+        images: [
+          {
+            id: 'image-1',
+            url: 'data:image/png;base64,AA==',
+            mime: 'image/png',
+            filename: 'image.png',
+            size: 1,
+          },
+        ],
       },
-    ];
-
-    await router.handleMessage({ type: 'composer/images-update', payload: { images } });
-
-    expect(cb.updateDraftImages).toHaveBeenCalledWith({ images });
-  });
-
-  it('dispatches Mermaid preview layout state', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-
-    await router.handleMessage({ type: 'vscode/mermaid-preview', payload: { open: true } });
-
-    expect(cb.setMermaidPreviewOpen).toHaveBeenCalledWith(true);
-  });
-
-  it('dispatches ready', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'ready' });
-    expect(cb.ready).toHaveBeenCalledOnce();
-  });
-
-  it('dispatches webview/focus', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'webview/focus', payload: { focused: true } });
-    expect(cb.setWebviewFocus).toHaveBeenCalledWith(true);
-  });
-
-  it('dispatches permission reveal', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({
-      type: 'permission/reveal',
-      payload: { permissionId: 'perm-1' },
-    });
-    expect(cb.revealPermission).toHaveBeenCalledWith('perm-1');
-  });
-
-  it('dispatches command state with the active chat model', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    const model = { providerID: 'openai', modelID: 'gpt-5.6-sol', variant: 'high' };
-
-    await router.handleMessage({
+    },
+    callback: 'updateDraftImages',
+    args: [
+      {
+        images: [
+          {
+            id: 'image-1',
+            url: 'data:image/png;base64,AA==',
+            mime: 'image/png',
+            filename: 'image.png',
+            size: 1,
+          },
+        ],
+      },
+    ],
+  },
+  {
+    title: 'dispatches command state with the active chat model',
+    message: {
       type: 'commands/state',
-      payload: { canAbort: true, canSwitchSessions: false, model },
-    });
-
-    expect(cb.updateCommandState).toHaveBeenCalledWith(true, false, model, undefined, undefined, {
-      canNavigateBack: false,
-      canNavigateForward: false,
-    });
-  });
-
-  it('dispatches session history availability with command state', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-
-    await router.handleMessage({
+      payload: {
+        canAbort: true,
+        canSwitchSessions: false,
+        model: { providerID: 'openai', modelID: 'gpt-5.6-sol', variant: 'high' },
+      },
+    },
+    callback: 'updateCommandState',
+    args: [
+      true,
+      false,
+      { providerID: 'openai', modelID: 'gpt-5.6-sol', variant: 'high' },
+      undefined,
+      undefined,
+      { canNavigateBack: false, canNavigateForward: false },
+    ],
+  },
+  {
+    title: 'dispatches session history availability with command state',
+    message: {
       type: 'commands/state',
       payload: {
         canAbort: false,
@@ -193,36 +174,179 @@ describe('MessageRouter', () => {
         canNavigateForward: false,
         model: null,
       },
+    },
+    callback: 'updateCommandState',
+    args: [
+      false,
+      true,
+      null,
+      undefined,
+      undefined,
+      { canNavigateBack: true, canNavigateForward: false },
+    ],
+  },
+  {
+    title: 'dispatches terminal/run without title',
+    message: { type: 'terminal/run', payload: { command: 'npm test' } },
+    callback: 'runInTerminal',
+    args: ['npm test', undefined],
+  },
+  {
+    title: 'dispatches a session-scoped folder opening without discarding its target',
+    message: {
+      type: 'vscode/open-folder',
+      payload: { sessionId: 'session-1', directory: '/repo' },
+    },
+    callback: 'openFolder',
+    args: [{ sessionId: 'session-1', directory: '/repo' }],
+  },
+  {
+    title: 'dispatches vscode/open-settings without query',
+    message: { type: 'vscode/open-settings', payload: {} },
+    callback: 'openSettings',
+    args: [undefined],
+  },
+  {
+    title: 'preserves copied folder metadata when dispatching dropped content',
+    message: {
+      type: 'files/drop-content',
+      payload: {
+        files: [{ name: 'nested/a.ts', content: 'QQ==', size: 1 }],
+        directory: { name: 'external', directories: ['nested', 'empty'] },
+      },
+    },
+    callback: 'handleDroppedContent',
+    args: [
+      [{ name: 'nested/a.ts', content: 'QQ==', size: 1 }],
+      { name: 'external', directories: ['nested', 'empty'] },
+    ],
+  },
+  {
+    title: 'dispatches files/search without limit',
+    message: { type: 'files/search', payload: { requestId: 2, query: 'bar' } },
+    callback: 'searchFiles',
+    args: [2, 'bar', undefined],
+  },
+  {
+    title: 'dispatches vscode/open',
+    message: {
+      type: 'vscode/open',
+      payload: { path: '/a.ts', line: 10, kind: 'file', view: 'diff' },
+    },
+    callback: 'openPath',
+    args: [{ path: '/a.ts', line: 10, kind: 'file', view: 'diff' }],
+  },
+  {
+    title: 'dispatches config/update',
+    message: {
+      type: 'config/update',
+      payload: { desktopSessionPaneSide: 'right', defaultPermissionMode: 'full' },
+    },
+    callback: 'updateConfig',
+    args: [{ desktopSessionPaneSide: 'right', defaultPermissionMode: 'full' }],
+  },
+  {
+    title: 'dispatches log',
+    message: { type: 'log', payload: { msg: 'hello', level: 'info' } },
+    callback: 'log',
+    args: [{ msg: 'hello', level: 'info' }],
+  },
+  // The original inputs of standalone tests the table rows below now represent. Each keeps a
+  // literal the representative message does not: several ordered paths, a bare settings query,
+  // a small limit, and correlation IDs other than the representative 1.
+  {
+    title: 'dispatches files/drop',
+    message: { type: 'files/drop', payload: { paths: ['/a.ts', '/b.ts'] } },
+    callback: 'handleDroppedPaths',
+    args: [['/a.ts', '/b.ts']],
+  },
+  {
+    title: 'dispatches vscode/open-settings with query',
+    message: { type: 'vscode/open-settings', payload: { query: 'varro' } },
+    callback: 'openSettings',
+    args: ['varro'],
+  },
+  {
+    title: 'dispatches files/search with optional limit',
+    message: { type: 'files/search', payload: { requestId: 1, query: 'foo', limit: 5 } },
+    callback: 'searchFiles',
+    args: [1, 'foo', 5],
+  },
+  {
+    title: 'dispatches api/request',
+    message: { type: 'api/request', payload: { id: 42, method: 'GET', path: '/sessions' } },
+    callback: 'handleApiRequest',
+    args: [{ id: 42, method: 'GET', path: '/sessions' }],
+  },
+  {
+    title: 'dispatches api/cancel',
+    message: { type: 'api/cancel', payload: { id: 42, cancelKey: 'request-token' } },
+    callback: 'cancelApiRequest',
+    args: [{ id: 42, cancelKey: 'request-token' }],
+  },
+  {
+    title: 'dispatches permission reveal',
+    message: { type: 'permission/reveal', payload: { permissionId: 'perm-1' } },
+    callback: 'revealPermission',
+    args: ['perm-1'],
+  },
+  {
+    title: 'dispatches terminal/run with title',
+    message: { type: 'terminal/run', payload: { command: 'npm test', title: 'Test' } },
+    callback: 'runInTerminal',
+    args: ['npm test', 'Test'],
+  },
+  {
+    title: 'dispatches session/export',
+    message: { type: 'session/export', payload: { sessionId: 's1' } },
+    callback: 'exportSession',
+    args: ['s1'],
+  },
+  {
+    title: 'dispatches files/drop-content',
+    message: {
+      type: 'files/drop-content',
+      payload: { files: [{ name: 'a.ts', content: 'hi', size: 2 }] },
+    },
+    callback: 'handleDroppedContent',
+    args: [[{ name: 'a.ts', content: 'hi', size: 2 }]],
+  },
+  {
+    title: 'dispatches files/remove',
+    message: { type: 'files/remove', payload: { path: '/x.ts' } },
+    callback: 'removeContextFile',
+    args: ['/x.ts', undefined],
+  },
+  {
+    title: 'dispatches file/read',
+    message: { type: 'file/read', payload: { path: '/a.ts' } },
+    callback: 'readContextFile',
+    args: ['/a.ts'],
+  },
+];
+
+/** Callbacks other than `expected` that received any call. */
+function otherCalledCallbacks(cb: MessageRouterCallbacks, expected: readonly string[]) {
+  const expectedNames = new Set(expected);
+  return Object.entries(cb)
+    .filter(([name]) => !expectedNames.has(name))
+    .filter(([, fn]) => (fn as ReturnType<typeof vi.fn>).mock.calls.length > 0)
+    .map(([name]) => name);
+}
+
+describe('MessageRouter', () => {
+  // A plain loop keeps each full title selectable; `it.each` truncates long `$title` names.
+  for (const { title, message, callback, args } of DISPATCH_VARIANTS) {
+    it(title, async () => {
+      const cb = createCallbacks();
+      const router = new MessageRouter(cb);
+
+      await router.handleMessage(message);
+
+      expect(cb[callback]).toHaveBeenCalledExactlyOnceWith(...args);
+      expect(otherCalledCallbacks(cb, [callback])).toEqual([]);
     });
-
-    expect(cb.updateCommandState).toHaveBeenCalledWith(false, true, null, undefined, undefined, {
-      canNavigateBack: true,
-      canNavigateForward: false,
-    });
-  });
-
-  it('dispatches session read acknowledgements', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-
-    await router.handleMessage({ type: 'session/seen', payload: { sessionId: 'session-1' } });
-
-    expect(cb.acknowledgeSessionSeen).toHaveBeenCalledWith('session-1');
-  });
-
-  it('dispatches providers/watch', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'providers/watch', payload: { active: true } });
-    expect(cb.setProviderWatchActive).toHaveBeenCalledWith(true);
-  });
-
-  it('dispatches vscode/show-output', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'vscode/show-output' });
-    expect(cb.showOutput).toHaveBeenCalledOnce();
-  });
+  }
 
   it('dispatches regular, forced, and status-check restart messages', async () => {
     const cb = createCallbacks();
@@ -235,151 +359,6 @@ describe('MessageRouter', () => {
     expect(cb.restartServer).toHaveBeenNthCalledWith(1, false);
     expect(cb.restartServer).toHaveBeenNthCalledWith(2, true);
     expect(cb.checkServerRestart).toHaveBeenCalledWith(7);
-  });
-
-  it('dispatches context/request', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'context/request' });
-    expect(cb.requestContext).toHaveBeenCalledOnce();
-  });
-
-  it('dispatches providers/refresh', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'providers/refresh' });
-    expect(cb.refreshProviders).toHaveBeenCalledOnce();
-  });
-
-  it('dispatches providers/auth-changed', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'providers/auth-changed' });
-    expect(cb.providerAuthChanged).toHaveBeenCalledOnce();
-  });
-
-  it('dispatches terminal-selection/clear', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'terminal-selection/clear' });
-    expect(cb.clearTerminalSelection).toHaveBeenCalledOnce();
-  });
-
-  it('dispatches terminal/run with title', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({
-      type: 'terminal/run',
-      payload: { command: 'npm test', title: 'Test' },
-    });
-    expect(cb.runInTerminal).toHaveBeenCalledWith('npm test', 'Test');
-  });
-
-  it('dispatches terminal/run without title', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'terminal/run', payload: { command: 'npm test' } });
-    expect(cb.runInTerminal).toHaveBeenCalledWith('npm test', undefined);
-  });
-
-  it('dispatches session/export', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'session/export', payload: { sessionId: 's1' } });
-    expect(cb.exportSession).toHaveBeenCalledWith('s1');
-  });
-
-  it('dispatches usage/report', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-
-    await router.handleMessage({ type: 'usage/report', payload: { includeAllTime: true } });
-
-    expect(cb.generateUsageReport).toHaveBeenCalledWith(true);
-  });
-
-  it('dispatches vscode/open-folder', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-
-    await router.handleMessage({ type: 'vscode/open-folder' });
-
-    expect(cb.openFolder).toHaveBeenCalledOnce();
-  });
-
-  it('dispatches a session-scoped folder opening without discarding its target', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    const payload = { sessionId: 'session-1', directory: '/repo' };
-    await router.handleMessage({ type: 'vscode/open-folder', payload });
-    expect(cb.openFolder).toHaveBeenCalledWith(payload);
-  });
-
-  it('dispatches webview/reload', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-
-    await router.handleMessage({ type: 'webview/reload' });
-
-    expect(cb.reloadWebview).toHaveBeenCalledOnce();
-  });
-
-  it('dispatches session/open-in-opencode', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({
-      type: 'session/open-in-opencode',
-      payload: { sessionId: 'session-1' },
-    });
-    expect(cb.openSessionInOpenCode).toHaveBeenCalledWith('session-1');
-  });
-
-  it('dispatches session/open-in-sidebar', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({
-      type: 'session/open-in-sidebar',
-      payload: { sessionId: 'session-1' },
-    });
-    expect(cb.openSessionInSidebar).toHaveBeenCalledWith('session-1');
-  });
-
-  it('dispatches vscode/open-settings with query', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'vscode/open-settings', payload: { query: 'varro' } });
-    expect(cb.openSettings).toHaveBeenCalledWith('varro');
-  });
-
-  it('dispatches vscode/open-settings without query', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'vscode/open-settings', payload: {} });
-    expect(cb.openSettings).toHaveBeenCalledWith(undefined);
-  });
-
-  it('dispatches files/drop', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'files/drop', payload: { paths: ['/a.ts', '/b.ts'] } });
-    expect(cb.handleDroppedPaths).toHaveBeenCalledWith(['/a.ts', '/b.ts']);
-  });
-
-  it('dispatches files/drop-content', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    const files = [{ name: 'a.ts', content: 'hi', size: 2 }];
-    await router.handleMessage({ type: 'files/drop-content', payload: { files } });
-    expect(cb.handleDroppedContent).toHaveBeenCalledWith(files);
-  });
-
-  it('preserves copied folder metadata when dispatching dropped content', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    const files = [{ name: 'nested/a.ts', content: 'QQ==', size: 1 }];
-    const directory = { name: 'external', directories: ['nested', 'empty'] };
-    await router.handleMessage({ type: 'files/drop-content', payload: { files, directory } });
-    expect(cb.handleDroppedContent).toHaveBeenCalledWith(files, directory);
   });
 
   it('preserves sent attachment ownership through parsing and dispatch', async () => {
@@ -399,105 +378,6 @@ describe('MessageRouter', () => {
     await router.handleMessage(remove!);
     expect(cb.clearContextFiles).toHaveBeenCalledWith('session-1');
     expect(cb.removeContextFile).toHaveBeenCalledWith('/tmp/health.har', 'session-1');
-  });
-
-  it('dispatches files/remove', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'files/remove', payload: { path: '/x.ts' } });
-    expect(cb.removeContextFile).toHaveBeenCalledWith('/x.ts', undefined);
-  });
-
-  it('dispatches files/clear and notifies', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'files/clear' });
-    expect(cb.clearContextFiles).toHaveBeenCalledOnce();
-    expect(cb.notifyContextFilesChanged).toHaveBeenCalledOnce();
-  });
-
-  it('dispatches files/pick', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'files/pick' });
-    expect(cb.pickFiles).toHaveBeenCalledOnce();
-  });
-
-  it('dispatches files/search with optional limit', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({
-      type: 'files/search',
-      payload: { requestId: 1, query: 'foo', limit: 5 },
-    });
-    expect(cb.searchFiles).toHaveBeenCalledWith(1, 'foo', 5);
-  });
-
-  it('dispatches files/search without limit', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'files/search', payload: { requestId: 2, query: 'bar' } });
-    expect(cb.searchFiles).toHaveBeenCalledWith(2, 'bar', undefined);
-  });
-
-  it('dispatches file/read', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({ type: 'file/read', payload: { path: '/a.ts' } });
-    expect(cb.readContextFile).toHaveBeenCalledWith('/a.ts');
-  });
-
-  it('dispatches vscode/open', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    const payload = { path: '/a.ts', line: 10, kind: 'file' as const, view: 'diff' as const };
-    await router.handleMessage({ type: 'vscode/open', payload });
-    expect(cb.openPath).toHaveBeenCalledWith(payload);
-  });
-
-  it('dispatches vscode/open-external', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    await router.handleMessage({
-      type: 'vscode/open-external',
-      payload: { url: 'https://example.com' },
-    });
-    expect(cb.openExternal).toHaveBeenCalledWith('https://example.com');
-  });
-
-  it('dispatches config/update', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    const payload = {
-      desktopSessionPaneSide: 'right' as const,
-      defaultPermissionMode: 'full' as const,
-    };
-    await router.handleMessage({ type: 'config/update', payload });
-    expect(cb.updateConfig).toHaveBeenCalledWith(payload);
-  });
-
-  it('dispatches api/request', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    const payload = { id: 42, method: 'GET', path: '/sessions' };
-    await router.handleMessage({ type: 'api/request', payload });
-    expect(cb.handleApiRequest).toHaveBeenCalledWith(payload);
-  });
-
-  it('dispatches api/cancel', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    const payload = { id: 42, cancelKey: 'request-token' };
-    await router.handleMessage({ type: 'api/cancel', payload });
-    expect(cb.cancelApiRequest).toHaveBeenCalledWith(payload);
-  });
-
-  it('dispatches log', async () => {
-    const cb = createCallbacks();
-    const router = new MessageRouter(cb);
-    const payload = { msg: 'hello', level: 'info' as const };
-    await router.handleMessage({ type: 'log', payload });
-    expect(cb.log).toHaveBeenCalledWith(payload);
   });
 
   it('logs error when callback throws', async () => {
@@ -743,12 +623,12 @@ describe('MessageRouter dispatch table', () => {
       }
       // A swapped case still typechecks whenever two handlers share a
       // signature, so assert the negative side too.
-      const expectedNames = new Set<string>(expected.map((entry) => entry.callback));
-      const unexpected = Object.entries(cb)
-        .filter(([name]) => !expectedNames.has(name))
-        .filter(([, fn]) => (fn as ReturnType<typeof vi.fn>).mock.calls.length > 0)
-        .map(([name]) => name);
-      expect(unexpected).toEqual([]);
+      expect(
+        otherCalledCallbacks(
+          cb,
+          expected.map((entry) => entry.callback)
+        )
+      ).toEqual([]);
     });
   }
 });

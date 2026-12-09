@@ -306,8 +306,11 @@ ownershipTest(
 
 ownershipTest('seed breaks equal-score ties and session scan is bounded', async (t) => {
   const f = await fixture(t);
+  // One transaction instead of about 1,500 autocommit writes.
+  f.db.exec('BEGIN');
   for (let i = 0; i < 502; i++) f.add(`session-${i}`, [], { time: 1_000 + i });
   f.message('old-incomplete', 'session-501', 1, { role: 'assistant', time: { created: 1 } });
+  f.db.exec('COMMIT');
   const a = await prepareStreamingRun(f.options({ seed: 1, count: 5 }));
   const b = await prepareStreamingRun(f.options({ seed: 1, count: 5 }));
   const c = await prepareStreamingRun(f.options({ seed: 2, count: 5 }));

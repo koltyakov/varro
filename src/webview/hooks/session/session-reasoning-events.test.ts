@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { waitFor } from '../wait-for.test-support';
 import type { AssistantMessage, MessageEntry, Part } from '../../types';
 import type { ServerEvent } from '../../../shared/protocol';
 
@@ -323,7 +324,7 @@ describe('reasoning message resolution', () => {
     });
 
     expect(upsertPart).not.toHaveBeenCalled();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(upsertPart).toHaveBeenCalledWith(
         expect.objectContaining({ messageID: 'assistant-missing', text: 'recovered' })
       )
@@ -346,8 +347,8 @@ describe('reasoning message resolution', () => {
     });
 
     expect(upsertPart).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(syncSessionMessages).toHaveBeenCalledWith(SESSION_ID));
-    await vi.waitFor(() =>
+    await waitFor(() => expect(syncSessionMessages).toHaveBeenCalledWith(SESSION_ID));
+    await waitFor(() =>
       expect(upsertPart).toHaveBeenCalledWith(
         expect.objectContaining({ id: REASONING_ID, text: 'arrived late' })
       )
@@ -367,7 +368,7 @@ describe('reasoning message resolution', () => {
       assistantMessageID: MESSAGE_ID,
     });
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(harness.logError).toHaveBeenCalledWith('syncSessionMessages', failure)
     );
     expect(upsertPart).not.toHaveBeenCalled();

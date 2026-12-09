@@ -47,6 +47,8 @@ import {
   mockElementRects,
   defineLayoutMetrics,
   backScrollTop,
+  openSession,
+  openBusySession,
 } from './MessageList.test-utils';
 
 let container: HTMLDivElement | null = null;
@@ -524,9 +526,7 @@ describe('automatic retry notices', () => {
     (name) => {
       const frames = installQueuedAnimationFrameMocks();
       flushSolid();
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages([
+      openSession([
         { info: userMessage('user-1'), parts: [textPart('prompt', 'First request')] },
         {
           info: assistantMessage('failed', {
@@ -541,7 +541,6 @@ describe('automatic retry notices', () => {
           parts: [],
         },
       ]);
-      flushSolid();
       mountList();
       expect(container!.querySelector('.assistant-message-flow-item-error-action')).not.toBeNull();
       upsertMessage({
@@ -676,12 +675,9 @@ describe('automatic retry notices', () => {
 
 describe('MessageList keyboard navigation', () => {
   it('makes the transcript focusable for native scrolling keys', () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('user-1'), parts: [textPart('text-1', 'Focusable transcript')] },
     ]);
-    flushSolid();
 
     mountList();
 
@@ -690,12 +686,9 @@ describe('MessageList keyboard navigation', () => {
   });
 
   it('moves the focused transcript for native page keys', () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('user-1'), parts: [textPart('text-1', 'Keyboard scrolling')] },
     ]);
-    flushSolid();
     const list = mountList();
     Object.defineProperties(list, {
       clientHeight: { configurable: true, value: 400 },
@@ -720,10 +713,7 @@ describe('MessageList entrance animation', () => {
   it('shows a transcript instantly when it loads after switching to an existing chat', async () => {
     setSessions([session('session-1', { time: { created: 1, updated: 2 } })]);
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([]);
-    flushSolid();
+    openSession([]);
 
     mountList();
     await Promise.resolve();
@@ -748,10 +738,7 @@ describe('MessageList entrance animation', () => {
   it('shows existing unfinished chat content immediately and reveals only later streamed parts', async () => {
     const info = assistantMessage('message-1', { time: { created: 1 } });
     const initialPart = textPart('text-1', 'Already loaded');
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([{ info, parts: [initialPart] }]);
-    flushSolid();
+    openSession([{ info, parts: [initialPart] }]);
 
     mountList();
     await Promise.resolve();
@@ -778,10 +765,7 @@ describe('MessageList entrance animation', () => {
 
   it('reveals the first part streamed into an assistant row that opened empty', async () => {
     const info = assistantMessage('message-1', { time: { created: 1 } });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([{ info, parts: [] }]);
-    flushSolid();
+    openSession([{ info, parts: [] }]);
 
     mountList();
     await Promise.resolve();
@@ -798,10 +782,7 @@ describe('MessageList entrance animation', () => {
   });
 
   it('does not collapse a newly appended user message during canonical replacement', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([{ info: userMessage('user-1'), parts: [textPart('text-1', 'First prompt')] }]);
-    flushSolid();
+    openSession([{ info: userMessage('user-1'), parts: [textPart('text-1', 'First prompt')] }]);
 
     mountList();
     await Promise.resolve();
@@ -839,10 +820,7 @@ describe('MessageList entrance animation', () => {
   });
 
   it('shows newly appended image messages immediately', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([{ info: userMessage('user-1'), parts: [textPart('text-1', 'First prompt')] }]);
-    flushSolid();
+    openSession([{ info: userMessage('user-1'), parts: [textPart('text-1', 'First prompt')] }]);
 
     mountList();
     await Promise.resolve();
@@ -871,10 +849,7 @@ describe('MessageList entrance animation', () => {
         parts: [{ ...textPart(`text-${index}`, `Prompt ${index}`), messageID: `user-${index}` }],
       }));
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(buildMessages(50));
-    flushSolid();
+    openSession(buildMessages(50));
 
     mountList();
     await Promise.resolve();
@@ -891,10 +866,7 @@ describe('MessageList entrance animation', () => {
   });
 
   it('does not mark appends as entering while scrolled away from the bottom', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([{ info: userMessage('user-1'), parts: [textPart('text-1', 'First')] }]);
-    flushSolid();
+    openSession([{ info: userMessage('user-1'), parts: [textPart('text-1', 'First')] }]);
 
     mountList();
     await Promise.resolve();
@@ -942,10 +914,7 @@ describe('MessageList entrance animation', () => {
       }));
 
     try {
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages(buildMessages(60));
-      flushSolid();
+      openSession(buildMessages(60));
 
       const list = mountList();
       let rowCount = 60;
@@ -1138,10 +1107,7 @@ describe('MessageList loading states', () => {
       session('session-2', { time: { created: 1, updated: 2 } }),
     ]);
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([{ info: userMessage('message-1'), parts: [] }]);
-    flushSolid();
+    openSession([{ info: userMessage('message-1'), parts: [] }]);
     (() => {
       setState(storePath('pendingSessionSelectionId', 'session-2'));
       setState(storePath('messagesLoading', true));
@@ -1323,16 +1289,13 @@ describe('MessageList loading states', () => {
   it('replaces an unlinked pending question tool with its standalone survey', async () => {
     setSessions([session('session-1')]);
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('prompt'), parts: [textPart('prompt-text', 'Review this')] },
       {
         info: assistantMessage('message-1'),
         parts: [{ ...toolPart('tool-1'), tool: 'question' }],
       },
     ]);
-    flushSolid();
     mountList();
     await Promise.resolve();
     flushSolid();
@@ -1477,9 +1440,7 @@ describe('MessageList loading states', () => {
     ]);
     flushSolid();
 
-    mountList();
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const list = container?.querySelector('.interactive-list') as HTMLDivElement | null;
+    const list: HTMLDivElement | null = mountList();
     let scrollTopValue = 0;
     let scrollWrites = 0;
     defineLayoutMetrics(list!, { clientHeight: 400 }, { scrollHeight: () => 1200 });
@@ -1534,10 +1495,7 @@ describe('MessageList loading states', () => {
   it('shows a retry action in the history banner when loading earlier messages failed', async () => {
     setSessions([session('session-1', { time: { created: 1, updated: 2 } })]);
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([{ info: assistantMessage('message-1', { time: { created: 1 } }), parts: [] }]);
-    flushSolid();
+    openSession([{ info: assistantMessage('message-1', { time: { created: 1 } }), parts: [] }]);
     setSessionHistoryCursor('session-1', 'cursor-1');
     flushSolid();
     markSessionHistoryLoadFailed('session-1', true);
@@ -1556,10 +1514,7 @@ describe('MessageList loading states', () => {
   it('keeps the decorative wave banner when earlier history loads normally', async () => {
     setSessions([session('session-1', { time: { created: 1, updated: 2 } })]);
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([{ info: assistantMessage('message-1', { time: { created: 1 } }), parts: [] }]);
-    flushSolid();
+    openSession([{ info: assistantMessage('message-1', { time: { created: 1 } }), parts: [] }]);
     setSessionHistoryCursor('session-1', 'cursor-1');
     flushSolid();
 
@@ -1681,11 +1636,7 @@ describe('MessageList compact activity', () => {
       messageID: 'assistant-2',
       callID: 'call-edit-2',
     };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([
+    openBusySession([
       { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Edit the file')] },
       {
         info: assistantMessage('assistant-1', {
@@ -1705,7 +1656,6 @@ describe('MessageList compact activity', () => {
         ],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -1754,9 +1704,7 @@ describe('MessageList compact activity', () => {
       type: 'text',
       text: '',
     };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Inspect the code')] },
       {
         info: assistantMessage('assistant-1', { parentID: 'user-1' }),
@@ -1767,7 +1715,6 @@ describe('MessageList compact activity', () => {
         parts: [streamedText],
       },
     ]);
-    flushSolid();
     (() => {
       setState(storePath('streamingPartId', streamedText.id));
       setState(storePath('streamingText', 'I found the relevant implementation.'));
@@ -1816,9 +1763,7 @@ describe('MessageList compact activity', () => {
       text: 'Verifying results',
       time: { start: 3, end: 4 },
     };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Run the checks')] },
       { info: assistantMessage('assistant-1', { parentID: 'user-1' }), parts: [command] },
       { info: assistantMessage('assistant-2', { parentID: 'user-1' }), parts: [thought] },
@@ -1832,7 +1777,6 @@ describe('MessageList compact activity', () => {
         ],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -1866,12 +1810,7 @@ describe('MessageList compact activity', () => {
     };
     const user = { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Search the code')] };
     const info = assistantMessage('assistant-1', { parentID: 'user-1' });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([user, { info, parts: [read, search] }]);
-    flushSolid();
+    openBusySession([user, { info, parts: [read, search] }]);
 
     mountList();
     await Promise.resolve();
@@ -1977,12 +1916,7 @@ describe('MessageList compact activity', () => {
       parts: [textPart('prompt-teardown', 'Search the code')],
     };
     const info = assistantMessage('assistant-teardown', { parentID: 'user-teardown' });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([user, { info, parts: [read, thought] }]);
-    flushSolid();
+    openBusySession([user, { info, parts: [read, thought] }]);
 
     mountList();
     // Exit anchoring is only needed when collapsing activity can clamp a scrolled viewport.
@@ -2054,12 +1988,7 @@ describe('MessageList compact activity', () => {
       info: assistantMessage('assistant-2', { parentID: 'user-1', time: { created: 3 } }),
       parts: [running],
     };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([user, first]);
-    flushSolid();
+    openBusySession([user, first]);
 
     mountList();
     await Promise.resolve();
@@ -2124,12 +2053,7 @@ describe('MessageList compact activity', () => {
     };
     const user = { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Search the code')] };
     const info = assistantMessage('assistant-1', { parentID: 'user-1' });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([user, { info, parts: [search] }]);
-    flushSolid();
+    openBusySession([user, { info, parts: [search] }]);
 
     mountList();
     await Promise.resolve();
@@ -2417,11 +2341,7 @@ describe('MessageList compact activity', () => {
       text: '',
       time: { start: 2 },
     };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([
+    openBusySession([
       { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Search the code')] },
       {
         info: assistantMessage('assistant-1', { parentID: 'user-1' }),
@@ -2432,7 +2352,6 @@ describe('MessageList compact activity', () => {
         parts: [reasoning],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -2493,12 +2412,7 @@ describe('MessageList compact activity', () => {
       info: assistantMessage('assistant-3', { parentID: 'user-1' }),
       parts: [{ ...textPart('response-1', 'Checks passed.'), messageID: 'assistant-3' }],
     };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([user, first, { info: secondInfo, parts: [running] }]);
-    flushSolid();
+    openBusySession([user, first, { info: secondInfo, parts: [running] }]);
 
     mountList();
     await Promise.resolve();
@@ -2565,12 +2479,7 @@ describe('MessageList compact activity', () => {
       parentID: 'user-1',
       time: { created: 1 },
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([user, { info, parts: [read] }]);
-    flushSolid();
+    openBusySession([user, { info, parts: [read] }]);
 
     mountList();
     await Promise.resolve();
@@ -2623,12 +2532,7 @@ describe('MessageList compact activity', () => {
       info: assistantMessage('assistant-2', { parentID: 'user-1' }),
       parts: [running],
     };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([user, reasoningMessage]);
-    flushSolid();
+    openBusySession([user, reasoningMessage]);
 
     mountList();
     await Promise.resolve();
@@ -2671,11 +2575,7 @@ describe('MessageList compact activity', () => {
       title: 'npm run old-check',
       time: { start: 1 },
     };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([
+    openBusySession([
       { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Run the old check')] },
       {
         info: assistantMessage('assistant-1', { parentID: 'user-1' }),
@@ -2690,7 +2590,6 @@ describe('MessageList compact activity', () => {
         parts: [{ ...textPart('response-2', 'Working on it.'), messageID: 'assistant-2' }],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -2725,11 +2624,7 @@ describe('MessageList compact activity', () => {
       };
       return part;
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([
+    openBusySession([
       { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Run checks')] },
       {
         info: assistantMessage('assistant-1', { parentID: 'user-1', time: { created: 1 } }),
@@ -2744,7 +2639,6 @@ describe('MessageList compact activity', () => {
         parts: [completed[1]!],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -2795,12 +2689,7 @@ describe('MessageList compact activity', () => {
       parentID: 'user-1',
       time: { created: 1 },
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([user, { info, parts: [first, running, last] }]);
-    flushSolid();
+    openBusySession([user, { info, parts: [first, running, last] }]);
 
     mountList();
     await Promise.resolve();
@@ -2844,18 +2733,13 @@ describe('MessageList compact activity', () => {
       metadata: {},
       time: { start: 1 },
     };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([
+    openBusySession([
       { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Run tests')] },
       {
         info: assistantMessage('assistant-1', { parentID: 'user-1', time: { created: 1 } }),
         parts: [command],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -2899,12 +2783,7 @@ describe('MessageList compact activity', () => {
       parentID: 'user-1',
       time: { created: 1 },
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([user, { info, parts: [command] }]);
-    flushSolid();
+    openBusySession([user, { info, parts: [command] }]);
 
     mountList();
     await Promise.resolve();
@@ -2992,16 +2871,13 @@ describe('MessageList compact activity', () => {
       text: 'Checking after the response',
       time: { start: 3, end: 4 },
     };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Run the checks')] },
       {
         info: assistantMessage('assistant-1', { parentID: 'user-1' }),
         parts: [command, response, thought],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -3083,11 +2959,7 @@ describe('MessageList compact activity', () => {
     });
     setShowFileDiffs(true);
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([
+    openBusySession([
       { info: userMessage('user-history'), parts: [textPart('prompt-history', 'Earlier edit')] },
       {
         info: assistantMessage('assistant-history', { parentID: 'user-history' }),
@@ -3103,7 +2975,6 @@ describe('MessageList compact activity', () => {
         parts: [secondEdit],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -3217,11 +3088,7 @@ describe('MessageList compact activity', () => {
     };
     setExpandThinking(true);
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([
+    openBusySession([
       { info: userMessage('user-history'), parts: [textPart('prompt-history', 'Earlier')] },
       {
         info: assistantMessage('assistant-history', { parentID: 'user-history' }),
@@ -3233,7 +3100,6 @@ describe('MessageList compact activity', () => {
         parts: [completedActiveThought, activeThought],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -3377,12 +3243,7 @@ describe('MessageList compact activity', () => {
     ];
     setShowFileDiffs(true);
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages(transcript);
-    flushSolid();
+    openBusySession(transcript);
 
     mountList();
     await Promise.resolve();
@@ -3733,18 +3594,13 @@ describe('MessageList compact activity', () => {
     const read = completedReadPart('read-1', 'assistant-1', 'call-read-1', { start: 1, end: 2 });
     setShowFileDiffs(true);
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([
+    openBusySession([
       { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Inspect and edit')] },
       {
         info: assistantMessage('assistant-1', { parentID: 'user-1' }),
         parts: [edit, read],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -3765,16 +3621,13 @@ describe('MessageList compact activity', () => {
       patch.tool = tool;
       patch.state = { status: 'pending', input: {}, raw: '' };
       const read = completedReadPart('read-1', 'assistant-1', 'call-read-1', { start: 1, end: 2 });
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages([
+      openSession([
         { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Inspect and edit')] },
         {
           info: assistantMessage('assistant-1', { parentID: 'user-1' }),
           parts: [patch, read],
         },
       ]);
-      flushSolid();
 
       mountList();
       await Promise.resolve();
@@ -3796,11 +3649,7 @@ describe('MessageList compact activity', () => {
       const patch = toolPart('patch-pending', 'assistant-2', 'call-patch-pending');
       patch.tool = tool;
       patch.state = { status: 'pending', input: {}, raw: '' };
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-      flushSolid();
-      replaceMessages([
+      openBusySession([
         { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Update the files')] },
         {
           info: assistantMessage('assistant-1', { parentID: 'user-1' }),
@@ -3814,7 +3663,6 @@ describe('MessageList compact activity', () => {
           parts: [patch],
         },
       ]);
-      flushSolid();
 
       mountList();
       await Promise.resolve();
@@ -3834,18 +3682,13 @@ describe('MessageList compact activity', () => {
       patch.tool = '';
       patch.state = { status: 'pending', input: {}, raw: '' };
       const read = completedReadPart('read-1', 'assistant-1', 'call-read-1', { start: 1, end: 2 });
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-      flushSolid();
-      replaceMessages([
+      openBusySession([
         { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Inspect and edit')] },
         {
           info: assistantMessage('assistant-1', { parentID: 'user-1' }),
           parts: [read, patch],
         },
       ]);
-      flushSolid();
 
       mountList();
       await vi.advanceTimersByTimeAsync(500);
@@ -3889,12 +3732,9 @@ describe('MessageList compact activity', () => {
       text: 'Verifying results',
       time: { start: 3, end: 4 },
     };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: assistantMessage('assistant-2', { parentID: 'user-1' }), parts: [thought] },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -4098,9 +3938,7 @@ describe('MessageList empty state', () => {
       session('child-1', { parentID: 'session-1', time: { created: 2, updated: 3 } }),
     ]);
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       {
         info: assistantMessage('child-assistant', { sessionID: 'child-1' }),
         parts: [
@@ -4112,7 +3950,6 @@ describe('MessageList empty state', () => {
         ],
       },
     ]);
-    flushSolid();
 
     mountList();
 
@@ -4125,9 +3962,7 @@ describe('MessageList session scoping', () => {
   it('reacts synchronously when only the active session changes', async () => {
     setSessions([session('session-1'), session('session-2')]);
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       {
         info: userMessage('session-1-message'),
         parts: [
@@ -4148,7 +3983,6 @@ describe('MessageList session scoping', () => {
         ],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -5476,12 +5310,9 @@ describe('MessageList loading row', () => {
   });
 
   it('shows the loading row while visible reasoning is streaming', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: assistantMessage('message-1'), parts: [reasoningPart('reason-1', 'Analyzing')] },
     ]);
-    flushSolid();
     setState(storePath('streamingPartId', 'reason-1'));
     flushSolid();
     setState(storePath('streamingText', 'Analyzing'));
@@ -5559,10 +5390,7 @@ describe('MessageList loading row', () => {
   });
 
   it('keeps the loading row while the visible assistant reply is incomplete', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([{ info: assistantMessage('message-1', { time: { created: 1 } }), parts: [] }]);
-    flushSolid();
+    openSession([{ info: assistantMessage('message-1', { time: { created: 1 } }), parts: [] }]);
     startLoading(1);
     flushSolid();
 
@@ -5585,9 +5413,7 @@ describe('MessageList loading row', () => {
   });
 
   it('does not keep the loading label for older incomplete assistant replies', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('user-1'), parts: [textPart('user-text-1', 'First prompt')] },
       {
         info: assistantMessage('assistant-1', { time: { created: 2 } }),
@@ -5599,7 +5425,6 @@ describe('MessageList loading row', () => {
         parts: [textPart('assistant-text-2', 'Final answer')],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -5612,12 +5437,7 @@ describe('MessageList loading row', () => {
   });
 
   it('reserves the loading row while visible text is streaming', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
-      { info: assistantMessage('message-1'), parts: [textPart('text-1', 'Drafting')] },
-    ]);
-    flushSolid();
+    openSession([{ info: assistantMessage('message-1'), parts: [textPart('text-1', 'Drafting')] }]);
     setState(storePath('streamingPartId', 'text-1'));
     flushSolid();
     setState(storePath('streamingText', 'Drafting'));
@@ -5676,10 +5496,7 @@ describe('MessageList loading row', () => {
   });
 
   it('immediately hides a visible loading label when final text is committed', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([{ info: assistantMessage('message-1'), parts: [] }]);
-    flushSolid();
+    openSession([{ info: assistantMessage('message-1'), parts: [] }]);
     startLoading(1);
     flushSolid();
 
@@ -5703,17 +5520,12 @@ describe('MessageList loading row', () => {
   });
 
   it('re-shows the loading label when committed commentary remains genuinely busy', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([
+    openBusySession([
       {
         info: assistantMessage('message-1'),
         parts: [textPart('text-1', 'I will update the recovery path.')],
       },
     ]);
-    flushSolid();
     startLoading(1);
     flushSolid();
 
@@ -5737,15 +5549,12 @@ describe('MessageList loading row', () => {
   });
 
   it('does not re-show the loading label when committed commentary settles during grace', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       {
         info: assistantMessage('message-1'),
         parts: [textPart('text-1', 'The update is complete.')],
       },
     ]);
-    flushSolid();
     startLoading(1);
     flushSolid();
 
@@ -5764,9 +5573,7 @@ describe('MessageList loading row', () => {
   });
 
   it('hides the loading label when final text streams after a stale running tool', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       {
         info: assistantMessage('assistant-1', { parentID: 'old-prompt' }),
         parts: [toolPart('tool-1', 'assistant-1')],
@@ -5776,7 +5583,6 @@ describe('MessageList loading row', () => {
         parts: [textPart('text-2', 'Final answer')],
       },
     ]);
-    flushSolid();
     startLoading(1);
     flushSolid();
 
@@ -5797,12 +5603,9 @@ describe('MessageList loading row', () => {
   });
 
   it('keeps the loading row reserved after final visible text completes while loading settles', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: assistantMessage('message-1'), parts: [textPart('text-1', 'Final answer')] },
     ]);
-    flushSolid();
     setState(storePath('streamingPartId', 'text-1'));
     flushSolid();
     setState(storePath('streamingText', 'Final answer'));
@@ -5837,14 +5640,11 @@ describe('MessageList loading row', () => {
   });
 
   it('shows the loading row for a new prompt after the previous assistant completed', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('user-1'), parts: [] },
       { info: assistantMessage('message-1'), parts: [textPart('text-1', 'Final answer')] },
       { info: userMessage('user-2'), parts: [] },
     ]);
-    flushSolid();
     startLoading(1);
     flushSolid();
 
@@ -5858,10 +5658,7 @@ describe('MessageList loading row', () => {
   });
 
   it('keeps the loading row directly after the last message', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([{ info: userMessage('user-1'), parts: [textPart('user-text-1', 'Prompt')] }]);
-    flushSolid();
+    openSession([{ info: userMessage('user-1'), parts: [textPart('user-text-1', 'Prompt')] }]);
     startLoading(1);
     flushSolid();
     requestMessageListScrollToBottom('user-1');
@@ -5877,12 +5674,9 @@ describe('MessageList loading row', () => {
   });
 
   it('keeps stale busy status hidden after the final assistant text completed', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: assistantMessage('message-1'), parts: [textPart('text-1', 'Final answer')] },
     ]);
-    flushSolid();
     setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
     flushSolid();
 
@@ -5897,15 +5691,12 @@ describe('MessageList loading row', () => {
   });
 
   it('shows the loading row while a visible tool is still running', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       {
         info: assistantMessage('message-1'),
         parts: [textPart('text-1', 'I will update the file.'), toolPart('tool-1')],
       },
     ]);
-    flushSolid();
     setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
     flushSolid();
 
@@ -5932,11 +5723,7 @@ describe('MessageList loading row', () => {
     };
     setShowFileDiffs(true);
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([
+    openBusySession([
       { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Apply the change')] },
       {
         info: assistantMessage('message-1', {
@@ -5946,7 +5733,6 @@ describe('MessageList loading row', () => {
         parts: [patch],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -5968,18 +5754,13 @@ describe('MessageList loading row', () => {
       title: 'npm test',
       time: { start: 1 },
     };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([
+    openBusySession([
       { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Run tests')] },
       {
         info: assistantMessage('assistant-1', { parentID: 'user-1' }),
         parts: [tool],
       },
     ]);
-    flushSolid();
     setState(storePath('streamingPartId', 'tool-active'));
     flushSolid();
 
@@ -6008,18 +5789,13 @@ describe('MessageList loading row', () => {
       title: 'npm test',
       time: { start: 1 },
     };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([
+    openBusySession([
       { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Run tests')] },
       {
         info: assistantMessage('assistant-1', { parentID: 'user-1' }),
         parts: [tool],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -6040,15 +5816,12 @@ describe('MessageList loading row', () => {
   });
 
   it('re-shows the loading row only after a sustained visible-stream gap', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       {
         info: assistantMessage('message-1'),
         parts: [textPart('text-1', '[Working directory: /workspace]')],
       },
     ]);
-    flushSolid();
     startLoading(1);
     flushSolid();
 
@@ -6098,15 +5871,12 @@ describe('MessageList loading row', () => {
   });
 
   it('does not flash the loading row when the final event arrives during the stream grace period', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       {
         info: assistantMessage('message-1'),
         parts: [textPart('text-1', '[Working directory: /workspace]')],
       },
     ]);
-    flushSolid();
     startLoading(1);
     flushSolid();
 
@@ -6185,9 +5955,7 @@ describe('MessageList loading row', () => {
   });
 
   it('replaces the loading row immediately when the trailing worked summary settles', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       {
         info: { ...userMessage('user-1'), time: { created: 1_000 } },
         parts: [textPart('text-user-1', 'Prompt')],
@@ -6200,7 +5968,6 @@ describe('MessageList loading row', () => {
         parts: [textPart('text-assistant-1', 'Interim update')],
       },
     ]);
-    flushSolid();
     startLoading(11_000);
     flushSolid();
 
@@ -6665,10 +6432,7 @@ describe('MessageList loading row', () => {
         completedTool,
       ],
     };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([prompt, toolStep]);
-    flushSolid();
+    openSession([prompt, toolStep]);
     startLoading(11_000);
     flushSolid();
 
@@ -6736,16 +6500,13 @@ describe('MessageList loading row', () => {
       tokens: { input: 42, output: 7, reasoning: 0, cache: { read: 0, write: 0 } },
     });
     interrupted.finish = 'tool-calls';
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       {
         info: { ...userMessage('user-1'), time: { created: 1_000 } },
         parts: [textPart('text-user-1', 'Publish the package')],
       },
       { info: interrupted, parts: [rejectedCommand] },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -6784,10 +6545,7 @@ describe('MessageList loading row', () => {
       },
       { info: toolStep, parts: [rejectedTool] },
     ];
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(dialog);
-    flushSolid();
+    openSession(dialog);
     // Authoritative busy status must suffice even without local loading state.
     setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
     flushSolid();
@@ -6865,16 +6623,13 @@ describe('MessageList loading row', () => {
       tokens: { input: 42, output: 7, reasoning: 0, cache: { read: 0, write: 0 } },
     });
     interrupted.finish = 'tool-calls';
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       {
         info: { ...userMessage('user-1'), time: { created: 1_000 } },
         parts: [textPart('text-user-1', 'Help identify this machine')],
       },
       { info: interrupted, parts: [skippedQuestion] },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -6890,15 +6645,12 @@ describe('MessageList loading row', () => {
   });
 
   it('does not render the loading row in a draft session when stale messages leak in', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       {
         info: assistantMessage('message-1', { time: { created: 1 } }),
         parts: [textPart('text-1', 'Generating response')],
       },
     ]);
-    flushSolid();
     startLoading(1);
     flushSolid();
 

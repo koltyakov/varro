@@ -1,6 +1,6 @@
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/no-conditional-empty-object-spread, anti-slop/no-known-value-widening, anti-slop/no-module-mocking, anti-slop/no-runtime-typeof, anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/require-safety-comment-for-type-assertion -- These host tests deliberately model malformed protocol messages, partial extension services, and private run state. */
 import { EventEmitter } from 'events';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { RalphConfig, RalphRun } from '../shared/ralph';
 import type { RalphStatePayload } from '../shared/protocol';
 import type { Persistence } from '../shared/persistence';
@@ -25,6 +25,47 @@ function deferred<T>() {
     reject = rejectPromise;
   });
   return { promise, resolve, reject };
+}
+
+// Host work settles within a few event-loop turns; poll often instead of at the 50 ms default.
+// On the fake clock, `vi.waitFor` would advance timers synchronously, firing zero-delay server
+// events before the host's pending microtasks run; step the clock asynchronously instead.
+async function settle(assertion: () => void): Promise<void> {
+  if (!vi.isFakeTimers()) return vi.waitFor(assertion, { interval: 5 });
+  for (let step = 0; ; step += 1) {
+    try {
+      assertion();
+      return;
+    } catch (error) {
+      if (step >= 200) throw error;
+    }
+    await vi.advanceTimersByTimeAsync(5);
+  }
+}
+// Tests that assert what must still hold after an outcome run on a fake clock from their start,
+// so late work the host schedules (stale updates, extra broadcasts, delayed prompts) is released
+// by `passLateWorkWindow()` before the final checks instead of by a real sleep.
+function useLateWorkClock() {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+}
+const passLateWorkWindow = () => vi.advanceTimersByTimeAsync(50);
+
+/**
+ * Waits for a run to reach a terminal status and for its loop to be released, then checks that
+ * the status still holds after the late-work window. Requires `useLateWorkClock()`.
+ */
+async function settleTerminalRun(
+  host: RalphHost,
+  managerSessionId: string,
+  status: 'done' | 'failed'
+) {
+  await settle(() => expect(host.getStatePayload().runs[managerSessionId]?.status).toBe(status));
+  await settle(() => expect(host.getStatePayload().activeIds).toEqual([]));
+  await passLateWorkWindow();
+  expect(host.getStatePayload().runs[managerSessionId]?.status).toBe(status);
 }
 
 function requestPath(path: string): string {
@@ -333,10 +374,10 @@ describe('HostRalphStore', () => {
     store.setStatus(config.managerSessionId, 'paused');
     store.setStatus(config.managerSessionId, 'stopped');
 
-    await vi.waitFor(() => expect(writes).toHaveLength(1));
+    await settle(() => expect(writes).toHaveLength(1));
     expect(writes[0]?.[config.managerSessionId]?.status).toBe('running');
     releases.shift()?.();
-    await vi.waitFor(() => expect(writes).toHaveLength(2));
+    await settle(() => expect(writes).toHaveLength(2));
     expect(writes[1]?.[config.managerSessionId]?.status).toBe('stopped');
     releases.shift()?.();
     await store.flush();
@@ -653,9 +694,7 @@ describe('RalphHost', () => {
     });
     const config = createConfig();
     syncLegacyRun(host, config);
-    await vi.waitFor(() =>
-      expect(host.getStatePayload().runs[config.managerSessionId]).toBeDefined()
-    );
+    await settle(() => expect(host.getStatePayload().runs[config.managerSessionId]).toBeDefined());
     ensureServerStarted.mockClear();
     workspaceOpen = false;
 
@@ -699,6 +738,7 @@ describe('RalphHost', () => {
   });
 
   it('does not start a run after a stop overtakes pending server startup', async () => {
+    useLateWorkClock();
     const serverStart = deferred<void>();
     const { host, server, broadcasts, ensureServerStarted } = createHost({
       ensureServerStarted: () => serverStart.promise,
@@ -706,19 +746,22 @@ describe('RalphHost', () => {
     const config = createConfig();
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() => expect(ensureServerStarted).toHaveBeenCalledTimes(1));
+    await settle(() => expect(ensureServerStarted).toHaveBeenCalledTimes(1));
     host.handleMessage({
       type: 'ralph/stop',
       payload: { managerSessionId: config.managerSessionId },
     });
     serverStart.resolve();
 
-    await vi.waitFor(() => expect(broadcasts).toHaveLength(1));
+    await settle(() => expect(broadcasts).toHaveLength(1));
+    await passLateWorkWindow();
+    expect(broadcasts).toHaveLength(1);
     expect(host.getStatePayload().runs[config.managerSessionId]).toBeUndefined();
     expect(server.request).not.toHaveBeenCalled();
   });
 
   it('aborts a child that is created after the run was cancelled', async () => {
+    useLateWorkClock();
     const { host, server } = createHost();
     const config = createConfig();
     const childCreation = deferred<{ id: string }>();
@@ -730,7 +773,7 @@ describe('RalphHost', () => {
     });
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() => expectScopedRequest(server, 'POST', '/session'));
+    await settle(() => expectScopedRequest(server, 'POST', '/session'));
 
     host.handleMessage({
       type: 'ralph/stop',
@@ -738,7 +781,9 @@ describe('RalphHost', () => {
     });
     childCreation.resolve({ id: 'child-late' });
 
-    await vi.waitFor(() => expectScopedRequest(server, 'POST', '/session/child-late/abort'));
+    await settle(() => expectScopedRequest(server, 'POST', '/session/child-late/abort'));
+    await settle(() => expect(host.getStatePayload().activeIds).toEqual([]));
+    await passLateWorkWindow();
     expect(
       server.request.mock.calls.some(
         ([method, path]) =>
@@ -749,6 +794,7 @@ describe('RalphHost', () => {
   });
 
   it('re-aborts a child when its prompt request settles after cancellation', async () => {
+    useLateWorkClock();
     const { host, server } = createHost();
     const config = createConfig();
     const promptRequest = deferred<unknown>();
@@ -765,7 +811,7 @@ describe('RalphHost', () => {
       ).length;
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() =>
+    await settle(() =>
       expectScopedRequest(server, 'POST', '/session/child-late-prompt/prompt_async')
     );
 
@@ -773,10 +819,12 @@ describe('RalphHost', () => {
       type: 'ralph/stop',
       payload: { managerSessionId: config.managerSessionId },
     });
-    await vi.waitFor(() => expect(abortRequestCount()).toBe(1));
+    await settle(() => expect(abortRequestCount()).toBe(1));
     promptRequest.resolve({});
 
-    await vi.waitFor(() => expect(abortRequestCount()).toBe(2));
+    await settle(() => expect(abortRequestCount()).toBe(2));
+    expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('stopped');
+    await passLateWorkWindow();
     expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('stopped');
   });
 
@@ -787,7 +835,7 @@ describe('RalphHost', () => {
     });
 
     host.handleMessage({ type: 'ralph/start', payload: { config: createConfig() } });
-    await vi.waitFor(() => expect(ensureServerStarted).toHaveBeenCalledTimes(1));
+    await settle(() => expect(ensureServerStarted).toHaveBeenCalledTimes(1));
     await host.dispose();
     serverStart.resolve();
     await Promise.resolve();
@@ -815,7 +863,7 @@ describe('RalphHost', () => {
       ensureServerStarted: () => serverStart.promise,
     });
 
-    await vi.waitFor(() => expect(ensureServerStarted).toHaveBeenCalledTimes(1));
+    await settle(() => expect(ensureServerStarted).toHaveBeenCalledTimes(1));
     await host.dispose();
     serverStart.resolve();
     await Promise.resolve();
@@ -840,7 +888,7 @@ describe('RalphHost', () => {
     });
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() => expect(server.listenerCount('event')).toBe(1));
+    await settle(() => expect(server.listenerCount('event')).toBe(1));
 
     await host.dispose();
 
@@ -869,23 +917,31 @@ describe('RalphHost', () => {
     });
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() =>
-      expectScopedRequest(server, 'POST', '/session/child-never/prompt_async')
-    );
+    await settle(() => expectScopedRequest(server, 'POST', '/session/child-never/prompt_async'));
 
-    await expect(host.dispose()).resolves.toBeUndefined();
-    expect(host.getStatePayload().activeIds).toEqual([]);
+    // Disposal waits out bounded cleanup timeouts for the never-settling requests.
+    vi.useFakeTimers();
+    try {
+      // Read the active runs at the moment disposal resolves, not after every cleanup window.
+      let activeIdsAtDisposal: string[] | undefined;
+      const disposal = host.dispose().then(() => {
+        activeIdsAtDisposal = [...host.getStatePayload().activeIds];
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(disposal).resolves.toBeUndefined();
+      expect(activeIdsAtDisposal).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('runs a loop to completion from a ralph/start message', async () => {
+    useLateWorkClock();
     const { host, server, broadcasts, ensureServerStarted } = createHost();
     const config = createConfig();
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() => {
-      const run = host.getStatePayload().runs[config.managerSessionId];
-      expect(run?.status).toBe('done');
-    });
+    await settleTerminalRun(host, config.managerSessionId, 'done');
 
     expect(ensureServerStarted).toHaveBeenCalled();
     // Child session created with its permission rules in the create body.
@@ -905,6 +961,7 @@ describe('RalphHost', () => {
   });
 
   it('aggregates a descendant beyond OpenCode default session-list page', async () => {
+    useLateWorkClock();
     const { host, server } = createHost();
     const config = createConfig();
     const defaultRequest = server.request.getMockImplementation()!;
@@ -938,9 +995,7 @@ describe('RalphHost', () => {
     });
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() =>
-      expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('done')
-    );
+    await settleTerminalRun(host, config.managerSessionId, 'done');
 
     expect(host.getStatePayload().runs[config.managerSessionId]?.iterations[0]?.tokens?.total).toBe(
       7
@@ -958,14 +1013,13 @@ describe('RalphHost', () => {
   });
 
   it('keeps every request and plan read bound to the originating workspace', async () => {
+    useLateWorkClock();
     const readFile = vi.fn(async () => '# Plan\n- [x] all done');
     const { host, server } = createHost({ readFile });
     const config = createConfig({ workspaceDirectory: '/workspace-a/' });
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() =>
-      expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('done')
-    );
+    await settleTerminalRun(host, config.managerSessionId, 'done');
 
     expect(host.getStatePayload().runs[config.managerSessionId]?.config.workspaceDirectory).toBe(
       '/workspace-a'
@@ -983,6 +1037,7 @@ describe('RalphHost', () => {
   });
 
   it('runs from an open secondary root and scopes all work to its canonical path', async () => {
+    useLateWorkClock();
     const canonicalWorkspace = 'C:\\Projects\\Secondary';
     const readFile = vi.fn(async () => '# Plan\n- [x] all done');
     const { host, server } = createHost({
@@ -993,9 +1048,7 @@ describe('RalphHost', () => {
     const config = createConfig({ workspaceDirectory: 'c:/projects/SECONDARY/' });
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() =>
-      expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('done')
-    );
+    await settleTerminalRun(host, config.managerSessionId, 'done');
 
     expect(host.getStatePayload().runs[config.managerSessionId]?.config.workspaceDirectory).toBe(
       canonicalWorkspace
@@ -1017,6 +1070,7 @@ describe('RalphHost', () => {
   ])(
     'keeps a %s plan read root-bound without sending cross-root contents to OpenCode',
     async (_label, planDocPath) => {
+      useLateWorkClock();
       const crossRootSecret = 'CROSS_ROOT_PLAN_SECRET';
       const readFile = vi.fn(async (_path: string, options?: unknown) => {
         const workspaceDirectory = (options as { workspaceDirectory?: string } | undefined)
@@ -1027,9 +1081,7 @@ describe('RalphHost', () => {
       const config = createConfig({ planDocPath });
 
       host.handleMessage({ type: 'ralph/start', payload: { config } });
-      await vi.waitFor(() =>
-        expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('done')
-      );
+      await settleTerminalRun(host, config.managerSessionId, 'done');
 
       expect(readFile).toHaveBeenCalledWith(planDocPath, {
         restrictToWorkspace: true,
@@ -1047,6 +1099,7 @@ describe('RalphHost', () => {
   );
 
   it('fails an active iteration when its workspace root is removed', async () => {
+    useLateWorkClock();
     let workspaceOpen = true;
     const readFile = vi.fn(async () => '# Plan\n- [ ] work');
     const { host, server } = createHost({
@@ -1063,9 +1116,7 @@ describe('RalphHost', () => {
     });
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() =>
-      expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('failed')
-    );
+    await settleTerminalRun(host, config.managerSessionId, 'failed');
 
     expect(readFile).toHaveBeenCalledTimes(1);
     expect(readFile).toHaveBeenCalledWith('RALPH.md', {
@@ -1079,6 +1130,7 @@ describe('RalphHost', () => {
   });
 
   it('unwraps global events and ignores envelopes from another workspace', async () => {
+    useLateWorkClock();
     const { host, server } = createHost();
     const config = createConfig({ workspaceDirectory: '/workspace-a' });
     let promptCount = 0;
@@ -1144,20 +1196,19 @@ describe('RalphHost', () => {
     });
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() => expect(promptCount).toBe(1));
+    await settle(() => expect(promptCount).toBe(1));
     expect(promptCount).toBe(1);
     const firstPromptCompletion = getFirstPromptCompletion();
     expect(firstPromptCompletion).toBeTypeOf('function');
     if (!firstPromptCompletion) throw new Error('First prompt completion was not captured');
     firstPromptCompletion();
 
-    await vi.waitFor(() =>
-      expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('done')
-    );
+    await settleTerminalRun(host, config.managerSessionId, 'done');
     expect(promptCount).toBe(2);
   });
 
   it('treats an omitted status as idle when the child still exists and SSE is lost', async () => {
+    useLateWorkClock();
     const { host, server } = createHost();
     const config = createConfig();
     let promptMessageID = '';
@@ -1188,9 +1239,7 @@ describe('RalphHost', () => {
     });
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() =>
-      expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('done')
-    );
+    await settleTerminalRun(host, config.managerSessionId, 'done');
 
     expectScopedRequest(server, 'GET', '/session/status');
     expectScopedRequest(server, 'GET', '/session/child-polled');
@@ -1208,6 +1257,7 @@ describe('RalphHost', () => {
       expected: 'outside the authorized Ralph workspace',
     },
   ])('does not treat direct lookup with $label as idle', async ({ lookup, expected }) => {
+    useLateWorkClock();
     const { host, server } = createHost();
     const config = createConfig();
     let promptMessageID = '';
@@ -1245,9 +1295,7 @@ describe('RalphHost', () => {
     });
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() =>
-      expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('failed')
-    );
+    await settleTerminalRun(host, config.managerSessionId, 'failed');
 
     expect(host.getStatePayload().runs[config.managerSessionId]?.iterations[0]?.note).toContain(
       expected
@@ -1255,6 +1303,7 @@ describe('RalphHost', () => {
   });
 
   it('surfaces terminal status errors with child-session context', async () => {
+    useLateWorkClock();
     const { host, server } = createHost();
     const config = createConfig();
     server.request.mockImplementation(async (method: string, path: string) => {
@@ -1269,9 +1318,7 @@ describe('RalphHost', () => {
     });
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() =>
-      expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('failed')
-    );
+    await settleTerminalRun(host, config.managerSessionId, 'failed');
 
     expect(host.getStatePayload().runs[config.managerSessionId]?.iterations[0]?.note).toContain(
       'Ralph session child-error failed while waiting for idle: provider unavailable'
@@ -1279,6 +1326,7 @@ describe('RalphHost', () => {
   });
 
   it('surfaces an error from the assistant for the exact prompt', async () => {
+    useLateWorkClock();
     const { host, server } = createHost();
     const config = createConfig();
     server.request.mockImplementation(async (method: string, path: string, body?: unknown) => {
@@ -1316,9 +1364,7 @@ describe('RalphHost', () => {
     });
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() =>
-      expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('failed')
-    );
+    await settleTerminalRun(host, config.managerSessionId, 'failed');
 
     expect(host.getStatePayload().runs[config.managerSessionId]?.iterations[0]?.note).toContain(
       'assistant failed for the current prompt: provider quota exhausted'
@@ -1338,6 +1384,7 @@ describe('RalphHost', () => {
       expected: 'OpenCode returned an unknown status "mystery" for child-status',
     },
   ])('does not treat a $label child status as idle', async ({ statuses, expected }) => {
+    useLateWorkClock();
     const { host, server } = createHost();
     const config = createConfig();
     server.request.mockImplementation(async (method: string, path: string, body?: unknown) => {
@@ -1363,9 +1410,7 @@ describe('RalphHost', () => {
     });
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await vi.waitFor(() =>
-      expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('failed')
-    );
+    await settleTerminalRun(host, config.managerSessionId, 'failed');
 
     expect(host.getStatePayload().runs[config.managerSessionId]?.iterations[0]?.note).toContain(
       expected
@@ -1382,7 +1427,7 @@ describe('RalphHost', () => {
       payload: { legacyRuns: { [config.managerSessionId]: legacyRun } },
     });
 
-    await vi.waitFor(() => {
+    await settle(() => {
       expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('paused');
       expect(broadcasts.at(-1)?.runs[config.managerSessionId]).toEqual(
         expect.objectContaining({ legacyMigrationAcknowledged: true })
@@ -1401,7 +1446,7 @@ describe('RalphHost', () => {
     const { host, ensureServerStarted } = createHost({ persistence });
 
     syncLegacyRun(host, config);
-    await vi.waitFor(() => expect(persistence.set).toHaveBeenCalledTimes(1));
+    await settle(() => expect(persistence.set).toHaveBeenCalledTimes(1));
 
     let disposed = false;
     const disposePromise = host.dispose().then(() => {
@@ -1426,13 +1471,14 @@ describe('RalphHost', () => {
     const config = createConfig({ managerSessionId: 'manager-blocked-sync' });
 
     syncLegacyRun(host, config);
-    await vi.waitFor(() => expect(ensureServerStarted).toHaveBeenCalledTimes(1));
+    await settle(() => expect(ensureServerStarted).toHaveBeenCalledTimes(1));
 
     await expect(host.dispose()).resolves.toBeUndefined();
     expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('paused');
   });
 
   it('does not acknowledge or retain a legacy run when persistence fails', async () => {
+    useLateWorkClock();
     const config = createConfig({ managerSessionId: 'manager-write-failure' });
     const persistence: Persistence = {
       get: () => undefined,
@@ -1443,11 +1489,12 @@ describe('RalphHost', () => {
 
     syncLegacyRun(host, config);
 
-    await vi.waitFor(() =>
+    await settle(() =>
       expect(mocks.logger.warn).toHaveBeenCalledWith(
         expect.stringContaining('Failed to persist Ralph runs: disk full')
       )
     );
+    await passLateWorkWindow();
     expect(host.getStatePayload().runs[config.managerSessionId]).toBeUndefined();
     expect(
       broadcasts.some(
@@ -1457,6 +1504,7 @@ describe('RalphHost', () => {
   });
 
   it('acknowledges only legacy runs that fit host capacity', async () => {
+    useLateWorkClock();
     const { persistence } = createMemoryPersistence();
     const existingConfig = createConfig({ managerSessionId: 'existing' });
     const stored: Record<string, RalphRun> = {
@@ -1480,7 +1528,7 @@ describe('RalphHost', () => {
       },
     });
 
-    await vi.waitFor(() =>
+    await settle(() =>
       expect(
         broadcasts.some(
           (payload) =>
@@ -1488,6 +1536,7 @@ describe('RalphHost', () => {
         )
       ).toBe(true)
     );
+    await passLateWorkWindow();
     expect(host.getStatePayload().runs[rejectedConfig.managerSessionId]).toBeUndefined();
     expect(
       broadcasts.some(
@@ -1498,13 +1547,12 @@ describe('RalphHost', () => {
   });
 
   it('stops a run with manual_stop and pauses/updates model on request', async () => {
+    useLateWorkClock();
     const { host } = createHost();
     const config = createConfig({ iterations: 5 });
     // Seed a run without starting the loop.
     syncLegacyRun(host, config);
-    await vi.waitFor(() =>
-      expect(host.getStatePayload().runs[config.managerSessionId]).toBeDefined()
-    );
+    await settle(() => expect(host.getStatePayload().runs[config.managerSessionId]).toBeDefined());
 
     host.handleMessage({
       type: 'ralph/update-model',
@@ -1525,9 +1573,15 @@ describe('RalphHost', () => {
     const run = host.getStatePayload().runs[config.managerSessionId];
     expect(run?.status).toBe('stopped');
     expect(run?.stopReason).toBe('manual_stop');
+    await passLateWorkWindow();
+    expect(host.getStatePayload().runs[config.managerSessionId]).toMatchObject({
+      status: 'stopped',
+      stopReason: 'manual_stop',
+    });
   });
 
   it('reattaches persisted running loops on construction', async () => {
+    useLateWorkClock();
     const { persistence } = createMemoryPersistence();
     const config = createConfig();
     await persistence.set(RALPH_RUNS_KEY, {
@@ -1542,13 +1596,12 @@ describe('RalphHost', () => {
 
     const { host, ensureServerStarted } = createHost({ persistence });
 
-    await vi.waitFor(() => {
-      expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('done');
-    });
+    await settleTerminalRun(host, config.managerSessionId, 'done');
     expect(ensureServerStarted).toHaveBeenCalled();
   });
 
   it('settles a persisted running child instead of creating a replacement', async () => {
+    useLateWorkClock();
     const { persistence } = createMemoryPersistence();
     const config = createConfig();
     await persistence.set(RALPH_RUNS_KEY, {
@@ -1616,9 +1669,7 @@ describe('RalphHost', () => {
       }
       throw new Error(`Unexpected request: ${method} ${path}`);
     });
-    await vi.waitFor(() =>
-      expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('done')
-    );
+    await settleTerminalRun(host, config.managerSessionId, 'done');
 
     expectScopedRequest(server, 'GET', '/session/status');
     expect(

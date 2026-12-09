@@ -22,6 +22,8 @@ const ui = vi.hoisted(() => ({
   cancel: () => {},
 }));
 const disk = vi.hoisted(() => ({ full: false }));
+// Skips SQLite's one-second busy wait when a test holds the lock for its whole duration.
+const lock = vi.hoisted(() => ({ failFast: false }));
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof childProcess>();
   return {
@@ -29,11 +31,14 @@ vi.mock('node:child_process', async (importOriginal) => {
     spawn: (command: string, args: readonly string[], options: SpawnOptions) =>
       original.spawn(
         command,
-        disk.full
-          ? args.map((arg) =>
-              arg.replace('available: Number(disk.bavail * disk.bsize)', 'available: 0')
-            )
-          : args,
+        args.map((arg) => {
+          let script = arg;
+          if (disk.full)
+            script = script.replace('available: Number(disk.bavail * disk.bsize)', 'available: 0');
+          if (lock.failFast)
+            script = script.replace('PRAGMA busy_timeout=1000;', 'PRAGMA busy_timeout=0;');
+          return script;
+        }),
         options
       ),
   };
@@ -77,6 +82,7 @@ beforeEach(() => {
   ui.cancel = () => {};
   ui.report.mockReset();
   disk.full = false;
+  lock.failFast = false;
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -220,6 +226,7 @@ describe('database compaction', () => {
 
   it('refuses compaction when another connection is writing and leaves content intact', async () => {
     const f = await fixture();
+    lock.failFast = true;
     const database = new DatabaseSync(f.path);
     database.exec('BEGIN IMMEDIATE');
     try {

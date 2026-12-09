@@ -87,6 +87,8 @@ export class OpenCodeTransport {
   private static readonly HEALTH_TIMEOUT_MS = 2000;
   private static readonly REQUEST_TIMEOUT_MS = 30_000;
   private static readonly ASYNC_REQUEST_TIMEOUT_MS = 35_000;
+  /** Session generation is one non-streaming model call over the full transcript. */
+  private static readonly SESSION_GENERATE_TIMEOUT_MS = 180_000;
   private static readonly RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
   private static readonly MCP_AUTH_TIMEOUT_MS = 5 * 60_000 + 10_000;
   private static readonly EVENT_CONNECT_TIMEOUT_MS = 10_000;
@@ -427,6 +429,9 @@ export class OpenCodeTransport {
       /^\/session\/[^/]+\/(?:prompt_async|summarize)$/.test(pathname)
     ) {
       return OpenCodeTransport.ASYNC_REQUEST_TIMEOUT_MS;
+    }
+    if (normalizedMethod === 'POST' && /^\/api\/session\/[^/]+\/generate$/.test(pathname)) {
+      return OpenCodeTransport.SESSION_GENERATE_TIMEOUT_MS;
     }
     return OpenCodeTransport.REQUEST_TIMEOUT_MS;
   }

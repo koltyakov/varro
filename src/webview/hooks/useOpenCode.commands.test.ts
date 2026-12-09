@@ -8,6 +8,7 @@ import {
   provider,
   session,
   userMessage,
+  waitFor,
 } from './useOpenCode.test-support';
 
 const clientMocks = getClientMocks();
@@ -70,7 +71,7 @@ describe('command helpers', () => {
         onAccepted,
       });
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.sessionCommand).toHaveBeenCalled());
+      await waitFor(() => expect(clientMocks.sessionCommand).toHaveBeenCalled());
       flushSolid();
       expect(clientMocks.sessionCreate.mock.calls[0]?.[1]).toEqual({ directory: '/repo-b' });
       expect(clientMocks.sessionCommand.mock.calls[0]?.[0]).toBe('created');

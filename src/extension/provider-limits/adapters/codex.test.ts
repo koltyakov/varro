@@ -34,6 +34,9 @@ const fetchStatus = (overrides: Partial<Parameters<typeof adapter.fetch>[0]> = {
     ...overrides,
   });
 
+// Adapter work settles within a few event-loop turns; poll often instead of every 50 ms.
+const settle = (assertion: () => void) => vi.waitFor(assertion, { interval: 5 });
+
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -85,7 +88,7 @@ describe('createCodexAdapter', () => {
       checkedAt: 1000,
       signal: controller.signal,
     });
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    await settle(() => expect(fetch).toHaveBeenCalledOnce());
     controller.abort(new Error('Quota deadline'));
     await expect(request).resolves.toMatchObject({ status: 'error' });
     expect(requestSignal?.aborted).toBe(true);

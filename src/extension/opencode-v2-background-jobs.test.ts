@@ -113,6 +113,29 @@ function fixture(jobs: JobInfo[] = []) {
   return { state, wire, adapter, status };
 }
 
+/** Holds the next native job snapshot until the test releases it. */
+function holdJobSnapshot(wire: ReturnType<typeof fixture>['wire']) {
+  const original = wire.getMockImplementation()!;
+  let resolve!: (value: { data: JobInfo[] }) => void;
+  wire.mockImplementation((method, path) =>
+    path === '/api/experimental/job'
+      ? new Promise((done) => {
+          resolve = done;
+        })
+      : original(method, path)
+  );
+  return { original, release: (jobs: JobInfo[]) => resolve({ data: jobs }) };
+}
+
+/** Marks the root session's shell as a service, or as blocking work, as the webview does. */
+const markService = (adapter: OpenCodeV2Adapter, service: boolean) =>
+  adapter.request(
+    'PATCH',
+    '/session/ses_root/background-process/sh_one',
+    { service },
+    { directory: '/repo' }
+  );
+
 let stateDirectory: string;
 beforeEach(async () => {
   stateDirectory = await mkdtemp(join(tmpdir(), 'varro-native-jobs-'));
@@ -236,17 +259,13 @@ describe('native v2 background jobs', () => {
     });
   });
 
-  it('uses the native Code Mode title when available', async () => {
-    const { status } = fixture([{ ...codeModeJob, title: 'Check the build' }]);
+  it.each([
+    { name: 'Code Mode', job: codeModeJob, title: 'Check the build' },
+    { name: 'video', job: videoJob, title: 'Render the demo' },
+  ])('uses the native $name title when available', async ({ job, title }) => {
+    const { status } = fixture([{ ...job, title }]);
     expect(await status()).toMatchObject({
-      ses_root: { background: true, backgroundCommand: 'Check the build' },
-    });
-  });
-
-  it('uses the native video title when available', async () => {
-    const { status } = fixture([{ ...videoJob, title: 'Render the demo' }]);
-    expect(await status()).toMatchObject({
-      ses_root: { background: true, backgroundCommand: 'Render the demo' },
+      ses_root: { background: true, backgroundCommand: title },
     });
   });
 
@@ -315,12 +334,7 @@ describe('native v2 background jobs', () => {
 
   it('keeps non-shell work pending when a shell is marked as a service', async () => {
     const { state, adapter, status } = fixture([shellJob, subagentJob]);
-    await adapter.request(
-      'PATCH',
-      '/session/ses_root/background-process/sh_one',
-      { service: true },
-      { directory: '/repo' }
-    );
+    await markService(adapter, true);
     expect(await status()).toMatchObject({
       ses_root: {
         background: true,
@@ -331,12 +345,7 @@ describe('native v2 background jobs', () => {
     state.jobs = [shellJob];
     adapter.observe('session.step.started', { sessionID: 'ses_root' });
     expect(await status()).toEqual({ ses_root: { type: 'idle', backgroundServices: 1 } });
-    await adapter.request(
-      'PATCH',
-      '/session/ses_root/background-process/sh_one',
-      { service: false },
-      { directory: '/repo' }
-    );
+    await markService(adapter, false);
     expect(await status()).toMatchObject({
       ses_root: { background: true, backgroundCommand: shell.command },
     });
@@ -344,12 +353,7 @@ describe('native v2 background jobs', () => {
 
   it('excludes persisted descendant services from parent waiting', async () => {
     const { state, adapter, status } = fixture([shellJob]);
-    await adapter.request(
-      'PATCH',
-      '/session/ses_root/background-process/sh_one',
-      { service: true },
-      { directory: '/repo' }
-    );
+    await markService(adapter, true);
     state.sessions.get('ses_root')!.parentID = 'ses_child';
     state.sessions.get('ses_child')!.parentID = undefined;
     state.sessions.get('ses_root')!.location.directory = '/nested';
@@ -427,19 +431,11 @@ describe('native v2 background jobs', () => {
   it('keeps a shell launched after an empty native snapshot began loading', async () => {
     const { state, adapter, wire, status } = fixture();
     state.shells = [];
-    const original = wire.getMockImplementation()!;
-    let resolve!: (value: { data: JobInfo[] }) => void;
-    wire.mockImplementation((method, path) =>
-      path === '/api/experimental/job'
-        ? new Promise((done) => {
-            resolve = done;
-          })
-        : original(method, path)
-    );
+    const snapshot = holdJobSnapshot(wire);
     const pending = status();
     adapter.observe('shell.created', { info: shell }, undefined, '/repo');
     adapter.observe('session.execution.succeeded', { sessionID: 'ses_root' });
-    resolve({ data: [] });
+    snapshot.release([]);
     expect(await pending).toMatchObject({
       ses_root: { background: true, backgroundCommand: 'npm test' },
     });
@@ -447,72 +443,40 @@ describe('native v2 background jobs', () => {
 
   it('does not resurrect a shell that exited while the job snapshot was loading', async () => {
     const { adapter, wire, status } = fixture([shellJob]);
-    const original = wire.getMockImplementation()!;
-    let resolve!: (value: { data: JobInfo[] }) => void;
-    wire.mockImplementation((method, path) =>
-      path === '/api/experimental/job'
-        ? new Promise((done) => {
-            resolve = done;
-          })
-        : original(method, path)
-    );
+    const snapshot = holdJobSnapshot(wire);
     adapter.observe('shell.created', { info: shell }, undefined, '/repo');
     const pending = status();
     adapter.observe('shell.exited', { id: shell.id });
-    resolve({ data: [shellJob] });
+    snapshot.release([shellJob]);
     expect(await pending).toEqual({});
   });
 
   it('does not restore waiting after interruption during native reconciliation', async () => {
     const { adapter, wire, status } = fixture([subagentJob]);
-    const original = wire.getMockImplementation()!;
-    let resolve!: (value: { data: JobInfo[] }) => void;
-    wire.mockImplementation((method, path) =>
-      path === '/api/experimental/job'
-        ? new Promise((done) => {
-            resolve = done;
-          })
-        : original(method, path)
-    );
+    const snapshot = holdJobSnapshot(wire);
     const pending = status();
     adapter.observe('session.execution.interrupted', { sessionID: 'ses_root' });
-    resolve({ data: [subagentJob] });
+    snapshot.release([subagentJob]);
     expect(await pending).toEqual({});
   });
 
   it('does not replace a newer job snapshot with an older empty response', async () => {
     const { state, wire, status } = fixture();
-    const original = wire.getMockImplementation()!;
-    let resolve!: (value: { data: JobInfo[] }) => void;
-    wire.mockImplementation((method, path) =>
-      path === '/api/experimental/job'
-        ? new Promise((done) => {
-            resolve = done;
-          })
-        : original(method, path)
-    );
+    const snapshot = holdJobSnapshot(wire);
     const pending = status();
-    wire.mockImplementation(original);
+    wire.mockImplementation(snapshot.original);
     state.jobs = [subagentJob];
     expect(await status()).toMatchObject({ ses_root: { background: true } });
-    resolve({ data: [] });
+    snapshot.release([]);
     expect(await pending).toMatchObject({ ses_root: { background: true } });
   });
 
   it('discards in-flight job state after reset', async () => {
     const { adapter, wire, status } = fixture();
-    const original = wire.getMockImplementation()!;
-    let resolve!: (value: { data: JobInfo[] }) => void;
-    wire.mockImplementation((method, path) =>
-      path === '/api/experimental/job'
-        ? new Promise((done) => {
-            resolve = done;
-          })
-        : original(method, path)
-    );
+    const snapshot = holdJobSnapshot(wire);
     const pending = status();
     adapter.reset();
-    resolve({ data: [subagentJob] });
+    snapshot.release([subagentJob]);
     await expect(pending).rejects.toThrow('background status was reset');
     expect(adapter.eventContext('ses_root')?.backgroundPending).toBe(false);
   });
@@ -562,12 +526,7 @@ describe('native v2 background job cancellation', () => {
   it('keeps a service shell job running when Stop cancels other work', async () => {
     const { wire, adapter, status } = fixture([shellJob, videoJob]);
     adapter.setServerVersion('2.4.0');
-    await adapter.request(
-      'PATCH',
-      '/session/ses_root/background-process/sh_one',
-      { service: true },
-      { directory: '/repo' }
-    );
+    await markService(adapter, true);
     expect(await status()).toMatchObject({ ses_root: { background: true, backgroundServices: 1 } });
     const from = wire.mock.calls.length;
     await stop(adapter);

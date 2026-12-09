@@ -36,6 +36,12 @@ function fixtureWire(overrides: Record<string, FixtureValue> = {}) {
   }));
 }
 
+const ask = (
+  adapter: OpenCodeV2Adapter,
+  body: Parameters<OpenCodeV2Adapter['request']>[2],
+  options?: Parameters<OpenCodeV2Adapter['request']>[3]
+) => adapter.request('POST', '/session/ses_side/side-question', body, options);
+
 describe('native V2 side questions', () => {
   it('adds purpose metadata while keeping the existing session-scoped generation route', async () => {
     const trace = vi.spyOn(extensionConfig, 'readPromptTrace').mockReturnValue(true);
@@ -43,7 +49,7 @@ describe('native V2 side questions', () => {
     const wire = fixtureWire();
     try {
       expect(
-        await new OpenCodeV2Adapter(wire).request('POST', '/session/ses_side/side-question', {
+        await ask(new OpenCodeV2Adapter(wire), {
           question: 'Why?',
         })
       ).toEqual({ text: '**Because** the default was missing.' });
@@ -72,7 +78,7 @@ describe('native V2 side questions', () => {
     };
     const wire = fixtureWire({ '/api/session/ses_side/generate': generated });
     await expect(
-      new OpenCodeV2Adapter(wire).request('POST', '/session/ses_side/side-question', {
+      ask(new OpenCodeV2Adapter(wire), {
         question: 'Why?',
       })
     ).resolves.toEqual({ text: 'The default was missing.' });
@@ -85,7 +91,7 @@ describe('native V2 side questions', () => {
   it('includes local side-conversation context in follow-ups without appending it to native history', async () => {
     const wire = fixtureWire();
     const history = [{ question: 'Choose a name', answer: 'Maple 29' }];
-    await new OpenCodeV2Adapter(wire).request('POST', '/session/ses_side/side-question', {
+    await ask(new OpenCodeV2Adapter(wire), {
       question: 'What name did you choose?',
       history,
     });
@@ -115,7 +121,7 @@ describe('native V2 side questions', () => {
   ])('rejects malformed or excessive side-conversation history', async (history) => {
     const wire = fixtureWire();
     await expect(
-      new OpenCodeV2Adapter(wire).request('POST', '/session/ses_side/side-question', {
+      ask(new OpenCodeV2Adapter(wire), {
         question: 'Why?',
         history,
       })
@@ -130,7 +136,7 @@ describe('native V2 side questions', () => {
       answer: 'x'.repeat(MAX_SIDE_QUESTION_CONTEXT_LENGTH / 3),
     }));
     await expect(
-      new OpenCodeV2Adapter(wire).request('POST', '/session/ses_side/side-question', {
+      ask(new OpenCodeV2Adapter(wire), {
         question: 'Why?',
         history,
       })
@@ -143,14 +149,14 @@ describe('native V2 side questions', () => {
     const adapter = new OpenCodeV2Adapter(wire);
     const context = 'c'.repeat(MAX_SIDE_QUESTION_LENGTH * 2);
     await expect(
-      adapter.request('POST', '/session/ses_side/side-question', {
+      ask(adapter, {
         question: 'q'.repeat(MAX_SIDE_QUESTION_LENGTH + 1),
         context,
       })
     ).rejects.toThrow('The question is 8,001 characters; the limit is 8,000. Shorten it.');
     expect(wire).not.toHaveBeenCalled();
     const question = 'q'.repeat(MAX_SIDE_QUESTION_LENGTH);
-    await adapter.request('POST', '/session/ses_side/side-question', { question, context });
+    await ask(adapter, { question, context });
     expect(wire).toHaveBeenLastCalledWith(
       'POST',
       '/api/session/ses_side/generate',
@@ -164,7 +170,7 @@ describe('native V2 side questions', () => {
     const adapter = new OpenCodeV2Adapter(wire);
     const context = 'c'.repeat(MAX_SIDE_QUESTION_CONTEXT_LENGTH - 'Why?\n\n'.length);
     await expect(
-      adapter.request('POST', '/session/ses_side/side-question', {
+      ask(adapter, {
         question: 'Why?',
         context: `${context}c`,
       })
@@ -172,9 +178,9 @@ describe('native V2 side questions', () => {
       'The question and its context are 128,001 characters; the limit is 128,000. Remove large attachments or turn off the current file in the composer.'
     );
     expect(wire).not.toHaveBeenCalled();
-    await expect(
-      adapter.request('POST', '/session/ses_side/side-question', { question: 'Why?', context })
-    ).resolves.toEqual({ text: '**Because** the default was missing.' });
+    await expect(ask(adapter, { question: 'Why?', context })).resolves.toEqual({
+      text: '**Because** the default was missing.',
+    });
   });
 
   it('counts context from earlier turns toward the same budget', async () => {
@@ -186,7 +192,7 @@ describe('native V2 side questions', () => {
       context: 'c'.repeat(MAX_SIDE_QUESTION_CONTEXT_LENGTH - used),
       answer: 'Because',
     };
-    await adapter.request('POST', '/session/ses_side/side-question', {
+    await ask(adapter, {
       question: 'More?',
       history: [turn],
     });
@@ -198,7 +204,7 @@ describe('native V2 side questions', () => {
     );
     wire.mockClear();
     await expect(
-      adapter.request('POST', '/session/ses_side/side-question', {
+      ask(adapter, {
         question: 'More?',
         history: [{ ...turn, context: `${turn.context}c` }],
       })
@@ -211,12 +217,7 @@ describe('native V2 side questions', () => {
     const adapter = new OpenCodeV2Adapter(wire);
     const controller = new AbortController();
     await expect(
-      adapter.request(
-        'POST',
-        '/session/ses_side/side-question',
-        { question: ' Why did it fail? ' },
-        { signal: controller.signal }
-      )
+      ask(adapter, { question: ' Why did it fail? ' }, { signal: controller.signal })
     ).resolves.toEqual({ text: '**Because** the default was missing.' });
     expect(wire.mock.calls.filter(([method]) => method !== 'GET')).toEqual([
       [
@@ -244,7 +245,7 @@ describe('native V2 side questions', () => {
   ])('generates independently of active work or pending input from %s', async (path, value) => {
     const wire = fixtureWire({ [path]: value });
     await expect(
-      new OpenCodeV2Adapter(wire).request('POST', '/session/ses_side/side-question', {
+      ask(new OpenCodeV2Adapter(wire), {
         question: 'Why?',
       })
     ).resolves.toEqual({ text: '**Because** the default was missing.' });
@@ -262,9 +263,7 @@ describe('native V2 side questions', () => {
     { question: 'Why?', model: 'other' },
   ])('rejects invalid or extra input before any wire request', async (body) => {
     const wire = fixtureWire();
-    await expect(
-      new OpenCodeV2Adapter(wire).request('POST', '/session/ses_side/side-question', body)
-    ).rejects.toThrow('Invalid side question');
+    await expect(ask(new OpenCodeV2Adapter(wire), body)).rejects.toThrow('Invalid side question');
     expect(wire).not.toHaveBeenCalled();
   });
 
@@ -285,7 +284,7 @@ describe('native V2 side questions', () => {
   it('fails closed when the canonical session is unavailable', async () => {
     const wire = fixtureWire({ '/api/session/ses_side': null });
     await expect(
-      new OpenCodeV2Adapter(wire).request('POST', '/session/ses_side/side-question', {
+      ask(new OpenCodeV2Adapter(wire), {
         question: 'Why?',
       })
     ).rejects.toThrow('location changed');
@@ -297,7 +296,7 @@ describe('native V2 side questions', () => {
     async (text) => {
       const wire = fixtureWire({ '/api/session/ses_side/generate': { text } });
       await expect(
-        new OpenCodeV2Adapter(wire).request('POST', '/session/ses_side/side-question', {
+        ask(new OpenCodeV2Adapter(wire), {
           question: 'Why?',
         })
       ).rejects.toThrow();
@@ -307,19 +306,13 @@ describe('native V2 side questions', () => {
 
   it('does not retry generation or create a helper session when the endpoint is unavailable', async () => {
     const wire = fixtureWire();
-    wire.mockImplementation(async (_method, path) => {
+    const answer = wire.getMockImplementation()!;
+    wire.mockImplementation(async (method, path, ...rest) => {
       if (path.endsWith('/generate')) throw new Error('404 Unsupported endpoint');
-      return {
-        data:
-          path === '/api/session/ses_side'
-            ? { id: 'ses_side', location: { directory: '/repo' } }
-            : path === '/api/session/active'
-              ? {}
-              : [],
-      };
+      return answer(method, path, ...rest);
     });
     await expect(
-      new OpenCodeV2Adapter(wire).request('POST', '/session/ses_side/side-question', {
+      ask(new OpenCodeV2Adapter(wire), {
         question: 'Why?',
       })
     ).rejects.toThrow('404');
@@ -331,14 +324,9 @@ describe('native V2 side questions', () => {
     const wire = fixtureWire();
     const adapter = new OpenCodeV2Adapter(wire);
     controller.abort(new Error('Dialog closed'));
-    await expect(
-      adapter.request(
-        'POST',
-        '/session/ses_side/side-question',
-        { question: 'Why?' },
-        { signal: controller.signal }
-      )
-    ).rejects.toThrow('Dialog closed');
+    await expect(ask(adapter, { question: 'Why?' }, { signal: controller.signal })).rejects.toThrow(
+      'Dialog closed'
+    );
     expect(wire).not.toHaveBeenCalled();
   });
 });

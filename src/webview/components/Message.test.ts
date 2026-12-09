@@ -13,7 +13,12 @@ import {
   resolveProviderAuthFailure,
   resetProviderConnectionState,
 } from '../lib/provider-connection-state';
-import { setShowModels, setState as setAppState, showModels } from '../lib/state';
+import {
+  resetDefaultAppState,
+  setShowModels,
+  setState as setAppState,
+  showModels,
+} from '../lib/state';
 import {
   Message,
   getAssistantContainerVariant,
@@ -95,12 +100,15 @@ afterEach(() => {
   flushSolid();
   setShowModels(false);
   flushSolid();
-  applyState(storePath('sessions', []));
-  applyState(storePath('allAgents', []));
+  // Tests set messages, session status and the active session directly; reset all of it so each
+  // test starts from defaults regardless of order.
+  resetDefaultAppState();
+  flushSolid();
   resetToolCallExpansionState();
   flushSolid();
   // SAFETY: The fixture provides the unknown fields read by this statement.
   delete window.__sendToExtension;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -386,121 +394,108 @@ function completedToolState(
 }
 
 describe('getAssistantContainerVariant', () => {
-  it('renders intermediate text updates inline when mixed with structured parts', () => {
-    expect(
-      getAssistantContainerVariant({
-        isUser: false,
-        isSubagent: false,
-        hasStructuredAssistantParts: true,
-        layoutParts: [
-          reasoningPart('reason-1', 'Inspecting'),
-          textPart('text-1', 'Fixing it now.'),
-        ],
-        highlightFinalAnswer: false,
-        hasError: false,
-      })
-    ).toBe('plain');
-  });
+  const readTool = (id: string, filePath: string) =>
+    toolPart(id, completedToolState({ filePath }, 'Done', 'Read'));
 
-  it('renders intermediate text-only updates inline by default', () => {
+  it.each([
+    [
+      'renders intermediate text updates inline when mixed with structured parts',
+      true,
+      [reasoningPart('reason-1', 'Inspecting'), textPart('text-1', 'Fixing it now.')],
+      false,
+      'plain',
+    ],
+    [
+      'renders intermediate text-only updates inline by default',
+      false,
+      [textPart('text-1', 'Updating the carousel layout.')],
+      false,
+      'plain',
+    ],
+    [
+      'renders final answers plain when reasoning precedes the final text',
+      true,
+      [reasoningPart('reason-1', 'Inspecting'), textPart('text-1', 'Final answer.')],
+      true,
+      'plain',
+    ],
+    [
+      'renders text-only and planning final answers plain',
+      false,
+      [textPart('text-1', 'Plan summary.')],
+      true,
+      'plain',
+    ],
+    [
+      'renders mixed structured and final text messages plain',
+      true,
+      [
+        reasoningPart('reason-1', 'Inspecting'),
+        textPart('text-1', 'Status update.'),
+        textPart('text-2', 'Final answer.'),
+      ],
+      true,
+      'plain',
+    ],
+    [
+      'renders highlighted text with a visible tool call flat during live updates',
+      true,
+      [
+        textPart('text-1', 'Let me explore the codebase and research in parallel.'),
+        toolPart('tool-1', completedToolState({ prompt: 'Inspect the repo' }, 'Done', 'Explore')),
+      ],
+      true,
+      'plain',
+    ],
+    [
+      'does not wrap highlighted structured-only turns in an assistant card',
+      true,
+      [readTool('tool-1', 'a.ts'), readTool('tool-2', 'b.ts')],
+      true,
+      'plain',
+    ],
+    [
+      'renders a highlighted turn with one non-edit tool bare',
+      true,
+      [readTool('tool-1', 'a.ts')],
+      true,
+      'bare',
+    ],
+    [
+      'keeps a highlighted turn with one file edit plain',
+      true,
+      [
+        {
+          ...toolPart(
+            'tool-1',
+            completedToolState({ filePath: 'a.ts', oldString: 'a', newString: 'b' }, 'Done')
+          ),
+          tool: 'edit',
+        },
+      ],
+      true,
+      'plain',
+    ],
+    ['renders no container for a highlighted turn without layout parts', false, [], true, false],
+  ] satisfies Array<
+    [
+      name: string,
+      structured: boolean,
+      parts: Part[],
+      highlight: boolean,
+      expected: 'bare' | 'plain' | false,
+    ]
+  >)('%s', (_name, structured, parts, highlight, expected) => {
     expect(
       getAssistantContainerVariant({
         isUser: false,
         isSubagent: false,
-        hasStructuredAssistantParts: false,
-        layoutParts: [textPart('text-1', 'Updating the carousel layout.')],
-        highlightFinalAnswer: false,
+        hasStructuredAssistantParts: structured,
+        layoutParts: parts,
+        highlightFinalAnswer: highlight,
         hasError: false,
       })
-    ).toBe('plain');
-  });
-
-  it('renders final answers plain when reasoning precedes the final text', () => {
-    expect(
-      getAssistantContainerVariant({
-        isUser: false,
-        isSubagent: false,
-        hasStructuredAssistantParts: true,
-        layoutParts: [reasoningPart('reason-1', 'Inspecting'), textPart('text-1', 'Final answer.')],
-        highlightFinalAnswer: true,
-        hasError: false,
-      })
-    ).toBe('plain');
-  });
-
-  it('renders planning final answers plain', () => {
-    expect(
-      getAssistantContainerVariant({
-        isUser: false,
-        isSubagent: false,
-        hasStructuredAssistantParts: false,
-        layoutParts: [textPart('text-1', 'Plan summary.')],
-        highlightFinalAnswer: true,
-        hasError: false,
-      })
-    ).toBe('plain');
-  });
-
-  it('renders mixed structured and final text messages plain', () => {
-    expect(
-      getAssistantContainerVariant({
-        isUser: false,
-        isSubagent: false,
-        hasStructuredAssistantParts: true,
-        layoutParts: [
-          reasoningPart('reason-1', 'Inspecting'),
-          textPart('text-1', 'Status update.'),
-          textPart('text-2', 'Final answer.'),
-        ],
-        highlightFinalAnswer: true,
-        hasError: false,
-      })
-    ).toBe('plain');
-  });
-
-  it('renders highlighted text with a visible tool call flat during live updates', () => {
-    expect(
-      getAssistantContainerVariant({
-        isUser: false,
-        isSubagent: false,
-        hasStructuredAssistantParts: true,
-        layoutParts: [
-          textPart('text-1', 'Let me explore the codebase and research in parallel.'),
-          toolPart('tool-1', completedToolState({ prompt: 'Inspect the repo' }, 'Done', 'Explore')),
-        ],
-        highlightFinalAnswer: true,
-        hasError: false,
-      })
-    ).toBe('plain');
-  });
-
-  it('does not wrap highlighted structured-only turns in an assistant card', () => {
-    expect(
-      getAssistantContainerVariant({
-        isUser: false,
-        isSubagent: false,
-        hasStructuredAssistantParts: true,
-        layoutParts: [
-          toolPart('tool-1', completedToolState({ filePath: 'a.ts' }, 'Done', 'Read')),
-          toolPart('tool-2', completedToolState({ filePath: 'b.ts' }, 'Done', 'Read')),
-        ],
-        highlightFinalAnswer: true,
-        hasError: false,
-      })
-    ).toBe('plain');
-  });
-
-  it('renders text-only final answers plain', () => {
-    expect(
-      getAssistantContainerVariant({
-        isUser: false,
-        isSubagent: false,
-        hasStructuredAssistantParts: false,
-        layoutParts: [textPart('text-1', 'Final answer.')],
-        highlightFinalAnswer: true,
-        hasError: false,
-      })
-    ).toBe('plain');
+    ).toBe(expected);
   });
 
   it('renders errored assistant turns plain even without a final answer', () => {
@@ -1521,55 +1516,36 @@ describe('parseUserMessageContent', () => {
     ]);
   });
 
-  it('keeps slash-containing prose as text when whitespace touches the slash', () => {
-    const parsed = parseUserMessageContent([textPart('text-1', 'Use /help')]);
-
-    expect(parsed.messageTexts).toEqual(['Use /help']);
-    expect(parsed.attachments).toEqual([]);
-  });
-
-  it('keeps route-like slash-prefixed prose as text', () => {
-    const parsed = parseUserMessageContent([
-      textPart('text-1', '/service/v2/resources should paginate results.'),
-    ]);
-
-    expect(parsed.messageTexts).toEqual(['/service/v2/resources should paginate results.']);
-    expect(parsed.attachments).toEqual([]);
-  });
-
-  it('keeps standalone extensionless slash-prefixed routes as text', () => {
-    const parsed = parseUserMessageContent([textPart('text-1', '/service/v2/resources')]);
-
-    expect(parsed.messageTexts).toEqual(['/service/v2/resources']);
-    expect(parsed.attachments).toEqual([]);
-  });
-
-  it('keeps test output dividers and source locations as text', () => {
-    const text = [
-      'FAIL src/extension/open-code-process.test.ts > OpenCodeProcess',
-      'src/extension/open-code-process.test.ts:585:58',
-      '--------------------[1/3]--------------------',
-    ].join('\n');
-    const parsed = parseUserMessageContent([textPart('text-1', text)]);
-
-    expect(parsed.messageTexts).toEqual([text]);
-    expect(parsed.attachments).toEqual([]);
-  });
-
-  it('keeps file-like lines in audit output as text', () => {
-    const text = [
-      'NPM audit report results:',
-      '{',
-      '  "@eslint/config-array": {',
-      '    "via": [',
-      '      "minimatch"',
-      '    ],',
-      '    "nodes": [',
-      '      "node_modules/@eslint/config-array"',
-      '    ]',
-      '  }',
-      '}',
-    ].join('\n');
+  it.each([
+    ['slash-containing prose when whitespace touches the slash', 'Use /help'],
+    ['route-like slash-prefixed prose', '/service/v2/resources should paginate results.'],
+    ['standalone extensionless slash-prefixed routes', '/service/v2/resources'],
+    [
+      'test output dividers and source locations',
+      [
+        'FAIL src/extension/open-code-process.test.ts > OpenCodeProcess',
+        'src/extension/open-code-process.test.ts:585:58',
+        '--------------------[1/3]--------------------',
+      ].join('\n'),
+    ],
+    [
+      'file-like lines in audit output',
+      [
+        'NPM audit report results:',
+        '{',
+        '  "@eslint/config-array": {',
+        '    "via": [',
+        '      "minimatch"',
+        '    ],',
+        '    "nodes": [',
+        '      "node_modules/@eslint/config-array"',
+        '    ]',
+        '  }',
+        '}',
+      ].join('\n'),
+    ],
+    ['relative folder lines in mixed text', 'See that\n\nsrc/'],
+  ])('keeps %s as text', (_label, text) => {
     const parsed = parseUserMessageContent([textPart('text-1', text)]);
 
     expect(parsed.messageTexts).toEqual([text]);
@@ -1588,13 +1564,6 @@ describe('parseUserMessageContent', () => {
     );
 
     expect(parsed.messageTexts).toEqual(lines);
-    expect(parsed.attachments).toEqual([]);
-  });
-
-  it('keeps relative folder lines in mixed text', () => {
-    const parsed = parseUserMessageContent([textPart('text-1', 'See that\n\nsrc/')]);
-
-    expect(parsed.messageTexts).toEqual(['See that\n\nsrc/']);
     expect(parsed.attachments).toEqual([]);
   });
 

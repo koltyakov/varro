@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { waitFor } from './wait-for.test-support';
 
 import {
   applySessionMcpsWithDependencies,
@@ -63,7 +64,7 @@ describe('session MCP helpers', () => {
       'session-1'
     );
 
-    await vi.waitFor(() => expect(finishDisconnect).toBeTypeOf('function'));
+    await waitFor(() => expect(finishDisconnect).toBeTypeOf('function'));
     expect(loadMcps).not.toHaveBeenCalled();
 
     finishDisconnect?.();
@@ -256,7 +257,7 @@ describe('session MCP helpers', () => {
     });
 
     const first = operations.syncSessionMcps('session-a');
-    await vi.waitFor(() => expect(connectMcp).toHaveBeenCalledWith('beta'));
+    await waitFor(() => expect(connectMcp).toHaveBeenCalledWith('beta'));
     const second = operations.syncSessionMcps('session-b');
 
     expect(connectMcp).not.toHaveBeenCalledWith('alpha');
@@ -313,7 +314,7 @@ describe('session MCP helpers', () => {
     });
 
     const first = operations.syncSessionMcps('session-a');
-    await vi.waitFor(() => expect(connectMcp).toHaveBeenCalledWith('beta'));
+    await waitFor(() => expect(connectMcp).toHaveBeenCalledWith('beta'));
     const second = operations.syncSessionMcps('session-b');
     resolveFirstConnect?.();
     await Promise.all([first, second]);
@@ -370,7 +371,7 @@ describe('session MCP helpers', () => {
     });
 
     const first = operations.syncSessionMcps('session-a');
-    await vi.waitFor(() => expect(resolveFirstConnect).toBeTypeOf('function'));
+    await waitFor(() => expect(resolveFirstConnect).toBeTypeOf('function'));
     const second = operations.syncSessionMcps('session-b');
     resolveFirstConnect?.();
     await Promise.all([first, second]);

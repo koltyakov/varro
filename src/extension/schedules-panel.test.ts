@@ -1,5 +1,5 @@
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/no-module-mocking, anti-slop/no-unknown-parameters, anti-slop/require-safety-comment-for-type-assertion -- VS Code webview panels are a host boundary; these tests use partial panel and URI fixtures. */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServerStatus } from '../shared/protocol';
 import { SchedulesService, type SchedulesServer } from './schedules-service';
 
@@ -77,6 +77,10 @@ vi.mock('./logger', () => ({ logger: { warn: vi.fn() } }));
 
 import { SchedulesPanel } from './schedules-panel';
 
+// Polls every 5 ms instead of 50 ms; the 1 s timeout is unchanged. Under fake timers each poll
+// also advances the fake clock by 5 ms.
+const waitFor = <T>(callback: () => T | Promise<T>) => vi.waitFor(callback, { interval: 5 });
+
 function setup(status: 'active' | 'paused' = 'active') {
   const server: SchedulesServer = {
     apiVersion: 2,
@@ -130,6 +134,9 @@ describe('SchedulesPanel', () => {
     mocks.showErrorMessage.mockClear();
     mocks.showWarningMessage.mockReset();
   });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   it('opens one tab, loads schedules, and reuses the tab', async () => {
     const { panel, server } = setup();
@@ -143,7 +150,7 @@ describe('SchedulesPanel', () => {
       expect.objectContaining({ enableScripts: true })
     );
     expect(tab.webview.html).toContain('<title>OpenCode Schedules</title>');
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(lastState(tab)?.state?.rows.map((row) => row.id)).toEqual(['aut_1'])
     );
     // Live updates keep the page's displayed order.
@@ -156,14 +163,14 @@ describe('SchedulesPanel', () => {
     expect(tab.webview.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'state', reorder: true })
     );
-    await vi.waitFor(() => expect(server.request).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(server.request).toHaveBeenCalledTimes(2));
   });
 
   it('scopes the tab to the opening folder and refocuses it when a chat reopens it', async () => {
     const { panel } = setup();
     panel.open({ projectPath: '/repo' });
     const tab = mocks.panels[0]!;
-    await vi.waitFor(() => expect(lastState(tab)?.state?.rows).toHaveLength(1));
+    await waitFor(() => expect(lastState(tab)?.state?.rows).toHaveLength(1));
     expect(lastState(tab)?.state).toMatchObject({
       project: { name: 'repo', path: '/repo' },
       rows: [{ id: 'aut_1', inProject: true }],
@@ -182,12 +189,12 @@ describe('SchedulesPanel', () => {
     const { panel, server } = setup();
     panel.open();
     const tab = mocks.panels[0]!;
-    await vi.waitFor(() => expect(lastState(tab)?.state?.rows).toHaveLength(1));
+    await waitFor(() => expect(lastState(tab)?.state?.rows).toHaveLength(1));
 
     tab.webview.receive({ action: 'control', id: 'aut_1', control: 'delete' });
     tab.webview.receive({ action: 'control', id: 'aut_1', control: 'pause' });
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(tab.webview.postMessage).toHaveBeenCalledWith({
         type: 'control-result',
         id: 'aut_1',
@@ -202,13 +209,15 @@ describe('SchedulesPanel', () => {
     const { panel, server } = setup('paused');
     panel.open();
     const tab = mocks.panels[0]!;
-    await vi.waitFor(() => expect(lastState(tab)?.state?.rows).toHaveLength(1));
+    await waitFor(() => expect(lastState(tab)?.state?.rows).toHaveLength(1));
     const deletes = () =>
       vi.mocked(server.request).mock.calls.filter(([method]) => method === 'DELETE');
 
+    // Controlled time lets a delete scheduled after the cancellation show before the check.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     mocks.showWarningMessage.mockResolvedValueOnce(undefined);
     tab.webview.receive({ action: 'delete', id: 'aut_1' });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(tab.webview.postMessage).toHaveBeenCalledWith({
         type: 'control-result',
         id: 'aut_1',
@@ -220,30 +229,37 @@ describe('SchedulesPanel', () => {
       expect.objectContaining({ modal: true }),
       'Delete'
     );
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(deletes()).toHaveLength(0);
 
     mocks.showWarningMessage.mockResolvedValueOnce('Delete');
     tab.webview.receive({ action: 'delete', id: 'aut_1' });
-    await vi.waitFor(() => expect(deletes()).toHaveLength(1));
+    await waitFor(() => expect(deletes()).toHaveLength(1));
     expect(deletes()[0]?.[1]).toBe('/api/experimental/automation/aut_1');
   });
 
   it('refuses to delete an active schedule without asking', async () => {
-    const { panel, server } = setup();
+    const { panel, server, service } = setup();
+    const deleteSchedule = vi.spyOn(service, 'delete');
     panel.open();
     const tab = mocks.panels[0]!;
-    await vi.waitFor(() => expect(lastState(tab)?.state?.rows).toHaveLength(1));
+    await waitFor(() => expect(lastState(tab)?.state?.rows).toHaveLength(1));
 
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     tab.webview.receive({ action: 'delete', id: 'aut_1' });
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(tab.webview.postMessage).toHaveBeenCalledWith({
         type: 'control-result',
         id: 'aut_1',
         error: 'Pause this schedule before deleting it.',
       })
     );
+    // A dialog or delete scheduled after the refusal would show here.
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+    // The service re-checks status only at call time, so the panel must not call it at all.
+    expect(deleteSchedule).not.toHaveBeenCalled();
     expect(vi.mocked(server.request).mock.calls.some(([method]) => method === 'DELETE')).toBe(
       false
     );
@@ -254,15 +270,18 @@ describe('SchedulesPanel', () => {
     panel.open();
     const tab = mocks.panels[0]!;
 
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     tab.webview.receive({ action: 'delete', id: 'missing' });
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(tab.webview.postMessage).toHaveBeenCalledWith({
         type: 'control-result',
         id: 'missing',
         error: 'This schedule no longer exists.',
       })
     );
+    // A dialog scheduled after the refusal would show here.
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(mocks.showWarningMessage).not.toHaveBeenCalled();
   });
 

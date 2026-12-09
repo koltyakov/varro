@@ -2,6 +2,7 @@ import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PermissionRule } from '../../shared/opencode-types';
+import type { DroppedFile } from '../../shared/protocol';
 import {
   assistantMessage,
   captureBridgeHandler,
@@ -16,6 +17,7 @@ import {
   session,
   todoPart,
   userMessage,
+  waitFor,
 } from './useOpenCode.test-support';
 import { deferred } from '../test-fixtures';
 
@@ -28,6 +30,71 @@ function sessionInWorkspace(id: string) {
     ...session(id),
     directory: id === 'session-old' ? '/repo-old' : '/repo-new',
   };
+}
+
+/**
+ * Serves every accepted prompt back from history, as OpenCode does once it persists a send.
+ * An empty post-send history would make the runtime wait out its real 250 + 750 ms sync retries.
+ */
+function serveAcceptedPrompts() {
+  clientMocks.sessionMessages.mockImplementation(async (sessionId: string) =>
+    clientMocks.sessionSendAsync.mock.calls
+      .filter(([id]) => id === sessionId)
+      .map((_call, index) => ({
+        info: { ...userMessage(`user-accepted-${index}`), sessionID: sessionId },
+        parts: [],
+      }))
+  );
+}
+
+/**
+ * Runs a send whose post-send history stays empty, as before OpenCode persists the prompt, and
+ * steps fake time through both delayed history retries (250 ms, then 750 ms more).
+ * Returns the send result and the session IDs of the history reads at each checkpoint.
+ */
+async function sendThroughEmptyHistoryRetries(
+  send: () => Promise<boolean>,
+  onDispatched?: () => void
+) {
+  clientMocks.sessionMessages.mockResolvedValue([]);
+  const readTargets = () => clientMocks.sessionMessages.mock.calls.map(([id]) => String(id));
+  vi.useFakeTimers();
+  try {
+    const sending = send();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(clientMocks.sessionSendAsync).toHaveBeenCalledOnce();
+    onDispatched?.();
+    const atDispatch = readTargets();
+    await vi.advanceTimersByTimeAsync(249);
+    const before250 = readTargets();
+    await vi.advanceTimersByTimeAsync(1);
+    const at250 = readTargets();
+    await vi.advanceTimersByTimeAsync(749);
+    const before1000 = readTargets();
+    await vi.advanceTimersByTimeAsync(1);
+    const at1000 = readTargets();
+    return { result: await sending, atDispatch, before250, at250, before1000, at1000 };
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+/** OpenAI with a vision-capable GPT-4o and a text-only GPT-5. */
+function visionGpt4oAndGpt5Provider() {
+  return provider('openai', {
+    'gpt-4o': {
+      id: 'gpt-4o',
+      name: 'GPT-4o',
+      capabilities: { toolcall: true, vision: true },
+      cost: { input: 0, output: 0 },
+    },
+    'gpt-5': {
+      id: 'gpt-5',
+      name: 'GPT-5',
+      capabilities: { toolcall: true },
+      cost: { input: 0, output: 0 },
+    },
+  });
 }
 
 /** Loads fresh modules with session-1 active and a vision-capable GPT-4o selected. */
@@ -81,18 +148,24 @@ describe('sendMessage', () => {
       flushSolid();
       clientMocks.sessionSendAsync.mockResolvedValue(undefined);
       clientMocks.sessionGet.mockResolvedValue(moved);
-      clientMocks.sessionMessages.mockResolvedValue([]);
-      expect(
-        await hookModule.sendMessage(
+      // History stays empty after the send, so the runtime retries its read twice.
+      const run = await sendThroughEmptyHistoryRetries(() =>
+        hookModule.sendMessage(
           'Continue here',
           target ? { targetSessionId: 'session-1' } : undefined
         )
-      ).toBe(true);
+      );
+      expect(run.result).toBe(true);
       flushSolid();
       expect(clientMocks.sessionSendAsync).toHaveBeenCalledWith('session-1', expect.anything(), {
         directory,
       });
       expect(clientMocks.sessionCreate).not.toHaveBeenCalled();
+      // The delayed retries read the target session, not the session that is on screen.
+      expect(run.before250).toEqual(run.atDispatch);
+      expect(run.at250).toEqual([...run.atDispatch, 'session-1']);
+      expect(run.before1000).toEqual(run.at250);
+      expect(run.at1000).toEqual([...run.at250, 'session-1']);
     }
   );
 
@@ -117,7 +190,7 @@ describe('sendMessage', () => {
       ...moved,
       transfer: { ...moved.transfer, available: true },
     });
-    clientMocks.sessionMessages.mockResolvedValue([]);
+    serveAcceptedPrompts();
     clientMocks.sessionStatus.mockResolvedValue({});
     clientMocks.sessionSendAsync.mockResolvedValue(undefined);
 
@@ -152,7 +225,7 @@ describe('sendMessage', () => {
     flushSolid();
     clientMocks.sessionSendAsync.mockResolvedValue(undefined);
     clientMocks.sessionGet.mockResolvedValue(session());
-    clientMocks.sessionMessages.mockResolvedValue([]);
+    serveAcceptedPrompts();
 
     await hookModule.sendMessage('Implement the change');
     flushSolid();
@@ -325,7 +398,7 @@ describe('sendMessage', () => {
     const onOptimisticPublish = vi.fn();
 
     const sent = hookModule.editMessage('user-1', 'Revised prompt', { onOptimisticPublish });
-    await vi.waitFor(() => expect(clientMocks.sessionSendAsync).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(clientMocks.sessionSendAsync).toHaveBeenCalledTimes(1));
     flushSolid();
 
     expect(onOptimisticPublish).toHaveBeenCalledOnce();
@@ -347,13 +420,23 @@ describe('sendMessage', () => {
     flushSolid();
     clientMocks.sessionSendAsync.mockResolvedValue(undefined);
     clientMocks.sessionGet.mockResolvedValue(session());
-    clientMocks.sessionMessages.mockResolvedValue([]);
 
     expect(stateModule.messageListScrollRequestKey()).toBe(0);
 
-    await hookModule.sendMessage('Review this');
+    let keyAtDispatch: number | undefined;
+    const run = await sendThroughEmptyHistoryRetries(
+      () => hookModule.sendMessage('Review this'),
+      () => {
+        flushSolid();
+        keyAtDispatch = stateModule.messageListScrollRequestKey();
+      }
+    );
     flushSolid();
 
+    expect(run.result).toBe(true);
+    expect(keyAtDispatch).toBe(1);
+    // Both empty-history retries ran, and neither pulled a reader back to the bottom again.
+    expect(run.at1000).toEqual([...run.atDispatch, 'session-1', 'session-1']);
     expect(stateModule.messageListScrollRequestKey()).toBe(1);
   });
 
@@ -369,7 +452,7 @@ describe('sendMessage', () => {
     flushSolid();
     clientMocks.sessionSendAsync.mockResolvedValue(undefined);
     clientMocks.sessionGet.mockResolvedValue(session());
-    clientMocks.sessionMessages.mockResolvedValue([]);
+    serveAcceptedPrompts();
 
     await hookModule.sendMessage('Implement the plan', { agent: 'build' });
     flushSolid();
@@ -445,7 +528,7 @@ describe('sendMessage', () => {
     clientMocks.sessionSendAsync.mockResolvedValue(undefined);
     clientMocks.sessionUpdate.mockResolvedValue({ ...session(), title: 'New Chat' });
     clientMocks.sessionGet.mockResolvedValue(session());
-    clientMocks.sessionMessages.mockResolvedValue([]);
+    serveAcceptedPrompts();
 
     await hookModule.sendMessage('Fix the delayed session title');
     flushSolid();
@@ -473,7 +556,7 @@ describe('sendMessage', () => {
 
     const sending = hookModule.sendMessage('Use the server clock');
     flushSolid();
-    await vi.waitFor(() => expect(clientMocks.sessionSendAsync).toHaveBeenCalled());
+    await waitFor(() => expect(clientMocks.sessionSendAsync).toHaveBeenCalled());
     flushSolid();
 
     const optimisticText = stateModule.state.messages
@@ -682,37 +765,79 @@ describe('sendMessage', () => {
     ]);
   });
 
-  it('sends merged explicit selections as a single document attachment', async () => {
+  it.each([
+    {
+      title: 'sends merged explicit selections as a single document attachment',
+      text: 'Review this',
+      activeFileOpen: false,
+      liveSelection: null,
+      addedRanges: [[{ startLine: 3, endLine: 4 }], [{ startLine: 8, endLine: 10 }]],
+      attachments: ['[Selection from src/a.ts lines 3-4, 8-10]'],
+    },
+    {
+      title: 'includes only unique live-selection lines alongside explicit same-file context',
+      text: 'Review active file',
+      activeFileOpen: true,
+      liveSelection: { startLine: 20, endLine: 24 },
+      addedRanges: [[{ startLine: 3, endLine: 4 }], [{ startLine: 8, endLine: 10 }]],
+      attachments: [
+        '[Selection from src/a.ts lines 20-24]',
+        '[Selection from src/a.ts lines 3-4, 8-10]',
+      ],
+    },
+    {
+      title: 'subtracts overlapping explicit ranges from the live same-file selection payload',
+      text: 'Review overlap',
+      activeFileOpen: true,
+      liveSelection: { startLine: 2, endLine: 12 },
+      addedRanges: [
+        [{ startLine: 1, endLine: 4 }],
+        [{ startLine: 8, endLine: 10 }],
+        [{ startLine: 12, endLine: 20 }],
+      ],
+      attachments: [
+        '[Selection from src/a.ts lines 5-7, 11]',
+        '[Selection from src/a.ts lines 1-4, 8-10, 12-20]',
+      ],
+    },
+    {
+      title:
+        'hides the duplicate active file payload when the file is explicitly added without a live selection',
+      text: 'Review active file',
+      activeFileOpen: true,
+      liveSelection: null,
+      addedRanges: [undefined],
+      attachments: ['[Attached file: src/a.ts]'],
+    },
+  ])('$title', async ({ text, activeFileOpen, liveSelection, addedRanges, attachments }) => {
     const { stateModule, hookModule } = await loadWithVisionGpt4oSelected();
     stateModule.setState(
       storePath('editorContext', {
         workspacePath: '/repo',
-        activeFile: null,
-        selection: null,
+        activeFile: activeFileOpen
+          ? { path: '/repo/src/a.ts', relativePath: 'src/a.ts', language: 'typescript' }
+          : null,
+        selection: liveSelection,
         diagnostics: [],
       })
     );
     flushSolid();
-    stateModule.addContextFile({
-      path: '/repo/src/a.ts',
-      relativePath: 'src/a.ts',
-      type: 'file',
-      lineRanges: [{ startLine: 3, endLine: 4 }],
-    });
-    flushSolid();
-    stateModule.addContextFile({
-      path: '/repo/src/a.ts',
-      relativePath: 'src/a.ts',
-      type: 'file',
-      lineRanges: [{ startLine: 8, endLine: 10 }],
-    });
-    flushSolid();
+    for (const lineRanges of addedRanges) {
+      const contextFile: DroppedFile = {
+        path: '/repo/src/a.ts',
+        relativePath: 'src/a.ts',
+        type: 'file',
+      };
+      if (lineRanges) contextFile.lineRanges = lineRanges;
+      stateModule.addContextFile(contextFile);
+      flushSolid();
+    }
 
     clientMocks.sessionSendAsync.mockResolvedValue(undefined);
     clientMocks.sessionGet.mockResolvedValue(session());
     clientMocks.sessionMessages.mockResolvedValue([]);
 
-    await hookModule.sendMessage('Review this');
+    await hookModule.sendMessage(text);
     flushSolid();
 
     expect(clientMocks.sessionSendAsync).toHaveBeenCalledWith(
@@ -720,150 +845,8 @@ describe('sendMessage', () => {
       {
         messageID: expect.stringMatching(OPEN_CODE_MESSAGE_ID),
         parts: [
-          { type: 'text', text: 'Review this' },
-          { type: 'text', text: '[Selection from src/a.ts lines 3-4, 8-10]' },
-        ],
-        model: { providerID: 'openai', modelID: 'gpt-4o' },
-      },
-      { directory: '/repo' }
-    );
-  });
-
-  it('includes only unique live-selection lines alongside explicit same-file context', async () => {
-    const { stateModule, hookModule } = await loadWithVisionGpt4oSelected();
-    stateModule.setState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: { path: '/repo/src/a.ts', relativePath: 'src/a.ts', language: 'typescript' },
-        selection: { startLine: 20, endLine: 24 },
-        diagnostics: [],
-      })
-    );
-    flushSolid();
-    stateModule.addContextFile({
-      path: '/repo/src/a.ts',
-      relativePath: 'src/a.ts',
-      type: 'file',
-      lineRanges: [{ startLine: 3, endLine: 4 }],
-    });
-    flushSolid();
-    stateModule.addContextFile({
-      path: '/repo/src/a.ts',
-      relativePath: 'src/a.ts',
-      type: 'file',
-      lineRanges: [{ startLine: 8, endLine: 10 }],
-    });
-    flushSolid();
-
-    clientMocks.sessionSendAsync.mockResolvedValue(undefined);
-    clientMocks.sessionGet.mockResolvedValue(session());
-    clientMocks.sessionMessages.mockResolvedValue([]);
-
-    await hookModule.sendMessage('Review active file');
-    flushSolid();
-
-    expect(clientMocks.sessionSendAsync).toHaveBeenCalledWith(
-      'session-1',
-      {
-        messageID: expect.stringMatching(OPEN_CODE_MESSAGE_ID),
-        parts: [
-          { type: 'text', text: 'Review active file' },
-          { type: 'text', text: '[Selection from src/a.ts lines 20-24]' },
-          { type: 'text', text: '[Selection from src/a.ts lines 3-4, 8-10]' },
-        ],
-        model: { providerID: 'openai', modelID: 'gpt-4o' },
-      },
-      { directory: '/repo' }
-    );
-  });
-
-  it('subtracts overlapping explicit ranges from the live same-file selection payload', async () => {
-    const { stateModule, hookModule } = await loadWithVisionGpt4oSelected();
-    stateModule.setState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: { path: '/repo/src/a.ts', relativePath: 'src/a.ts', language: 'typescript' },
-        selection: { startLine: 2, endLine: 12 },
-        diagnostics: [],
-      })
-    );
-    flushSolid();
-    stateModule.addContextFile({
-      path: '/repo/src/a.ts',
-      relativePath: 'src/a.ts',
-      type: 'file',
-      lineRanges: [{ startLine: 1, endLine: 4 }],
-    });
-    flushSolid();
-    stateModule.addContextFile({
-      path: '/repo/src/a.ts',
-      relativePath: 'src/a.ts',
-      type: 'file',
-      lineRanges: [{ startLine: 8, endLine: 10 }],
-    });
-    flushSolid();
-    stateModule.addContextFile({
-      path: '/repo/src/a.ts',
-      relativePath: 'src/a.ts',
-      type: 'file',
-      lineRanges: [{ startLine: 12, endLine: 20 }],
-    });
-    flushSolid();
-
-    clientMocks.sessionSendAsync.mockResolvedValue(undefined);
-    clientMocks.sessionGet.mockResolvedValue(session());
-    clientMocks.sessionMessages.mockResolvedValue([]);
-
-    await hookModule.sendMessage('Review overlap');
-    flushSolid();
-
-    expect(clientMocks.sessionSendAsync).toHaveBeenCalledWith(
-      'session-1',
-      {
-        messageID: expect.stringMatching(OPEN_CODE_MESSAGE_ID),
-        parts: [
-          { type: 'text', text: 'Review overlap' },
-          { type: 'text', text: '[Selection from src/a.ts lines 5-7, 11]' },
-          { type: 'text', text: '[Selection from src/a.ts lines 1-4, 8-10, 12-20]' },
-        ],
-        model: { providerID: 'openai', modelID: 'gpt-4o' },
-      },
-      { directory: '/repo' }
-    );
-  });
-
-  it('hides the duplicate active file payload when the file is explicitly added without a live selection', async () => {
-    const { stateModule, hookModule } = await loadWithVisionGpt4oSelected();
-    stateModule.setState(
-      storePath('editorContext', {
-        workspacePath: '/repo',
-        activeFile: { path: '/repo/src/a.ts', relativePath: 'src/a.ts', language: 'typescript' },
-        selection: null,
-        diagnostics: [],
-      })
-    );
-    flushSolid();
-    stateModule.addContextFile({
-      path: '/repo/src/a.ts',
-      relativePath: 'src/a.ts',
-      type: 'file',
-    });
-    flushSolid();
-
-    clientMocks.sessionSendAsync.mockResolvedValue(undefined);
-    clientMocks.sessionGet.mockResolvedValue(session());
-    clientMocks.sessionMessages.mockResolvedValue([]);
-
-    await hookModule.sendMessage('Review active file');
-    flushSolid();
-
-    expect(clientMocks.sessionSendAsync).toHaveBeenCalledWith(
-      'session-1',
-      {
-        messageID: expect.stringMatching(OPEN_CODE_MESSAGE_ID),
-        parts: [
-          { type: 'text', text: 'Review active file' },
-          { type: 'text', text: '[Attached file: src/a.ts]' },
+          { type: 'text', text },
+          ...attachments.map((attachment) => ({ type: 'text', text: attachment })),
         ],
         model: { providerID: 'openai', modelID: 'gpt-4o' },
       },
@@ -925,24 +908,7 @@ describe('sendMessage', () => {
     const { stateModule, hookModule } = await loadModules();
     flushSolid();
 
-    stateModule.setState(
-      storePath('providers', [
-        provider('openai', {
-          'gpt-4o': {
-            id: 'gpt-4o',
-            name: 'GPT-4o',
-            capabilities: { toolcall: true, vision: true },
-            cost: { input: 0, output: 0 },
-          },
-          'gpt-5': {
-            id: 'gpt-5',
-            name: 'GPT-5',
-            capabilities: { toolcall: true },
-            cost: { input: 0, output: 0 },
-          },
-        }),
-      ])
-    );
+    stateModule.setState(storePath('providers', [visionGpt4oAndGpt5Provider()]));
     flushSolid();
     stateModule.setState(storePath('providerDefaults', { openai: 'gpt-4o' }));
     flushSolid();
@@ -1046,7 +1012,7 @@ describe('sendMessage', () => {
     clientMocks.sessionCreate.mockResolvedValue(session('session-2'));
     clientMocks.sessionSendAsync.mockResolvedValue(undefined);
     clientMocks.sessionGet.mockResolvedValue(session('session-2'));
-    clientMocks.sessionMessages.mockResolvedValue([]);
+    serveAcceptedPrompts();
 
     await hookModule.sendMessage('Make a plan');
     flushSolid();
@@ -1181,14 +1147,14 @@ describe('sendMessage', () => {
     }));
     // SAFETY: The fixture provides the string fields read by this statement.
     clientMocks.sessionGet.mockImplementation(async (id) => session(id as string));
-    clientMocks.sessionMessages.mockResolvedValue([]);
+    serveAcceptedPrompts();
     clientMocks.sessionStatus.mockResolvedValue({});
     stateModule.setState(storePath('sessionMessageCounts', { 'session-created': 1 }));
     flushSolid();
 
     const pendingSend = hookModule.sendMessage('Captured draft');
     flushSolid();
-    await vi.waitFor(() => expect(clientMocks.sessionCreate).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(clientMocks.sessionCreate).toHaveBeenCalledTimes(1));
     flushSolid();
 
     stateModule.setState(storePath('sessions', [session('session-selected')]));
@@ -1281,7 +1247,7 @@ describe('sendMessage', () => {
 
       const oldSend = hookModule.sendMessage('old workspace draft');
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.sessionCreate).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(clientMocks.sessionCreate).toHaveBeenCalledTimes(1));
       flushSolid();
 
       bridge.send({
@@ -1320,24 +1286,7 @@ describe('sendMessage', () => {
     const { stateModule, hookModule } = await loadModules();
     flushSolid();
 
-    stateModule.setState(
-      storePath('providers', [
-        provider('openai', {
-          'gpt-4o': {
-            id: 'gpt-4o',
-            name: 'GPT-4o',
-            capabilities: { toolcall: true, vision: true },
-            cost: { input: 0, output: 0 },
-          },
-          'gpt-5': {
-            id: 'gpt-5',
-            name: 'GPT-5',
-            capabilities: { toolcall: true },
-            cost: { input: 0, output: 0 },
-          },
-        }),
-      ])
-    );
+    stateModule.setState(storePath('providers', [visionGpt4oAndGpt5Provider()]));
     flushSolid();
     stateModule.setState(storePath('providerDefaults', { openai: 'gpt-4o' }));
     flushSolid();
@@ -1377,24 +1326,7 @@ describe('sendMessage', () => {
     const { stateModule, hookModule } = await loadModules();
     flushSolid();
 
-    stateModule.setState(
-      storePath('providers', [
-        provider('openai', {
-          'gpt-4o': {
-            id: 'gpt-4o',
-            name: 'GPT-4o',
-            capabilities: { toolcall: true, vision: true },
-            cost: { input: 0, output: 0 },
-          },
-          'gpt-5': {
-            id: 'gpt-5',
-            name: 'GPT-5',
-            capabilities: { toolcall: true },
-            cost: { input: 0, output: 0 },
-          },
-        }),
-      ])
-    );
+    stateModule.setState(storePath('providers', [visionGpt4oAndGpt5Provider()]));
     flushSolid();
     stateModule.setState(storePath('providerDefaults', { openai: 'gpt-4o' }));
     flushSolid();
@@ -1516,27 +1448,6 @@ describe('sendMessage', () => {
     expect(expansionStateModule.getToolCallExpanded(expansionKey)).toBe(false);
   });
 
-  it('restores todos from parallel tool calls when selecting a session', async () => {
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-
-    clientMocks.sessionGet.mockResolvedValue(session('session-1'));
-    clientMocks.sessionMessages.mockResolvedValue([
-      { info: userMessage('user-1'), parts: [] },
-      {
-        info: assistantMessage('assistant-1', 'user-1'),
-        parts: [],
-      },
-    ]);
-    clientMocks.sessionStatus.mockResolvedValue({});
-    clientMocks.questionList.mockResolvedValue([]);
-
-    await hookModule.selectSession('session-1');
-    flushSolid();
-
-    expect(stateModule.state.todos).toBeDefined();
-  });
-
   it('requests opening attention sessions when the extension sends that command', async () => {
     const bridge = captureBridgeHandler();
 
@@ -1595,7 +1506,7 @@ describe('sendMessage', () => {
 
     clientMocks.sessionSendAsync.mockResolvedValue(undefined);
     clientMocks.sessionGet.mockResolvedValue(session());
-    clientMocks.sessionMessages.mockResolvedValue([]);
+    serveAcceptedPrompts();
 
     await hookModule.implementPlan('Implement the approved plan.');
     flushSolid();

@@ -30,6 +30,11 @@ vi.mock('vscode', () => vscodeMock);
 
 import { ErrorHub } from './error-hub';
 
+/** The awaited step settles within a few ticks, so poll tightly instead of idling for 50 ms. */
+function waitFor(check: () => void | Promise<void>) {
+  return vi.waitFor(check, { interval: 1 });
+}
+
 describe('ErrorHub', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -122,7 +127,7 @@ describe('ErrorHub', () => {
       ],
     });
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(loggerMock.error).toHaveBeenCalledWith('ErrorHub action "Retry" failed: async boom');
       expect(loggerMock.error).toHaveBeenCalledWith('ErrorHub action "Retry" threw: sync boom');
     });
@@ -144,7 +149,7 @@ describe('ErrorHub', () => {
     vscodeMock.window.showErrorMessage.mockResolvedValueOnce('Install instructions');
     hub.reportCliMissing('CLI not found');
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(vscodeMock.Uri.parse).toHaveBeenCalledWith('https://opencode.ai/v2/docs/');
       expect(vscodeMock.env.openExternal).toHaveBeenCalledWith({
         value: 'https://opencode.ai/v2/docs/',
@@ -155,7 +160,7 @@ describe('ErrorHub', () => {
     vscodeMock.window.showErrorMessage.mockResolvedValueOnce('Show logs');
     hub.reportCliMissing('CLI not found');
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(loggerMock.show).toHaveBeenCalled();
     });
   });

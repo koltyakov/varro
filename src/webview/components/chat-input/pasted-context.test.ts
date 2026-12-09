@@ -101,6 +101,31 @@ describe('getPastedContextFiles', () => {
   it('ignores plain text', () => {
     expect(getPastedContextFiles('nothing to see here', '/repo')).toEqual([]);
   });
+
+  it.each([
+    {
+      reference: '/repo/src/foo.ts',
+      workspace: '/repo',
+      expected: { path: '/repo/src/foo.ts', relativePath: 'src/foo.ts' },
+    },
+    {
+      reference: '/elsewhere/foo.ts',
+      workspace: '/repo',
+      expected: { path: '/elsewhere/foo.ts', relativePath: '/elsewhere/foo.ts' },
+    },
+    {
+      reference: 'src/foo.ts',
+      workspace: null,
+      expected: { path: 'src/foo.ts', relativePath: 'src/foo.ts' },
+    },
+  ])(
+    'resolves active file $reference against workspace $workspace',
+    ({ reference, workspace, expected }) => {
+      expect(getPastedContextFiles(`[Active file: ${reference}]`, workspace)).toEqual([
+        { ...expected, type: 'file' },
+      ]);
+    }
+  );
 });
 
 describe('resolvePastedMentionContextFiles', () => {
@@ -142,6 +167,19 @@ describe('resolvePastedMentionContextFiles', () => {
     expect(result.files).toEqual([
       { path: '/repo/README.md', relativePath: 'README.md', type: 'file' },
     ]);
+  });
+
+  it('does not attach a directory mention that resolves to a file and skips non-path mentions', async () => {
+    resolveWorkspacePath.mockResolvedValue({
+      path: '/repo/src',
+      relativePath: 'src',
+      type: 'file',
+    });
+
+    const result = await resolvePastedMentionContextFiles('@src/ @. @../ @notes');
+
+    expect(result).toEqual({ mentionCount: 1, resolvedCount: 0, files: [] });
+    expect(resolveWorkspacePath).toHaveBeenCalledExactlyOnceWith('src');
   });
 
   it('does not reject when every lookup fails', async () => {

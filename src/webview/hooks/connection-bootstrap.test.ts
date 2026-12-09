@@ -13,6 +13,7 @@ import {
   shouldContinueInterruptedSession,
 } from './connection-bootstrap';
 import { deferred } from '../test-fixtures';
+import { waitFor } from './wait-for.test-support';
 
 const HEALTHY_RESPONSE = { healthy: true, version: '1.0.0' } as const;
 
@@ -21,9 +22,9 @@ afterEach(() => vi.useRealTimers());
 function startupDeps() {
   return {
     health: vi.fn(async (): Promise<HealthResponse> => HEALTHY_RESPONSE),
-    loadInitialData: vi.fn(async () => {}),
+    loadInitialData: vi.fn(async (): Promise<void | boolean> => {}),
     loadBackgroundData: vi.fn(async () => {}),
-    hydrateSessionStatuses: vi.fn(async () => {}),
+    hydrateSessionStatuses: vi.fn(async (): Promise<void | boolean> => {}),
     getActiveSessionId: () => null,
     getPersistedActiveSessionId: () => null,
     getSessionCount: () => 0,
@@ -87,12 +88,46 @@ describe('startup readiness and recovery', () => {
     expect(deps.setInitialized).toHaveBeenCalledWith(true);
   });
 
+  it.each([
+    ['essential', 'loadInitialData', 'Essential startup snapshots are unavailable'],
+    ['status', 'hydrateSessionStatuses', 'Session status snapshot is unavailable'],
+  ] as const)(
+    'keeps the chat behind the loader when required %s snapshots are unavailable',
+    async (_label, loader, reason) => {
+      const deps = startupDeps();
+      deps[loader].mockResolvedValue(false);
+
+      await initConnectionWithDependencies(deps, currentGeneration);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(deps.setInitialized.mock.calls).toEqual([[false]]);
+      expect(deps.setError).toHaveBeenCalledWith(`Failed to load OpenCode startup data: ${reason}`);
+      expect(deps.recoverInterruptedSessions).not.toHaveBeenCalled();
+      expect(deps.loadBackgroundData).not.toHaveBeenCalled();
+    }
+  );
+
+  it('skips optional background data when startup is superseded after readiness', async () => {
+    let current = true;
+    const deps = startupDeps();
+    // A workspace change lands right after readiness, before background loading starts.
+    deps.setInitialized.mockImplementation(() => {
+      current = false;
+    });
+
+    await initConnectionWithDependencies(deps, { next: () => 1, isCurrent: () => current });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(deps.setInitialized.mock.calls).toEqual([[true]]);
+    expect(deps.loadBackgroundData).not.toHaveBeenCalled();
+  });
+
   it('logs optional failures without undoing successful initialization', async () => {
     const deps = startupDeps();
     const cause = new Error('MCP unavailable');
     deps.loadBackgroundData.mockRejectedValue(cause);
     await initConnectionWithDependencies(deps, currentGeneration);
-    await vi.waitFor(() => expect(deps.logError).toHaveBeenCalled());
+    await waitFor(() => expect(deps.logError).toHaveBeenCalled());
     expect(deps.setInitialized.mock.calls).toEqual([[true]]);
     expect(deps.setError).not.toHaveBeenCalled();
     expect(deps.logError).toHaveBeenCalledWith('startupBackgroundData', cause);
@@ -122,7 +157,9 @@ describe('startup readiness and recovery', () => {
     expect(deps.health).toHaveBeenCalledTimes(3);
     expect(deps.loadInitialData).not.toHaveBeenCalled();
     expect(deps.setInitialized.mock.calls).toEqual([[false]]);
-    expect(deps.setError).toHaveBeenCalledOnce();
+    expect(deps.setError.mock.calls).toEqual([
+      ['Failed to connect to OpenCode server: OpenCode server is not healthy'],
+    ]);
   });
 
   it.each([
@@ -445,7 +482,7 @@ describe('connection-bootstrap helpers', () => {
 
     operations.queueInterruptedSessionRecovery(2, ['session-1']);
 
-    await vi.waitFor(() => expect(sendAsync).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(sendAsync).toHaveBeenCalledTimes(1));
     expect(acknowledgeInterruptedSessionRecovery).toHaveBeenCalledWith(2, ['session-1']);
   });
 
@@ -578,31 +615,53 @@ describe('connection-bootstrap helpers', () => {
     expect(setShowSessionPicker).toHaveBeenCalledWith(false);
   });
 
-  it('restores the only primary session after a long absence', async () => {
-    const setShowSessionPicker = vi.fn();
-    const selectSession = vi.fn(async () => {});
+  it.each([
+    {
+      title: 'the only primary session',
+      sessionCount: 1,
+      onlyPrimarySessionId: 'session-1',
+      absenceMs: 10 * 60 * 1000,
+    },
+    {
+      title: 'the saved session when child sessions exist',
+      sessionCount: 2,
+      onlyPrimarySessionId: 'session-1',
+      absenceMs: 30 * 24 * 60 * 60 * 1000,
+    },
+    {
+      title: 'the saved session when multiple primary sessions exist',
+      sessionCount: 2,
+      onlyPrimarySessionId: null,
+      absenceMs: 30 * 24 * 60 * 60 * 1000,
+    },
+  ])(
+    'restores $title after a long absence',
+    async ({ sessionCount, onlyPrimarySessionId, absenceMs }) => {
+      const setShowSessionPicker = vi.fn();
+      const selectSession = vi.fn(async () => {});
 
-    await initConnectionWithDependencies(
-      initDeps({
-        getPersistedActiveSessionId: () => 'session-1',
-        getPersistedLastOpenedView: () => ({
-          type: 'session',
-          sessionId: 'session-1',
-          timestamp: 1_000_000,
+      await initConnectionWithDependencies(
+        initDeps({
+          getPersistedActiveSessionId: () => 'session-1',
+          getPersistedLastOpenedView: () => ({
+            type: 'session',
+            sessionId: 'session-1',
+            timestamp: 1_000_000,
+          }),
+          getSessionCount: () => sessionCount,
+          getOnlyPrimarySessionId: () => onlyPrimarySessionId,
+          hasSession: () => true,
+          selectSession,
+          setShowSessionPicker,
+          now: () => 1_000_000 + absenceMs,
         }),
-        getSessionCount: () => 1,
-        getOnlyPrimarySessionId: () => 'session-1',
-        hasSession: () => true,
-        selectSession,
-        setShowSessionPicker,
-        now: () => 1_000_000 + 10 * 60 * 1000,
-      }),
-      currentGeneration
-    );
+        currentGeneration
+      );
 
-    expect(setShowSessionPicker).toHaveBeenCalledWith(false);
-    expect(selectSession).toHaveBeenCalledWith('session-1');
-  });
+      expect(setShowSessionPicker).toHaveBeenCalledWith(false);
+      expect(selectSession).toHaveBeenCalledWith('session-1');
+    }
+  );
 
   it('opens the session picker when a persisted directory-scoped session cannot activate', async () => {
     const setShowSessionPicker = vi.fn();
@@ -816,96 +875,39 @@ describe('connection-bootstrap helpers', () => {
     }
   );
 
-  it('restores the saved session after a long absence when child sessions exist', async () => {
-    const setShowSessionPicker = vi.fn();
-    const selectSession = vi.fn(async () => {});
+  it.each([
+    {
+      title: 'alongside the only primary session',
+      persistedActiveSessionId: 'session-1',
+    },
+    {
+      // The old active ID is stored separately from the saved view; without a saved view it
+      // must not reopen that session.
+      title: 'even if another session was active previously',
+      persistedActiveSessionId: 'other-session',
+    },
+  ])(
+    'opens the sessions list when child sessions exist $title',
+    async ({ persistedActiveSessionId }) => {
+      const setShowSessionPicker = vi.fn();
+      const selectSession = vi.fn(async () => {});
 
-    await initConnectionWithDependencies(
-      initDeps({
-        getPersistedActiveSessionId: () => 'session-1',
-        getPersistedLastOpenedView: () => ({
-          type: 'session',
-          sessionId: 'session-1',
-          timestamp: 1_000_000,
+      await initConnectionWithDependencies(
+        initDeps({
+          getPersistedActiveSessionId: () => persistedActiveSessionId,
+          getSessionCount: () => 2,
+          getOnlyPrimarySessionId: () => 'session-1',
+          selectSession,
+          hasSession: () => true,
+          setShowSessionPicker,
         }),
-        getSessionCount: () => 2,
-        getOnlyPrimarySessionId: () => 'session-1',
-        hasSession: () => true,
-        selectSession,
-        setShowSessionPicker,
-        now: () => 1_000_000 + 30 * 24 * 60 * 60 * 1000,
-      }),
-      currentGeneration
-    );
+        currentGeneration
+      );
 
-    expect(setShowSessionPicker).toHaveBeenCalledWith(false);
-    expect(selectSession).toHaveBeenCalledWith('session-1');
-  });
-
-  it('opens the sessions list when child sessions exist alongside the only primary session', async () => {
-    const setShowSessionPicker = vi.fn();
-    const selectSession = vi.fn(async () => {});
-
-    await initConnectionWithDependencies(
-      initDeps({
-        getPersistedActiveSessionId: () => 'session-1',
-        getSessionCount: () => 2,
-        getOnlyPrimarySessionId: () => 'session-1',
-        selectSession,
-        hasSession: () => true,
-        setShowSessionPicker,
-      }),
-      currentGeneration
-    );
-
-    expect(setShowSessionPicker).toHaveBeenCalledWith(true);
-    expect(selectSession).not.toHaveBeenCalled();
-  });
-
-  it('opens the sessions list when child sessions exist even if another session was active previously', async () => {
-    const setShowSessionPicker = vi.fn();
-    const selectSession = vi.fn(async () => {});
-
-    await initConnectionWithDependencies(
-      initDeps({
-        getPersistedActiveSessionId: () => 'other-session',
-        getSessionCount: () => 2,
-        getOnlyPrimarySessionId: () => 'session-1',
-        selectSession,
-        hasSession: () => true,
-        setShowSessionPicker,
-      }),
-      currentGeneration
-    );
-
-    expect(setShowSessionPicker).toHaveBeenCalledWith(true);
-    expect(selectSession).not.toHaveBeenCalled();
-  });
-
-  it('restores the saved session after a long absence when multiple primary sessions exist', async () => {
-    const setShowSessionPicker = vi.fn();
-    const selectSession = vi.fn(async () => {});
-
-    await initConnectionWithDependencies(
-      initDeps({
-        getPersistedActiveSessionId: () => 'session-1',
-        getPersistedLastOpenedView: () => ({
-          type: 'session',
-          sessionId: 'session-1',
-          timestamp: 1_000_000,
-        }),
-        getSessionCount: () => 2,
-        hasSession: () => true,
-        selectSession,
-        setShowSessionPicker,
-        now: () => 1_000_000 + 30 * 24 * 60 * 60 * 1000,
-      }),
-      currentGeneration
-    );
-
-    expect(setShowSessionPicker).toHaveBeenCalledWith(false);
-    expect(selectSession).toHaveBeenCalledWith('session-1');
-  });
+      expect(setShowSessionPicker).toHaveBeenCalledWith(true);
+      expect(selectSession).not.toHaveBeenCalled();
+    }
+  );
 
   it('does not change the current view when a session is already active', async () => {
     const setShowSessionPicker = vi.fn();
@@ -944,28 +946,6 @@ describe('connection-bootstrap helpers', () => {
 
     expect(setInitialized).toHaveBeenCalledWith(false);
     expect(setError).toHaveBeenCalledWith('Failed to connect to OpenCode server: offline');
-  });
-
-  it('does not load startup data until the server reports healthy', async () => {
-    const loadInitialData = vi.fn(async () => {});
-    const setInitialized = vi.fn();
-    const setError = vi.fn();
-
-    await initConnectionWithDependencies(
-      initDeps({
-        health: async () => ({ healthy: false, version: '1.0.0' }),
-        loadInitialData,
-        setInitialized,
-        setError,
-      }),
-      currentGeneration
-    );
-
-    expect(loadInitialData).not.toHaveBeenCalled();
-    expect(setInitialized).toHaveBeenCalledWith(false);
-    expect(setError).toHaveBeenCalledWith(
-      'Failed to connect to OpenCode server: OpenCode server is not healthy'
-    );
   });
 
   it('ignores errors from a stale connection generation', async () => {
@@ -1113,7 +1093,7 @@ describe('connection-bootstrap helpers', () => {
     };
 
     const stoppedInitialization = initConnectionWithDependencies(deps, generationRef);
-    await vi.waitFor(() => expect(loadInitialData).toHaveBeenCalledOnce());
+    await waitFor(() => expect(loadInitialData).toHaveBeenCalledOnce());
     generation += 1;
     const restartedInitialization = initConnectionWithDependencies(deps, generationRef);
     await restartedInitialization;

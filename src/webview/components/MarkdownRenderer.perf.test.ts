@@ -402,7 +402,9 @@ describe('MarkdownRenderer performance regressions', () => {
   });
 
   it('enforces one total byte budget across finalized markdown caches', () => {
-    for (let index = 0; index < 40; index += 1) {
+    // Each entry holds about 168 KB of source and HTML, so 16 of them exceed the 2 MiB budget.
+    const count = 16;
+    for (let index = 0; index < count; index += 1) {
       __parseMarkdownForTests(`Final ${index}\n\n${'cache payload '.repeat(6_000)}`, {
         cacheByContent: true,
       });
@@ -410,6 +412,7 @@ describe('MarkdownRenderer performance regressions', () => {
 
     const stats = getMarkdownCacheStatsForTests();
     expect(stats.entries).toBeGreaterThan(0);
+    expect(stats.entries).toBeLessThan(count);
     expect(stats.bytes).toBeLessThanOrEqual(stats.byteBudget);
   });
 });

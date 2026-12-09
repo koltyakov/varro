@@ -4,6 +4,8 @@ import type { onMessage } from '../lib/bridge';
 import type { Agent, Message, Part, Provider, Session } from '../types';
 import { fixture } from '../test-fixtures';
 
+export { waitFor } from './wait-for.test-support';
+
 type BridgeHandler = Parameters<typeof onMessage>[0];
 type ServerEventHandler = (data: { properties?: unknown }) => void;
 type ServerEventsOn = (event: string, handler: ServerEventHandler) => () => void;

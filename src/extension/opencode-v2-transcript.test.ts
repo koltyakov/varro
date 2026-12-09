@@ -11,6 +11,28 @@ import { nativePdfFixture } from '../shared/native-pdf.test-support';
 
 vi.mock('./logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
+/**
+ * Serves `history` (oldest first) to page reads and, unless `servesDirectReads` is false, its last
+ * record to direct reads. A fixture that never answered direct reads makes them throw.
+ */
+const historyAdapter = (history: SessionMessageInfo[], servesDirectReads = true) =>
+  new OpenCodeV2Adapter(async (_method, path) => {
+    if (path.includes('/message/') && !servesDirectReads)
+      throw new Error(`Unexpected request: ${path}`);
+    return {
+      data: path.endsWith('/inbox')
+        ? []
+        : path.includes('/message/')
+          ? history.at(-1)
+          : history.toReversed(),
+      cursor: {},
+    };
+  });
+const readHistory = (adapter: OpenCodeV2Adapter) =>
+  adapter.request('GET', '/session/ses_one/message', undefined);
+const readGenerated = (adapter: OpenCodeV2Adapter) =>
+  adapter.request('GET', '/session/ses_one/message/msg_generated', undefined);
+
 describe('V2 PDF transcript restoration', () => {
   it('keeps media order, MIME, filename, bytes and part identity on repeated projection', () => {
     const pdf = nativePdfFixture();
@@ -109,7 +131,7 @@ describe('V2 transcript deletion', () => {
         }
       );
       const adapter = new OpenCodeV2Adapter(wire);
-      expect(await adapter.request('GET', '/session/ses_one/message', undefined)).toMatchObject([
+      expect(await readHistory(adapter)).toMatchObject([
         { info: { id: user.id } },
         { info: { id: assistant.id } },
       ]);
@@ -229,14 +251,7 @@ describe('V2 generated transcript records', () => {
           : []),
         failure,
       ];
-      const adapter = new OpenCodeV2Adapter(async (_method, path) => ({
-        data: path.endsWith('/inbox')
-          ? []
-          : path.includes('/message/')
-            ? failure
-            : records.toReversed(),
-        cursor: {},
-      }));
+      const adapter = historyAdapter(records);
       const expected = {
         info: {
           id: base.id,
@@ -248,15 +263,13 @@ describe('V2 generated transcript records', () => {
         },
         parts: [],
       };
-      const history = await adapter.request('GET', '/session/ses_one/message', undefined);
+      const history = await readHistory(adapter);
       expect(history).toHaveLength(records.length);
       expect(history).toMatchObject([
         ...records.slice(0, -1).map((record) => ({ info: { id: record.id } })),
         expected,
       ]);
-      expect(
-        await adapter.request('GET', '/session/ses_one/message/msg_generated', undefined)
-      ).toMatchObject(expected);
+      expect(await readGenerated(adapter)).toMatchObject(expected);
       expect(
         projectV2Message(failure, 'ses_one', '', 'msg_user', {
           error: { type: 'unknown', message: 'Stale live error' },
@@ -286,14 +299,6 @@ describe('V2 generated transcript records', () => {
       },
       { ...base, type: 'idle', outcome: 'interrupted' },
     ];
-    const wire = vi.fn(async (_method: string, path: string) => ({
-      data: path.endsWith('/inbox')
-        ? []
-        : path.includes('/message/')
-          ? records.at(-1)
-          : records.toReversed(),
-      cursor: {},
-    }));
     const expected = {
       info: {
         id: base.id,
@@ -306,12 +311,12 @@ describe('V2 generated transcript records', () => {
       parts: [],
     };
     for (let reload = 0; reload < 2; reload++) {
-      const adapter = new OpenCodeV2Adapter(wire);
+      const adapter = historyAdapter(records);
       adapter.observe('session.model.selected', {
         sessionID: 'ses_one',
         model: { providerID: 'openai', id: 'model', variant: 'high' },
       });
-      const history = await adapter.request('GET', '/session/ses_one/message', undefined);
+      const history = await readHistory(adapter);
       expect(history).toMatchObject([
         { info: { id: 'msg_user' } },
         { info: { id: 'msg_answer', error: undefined } },
@@ -319,33 +324,29 @@ describe('V2 generated transcript records', () => {
         expected,
       ]);
       expect(history).toHaveLength(4);
-      expect(
-        await adapter.request('GET', '/session/ses_one/message/msg_generated', undefined)
-      ).toMatchObject(expected);
+      expect(await readGenerated(adapter)).toMatchObject(expected);
     }
   });
 
   it('does not hide a later interruption behind an earlier assistant failure', async () => {
-    const adapter = new OpenCodeV2Adapter(async (_method, path) => ({
-      data: path.endsWith('/inbox')
-        ? []
-        : [
-            { ...base, type: 'idle', outcome: 'interrupted' },
-            {
-              id: 'msg_attempt',
-              type: 'assistant',
-              agent: 'build',
-              model: { providerID: 'openai', id: 'model' },
-              content: [],
-              finish: 'error',
-              error: { type: 'provider.transport', message: 'Connection lost' },
-              time: { created: 2, completed: 3 },
-            },
-            { id: 'msg_user', type: 'user', text: 'Run tests', time: { created: 1 } },
-          ],
-      cursor: {},
-    }));
-    expect(await adapter.request('GET', '/session/ses_one/message', undefined)).toMatchObject([
+    const adapter = historyAdapter(
+      [
+        { id: 'msg_user', type: 'user', text: 'Run tests', time: { created: 1 } },
+        {
+          id: 'msg_attempt',
+          type: 'assistant',
+          agent: 'build',
+          model: { providerID: 'openai', id: 'model' },
+          content: [],
+          finish: 'error',
+          error: { type: 'provider.transport', message: 'Connection lost' },
+          time: { created: 2, completed: 3 },
+        },
+        { ...base, type: 'idle', outcome: 'interrupted' },
+      ],
+      false
+    );
+    expect(await readHistory(adapter)).toMatchObject([
       { info: { id: 'msg_user' } },
       { info: { id: 'msg_attempt' } },
       { info: { id: base.id, error: { name: 'MessageAbortedError' } } },
@@ -368,10 +369,7 @@ describe('V2 generated transcript records', () => {
         error: { type: 'provider.transport', message: 'WebSocket closed with code 1006' },
       },
     };
-    const adapter = new OpenCodeV2Adapter(async (_method, path) => ({
-      data: path.endsWith('/inbox') ? [] : path.includes('/message/') ? record : [record],
-      cursor: {},
-    }));
+    const adapter = historyAdapter([record]);
     const expected = {
       info: {
         retry: { attempt: 2, at: 22 },
@@ -381,12 +379,8 @@ describe('V2 generated transcript records', () => {
         },
       },
     };
-    expect(await adapter.request('GET', '/session/ses_one/message', undefined)).toMatchObject([
-      expected,
-    ]);
-    expect(
-      await adapter.request('GET', '/session/ses_one/message/msg_generated', undefined)
-    ).toMatchObject(expected);
+    expect(await readHistory(adapter)).toMatchObject([expected]);
+    expect(await readGenerated(adapter)).toMatchObject(expected);
   });
 
   it.each(['running', 'completed', 'failed'] as const)(
@@ -408,18 +402,13 @@ describe('V2 generated transcript records', () => {
               reason: 'auto',
               summary: '## Objective\n\nGenerated instructions',
             };
-      const adapter = new OpenCodeV2Adapter(async (_method, path) => ({
-        data: path.endsWith('/inbox') ? [] : [record],
-        cursor: {},
-      }));
+      const adapter = historyAdapter([record], false);
       const projected = projectV2Message(record, 'ses_one');
       expect(projected.parts).toEqual([
         expect.objectContaining({ type: 'compaction', auto: true, status }),
       ]);
       if (status === 'failed') expect(projected.parts[0]?.error).toBe('Summary failed');
-      expect(await adapter.request('GET', '/session/ses_one/message', undefined)).toEqual([
-        projected,
-      ]);
+      expect(await readHistory(adapter)).toEqual([projected]);
       expect(
         await new OpenCodeV2Adapter(async () => ({ data: record })).request(
           'GET',
@@ -538,9 +527,7 @@ describe('V2 generated transcript records', () => {
     const adapter = new OpenCodeV2Adapter(async () => ({
       data: { ...base, type, text: 'Internal instructions' },
     }));
-    expect(
-      await adapter.request('GET', '/session/ses_one/message/msg_generated', undefined)
-    ).toMatchObject({ parts: [] });
+    expect(await readGenerated(adapter)).toMatchObject({ parts: [] });
   });
 
   it('preserves synthetic provenance on history and direct reads for action notices', async () => {
@@ -549,20 +536,13 @@ describe('V2 generated transcript records', () => {
       type: 'synthetic',
       text: 'The server restarted while you were working.',
     };
-    const adapter = new OpenCodeV2Adapter(async (_method, path) => ({
-      data: path.endsWith('/inbox') ? [] : path.includes('/message/') ? record : [record],
-      cursor: {},
-    }));
+    const adapter = historyAdapter([record]);
     const expected = {
       info: { id: base.id, role: 'user' },
       parts: [{ type: 'text', text: record.text, synthetic: true }],
     };
-    expect(await adapter.request('GET', '/session/ses_one/message', undefined)).toMatchObject([
-      expected,
-    ]);
-    expect(
-      await adapter.request('GET', '/session/ses_one/message/msg_generated', undefined)
-    ).toMatchObject(expected);
+    expect(await readHistory(adapter)).toMatchObject([expected]);
+    expect(await readGenerated(adapter)).toMatchObject(expected);
   });
 
   it.each(['completed', 'error', 'cancelled'] as const)(
@@ -581,16 +561,13 @@ describe('V2 generated transcript records', () => {
           private: 'omitted',
         },
       };
-      const adapter = new OpenCodeV2Adapter(async (_method, path) => ({
-        data: path.endsWith('/inbox') ? [] : path.includes('/message/') ? record : [record],
-        cursor: {},
-      }));
+      const adapter = historyAdapter([record]);
       const direct = await adapter.request(
         'GET',
         '/session/ses_one/message/msg_generated',
         undefined
       );
-      const history = await adapter.request('GET', '/session/ses_one/message', undefined);
+      const history = await readHistory(adapter);
       expect(history).toEqual([direct]);
       expect(direct).toMatchObject({
         info: { id: base.id, sessionID: 'ses_one', role: 'user' },
@@ -697,9 +674,7 @@ describe('V2 generated transcript records', () => {
         data: [{ info: { role: 'assistant', parentID: 'msg_user', modelID: 'model' } }],
         nextCursor: 'older',
       });
-      expect(
-        await adapter.request('GET', '/session/ses_one/message/msg_generated', undefined)
-      ).toMatchObject({
+      expect(await readGenerated(adapter)).toMatchObject({
         info: { role: 'assistant', parentID: 'msg_user', modelID: 'model' },
       });
     }

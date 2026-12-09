@@ -45,7 +45,7 @@ import {
   installControllableIntersectionObserver,
   installMessageListTestEnvironment,
   installQueuedAnimationFrameMocks,
-  measureTranscriptRows,
+  measureTranscriptRowsUntilLastMounted,
   settleBottomFollow,
   session,
   textPart,
@@ -61,6 +61,7 @@ import {
   promptAndResponse,
   defineLayoutMetrics,
   backScrollTop,
+  openSession,
 } from './MessageList.test-utils';
 import { fixture } from '../test-fixtures';
 
@@ -490,10 +491,7 @@ describe('shouldShowStickyUserMessagePreview', () => {
   it('does not attach a native title tooltip to the sticky preview text', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(conversationTurns(2));
-    flushSolid();
+    openSession(conversationTurns(2));
 
     const rectMap = new Map<Element, DOMRect>();
     const defaultRect = new DOMRect(0, -600, 500, 40);
@@ -1546,9 +1544,7 @@ describe('MessageList sticky prompt preview', () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 60 }, (_, index) => {
         if (index === 58) {
           return {
@@ -1573,7 +1569,6 @@ describe('MessageList sticky prompt preview', () => {
         };
       })
     );
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -1604,9 +1599,7 @@ describe('MessageList sticky prompt preview', () => {
   it('updates Worked for summaries when the virtualized range changes', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 30 }, (_, index) => {
         const created = index * 10_000;
         return [
@@ -1624,7 +1617,6 @@ describe('MessageList sticky prompt preview', () => {
         ];
       }).flat()
     );
-    flushSolid();
 
     try {
       mountList();
@@ -1952,9 +1944,7 @@ describe('MessageList sticky prompt preview', () => {
   });
 
   it('shows interrupted assistant turns with the summary divider styling', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       {
         info: { ...userMessage('user-1'), time: { created: 1_000 } },
         parts: [textPart('text-user-1', 'Prompt')],
@@ -1973,7 +1963,6 @@ describe('MessageList sticky prompt preview', () => {
         ],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -2033,9 +2022,7 @@ describe('MessageList sticky prompt preview', () => {
   });
 
   it('omits the token summary when input and output tokens are zero', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       {
         info: { ...userMessage('user-1'), time: { created: 1_000 } },
         parts: [textPart('text-user-1', 'Prompt')],
@@ -2053,7 +2040,6 @@ describe('MessageList sticky prompt preview', () => {
         ],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -2146,9 +2132,7 @@ describe('MessageList sticky prompt preview', () => {
 
   it('updates the cached assistant summary after a completed tool receives final text', async () => {
     const runningTool = toolPart('tool-1', 'assistant-1');
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       {
         info: { ...userMessage('user-1'), time: { created: 1_000 } },
         parts: [textPart('text-1', 'Prompt')],
@@ -2161,7 +2145,6 @@ describe('MessageList sticky prompt preview', () => {
         parts: [runningTool],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -2204,10 +2187,7 @@ describe('MessageList sticky prompt preview', () => {
   it('renders with virtualization enabled without hitting initialization order errors', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(assistantRows(60));
-    flushSolid();
+    openSession(assistantRows(60));
 
     expect(() => {
       cleanup = render(() => MessageList(), container!);
@@ -2238,9 +2218,7 @@ describe('MessageList sticky prompt preview', () => {
   });
 
   it('keeps abandoned content rendered below the message being edited', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('user-1'), parts: [textPart('text-1', 'Prompt 1')] },
       { info: assistantMessage('assistant-1'), parts: [textPart('text-2', 'Response 1')] },
       { info: userMessage('user-2'), parts: [textPart('text-3', 'Prompt 2')] },
@@ -2248,7 +2226,6 @@ describe('MessageList sticky prompt preview', () => {
       { info: userMessage('user-3'), parts: [textPart('text-5', 'Prompt 3')] },
       { info: assistantMessage('assistant-3'), parts: [textPart('text-6', 'Response 3')] },
     ]);
-    flushSolid();
     startEditingMessage('user-2', 'session-1', 'Prompt 2');
     flushSolid();
 
@@ -2275,10 +2252,7 @@ describe('MessageList sticky prompt preview', () => {
   });
 
   it('prevents scrolling down past the edited message top', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(conversationTurns(2));
-    flushSolid();
+    openSession(conversationTurns(2));
     startEditingMessage('user-2', 'session-1', 'Prompt 2');
     flushSolid();
 
@@ -2337,10 +2311,7 @@ describe('MessageList sticky prompt preview', () => {
       }
       return new DOMRect(0, 0, 500, 40);
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(conversationTurns(2));
-    flushSolid();
+    openSession(conversationTurns(2));
 
     mountList();
     await Promise.resolve();
@@ -2380,10 +2351,7 @@ describe('MessageList sticky prompt preview', () => {
       }
       return new DOMRect(0, 0, 500, 40);
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(conversationTurns(2));
-    flushSolid();
+    openSession(conversationTurns(2));
 
     mountList();
     await Promise.resolve();
@@ -2430,10 +2398,7 @@ describe('MessageList sticky prompt preview', () => {
       }
       return new DOMRect(0, 0, 500, 100);
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(conversationTurns(2));
-    flushSolid();
+    openSession(conversationTurns(2));
 
     list = mountList();
     defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => scrollHeightValue });
@@ -2496,9 +2461,7 @@ describe('MessageList sticky prompt preview', () => {
   it('shows the prompt that belongs to the response currently in view', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('user-1'), parts: [textPart('text-1', 'Prompt 1')] },
       { info: assistantMessage('assistant-1'), parts: [textPart('text-2', 'Response 1')] },
       { info: userMessage('user-2'), parts: [textPart('text-3', 'Prompt 2')] },
@@ -2506,7 +2469,6 @@ describe('MessageList sticky prompt preview', () => {
       { info: userMessage('user-3'), parts: [textPart('text-5', 'Prompt 3')] },
       { info: assistantMessage('assistant-3'), parts: [textPart('text-6', 'Response 3')] },
     ]);
-    flushSolid();
 
     const rectMap = new Map<Element, DOMRect>();
     const defaultRect = new DOMRect(0, -600, 500, 40);
@@ -2669,9 +2631,7 @@ describe('MessageList sticky prompt preview', () => {
   it('uses mounted row geometry when virtual metrics point at a later turn', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 30 }, (_, turn) => [
         {
           info: userMessage(`user-${turn}`),
@@ -2683,7 +2643,6 @@ describe('MessageList sticky prompt preview', () => {
         },
       ]).flat()
     );
-    flushSolid();
 
     mockElementRects((element) => {
       if (element.classList.contains('interactive-list')) return new DOMRect(0, 0, 500, 500);
@@ -2725,9 +2684,7 @@ describe('MessageList sticky prompt preview', () => {
   it('keeps the previous sticky prompt while the next user row is lower in the viewport', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 30 }, (_, turn) => [
         {
           info: userMessage(`user-${turn}`),
@@ -2739,7 +2696,6 @@ describe('MessageList sticky prompt preview', () => {
         },
       ]).flat()
     );
-    flushSolid();
 
     mockElementRects((element) => {
       if (element.classList.contains('interactive-list')) return new DOMRect(0, 0, 500, 500);
@@ -2783,10 +2739,7 @@ describe('MessageList sticky prompt preview', () => {
     const resizeCallbacks = captureResizeObserverCallbacks();
     let assistantTop = 20;
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(conversationTurns(1));
-    flushSolid();
+    openSession(conversationTurns(1));
 
     mockElementRects((element) => {
       if (element.classList.contains('interactive-list')) return new DOMRect(0, 0, 500, 500);
@@ -2877,10 +2830,7 @@ describe('MessageList sticky prompt preview', () => {
     flushSolid();
     let user2Top = -62;
     let assistant1Top = -600;
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(conversationTurns(2));
-    flushSolid();
+    openSession(conversationTurns(2));
 
     mockElementRects((element) => {
       if (element.classList.contains('interactive-list')) return new DOMRect(0, 0, 500, 500);
@@ -3007,10 +2957,7 @@ describe('MessageList sticky prompt preview', () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
     let nextUserTop = 220;
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(conversationTurns(2));
-    flushSolid();
+    openSession(conversationTurns(2));
 
     mockElementRects((element) => {
       if (element.classList.contains('interactive-list')) return new DOMRect(0, 0, 500, 500);
@@ -3067,10 +3014,7 @@ describe('MessageList sticky prompt preview', () => {
     const observers = installTrackedResizeObservers();
 
     let nextUserTop = 220;
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(conversationTurns(2));
-    flushSolid();
+    openSession(conversationTurns(2));
 
     mockElementRects((element) => {
       if (element.classList.contains('interactive-list')) return new DOMRect(0, 0, 500, 500);
@@ -3136,10 +3080,7 @@ describe('MessageList sticky prompt preview', () => {
     const intersections = installControllableIntersectionObserver();
     flushSolid();
     const geometry = { nextUserTop: 220 };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(conversationTurns(2));
-    flushSolid();
+    openSession(conversationTurns(2));
 
     mockElementRects((element) => {
       if (element.classList.contains('interactive-list')) return new DOMRect(0, 0, 500, 500);
@@ -3270,10 +3211,7 @@ describe('MessageList sticky prompt preview', () => {
       ['user-2', 500],
       ['assistant-2', 580],
     ]);
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(conversationTurns(2));
-    flushSolid();
+    openSession(conversationTurns(2));
 
     mockElementRects((element) => {
       if (element === list || element.classList.contains('interactive-list')) {
@@ -3352,10 +3290,7 @@ describe('MessageList sticky prompt preview', () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(assistantRows(60));
-    flushSolid();
+    openSession(assistantRows(60));
 
     mountList();
     await Promise.resolve();
@@ -3414,15 +3349,12 @@ describe('MessageList sticky prompt preview', () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
     const unusualUserId = 'user-2"]';
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('user-1'), parts: [textPart('text-1', 'Prompt 1')] },
       { info: assistantMessage('assistant-1'), parts: [textPart('text-2', 'Response 1')] },
       { info: userMessage(unusualUserId), parts: [textPart('text-3', 'Prompt 2')] },
       { info: assistantMessage('assistant-2'), parts: [textPart('text-4', 'Response 2')] },
     ]);
-    flushSolid();
 
     const rectMap = new Map<Element, DOMRect>();
     mockElementRects((element) => {
@@ -3499,15 +3431,12 @@ describe('MessageList sticky prompt preview', () => {
         value: scrollIntoView,
       });
 
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages([
+      openSession([
         { info: userMessage('user-1'), parts: [textPart('text-1', 'Prompt 1')] },
         { info: assistantMessage('assistant-1'), parts: [textPart('text-2', 'Response 1')] },
         { info: userMessage('user-2'), parts },
         { info: assistantMessage('assistant-2'), parts: [textPart('text-4', 'Response 2')] },
       ]);
-      flushSolid();
 
       mockElementRects((element) => {
         if (element === list || element.classList.contains('interactive-list')) {
@@ -3737,9 +3666,7 @@ describe('MessageList sticky prompt preview', () => {
       return new DOMRect(0, 0, 500, 500);
     });
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 50 }, (_, index) => ({
         info:
           index === targetIndex
@@ -3768,7 +3695,6 @@ describe('MessageList sticky prompt preview', () => {
               ],
       }))
     );
-    flushSolid();
 
     list = mountList();
     // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
@@ -3802,7 +3728,7 @@ describe('MessageList sticky prompt preview', () => {
     await Promise.resolve();
     flushSolid();
 
-    await measureTranscriptRows(list, animationFrames);
+    await measureTranscriptRowsUntilLastMounted(list, animationFrames);
     flushSolid();
     list.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
     flushSolid();
@@ -3893,15 +3819,12 @@ describe('MessageList sticky prompt preview', () => {
       writable: true,
       value: scrollIntoView,
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('user-1'), parts: [textPart('text-1', 'Prompt 1')] },
       { info: assistantMessage('assistant-1'), parts: [textPart('text-2', 'Response 1')] },
       { info: userMessage('user-2'), parts: user2Parts },
       { info: assistantMessage('assistant-2'), parts: [textPart('text-4', 'Response 2')] },
     ]);
-    flushSolid();
 
     const rectMap = new Map<Element, DOMRect>();
     mockElementRects((element) => {
@@ -4017,10 +3940,7 @@ describe('MessageList sticky prompt preview', () => {
   it('hides the sticky preview as soon as any part of the prompt is visible outside it', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(conversationTurns(2));
-    flushSolid();
+    openSession(conversationTurns(2));
 
     const rectMap = new Map<Element, DOMRect>();
     const defaultRect = new DOMRect(0, -600, 500, 40);

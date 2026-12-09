@@ -26,6 +26,9 @@ const provider: ProviderMetadata = {
   models: {},
 };
 
+const fetchStatus = (overrides: Partial<Parameters<typeof adapter.fetch>[0]> = {}) =>
+  adapter.fetch({ provider, authStore: {}, modelID: null, checkedAt: 1_000, ...overrides });
+
 describe('createCopilotAdapter', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn());
@@ -44,28 +47,20 @@ describe('createCopilotAdapter', () => {
   it('falls back to gh hosts oauth_token when OpenCode auth is absent', async () => {
     vi.mocked(readFile).mockResolvedValue(`github.com:\n    oauth_token: ghu_copilot_token\n`);
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          quota_snapshots: {
-            premium_interactions: {
-              entitlement: 100,
-              remaining: 40,
-              percent_remaining: 40,
-              unlimited: false,
-            },
+      Response.json({
+        quota_snapshots: {
+          premium_interactions: {
+            entitlement: 100,
+            remaining: 40,
+            percent_remaining: 40,
+            unlimited: false,
           },
-          quota_reset_date_utc: '2026-05-01T00:00:00.000Z',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+        },
+        quota_reset_date_utc: '2026-05-01T00:00:00.000Z',
+      })
     );
 
-    const status = await adapter.fetch({
-      provider,
-      authStore: {},
-      modelID: null,
-      checkedAt: 1_000,
-    });
+    const status = await fetchStatus();
 
     expect(fetch).toHaveBeenCalledWith(
       'https://api.github.com/copilot_internal/user',
@@ -80,35 +75,29 @@ describe('createCopilotAdapter', () => {
 
   it('parses legacy quota snapshots and skips unlimited windows', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          login: 'testuser',
-          copilot_plan: 'individual_pro',
-          quota_reset_date_utc: '2026-03-01T00:00:00.000Z',
-          quota_snapshots: {
-            premium_interactions: {
-              entitlement: 1500,
-              remaining: 473,
-              percent_remaining: 31.578,
-              unlimited: false,
-            },
-            chat: {
-              entitlement: 0,
-              remaining: 0,
-              percent_remaining: 100,
-              unlimited: true,
-            },
+      Response.json({
+        login: 'testuser',
+        copilot_plan: 'individual_pro',
+        quota_reset_date_utc: '2026-03-01T00:00:00.000Z',
+        quota_snapshots: {
+          premium_interactions: {
+            entitlement: 1500,
+            remaining: 473,
+            percent_remaining: 31.578,
+            unlimited: false,
           },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+          chat: {
+            entitlement: 0,
+            remaining: 0,
+            percent_remaining: 100,
+            unlimited: true,
+          },
+        },
+      })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'github-copilot': { type: 'oauth', access: 'copilot-token' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -135,24 +124,18 @@ describe('createCopilotAdapter', () => {
 
   it('normalizes limited-user quotas into bounded windows', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          login: 'testuser',
-          copilot_plan: 'individual',
-          access_type_sku: 'free_limited_copilot',
-          limited_user_quotas: { chat: 260, completions: 3327 },
-          monthly_quotas: { chat: 500, completions: 4000 },
-          limited_user_reset_date: '2026-04-24',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        login: 'testuser',
+        copilot_plan: 'individual',
+        access_type_sku: 'free_limited_copilot',
+        limited_user_quotas: { chat: 260, completions: 3327 },
+        monthly_quotas: { chat: 500, completions: 4000 },
+        limited_user_reset_date: '2026-04-24',
+      })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'github-copilot': { type: 'oauth', access: 'copilot-token' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -189,11 +172,8 @@ describe('createCopilotAdapter', () => {
   it('treats auth failures as unsupported instead of erroring', async () => {
     vi.mocked(fetch).mockResolvedValue(new Response('{}', { status: 401 }));
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'github-copilot': { type: 'oauth', access: 'copilot-token' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -209,15 +189,13 @@ describe('createCopilotAdapter', () => {
   it('uses a real provider api key and surfaces non-auth HTTP errors', async () => {
     vi.mocked(fetch).mockResolvedValue(new Response('{}', { status: 429 }));
 
-    const status = await adapter.fetch({
+    const status = await fetchStatus({
       provider: {
         id: 'github-copilot',
         options: { apiKey: 'ghu_provider_key' },
         models: {},
       },
-      authStore: {},
       modelID: 'claude-sonnet-4',
-      checkedAt: 1_000,
     });
 
     expect(readFile).not.toHaveBeenCalled();
@@ -242,12 +220,7 @@ describe('createCopilotAdapter', () => {
   it('returns unsupported when no Copilot credentials are available anywhere', async () => {
     vi.mocked(readFile).mockRejectedValue(new Error('missing gh hosts'));
 
-    const status = await adapter.fetch({
-      provider,
-      authStore: {},
-      modelID: null,
-      checkedAt: 1_000,
-    });
+    const status = await fetchStatus();
 
     expect(fetch).not.toHaveBeenCalled();
     expect(status).toEqual({
@@ -263,27 +236,19 @@ describe('createCopilotAdapter', () => {
   it('computes percent from entitlement and labels unknown quota ids', async () => {
     vi.mocked(readFile).mockResolvedValue(`github.com:\n  oauth_token: 'ghu_file_token'\n`);
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          quota_snapshots: {
-            special_limit: {
-              entitlement: '10',
-              remaining: '4',
-              unlimited: false,
-            },
+      Response.json({
+        quota_snapshots: {
+          special_limit: {
+            entitlement: '10',
+            remaining: '4',
+            unlimited: false,
           },
-          quota_reset_date_utc: '2026-05-02T00:00:00.000Z',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+        },
+        quota_reset_date_utc: '2026-05-02T00:00:00.000Z',
+      })
     );
 
-    const status = await adapter.fetch({
-      provider,
-      authStore: {},
-      modelID: 'gpt-4.1',
-      checkedAt: 1_000,
-    });
+    const status = await fetchStatus({ modelID: 'gpt-4.1' });
 
     expect(status).toEqual({
       providerID: 'github-copilot',
@@ -308,25 +273,19 @@ describe('createCopilotAdapter', () => {
 
   it('treats payloads without bounded quotas as unsupported', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          quota_snapshots: {
-            premium_interactions: {
-              entitlement: 0,
-              remaining: 0,
-              unlimited: false,
-            },
+      Response.json({
+        quota_snapshots: {
+          premium_interactions: {
+            entitlement: 0,
+            remaining: 0,
+            unlimited: false,
           },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+        },
+      })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'github-copilot': { type: 'oauth', access: 'copilot-token' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -342,11 +301,9 @@ describe('createCopilotAdapter', () => {
   it('returns an error status when the quota request throws', async () => {
     vi.mocked(fetch).mockRejectedValue(new Error('network down'));
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'github-copilot': { type: 'oauth', access: 'copilot-token' } },
       modelID: 'gpt-4o',
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({

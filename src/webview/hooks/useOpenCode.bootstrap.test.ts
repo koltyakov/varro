@@ -1,7 +1,9 @@
 import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { describe, expect, it, vi } from 'vitest';
+import { AUTO_APPROVE_JUDGE_TIMEOUT_MS } from '../../shared/protocol';
 import type { ProviderLimitStatus } from '../../shared/protocol';
+import { STARTUP_PROVIDER_LIMIT_TIMEOUT_MS } from '../../shared/startup';
 import type { onMessage } from '../lib/bridge';
 import {
   captureBridgeHandler,
@@ -15,6 +17,7 @@ import {
   primaryAgent,
   session,
   userMessage,
+  waitFor,
 } from './useOpenCode.test-support';
 
 const clientMocks = getClientMocks();
@@ -91,13 +94,13 @@ describe('useOpenCode initialization', () => {
       fixture.recover('session-1');
       fixture.start();
       flushSolid();
-      await vi.waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
+      await waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
       flushSolid();
       expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
       expect(clientMocks.sessionRespondPermission).not.toHaveBeenCalled();
       expect(clientMocks.sessionSendAsync).not.toHaveBeenCalled();
       finishJudge({ decision: 'ask', reason: 'Please review' });
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(fixture.stateModule.state.permissions).toContainEqual(
           expect.objectContaining({ id: permission.id })
         )
@@ -110,6 +113,7 @@ describe('useOpenCode initialization', () => {
   });
 
   it('keeps unknown child ancestry visible without blocking readiness or resuming its root', async () => {
+    vi.useFakeTimers();
     const fixture = await startupFixture();
     flushSolid();
     fixture.stateModule.setPermissionModeForSession('session-1', 'auto');
@@ -141,7 +145,12 @@ describe('useOpenCode initialization', () => {
       fixture.recover('session-1');
       fixture.start();
       flushSolid();
-      await vi.waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(fixture.stateModule.connectionInitialized()).toBe(true);
+      expect(clientMocks.sessionGet).toHaveBeenCalledWith('unknown-child', expect.anything());
+      // The child stays visible and its root stays paused for the whole ancestry budget.
+      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
       flushSolid();
       expect(fixture.stateModule.state.permissions).toContainEqual(
         expect.objectContaining({ id: 'perm-child' })
@@ -149,11 +158,13 @@ describe('useOpenCode initialization', () => {
       expect(clientMocks.sessionSendAsync).not.toHaveBeenCalled();
       expect(clientMocks.varroJudgePermission).not.toHaveBeenCalled();
       finishChild({ ...session('unknown-child'), parentID: 'session-1' });
-      await vi.waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
+      expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
     } finally {
       fixture.dispose();
       flushSolid();
+      vi.useRealTimers();
     }
   });
 
@@ -164,7 +175,7 @@ describe('useOpenCode initialization', () => {
     try {
       fixture.start();
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(fixture.stateModule.error()).toContain('Failed to restore OpenCode session:')
       );
       flushSolid();
@@ -174,7 +185,7 @@ describe('useOpenCode initialization', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       flushSolid();
       fixture.stateModule.errorRetry()?.();
-      await vi.waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
+      await waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
       flushSolid();
       expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(2);
       expect(fixture.stateModule.error()).toBeNull();
@@ -197,11 +208,11 @@ describe('useOpenCode initialization', () => {
     try {
       fixture.start();
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.sessionStatus).toHaveBeenCalledOnce());
+      await waitFor(() => expect(clientMocks.sessionStatus).toHaveBeenCalledOnce());
       flushSolid();
       expect(fixture.stateModule.connectionInitialized()).toBe(false);
       finishCatalog([session('session-1')]);
-      await vi.waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
+      await waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
       flushSolid();
       expect(clientMocks.sessionStatus).toHaveBeenCalledOnce();
     } finally {
@@ -217,7 +228,7 @@ describe('useOpenCode initialization', () => {
     try {
       fixture.start();
       flushSolid();
-      await vi.waitFor(() => expect(fixture.stateModule.error()).toContain('startup data'));
+      await waitFor(() => expect(fixture.stateModule.error()).toContain('startup data'));
       flushSolid();
       expect(fixture.stateModule.connectionInitialized()).toBe(false);
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -225,7 +236,7 @@ describe('useOpenCode initialization', () => {
       const retry = fixture.stateModule.errorRetry();
       expect(retry).toBeTypeOf('function');
       retry?.();
-      await vi.waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
+      await waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
       flushSolid();
       expect(fixture.stateModule.error()).toBeNull();
       expect(bridgeMocks.postMessage).not.toHaveBeenCalledWith(
@@ -319,7 +330,7 @@ describe('useOpenCode initialization', () => {
     try {
       fixture.start();
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.sessionList).toHaveBeenCalledOnce());
+      await waitFor(() => expect(clientMocks.sessionList).toHaveBeenCalledOnce());
       flushSolid();
       fixture.events.get('server.connected')?.({});
       await Promise.resolve();
@@ -327,9 +338,9 @@ describe('useOpenCode initialization', () => {
       expect(clientMocks.sessionList).toHaveBeenCalledOnce();
       expect(fixture.stateModule.connectionInitialized()).toBe(false);
       finishCatalog([session('session-1')]);
-      await vi.waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
+      await waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.sessionList).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(clientMocks.sessionList).toHaveBeenCalledTimes(2));
       flushSolid();
     } finally {
       fixture.dispose();
@@ -516,9 +527,9 @@ describe('useOpenCode initialization', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledTimes(1));
       flushSolid();
-      await vi.waitFor(() => expect(stateModule.state.permissions).toEqual([]));
+      await waitFor(() => expect(stateModule.state.permissions).toEqual([]));
       flushSolid();
       expect(stateModule.connectionInitialized()).toBe(true);
     } finally {
@@ -553,7 +564,7 @@ describe('useOpenCode initialization', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() => expect(stateModule.connectionInitialized()).toBe(true));
+      await waitFor(() => expect(stateModule.connectionInitialized()).toBe(true));
       flushSolid();
       expect(stateModule.state.selectedAgent).toBe(expectedAgent);
     } finally {
@@ -588,11 +599,11 @@ describe('useOpenCode initialization', () => {
         payload: { state: 'running', url: 'http://127.0.0.1:4096' },
       });
       flushSolid();
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(clientMocks.sessionStatus).toHaveBeenCalledTimes(1);
       });
       flushSolid();
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(stateModule.state.sessionStatus['session-1']).toEqual({
           type: 'retry',
           attempt: 2,
@@ -636,7 +647,7 @@ describe('useOpenCode initialization', () => {
         payload: { state: 'running', url: 'http://127.0.0.1:4096' },
       });
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stateModule.error()).toBe('Failed to connect to OpenCode server: offline')
       );
       flushSolid();
@@ -650,11 +661,11 @@ describe('useOpenCode initialization', () => {
         payload: { state: 'running', url: 'http://127.0.0.1:4096' },
       });
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.health).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(clientMocks.health).toHaveBeenCalledTimes(2));
       flushSolid();
-      await vi.waitFor(() => expect(stateModule.connectionInitialized()).toBe(true));
+      await waitFor(() => expect(stateModule.connectionInitialized()).toBe(true));
       flushSolid();
-      await vi.waitFor(() => expect(stateModule.error()).toBeNull());
+      await waitFor(() => expect(stateModule.error()).toBeNull());
       flushSolid();
     } finally {
       dispose();
@@ -703,7 +714,7 @@ describe('useOpenCode initialization', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(clientMocks.sessionSendAsync).toHaveBeenCalledWith(
           'session-1',
           {
@@ -752,7 +763,7 @@ describe('useOpenCode initialization', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() => expect(clientMocks.sessionSendAsync).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(clientMocks.sessionSendAsync).toHaveBeenCalledTimes(1));
       flushSolid();
       expect(bridgeMocks.postMessage).toHaveBeenCalledWith({
         type: 'recovery/interrupted-sessions-ack',
@@ -777,7 +788,7 @@ describe('useOpenCode initialization', () => {
         payload: { state: 'running', url: 'http://127.0.0.1:4096' },
       });
       flushSolid();
-      await vi.waitFor(() => expect(stateModule.connectionInitialized()).toBe(true));
+      await waitFor(() => expect(stateModule.connectionInitialized()).toBe(true));
       flushSolid();
 
       bridge.send({
@@ -786,7 +797,7 @@ describe('useOpenCode initialization', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() => expect(clientMocks.sessionSendAsync).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(clientMocks.sessionSendAsync).toHaveBeenCalledTimes(1));
       flushSolid();
       expect(bridgeMocks.postMessage).toHaveBeenCalledWith({
         type: 'recovery/interrupted-sessions-ack',
@@ -880,6 +891,7 @@ describe('useOpenCode initialization', () => {
     clientMocks.sessionMessages.mockResolvedValue([{ info: userMessage('user-1'), parts: [] }]);
     clientMocks.sessionStatus.mockResolvedValue({ 'session-1': { type: 'idle' } });
     clientMocks.questionList.mockResolvedValue([]);
+    vi.useFakeTimers();
     const { stateModule, hookModule, dispose } = await loadAndMountUseOpenCode();
     try {
       stateModule.setState(storePath('serverStatus', { state: 'running' }));
@@ -887,13 +899,15 @@ describe('useOpenCode initialization', () => {
       stateModule.setState(storePath('selectedModel', { providerID: 'openai', modelID: 'gpt-4o' }));
       stateModule.setState(storePath('providersLoaded', true));
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.providerLimit).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(clientMocks.providerLimit).toHaveBeenCalledTimes(1);
 
       const selection = hookModule.selectSession('session-1');
-      await vi.waitFor(() =>
-        expect(stateModule.state.messages.map((message) => message.info.id)).toEqual(['user-1'])
-      );
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(stateModule.state.messages.map((message) => message.info.id)).toEqual(['user-1']);
+      // The reveal keeps waiting on the polling read for its whole quota budget.
+      await vi.advanceTimersByTimeAsync(STARTUP_PROVIDER_LIMIT_TIMEOUT_MS - 1);
       flushSolid();
       expect(stateModule.state.messagesLoading).toBe(true);
 
@@ -914,6 +928,7 @@ describe('useOpenCode initialization', () => {
     } finally {
       dispose();
       flushSolid();
+      vi.useRealTimers();
     }
   });
 
@@ -1018,7 +1033,7 @@ describe('useOpenCode initialization', () => {
       stateModule.setState(storePath('providersLoaded', true));
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(clientMocks.providerLimit.mock.calls.length).toBeGreaterThan(0);
       });
       flushSolid();
@@ -1043,7 +1058,7 @@ describe('useOpenCode initialization', () => {
       await Promise.resolve();
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(clientMocks.providerLimit.mock.calls.length).toBeGreaterThan(
           callsBeforeVisibilityChange
         );

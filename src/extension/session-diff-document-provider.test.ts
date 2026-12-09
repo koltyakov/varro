@@ -39,6 +39,19 @@ vi.mock('vscode', () => vscodeMock);
 
 import { SessionDiffDocumentProvider } from './session-diff-document-provider';
 
+const CHANGE = { file: 'src/app.ts', before: 'old', after: 'new', additions: 1, deletions: 1 };
+
+/** OpenCode answering a session's metadata request with `session` and any other request with `diff`. */
+function serveDiff(session: { id: string; directory: string }, diff: object[] | Promise<object[]>) {
+  return vi.fn(async (_method: string, path: string, _body?: unknown, _options?: unknown) =>
+    path === `/session/${encodeURIComponent(session.id)}` ? session : diff
+  );
+}
+
+function createProvider(request: ReturnType<typeof serveDiff>, workspace = () => '/repo') {
+  return new SessionDiffDocumentProvider({ getWorkspaceCwd: workspace, request } as never);
+}
+
 describe('SessionDiffDocumentProvider', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -48,24 +61,11 @@ describe('SessionDiffDocumentProvider', () => {
 
   it('opens exact session snapshots in the native VS Code diff editor', async () => {
     const server = {
-      getWorkspaceCwd: () => '/repo',
-      request: vi.fn((_method: string, path: string) =>
-        Promise.resolve(
-          path === '/session/session%2F1'
-            ? { id: 'session/1', directory: '/repo' }
-            : [
-                {
-                  file: 'src/app.ts',
-                  before: 'const value = 1;\n',
-                  after: 'const value = 2;\n',
-                  additions: 1,
-                  deletions: 1,
-                },
-              ]
-        )
-      ),
+      request: serveDiff({ id: 'session/1', directory: '/repo' }, [
+        { ...CHANGE, before: 'const value = 1;\n', after: 'const value = 2;\n' },
+      ]),
     };
-    const provider = new SessionDiffDocumentProvider(server as never);
+    const provider = createProvider(server.request);
 
     try {
       await expect(provider.open('session/1', '/repo/src/app.ts')).resolves.toBe('opened');
@@ -89,15 +89,11 @@ describe('SessionDiffDocumentProvider', () => {
   });
 
   it('keeps a snapshot across a same-URI reopen and releases it after a real close', async () => {
-    const server = {
-      getWorkspaceCwd: () => '/repo',
-      request: vi.fn(async (_method: string, path: string) =>
-        path === '/session/session-1'
-          ? { id: 'session-1', directory: '/repo' }
-          : [{ file: 'src/app.ts', before: 'old', after: 'new' }]
-      ),
-    };
-    const provider = new SessionDiffDocumentProvider(server as never);
+    const provider = createProvider(
+      serveDiff({ id: 'session-1', directory: '/repo' }, [
+        { file: 'src/app.ts', before: 'old', after: 'new' },
+      ])
+    );
 
     try {
       await provider.open('session-1', 'src/app.ts');
@@ -176,23 +172,11 @@ describe('SessionDiffDocumentProvider', () => {
   });
 
   it('falls back when OpenCode does not provide both sides', async () => {
-    const provider = new SessionDiffDocumentProvider({
-      getWorkspaceCwd: () => '/repo',
-      request: vi.fn((_method: string, path: string) =>
-        Promise.resolve(
-          path === '/session/session-1'
-            ? { id: 'session-1', directory: '/repo' }
-            : [
-                {
-                  file: 'src/app.ts',
-                  after: 'new',
-                  additions: 1,
-                  deletions: 0,
-                },
-              ]
-        )
-      ),
-    } as never);
+    const provider = createProvider(
+      serveDiff({ id: 'session-1', directory: '/repo' }, [
+        { file: 'src/app.ts', after: 'new', additions: 1, deletions: 0 },
+      ])
+    );
 
     try {
       await expect(provider.open('session-1', 'src/app.ts')).resolves.toBe('unavailable');
@@ -207,16 +191,9 @@ describe('SessionDiffDocumentProvider', () => {
     ['common suffix', '/repo/src/app.ts', 'archive/src/app.ts'],
     ['outside workspace', '/other/src/app.ts', 'src/app.ts'],
   ])('does not conflate a %s', async (_case, requestedPath, diffPath) => {
-    const provider = new SessionDiffDocumentProvider({
-      getWorkspaceCwd: () => '/repo',
-      request: vi.fn((_method: string, path: string) =>
-        Promise.resolve(
-          path === '/session/session-1'
-            ? { id: 'session-1', directory: '/repo' }
-            : [{ file: diffPath, before: 'old', after: 'new', additions: 1, deletions: 1 }]
-        )
-      ),
-    } as never);
+    const provider = createProvider(
+      serveDiff({ id: 'session-1', directory: '/repo' }, [{ ...CHANGE, file: diffPath }])
+    );
 
     try {
       await expect(provider.open('session-1', requestedPath)).resolves.toBe('unavailable');
@@ -227,16 +204,10 @@ describe('SessionDiffDocumentProvider', () => {
   });
 
   it('matches Windows paths case-insensitively within the workspace', async () => {
-    const provider = new SessionDiffDocumentProvider({
-      getWorkspaceCwd: () => 'C:\\repo',
-      request: vi.fn((_method: string, path: string) =>
-        Promise.resolve(
-          path === '/session/session-1'
-            ? { id: 'session-1', directory: 'C:\\repo' }
-            : [{ file: 'SRC\\App.ts', before: 'old', after: 'new', additions: 1, deletions: 1 }]
-        )
-      ),
-    } as never);
+    const provider = createProvider(
+      serveDiff({ id: 'session-1', directory: 'C:\\repo' }, [{ ...CHANGE, file: 'SRC\\App.ts' }]),
+      () => 'C:\\repo'
+    );
 
     try {
       await expect(provider.open('session-1', 'c:\\REPO\\src\\app.ts')).resolves.toBe('opened');
@@ -246,24 +217,8 @@ describe('SessionDiffDocumentProvider', () => {
   });
 
   it('refuses to open snapshots from a session in another workspace', async () => {
-    const request = vi.fn(async (_method: string, path: string) => {
-      if (path === '/session/session-foreign') {
-        return { id: 'session-foreign', directory: '/other-repo' };
-      }
-      return [
-        {
-          file: 'src/app.ts',
-          before: 'old',
-          after: 'new',
-          additions: 1,
-          deletions: 1,
-        },
-      ];
-    });
-    const provider = new SessionDiffDocumentProvider({
-      getWorkspaceCwd: () => '/repo',
-      request,
-    } as never);
+    const request = serveDiff({ id: 'session-foreign', directory: '/other-repo' }, [CHANGE]);
+    const provider = createProvider(request);
 
     try {
       await expect(provider.open('session-foreign', 'src/app.ts')).resolves.toBe('forbidden');
@@ -278,24 +233,8 @@ describe('SessionDiffDocumentProvider', () => {
   });
 
   it('refuses an explicitly scoped diff outside the current workspace without catalog authorization', async () => {
-    const request = vi.fn(async (_method: string, path: string) => {
-      if (path === '/session/session-foreign') {
-        return { id: 'session-foreign', directory: '/other-repo' };
-      }
-      return [
-        {
-          file: 'src/app.ts',
-          before: 'old',
-          after: 'new',
-          additions: 1,
-          deletions: 1,
-        },
-      ];
-    });
-    const provider = new SessionDiffDocumentProvider({
-      getWorkspaceCwd: () => '/repo',
-      request,
-    } as never);
+    const request = serveDiff({ id: 'session-foreign', directory: '/other-repo' }, [CHANGE]);
+    const provider = createProvider(request);
 
     try {
       await expect(provider.open('session-foreign', 'src/app.ts', '/other-repo')).resolves.toBe(
@@ -312,20 +251,12 @@ describe('SessionDiffDocumentProvider', () => {
 
   it('refuses a snapshot when the workspace changes while the diff is loading', async () => {
     let workspacePath = '/repo';
-    let resolveDiff: ((value: unknown[]) => void) | undefined;
-    const diff = new Promise<unknown[]>((resolve) => {
+    let resolveDiff: ((value: object[]) => void) | undefined;
+    const diff = new Promise<object[]>((resolve) => {
       resolveDiff = resolve;
     });
-    const request = vi.fn(async (_method: string, path: string) => {
-      if (path === '/session/session-1') {
-        return { id: 'session-1', directory: '/repo' };
-      }
-      return await diff;
-    });
-    const provider = new SessionDiffDocumentProvider({
-      getWorkspaceCwd: () => workspacePath,
-      request,
-    } as never);
+    const request = serveDiff({ id: 'session-1', directory: '/repo' }, diff);
+    const provider = createProvider(request, () => workspacePath);
 
     try {
       const opening = provider.open('session-1', 'src/app.ts');
@@ -333,15 +264,7 @@ describe('SessionDiffDocumentProvider', () => {
         expect(request).toHaveBeenCalledWith('GET', '/session/session-1/diff')
       );
       workspacePath = '/other-repo';
-      resolveDiff?.([
-        {
-          file: 'src/app.ts',
-          before: 'old',
-          after: 'new',
-          additions: 1,
-          deletions: 1,
-        },
-      ]);
+      resolveDiff?.([CHANGE]);
 
       await expect(opening).resolves.toBe('forbidden');
       expect(vscodeMock.commands.executeCommand).not.toHaveBeenCalled();
@@ -353,19 +276,11 @@ describe('SessionDiffDocumentProvider', () => {
   it('does not fall back after a diff request rejects during a workspace switch', async () => {
     let workspacePath = '/repo';
     let rejectDiff: ((error: Error) => void) | undefined;
-    const diff = new Promise<unknown[]>((_resolve, reject) => {
+    const diff = new Promise<object[]>((_resolve, reject) => {
       rejectDiff = reject;
     });
-    const request = vi.fn(async (_method: string, path: string) => {
-      if (path === '/session/session-1') {
-        return { id: 'session-1', directory: '/repo' };
-      }
-      return await diff;
-    });
-    const provider = new SessionDiffDocumentProvider({
-      getWorkspaceCwd: () => workspacePath,
-      request,
-    } as never);
+    const request = serveDiff({ id: 'session-1', directory: '/repo' }, diff);
+    const provider = createProvider(request, () => workspacePath);
 
     try {
       const opening = provider.open('session-1', 'src/app.ts');

@@ -1,5 +1,5 @@
 /* oxlint-disable anti-slop/no-module-mocking, anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/require-safety-comment-for-type-assertion -- These proxy tests deliberately exercise malformed HTTP payloads and partial VS Code and service boundaries. */
-import { describe, expect, it, vi, type Mock } from 'vitest';
+import { describe, expect, it, onTestFinished, vi, type Mock } from 'vitest';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join, resolve as resolvePath } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -92,8 +92,43 @@ function deferred<T>() {
 
 const allViewsEligible = () => true;
 
+// Proxy work settles within a few event-loop turns; poll often instead of at the 50 ms default.
+// On the fake clock, `vi.waitFor` would advance timers synchronously, ahead of pending
+// microtasks; step the clock asynchronously instead.
+async function settle(assertion: () => void): Promise<void> {
+  if (!vi.isFakeTimers()) return vi.waitFor(assertion, { interval: 5 });
+  for (let step = 0; ; step += 1) {
+    try {
+      assertion();
+      return;
+    } catch (error) {
+      if (step >= 200) throw error;
+    }
+    await vi.advanceTimersByTimeAsync(5);
+  }
+}
+
+/** Run the current test on a fake clock, so late work is released by advancing it. */
+function useFakeClock() {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+}
+/** How long a pending operation is held open before checking that nothing repeated meanwhile. */
+const PENDING_WINDOW_MS = 50;
+
 function withSignal(options: Record<string, unknown> = {}) {
   return { ...options, signal: expect.any(AbortSignal) };
+}
+
+/** Editor context with the given workspace and no active file, selection, or diagnostics. */
+function workspaceContext(workspace: {
+  workspacePath: string;
+  workspaceDirectory?: string;
+  workspaceFolders?: Array<{ name: string; path: string }>;
+}) {
+  return { ...workspace, activeFile: null, selection: null, diagnostics: [] };
 }
 
 function createCallbacks(overrides: Partial<RestProxyCallbacks> = {}): RestProxyCallbacks {
@@ -105,13 +140,10 @@ function createCallbacks(overrides: Partial<RestProxyCallbacks> = {}): RestProxy
       request: vi.fn(() => Promise.resolve(undefined)),
     },
     contextProvider: {
-      context: {
+      context: workspaceContext({
         workspacePath: '/repo',
         workspaceFolders: [{ name: 'repo', path: '/repo' }],
-        activeFile: null,
-        selection: null,
-        diagnostics: [],
-      },
+      }),
       getOpenWorkspaceRoot: vi.fn((path: string) => path),
       readFile: vi.fn(() => Promise.resolve(null as string | null)),
       resolvePath: vi.fn(() => Promise.resolve(null)),
@@ -227,6 +259,25 @@ function serverWith(request: unknown) {
   return { ...createCallbacks().server, request } as never;
 }
 
+type CallbackGroup =
+  | 'server'
+  | 'contextProvider'
+  | 'sessionState'
+  | 'sessionTrash'
+  | 'pinnedSessions'
+  | 'hiddenSessions';
+
+/**
+ * A default callback group from `createCallbacks` with some members replaced. Overrides are
+ * type-checked against the group; mocks that deliberately do not match it are cast where used.
+ */
+function callbackPart<K extends CallbackGroup>(
+  key: K,
+  overrides: Partial<RestProxyCallbacks[K]>
+): RestProxyCallbacks[K] {
+  return { ...createCallbacks()[key], ...overrides };
+}
+
 const siblingRoots = () => [
   { name: 'repo-a', path: '/repo-a' },
   { name: 'repo-b', path: '/repo-b' },
@@ -239,16 +290,69 @@ function openSiblingRoots(callbacks: RestProxyCallbacks) {
   callbacks.contextProvider.getOpenWorkspaceRoot = vi.fn(openSiblingRoot);
 }
 
+/** Dispatch-claim callbacks that drive a real queue on behalf of the `view-a` webview. */
+function queueDispatchCallbacks(queue: QueuedMessageStore): Partial<RestProxyCallbacks> {
+  return {
+    beginQueuedMessageDispatchClaim: (sessionId, itemId, lease, requestId, messageId) =>
+      queue.beginDispatchAdmission('view-a', sessionId, itemId, lease, requestId, messageId),
+    isQueuedMessageDispatchClaimCurrent: (sessionId, itemId, lease, requestId) =>
+      queue.isDispatchAdmissionCurrent('view-a', sessionId, itemId, lease, requestId),
+    completeQueuedMessageDispatchClaim: async (sessionId, itemId, lease, requestId) => {
+      const completion = queue.completeDispatchAdmission(
+        'view-a',
+        sessionId,
+        itemId,
+        lease,
+        requestId
+      );
+      if (!completion) return false;
+      await completion;
+      return true;
+    },
+    releaseQueuedMessageDispatchClaim: (sessionId, itemId, lease, requestId) =>
+      queue.releaseDispatchAdmission('view-a', sessionId, itemId, lease, requestId),
+  };
+}
+
+/** A session state manager backed by in-memory, no-op persistence. */
+function createSessionStateManager() {
+  return new SessionStateManager(
+    {
+      get: vi.fn(),
+      set: vi.fn(() => Promise.resolve()),
+      remove: vi.fn(() => Promise.resolve()),
+    } as never,
+    { onStatusChange: vi.fn() },
+    { shouldShow: () => false }
+  );
+}
+
+/** A proxy in the given history scope where only `/repo` is an open workspace root. */
+function createProjectScopeProxy(request: unknown, scope: 'project' | 'descendants' = 'project') {
+  const callbacks = createCallbacks({
+    getSessionHistoryScope: () => scope,
+    server: serverWith(request),
+  });
+  callbacks.contextProvider.getOpenWorkspaceRoot = vi.fn((path: string) =>
+    path === '/repo' ? '/repo' : null
+  );
+  return createProxy(callbacks);
+}
+
+/** An unsaved multi-root workspace: `/repo-b` is active, and `/repo-a` is its first root. */
+function openUnsavedSiblingWorkspace(callbacks: RestProxyCallbacks) {
+  callbacks.contextProvider.context.workspacePath = '/repo-b';
+  callbacks.contextProvider.context.workspaceDirectory = '/repo-a';
+  openSiblingRoots(callbacks);
+}
+
 function siblingRootsContextProvider(workspacePath: string) {
   return {
     ...createCallbacks().contextProvider,
-    context: {
+    context: workspaceContext({
       workspacePath,
       workspaceFolders: siblingRoots(),
-      activeFile: null,
-      selection: null,
-      diagnostics: [],
-    },
+    }),
     getOpenWorkspaceRoot: vi.fn(openSiblingRoot),
   } as never;
 }
@@ -256,6 +360,20 @@ function siblingRootsContextProvider(workspacePath: string) {
 function createProxy(overrides: Partial<RestProxyCallbacks> = {}) {
   const callbacks = createCallbacks(overrides);
   return { proxy: new RestProxy(callbacks), callbacks };
+}
+
+function expectApiResponse(
+  callbacks: RestProxyCallbacks,
+  response: { id: number; data?: unknown; error?: string }
+) {
+  expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, response);
+}
+
+function expectLastApiResponse(
+  callbacks: RestProxyCallbacks,
+  response: { id: number; data?: unknown; error?: string }
+) {
+  expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, response);
 }
 
 describe('cross-project session references', () => {
@@ -276,7 +394,7 @@ describe('cross-project session references', () => {
       };
       const { proxy, callbacks } = createProxy({ server });
       await proxy.handleRequest(makePayload(1, 'GET', '/varro/session/ses_other/reference'));
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      expectApiResponse(callbacks, {
         id: 1,
         data: { id: source.id, title: source.title, directory: source.directory, external: true },
       });
@@ -302,7 +420,7 @@ describe('cross-project session references', () => {
       directory: '/repo',
     });
     await proxy.handleRequest(makePayload(1, 'GET', '/varro/session/ses_here/reference'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 1,
       data: { id: 'ses_here', title: 'Here', directory: '/repo', external: false },
     });
@@ -335,10 +453,7 @@ describe('cross-project session references', () => {
     const { proxy, callbacks } = createProxy();
     vi.mocked(callbacks.server.request).mockResolvedValue(value);
     await proxy.handleRequest(makePayload(1, 'GET', '/varro/session/ses_other/reference'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 1,
-      error: '404 Session not found',
-    });
+    expectApiResponse(callbacks, { id: 1, error: '404 Session not found' });
   });
 
   it('keeps hidden sessions unavailable', async () => {
@@ -346,10 +461,7 @@ describe('cross-project session references', () => {
     vi.mocked(callbacks.sessionTrash.isHidden).mockReturnValue(true);
     await proxy.handleRequest(makePayload(1, 'GET', '/varro/session/ses_hidden/reference'));
     expect(callbacks.server.request).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 1,
-      error: '404 Session not found',
-    });
+    expectApiResponse(callbacks, { id: 1, error: '404 Session not found' });
   });
 });
 
@@ -374,7 +486,7 @@ describe('step files', () => {
     await proxy.handleRequest(makePayload(1, 'GET', path));
 
     expect(request).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 1,
       data: { applies: true, files: [{ path: '/repo/a.ts' }, { path: '/repo/b.ts' }] },
     });
@@ -391,10 +503,7 @@ describe('step files', () => {
 
     await proxy.handleRequest(makePayload(1, 'GET', path));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 1,
-      data: { applies: false, files: [] },
-    });
+    expectApiResponse(callbacks, { id: 1, data: { applies: false, files: [] } });
   });
 
   function createApiTree(
@@ -438,13 +547,13 @@ describe('step files', () => {
     );
     const { proxy, callbacks } = createProxy({
       readLocalSessionStepRecords: vi.fn(async () => null),
-      server: { ...createCallbacks().server, apiVersion: api, request } as never,
+      server: callbackPart('server', { apiVersion: api, request }),
     });
     vi.mocked(callbacks.hiddenSessions.isHidden).mockImplementation((id) => id === 'helper');
 
     await proxy.handleRequest(makePayload(1, 'GET', path));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 1,
       data: {
         applies: true,
@@ -470,7 +579,7 @@ describe('step files', () => {
     });
     const { proxy, callbacks } = createProxy({
       readLocalSessionStepRecords: vi.fn(async () => null),
-      server: { ...createCallbacks().server, apiVersion: 2, request } as never,
+      server: callbackPart('server', { apiVersion: 2, request }),
     });
 
     await proxy.handleRequest(makePayload(1, 'GET', path));
@@ -478,7 +587,7 @@ describe('step files', () => {
     const reads = request.mock.calls.filter(([, target]) => target.endsWith('/step-files'));
     expect(reads).toHaveLength(5);
     expect(allowed).toBeGreaterThanOrEqual(0);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 1,
       data: {
         applies: true,
@@ -496,15 +605,12 @@ describe('step files', () => {
     });
     const { proxy, callbacks } = createProxy({
       readLocalSessionStepRecords: vi.fn(async () => null),
-      server: { ...createCallbacks().server, apiVersion: 1, request } as never,
+      server: callbackPart('server', { apiVersion: 1, request }),
     });
 
     await proxy.handleRequest(makePayload(1, 'GET', path));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 1,
-      data: { applies: true, files: [], truncated: true },
-    });
+    expectApiResponse(callbacks, { id: 1, data: { applies: true, files: [], truncated: true } });
   });
 
   it.each([
@@ -528,7 +634,7 @@ describe('step files', () => {
     }));
     const { proxy, callbacks } = createProxy({
       readLocalSessionStepRecords: vi.fn(async () => null),
-      server: { ...createCallbacks().server, apiVersion: 2, isAttachOnly, request } as never,
+      server: callbackPart('server', { apiVersion: 2, isAttachOnly, request }),
     });
 
     await proxy.handleRequest(makePayload(1, 'GET', path));
@@ -563,17 +669,14 @@ describe('step files', () => {
       );
       const { proxy, callbacks } = createProxy({
         readLocalSessionStepRecords: vi.fn(async () => null),
-        server: { ...createCallbacks().server, apiVersion: 2, request } as never,
+        server: callbackPart('server', { apiVersion: 2, request }),
       });
 
       const handled = proxy.handleRequest(makePayload(1, 'GET', path));
       await vi.advanceTimersByTimeAsync(15_000);
       await handled;
 
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-        id: 1,
-        data: { applies: true, files: [], truncated: true },
-      });
+      expectApiResponse(callbacks, { id: 1, data: { applies: true, files: [], truncated: true } });
     } finally {
       timeout.mockRestore();
       vi.useRealTimers();
@@ -591,7 +694,7 @@ describe('step files', () => {
     await proxy.handleRequest(makePayload(2, 'GET', path));
 
     for (const id of [1, 2]) {
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      expectApiResponse(callbacks, {
         id,
         error: '404 Session not found',
       });
@@ -606,7 +709,7 @@ describe('follow-up usage', () => {
   it('reads the native summary for a session in the workspace', async () => {
     const request = vi.fn(async () => summary);
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, apiVersion: 2, request },
+      server: callbackPart('server', { apiVersion: 2, request }),
     });
 
     await proxy.handleRequest(makePayload(1, 'GET', '/varro/session/ses_child/followup-usage'));
@@ -617,31 +720,25 @@ describe('follow-up usage', () => {
       maxResponseBytes: 8 * 1024 * 1024,
       signal: expect.any(AbortSignal),
     });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 1, data: summary });
+    expectApiResponse(callbacks, { id: 1, data: summary });
   });
 
   it('authorizes hidden and out-of-workspace sessions before reading history', async () => {
     const request = vi.fn<RestProxyCallbacks['server']['request']>(async () => summary);
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, apiVersion: 2, request },
+      server: callbackPart('server', { apiVersion: 2, request }),
     });
     vi.mocked(callbacks.hiddenSessions.isHidden).mockReturnValueOnce(true);
 
     await proxy.handleRequest(makePayload(1, 'GET', '/varro/session/ses_hidden/followup-usage'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 1,
-      error: '404 Session not found',
-    });
+    expectApiResponse(callbacks, { id: 1, error: '404 Session not found' });
 
     vi.mocked(callbacks.sessionState.isSessionInWorkspace).mockReturnValue(false);
     request.mockImplementation(async () => ({ id: 'ses_other', directory: '/other' }));
     await proxy.handleRequest(makePayload(2, 'GET', '/varro/session/ses_other/followup-usage'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 2,
-      error: '404 Session not found',
-    });
+    expectApiResponse(callbacks, { id: 2, error: '404 Session not found' });
     expect(request.mock.calls.some(([, path]) => String(path).endsWith('/followup-usage'))).toBe(
       false
     );
@@ -650,7 +747,7 @@ describe('follow-up usage', () => {
   it('reads in an explicitly requested open workspace directory', async () => {
     const request = vi.fn(async () => summary);
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, apiVersion: 2, request },
+      server: callbackPart('server', { apiVersion: 2, request }),
     });
 
     await proxy.handleRequest(
@@ -671,7 +768,7 @@ describe('follow-up usage', () => {
     await proxy.handleRequest(makePayload(1, 'GET', '/varro/session/ses_child/followup-usage'));
 
     expect(callbacks.server.request).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 1,
       data: { supported: false, complete: false, intervals: [], pendingPromptIDs: [] },
     });
@@ -680,6 +777,86 @@ describe('follow-up usage', () => {
 
 function makePayload(id: number, method: string, path: string, body?: unknown) {
   return { id, method, path, body };
+}
+
+/** The turn that follow-up requests describe. */
+const FOLLOWUP_SOURCE = {
+  assistantMessageId: 'a',
+  userMessageId: 'u',
+  userPrompt: 'Review',
+  answer: 'One bug remains',
+};
+
+/**
+ * Serve one project config file through the VS Code filesystem mock; every other path is
+ * missing. Also clears earlier config writes.
+ */
+function serveProjectConfig(path: string, raw: string) {
+  mocks.vscode.workspace.textDocuments = [];
+  mocks.vscode.workspace.fs.readFile.mockImplementation((uri: { fsPath: string }) =>
+    uri.fsPath === path
+      ? Promise.resolve(new TextEncoder().encode(raw))
+      : Promise.reject({ code: 'FileNotFound' })
+  );
+  mocks.vscode.workspace.fs.stat.mockResolvedValue({ mtime: 1, size: raw.length });
+  mocks.vscode.workspace.fs.writeFile.mockClear();
+}
+
+/** How many requests a server mock received for exactly this path. */
+function requestsTo(request: { mock: { calls: unknown[][] } }, path: string) {
+  return request.mock.calls.filter(([, requestPath]) => requestPath === path).length;
+}
+
+/**
+ * A server mock that lists these pending permission requests and answers nothing else. Each read
+ * returns fresh objects, as independent HTTP responses would.
+ */
+function pendingPermissionServer(requests: unknown[]) {
+  return vi.fn((method: string, path: string) =>
+    Promise.resolve(
+      method === 'GET' && path === '/permission' ? structuredClone(requests) : undefined
+    )
+  );
+}
+
+/**
+ * Serve `/repo/opencode.json` through the VS Code filesystem mock and keep the latest write in
+ * `raw`; every other path is missing.
+ */
+function serveWritableProjectConfig(initial: string) {
+  const file = { raw: initial };
+  mocks.vscode.workspace.fs.readFile.mockImplementation(async (uri: { fsPath: string }) => {
+    if (uri.fsPath !== '/repo/opencode.json') throw { code: 'FileNotFound' };
+    return new TextEncoder().encode(file.raw);
+  });
+  mocks.vscode.workspace.fs.stat.mockResolvedValue({ mtime: 1, size: 3, type: 0, ctime: 1 });
+  mocks.vscode.workspace.fs.writeFile.mockImplementation(
+    async (_uri: { fsPath: string }, encoded: Uint8Array) => {
+      file.raw = new TextDecoder().decode(encoded);
+    }
+  );
+  return file;
+}
+
+/** A conversation moved from `/repo` to `/outside`, as the transfer catalog reports it. */
+function transferredToOutside() {
+  return {
+    id: 'moved',
+    projectID: 'project-1',
+    directory: '/outside',
+    title: 'Transferred conversation',
+    version: '2',
+    time: { created: 1, updated: 2 },
+    transfer: { originDirectory: '/repo', available: false },
+  };
+}
+
+/** The VS Code configuration that the `vscode` mock returns by default. */
+function defaultConfiguration() {
+  return {
+    get: vi.fn(() => undefined),
+    inspect: vi.fn(() => ({ globalValue: undefined })),
+  };
 }
 
 function recycleBinEntry(
@@ -743,20 +920,15 @@ describe('native-form proxy boundary', () => {
     });
     const adapter = new OpenCodeV2Adapter(wire);
     const { proxy, callbacks } = createProxy({
-      server: {
-        ...createCallbacks().server,
-        apiVersion: 2,
-        request: adapter.request.bind(adapter),
-      } as never,
-      sessionState: {
-        ...createCallbacks().sessionState,
+      server: callbackPart('server', { apiVersion: 2, request: adapter.request.bind(adapter) }),
+      sessionState: callbackPart('sessionState', {
         getSessionWorkspaceMatch: vi.fn((id: string) => (id === 'ses_child' ? true : undefined)),
-      } as never,
+      }),
     });
 
     await proxy.handleRequest(makePayload(3, 'GET', '/question'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 3,
       data: [expect.objectContaining({ id: 'frm_child', sessionID: 'ses_child' })],
     });
@@ -779,17 +951,14 @@ describe('native-form proxy boundary', () => {
         answer: { enabled: false },
       })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 1,
-      error: 'Native forms require OpenCode V2',
-    });
+    expectApiResponse(callbacks, { id: 1, error: 'Native forms require OpenCode V2' });
     expect(callbacks.server.request).not.toHaveBeenCalled();
     proxy.dispose();
   });
   it('checks the owning session before forwarding a native reply', async () => {
     const request = vi.fn(async () => true);
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, apiVersion: 2, request },
+      server: callbackPart('server', { apiVersion: 2, request }),
     });
     const body = {
       kind: 'native-form',
@@ -812,7 +981,7 @@ describe('side-question proxy boundary', () => {
   it('authorizes a narrow V2 action without prompt admission or lifecycle writes', async () => {
     const request = vi.fn().mockResolvedValue({ text: 'Because.' });
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, apiVersion: 2, request },
+      server: callbackPart('server', { apiVersion: 2, request }),
     });
     await proxy.handleRequest(
       makePayload(1, 'POST', '/session/ses_side/side-question', { question: 'Why?' })
@@ -823,10 +992,7 @@ describe('side-question proxy boundary', () => {
       { question: 'Why?' },
       expect.objectContaining({ signal: expect.any(AbortSignal), maxResponseBytes: 512 * 1024 })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 1,
-      data: { text: 'Because.' },
-    });
+    expectApiResponse(callbacks, { id: 1, data: { text: 'Because.' } });
     expect(callbacks.sessionState.markSessionBusy).not.toHaveBeenCalled();
     expect(callbacks.confirmPromptAdmission).not.toHaveBeenCalled();
     expect(callbacks.cleanupExpiredRecycleBin).not.toHaveBeenCalled();
@@ -838,31 +1004,25 @@ describe('side-question proxy boundary', () => {
     await proxy.handleRequest(
       makePayload(2, 'POST', '/session/ses_side/side-question', { question: 'Why?' })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 2,
-      error: 'Side questions require OpenCode V2',
-    });
+    expectApiResponse(callbacks, { id: 2, error: 'Side questions require OpenCode V2' });
     expect(callbacks.server.request).not.toHaveBeenCalled();
     proxy.dispose();
   });
 
   it('rejects a foreign directory before generation', async () => {
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, apiVersion: 2 },
-      contextProvider: {
-        ...createCallbacks().contextProvider,
-        getOpenWorkspaceRoot: vi.fn(() => null),
-      },
+      server: callbackPart('server', { apiVersion: 2 }),
+      contextProvider: callbackPart('contextProvider', { getOpenWorkspaceRoot: vi.fn(() => null) }),
     });
     await proxy.handleRequest(
       makePayload(3, 'POST', '/session/ses_side/side-question?directory=%2Fforeign', {
         question: 'Why?',
       })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(
-      1,
-      expect.objectContaining({ id: 3, error: expect.any(String) })
-    );
+    expectApiResponse(callbacks, {
+      id: 3,
+      error: 'Workspace directory is not an open workspace folder',
+    });
     expect(callbacks.server.request).not.toHaveBeenCalledWith(
       'POST',
       expect.anything(),
@@ -881,7 +1041,7 @@ describe('child task proxy boundary', () => {
       return { parentID: 'ses_parent', directory: '/repo', stopChild: true };
     });
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, apiVersion: 2, request },
+      server: callbackPart('server', { apiVersion: 2, request }),
       getRequestGeneration: () => generation,
     });
     await proxy.handleRequest(makePayload(6, 'POST', '/session/ses_child/interrupt-child'));
@@ -906,14 +1066,11 @@ describe('child task proxy boundary', () => {
           : { interrupted: true }
       );
       const { proxy, callbacks } = createProxy({
-        server: { ...createCallbacks().server, apiVersion: 2, request },
+        server: callbackPart('server', { apiVersion: 2, request }),
       });
       await proxy.handleRequest(makePayload(1, 'POST', `/session/ses_child/${action}`));
       expect(request.mock.calls.map(([method]) => method)).toEqual(['GET', 'POST']);
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-        id: 1,
-        data: { interrupted: true },
-      });
+      expectApiResponse(callbacks, { id: 1, data: { interrupted: true } });
       expect(callbacks.confirmPromptAdmission).not.toHaveBeenCalled();
       proxy.dispose();
     }
@@ -938,7 +1095,7 @@ describe('child task proxy boundary', () => {
   });
   it('rejects a supplied tree before dispatch', async () => {
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, apiVersion: 2 },
+      server: callbackPart('server', { apiVersion: 2 }),
     });
     await proxy.handleRequest(
       makePayload(3, 'POST', '/session/ses_child/interrupt-child', { tree: ['ses_parent'] })
@@ -949,7 +1106,7 @@ describe('child task proxy boundary', () => {
   it('hides unsupported V1 actions and refuses mutation', async () => {
     const { proxy, callbacks } = createProxy();
     await proxy.handleRequest(makePayload(4, 'GET', '/session/ses_child/child-task-controls'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 4,
       data: { parentID: null, stopChild: false, backgroundEligible: false },
     });
@@ -993,18 +1150,6 @@ describe('scopeOpenCodeRequest', () => {
     expect(result.directory).toBe('C:\\Users\\Andrew\\Projects\\Varro');
   });
 
-  it('preserves Windows path separators and casing when scoping requests', () => {
-    const result = scopeOpenCodeRequest(
-      'http://127.0.0.1:4096',
-      '/session',
-      'C:\\Users\\Andrew\\Projects\\Varro'
-    );
-
-    expect(result.url).toContain('directory=C%3A%5CUsers%5CAndrew%5CProjects%5CVarro');
-    expect(result.url).not.toContain('c%3A%2Fusers%2Fandrew%2Fprojects%2Fvarro');
-    expect(result.directory).toBe('C:\\Users\\Andrew\\Projects\\Varro');
-  });
-
   it('preserves Windows drive and UNC roots', () => {
     expect(scopeOpenCodeRequest('http://127.0.0.1:4096', '/session', 'C:\\').directory).toBe(
       'C:\\'
@@ -1044,20 +1189,12 @@ describe('scopeOpenCodeRequest', () => {
     expect(result.url).toBe('http://127.0.0.1:4096/global/health');
   });
 
-  it('throws for paths that do not start with /', () => {
-    expect(() => scopeOpenCodeRequest('http://127.0.0.1:4096', 'session')).toThrow(
-      'Unsupported OpenCode API path'
-    );
-  });
-
-  it('throws for paths starting with //', () => {
-    expect(() => scopeOpenCodeRequest('http://127.0.0.1:4096', '//evil')).toThrow(
-      'Unsupported OpenCode API path'
-    );
-  });
-
-  it('throws when resulting origin does not match baseUrl', () => {
-    expect(() => scopeOpenCodeRequest('http://127.0.0.1:4096', 'http://evil.com/session')).toThrow(
+  it.each([
+    ['does not start with /', 'session'],
+    ['starts with //', '//evil'],
+    ['resolves to another origin', 'http://evil.com/session'],
+  ])('throws when the path %s', (_, path) => {
+    expect(() => scopeOpenCodeRequest('http://127.0.0.1:4096', path)).toThrow(
       'Unsupported OpenCode API path'
     );
   });
@@ -1183,7 +1320,7 @@ describe('transferred session authorization', () => {
       }
     );
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, apiVersion, request: serverRequest },
+      server: callbackPart('server', { apiVersion, request: serverRequest }),
       getSessionHistoryScope: () => 'directory',
       getTransferredSessions: (): Session[] =>
         state.known
@@ -1216,7 +1353,7 @@ describe('transferred session authorization', () => {
           parts: [],
         })
       );
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 9044, data: true });
+      expectApiResponse(callbacks, { id: 9044, data: true });
       expect(serverRequest).toHaveBeenCalledWith(
         'POST',
         expect.stringContaining('/session/moved/prompt_async'),
@@ -1261,7 +1398,7 @@ describe('transferred session authorization', () => {
           parts: [],
         })
       );
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 9032, data: true });
+      expectApiResponse(callbacks, { id: 9032, data: true });
       expect(serverRequest).toHaveBeenCalledWith(
         'POST',
         expect.stringContaining('/session/moved/prompt_async'),
@@ -1315,7 +1452,7 @@ describe('transferred session authorization', () => {
       await proxy.handleRequest(
         makePayload(9037, 'GET', '/session/moved?directory=%2Fworktrees%2Ffeature')
       );
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      expectApiResponse(callbacks, {
         id: 9037,
         data: expect.objectContaining({
           directory: moved.directory,
@@ -1327,10 +1464,7 @@ describe('transferred session authorization', () => {
           parts: [{ type: 'text', text: 'Continue from here' }],
         })
       );
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-        id: 9038,
-        data: { id: 'msg_fixture' },
-      });
+      expectApiResponse(callbacks, { id: 9038, data: { id: 'msg_fixture' } });
       expect(wire).toHaveBeenCalledWith(
         'POST',
         '/api/session/moved/prompt',
@@ -1438,7 +1572,7 @@ describe('transferred session authorization', () => {
             }
           )
         );
-        expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+        expectApiResponse(callbacks, {
           id: 9033,
           error:
             'Could not verify the current location of this conversation. Refresh and try again.',
@@ -1464,7 +1598,7 @@ describe('transferred session authorization', () => {
       { title: 'Renamed' },
       expect.objectContaining({ directory: moved.directory })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 9034,
       data: expect.objectContaining({
         title: 'Renamed',
@@ -1481,7 +1615,7 @@ describe('transferred session authorization', () => {
       await proxy.handleRequest(
         makePayload(9040, 'GET', '/varro/session/moved/location?directory=%2Fworktrees%2Ffeature')
       );
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      expectApiResponse(callbacks, {
         id: 9040,
         data: registered
           ? { directory: moved.directory, isGitWorktree: true, projectDirectory: '/repo' }
@@ -1495,10 +1629,7 @@ describe('transferred session authorization', () => {
     await proxy.handleRequest(
       makePayload(9041, 'GET', '/varro/session/moved/location?directory=%2Funrelated')
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 9041,
-      error: '404 Session not found',
-    });
+    expectApiResponse(callbacks, { id: 9041, error: '404 Session not found' });
     expect(serverRequest).not.toHaveBeenCalled();
   });
 
@@ -1518,7 +1649,7 @@ describe('transferred session authorization', () => {
     );
     for (const id of [9042, 9043]) {
       await proxy.handleRequest(makePayload(id, 'GET', '/session?limit=300'));
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      expectApiResponse(callbacks, {
         id,
         data: expect.objectContaining({
           items: expect.arrayContaining([
@@ -1546,7 +1677,7 @@ describe('transferred session authorization', () => {
           : original(method, path, body, options)
       );
       const pending = proxy.authorizeSessionDirectory(moved.id, moved.directory);
-      await vi.waitFor(() =>
+      await settle(() =>
         expect(serverRequest).toHaveBeenCalledWith(
           'GET',
           '/session/moved',
@@ -1593,7 +1724,7 @@ describe('transferred session authorization', () => {
     await proxy.handleRequest(
       makePayload(9035, 'GET', '/session/moved?directory=%2Fworktrees%2Ffeature')
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 9035,
       data: expect.objectContaining({
         id: moved.id,
@@ -1605,7 +1736,7 @@ describe('transferred session authorization', () => {
         title: 'Renamed',
       })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 9036,
       data: expect.objectContaining({ id: moved.id, title: 'Renamed' }),
     });
@@ -1636,7 +1767,7 @@ describe('RestProxy handleRequest', () => {
         })
       );
       expect(load).toHaveBeenCalledWith('/repo/chart.png', '/repo', expect.any(AbortSignal), true);
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 99100, data });
+      expectApiResponse(callbacks, { id: 99100, data });
       expect(callbacks.server.request).not.toHaveBeenCalled();
     } finally {
       load.mockRestore();
@@ -1655,7 +1786,7 @@ describe('RestProxy handleRequest', () => {
     try {
       await proxy.handleRequest(makePayload(99101, 'POST', '/varro/local-image', body));
       expect(load).not.toHaveBeenCalled();
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      expectApiResponse(callbacks, {
         id: 99101,
         error: expect.stringContaining('Invalid local image'),
       });
@@ -1675,7 +1806,7 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(
       makePayload(99001, 'POST', '/varro/remote-image', { url: 'https://images.test/a.png' })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 99001,
       error: 'Remote image loading is disabled in Varro settings',
     });
@@ -1694,7 +1825,7 @@ describe('RestProxy handleRequest', () => {
         automatic: true,
       })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 99003,
       error: 'Automatic remote image loading is disabled',
     });
@@ -1722,7 +1853,7 @@ describe('RestProxy handleRequest', () => {
         automatic: true,
       })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 99004, data });
+    expectApiResponse(callbacks, { id: 99004, data });
     load.mockRestore();
     proxy.dispose();
   });
@@ -1743,7 +1874,7 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(
       makePayload(99002, 'POST', '/varro/remote-image', { url: 'https://images.test/a.png' })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 99002, data });
+    expectApiResponse(callbacks, { id: 99002, data });
     expect(load).toHaveBeenCalledWith('https://images.test/a.png', expect.any(AbortSignal));
     expect(callbacks.server.request).not.toHaveBeenCalled();
     load.mockRestore();
@@ -1771,10 +1902,7 @@ describe('RestProxy handleRequest', () => {
           '/repo',
           expect.any(AbortSignal)
         );
-        expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-          id: 504,
-          data: testResult,
-        });
+        expectLastApiResponse(callbacks, { id: 504, data: testResult });
         expect(callbacks.server.request).not.toHaveBeenCalled();
         if (success) {
           expect(mocks.vscode.window.showInformationMessage).toHaveBeenCalledWith(
@@ -1798,10 +1926,7 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(
       makePayload(505, 'POST', '/varro/prompt-completion/test', { modelID: 'missing-provider' })
     );
-    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-      id: 505,
-      error: 'Invalid prompt completion test model',
-    });
+    expectLastApiResponse(callbacks, { id: 505, error: 'Invalid prompt completion test model' });
     expect(callbacks.server.request).not.toHaveBeenCalled();
   });
 
@@ -1824,16 +1949,10 @@ describe('RestProxy handleRequest', () => {
           allowGenerate: true,
         })
       );
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-        id: 508,
-        data: { summary: '', actions: [] },
-      });
+      expectLastApiResponse(callbacks, { id: 508, data: { summary: '', actions: [] } });
       expect(callbacks.server.request).not.toHaveBeenCalled();
     } finally {
-      configuration.mockReturnValue({
-        get: vi.fn(() => undefined),
-        inspect: vi.fn(() => ({ globalValue: undefined })),
-      });
+      configuration.mockReturnValue(defaultConfiguration());
     }
   });
 
@@ -1853,10 +1972,7 @@ describe('RestProxy handleRequest', () => {
       try {
         await proxy.handleRequest(
           makePayload(513, 'POST', '/varro/session/session-1/followups', {
-            assistantMessageId: 'a',
-            userMessageId: 'u',
-            userPrompt: 'Review',
-            answer: 'One bug remains',
+            ...FOLLOWUP_SOURCE,
             model: { providerID: 'openai', modelID: 'session' },
             allowGenerate: true,
             trace: true,
@@ -1868,10 +1984,7 @@ describe('RestProxy handleRequest', () => {
         expect(suggest.mock.calls[0]?.[0]).not.toHaveProperty('rootSessionID');
       } finally {
         suggest.mockRestore();
-        configuration.mockReturnValue({
-          get: vi.fn(() => undefined),
-          inspect: vi.fn(() => ({ globalValue: undefined })),
-        });
+        configuration.mockReturnValue(defaultConfiguration());
         proxy.dispose();
       }
     }
@@ -1895,10 +2008,7 @@ describe('RestProxy handleRequest', () => {
       try {
         await proxy.handleRequest(
           makePayload(511, 'POST', '/varro/session/session-1/followups', {
-            assistantMessageId: 'a',
-            userMessageId: 'u',
-            userPrompt: 'Review',
-            answer: 'One bug remains',
+            ...FOLLOWUP_SOURCE,
             model,
             allowGenerate: true,
           })
@@ -1915,10 +2025,7 @@ describe('RestProxy handleRequest', () => {
         expect(isModelCurrent()).toBe(false);
       } finally {
         suggest.mockRestore();
-        configuration.mockReturnValue({
-          get: vi.fn(() => undefined),
-          inspect: vi.fn(() => ({ globalValue: undefined })),
-        });
+        configuration.mockReturnValue(defaultConfiguration());
         proxy.dispose();
       }
     }
@@ -1932,18 +2039,12 @@ describe('RestProxy handleRequest', () => {
     const { proxy, callbacks } = createProxy();
     await proxy.handleRequest(
       makePayload(512, 'POST', '/varro/session/session-1/followups', {
-        assistantMessageId: 'a',
-        userMessageId: 'u',
-        userPrompt: 'Review',
-        answer: 'One bug remains',
+        ...FOLLOWUP_SOURCE,
         model,
         allowGenerate: true,
       })
     );
-    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-      id: 512,
-      data: { summary: '', actions: [] },
-    });
+    expectLastApiResponse(callbacks, { id: 512, data: { summary: '', actions: [] } });
     expect(callbacks.server.request).not.toHaveBeenCalled();
     proxy.dispose();
   });
@@ -1966,10 +2067,7 @@ describe('RestProxy handleRequest', () => {
       try {
         await proxy.handleRequest(
           makePayload(509, 'POST', '/varro/session/session-1/followups', {
-            assistantMessageId: 'a',
-            userMessageId: 'u',
-            userPrompt: 'Review',
-            answer: 'One bug remains',
+            ...FOLLOWUP_SOURCE,
             allowGenerate,
             cacheOnly,
           })
@@ -1979,10 +2077,7 @@ describe('RestProxy handleRequest', () => {
         );
       } finally {
         suggest.mockRestore();
-        configuration.mockReturnValue({
-          get: vi.fn(() => undefined),
-          inspect: vi.fn(() => ({ globalValue: undefined })),
-        });
+        configuration.mockReturnValue(defaultConfiguration());
       }
     }
   );
@@ -1995,16 +2090,13 @@ describe('RestProxy handleRequest', () => {
     try {
       await proxy.handleRequest(
         makePayload(510, 'POST', '/varro/session/session-1/followups/dismiss', {
-          assistantMessageId: 'a',
-          userMessageId: 'u',
-          userPrompt: 'Review',
-          answer: 'One bug remains',
+          ...FOLLOWUP_SOURCE,
         })
       );
       expect(dismiss).toHaveBeenCalledWith(
         expect.objectContaining({ sessionId: 'session-1', directory: '/repo' })
       );
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, { id: 510, data: true });
+      expectLastApiResponse(callbacks, { id: 510, data: true });
       expect(callbacks.server.request).not.toHaveBeenCalled();
     } finally {
       dismiss.mockRestore();
@@ -2017,10 +2109,7 @@ describe('RestProxy handleRequest', () => {
       .spyOn(FollowupService.forServer(callbacks.server), 'linkSession')
       .mockResolvedValue(true);
     const source = {
-      assistantMessageId: 'a',
-      userMessageId: 'u',
-      userPrompt: 'Review',
-      answer: 'One bug remains',
+      ...FOLLOWUP_SOURCE,
     };
     const action = {
       title: 'Fix the bug',
@@ -2040,7 +2129,7 @@ describe('RestProxy handleRequest', () => {
         source,
         action,
       });
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, { id: 513, data: true });
+      expectLastApiResponse(callbacks, { id: 513, data: true });
       expect(callbacks.server.request).not.toHaveBeenCalled();
     } finally {
       link.mockRestore();
@@ -2057,18 +2146,12 @@ describe('RestProxy handleRequest', () => {
       try {
         await proxy.handleRequest(
           makePayload(514, 'POST', '/varro/session/session-1/followups/session', {
-            assistantMessageId: 'a',
-            userMessageId: 'u',
-            userPrompt: 'Review',
-            answer: 'One bug remains',
+            ...FOLLOWUP_SOURCE,
             action: { title: 'Fix the bug', prompt: 'Fix the reported bug.', sessionId },
           })
         );
         expect(link).not.toHaveBeenCalled();
-        expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-          id: 514,
-          error: 'Invalid follow-up session link',
-        });
+        expectLastApiResponse(callbacks, { id: 514, error: 'Invalid follow-up session link' });
       } finally {
         link.mockRestore();
       }
@@ -2144,7 +2227,7 @@ describe('RestProxy handleRequest', () => {
         }),
         cancelKey: 'completion-test',
       });
-      await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+      await settle(() => expect(spy).toHaveBeenCalled());
       proxy.cancelRequest({ id: 507, cancelKey: 'completion-test' });
       completion.resolve({ success: true, elapsedMs: 100 });
       await pending;
@@ -2163,10 +2246,7 @@ describe('RestProxy handleRequest', () => {
         modelID: 'subscription-model',
       })
     );
-    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-      id: 500,
-      error: expect.stringContaining('V2'),
-    });
+    expectLastApiResponse(callbacks, { id: 500, error: expect.stringContaining('V2') });
     expect(callbacks.server.request).not.toHaveBeenCalled();
   });
 
@@ -2179,17 +2259,14 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(
       makePayload(502, 'POST', '/varro/prompt-completion', { draft: 'Add a feature', history: [] })
     );
-    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-      id: 502,
-      error: expect.stringContaining('V2'),
-    });
+    expectLastApiResponse(callbacks, { id: 502, error: expect.stringContaining('V2') });
     expect(callbacks.server.request).not.toHaveBeenCalled();
   });
 
   it('reports direct API eligibility as a host-only check', async () => {
     const { proxy, callbacks } = createProxy();
     await proxy.handleRequest(makePayload(503, 'GET', '/varro/prompt-completion/models'));
-    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, { id: 503, data: {} });
+    expectLastApiResponse(callbacks, { id: 503, data: {} });
     expect(callbacks.server.request).not.toHaveBeenCalled();
   });
   it('does not generate or create helpers when prompt completion is disabled', async () => {
@@ -2201,50 +2278,28 @@ describe('RestProxy handleRequest', () => {
       })
     );
     expect(callbacks.server.request).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-      id: 501,
-      data: { suffix: '' },
-    });
+    expectLastApiResponse(callbacks, { id: 501, data: { suffix: '' } });
   });
   it('keeps a transferred session link in the originating folder catalog without authorizing execution', async () => {
-    const moved = {
-      id: 'moved',
-      projectID: 'project-1',
-      directory: '/outside',
-      title: 'Transferred conversation',
-      version: '2',
-      time: { created: 1, updated: 2 },
-      transfer: { originDirectory: '/repo', available: false },
-    };
+    const moved = transferredToOutside();
     const { proxy, callbacks } = createProxy({
       getTransferredSessions: () => [moved],
-      server: { ...createCallbacks().server, request: vi.fn(async () => []) },
+      server: callbackPart('server', { request: vi.fn(async () => []) }),
     });
     await proxy.handleRequest(makePayload(9010, 'GET', '/session?limit=20&directory=%2Frepo'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 9010,
-      data: { items: [moved], hasMore: false },
-    });
+    expectApiResponse(callbacks, { id: 9010, data: { items: [moved], hasMore: false } });
     expect(proxy.isSessionCatalogEventAuthorized('moved', '/outside')).toBe(false);
   });
 
   it('admits session-scoped reads and sends for a verified retained transfer but rejects unrelated directories', async () => {
-    const moved = {
-      id: 'moved',
-      projectID: 'project-1',
-      directory: '/outside',
-      title: 'Transferred conversation',
-      version: '2',
-      time: { created: 1, updated: 2 },
-      transfer: { originDirectory: '/repo', available: false },
-    };
+    const moved = transferredToOutside();
     const serverRequest = vi.fn<RestProxyCallbacks['server']['request']>(async () => moved);
     const { proxy, callbacks } = createProxy({
       getTransferredSessions: () => [moved],
-      server: { ...createCallbacks().server, request: serverRequest },
+      server: callbackPart('server', { request: serverRequest }),
     });
     await proxy.handleRequest(makePayload(9011, 'GET', '/session/moved?directory=%2Foutside'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 9011, data: moved });
+    expectApiResponse(callbacks, { id: 9011, data: moved });
     expect(serverRequest).toHaveBeenCalledWith(
       'GET',
       expect.stringContaining('/session/moved'),
@@ -2264,29 +2319,15 @@ describe('RestProxy handleRequest', () => {
     serverRequest.mockClear();
     await proxy.handleRequest(makePayload(9013, 'GET', '/session/moved?directory=%2Funrelated'));
     expect(serverRequest).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 9012,
-      data: moved,
-    });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 9013,
-      error: '404 Session not found',
-    });
+    expectApiResponse(callbacks, { id: 9012, data: moved });
+    expectApiResponse(callbacks, { id: 9013, error: '404 Session not found' });
   });
   it.each([
     { type: 'busy' },
     { type: 'busy', background: true, backgroundStartedAt: 10, backgroundCommand: 'npm test' },
     { type: 'retry', attempt: 1, next: 20, message: 'Retrying provider' },
   ])('retains moved-session status in folder snapshots: %j', async (status) => {
-    const moved = {
-      id: 'moved',
-      projectID: 'project-1',
-      directory: '/outside',
-      title: 'Transferred conversation',
-      version: '2',
-      time: { created: 1, updated: 2 },
-      transfer: { originDirectory: '/repo', available: false },
-    };
+    const moved = transferredToOutside();
     let retained = false;
     let completed = false;
     let destinationUnavailable = false;
@@ -2303,18 +2344,15 @@ describe('RestProxy handleRequest', () => {
     );
     const { proxy, callbacks } = createProxy({
       getTransferredSessions: () => (retained ? [moved] : []),
-      server: { ...createCallbacks().server, request: serverRequest },
+      server: callbackPart('server', { request: serverRequest }),
     });
 
     await proxy.handleRequest(makePayload(9029, 'GET', '/session/status'));
-    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, { id: 9029, data: {} });
+    expectLastApiResponse(callbacks, { id: 9029, data: {} });
     retained = true;
     await proxy.handleRequest(makePayload(9030, 'GET', '/session/status'));
 
-    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-      id: 9030,
-      data: { moved: status },
-    });
+    expectLastApiResponse(callbacks, { id: 9030, data: { moved: status } });
     expect(serverRequest).toHaveBeenCalledWith('GET', '/session/status', undefined, {
       directory: moved.directory,
     });
@@ -2322,7 +2360,7 @@ describe('RestProxy handleRequest', () => {
 
     destinationUnavailable = true;
     await proxy.handleRequest(makePayload(9031, 'GET', '/session/status'));
-    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+    expectLastApiResponse(callbacks, {
       id: 9031,
       error: 'Could not load session statuses from: /repo',
     });
@@ -2330,7 +2368,7 @@ describe('RestProxy handleRequest', () => {
     destinationUnavailable = false;
     completed = true;
     await proxy.handleRequest(makePayload(9032, 'GET', '/session/status'));
-    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, { id: 9032, data: {} });
+    expectLastApiResponse(callbacks, { id: 9032, data: {} });
     proxy.dispose();
   });
 
@@ -2342,7 +2380,7 @@ describe('RestProxy handleRequest', () => {
       const path = '/varro/session-transfer/hide' + (directory ? '?directory=%2Frepo' : '');
       await proxy.handleRequest(makePayload(9020, 'POST', path, { sessionID: 'moved' }));
       expect(hideTransferredSession).toHaveBeenCalledExactlyOnceWith('moved', ['/repo']);
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 9020, data: true });
+      expectApiResponse(callbacks, { id: 9020, data: true });
       expect(callbacks.server.request).not.toHaveBeenCalled();
       expect(callbacks.sessionTrash.moveToTrash).not.toHaveBeenCalled();
       expect(callbacks.hiddenSessions.hide).not.toHaveBeenCalled();
@@ -2367,18 +2405,9 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(
       makePayload(9023, 'POST', '/varro/session-transfer/hide', { sessionID: 'unknown' })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 9021,
-      error: 'Invalid session ID',
-    });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 9022,
-      error: expect.any(String),
-    });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 9023,
-      error: '404 Transferred session not found',
-    });
+    expectApiResponse(callbacks, { id: 9021, error: 'Invalid session ID' });
+    expectApiResponse(callbacks, { id: 9022, error: expect.any(String) });
+    expectApiResponse(callbacks, { id: 9023, error: '404 Transferred session not found' });
     expect(callbacks.server.request).not.toHaveBeenCalled();
   });
 
@@ -2398,20 +2427,16 @@ describe('RestProxy handleRequest', () => {
     );
     const { proxy, callbacks } = createProxy({
       getTransferredSessions,
-      server: {
-        ...createCallbacks().server,
+      server: callbackPart('server', {
         request: vi.fn(async (_method: string, path: string) =>
           path.startsWith('/session/moved') ? moved : []
         ),
-      },
+      }),
     });
     await proxy.handleRequest(makePayload(9024, 'GET', '/session?limit=20&directory=%2Frepo'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 9024,
-      data: { items: [moved], hasMore: false },
-    });
+    expectApiResponse(callbacks, { id: 9024, data: { items: [moved], hasMore: false } });
     await proxy.handleRequest(makePayload(9025, 'GET', '/session/moved?directory=%2Foutside'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 9025, data: moved });
+    expectApiResponse(callbacks, { id: 9025, data: moved });
     expect(proxy.isSessionCatalogEventAuthorized('moved', '/outside')).toBe(true);
     expect(proxy.isSessionCatalogEventAuthorized('foreign', '/outside')).toBe(false);
   });
@@ -2423,14 +2448,11 @@ describe('RestProxy handleRequest', () => {
     }));
     const { proxy, callbacks } = createProxy({
       sessionTransferred,
-      server: { ...createCallbacks().server, request: serverRequest },
+      server: callbackPart('server', { request: serverRequest }),
     });
     await proxy.handleRequest(makePayload(9001, 'GET', '/session/session-1'));
     expect(sessionTransferred).toHaveBeenCalledExactlyOnceWith('session-1', '/outside', '/repo');
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 9001,
-      error: 'Conversation moved to /outside. Try again.',
-    });
+    expectApiResponse(callbacks, { id: 9001, error: 'Conversation moved to /outside. Try again.' });
     expect(serverRequest.mock.calls.every(([method]) => method === 'GET')).toBe(true);
   });
 
@@ -2442,10 +2464,7 @@ describe('RestProxy handleRequest', () => {
     const { proxy } = createProxy({ ...callbacks, sessionTransferred });
     await proxy.handleRequest(makePayload(9002, 'GET', '/session/foreign'));
     expect(sessionTransferred).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 9002,
-      error: '404 Session not found',
-    });
+    expectApiResponse(callbacks, { id: 9002, error: '404 Session not found' });
   });
   it('reads problems from the endpoint workspace without contacting OpenCode', async () => {
     const snapshot = {
@@ -2508,7 +2527,7 @@ describe('RestProxy handleRequest', () => {
       { metadata },
       expect.anything()
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 1,
       data: expect.objectContaining({ metadata, workspaceScope: 'workspace' }),
     });
@@ -2516,24 +2535,16 @@ describe('RestProxy handleRequest', () => {
 
   it('injects different system context for workspace and folder sessions', async () => {
     const { proxy, callbacks } = createProxy({
-      contextProvider: {
-        context: {
+      contextProvider: callbackPart('contextProvider', {
+        context: workspaceContext({
           workspacePath: '/repo-a',
           workspaceDirectory: '/workspace',
           workspaceFolders: [
             { name: 'a', path: '/repo-a' },
             { name: 'b', path: '/repo-b' },
           ],
-          activeFile: null,
-          selection: null,
-          diagnostics: [],
-        },
-        getOpenWorkspaceRoot: vi.fn((path: string) => path),
-        readFile: vi.fn(() => Promise.resolve(null)),
-        resolvePath: vi.fn(() => Promise.resolve(null)),
-        validateCitationPaths: vi.fn(() => Promise.resolve([])),
-        resolveCitationSymbols: vi.fn(() => Promise.resolve([])),
-      },
+        }),
+      }),
     });
 
     const workspaceMetadata = {
@@ -2608,21 +2619,13 @@ describe('RestProxy handleRequest', () => {
 
   it('keeps the installation goal in every turn of a setup chat', async () => {
     const { proxy, callbacks } = createProxy({
-      contextProvider: {
-        context: {
+      contextProvider: callbackPart('contextProvider', {
+        context: workspaceContext({
           workspacePath: '/repo-a',
           workspaceDirectory: '/repo-a',
           workspaceFolders: [{ name: 'a', path: '/repo-a' }],
-          activeFile: null,
-          selection: null,
-          diagnostics: [],
-        },
-        getOpenWorkspaceRoot: vi.fn((path: string) => path),
-        readFile: vi.fn(() => Promise.resolve(null)),
-        resolvePath: vi.fn(() => Promise.resolve(null)),
-        validateCitationPaths: vi.fn(() => Promise.resolve([])),
-        resolveCitationSymbols: vi.fn(() => Promise.resolve([])),
-      },
+        }),
+      }),
     });
     const metadata = {
       varro: {
@@ -2666,21 +2669,13 @@ describe('RestProxy handleRequest', () => {
 
   it('applies user permission guidance settings without leaving empty prompt sections', async () => {
     const { proxy, callbacks } = createProxy({
-      contextProvider: {
-        context: {
+      contextProvider: callbackPart('contextProvider', {
+        context: workspaceContext({
           workspacePath: '/repo-a',
           workspaceDirectory: '/workspace',
           workspaceFolders: [{ name: 'a', path: '/repo-a' }],
-          activeFile: null,
-          selection: null,
-          diagnostics: [],
-        },
-        getOpenWorkspaceRoot: vi.fn((path: string) => path),
-        readFile: vi.fn(() => Promise.resolve(null)),
-        resolvePath: vi.fn(() => Promise.resolve(null)),
-        validateCitationPaths: vi.fn(() => Promise.resolve([])),
-        resolveCitationSymbols: vi.fn(() => Promise.resolve([])),
-      },
+        }),
+      }),
     });
     const settings = new Map<string, unknown>();
     const configuration = mocks.vscode.workspace.getConfiguration.mockReturnValue({
@@ -2718,10 +2713,7 @@ describe('RestProxy handleRequest', () => {
       expect(off).toContain('use complete paths relative to the session working directory');
       expect(off).not.toMatch(/\n{3,}|\n\n$/);
     } finally {
-      configuration.mockReturnValue({
-        get: vi.fn(() => undefined),
-        inspect: vi.fn(() => ({ globalValue: undefined })),
-      });
+      configuration.mockReturnValue(defaultConfiguration());
     }
   });
 
@@ -2751,7 +2743,7 @@ describe('RestProxy handleRequest', () => {
     async (apiVersion) => {
       const scratch = '/varro/scratch';
       const { proxy, callbacks } = createProxy({
-        server: { ...createCallbacks().server, apiVersion },
+        server: callbackPart('server', { apiVersion }),
       });
       callbacks.contextProvider.context.workspacePath = scratch;
       callbacks.contextProvider.context.workspaceDirectory = scratch;
@@ -2813,17 +2805,17 @@ describe('RestProxy handleRequest', () => {
         { ...session, id: 'project-session', directory: '/repo' },
       ]);
       await proxy.handleRequest(makePayload(3, 'GET', '/session'));
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+      expectLastApiResponse(callbacks, {
         id: 3,
         error: 'OpenCode returned a session outside workspace root /varro/scratch',
       });
       vi.mocked(callbacks.server.request).mockResolvedValue([session]);
       await proxy.handleRequest(makePayload(5, 'GET', '/session'));
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, { id: 5, data: [session] });
+      expectLastApiResponse(callbacks, { id: 5, data: [session] });
       vi.mocked(callbacks.server.request).mockClear();
       await proxy.handleRequest(makePayload(4, 'POST', '/session?directory=%2Frepo', {}));
       expect(callbacks.server.request).not.toHaveBeenCalled();
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+      expectLastApiResponse(callbacks, {
         id: 4,
         error: 'Workspace directory is not an open workspace folder',
       });
@@ -2860,7 +2852,7 @@ describe('RestProxy handleRequest', () => {
       '/session/child?directory=%2Frepo',
       { metadata }
     );
-    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+    expectLastApiResponse(callbacks, {
       id: 2,
       data: expect.objectContaining({ metadata, workspaceScope: 'workspace' }),
     });
@@ -2884,7 +2876,7 @@ describe('RestProxy handleRequest', () => {
       method: 'GET',
       path: '/session',
     });
-    await vi.waitFor(() => expect(requestSignal).toBeDefined());
+    await settle(() => expect(requestSignal).toBeDefined());
 
     proxy.cancelRequest({ id: 42, cancelKey: 'request-token-1' });
     expect(requestSignal?.aborted).toBe(false);
@@ -2892,10 +2884,7 @@ describe('RestProxy handleRequest', () => {
     await operation;
 
     expect(requestSignal?.aborted).toBe(true);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 41,
-      error: 'API call aborted',
-    });
+    expectApiResponse(callbacks, { id: 41, error: 'API call aborted' });
   });
 
   it('aborts only requests owned by earlier webview generations', async () => {
@@ -2928,7 +2917,7 @@ describe('RestProxy handleRequest', () => {
       method: 'GET',
       path: '/session/current',
     });
-    await vi.waitFor(() => expect(signals.size).toBe(2));
+    await settle(() => expect(signals.size).toBe(2));
 
     proxy.cancelRequestsBeforeGeneration(2);
 
@@ -2953,10 +2942,7 @@ describe('RestProxy handleRequest', () => {
 
     expect(callbacks.server.request).not.toHaveBeenCalled();
     expect(callbacks.ensureServerStarted).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 43,
-      error: 'REST proxy disposed',
-    });
+    expectApiResponse(callbacks, { id: 43, error: 'REST proxy disposed' });
   });
 
   it('keeps the request-scoped workspace directory through asynchronous preparation', async () => {
@@ -2968,7 +2954,7 @@ describe('RestProxy handleRequest', () => {
     });
 
     const request = proxy.handleRequest(makePayload(44, 'GET', '/config/providers'), '/repo-a');
-    await vi.waitFor(() => expect(callbacks.cleanupExpiredRecycleBin).toHaveBeenCalled());
+    await settle(() => expect(callbacks.cleanupExpiredRecycleBin).toHaveBeenCalled());
     cleanup.resolve();
     await request;
 
@@ -2983,10 +2969,7 @@ describe('RestProxy handleRequest', () => {
   it('returns error for disallowed API request', async () => {
     const { proxy, callbacks } = createProxy();
     await proxy.handleRequest(makePayload(1, 'DELETE', '/global/health'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 1,
-      error: 'Unsupported API request',
-    });
+    expectApiResponse(callbacks, { id: 1, error: 'Unsupported API request' });
   });
 
   it('returns an error for malformed prompt session encoding', async () => {
@@ -2995,10 +2978,7 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(makePayload(2, 'POST', '/session/%/prompt_async'));
 
     expect(callbacks.server.request).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 2,
-      error: 'URI malformed',
-    });
+    expectApiResponse(callbacks, { id: 2, error: 'URI malformed' });
   });
 
   it('returns an error for malformed queued-history session encoding', async () => {
@@ -3010,10 +2990,7 @@ describe('RestProxy handleRequest', () => {
     });
 
     expect(callbacks.server.request).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 3,
-      error: 'URI malformed',
-    });
+    expectApiResponse(callbacks, { id: 3, error: 'URI malformed' });
   });
 
   it('forwards session unshare requests to OpenCode', async () => {
@@ -3027,7 +3004,7 @@ describe('RestProxy handleRequest', () => {
     };
     const serverRequest = vi.fn(() => Promise.resolve(response));
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, request: serverRequest },
+      server: callbackPart('server', { request: serverRequest }),
     });
 
     await proxy.handleRequest(
@@ -3041,13 +3018,13 @@ describe('RestProxy handleRequest', () => {
       withSignal({ directory: '/repo' })
     );
     expect(callbacks.sessionTrash.moveToTrash).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 7, data: response });
+    expectApiResponse(callbacks, { id: 7, data: response });
   });
 
   it('updates pinned sessions without starting OpenCode', async () => {
     const setPinned = vi.fn(() => Promise.resolve(['session-1']));
     const { proxy, callbacks } = createProxy({
-      pinnedSessions: { ...createCallbacks().pinnedSessions, setPinned },
+      pinnedSessions: callbackPart('pinnedSessions', { setPinned }),
     });
 
     await proxy.handleRequest(
@@ -3056,10 +3033,7 @@ describe('RestProxy handleRequest', () => {
 
     expect(setPinned).toHaveBeenCalledWith('session-1', true);
     expect(callbacks.ensureServerStarted).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 8,
-      data: ['session-1'],
-    });
+    expectApiResponse(callbacks, { id: 8, data: ['session-1'] });
   });
 
   it('updates todo sessions and rejects malformed todo requests', async () => {
@@ -3070,36 +3044,19 @@ describe('RestProxy handleRequest', () => {
     );
     expect(callbacks.todoSessions.setTodo).toHaveBeenCalledWith('session-1', true);
     expect(callbacks.ensureServerStarted).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 10, data: ['session-1'] });
+    expectApiResponse(callbacks, { id: 10, data: ['session-1'] });
 
     await proxy.handleRequest(
       makePayload(11, 'POST', '/varro/session/session-1/todo', { todo: 'yes' })
     );
     expect(callbacks.todoSessions.setTodo).toHaveBeenCalledTimes(1);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 11,
-      error: 'Invalid todo request',
-    });
-  });
-
-  it('rejects malformed pin requests', async () => {
-    const { proxy, callbacks } = createProxy();
-
-    await proxy.handleRequest(
-      makePayload(9, 'POST', '/varro/session/session-1/pin', { pinned: 'yes' })
-    );
-
-    expect(callbacks.pinnedSessions.setPinned).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 9,
-      error: 'Invalid pin request',
-    });
+    expectApiResponse(callbacks, { id: 11, error: 'Invalid todo request' });
   });
 
   it('reorders pinned sessions without starting OpenCode', async () => {
     const reorder = vi.fn(() => Promise.resolve(['session-2', 'session-1']));
     const { proxy, callbacks } = createProxy({
-      pinnedSessions: { ...createCallbacks().pinnedSessions, reorder },
+      pinnedSessions: callbackPart('pinnedSessions', { reorder }),
     });
 
     await proxy.handleRequest(
@@ -3111,26 +3068,25 @@ describe('RestProxy handleRequest', () => {
 
     expect(reorder).toHaveBeenCalledWith('session-1', 'session-2');
     expect(callbacks.ensureServerStarted).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 93,
-      data: ['session-2', 'session-1'],
-    });
+    expectApiResponse(callbacks, { id: 93, data: ['session-2', 'session-1'] });
   });
 
-  it('rejects malformed pinned session reorder requests', async () => {
+  it.each([
+    ['pin', 9, { pinned: 'yes' }, 'setPinned', 'Invalid pin request'],
+    [
+      'reorder-pin',
+      94,
+      { targetSessionID: '' },
+      'reorder',
+      'Invalid pinned session reorder request',
+    ],
+  ] as const)('rejects malformed %s requests', async (action, id, body, handler, error) => {
     const { proxy, callbacks } = createProxy();
 
-    await proxy.handleRequest(
-      makePayload(94, 'POST', '/varro/session/session-1/reorder-pin', {
-        targetSessionID: '',
-      })
-    );
+    await proxy.handleRequest(makePayload(id, 'POST', `/varro/session/session-1/${action}`, body));
 
-    expect(callbacks.pinnedSessions.reorder).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 94,
-      error: 'Invalid pinned session reorder request',
-    });
+    expect(callbacks.pinnedSessions[handler]).not.toHaveBeenCalled();
+    expectApiResponse(callbacks, { id, error });
   });
 
   it('rejects direct session requests owned by another workspace', async () => {
@@ -3142,33 +3098,23 @@ describe('RestProxy handleRequest', () => {
     });
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionState: {
-        ...createCallbacks().sessionState,
-        isSessionInWorkspace: vi.fn(() => false),
-      } as never,
+      sessionState: callbackPart('sessionState', { isSessionInWorkspace: vi.fn(() => false) }),
     });
 
     await proxy.handleRequest(makePayload(91, 'GET', '/session/foreign/message'));
 
     expect(serverRequest).toHaveBeenCalledTimes(1);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 91,
-      error: '404 Session not found',
-    });
+    expectApiResponse(callbacks, { id: 91, error: '404 Session not found' });
   });
 
   it('rejects foreign sessions before local Varro actions run', async () => {
     const setPinned = vi.fn(() => Promise.resolve(['foreign']));
     const { proxy, callbacks } = createProxy({
-      server: {
-        ...createCallbacks().server,
+      server: callbackPart('server', {
         request: vi.fn(() => Promise.resolve([{ id: 'foreign', directory: '/other' }])),
-      } as never,
-      sessionState: {
-        ...createCallbacks().sessionState,
-        isSessionInWorkspace: vi.fn(() => false),
-      } as never,
-      pinnedSessions: { ...createCallbacks().pinnedSessions, setPinned },
+      }),
+      sessionState: callbackPart('sessionState', { isSessionInWorkspace: vi.fn(() => false) }),
+      pinnedSessions: callbackPart('pinnedSessions', { setPinned }),
     });
 
     await proxy.handleRequest(
@@ -3176,10 +3122,7 @@ describe('RestProxy handleRequest', () => {
     );
 
     expect(setPinned).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 92,
-      error: '404 Session not found',
-    });
+    expectApiResponse(callbacks, { id: 92, error: '404 Session not found' });
   });
 
   it('allows normalized Windows workspace matches from an authoritative lookup', async () => {
@@ -3194,20 +3137,11 @@ describe('RestProxy handleRequest', () => {
       throw new Error(`Unexpected request: ${method} ${path}`);
     });
     const { proxy, callbacks } = createProxy({
-      contextProvider: {
-        ...createCallbacks().contextProvider,
-        context: {
-          workspacePath: 'C:\\Users\\Andrew\\Projects\\Varro',
-          activeFile: null,
-          selection: null,
-          diagnostics: [],
-        },
-      } as never,
+      contextProvider: callbackPart('contextProvider', {
+        context: workspaceContext({ workspacePath: 'C:\\Users\\Andrew\\Projects\\Varro' }),
+      }),
       server: serverWith(serverRequest),
-      sessionState: {
-        ...createCallbacks().sessionState,
-        isSessionInWorkspace: vi.fn(() => false),
-      } as never,
+      sessionState: callbackPart('sessionState', { isSessionInWorkspace: vi.fn(() => false) }),
     });
 
     await proxy.handleRequest(makePayload(93, 'GET', '/session/session%20one/message'));
@@ -3216,22 +3150,16 @@ describe('RestProxy handleRequest', () => {
       ['GET', '/session/session%20one?directory=C%3A%5CUsers%5CAndrew%5CProjects%5CVarro'],
       ['GET', '/session/session%20one/message', undefined, withSignal()],
     ]);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 93, data: [] });
+    expectApiResponse(callbacks, { id: 93, data: [] });
   });
 
   it('uses the endpoint workspace when validating an explicitly scoped session request', async () => {
     const serverRequest = vi.fn(() => Promise.resolve([]));
     const { proxy, callbacks } = createProxy({
       getWorkspacePath: () => '/repo-b',
-      contextProvider: {
-        ...createCallbacks().contextProvider,
-        context: {
-          workspacePath: '/repo-a',
-          activeFile: null,
-          selection: null,
-          diagnostics: [],
-        },
-      } as never,
+      contextProvider: callbackPart('contextProvider', {
+        context: workspaceContext({ workspacePath: '/repo-a' }),
+      }),
       server: serverWith(serverRequest),
     });
 
@@ -3241,7 +3169,7 @@ describe('RestProxy handleRequest', () => {
       })
     );
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 931, data: [] });
+    expectApiResponse(callbacks, { id: 931, data: [] });
     expect(serverRequest).toHaveBeenCalledWith(
       'POST',
       '/session/session-b/prompt_async?directory=%2Frepo-b',
@@ -3274,8 +3202,8 @@ describe('RestProxy handleRequest', () => {
       action: 'update',
       autoApprove: true,
     });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 935, data: status });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 936, data: status });
+    expectApiResponse(callbacks, { id: 935, data: status });
+    expectApiResponse(callbacks, { id: 936, data: status });
     await proxy.handleRequest(
       makePayload(937, 'POST', '/varro/decision-providers', {
         action: 'native',
@@ -3297,7 +3225,7 @@ describe('RestProxy handleRequest', () => {
       );
     }
     expect(decisionProviders.handle).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 938,
       error: expect.stringContaining('Invalid decision model'),
     });
@@ -3332,10 +3260,7 @@ describe('RestProxy handleRequest', () => {
       },
       withSignal({ directory: '/repo-a' })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 932,
-      data: { ok: true },
-    });
+    expectApiResponse(callbacks, { id: 932, data: { ok: true } });
   });
 
   it('cancels a sibling-root request when that workspace folder closes', async () => {
@@ -3368,10 +3293,7 @@ describe('RestProxy handleRequest', () => {
     proxy.cancelRequestsOutsideDirectories(['/repo-a']);
     await request;
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 933,
-      error: 'Workspace folder was removed',
-    });
+    expectApiResponse(callbacks, { id: 933, error: 'Workspace folder was removed' });
   });
 
   it('rejects sibling-root overrides for non-session snapshots before forwarding', async () => {
@@ -3387,18 +3309,12 @@ describe('RestProxy handleRequest', () => {
     );
 
     expect(serverRequest).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 934,
-      error: 'Unsupported API request',
-    });
+    expectApiResponse(callbacks, { id: 934, error: 'Unsupported API request' });
   });
 
   it('rejects an explicit directory outside open roots before server startup', async () => {
     const { proxy, callbacks } = createProxy({
-      contextProvider: {
-        ...createCallbacks().contextProvider,
-        getOpenWorkspaceRoot: vi.fn(() => null),
-      } as never,
+      contextProvider: callbackPart('contextProvider', { getOpenWorkspaceRoot: vi.fn(() => null) }),
       getStatus: vi.fn(() => ({ state: 'stopped' as const })),
     });
 
@@ -3406,7 +3322,7 @@ describe('RestProxy handleRequest', () => {
 
     expect(callbacks.ensureServerStarted).not.toHaveBeenCalled();
     expect(callbacks.server.request).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 94,
       error: 'Workspace directory is not an open workspace folder',
     });
@@ -3415,10 +3331,9 @@ describe('RestProxy handleRequest', () => {
   it('forwards the canonical matched root instead of explicit renderer spelling', async () => {
     const serverRequest = vi.fn(() => Promise.resolve({ id: 'created' }));
     const { proxy, callbacks } = createProxy({
-      contextProvider: {
-        ...createCallbacks().contextProvider,
+      contextProvider: callbackPart('contextProvider', {
         getOpenWorkspaceRoot: vi.fn(() => 'C:\\Projects\\Varro'),
-      } as never,
+      }),
       server: serverWith(serverRequest),
     });
 
@@ -3432,10 +3347,7 @@ describe('RestProxy handleRequest', () => {
       {},
       withSignal({ directory: 'C:\\Projects\\Varro' })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 941,
-      data: { id: 'created' },
-    });
+    expectApiResponse(callbacks, { id: 941, data: { id: 'created' } });
   });
 
   it('accepts a direct session when its explicit directory matches the selected root', async () => {
@@ -3450,10 +3362,7 @@ describe('RestProxy handleRequest', () => {
     });
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionState: {
-        ...createCallbacks().sessionState,
-        isSessionInWorkspace: vi.fn(() => false),
-      } as never,
+      sessionState: callbackPart('sessionState', { isSessionInWorkspace: vi.fn(() => false) }),
     });
 
     await proxy.handleRequest(
@@ -3472,10 +3381,7 @@ describe('RestProxy handleRequest', () => {
         withSignal({ directory: '/repo' }),
       ],
     ]);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 95,
-      data: { ok: true },
-    });
+    expectApiResponse(callbacks, { id: 95, data: { ok: true } });
   });
 
   it('rejects an explicit root that does not match the cataloged session directory', async () => {
@@ -3491,10 +3397,7 @@ describe('RestProxy handleRequest', () => {
     });
     const callbacks = createCallbacks({
       server: serverWith(serverRequest),
-      sessionState: {
-        ...createCallbacks().sessionState,
-        isSessionInWorkspace: vi.fn(() => false),
-      } as never,
+      sessionState: callbackPart('sessionState', { isSessionInWorkspace: vi.fn(() => false) }),
     });
     openSiblingRoots(callbacks);
     const { proxy } = createProxy(callbacks);
@@ -3505,10 +3408,7 @@ describe('RestProxy handleRequest', () => {
       makePayload(952, 'GET', '/session/session-b/message?directory=%2Frepo-a')
     );
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 952,
-      error: '404 Session not found',
-    });
+    expectApiResponse(callbacks, { id: 952, error: '404 Session not found' });
     expect(serverRequest).not.toHaveBeenCalledWith(
       'GET',
       '/session/session-b/message?directory=%2Frepo-a',
@@ -3523,10 +3423,7 @@ describe('RestProxy handleRequest', () => {
       const serverRequest = vi.fn(() => Promise.resolve({ id: 'session-a', directory: '/repo-a' }));
       const { proxy, callbacks } = createProxy({
         server: serverWith(serverRequest),
-        sessionState: {
-          ...createCallbacks().sessionState,
-          isSessionInWorkspace: vi.fn(() => false),
-        } as never,
+        sessionState: callbackPart('sessionState', { isSessionInWorkspace: vi.fn(() => false) }),
       });
 
       await proxy.handleRequest(
@@ -3539,10 +3436,7 @@ describe('RestProxy handleRequest', () => {
         undefined,
         { directory: '/repo-b' }
       );
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-        id: 96,
-        error: '404 Session not found',
-      });
+      expectApiResponse(callbacks, { id: 96, error: '404 Session not found' });
     }
   );
 
@@ -3562,10 +3456,7 @@ describe('RestProxy handleRequest', () => {
       '/repo-b',
       expect.any(AbortSignal)
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 97,
-      data: { id: 'session-b', directory: '/repo-b' },
-    });
+    expectApiResponse(callbacks, { id: 97, data: { id: 'session-b', directory: '/repo-b' } });
   });
 
   it('remembers workspace scope from an activated session', async () => {
@@ -3584,7 +3475,7 @@ describe('RestProxy handleRequest', () => {
       })
     );
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 98,
       data: {
         id: 'session-workspace',
@@ -3598,14 +3489,11 @@ describe('RestProxy handleRequest', () => {
   it('routes recycle bin list request', async () => {
     const trashList = [recycleBinEntry('abc', '/repo')];
     const { proxy, callbacks } = createProxy({
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
-        list: vi.fn(() => trashList),
-      } as never,
+      sessionTrash: callbackPart('sessionTrash', { list: vi.fn(() => trashList) }),
     });
     await proxy.handleRequest(makePayload(2, 'GET', '/varro/session-trash'));
     expect(callbacks.sessionTrash.list).toHaveBeenCalledWith();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 2, data: trashList });
+    expectApiResponse(callbacks, { id: 2, data: trashList });
   });
 
   it('lists descendant recycle-bin entries in Nested scope', async () => {
@@ -3613,20 +3501,16 @@ describe('RestProxy handleRequest', () => {
     const sibling = recycleBinEntry('sibling', '/repo-assets');
     const callbacks = createCallbacks({
       getSessionHistoryScope: () => 'descendants',
-      contextProvider: {
-        ...createCallbacks().contextProvider,
+      contextProvider: callbackPart('contextProvider', {
         getOpenWorkspaceRoot: vi.fn((path: string) => (path === '/repo' ? '/repo' : null)),
-      } as never,
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
-        list: vi.fn(() => [nested, sibling]),
-      } as never,
+      }),
+      sessionTrash: callbackPart('sessionTrash', { list: vi.fn(() => [nested, sibling]) }),
     });
     const { proxy } = createProxy(callbacks);
 
     await proxy.handleRequest(makePayload(21, 'GET', '/varro/session-trash'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 21, data: [nested] });
+    expectApiResponse(callbacks, { id: 21, data: [nested] });
   });
 
   it('authorizes project worktree recycle-bin operations by project ID', async () => {
@@ -3646,13 +3530,12 @@ describe('RestProxy handleRequest', () => {
     const { proxy, callbacks } = createProxy({
       getSessionHistoryScope: () => 'project',
       server: serverWith(serverRequest),
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
+      sessionTrash: callbackPart('sessionTrash', {
         list: vi.fn(() => [sibling, foreign]),
-        restore,
-        deletePermanently,
+        restore: restore as never,
+        deletePermanently: deletePermanently as never,
         empty,
-      } as never,
+      }),
     });
 
     await proxy.handleRequest(makePayload(211, 'GET', '/varro/session-trash'));
@@ -3660,7 +3543,7 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(makePayload(213, 'DELETE', '/varro/session-trash/sibling/delete'));
     await proxy.handleRequest(makePayload(214, 'DELETE', '/varro/session-trash'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 211, data: [sibling] });
+    expectApiResponse(callbacks, { id: 211, data: [sibling] });
     expect(restore).toHaveBeenCalledWith('sibling', '/worktrees/feature');
     expect(deletePermanently).toHaveBeenCalledWith(
       'sibling',
@@ -3669,9 +3552,7 @@ describe('RestProxy handleRequest', () => {
     );
     expect(empty).toHaveBeenCalledOnce();
     expect(empty).toHaveBeenCalledWith(expect.any(Function), '/worktrees/feature', ['sibling']);
-    expect(serverRequest.mock.calls.filter(([, path]) => path === '/project/current')).toHaveLength(
-      1
-    );
+    expect(requestsTo(serverRequest, '/project/current')).toBe(1);
   });
 
   it('routes recycle bin empty request', async () => {
@@ -3689,11 +3570,10 @@ describe('RestProxy handleRequest', () => {
     const { proxy, callbacks } = createProxy({
       getSessionHistoryScope: () => 'descendants',
       server: serverWith(serverRequest),
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
+      sessionTrash: callbackPart('sessionTrash', {
         empty,
         list: vi.fn(() => [recycleBinEntry('s1', '/repo/a'), recycleBinEntry('s2', '/repo/b')]),
-      } as never,
+      }),
     });
     await proxy.handleRequest(makePayload(3, 'DELETE', '/varro/session-trash'));
     expect(callbacks.sessionTrash.empty).toHaveBeenCalledWith(expect.any(Function), '/repo/a', [
@@ -3706,21 +3586,20 @@ describe('RestProxy handleRequest', () => {
       ['DELETE', '/session/s1?directory=%2Frepo%2Fa'],
       ['DELETE', '/session/s2?directory=%2Frepo%2Fb'],
     ]);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 3, data: true });
+    expectApiResponse(callbacks, { id: 3, data: true });
   });
 
   it('routes recycle bin restore request', async () => {
     const restored = { rootID: 'abc', sessions: [{ id: 's1' }] };
     const { proxy, callbacks } = createProxy({
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
-        restore: vi.fn(() => Promise.resolve(restored)),
+      sessionTrash: callbackPart('sessionTrash', {
+        restore: vi.fn(() => Promise.resolve(restored)) as never,
         list: vi.fn(() => [recycleBinEntry('abc', '/repo')]),
-      } as never,
+      }),
     });
     await proxy.handleRequest(makePayload(4, 'POST', '/varro/session-trash/abc/restore'));
     expect(callbacks.sessionTrash.restore).toHaveBeenCalledWith('abc', '/repo');
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 4, data: true });
+    expectApiResponse(callbacks, { id: 4, data: true });
   });
 
   it('routes recycle bin delete request and removes sessions', async () => {
@@ -3738,11 +3617,10 @@ describe('RestProxy handleRequest', () => {
     const serverRequest = vi.fn(() => Promise.resolve(true));
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
-        deletePermanently,
+      sessionTrash: callbackPart('sessionTrash', {
+        deletePermanently: deletePermanently as never,
         list: vi.fn(() => [recycleBinEntry('abc', '/repo', ['s1', 's2'])]),
-      } as never,
+      }),
     });
     await proxy.handleRequest(makePayload(5, 'DELETE', '/varro/session-trash/abc/delete'));
     expect(callbacks.sessionTrash.deletePermanently).toHaveBeenCalledWith(
@@ -3755,7 +3633,7 @@ describe('RestProxy handleRequest', () => {
       ['DELETE', '/session/s2?directory=%2Frepo%2Fb'],
     ]);
     expect(callbacks.sessionState.removeSessions).toHaveBeenCalledWith(['s1', 's2']);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 5, data: true });
+    expectApiResponse(callbacks, { id: 5, data: true });
   });
 
   it('treats trash session deletes as done when the session is gone from the server', async () => {
@@ -3777,15 +3655,14 @@ describe('RestProxy handleRequest', () => {
     });
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
-        deletePermanently,
+      sessionTrash: callbackPart('sessionTrash', {
+        deletePermanently: deletePermanently as never,
         list: vi.fn(() => [recycleBinEntry('legacy-1', '/repo')]),
-      } as never,
+      }),
     });
     await proxy.handleRequest(makePayload(6, 'DELETE', '/varro/session-trash/legacy-1/delete'));
     expect(callbacks.sessionState.removeSessions).toHaveBeenCalledWith(['legacy-1']);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 6, data: true });
+    expectApiResponse(callbacks, { id: 6, data: true });
   });
 
   it('propagates trash session delete failures when the session still exists', async () => {
@@ -3804,33 +3681,28 @@ describe('RestProxy handleRequest', () => {
     });
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
-        deletePermanently,
+      sessionTrash: callbackPart('sessionTrash', {
+        deletePermanently: deletePermanently as never,
         list: vi.fn(() => [recycleBinEntry('busy-1', '/repo')]),
-      } as never,
+      }),
     });
     await proxy.handleRequest(makePayload(7, 'DELETE', '/varro/session-trash/busy-1/delete'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 7,
-      error: '500 Unexpected server error',
-    });
+    expectApiResponse(callbacks, { id: 7, error: '500 Unexpected server error' });
   });
 
   it('routes workspace file read request', async () => {
     const fileContent = 'file content here';
     const { proxy, callbacks } = createProxy({
-      contextProvider: {
-        ...createCallbacks().contextProvider,
+      contextProvider: callbackPart('contextProvider', {
         readFile: vi.fn(() => Promise.resolve(fileContent)),
-      } as never,
+      }),
     });
     await proxy.handleRequest(makePayload(6, 'GET', '/varro/workspace-file?path=src/foo.ts'));
     expect(callbacks.contextProvider.readFile).toHaveBeenCalledWith('src/foo.ts', {
       restrictToWorkspace: true,
       workspaceDirectory: '/repo',
     });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 6, data: fileContent });
+    expectApiResponse(callbacks, { id: 6, data: fileContent });
   });
 
   it('routes workspace path resolve request', async () => {
@@ -3840,10 +3712,9 @@ describe('RestProxy handleRequest', () => {
       type: 'file' as const,
     };
     const { proxy, callbacks } = createProxy({
-      contextProvider: {
-        ...createCallbacks().contextProvider,
+      contextProvider: callbackPart('contextProvider', {
         resolvePath: vi.fn(() => Promise.resolve(resolved)),
-      } as never,
+      }),
     });
 
     await proxy.handleRequest(
@@ -3855,7 +3726,7 @@ describe('RestProxy handleRequest', () => {
       restrictToWorkspace: true,
       workspaceDirectory: '/repo',
     });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 61, data: resolved });
+    expectApiResponse(callbacks, { id: 61, data: resolved });
   });
 
   it('validates citation paths locally without reading file contents or forwarding to OpenCode', async () => {
@@ -3876,10 +3747,7 @@ describe('RestProxy handleRequest', () => {
       '/repo',
       undefined
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 62,
-      data: ['/repo/src/app.ts', '/outside/app.ts', null],
-    });
+    expectApiResponse(callbacks, { id: 62, data: ['/repo/src/app.ts', '/outside/app.ts', null] });
     expect(callbacks.contextProvider.readFile).not.toHaveBeenCalled();
     expect(callbacks.server.request).not.toHaveBeenCalled();
   });
@@ -3899,7 +3767,7 @@ describe('RestProxy handleRequest', () => {
       '/repo',
       undefined
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 62, data: targets });
+    expectApiResponse(callbacks, { id: 62, data: targets });
     expect(callbacks.server.request).not.toHaveBeenCalled();
   });
 
@@ -3930,10 +3798,7 @@ describe('RestProxy handleRequest', () => {
     const { proxy, callbacks } = createProxy();
     await proxy.handleRequest(makePayload(64, 'POST', '/varro/citation-symbols', { symbols }));
     expect(callbacks.contextProvider.resolveCitationSymbols).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 64,
-      error: 'Invalid citation symbols',
-    });
+    expectApiResponse(callbacks, { id: 64, error: 'Invalid citation symbols' });
   });
 
   it.each([true, false])(
@@ -3957,10 +3822,7 @@ describe('RestProxy handleRequest', () => {
         );
       else {
         expect(callbacks.contextProvider.validateCitationPaths).not.toHaveBeenCalled();
-        expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-          id: 63,
-          error: 'Session workspace folder is not open',
-        });
+        expectApiResponse(callbacks, { id: 63, error: 'Session workspace folder is not open' });
       }
     }
   );
@@ -3971,10 +3833,7 @@ describe('RestProxy handleRequest', () => {
       const { proxy, callbacks } = createProxy();
       await proxy.handleRequest(makePayload(64, 'POST', '/varro/citation-paths', { paths }));
       expect(callbacks.contextProvider.validateCitationPaths).not.toHaveBeenCalled();
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-        id: 64,
-        error: 'Invalid citation paths',
-      });
+      expectApiResponse(callbacks, { id: 64, error: 'Invalid citation paths' });
     }
   );
 
@@ -4004,7 +3863,7 @@ describe('RestProxy handleRequest', () => {
       await proxy.handleRequest(
         makePayload(62, 'POST', '/varro/copied-selection/match', { text: 'selected code' })
       );
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      expectApiResponse(callbacks, {
         id: 62,
         data: {
           type: 'file',
@@ -4026,7 +3885,7 @@ describe('RestProxy handleRequest', () => {
     } as never);
     const findTerminalText = vi.fn(() => ({ text: 'selected code', terminalName: 'zsh' }));
     const { proxy, callbacks } = createProxy({
-      contextProvider: { ...createCallbacks().contextProvider, findTerminalText } as never,
+      contextProvider: callbackPart('contextProvider', { findTerminalText }),
     });
     try {
       await proxy.handleRequest(
@@ -4035,7 +3894,7 @@ describe('RestProxy handleRequest', () => {
           plainTextOnly: true,
         })
       );
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 62, data: null });
+      expectApiResponse(callbacks, { id: 62, data: null });
       expect(findTerminalText).not.toHaveBeenCalled();
     } finally {
       mocks.vscode.window.activeTextEditor = undefined;
@@ -4056,7 +3915,7 @@ describe('RestProxy handleRequest', () => {
       await proxy.handleRequest(
         makePayload(63, 'POST', '/varro/copied-selection/match', { text: 'fooBar = 1;\nend' })
       );
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      expectApiResponse(callbacks, {
         id: 63,
         data: {
           type: 'file',
@@ -4073,7 +3932,7 @@ describe('RestProxy handleRequest', () => {
       text === 'terminal output' ? { text, terminalName: 'zsh' } : null
     );
     const { proxy, callbacks } = createProxy({
-      contextProvider: { ...createCallbacks().contextProvider, findTerminalText } as never,
+      contextProvider: callbackPart('contextProvider', { findTerminalText }),
     });
     await proxy.handleRequest(
       makePayload(64, 'POST', '/varro/copied-selection/match', {
@@ -4094,12 +3953,12 @@ describe('RestProxy handleRequest', () => {
       })
     );
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 64,
       data: { type: 'terminal', selection: { text: 'terminal output', terminalName: 'zsh' } },
     });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 65, data: null });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 66, data: null });
+    expectApiResponse(callbacks, { id: 65, data: null });
+    expectApiResponse(callbacks, { id: 66, data: null });
     expect(findTerminalText).toHaveBeenCalledTimes(2);
     expect(mocks.vscode.commands.executeCommand).not.toHaveBeenCalled();
   });
@@ -4114,7 +3973,7 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(62, 'GET', '/varro/workspace-file/pick'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 62,
       data: { path: 'docs/RALPH.md', workspaceDirectory: '/repo-b' },
     });
@@ -4128,7 +3987,7 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(63, 'GET', '/varro/workspace-file/pick'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 63,
       error: 'Selected file is outside the open workspace folders',
     });
@@ -4137,10 +3996,7 @@ describe('RestProxy handleRequest', () => {
   it('returns error for workspace file request without path', async () => {
     const { proxy, callbacks } = createProxy();
     await proxy.handleRequest(makePayload(7, 'GET', '/varro/workspace-file'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 7,
-      error: 'Unsupported API request',
-    });
+    expectApiResponse(callbacks, { id: 7, error: 'Unsupported API request' });
   });
 
   it('routes provider limit request', async () => {
@@ -4152,7 +4008,7 @@ describe('RestProxy handleRequest', () => {
       makePayload(8, 'GET', '/varro/provider-limit?providerID=openai&modelID=gpt-4')
     );
     expect(callbacks.providerLimitService.get).toHaveBeenCalledWith('openai', 'gpt-4', '/repo');
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 8, data: limitStatus });
+    expectApiResponse(callbacks, { id: 8, data: limitStatus });
   });
 
   it('reads bounded startup addon failures only from the selected workspace', async () => {
@@ -4163,14 +4019,14 @@ describe('RestProxy handleRequest', () => {
           : [],
     }));
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, apiVersion: 2, request },
+      server: callbackPart('server', { apiVersion: 2, request }),
     });
     await proxy.handleRequest(makePayload(80, 'GET', '/varro/startup-diagnostics'));
     expect(request).toHaveBeenCalledWith('GET', '/api/mcp', undefined, {
       directory: '/repo',
       signal: expect.any(AbortSignal),
     });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 80,
       data: [{ kind: 'mcp', name: 'atlassian', timedOut: true }],
     });
@@ -4211,7 +4067,7 @@ describe('RestProxy handleRequest', () => {
       },
       '/repo'
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 81, data: judgeResult });
+    expectApiResponse(callbacks, { id: 81, data: judgeResult });
   });
 
   it('passes bounded feedback only on rejected references to the judge', async () => {
@@ -4273,10 +4129,7 @@ describe('RestProxy handleRequest', () => {
 
     expect(callbacks.ensureServerStarted).not.toHaveBeenCalled();
     expect(callbacks.autoApproveJudge.judge).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 82,
-      error: 'Permission automation lease is required',
-    });
+    expectApiResponse(callbacks, { id: 82, error: 'Permission automation lease is required' });
   });
 
   it('keeps manual permission replies lease-free', async () => {
@@ -4363,10 +4216,7 @@ describe('RestProxy handleRequest', () => {
     });
 
     expect(callbacks.autoApproveJudge.judge).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 84,
-      error: 'Permission automation ownership changed',
-    });
+    expectApiResponse(callbacks, { id: 84, error: 'Permission automation ownership changed' });
   });
 
   it('revalidates the automation lease after judge workspace resolution', async () => {
@@ -4389,7 +4239,7 @@ describe('RestProxy handleRequest', () => {
       }),
       permissionAutomationLease: 7,
     });
-    await vi.waitFor(() =>
+    await settle(() =>
       expect(serverRequest).toHaveBeenCalledWith('GET', '/session/session-1?directory=%2Frepo')
     );
     leaseCurrent = false;
@@ -4397,10 +4247,7 @@ describe('RestProxy handleRequest', () => {
     await request;
 
     expect(callbacks.autoApproveJudge.judge).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 86,
-      error: 'Permission automation ownership changed',
-    });
+    expectApiResponse(callbacks, { id: 86, error: 'Permission automation ownership changed' });
   });
 
   it('revalidates the automation lease after reply preparation', async () => {
@@ -4417,16 +4264,13 @@ describe('RestProxy handleRequest', () => {
       ...makePayload(87, 'POST', '/permission/perm-1/reply', { reply: 'once' }),
       permissionAutomationLease: 7,
     });
-    await vi.waitFor(() => expect(callbacks.cleanupExpiredRecycleBin).toHaveBeenCalledOnce());
+    await settle(() => expect(callbacks.cleanupExpiredRecycleBin).toHaveBeenCalledOnce());
     leaseCurrent = false;
     cleanup.resolve();
     await request;
 
     expect(serverRequest).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 87,
-      error: 'Permission automation ownership changed',
-    });
+    expectApiResponse(callbacks, { id: 87, error: 'Permission automation ownership changed' });
   });
 
   it('does not apply permission leases to unrelated API requests', async () => {
@@ -4450,10 +4294,7 @@ describe('RestProxy handleRequest', () => {
     expect(serverRequest).toHaveBeenCalledWith('GET', '/session/status', undefined, {
       directory: '/repo',
     });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 88,
-      data: { 'session-1': { type: 'idle' } },
-    });
+    expectApiResponse(callbacks, { id: 88, data: { 'session-1': { type: 'idle' } } });
   });
 
   it('routes permission mode updates through the host callback', async () => {
@@ -4470,7 +4311,7 @@ describe('RestProxy handleRequest', () => {
     );
 
     expect(callbacks.updatePermissionMode).toHaveBeenCalledWith('session-1', 'auto', '/repo');
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 85, data: session });
+    expectApiResponse(callbacks, { id: 85, data: session });
   });
 
   it('forwards resolved agent rules when restoring default mode', async () => {
@@ -4502,14 +4343,7 @@ describe('RestProxy handleRequest', () => {
     async (appendNew) => {
       const raw =
         '{\n  // Keep Git intent and formatting.\n  "permissions": [\n    { "action": "shell", "resource": "git *", "effect": "allow" },\n    { "action": "shell", "resource": "git push*", "effect": "deny" },\n    { "action": "shell", "resource": "git reset --hard*", "effect": "ask" }\n  ]\n}\n';
-      mocks.vscode.workspace.textDocuments = [];
-      mocks.vscode.workspace.fs.readFile.mockImplementation((uri: { fsPath: string }) =>
-        uri.fsPath === '/repo/opencode.jsonc'
-          ? Promise.resolve(new TextEncoder().encode(raw))
-          : Promise.reject({ code: 'FileNotFound' })
-      );
-      mocks.vscode.workspace.fs.stat.mockResolvedValue({ mtime: 1, size: raw.length });
-      mocks.vscode.workspace.fs.writeFile.mockClear();
+      serveProjectConfig('/repo/opencode.jsonc', raw);
       const patterns = appendNew ? ['git fetch *', 'head *'] : ['git fetch *'];
       const serverRequest = vi.fn(async (method: string, path: string) =>
         method === 'GET' && path === '/permission'
@@ -4517,7 +4351,7 @@ describe('RestProxy handleRequest', () => {
           : undefined
       );
       const { proxy, callbacks } = createProxy({
-        server: { ...createCallbacks().server, apiVersion: 2, request: serverRequest } as never,
+        server: callbackPart('server', { apiVersion: 2, request: serverRequest }),
       });
       await proxy.handleRequest(
         makePayload(8525, 'POST', '/varro/permission/project-allow?directory=%2Frepo', {
@@ -4525,10 +4359,7 @@ describe('RestProxy handleRequest', () => {
           permissionId: 'perm-native',
         })
       );
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-        id: 8525,
-        data: { permission: 'bash', patterns },
-      });
+      expectApiResponse(callbacks, { id: 8525, data: { permission: 'bash', patterns } });
       if (appendNew) {
         expect(mocks.vscode.workspace.fs.writeFile).toHaveBeenCalledOnce();
         const [uri, encoded] = mocks.vscode.workspace.fs.writeFile.mock.calls[0]!;
@@ -4550,15 +4381,7 @@ describe('RestProxy handleRequest', () => {
     const existingConfig = JSON.stringify({
       permission: { bash: { '*': 'ask', 'git *': 'deny' } },
     });
-    mocks.vscode.workspace.textDocuments = [];
-    mocks.vscode.workspace.fs.readFile.mockImplementation((uri: { fsPath: string }) => {
-      if (uri.fsPath === '/repo/opencode.json') {
-        return Promise.resolve(new TextEncoder().encode(existingConfig));
-      }
-      return Promise.reject({ code: 'FileNotFound' });
-    });
-    mocks.vscode.workspace.fs.stat.mockResolvedValue({ mtime: 1, size: existingConfig.length });
-    mocks.vscode.workspace.fs.writeFile.mockClear();
+    serveProjectConfig('/repo/opencode.json', existingConfig);
     const serverRequest = vi.fn((method: string, path: string) => {
       if (method === 'GET' && path === '/permission') {
         return Promise.resolve([
@@ -4592,7 +4415,7 @@ describe('RestProxy handleRequest', () => {
         bash: { '*': 'ask', 'git *': 'deny', 'npm test *': 'allow' },
       },
     });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 852,
       data: { permission: 'bash', patterns: ['npm test *'] },
     });
@@ -4606,13 +4429,7 @@ describe('RestProxy handleRequest', () => {
     ['session', '/repo/packages/other'],
   ])('allows %s approval in an authorized session directory %s', async (scope, directory) => {
     const existingConfig = JSON.stringify({ permission: { bash: { '*': 'ask' } } });
-    mocks.vscode.workspace.fs.readFile.mockImplementation((uri: { fsPath: string }) =>
-      uri.fsPath === `${directory}/opencode.json`
-        ? Promise.resolve(new TextEncoder().encode(existingConfig))
-        : Promise.reject({ code: 'FileNotFound' })
-    );
-    mocks.vscode.workspace.fs.stat.mockResolvedValue({ mtime: 1, size: existingConfig.length });
-    mocks.vscode.workspace.fs.writeFile.mockClear();
+    serveProjectConfig(`${directory}/opencode.json`, existingConfig);
     const serverRequest = vi.fn(async (method: string, path: string) => {
       const url = new URL(path, 'http://localhost');
       if (method === 'GET' && url.pathname === '/project/current') {
@@ -4640,10 +4457,7 @@ describe('RestProxy handleRequest', () => {
       server: serverWith(serverRequest),
       getWorkspacePath: () => '/repo',
       getSessionHistoryScope: () => 'project',
-      sessionState: {
-        ...createCallbacks().sessionState,
-        isSessionInWorkspace: vi.fn(() => false),
-      } as never,
+      sessionState: callbackPart('sessionState', { isSessionInWorkspace: vi.fn(() => false) }),
     });
     callbacks.contextProvider.context.workspaceFolders = [
       { name: 'repo', path: '/repo' },
@@ -4655,7 +4469,7 @@ describe('RestProxy handleRequest', () => {
     const { proxy } = createProxy(callbacks);
     if (directory === '/repo/packages/other') {
       await proxy.handleRequest(makePayload(8520, 'GET', '/session?limit=100&directory=%2Frepo'));
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      expectApiResponse(callbacks, {
         id: 8520,
         data: expect.objectContaining({ items: expect.any(Array) }),
       });
@@ -4693,7 +4507,7 @@ describe('RestProxy handleRequest', () => {
       );
       expect(mocks.vscode.workspace.fs.writeFile).not.toHaveBeenCalled();
     }
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 8521,
       data: scope === 'project' ? { permission: 'bash', patterns: ['npm test *'] } : undefined,
     });
@@ -4707,10 +4521,7 @@ describe('RestProxy handleRequest', () => {
       const serverRequest = vi.fn(async () => ({ id: 'session-1', directory: '/repo' }));
       const { proxy, callbacks } = createProxy({
         server: serverWith(serverRequest),
-        sessionState: {
-          ...createCallbacks().sessionState,
-          isSessionInWorkspace: vi.fn(() => false),
-        } as never,
+        sessionState: callbackPart('sessionState', { isSessionInWorkspace: vi.fn(() => false) }),
       });
 
       await proxy.handleRequest(
@@ -4726,10 +4537,7 @@ describe('RestProxy handleRequest', () => {
         undefined,
         { directory: '/repo-b' }
       );
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-        id: 8522,
-        error: '404 Session not found',
-      });
+      expectApiResponse(callbacks, { id: 8522, error: '404 Session not found' });
       expect(callbacks.allowPermissionForSession).not.toHaveBeenCalled();
       expect(mocks.vscode.workspace.fs.writeFile).not.toHaveBeenCalled();
     }
@@ -4752,10 +4560,7 @@ describe('RestProxy handleRequest', () => {
       });
       const { proxy, callbacks } = createProxy({
         server: serverWith(serverRequest),
-        sessionState: {
-          ...createCallbacks().sessionState,
-          isSessionInWorkspace: vi.fn(() => false),
-        } as never,
+        sessionState: callbackPart('sessionState', { isSessionInWorkspace: vi.fn(() => false) }),
       });
 
       await proxy.handleRequest(
@@ -4765,10 +4570,7 @@ describe('RestProxy handleRequest', () => {
         })
       );
 
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-        id: 8523,
-        error: '404 permission request not found',
-      });
+      expectApiResponse(callbacks, { id: 8523, error: '404 permission request not found' });
       expect(callbacks.allowPermissionForSession).not.toHaveBeenCalled();
       expect(mocks.vscode.workspace.fs.writeFile).not.toHaveBeenCalled();
     }
@@ -4778,29 +4580,10 @@ describe('RestProxy handleRequest', () => {
     const existingConfig = JSON.stringify({
       permission: { webfetch: { '*': 'ask' } },
     });
-    mocks.vscode.workspace.textDocuments = [];
-    mocks.vscode.workspace.fs.readFile.mockImplementation((uri: { fsPath: string }) => {
-      if (uri.fsPath === '/repo/opencode.json') {
-        return Promise.resolve(new TextEncoder().encode(existingConfig));
-      }
-      return Promise.reject({ code: 'FileNotFound' });
-    });
-    mocks.vscode.workspace.fs.stat.mockResolvedValue({ mtime: 1, size: existingConfig.length });
-    mocks.vscode.workspace.fs.writeFile.mockClear();
-    const serverRequest = vi.fn((method: string, path: string) =>
-      Promise.resolve(
-        method === 'GET' && path === '/permission'
-          ? [
-              {
-                id: 'perm-webfetch',
-                sessionID: 'session-1',
-                permission: 'webfetch',
-                always: ['*'],
-              },
-            ]
-          : undefined
-      )
-    );
+    serveProjectConfig('/repo/opencode.json', existingConfig);
+    const serverRequest = pendingPermissionServer([
+      { id: 'perm-webfetch', sessionID: 'session-1', permission: 'webfetch', always: ['*'] },
+    ]);
     const { proxy } = createProxy({ server: serverWith(serverRequest) });
 
     await proxy.handleRequest(
@@ -4819,29 +4602,10 @@ describe('RestProxy handleRequest', () => {
 
   it('preserves a top-level scalar policy when adding a project permission', async () => {
     const existingConfig = JSON.stringify({ permission: 'deny' });
-    mocks.vscode.workspace.textDocuments = [];
-    mocks.vscode.workspace.fs.readFile.mockImplementation((uri: { fsPath: string }) => {
-      if (uri.fsPath === '/repo/opencode.json') {
-        return Promise.resolve(new TextEncoder().encode(existingConfig));
-      }
-      return Promise.reject({ code: 'FileNotFound' });
-    });
-    mocks.vscode.workspace.fs.stat.mockResolvedValue({ mtime: 1, size: existingConfig.length });
-    mocks.vscode.workspace.fs.writeFile.mockClear();
-    const serverRequest = vi.fn((method: string, path: string) =>
-      Promise.resolve(
-        method === 'GET' && path === '/permission'
-          ? [
-              {
-                id: 'perm-bash',
-                sessionID: 'session-1',
-                permission: 'bash',
-                always: ['npm test *'],
-              },
-            ]
-          : undefined
-      )
-    );
+    serveProjectConfig('/repo/opencode.json', existingConfig);
+    const serverRequest = pendingPermissionServer([
+      { id: 'perm-bash', sessionID: 'session-1', permission: 'bash', always: ['npm test *'] },
+    ]);
     const { proxy } = createProxy({ server: serverWith(serverRequest) });
 
     await proxy.handleRequest(
@@ -4862,20 +4626,14 @@ describe('RestProxy handleRequest', () => {
   });
 
   it('passes authoritative always patterns to the session permission updater', async () => {
-    const serverRequest = vi.fn((method: string, path: string) =>
-      Promise.resolve(
-        method === 'GET' && path === '/permission'
-          ? [
-              {
-                id: 'perm-1',
-                sessionID: 'session-1',
-                permission: 'bash',
-                always: ['npm test *', 'npm test *'],
-              },
-            ]
-          : undefined
-      )
-    );
+    const serverRequest = pendingPermissionServer([
+      {
+        id: 'perm-1',
+        sessionID: 'session-1',
+        permission: 'bash',
+        always: ['npm test *', 'npm test *'],
+      },
+    ]);
     const allowPermissionForSession = vi.fn(() => Promise.resolve());
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
@@ -4895,10 +4653,7 @@ describe('RestProxy handleRequest', () => {
       ['npm test *'],
       '/repo'
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 854,
-      data: undefined,
-    });
+    expectApiResponse(callbacks, { id: 854, data: undefined });
   });
 
   it('uses reviewed session patterns while retaining the server action and request ownership', async () => {
@@ -4915,7 +4670,7 @@ describe('RestProxy handleRequest', () => {
         : undefined
     );
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, apiVersion: 2, request: serverRequest } as never,
+      server: callbackPart('server', { apiVersion: 2, request: serverRequest }),
     });
     await proxy.handleRequest(
       makePayload(985, 'POST', '/varro/permission/session-allow?directory=%2Frepo', {
@@ -4939,10 +4694,7 @@ describe('RestProxy handleRequest', () => {
       })
     );
     expect(callbacks.allowPermissionForSession).toHaveBeenCalledTimes(1);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 986,
-      error: '404 permission request not found',
-    });
+    expectApiResponse(callbacks, { id: 986, error: '404 permission request not found' });
   });
 
   it.each(
@@ -4951,7 +4703,7 @@ describe('RestProxy handleRequest', () => {
     }))
   )('rejects invalid reviewed patterns %j before mutating permissions', async ({ patterns }) => {
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, apiVersion: 2 } as never,
+      server: callbackPart('server', { apiVersion: 2 }),
     });
     await proxy.handleRequest(
       makePayload(987, 'POST', '/varro/permission/session-allow', {
@@ -4961,10 +4713,7 @@ describe('RestProxy handleRequest', () => {
       })
     );
     expect(callbacks.allowPermissionForSession).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 987,
-      error: expect.stringContaining('Approval patterns'),
-    });
+    expectApiResponse(callbacks, { id: 987, error: expect.stringContaining('Approval patterns') });
   });
 
   it('updates current-session permission rules without changing project rules', async () => {
@@ -4984,7 +4733,7 @@ describe('RestProxy handleRequest', () => {
     );
 
     expect(updatePermissionRulesForSession).toHaveBeenCalledWith('session-1', rules, '/repo');
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 855, data: rules });
+    expectApiResponse(callbacks, { id: 855, data: rules });
   });
 
   it('lists and retracts server-memory permissions for the session project', async () => {
@@ -5179,7 +4928,7 @@ describe('RestProxy handleRequest', () => {
         throw new Error(`Unexpected ${method} ${path}`);
       });
       const result = createProxy({
-        server: { ...createCallbacks().server, apiVersion: 2, request } as never,
+        server: callbackPart('server', { apiVersion: 2, request }),
         updatePermissionRulesForSession: vi.fn().mockResolvedValue([]),
         ...overrides,
       });
@@ -5224,7 +4973,7 @@ describe('RestProxy handleRequest', () => {
       await proxy.handleRequest(
         makePayload(870, 'POST', '/permission/perm-1/reply', { reply: 'always' })
       );
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, { id: 870, data: true });
+      expectLastApiResponse(callbacks, { id: 870, data: true });
       store = new ServerMemoryPermissionStore(persistence);
       expect(store.get('server', 'project-1')).toEqual([
         expect.objectContaining({ id: 'saved-1' }),
@@ -5287,7 +5036,7 @@ describe('RestProxy handleRequest', () => {
       await proxy.handleRequest(makePayload(870, 'GET', path));
       state.saved[0]!.id = 'internal-replacement';
       await proxy.handleRequest(makePayload(871, 'GET', path));
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+      expectLastApiResponse(callbacks, {
         id: 871,
         data: {
           supported: true,
@@ -5326,7 +5075,7 @@ describe('RestProxy handleRequest', () => {
           },
           expect.objectContaining({ directory: '/repo' })
         );
-        expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+        expectLastApiResponse(callbacks, {
           id: 860,
           data: {
             supported: true,
@@ -5355,7 +5104,7 @@ describe('RestProxy handleRequest', () => {
       await proxy.handleRequest(makePayload(860, 'GET', path));
       state.saved[0]!.resource = 'git diff *';
       await proxy.handleRequest(makePayload(861, 'GET', path));
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+      expectLastApiResponse(callbacks, {
         id: 861,
         data: {
           supported: true,
@@ -5364,10 +5113,7 @@ describe('RestProxy handleRequest', () => {
       });
       state.saved = [];
       await proxy.handleRequest(makePayload(862, 'GET', path));
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-        id: 862,
-        data: { supported: true, rules: [] },
-      });
+      expectLastApiResponse(callbacks, { id: 862, data: { supported: true, rules: [] } });
       expect(callbacks.getServerMemoryPermissions('project-1')).toEqual([]);
     });
 
@@ -5377,7 +5123,7 @@ describe('RestProxy handleRequest', () => {
       });
       const path = '/varro/permission/server-memory?directory=%2Frepo';
       await proxy.handleRequest(makePayload(880, 'GET', path));
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+      expectLastApiResponse(callbacks, {
         id: 880,
         data: {
           supported: true,
@@ -5389,10 +5135,7 @@ describe('RestProxy handleRequest', () => {
       });
       expect(callbacks.rememberServerMemoryPermissions).toHaveBeenCalledWith([]);
       await proxy.handleRequest(makePayload(881, 'DELETE', path, { id: 'saved-1' }));
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-        id: 881,
-        data: { supported: true, rules: [] },
-      });
+      expectLastApiResponse(callbacks, { id: 881, data: { supported: true, rules: [] } });
       expect(request).toHaveBeenCalledWith(
         'DELETE',
         '/api/permission/saved/saved-1',
@@ -5434,14 +5177,14 @@ describe('RestProxy handleRequest', () => {
         await proxy.handleRequest(
           makePayload(882, 'POST', '/permission/perm-1/reply', { reply: 'always' })
         );
-        expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, { id: 882, data: true });
+        expectLastApiResponse(callbacks, { id: 882, data: true });
         request.mockImplementation(original);
         if (scenario === 'address change') identity = 'server-b';
         store = new ServerMemoryPermissionStore(persistence);
         await proxy.handleRequest(
           makePayload(883, 'GET', '/varro/permission/server-memory?directory=%2Frepo')
         );
-        expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+        expectLastApiResponse(callbacks, {
           id: 883,
           data: {
             supported: true,
@@ -5472,7 +5215,7 @@ describe('RestProxy handleRequest', () => {
           return original(verb, route, body);
         });
         await proxy.handleRequest(makePayload(885, 'GET', path));
-        expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+        expectLastApiResponse(callbacks, {
           id: 885,
           data: {
             supported: true,
@@ -5483,7 +5226,7 @@ describe('RestProxy handleRequest', () => {
         await proxy.handleRequest(
           makePayload(886, method, path, { id: 'saved-1', permission: 'bash', pattern: '*' })
         );
-        expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+        expectLastApiResponse(callbacks, {
           id: 886,
           error: 'Could not refresh saved permissions. Retry before changing approvals.',
         });
@@ -5516,7 +5259,7 @@ describe('RestProxy handleRequest', () => {
           return original(method, route, body);
         });
         await proxy.handleRequest(makePayload(888, 'DELETE', path, { id: 'saved-1' }));
-        expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+        expectLastApiResponse(callbacks, {
           id: 888,
           error:
             failure === 'no-op'
@@ -5539,7 +5282,7 @@ describe('RestProxy handleRequest', () => {
           id: 'foreign',
         })
       );
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+      expectLastApiResponse(callbacks, {
         id: 889,
         error: 'Saved permission not found for this project',
       });
@@ -5562,7 +5305,7 @@ describe('RestProxy handleRequest', () => {
         return original(method, route, body);
       });
       await proxy.handleRequest(makePayload(892, 'DELETE', path, { id: 'saved-1' }));
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+      expectLastApiResponse(callbacks, {
         id: 892,
         error: 'Removal was sent, but could not be verified. Refresh saved approvals to check.',
       });
@@ -5585,7 +5328,7 @@ describe('RestProxy handleRequest', () => {
           id: 'saved-1',
         })
       );
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+      expectLastApiResponse(callbacks, {
         id: 890,
         error: 'OpenCode server changed. Refresh saved approvals before retrying.',
       });
@@ -5602,7 +5345,7 @@ describe('RestProxy handleRequest', () => {
           pattern: 'git diff *',
         })
       );
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+      expectLastApiResponse(callbacks, {
         id: 860,
         error: 'Saved-permission editing is unavailable on this OpenCode server',
       });
@@ -5622,7 +5365,7 @@ describe('RestProxy handleRequest', () => {
       await proxy.handleRequest(
         makePayload(861, 'PATCH', path, { id: 'saved-1', permission: 'bash', pattern: '*' })
       );
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+      expectLastApiResponse(callbacks, {
         id: 861,
         error: 'Could not refresh saved permissions. Retry before changing approvals.',
       });
@@ -5644,10 +5387,7 @@ describe('RestProxy handleRequest', () => {
             pattern: '*',
           })
         );
-        expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-          id: 860,
-          error: expect.any(String),
-        });
+        expectLastApiResponse(callbacks, { id: 860, error: expect.any(String) });
         expect(request.mock.calls.some(([method]) => method === 'PATCH')).toBe(false);
       }
     );
@@ -5667,7 +5407,7 @@ describe('RestProxy handleRequest', () => {
           pattern: 'git diff *',
         })
       );
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, { id: 860, error: failure });
+      expectLastApiResponse(callbacks, { id: 860, error: failure });
       expect(callbacks.getServerMemoryPermissions('project-1')).toEqual([
         expect.objectContaining({ permission: 'bash', pattern: 'git status *' }),
       ]);
@@ -5685,7 +5425,7 @@ describe('RestProxy handleRequest', () => {
           ...rule,
         })
       );
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+      expectLastApiResponse(callbacks, {
         id: 860,
         error: 'Every saved rule needs a permission name and pattern',
       });
@@ -5707,10 +5447,7 @@ describe('RestProxy handleRequest', () => {
     );
 
     expect(serverRequest).not.toHaveBeenCalledWith('PATCH', '/config', expect.anything());
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 853,
-      error: '404 permission request not found',
-    });
+    expectApiResponse(callbacks, { id: 853, error: '404 permission request not found' });
   });
 
   it('correlates preconfigured permission mode persistence without requesting another rule patch', async () => {
@@ -5725,7 +5462,7 @@ describe('RestProxy handleRequest', () => {
     );
 
     expect(updatePermissionMode).toHaveBeenCalledWith('session-1', 'full', '/repo', true);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 851, data: undefined });
+    expectApiResponse(callbacks, { id: 851, data: undefined });
   });
 
   it('does not judge a permission whose owning session belongs to another workspace', async () => {
@@ -5745,10 +5482,7 @@ describe('RestProxy handleRequest', () => {
     });
 
     expect(callbacks.autoApproveJudge.judge).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 83,
-      error: '404 Session not found',
-    });
+    expectApiResponse(callbacks, { id: 83, error: '404 Session not found' });
   });
 
   it('resolves the auto-approve judge model', async () => {
@@ -5776,7 +5510,7 @@ describe('RestProxy handleRequest', () => {
       },
       '/repo'
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 82, data: model });
+    expectApiResponse(callbacks, { id: 82, data: model });
   });
 
   it.each(['', '?directory=%2Frepo'])(
@@ -5796,10 +5530,7 @@ describe('RestProxy handleRequest', () => {
         'session-1',
         '/repo'
       );
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-        id: 1,
-        data: { id: 'session-1', title: 'Fix build' },
-      });
+      expectApiResponse(callbacks, { id: 1, data: { id: 'session-1', title: 'Fix build' } });
     }
   );
 
@@ -5924,7 +5655,7 @@ describe('RestProxy handleRequest', () => {
       ['GET', '/session/child-1/message', undefined, { directory: '/repo' }],
       ['GET', '/session/grandchild-1/message', undefined, { directory: '/repo' }],
     ]);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 82,
       data: {
         files: 2,
@@ -6017,14 +5748,14 @@ describe('RestProxy handleRequest', () => {
       }));
       const { proxy, callbacks } = createProxy({
         readLocalSessionSummary,
-        server: { ...createCallbacks().server, apiVersion, request: serverRequest } as never,
+        server: callbackPart('server', { apiVersion, request: serverRequest }),
       });
 
       await proxy.handleRequest(makePayload(822, 'GET', '/varro/session/session-1/diff-summary'));
 
       expect(readLocalSessionSummary).toHaveBeenCalledWith('session-1');
       expect(serverRequest).not.toHaveBeenCalled();
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      expectApiResponse(callbacks, {
         id: 822,
         data: expect.objectContaining({
           files: 1,
@@ -6148,7 +5879,7 @@ describe('RestProxy handleRequest', () => {
           readLocalSummary(sessionID, databasePath, 2)
         );
         const { proxy, callbacks } = createProxy({
-          server: { ...createCallbacks().server, apiVersion: 2, request: serverRequest } as never,
+          server: callbackPart('server', { apiVersion: 2, request: serverRequest }),
           readLocalSessionSummary: localReader,
         });
 
@@ -6166,7 +5897,7 @@ describe('RestProxy handleRequest', () => {
             directory: '/repo',
           });
         }
-        expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+        expectApiResponse(callbacks, {
           id: 829,
           data: expect.objectContaining({
             files: scenario === 'stored' ? 1 : 0,
@@ -6187,7 +5918,7 @@ describe('RestProxy handleRequest', () => {
       throw new Error('API should not be used for a local summary');
     });
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, apiVersion: 2, request: serverRequest } as never,
+      server: callbackPart('server', { apiVersion: 2, request: serverRequest }),
       readLocalSessionSummary: vi.fn(async () => ({
         metadata: { varro: { pauses: [{ messageId: 'paused', pausedAt: 11_000 }] } },
         messages: [
@@ -6199,7 +5930,7 @@ describe('RestProxy handleRequest', () => {
     });
     await proxy.handleRequest(makePayload(827, 'GET', '/varro/session/session-1/diff-summary'));
     expect(serverRequest).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 827,
       data: expect.objectContaining({ durationMs: 10_000, activeStartedAt: null }),
     });
@@ -6217,14 +5948,14 @@ describe('RestProxy handleRequest', () => {
       return [];
     });
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, apiVersion: 2, request: serverRequest } as never,
+      server: callbackPart('server', { apiVersion: 2, request: serverRequest }),
       readLocalSessionSummary: vi.fn(async () => null),
     });
     await proxy.handleRequest(makePayload(828, 'GET', '/varro/session/session-1/diff-summary'));
     expect(serverRequest).toHaveBeenCalledWith('GET', '/session/session-1', undefined, {
       directory: '/repo',
     });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 828,
       data: expect.objectContaining({ durationMs: 10_000, activeStartedAt: null }),
     });
@@ -6271,7 +6002,7 @@ describe('RestProxy handleRequest', () => {
 
       await proxy.handleRequest(makePayload(824, 'GET', '/varro/session/session-1/diff-summary'));
 
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      expectApiResponse(callbacks, {
         id: 824,
         data: expect.objectContaining({ tokens: 500, durationMs: 3_000 }),
       });
@@ -6313,7 +6044,7 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(825, 'GET', '/varro/session/session-1/diff-summary'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 825,
       data: expect.objectContaining({
         files: 1,
@@ -6343,7 +6074,7 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(88, 'GET', '/varro/session/session-1/diff-summary'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 88,
       data: expect.objectContaining({ files: 1, additions: 4, deletions: 1 }),
     });
@@ -6368,7 +6099,7 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(89, 'GET', '/varro/session/session-1/diff-summary'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 89,
       data: expect.objectContaining({
         files: fileCount,
@@ -6407,7 +6138,7 @@ describe('RestProxy handleRequest', () => {
     expect(serverRequest).toHaveBeenCalledWith('GET', '/session?limit=1000000', undefined, {
       directory: '/repo',
     });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 821,
       data: expect.objectContaining({
         tokens: 10,
@@ -6468,7 +6199,7 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(83, 'GET', '/varro/session/session-1/diff-summary'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 83,
       data: {
         files: 2,
@@ -6517,7 +6248,7 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(makePayload(831, 'GET', '/varro/session/session-1/diff-summary'));
 
     expect(messageAttempts).toBe(1);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 831,
       data: expect.objectContaining({
         files: 0,
@@ -6573,7 +6304,7 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(832, 'GET', '/varro/session/session-1/diff-summary'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 832,
       data: expect.objectContaining({
         files: 2,
@@ -6600,18 +6331,14 @@ describe('RestProxy handleRequest', () => {
       proxy.handleRequest(makePayload(84, 'GET', '/varro/session/session-1/diff-summary')),
       proxy.handleRequest(makePayload(85, 'GET', '/varro/session/session-2/diff-summary')),
     ];
-    await vi.waitFor(() => {
-      expect(
-        serverRequest.mock.calls.filter(([, path]) => path === '/session?limit=1000000')
-      ).toHaveLength(1);
+    await settle(() => {
+      expect(requestsTo(serverRequest, '/session?limit=1000000')).toBe(1);
     });
     sessionList.resolve([{ id: 'session-1' }, { id: 'session-2' }]);
 
     await Promise.all(requests);
 
-    expect(
-      serverRequest.mock.calls.filter(([, path]) => path === '/session?limit=1000000')
-    ).toHaveLength(1);
+    expect(requestsTo(serverRequest, '/session?limit=1000000')).toBe(1);
   });
 
   it('reuses a completed diff summary for the same session revision', async () => {
@@ -6622,19 +6349,9 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(makePayload(84, 'GET', path));
     await proxy.handleRequest(makePayload(85, 'GET', path));
 
-    expect(
-      serverRequest.mock.calls.filter(([, requestPath]) => requestPath === '/session?limit=1000000')
-    ).toHaveLength(1);
-    expect(
-      serverRequest.mock.calls.filter(
-        ([, requestPath]) => requestPath === '/session/session-1/diff'
-      )
-    ).toHaveLength(1);
-    expect(
-      serverRequest.mock.calls.filter(
-        ([, requestPath]) => requestPath === '/session/session-1/message'
-      )
-    ).toHaveLength(1);
+    expect(requestsTo(serverRequest, '/session?limit=1000000')).toBe(1);
+    expect(requestsTo(serverRequest, '/session/session-1/diff')).toBe(1);
+    expect(requestsTo(serverRequest, '/session/session-1/message')).toBe(1);
   });
 
   it.each(['', '?revision=123'])(
@@ -6647,7 +6364,7 @@ describe('RestProxy handleRequest', () => {
       const path = `/varro/session/session-1/diff-summary${query}`;
       try {
         const first = proxy.handleRequest(makePayload(84, 'GET', path));
-        await vi.waitFor(() => expect(readLocalSessionSummary).toHaveBeenCalledTimes(1));
+        await settle(() => expect(readLocalSessionSummary).toHaveBeenCalledTimes(1));
         clock.mockReturnValue(4_000);
         const second = proxy.handleRequest(makePayload(85, 'GET', path));
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -6668,16 +6385,8 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(makePayload(84, 'GET', path));
     await proxy.handleRequest(makePayload(85, 'GET', path));
 
-    expect(
-      serverRequest.mock.calls.filter(
-        ([, requestPath]) => requestPath === '/session/session-1/diff'
-      )
-    ).toHaveLength(2);
-    expect(
-      serverRequest.mock.calls.filter(
-        ([, requestPath]) => requestPath === '/session/session-1/message'
-      )
-    ).toHaveLength(2);
+    expect(requestsTo(serverRequest, '/session/session-1/diff')).toBe(2);
+    expect(requestsTo(serverRequest, '/session/session-1/message')).toBe(2);
   });
 
   it('globally bounds descendant history requests across concurrent diff summaries', async () => {
@@ -6712,7 +6421,7 @@ describe('RestProxy handleRequest', () => {
       proxy.handleRequest(makePayload(86, 'GET', '/varro/session/session-1/diff-summary')),
       proxy.handleRequest(makePayload(87, 'GET', '/varro/session/session-2/diff-summary')),
     ];
-    await vi.waitFor(() => expect(activeDescendantRequests).toBe(4));
+    await settle(() => expect(activeDescendantRequests).toBe(4));
     expect(
       serverRequest.mock.calls.filter(([, path]) => /\/session-\d-child-\d+\/message$/.test(path))
     ).toHaveLength(4);
@@ -6728,10 +6437,7 @@ describe('RestProxy handleRequest', () => {
   it('simulates no providers when flag is set', async () => {
     const { proxy, callbacks } = createProxy({ simulateNoProviders: true });
     await proxy.handleRequest(makePayload(9, 'GET', '/config/providers'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 9,
-      data: { providers: [], default: {} },
-    });
+    expectApiResponse(callbacks, { id: 9, data: { providers: [], default: {} } });
   });
 
   it('uses the effective OpenCode config when the default model endpoint is unsupported', async () => {
@@ -6763,7 +6469,7 @@ describe('RestProxy handleRequest', () => {
       undefined,
       withSignal()
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 901,
       data: { providerID: 'openai', modelID: 'gpt-5.6-sol' },
     });
@@ -6778,38 +6484,22 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(makePayload(902, 'GET', '/model/default'));
 
     expect(serverRequest).toHaveBeenCalledTimes(1);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 902,
       data: { providerID: 'anthropic', modelID: 'claude-current' },
     });
   });
 
-  it('returns 404 error for hidden session', async () => {
+  it.each([
+    ['sessionTrash', 10],
+    ['hiddenSessions', 101],
+  ] as const)('returns 404 error for a session hidden by %s', async (hider, id) => {
     const { proxy, callbacks } = createProxy({
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
-        isHidden: vi.fn(() => true),
-      } as never,
+      [hider]: { ...createCallbacks()[hider], isHidden: vi.fn(() => true) },
     });
-    await proxy.handleRequest(makePayload(10, 'GET', '/session/hidden-id'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 10,
-      error: '404 Session not found',
-    });
-  });
-
-  it('returns 404 error for extension-hidden sessions', async () => {
-    const { proxy, callbacks } = createProxy({
-      hiddenSessions: {
-        ...createCallbacks().hiddenSessions,
-        isHidden: vi.fn(() => true),
-      } as never,
-    });
-    await proxy.handleRequest(makePayload(101, 'GET', '/session/hidden-id'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 101,
-      error: '404 Session not found',
-    });
+    await proxy.handleRequest(makePayload(id, 'GET', '/session/hidden-id'));
+    expect(callbacks.server.request).not.toHaveBeenCalled();
+    expectApiResponse(callbacks, { id, error: '404 Session not found' });
   });
 
   it('routes soft delete (DELETE /session/:id) to moveToTrash', async () => {
@@ -6819,10 +6509,9 @@ describe('RestProxy handleRequest', () => {
     );
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
-        moveToTrash: vi.fn(() => Promise.resolve(entry)),
-      } as never,
+      sessionTrash: callbackPart('sessionTrash', {
+        moveToTrash: vi.fn(() => Promise.resolve(entry)) as never,
+      }),
     });
     await proxy.handleRequest(makePayload(11, 'DELETE', '/session/some-id'));
     expect(serverRequest).toHaveBeenCalledWith('GET', '/session?limit=1000000', undefined, {
@@ -6831,7 +6520,7 @@ describe('RestProxy handleRequest', () => {
     expect(callbacks.sessionTrash.moveToTrash).toHaveBeenCalledWith('some-id', []);
     expect(callbacks.removeSessionImages).toHaveBeenCalledWith(['s1']);
     expect(callbacks.sessionState.removeSessions).toHaveBeenCalledWith(['s1']);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 11, data: true });
+    expectApiResponse(callbacks, { id: 11, data: true });
   });
 
   it('aborts a busy session before moving it to the recycle bin', async () => {
@@ -6927,10 +6616,9 @@ describe('RestProxy handleRequest', () => {
     const callbacks = createCallbacks({
       getSessionHistoryScope: () => 'descendants',
       server: serverWith(serverRequest),
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
-        moveToTrash: vi.fn(() => Promise.resolve(entry)),
-      } as never,
+      sessionTrash: callbackPart('sessionTrash', {
+        moveToTrash: vi.fn(() => Promise.resolve(entry)) as never,
+      }),
     });
     const { proxy } = createProxy(callbacks);
 
@@ -6942,7 +6630,7 @@ describe('RestProxy handleRequest', () => {
     expect(callbacks.sessionTrash.moveToTrash).toHaveBeenCalledWith('nested-session', [
       expect.objectContaining({ id: 'nested-session', directory: '/repo/packages/app' }),
     ]);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 115, data: true });
+    expectApiResponse(callbacks, { id: 115, data: true });
   });
 
   it('routes varro permanent delete directly to the server without recycle bin', async () => {
@@ -6962,8 +6650,8 @@ describe('RestProxy handleRequest', () => {
     expect(callbacks.sessionTrash.moveToTrash).not.toHaveBeenCalled();
     expect(callbacks.removeSessionImages).toHaveBeenCalledWith(['some-id']);
     expect(callbacks.sessionState.removeSessions).toHaveBeenCalledWith(['some-id']);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 111, data: true });
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 112, data: true });
+    expectApiResponse(callbacks, { id: 111, data: true });
+    expectApiResponse(callbacks, { id: 112, data: true });
   });
 
   it('does not confirm permanent deletion while the session still exists', async () => {
@@ -6976,10 +6664,7 @@ describe('RestProxy handleRequest', () => {
 
     expect(callbacks.removeSessionImages).not.toHaveBeenCalled();
     expect(callbacks.sessionState.removeSessions).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 113,
-      error: 'OpenCode did not confirm session deletion',
-    });
+    expectApiResponse(callbacks, { id: 113, error: 'OpenCode did not confirm session deletion' });
   });
 
   it('ignores workspace-specific directory scoping when looking up a session tree for soft delete', async () => {
@@ -6988,20 +6673,13 @@ describe('RestProxy handleRequest', () => {
       Promise.resolve(path === '/session/status' ? {} : [])
     );
     const { proxy, callbacks } = createProxy({
-      contextProvider: {
-        ...createCallbacks().contextProvider,
-        context: {
-          workspacePath: 'C:\\Users\\Andrew\\Projects\\Varro',
-          activeFile: null,
-          selection: null,
-          diagnostics: [],
-        },
-      } as never,
+      contextProvider: callbackPart('contextProvider', {
+        context: workspaceContext({ workspacePath: 'C:\\Users\\Andrew\\Projects\\Varro' }),
+      }),
       server: serverWith(serverRequest),
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
-        moveToTrash: vi.fn(() => Promise.resolve(entry)),
-      } as never,
+      sessionTrash: callbackPart('sessionTrash', {
+        moveToTrash: vi.fn(() => Promise.resolve(entry)) as never,
+      }),
     });
 
     await proxy.handleRequest(makePayload(12, 'DELETE', '/session/some-id'));
@@ -7018,17 +6696,13 @@ describe('RestProxy handleRequest', () => {
     );
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
+      sessionTrash: callbackPart('sessionTrash', {
         moveToTrash: vi.fn(() => Promise.resolve(null)),
-      } as never,
+      }),
     });
     await proxy.handleRequest(makePayload(13, 'DELETE', '/session/nonexistent'));
     expect(callbacks.removeSessionImages).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 13,
-      error: '404 Session not found',
-    });
+    expectApiResponse(callbacks, { id: 13, error: '404 Session not found' });
   });
 
   it('ensures server is started when status is not running', async () => {
@@ -7057,10 +6731,7 @@ describe('RestProxy handleRequest', () => {
       undefined,
       withSignal({ directory: '/repo' })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 15,
-      data: serverData,
-    });
+    expectApiResponse(callbacks, { id: 15, data: serverData });
   });
 
   it('overfetches paginated session lists to report whether more sessions exist', async () => {
@@ -7080,7 +6751,7 @@ describe('RestProxy handleRequest', () => {
       undefined,
       withSignal({ directory: '/repo' })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 151,
       data: {
         items: sessions.slice(0, 2),
@@ -7142,10 +6813,7 @@ describe('RestProxy handleRequest', () => {
       undefined,
       withSignal({ directory: '/repo' })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 1511,
-      data: { items: sessions, hasMore: false },
-    });
+    expectApiResponse(callbacks, { id: 1511, data: { items: sessions, hasMore: false } });
   });
 
   it('does not treat an exhausted native search as an authoritative directory snapshot', async () => {
@@ -7163,10 +6831,9 @@ describe('RestProxy handleRequest', () => {
     });
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionState: {
-        ...createCallbacks().sessionState,
+      sessionState: callbackPart('sessionState', {
         getSessionWorkspaceMatch: vi.fn(() => undefined),
-      } as never,
+      }),
     });
 
     await proxy.handleRequest(
@@ -7177,10 +6844,7 @@ describe('RestProxy handleRequest', () => {
     expect(serverRequest).toHaveBeenCalledWith('GET', '/session?limit=1000000', undefined, {
       directory: '/repo',
     });
-    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-      id: 1513,
-      data: {},
-    });
+    expectLastApiResponse(callbacks, { id: 1513, data: {} });
   });
 
   it('marks an exact paginated session response as exhausted', async () => {
@@ -7193,10 +6857,7 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(152, 'GET', '/session?limit=2'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 152,
-      data: { items: sessions, hasMore: false },
-    });
+    expectApiResponse(callbacks, { id: 152, data: { items: sessions, hasMore: false } });
   });
 
   it('bounds paginated multi-root requests when one root is unavailable', async () => {
@@ -7208,25 +6869,20 @@ describe('RestProxy handleRequest', () => {
           : Promise.resolve(healthySessions)
     );
     const { proxy, callbacks } = createProxy({
-      contextProvider: {
-        ...createCallbacks().contextProvider,
-        context: {
+      contextProvider: callbackPart('contextProvider', {
+        context: workspaceContext({
           workspacePath: '/repo-a',
           workspaceFolders: [
             { name: 'repo-a', path: '/repo-a' },
             { name: 'repo-b', path: '/repo-b' },
           ],
-          activeFile: null,
-          selection: null,
-          diagnostics: [],
-        },
+        }),
         getOpenWorkspaceRoot: vi.fn((path: string) => path),
-      } as never,
-      server: {
-        ...createCallbacks().server,
+      }),
+      server: callbackPart('server', {
         getWorkspaceCwd: vi.fn(() => '/repo-a'),
         request: serverRequest,
-      } as never,
+      }),
     });
 
     await proxy.handleRequest(makePayload(1521, 'GET', '/session?limit=100'));
@@ -7244,7 +6900,7 @@ describe('RestProxy handleRequest', () => {
       undefined,
       withSignal({ directory: '/repo-b' })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 1521,
       data: {
         items: healthySessions,
@@ -7272,15 +6928,14 @@ describe('RestProxy handleRequest', () => {
     });
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionState: {
-        ...createCallbacks().sessionState,
+      sessionState: callbackPart('sessionState', {
         getSessionWorkspaceMatch: vi.fn(() => undefined),
-      } as never,
+      }),
     });
 
     await proxy.handleRequest(makePayload(152, 'GET', '/session?limit=2'));
     const partialRequest = proxy.handleRequest(makePayload(153, 'GET', '/session?limit=1'));
-    await vi.waitFor(() => {
+    await settle(() => {
       expect(serverRequest).toHaveBeenCalledWith(
         'GET',
         '/session?limit=2',
@@ -7293,10 +6948,7 @@ describe('RestProxy handleRequest', () => {
     expect(serverRequest).toHaveBeenCalledWith('GET', '/session?limit=1000000', undefined, {
       directory: '/repo',
     });
-    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-      id: 154,
-      data: {},
-    });
+    expectLastApiResponse(callbacks, { id: 154, data: {} });
     partialPage.resolve([
       { id: 'recent', directory: '/repo' },
       { id: 'next', directory: '/repo' },
@@ -7314,14 +6966,11 @@ describe('RestProxy handleRequest', () => {
     const filterVisible = vi.fn(() => filtered);
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
-        filterVisibleSessions: filterVisible,
-      } as never,
+      sessionTrash: callbackPart('sessionTrash', { filterVisibleSessions: filterVisible as never }),
     });
     await proxy.handleRequest(makePayload(16, 'GET', '/session'));
     expect(filterVisible).toHaveBeenCalledWith([sessions[1], sessions[0]]);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 16, data: filtered });
+    expectApiResponse(callbacks, { id: 16, data: filtered });
   });
 
   it('hides and deletes orphaned permission judges discovered in session lists', async () => {
@@ -7364,11 +7013,11 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(161, 'GET', '/session?limit=4'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 161,
       data: { items: [sessions[1], sessions[0]], hasMore: false },
     });
-    await vi.waitFor(() => {
+    await settle(() => {
       expect(serverRequest).toHaveBeenCalledWith('DELETE', '/session/legacy-judge', undefined, {
         directory: '/repo',
       });
@@ -7405,7 +7054,7 @@ describe('RestProxy handleRequest', () => {
     });
 
     await proxy.handleRequest(makePayload(1611, 'GET', '/session?limit=1'));
-    await vi.waitFor(() => {
+    await settle(() => {
       expect(serverRequest.mock.calls.filter(([method]) => method === 'DELETE')).toHaveLength(1);
     });
     await proxy.handleRequest(makePayload(1612, 'GET', '/session?limit=1'));
@@ -7440,7 +7089,7 @@ describe('RestProxy handleRequest', () => {
 
     try {
       await proxy.handleRequest(makePayload(1613, 'GET', '/session?limit=1'));
-      await vi.waitFor(() => expect(deleteAttempts).toBe(1));
+      await settle(() => expect(deleteAttempts).toBe(1));
       await proxy.handleRequest(makePayload(1614, 'GET', '/session?limit=1'));
       now.mockReturnValue(1_004_999);
       await proxy.handleRequest(makePayload(1615, 'GET', '/session?limit=1'));
@@ -7449,7 +7098,7 @@ describe('RestProxy handleRequest', () => {
 
       now.mockReturnValue(1_005_000);
       await proxy.handleRequest(makePayload(1616, 'GET', '/session?limit=1'));
-      await vi.waitFor(() => expect(deleteAttempts).toBe(2));
+      await settle(() => expect(deleteAttempts).toBe(2));
       await proxy.handleRequest(makePayload(1617, 'GET', '/session?limit=1'));
 
       expect(deleteAttempts).toBe(2);
@@ -7484,7 +7133,7 @@ describe('RestProxy handleRequest', () => {
     expect(deleteAttempts).toBe(4);
 
     for (const removal of removals.slice(0, 4)) removal.resolve(true);
-    await vi.waitFor(() => expect(deleteAttempts).toBe(6));
+    await settle(() => expect(deleteAttempts).toBe(6));
     for (const removal of removals.slice(4)) removal.resolve(true);
   });
 
@@ -7498,7 +7147,7 @@ describe('RestProxy handleRequest', () => {
         run,
         vi.fn()
       );
-      await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(256));
+      await settle(() => expect(run).toHaveBeenCalledTimes(256));
       await Promise.resolve();
 
       coordinator.enqueue(['overflow-helper'], run, vi.fn());
@@ -7507,7 +7156,7 @@ describe('RestProxy handleRequest', () => {
 
       now.mockReturnValue(1_030_000);
       coordinator.enqueue(['overflow-helper'], run, vi.fn());
-      await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(257));
+      await settle(() => expect(run).toHaveBeenCalledTimes(257));
     } finally {
       now.mockRestore();
     }
@@ -7523,7 +7172,7 @@ describe('RestProxy handleRequest', () => {
         run,
         vi.fn()
       );
-      await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(256));
+      await settle(() => expect(run).toHaveBeenCalledTimes(256));
       await Promise.resolve();
 
       coordinator.enqueue(['overflow-helper'], run, vi.fn());
@@ -7532,7 +7181,7 @@ describe('RestProxy handleRequest', () => {
 
       now.mockReturnValue(2_800_000);
       coordinator.enqueue(['overflow-helper'], run, vi.fn());
-      await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(257));
+      await settle(() => expect(run).toHaveBeenCalledTimes(257));
     } finally {
       now.mockRestore();
     }
@@ -7560,7 +7209,7 @@ describe('RestProxy handleRequest', () => {
       first.proxy.handleRequest(makePayload(1621, 'GET', '/session')),
       second.proxy.handleRequest(makePayload(1622, 'GET', '/session')),
     ]);
-    await vi.waitFor(() => expect(hiddenSessions.retainUntilDeleted).toHaveBeenCalledOnce());
+    await settle(() => expect(hiddenSessions.retainUntilDeleted).toHaveBeenCalledOnce());
 
     expect(serverRequest.mock.calls.filter(([method]) => method === 'DELETE')).toHaveLength(1);
   });
@@ -7594,11 +7243,8 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(162, 'GET', '/session?limit=2'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 162,
-      data: { items: [visible], hasMore: false },
-    });
-    await vi.waitFor(() => {
+    expectApiResponse(callbacks, { id: 162, data: { items: [visible], hasMore: false } });
+    await settle(() => {
       expect(serverRequest).toHaveBeenCalledWith('DELETE', '/session/sibling-judge', undefined, {
         directory: '/repo-b',
       });
@@ -7617,7 +7263,7 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(makePayload(116, 'GET', '/session'));
 
     expect(callbacks.sessionState.handleServerEvent).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 116,
       error: 'OpenCode returned a session outside workspace root /repo',
     });
@@ -7626,15 +7272,14 @@ describe('RestProxy handleRequest', () => {
   it('skips malformed catalog rows while retaining exact-root sessions', async () => {
     const valid = { id: 'valid', directory: '/repo' };
     const { proxy, callbacks } = createProxy({
-      server: {
-        ...createCallbacks().server,
+      server: callbackPart('server', {
         request: vi.fn(() => Promise.resolve([{ directory: '/repo' }, valid, null])),
-      } as never,
+      }),
     });
 
     await proxy.handleRequest(makePayload(1161, 'GET', '/session'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 1161, data: [valid] });
+    expectApiResponse(callbacks, { id: 1161, data: [valid] });
     expect(mocks.logger.warn).toHaveBeenCalledWith(
       'Skipped 2 malformed session catalog rows for /repo'
     );
@@ -7643,24 +7288,15 @@ describe('RestProxy handleRequest', () => {
   it('filters UNC sessions using case-insensitive Windows identity', async () => {
     const sessions = [{ id: 'same', directory: '//buildserver/PROJECTS/varro/' }];
     const { proxy, callbacks } = createProxy({
-      contextProvider: {
-        ...createCallbacks().contextProvider,
-        context: {
-          workspacePath: '\\\\BuildServer\\Projects\\Varro',
-          activeFile: null,
-          selection: null,
-          diagnostics: [],
-        },
-      } as never,
-      server: {
-        ...createCallbacks().server,
-        request: vi.fn(() => Promise.resolve(sessions)),
-      } as never,
+      contextProvider: callbackPart('contextProvider', {
+        context: workspaceContext({ workspacePath: '\\\\BuildServer\\Projects\\Varro' }),
+      }),
+      server: callbackPart('server', { request: vi.fn(() => Promise.resolve(sessions)) }),
     });
 
     await proxy.handleRequest(makePayload(117, 'GET', '/session'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 117,
       data: [{ id: 'same', directory: '//buildserver/PROJECTS/varro/' }],
     });
@@ -7705,10 +7341,7 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(171, 'GET', '/session/s1/diff'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 171,
-      data: [sourceDiff],
-    });
+    expectApiResponse(callbacks, { id: 171, data: [sourceDiff] });
   });
 
   it('bounds diff details in message summaries', async () => {
@@ -7765,10 +7398,7 @@ describe('RestProxy handleRequest', () => {
         stripSummaryDiffs: true,
       })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 117,
-      data: { items: messages, nextCursor: 'cursor-2' },
-    });
+    expectApiResponse(callbacks, { id: 117, data: { items: messages, nextCursor: 'cursor-2' } });
   });
 
   it.each(['image', 'pdf'])(
@@ -7799,7 +7429,7 @@ describe('RestProxy handleRequest', () => {
       expect(serverRequest).toHaveBeenCalledTimes(1);
 
       await proxy.handleRequest(makePayload(192, 'GET', '/session/s1/message/m1/part/image-1'));
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, { id: 192, data: part });
+      expectLastApiResponse(callbacks, { id: 192, data: part });
       expect(serverRequest).toHaveBeenLastCalledWith(
         'GET',
         '/session/s1/message/m1',
@@ -7807,10 +7437,7 @@ describe('RestProxy handleRequest', () => {
         withSignal({ maxResponseBytes: 256 * 1024 * 1024 })
       );
       await proxy.handleRequest(makePayload(193, 'GET', '/session/s1/message/m1/part/missing'));
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-        id: 193,
-        error: '404 Message content not found',
-      });
+      expectLastApiResponse(callbacks, { id: 193, error: '404 Message content not found' });
     }
   );
 
@@ -7833,10 +7460,7 @@ describe('RestProxy handleRequest', () => {
     try {
       const path = '/session/s1/message/m1/part/image-1';
       await proxy.handleRequest(makePayload(194, 'GET', `${path}?view=thumbnail`));
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
-        id: 194,
-        data: { url: thumbnail },
-      });
+      expectLastApiResponse(callbacks, { id: 194, data: { url: thumbnail } });
       expect(convert).toHaveBeenCalledWith(
         Buffer.from('original image bytes').toString('base64'),
         'png',
@@ -7847,7 +7471,7 @@ describe('RestProxy handleRequest', () => {
       expect(serverRequest).toHaveBeenCalledTimes(1);
       expect(convert).toHaveBeenCalledTimes(1);
       await proxy.handleRequest(makePayload(196, 'GET', path));
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, { id: 196, data: part });
+      expectLastApiResponse(callbacks, { id: 196, data: part });
       expect(serverRequest).toHaveBeenCalledTimes(2);
     } finally {
       proxy.dispose();
@@ -7888,10 +7512,7 @@ describe('RestProxy handleRequest', () => {
         stripToolAttachments: true,
       })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 118,
-      data: { items: messages, nextCursor: 'cursor-2' },
-    });
+    expectApiResponse(callbacks, { id: 118, data: { items: messages, nextCursor: 'cursor-2' } });
   });
 
   it('fails when the message page without tool attachments is still oversized', async () => {
@@ -7918,7 +7539,7 @@ describe('RestProxy handleRequest', () => {
         stripToolAttachments: true,
       })
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 119,
       error: 'OpenCode response exceeded the 16777216-byte safety limit',
     });
@@ -7991,32 +7612,15 @@ describe('RestProxy handleRequest', () => {
     ]);
   });
 
-  it('catches thrown errors and posts error response', async () => {
+  it.each([
+    ['an Error', 19, new Error('server down'), 'server down'],
+    ['a non-Error value', 20, 'string error', 'string error'],
+  ])('posts an error response when the server rejects with %s', async (_, id, reason, error) => {
     const { proxy, callbacks } = createProxy({
-      server: {
-        ...createCallbacks().server,
-        request: vi.fn(() => Promise.reject(new Error('server down'))),
-      } as never,
+      server: serverWith(vi.fn(() => Promise.reject(reason))),
     });
-    await proxy.handleRequest(makePayload(19, 'GET', '/session'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 19,
-      error: 'server down',
-    });
-  });
-
-  it('catches non-Error throws and converts to string', async () => {
-    const { proxy, callbacks } = createProxy({
-      server: {
-        ...createCallbacks().server,
-        request: vi.fn(() => Promise.reject('string error')),
-      } as never,
-    });
-    await proxy.handleRequest(makePayload(20, 'GET', '/session'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 20,
-      error: 'string error',
-    });
+    await proxy.handleRequest(makePayload(id, 'GET', '/session'));
+    expectApiResponse(callbacks, { id, error });
   });
 
   it('uses current request generation in response', async () => {
@@ -8040,14 +7644,13 @@ describe('RestProxy handleRequest', () => {
     const filterSessions = vi.fn(() => [sessions[0]]);
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
-        filterVisibleSessions: filterSessions,
-      } as never,
+      sessionTrash: callbackPart('sessionTrash', {
+        filterVisibleSessions: filterSessions as never,
+      }),
     });
     await proxy.handleRequest(makePayload(22, 'GET', '/session/status'));
     expect(filterSessions).toHaveBeenCalledWith(sessions);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 22, data: filtered });
+    expectApiResponse(callbacks, { id: 22, data: filtered });
   });
 
   it.each(['/question', '/permission'])(
@@ -8058,19 +7661,15 @@ describe('RestProxy handleRequest', () => {
       const serverRequest = vi.fn(() => Promise.resolve([local, foreign]));
       const { proxy, callbacks } = createProxy({
         server: serverWith(serverRequest),
-        sessionState: {
-          ...createCallbacks().sessionState,
+        sessionState: callbackPart('sessionState', {
           getSessionWorkspaceMatch: vi.fn((sessionID: string) => sessionID === 'local'),
           isSessionInWorkspace: vi.fn((sessionID: string) => sessionID === 'local'),
-        } as never,
+        }),
       });
 
       await proxy.handleRequest(makePayload(221, 'GET', path));
 
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-        id: 221,
-        data: [local],
-      });
+      expectApiResponse(callbacks, { id: 221, data: [local] });
     }
   );
 
@@ -8096,22 +7695,16 @@ describe('RestProxy handleRequest', () => {
       const callbacks = createCallbacks({
         getWorkspacePath: () => '/repo-b',
         server: serverWith(serverRequest),
-        sessionState: {
-          ...createCallbacks().sessionState,
+        sessionState: callbackPart('sessionState', {
           getSessionWorkspaceMatch: vi.fn(() => undefined),
-        } as never,
+        }),
       });
-      callbacks.contextProvider.context.workspacePath = '/repo-b';
-      callbacks.contextProvider.context.workspaceDirectory = '/repo-a';
-      openSiblingRoots(callbacks);
+      openUnsavedSiblingWorkspace(callbacks);
       const { proxy } = createProxy(callbacks);
 
       await proxy.handleRequest(makePayload(221, 'GET', path));
 
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-        id: 221,
-        data: [workspace],
-      });
+      expectApiResponse(callbacks, { id: 221, data: [workspace] });
     }
   );
 
@@ -8133,22 +7726,16 @@ describe('RestProxy handleRequest', () => {
     const callbacks = createCallbacks({
       getWorkspacePath: () => '/repo-b',
       server: serverWith(serverRequest),
-      sessionState: {
-        ...createCallbacks().sessionState,
+      sessionState: callbackPart('sessionState', {
         getSessionWorkspaceMatch: vi.fn(() => undefined),
-      } as never,
+      }),
     });
-    callbacks.contextProvider.context.workspacePath = '/repo-b';
-    callbacks.contextProvider.context.workspaceDirectory = '/repo-a';
-    openSiblingRoots(callbacks);
+    openUnsavedSiblingWorkspace(callbacks);
     const { proxy } = createProxy(callbacks);
 
     await proxy.handleRequest(makePayload(222, 'GET', '/permission'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 222,
-      data: [permission],
-    });
+    expectApiResponse(callbacks, { id: 222, data: [permission] });
   });
 
   it.each(['/question', '/permission'] as const)(
@@ -8172,8 +7759,7 @@ describe('RestProxy handleRequest', () => {
       const callbacks = createCallbacks({
         getWorkspacePath: () => '/repo-b',
         server: serverWith(serverRequest),
-        sessionState: {
-          ...createCallbacks().sessionState,
+        sessionState: callbackPart('sessionState', {
           getSessionWorkspaceMatch: vi.fn(
             (sessionID: string, workspacePath: string | null | undefined) =>
               sessionID === 'workspace-session' && workspacePath === '/repo-a'
@@ -8181,11 +7767,9 @@ describe('RestProxy handleRequest', () => {
           workspaceScopeFor: vi.fn((sessionID: string) =>
             sessionID === 'workspace-session' ? 'workspace' : 'folder'
           ),
-        } as never,
+        }),
       });
-      callbacks.contextProvider.context.workspacePath = '/repo-b';
-      callbacks.contextProvider.context.workspaceDirectory = '/repo-a';
-      openSiblingRoots(callbacks);
+      openUnsavedSiblingWorkspace(callbacks);
       const { proxy } = createProxy(callbacks);
 
       await proxy.handleRequest(makePayload(225, 'GET', path));
@@ -8208,10 +7792,7 @@ describe('RestProxy handleRequest', () => {
         '/repo-a',
         true
       );
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-        id: 225,
-        data: [workspace],
-      });
+      expectApiResponse(callbacks, { id: 225, data: [workspace] });
     }
   );
 
@@ -8261,15 +7842,8 @@ describe('RestProxy handleRequest', () => {
         undefined,
         withSignal({ directory: '/repo/packages/nested' })
       );
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-        id: 226,
-        data: [permission],
-      });
-      expect(
-        serverRequest.mock.calls.filter(
-          ([, path]) => path === '/experimental/session?limit=1000000'
-        )
-      ).toHaveLength(2);
+      expectApiResponse(callbacks, { id: 226, data: [permission] });
+      expect(requestsTo(serverRequest, '/experimental/session?limit=1000000')).toBe(2);
     }
   );
 
@@ -8285,34 +7859,21 @@ describe('RestProxy handleRequest', () => {
       getWorkspacePath: () => '/repo-b',
       server: serverWith(serverRequest),
     });
-    callbacks.contextProvider.context.workspacePath = '/repo-b';
-    callbacks.contextProvider.context.workspaceDirectory = '/repo-a';
-    openSiblingRoots(callbacks);
+    openUnsavedSiblingWorkspace(callbacks);
     const { proxy } = createProxy(callbacks);
 
     await proxy.handleRequest(makePayload(227, 'GET', '/permission'));
 
     expect(callbacks.sessionState.reconcilePendingAttention).not.toHaveBeenCalled();
     expect(callbacks.sessionState.finishPendingAttentionReconciliation).toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 227,
-      error: 'repo-b unavailable',
-    });
+    expectApiResponse(callbacks, { id: 227, error: 'repo-b unavailable' });
   });
 
   it.each(['/question', '/permission'])(
     'inherits parent workspace scope for child %s snapshots in an unsaved workspace',
     async (path) => {
       const request = { id: 'child-request', sessionID: 'child-session' };
-      const manager = new SessionStateManager(
-        {
-          get: vi.fn(),
-          set: vi.fn(() => Promise.resolve()),
-          remove: vi.fn(() => Promise.resolve()),
-        } as never,
-        { onStatusChange: vi.fn() },
-        { shouldShow: () => false }
-      );
+      const manager = createSessionStateManager();
       const serverRequest = vi.fn(async (_method: string, requestPath: string) => {
         if (requestPath === path) return [request];
         if (requestPath === '/session?limit=1000000') {
@@ -8336,17 +7897,12 @@ describe('RestProxy handleRequest', () => {
         server: serverWith(serverRequest),
         sessionState: manager,
       });
-      callbacks.contextProvider.context.workspacePath = '/repo-b';
-      callbacks.contextProvider.context.workspaceDirectory = '/repo-a';
-      openSiblingRoots(callbacks);
+      openUnsavedSiblingWorkspace(callbacks);
       const { proxy } = createProxy(callbacks);
 
       await proxy.handleRequest(makePayload(223, 'GET', path));
 
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-        id: 223,
-        data: [request],
-      });
+      expectApiResponse(callbacks, { id: 223, data: [request] });
     }
   );
 
@@ -8362,13 +7918,12 @@ describe('RestProxy handleRequest', () => {
     const callbacks = createCallbacks({
       activateSession,
       server: serverWith(serverRequest),
-      sessionState: {
-        ...createCallbacks().sessionState,
+      sessionState: callbackPart('sessionState', {
         getSessionWorkspaceMatch: vi.fn(
           (_sessionID: string, workspacePath: string | null | undefined) =>
             workspacePath === '/workspaces'
         ),
-      } as never,
+      }),
     });
     callbacks.contextProvider.context.workspaceDirectory = '/workspaces';
     callbacks.contextProvider.getOpenWorkspaceRoot = vi.fn((path: string) =>
@@ -8388,10 +7943,7 @@ describe('RestProxy handleRequest', () => {
       'session-workspace',
       '/workspaces'
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 221,
-      data: [permission],
-    });
+    expectApiResponse(callbacks, { id: 221, data: [permission] });
   });
 
   it('resolves a pending request missing from the session snapshot before admitting it', async () => {
@@ -8406,19 +7958,15 @@ describe('RestProxy handleRequest', () => {
     });
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionState: {
-        ...createCallbacks().sessionState,
+      sessionState: callbackPart('sessionState', {
         getSessionWorkspaceMatch: vi.fn(() => undefined),
-      } as never,
+      }),
     });
 
     await proxy.handleRequest(makePayload(222, 'GET', '/permission'));
 
     expect(serverRequest).toHaveBeenCalledWith('GET', '/session/early-child?directory=%2Frepo');
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 222,
-      data: [permission],
-    });
+    expectApiResponse(callbacks, { id: 222, data: [permission] });
   });
 
   it.each(['/permission', '/question'])(
@@ -8435,17 +7983,16 @@ describe('RestProxy handleRequest', () => {
       });
       const { proxy, callbacks } = createProxy({
         server: serverWith(serverRequest),
-        sessionState: {
-          ...createCallbacks().sessionState,
+        sessionState: callbackPart('sessionState', {
           getSessionWorkspaceMatch: vi.fn(() => undefined),
-        } as never,
+        }),
       });
 
       await proxy.handleRequest(makePayload(223, 'GET', requestPath));
 
       expect(callbacks.sessionState.reconcilePendingAttention).not.toHaveBeenCalled();
       expect(callbacks.sessionState.finishPendingAttentionReconciliation).toHaveBeenCalled();
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      expectApiResponse(callbacks, {
         id: 223,
         error: 'Could not resolve pending request session unknown-child',
       });
@@ -8474,14 +8021,13 @@ describe('RestProxy handleRequest', () => {
     });
     const { proxy } = createProxy({
       server: serverWith(serverRequest),
-      sessionState: {
-        ...createCallbacks().sessionState,
+      sessionState: callbackPart('sessionState', {
         getSessionWorkspaceMatch: vi.fn(() => undefined),
-      } as never,
+      }),
     });
 
     const request = proxy.handleRequest(makePayload(224, 'GET', '/permission'));
-    await vi.waitFor(() => expect(peakLookups).toBe(4));
+    await settle(() => expect(peakLookups).toBe(4));
     expect(activeLookups).toBe(4);
     lookupGate.resolve();
     await request;
@@ -8490,15 +8036,7 @@ describe('RestProxy handleRequest', () => {
   });
 
   it('uses each root session snapshot to filter aggregate statuses', async () => {
-    const manager = new SessionStateManager(
-      {
-        get: vi.fn(),
-        set: vi.fn(() => Promise.resolve()),
-        remove: vi.fn(() => Promise.resolve()),
-      } as never,
-      { onStatusChange: vi.fn() },
-      { shouldShow: () => false }
-    );
+    const manager = createSessionStateManager();
     const sessions = Array.from({ length: 251 }, (_, index) => ({
       id: `local-${index}`,
       directory: '/repo',
@@ -8514,8 +8052,7 @@ describe('RestProxy handleRequest', () => {
     });
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionState: {
-        ...createCallbacks().sessionState,
+      sessionState: callbackPart('sessionState', {
         handleServerEvent: (
           event: Parameters<RestProxyCallbacks['sessionState']['handleServerEvent']>[0]
         ) => manager.handleServerEvent(event),
@@ -8523,20 +8060,15 @@ describe('RestProxy handleRequest', () => {
           manager.getSessionWorkspaceMatch(sessionID, workspacePath),
         isSessionInWorkspace: (sessionID: string, workspacePath: string | null | undefined) =>
           manager.isSessionInWorkspace(sessionID, workspacePath),
-      } as never,
+      }),
     });
 
     await proxy.handleRequest(makePayload(222, 'GET', '/session'));
     expect(manager.getSessionWorkspaceMatch('local-0', '/repo')).toBeUndefined();
     await proxy.handleRequest(makePayload(223, 'GET', '/session/status'));
 
-    expect(
-      serverRequest.mock.calls.filter(([, path]) => path === '/session?limit=1000000')
-    ).toHaveLength(2);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 223,
-      data: { 'local-0': { type: 'busy' } },
-    });
+    expect(requestsTo(serverRequest, '/session?limit=1000000')).toBe(2);
+    expectApiResponse(callbacks, { id: 223, data: { 'local-0': { type: 'busy' } } });
   });
 
   it('reuses the validated session catalog while polling fresh statuses', async () => {
@@ -8554,12 +8086,8 @@ describe('RestProxy handleRequest', () => {
         await proxy.handleRequest(makePayload(226 + poll, 'GET', '/session/status'));
       }
 
-      expect(
-        serverRequest.mock.calls.filter(([, path]) => path === '/session?limit=1000000')
-      ).toHaveLength(1);
-      expect(
-        serverRequest.mock.calls.filter(([, path]) => path === '/session/status')
-      ).toHaveLength(5);
+      expect(requestsTo(serverRequest, '/session?limit=1000000')).toBe(1);
+      expect(requestsTo(serverRequest, '/session/status')).toBe(5);
     } finally {
       now.mockRestore();
     }
@@ -8595,7 +8123,7 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(makePayload(229, 'GET', '/session/status'));
 
     expect(catalogRequestCount).toBe(2);
-    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+    expectLastApiResponse(callbacks, {
       id: 229,
       data: {
         'session-1': { type: 'busy' },
@@ -8625,10 +8153,8 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(makePayload(231, 'POST', '/session', {}));
     await proxy.handleRequest(makePayload(232, 'GET', '/session/status'));
 
-    expect(
-      serverRequest.mock.calls.filter(([, path]) => path === '/session?limit=1000000')
-    ).toHaveLength(2);
-    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+    expect(requestsTo(serverRequest, '/session?limit=1000000')).toBe(2);
+    expectLastApiResponse(callbacks, {
       id: 232,
       data: { 'session-1': { type: 'busy' }, 'session-2': { type: 'busy' } },
     });
@@ -8669,7 +8195,7 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(2241, 'GET', '/session'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 2241,
       data: [expect.objectContaining({ id: 'nested', directory: '/repo/packages/app/src' })],
     });
@@ -8696,7 +8222,7 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(makePayload(22411, 'GET', '/session?limit=1'));
 
     expect(serverRequest).toHaveBeenCalledOnce();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 22411,
       data: {
         items: [expect.objectContaining({ id: 'nested-new' })],
@@ -8719,7 +8245,7 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(22412, 'GET', '/session?limit=1'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 22412,
       data: { items: [], hasMore: true, incomplete: true },
     });
@@ -8741,10 +8267,9 @@ describe('RestProxy handleRequest', () => {
       }
     );
     const callbacks = createCallbacks({
-      server: {
-        ...createCallbacks().server,
+      server: callbackPart('server', {
         request: vi.fn(() => Promise.resolve({ id: 'project-1', worktree: '/repo', vcs: 'git' })),
-      } as never,
+      }),
       getSessionHistoryScope,
       getSessionHistoryScopeByKey: getSessionHistoryScope,
       associateSessionHistoryScope: vi.fn(() => Promise.resolve()),
@@ -8759,10 +8284,7 @@ describe('RestProxy handleRequest', () => {
     );
 
     expect(updateSessionHistoryScope).toHaveBeenCalledWith('project:project-1', 'project');
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 2247,
-      data: { scope: 'project', git: true },
-    });
+    expectApiResponse(callbacks, { id: 2247, data: { scope: 'project', git: true } });
   });
 
   it('deduplicates normalized current-project requests and invalidates the cache safely', async () => {
@@ -8780,7 +8302,7 @@ describe('RestProxy handleRequest', () => {
     const second = proxy.handleRequest(
       makePayload(22472, 'GET', '/varro/session-history-scope?directory=%2Frepo%2F')
     );
-    await vi.waitFor(() => expect(serverRequest).toHaveBeenCalledOnce());
+    await settle(() => expect(serverRequest).toHaveBeenCalledOnce());
     currentProject.resolve({ id: 'project-1', worktree: '/repo', vcs: 'git' });
     await Promise.all([first, second]);
 
@@ -8819,10 +8341,7 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(22474, 'GET', '/session/status'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 22474,
-      data: { visible: { type: 'busy' } },
-    });
+    expectApiResponse(callbacks, { id: 22474, data: { visible: { type: 'busy' } } });
     expect(mocks.logger.warn).toHaveBeenCalledWith(
       'Skipped 1 malformed session catalog row for /repo'
     );
@@ -8853,21 +8372,11 @@ describe('RestProxy handleRequest', () => {
         throw new Error(`Unexpected path: ${path}`);
       }
     );
-    const callbacks = createCallbacks({
-      getSessionHistoryScope: () => 'project',
-      server: serverWith(serverRequest),
-    });
-    callbacks.contextProvider.getOpenWorkspaceRoot = vi.fn((path: string) =>
-      path === '/repo' ? '/repo' : null
-    );
-    const { proxy } = createProxy(callbacks);
+    const { proxy, callbacks } = createProjectScopeProxy(serverRequest);
 
     await proxy.handleRequest(makePayload(22475, 'GET', '/session/status'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 22475,
-      data: { 'nested-session': { type: 'busy' } },
-    });
+    expectApiResponse(callbacks, { id: 22475, data: { 'nested-session': { type: 'busy' } } });
     expect(serverRequest).toHaveBeenCalledWith('GET', '/session/status', undefined, {
       directory: nestedDirectory,
     });
@@ -8906,18 +8415,11 @@ describe('RestProxy handleRequest', () => {
         throw new Error(`Unexpected path: ${path}`);
       }
     );
-    const callbacks = createCallbacks({
-      getSessionHistoryScope: () => 'project',
-      server: serverWith(serverRequest),
-    });
-    callbacks.contextProvider.getOpenWorkspaceRoot = vi.fn((path: string) =>
-      path === '/repo' ? '/repo' : null
-    );
-    const { proxy } = createProxy(callbacks);
+    const { proxy, callbacks } = createProjectScopeProxy(serverRequest);
 
     await proxy.handleRequest(makePayload(22478, 'GET', '/session/status'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 22478,
       data: {
         'local-session': localStatus,
@@ -8942,14 +8444,7 @@ describe('RestProxy handleRequest', () => {
       }
       throw new Error(`Unexpected path: ${path}`);
     });
-    const callbacks = createCallbacks({
-      getSessionHistoryScope: () => 'project',
-      server: serverWith(serverRequest),
-    });
-    callbacks.contextProvider.getOpenWorkspaceRoot = vi.fn((path: string) =>
-      path === '/repo' ? '/repo' : null
-    );
-    const { proxy } = createProxy(callbacks);
+    const { proxy } = createProjectScopeProxy(serverRequest);
 
     await expect(proxy.authorizeSessionDirectory('nested-session', nestedDirectory)).resolves.toBe(
       true
@@ -8990,17 +8485,10 @@ describe('RestProxy handleRequest', () => {
             throw new Error(`Unexpected path: ${path}`);
           }
         );
-        const callbacks = createCallbacks({
-          getSessionHistoryScope: () => 'project',
-          server: serverWith(serverRequest),
-        });
-        callbacks.contextProvider.getOpenWorkspaceRoot = vi.fn((path: string) =>
-          path === '/repo' ? '/repo' : null
-        );
-        const { proxy } = createProxy(callbacks);
+        const { proxy, callbacks } = createProjectScopeProxy(serverRequest);
 
         await proxy.handleRequest(makePayload(22476, 'GET', '/session/status'));
-        expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 22476, data: {} });
+        expectApiResponse(callbacks, { id: 22476, data: {} });
 
         catalog = [
           {
@@ -9019,10 +8507,7 @@ describe('RestProxy handleRequest', () => {
           await proxy.refreshSessionCatalogEventAuthorization(['nested-session'], nestedDirectory);
         await proxy.handleRequest(makePayload(22477, 'GET', '/session/status'));
 
-        expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-          id: 22477,
-          data: { 'nested-session': { type: 'busy' } },
-        });
+        expectApiResponse(callbacks, { id: 22477, data: { 'nested-session': { type: 'busy' } } });
         expect(serverRequest).toHaveBeenCalledWith('GET', '/session/status', undefined, {
           directory: nestedDirectory,
         });
@@ -9078,10 +8563,7 @@ describe('RestProxy handleRequest', () => {
       '/repo',
       expect.any(AbortSignal)
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 2244,
-      data: { 'project-session': { type: 'busy' } },
-    });
+    expectApiResponse(callbacks, { id: 2244, data: { 'project-session': { type: 'busy' } } });
   });
 
   it('replaces stale project catalog authorization after a complete refresh', async () => {
@@ -9096,14 +8578,7 @@ describe('RestProxy handleRequest', () => {
       }
       throw new Error(`Unexpected path: ${path}`);
     });
-    const callbacks = createCallbacks({
-      getSessionHistoryScope: () => 'project',
-      server: serverWith(serverRequest),
-    });
-    callbacks.contextProvider.getOpenWorkspaceRoot = vi.fn((path: string) =>
-      path === '/repo' ? '/repo' : null
-    );
-    const { proxy } = createProxy(callbacks);
+    const { proxy, callbacks } = createProjectScopeProxy(serverRequest);
 
     await proxy.handleRequest(makePayload(22431, 'GET', '/session'));
     catalog = [{ id: 'current', projectID: 'project-1', directory: '/worktrees/current' }];
@@ -9126,7 +8601,7 @@ describe('RestProxy handleRequest', () => {
       '/repo',
       expect.any(AbortSignal)
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 22432,
       error: 'Workspace directory is not an open workspace folder',
     });
@@ -9143,14 +8618,7 @@ describe('RestProxy handleRequest', () => {
       if (path === '/session?limit=1000000&scope=project') return catalog;
       throw new Error(`Unexpected path: ${path}`);
     });
-    const callbacks = createCallbacks({
-      getSessionHistoryScope: () => 'project',
-      server: serverWith(serverRequest),
-    });
-    callbacks.contextProvider.getOpenWorkspaceRoot = vi.fn((path: string) =>
-      path === '/repo' ? '/repo' : null
-    );
-    const { proxy } = createProxy(callbacks);
+    const { proxy } = createProjectScopeProxy(serverRequest);
 
     await proxy.handleRequest(makePayload(22434, 'GET', '/session'));
     expect(proxy.isSessionCatalogEventAuthorized('moved-session', '/outside')).toBe(false);
@@ -9179,14 +8647,7 @@ describe('RestProxy handleRequest', () => {
       if (path === '/experimental/session?limit=1000000') return catalog;
       throw new Error(`Unexpected path: ${path}`);
     });
-    const callbacks = createCallbacks({
-      getSessionHistoryScope: () => 'descendants',
-      server: serverWith(serverRequest),
-    });
-    callbacks.contextProvider.getOpenWorkspaceRoot = vi.fn((path: string) =>
-      path === '/repo' ? '/repo' : null
-    );
-    const { proxy } = createProxy(callbacks);
+    const { proxy, callbacks } = createProjectScopeProxy(serverRequest, 'descendants');
 
     await proxy.handleRequest(makePayload(22437, 'GET', '/session'));
     catalog = [{ id: 'moved-session', directory: '/repo/packages/new' }];
@@ -9215,14 +8676,7 @@ describe('RestProxy handleRequest', () => {
       if (path === '/experimental/session?limit=1000000') return catalog;
       throw new Error(`Unexpected path: ${path}`);
     });
-    const callbacks = createCallbacks({
-      getSessionHistoryScope: () => 'descendants',
-      server: serverWith(serverRequest),
-    });
-    callbacks.contextProvider.getOpenWorkspaceRoot = vi.fn((path: string) =>
-      path === '/repo' ? '/repo' : null
-    );
-    const { proxy } = createProxy(callbacks);
+    const { proxy, callbacks } = createProjectScopeProxy(serverRequest, 'descendants');
 
     await proxy.handleRequest(makePayload(22439, 'GET', '/session'));
     catalog = [{ id: 'moved-session', directory: '/outside' }];
@@ -9238,7 +8692,7 @@ describe('RestProxy handleRequest', () => {
 
     expect(serverRequest).toHaveBeenCalledTimes(2);
     expect(callbacks.activateSession).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 22440,
       error: 'Workspace directory is not an open workspace folder',
     });
@@ -9260,14 +8714,7 @@ describe('RestProxy handleRequest', () => {
       }
       throw new Error(`Unexpected path: ${path}`);
     });
-    const callbacks = createCallbacks({
-      getSessionHistoryScope: () => 'project',
-      server: serverWith(serverRequest),
-    });
-    callbacks.contextProvider.getOpenWorkspaceRoot = vi.fn((path: string) =>
-      path === '/repo' ? '/repo' : null
-    );
-    const { proxy } = createProxy(callbacks);
+    const { proxy, callbacks } = createProjectScopeProxy(serverRequest);
 
     await proxy.handleRequest(makePayload(22434, 'GET', '/session'));
     now += 2_001;
@@ -9291,7 +8738,7 @@ describe('RestProxy handleRequest', () => {
       '/repo',
       expect.any(AbortSignal)
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 22435,
       error: 'Workspace directory is not an open workspace folder',
     });
@@ -9321,7 +8768,7 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(2245, 'GET', '/session'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 2245,
       data: [expect.objectContaining({ id: 'nested', directory: '/repo/nested' })],
     });
@@ -9362,7 +8809,7 @@ describe('RestProxy handleRequest', () => {
 
     expect(getSessionHistoryScope).toHaveBeenCalledWith('/repo-a');
     expect(getSessionHistoryScope).toHaveBeenCalledWith('/repo-b/nested');
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 2246,
       data: [expect.objectContaining({ id: 'a' }), expect.objectContaining({ id: 'b' })],
     });
@@ -9384,7 +8831,7 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(224, 'GET', '/session?limit=100'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 224,
       data: {
         items: [{ id: 'session-a', directory: '/repo-a' }],
@@ -9409,7 +8856,7 @@ describe('RestProxy handleRequest', () => {
     ];
     const { proxy } = createProxy(callbacks);
     await proxy.handleRequest(makePayload(2247, 'GET', '/session?limit=100'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 2247,
       data: {
         items: [{ id: 'healthy', directory: '/repo-a' }],
@@ -9432,7 +8879,7 @@ describe('RestProxy handleRequest', () => {
       });
       const { proxy } = createProxy(callbacks);
       await proxy.handleRequest(makePayload(2248, 'GET', '/session?limit=100'));
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+      expectApiResponse(callbacks, {
         id: 2248,
         data: { items: [], hasMore: false, incomplete: true, unavailableDirectories: ['/repo'] },
       });
@@ -9447,7 +8894,7 @@ describe('RestProxy handleRequest', () => {
       });
       const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
       await proxy.handleRequest(makePayload(2249, 'GET', '/session?limit=100'));
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 2249, error: message });
+      expectApiResponse(callbacks, { id: 2249, error: message });
     }
   );
 
@@ -9457,7 +8904,7 @@ describe('RestProxy handleRequest', () => {
     });
     const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
     await proxy.handleRequest(makePayload(2250, 'GET', '/session'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 2250,
       error: expect.stringContaining('Workspace folder unavailable: /repo'),
     });
@@ -9471,10 +8918,7 @@ describe('RestProxy handleRequest', () => {
       });
       const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
       await proxy.handleRequest(makePayload(2251, 'GET', path));
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-        id: 2251,
-        error: '404 Location not found',
-      });
+      expectApiResponse(callbacks, { id: 2251, error: '404 Location not found' });
       expect(callbacks.sessionState.reconcilePendingAttention).not.toHaveBeenCalled();
     }
   );
@@ -9485,7 +8929,7 @@ describe('RestProxy handleRequest', () => {
     });
     const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
     await proxy.handleRequest(makePayload(2252, 'GET', '/session/status'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 2252,
       error: expect.stringContaining('Workspace folder unavailable: /repo'),
     });
@@ -9509,7 +8953,7 @@ describe('RestProxy handleRequest', () => {
 
     await proxy.handleRequest(makePayload(225, 'GET', '/session/status'));
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 225,
       error: 'Could not load session statuses from: /repo-b',
     });
@@ -9569,19 +9013,15 @@ describe('RestProxy handleRequest', () => {
     );
     const { proxy, callbacks } = createProxy({
       getWorkspacePath: () => '/repo-a',
-      contextProvider: {
-        ...createCallbacks().contextProvider,
-        context: {
+      contextProvider: callbackPart('contextProvider', {
+        context: workspaceContext({
           workspacePath: '/repo-a',
           workspaceFolders: [
             { name: 'repo-a', path: '/repo-a' },
             { name: 'repo-b', path: '/repo-b' },
           ],
-          activeFile: null,
-          selection: null,
-          diagnostics: [],
-        },
-      } as never,
+        }),
+      }),
       server: serverWith(serverRequest),
     });
 
@@ -9612,7 +9052,7 @@ describe('RestProxy handleRequest', () => {
     expect(projectedSibling?.summary).not.toHaveProperty('diffs');
 
     await proxy.handleRequest(makePayload(225, 'GET', '/session/status'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 225,
       data: {
         local: localStatus,
@@ -9628,14 +9068,13 @@ describe('RestProxy handleRequest', () => {
     const filterQuestions = vi.fn(() => filtered);
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionTrash: {
-        ...createCallbacks().sessionTrash,
-        filterVisibleSessionRequests: filterQuestions,
-      } as never,
+      sessionTrash: callbackPart('sessionTrash', {
+        filterVisibleSessionRequests: filterQuestions as never,
+      }),
     });
     await proxy.handleRequest(makePayload(23, 'GET', '/question'));
     expect(filterQuestions).toHaveBeenCalledWith(questions);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 23, data: filtered });
+    expectApiResponse(callbacks, { id: 23, data: filtered });
   });
 
   it.each([
@@ -9650,27 +9089,23 @@ describe('RestProxy handleRequest', () => {
       const trashed = { id: `${kind}-trashed`, sessionID: 'trashed' };
       const reconcilePendingAttention = vi.fn();
       const { proxy, callbacks } = createProxy({
-        server: {
-          ...createCallbacks().server,
+        server: callbackPart('server', {
           request: vi.fn(() => Promise.resolve([visible, foreign, extensionHidden, trashed])),
-        } as never,
-        sessionState: {
-          ...createCallbacks().sessionState,
+        }),
+        sessionState: callbackPart('sessionState', {
           getSessionWorkspaceMatch: vi.fn((sessionID: string) => sessionID !== 'foreign'),
           reconcilePendingAttention,
-        } as never,
-        hiddenSessions: {
-          ...createCallbacks().hiddenSessions,
+        }),
+        hiddenSessions: callbackPart('hiddenSessions', {
           filterVisibleSessionRequests: vi.fn(<T extends { sessionID: string }>(items: T[]) =>
             items.filter((item) => item.sessionID !== 'hidden')
           ) as never,
-        },
-        sessionTrash: {
-          ...createCallbacks().sessionTrash,
+        }),
+        sessionTrash: callbackPart('sessionTrash', {
           filterVisibleSessionRequests: vi.fn(<T extends { sessionID: string }>(items: T[]) =>
             items.filter((item) => item.sessionID !== 'trashed')
           ) as never,
-        },
+        }),
       });
 
       await proxy.handleRequest(makePayload(231, 'GET', path));
@@ -9681,7 +9116,7 @@ describe('RestProxy handleRequest', () => {
         { kind, mutationRevision: 0, requestGeneration: 1 },
         new Set()
       );
-      expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 231, data: [visible] });
+      expectApiResponse(callbacks, { id: 231, data: [visible] });
     }
   );
 
@@ -9694,15 +9129,7 @@ describe('RestProxy handleRequest', () => {
       const firstResponse = deferred<unknown[]>();
       const secondResponse = deferred<unknown[]>();
       let requestCount = 0;
-      const manager = new SessionStateManager(
-        {
-          get: vi.fn(),
-          set: vi.fn(() => Promise.resolve()),
-          remove: vi.fn(() => Promise.resolve()),
-        } as never,
-        { onStatusChange: vi.fn() },
-        { shouldShow: () => false }
-      );
+      const manager = createSessionStateManager();
       for (const id of ['session-old', 'session-new']) {
         manager.handleServerEvent({
           type: 'session.updated',
@@ -9710,14 +9137,13 @@ describe('RestProxy handleRequest', () => {
         });
       }
       const { proxy } = createProxy({
-        server: {
-          ...createCallbacks().server,
+        server: callbackPart('server', {
           request: vi.fn((_method: string, requestPath: string) => {
             if (requestPath !== path) throw new Error(`Unexpected request: ${requestPath}`);
             requestCount += 1;
             return requestCount === 1 ? firstResponse.promise : secondResponse.promise;
           }),
-        } as never,
+        }),
         sessionState: manager,
       });
       const request = (id: string, sessionID: string) => ({
@@ -9742,10 +9168,7 @@ describe('RestProxy handleRequest', () => {
     const serverRequest = vi.fn(() => Promise.resolve(configData));
     const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
     await proxy.handleRequest(makePayload(24, 'GET', '/config/providers'));
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 24,
-      data: configData,
-    });
+    expectApiResponse(callbacks, { id: 24, data: configData });
   });
 
   it('serves model catalog pricing through the host without forwarding to OpenCode', async () => {
@@ -9758,10 +9181,7 @@ describe('RestProxy handleRequest', () => {
     await proxy.handleRequest(
       makePayload(25, 'GET', '/varro/model-pricing?providerID=openai&modelID=gpt-6-astra')
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 25,
-      data: { input: 10, output: 50 },
-    });
+    expectApiResponse(callbacks, { id: 25, data: { input: 10, output: 50 } });
     expect(callbacks.server.request).not.toHaveBeenCalled();
   });
 
@@ -9776,7 +9196,7 @@ describe('RestProxy handleRequest', () => {
     });
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionState: { ...createCallbacks().sessionState, markSessionBusy } as never,
+      sessionState: callbackPart('sessionState', { markSessionBusy: markSessionBusy as never }),
     });
 
     await proxy.handleRequest(
@@ -9787,10 +9207,7 @@ describe('RestProxy handleRequest', () => {
     // The busy marker must be recorded before the request is forwarded so a
     // finish event that lands during admission cannot be dropped.
     expect(order).toEqual(['markBusy', 'request']);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 30,
-      data: { ok: true },
-    });
+    expectApiResponse(callbacks, { id: 30, data: { ok: true } });
   });
 
   it('leaves V2 restart recovery to the server even when its active snapshot is empty', async () => {
@@ -9801,7 +9218,7 @@ describe('RestProxy handleRequest', () => {
       return Promise.resolve({ ok: true });
     });
     const { proxy, callbacks } = createProxy({
-      server: { ...createCallbacks().server, apiVersion: 2, request: serverRequest },
+      server: callbackPart('server', { apiVersion: 2, request: serverRequest }),
     });
 
     await proxy.handleRequest({
@@ -9815,10 +9232,7 @@ describe('RestProxy handleRequest', () => {
     expect(serverRequest.mock.calls.filter(([method]) => method !== 'GET')).toEqual([]);
     expect(callbacks.sessionState.markSessionBusy).not.toHaveBeenCalled();
     expect(callbacks.confirmPromptAdmission).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 309,
-      data: { skipped: true },
-    });
+    expectApiResponse(callbacks, { id: 309, data: { skipped: true } });
   });
 
   it('revalidates interrupted recovery immediately before prompt admission', async () => {
@@ -9838,7 +9252,7 @@ describe('RestProxy handleRequest', () => {
     });
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionState: { ...createCallbacks().sessionState, markSessionBusy } as never,
+      sessionState: callbackPart('sessionState', { markSessionBusy: markSessionBusy as never }),
     });
 
     await proxy.handleRequest({
@@ -9861,10 +9275,7 @@ describe('RestProxy handleRequest', () => {
       'markBusy',
       '/session/session-1/prompt_async?directory=%2Frepo',
     ]);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 310,
-      data: { ok: true },
-    });
+    expectApiResponse(callbacks, { id: 310, data: { ok: true } });
   });
 
   it.each([
@@ -9899,7 +9310,7 @@ describe('RestProxy handleRequest', () => {
     const markSessionBusy = vi.fn();
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionState: { ...createCallbacks().sessionState, markSessionBusy } as never,
+      sessionState: callbackPart('sessionState', { markSessionBusy }),
     });
 
     await proxy.handleRequest({
@@ -9912,10 +9323,7 @@ describe('RestProxy handleRequest', () => {
 
     expect(markSessionBusy).not.toHaveBeenCalled();
     expect(serverRequest).toHaveBeenCalledTimes(3);
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 311,
-      data: { skipped: true },
-    });
+    expectApiResponse(callbacks, { id: 311, data: { skipped: true } });
   });
 
   it('fails closed when interrupted recovery state is malformed', async () => {
@@ -9927,7 +9335,7 @@ describe('RestProxy handleRequest', () => {
     const markSessionBusy = vi.fn();
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionState: { ...createCallbacks().sessionState, markSessionBusy } as never,
+      sessionState: callbackPart('sessionState', { markSessionBusy }),
     });
 
     await proxy.handleRequest({
@@ -9936,7 +9344,7 @@ describe('RestProxy handleRequest', () => {
     });
 
     expect(markSessionBusy).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 312,
       error: 'Cannot safely resume interrupted session: malformed server state',
     });
@@ -9956,10 +9364,7 @@ describe('RestProxy handleRequest', () => {
     const { proxy, callbacks } = createProxy({
       getWorkspacePath: () => '/repo-b',
       server: serverWith(serverRequest),
-      sessionState: {
-        ...createCallbacks().sessionState,
-        isSessionInWorkspace: vi.fn(() => false),
-      } as never,
+      sessionState: callbackPart('sessionState', { isSessionInWorkspace: vi.fn(() => false) }),
       beginQueuedMessageDispatchClaim,
     });
 
@@ -9992,10 +9397,7 @@ describe('RestProxy handleRequest', () => {
       12,
       309
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 309,
-      data: { items: [], nextCursor: undefined },
-    });
+    expectApiResponse(callbacks, { id: 309, data: { items: [], nextCursor: undefined } });
   });
 
   it('rejects a queued prompt whose dispatch lease is stale', async () => {
@@ -10018,7 +9420,7 @@ describe('RestProxy handleRequest', () => {
       'message-302'
     );
     expect(callbacks.server.request).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 302,
       error: 'Queued message dispatch lease is no longer current',
     });
@@ -10056,6 +9458,7 @@ describe('RestProxy handleRequest', () => {
   });
 
   it('holds a queued dispatch claim through preparation and server admission', async () => {
+    useFakeClock();
     const persistence = {
       get: vi.fn(),
       set: vi.fn(() => Promise.resolve()),
@@ -10090,24 +9493,7 @@ describe('RestProxy handleRequest', () => {
     const { proxy } = createProxy({
       server: serverWith(serverRequest),
       confirmPromptAdmission,
-      beginQueuedMessageDispatchClaim: (sessionId, itemId, lease, requestId, messageId) =>
-        queue.beginDispatchAdmission('view-a', sessionId, itemId, lease, requestId, messageId),
-      isQueuedMessageDispatchClaimCurrent: (sessionId, itemId, lease, requestId) =>
-        queue.isDispatchAdmissionCurrent('view-a', sessionId, itemId, lease, requestId),
-      completeQueuedMessageDispatchClaim: async (sessionId, itemId, lease, requestId) => {
-        const persisted = queue.completeDispatchAdmission(
-          'view-a',
-          sessionId,
-          itemId,
-          lease,
-          requestId
-        );
-        if (!persisted) return false;
-        await persisted;
-        return true;
-      },
-      releaseQueuedMessageDispatchClaim: (sessionId, itemId, lease, requestId) =>
-        queue.releaseDispatchAdmission('view-a', sessionId, itemId, lease, requestId),
+      ...queueDispatchCallbacks(queue),
     });
 
     const firstDispatch = proxy.handleRequest({
@@ -10117,11 +9503,19 @@ describe('RestProxy handleRequest', () => {
       }),
       queuedMessageDispatch: { itemId: 'queue-1', lease: firstClaim.lease },
     });
-    await vi.waitFor(() => expect(confirmPromptAdmission).toHaveBeenCalledOnce());
-
+    await settle(() => expect(confirmPromptAdmission).toHaveBeenCalledOnce());
+    // While admission is pending: no repeated admission, no send, and the claim stays held.
+    await vi.advanceTimersByTimeAsync(PENDING_WINDOW_MS);
+    expect(confirmPromptAdmission).toHaveBeenCalledOnce();
+    expect(serverRequest).not.toHaveBeenCalled();
     expect(queue.claimDispatch('view-b', 'session-1', 'queue-2', allViewsEligible)).toBeNull();
+
     admission.resolve(true);
-    await vi.waitFor(() => expect(serverRequest).toHaveBeenCalledOnce());
+    await settle(() => expect(serverRequest).toHaveBeenCalledOnce());
+    // While the server response is pending: no duplicate send, and the claim stays held.
+    await vi.advanceTimersByTimeAsync(PENDING_WINDOW_MS);
+    expect(serverRequest).toHaveBeenCalledOnce();
+    expect(confirmPromptAdmission).toHaveBeenCalledOnce();
     expect(queue.claimDispatch('view-b', 'session-1', 'queue-2', allViewsEligible)).toBeNull();
 
     serverResponse.resolve({ ok: true });
@@ -10162,24 +9556,7 @@ describe('RestProxy handleRequest', () => {
     const serverRequest = vi.fn(() => Promise.resolve({ ok: true }));
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      beginQueuedMessageDispatchClaim: (sessionId, itemId, lease, requestId, messageId) =>
-        queue.beginDispatchAdmission('view-a', sessionId, itemId, lease, requestId, messageId),
-      isQueuedMessageDispatchClaimCurrent: (sessionId, itemId, lease, requestId) =>
-        queue.isDispatchAdmissionCurrent('view-a', sessionId, itemId, lease, requestId),
-      completeQueuedMessageDispatchClaim: async (sessionId, itemId, lease, requestId) => {
-        const completion = queue.completeDispatchAdmission(
-          'view-a',
-          sessionId,
-          itemId,
-          lease,
-          requestId
-        );
-        if (!completion) return false;
-        await completion;
-        return true;
-      },
-      releaseQueuedMessageDispatchClaim: (sessionId, itemId, lease, requestId) =>
-        queue.releaseDispatchAdmission('view-a', sessionId, itemId, lease, requestId),
+      ...queueDispatchCallbacks(queue),
     });
 
     await proxy.handleRequest({
@@ -10190,10 +9567,7 @@ describe('RestProxy handleRequest', () => {
       queuedMessageDispatch: { itemId: 'queue-1', lease: claim.lease },
     });
 
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 306,
-      data: { ok: true },
-    });
+    expectApiResponse(callbacks, { id: 306, data: { ok: true } });
     const restartedQueue = new QueuedMessageStore(persistence);
     expect(restartedQueue.list()).toEqual([]);
     expect(
@@ -10220,10 +9594,7 @@ describe('RestProxy handleRequest', () => {
     });
 
     expect(serverRequest).toHaveBeenCalledOnce();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 307,
-      data: { ok: true },
-    });
+    expectApiResponse(callbacks, { id: 307, data: { ok: true } });
     expect(callbacks.releaseQueuedMessageDispatchClaim).not.toHaveBeenCalled();
     expect(mocks.logger.warn).toHaveBeenCalledWith(
       'Accepted queued message could not be durably removed: Memento unavailable'
@@ -10246,7 +9617,7 @@ describe('RestProxy handleRequest', () => {
       body: { messageID: 'message-304', parts: [] },
       queuedMessageDispatch: { itemId: 'queue-1', lease: 6 },
     });
-    await vi.waitFor(() => expect(confirmPromptAdmission).toHaveBeenCalledOnce());
+    await settle(() => expect(confirmPromptAdmission).toHaveBeenCalledOnce());
 
     proxy.cancelRequest({ id: 304, cancelKey: 'queued-prompt' });
     await operation;
@@ -10260,10 +9631,7 @@ describe('RestProxy handleRequest', () => {
       6,
       304
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 304,
-      error: 'API call aborted',
-    });
+    expectApiResponse(callbacks, { id: 304, error: 'API call aborted' });
   });
 
   it('cancels prompt admission before marking busy when generated dependencies are unignored', async () => {
@@ -10272,7 +9640,7 @@ describe('RestProxy handleRequest', () => {
     const confirmPromptAdmission = vi.fn(() => Promise.resolve(false));
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionState: { ...createCallbacks().sessionState, markSessionBusy } as never,
+      sessionState: callbackPart('sessionState', { markSessionBusy }),
       confirmPromptAdmission,
     });
 
@@ -10287,7 +9655,7 @@ describe('RestProxy handleRequest', () => {
     expect(confirmPromptAdmission).toHaveBeenCalledWith('/repo');
     expect(markSessionBusy).not.toHaveBeenCalled();
     expect(serverRequest).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+    expectApiResponse(callbacks, {
       id: 301,
       error: 'Prompt cancelled because generated dependencies are not ignored by Git',
     });
@@ -10330,12 +9698,11 @@ describe('RestProxy handleRequest', () => {
       expect(serverRequest.mock.calls.some(([method]) => method === 'POST')).toBe(
         scenario === 'idle'
       );
-      if (scenario === 'idle')
-        expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 303, data: true });
+      if (scenario === 'idle') expectApiResponse(callbacks, { id: 303, data: true });
       else if (scenario !== 'admission-denied')
-        expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, { id: 303, data: false });
+        expectApiResponse(callbacks, { id: 303, data: false });
       else
-        expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
+        expectApiResponse(callbacks, {
           id: 303,
           error: 'Resume cancelled because generated dependencies are not ignored by Git',
         });
@@ -10345,7 +9712,7 @@ describe('RestProxy handleRequest', () => {
   it('extracts the session id from a prompt_async path', async () => {
     const markSessionBusy = vi.fn();
     const { proxy } = createProxy({
-      sessionState: { ...createCallbacks().sessionState, markSessionBusy } as never,
+      sessionState: callbackPart('sessionState', { markSessionBusy }),
     });
 
     await proxy.handleRequest(
@@ -10366,11 +9733,7 @@ describe('RestProxy handleRequest', () => {
     const reconcilePromptFailure = vi.fn();
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionState: {
-        ...createCallbacks().sessionState,
-        markSessionBusy,
-        reconcilePromptFailure,
-      } as never,
+      sessionState: callbackPart('sessionState', { markSessionBusy, reconcilePromptFailure }),
     });
 
     await proxy.handleRequest({
@@ -10401,10 +9764,7 @@ describe('RestProxy handleRequest', () => {
       7,
       32
     );
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 32,
-      error: 'prompt rejected',
-    });
+    expectApiResponse(callbacks, { id: 32, error: 'prompt rejected' });
   });
 
   it('immediately rolls back known pre-admission prompt failures', async () => {
@@ -10414,12 +9774,11 @@ describe('RestProxy handleRequest', () => {
     const deferPromptFailure = vi.fn();
     const { proxy } = createProxy({
       server: serverWith(serverRequest),
-      sessionState: {
-        ...createCallbacks().sessionState,
+      sessionState: callbackPart('sessionState', {
         markSessionBusy: vi.fn(() => attempt),
         deferPromptFailure,
         reconcilePromptFailure,
-      } as never,
+      }),
     });
 
     await proxy.handleRequest(makePayload(33, 'POST', '/session/session-1/prompt_async'));
@@ -10439,12 +9798,11 @@ describe('RestProxy handleRequest', () => {
     const deferPromptFailure = vi.fn();
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
-      sessionState: {
-        ...createCallbacks().sessionState,
+      sessionState: callbackPart('sessionState', {
         markSessionBusy: vi.fn(() => attempt),
         deferPromptFailure,
         reconcilePromptFailure,
-      } as never,
+      }),
     });
 
     await proxy.handleRequest(makePayload(34, 'POST', '/session/session-1/prompt_async'));
@@ -10455,16 +9813,13 @@ describe('RestProxy handleRequest', () => {
     ]);
     expect(deferPromptFailure).toHaveBeenCalledWith(attempt);
     expect(reconcilePromptFailure).not.toHaveBeenCalled();
-    expect(callbacks.postApiResponse).toHaveBeenCalledWith(1, {
-      id: 34,
-      error: 'fetch failed',
-    });
+    expectApiResponse(callbacks, { id: 34, error: 'fetch failed' });
   });
 
   it('does not optimistically mark busy for non-prompt requests', async () => {
     const markSessionBusy = vi.fn();
     const { proxy } = createProxy({
-      sessionState: { ...createCallbacks().sessionState, markSessionBusy } as never,
+      sessionState: callbackPart('sessionState', { markSessionBusy }),
     });
 
     await proxy.handleRequest(makePayload(35, 'POST', '/session/session-1/abort'));
@@ -10473,19 +9828,11 @@ describe('RestProxy handleRequest', () => {
   });
 
   it('reads and updates native v2 permission rules without adding a shadowed v1 key', async () => {
-    let raw = JSON.stringify({
-      permissions: [{ action: 'shell', resource: '*', effect: 'ask' }],
-      agents: { review: { model: 'openai/model#high' } },
-    });
-    mocks.vscode.workspace.fs.readFile.mockImplementation(async (uri: { fsPath: string }) => {
-      if (uri.fsPath !== '/repo/opencode.json') throw { code: 'FileNotFound' };
-      return new TextEncoder().encode(raw);
-    });
-    mocks.vscode.workspace.fs.stat.mockResolvedValue({ mtime: 1, size: 3, type: 0, ctime: 1 });
-    mocks.vscode.workspace.fs.writeFile.mockImplementation(
-      async (_uri: { fsPath: string }, encoded: Uint8Array) => {
-        raw = new TextDecoder().decode(encoded);
-      }
+    const configFile = serveWritableProjectConfig(
+      JSON.stringify({
+        permissions: [{ action: 'shell', resource: '*', effect: 'ask' }],
+        agents: { review: { model: 'openai/model#high' } },
+      })
     );
     const { proxy, callbacks } = createProxy();
     await proxy.handleRequest(makePayload(403, 'GET', '/varro/opencode-config/permissions'));
@@ -10506,14 +9853,14 @@ describe('RestProxy handleRequest', () => {
         ],
       })
     );
-    expect(JSON.parse(raw)).toMatchObject({
+    expect(JSON.parse(configFile.raw)).toMatchObject({
       permissions: [
         { action: '*', resource: '*', effect: 'ask' },
         { action: 'shell', resource: 'npm test', effect: 'allow' },
       ],
       agents: { review: { model: 'openai/model#high' } },
     });
-    expect(JSON.parse(raw).permission).toBeUndefined();
+    expect(JSON.parse(configFile.raw).permission).toBeUndefined();
   });
 
   it.each([false, true])(
@@ -10552,7 +9899,7 @@ describe('RestProxy handleRequest', () => {
         }
       );
       const { proxy, callbacks } = createProxy({
-        server: { ...createCallbacks().server, apiVersion: 2 },
+        server: callbackPart('server', { apiVersion: 2 }),
       });
       await proxy.handleRequest(makePayload(403, 'GET', '/varro/opencode-config'));
       expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(
@@ -10593,22 +9940,14 @@ describe('RestProxy handleRequest', () => {
   );
 
   it('updates model routing in the existing native v2 agent map', async () => {
-    let raw = JSON.stringify({
-      agents: {
-        review: { model: { providerID: 'openai', model: 'old' }, system: 'Keep this prompt' },
-      },
-    });
-    mocks.vscode.workspace.fs.readFile.mockImplementation(async (uri: { fsPath: string }) => {
-      if (uri.fsPath !== '/repo/opencode.json') throw { code: 'FileNotFound' };
-      return new TextEncoder().encode(raw);
-    });
-    mocks.vscode.workspace.fs.stat.mockResolvedValue({ mtime: 1, size: 3, type: 0, ctime: 1 });
-    mocks.vscode.workspace.fs.writeFile.mockImplementation(
-      async (_uri: { fsPath: string }, encoded: Uint8Array) => {
-        raw = new TextDecoder().decode(encoded);
-      }
+    const configFile = serveWritableProjectConfig(
+      JSON.stringify({
+        agents: {
+          review: { model: { providerID: 'openai', model: 'old' }, system: 'Keep this prompt' },
+        },
+      })
     );
-    const { proxy } = createProxy({ server: { ...createCallbacks().server, apiVersion: 2 } });
+    const { proxy } = createProxy({ server: callbackPart('server', { apiVersion: 2 }) });
     await proxy.handleRequest(
       makePayload(405, 'POST', '/varro/opencode-config/model-routing', {
         target: 'agent',
@@ -10624,14 +9963,14 @@ describe('RestProxy handleRequest', () => {
         modelID: 'small',
       })
     );
-    expect(JSON.parse(raw)).toMatchObject({
+    expect(JSON.parse(configFile.raw)).toMatchObject({
       agents: {
         review: { model: 'openai/new', system: 'Keep this prompt' },
         title: { model: 'openai/small' },
       },
     });
-    expect(JSON.parse(raw).agent).toBeUndefined();
-    expect(JSON.parse(raw).small_model).toBeUndefined();
+    expect(JSON.parse(configFile.raw).agent).toBeUndefined();
+    expect(JSON.parse(configFile.raw).small_model).toBeUndefined();
   });
 
   it.each([
@@ -10674,20 +10013,12 @@ describe('RestProxy handleRequest', () => {
     'reads, assigns, and clears the model on V$version with $config',
     async ({ version, config, old, assigned, cleared }) => {
       const schema = { $schema: 'https://opencode.ai/config.json' };
-      let raw = JSON.stringify({ ...schema, ...config });
-      mocks.vscode.workspace.fs.readFile.mockImplementation(async (uri: { fsPath: string }) => {
-        if (uri.fsPath !== '/repo/opencode.json') throw { code: 'FileNotFound' };
-        return new TextEncoder().encode(raw);
-      });
-      mocks.vscode.workspace.fs.stat.mockResolvedValue({ mtime: 1, size: 3, type: 0, ctime: 1 });
-      mocks.vscode.workspace.fs.writeFile.mockImplementation(async (_uri, bytes) => {
-        raw = new TextDecoder().decode(bytes);
-      });
+      const configFile = serveWritableProjectConfig(JSON.stringify({ ...schema, ...config }));
       const { proxy, callbacks } = createProxy({
-        server: { ...createCallbacks().server, apiVersion: version },
+        server: callbackPart('server', { apiVersion: version }),
       });
       await proxy.handleRequest(makePayload(405, 'GET', '/varro/opencode-config'));
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+      expectLastApiResponse(callbacks, {
         id: 405,
         data: expect.objectContaining({ smallModel: old && { providerID: 'p', modelID: old } }),
       });
@@ -10695,12 +10026,12 @@ describe('RestProxy handleRequest', () => {
       await proxy.handleRequest(
         makePayload(406, 'POST', '/varro/opencode-config/model-routing', body)
       );
-      expect(JSON.parse(raw)).toEqual({ ...schema, ...assigned });
+      expect(JSON.parse(configFile.raw)).toEqual({ ...schema, ...assigned });
       await proxy.handleRequest(
         makePayload(407, 'POST', '/varro/opencode-config/model-routing', { ...body, unset: true })
       );
-      expect(JSON.parse(raw)).toEqual({ ...schema, ...cleared });
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+      expect(JSON.parse(configFile.raw)).toEqual({ ...schema, ...cleared });
+      expectLastApiResponse(callbacks, {
         id: 407,
         data: expect.objectContaining({ smallModel: null, agentModels: {} }),
       });
@@ -10735,17 +10066,9 @@ describe('RestProxy handleRequest', () => {
   ])(
     'unsets $target from its original property in mixed-format model routing',
     async ({ target, config, expected }) => {
-      let raw = JSON.stringify(config);
-      mocks.vscode.workspace.fs.readFile.mockImplementation(async (uri: { fsPath: string }) => {
-        if (uri.fsPath !== '/repo/opencode.json') throw { code: 'FileNotFound' };
-        return new TextEncoder().encode(raw);
-      });
-      mocks.vscode.workspace.fs.stat.mockResolvedValue({ mtime: 1, size: 3, type: 0, ctime: 1 });
-      mocks.vscode.workspace.fs.writeFile.mockImplementation(async (_uri, encoded) => {
-        raw = new TextDecoder().decode(encoded);
-      });
+      const configFile = serveWritableProjectConfig(JSON.stringify(config));
       const { proxy, callbacks } = createProxy({
-        server: { ...createCallbacks().server, apiVersion: 2 },
+        server: callbackPart('server', { apiVersion: 2 }),
       });
       await proxy.handleRequest(
         makePayload(407, 'POST', '/varro/opencode-config/model-routing', {
@@ -10756,11 +10079,11 @@ describe('RestProxy handleRequest', () => {
           unset: true,
         })
       );
-      expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+      expectLastApiResponse(callbacks, {
         id: 407,
         data: expect.objectContaining({ smallModel: null, agentModels: {} }),
       });
-      expect(JSON.parse(raw)).toEqual(expected);
+      expect(JSON.parse(configFile.raw)).toEqual(expected);
     }
   );
 

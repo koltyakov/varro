@@ -6,7 +6,10 @@ import {
   createContextProvider,
   createServer,
   createSidebarProviderInstance,
+  getServerListener,
+  getStatusBarItem,
   getVscodeMock,
+  waitFor,
 } from './sidebar-provider.test-support';
 
 const PROJECT_ROOT = '/repo';
@@ -259,7 +262,7 @@ async function createMovedConversationHarness(
         properties: { sessionID, location: { directory: worktreeFor(sessionID) } },
       },
     });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(posted).toContainEqual({
         type: 'session/transferred',
         payload: { sessionId: sessionID, directory: worktreeFor(sessionID), available: true },
@@ -397,7 +400,7 @@ describe('SidebarProvider permission replay', () => {
           directory: worktree,
           payload: { type: 'permission.asked', properties: permission },
         });
-        await vi.waitFor(() =>
+        await waitFor(() =>
           expect(posted).toContainEqual({
             type: 'server/event',
             payload: {
@@ -493,26 +496,34 @@ describe('SidebarProvider permission replay', () => {
     harness.invalidateCatalogs();
     posted.length = 0;
 
-    eventHandler({
-      directory: worktree,
-      payload: { type: 'permission.asked', properties: permission },
-    });
-    eventHandler({
-      directory: worktree,
-      payload: {
-        type: 'permission.replied',
-        properties: { sessionID: 'moved-session', requestID: 'moved-permission', reply: 'once' },
-      },
-    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      eventHandler({
+        directory: worktree,
+        payload: { type: 'permission.asked', properties: permission },
+      });
+      eventHandler({
+        directory: worktree,
+        payload: {
+          type: 'permission.replied',
+          properties: { sessionID: 'moved-session', requestID: 'moved-permission', reply: 'once' },
+        },
+      });
 
-    await vi.waitFor(() =>
-      expect(posted).toContainEqual(
-        expect.objectContaining({
-          type: 'server/event',
-          payload: expect.objectContaining({ type: 'permission.replied' }),
-        })
-      )
-    );
+      // Under fake timers each poll also advances the fake clock.
+      await vi.waitFor(() =>
+        expect(posted).toContainEqual(
+          expect.objectContaining({
+            type: 'server/event',
+            payload: expect.objectContaining({ type: 'permission.replied' }),
+          })
+        )
+      );
+      // Let time pass after the reply, so a late ask delivery would show.
+      await vi.advanceTimersByTimeAsync(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(posted).not.toContainEqual(
       expect.objectContaining({
         type: 'server/event',
@@ -639,7 +650,7 @@ describe('SidebarProvider permission replay', () => {
       directory: worktree,
       payload: { type: 'question.asked', properties: question },
     });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(posted).toContainEqual({
         type: 'server/event',
         payload: { type: 'question.asked', properties: question, workspaceDirectory: worktree },
@@ -789,7 +800,7 @@ describe('SidebarProvider permission replay', () => {
         properties: { id: 'judge-question', sessionID: 'judge-session', questions: [] },
       },
     });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(server.request).toHaveBeenCalledWith(
         'GET',
         '/session/judge-session',
@@ -900,7 +911,7 @@ describe('SidebarProvider permission replay', () => {
         payload: { type: 'question.asked', properties: question },
       });
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(posted).toContainEqual({
           type: 'server/event',
           payload: {
@@ -929,7 +940,7 @@ describe('SidebarProvider permission replay', () => {
         properties: { id: 'child-question', sessionID: 'child-session', questions: [] },
       },
     });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(server.request).toHaveBeenCalledWith(
         'GET',
         '/session/child-session',
@@ -1499,20 +1510,16 @@ describe('SidebarProvider permission replay', () => {
         })),
       });
       await createSidebarProviderInstance({ server });
-      const createStatusBarItem = getVscodeMock().window.createStatusBarItem;
-      const itemIndex = createStatusBarItem.mock.calls.findIndex(
-        ([id]) => id === 'varro.opencode-version'
-      );
-      const item = createStatusBarItem.mock.results[itemIndex]?.value;
+      const item = getStatusBarItem('varro.opencode-version');
       const address = 'Server address: http://127.0.0.1:4097\nServer IP: 127.0.0.1';
       expect(item.tooltip).toBe(
         `${address}\nOpenCode Server: unknown\nServer port: 4097\n\nVarro extension: 0.26.4`
       );
 
-      const statusHandler = server.on.mock.calls.findLast(([event]) => event === 'status')?.[1];
+      const statusHandler = getServerListener(server, 'status');
       statusHandler?.({ state: 'running', url: server.url });
 
-      await vi.waitFor(() => expect(item.text).toBe(`$(robot) OpenCode ${version}`));
+      await waitFor(() => expect(item.text).toBe(`$(robot) OpenCode ${version}`));
       expect(item.tooltip).toBe(
         `${address}\nOpenCode Server: ${version}\nServer port: 4097\n\nVarro extension: 0.26.4`
       );
@@ -1538,20 +1545,16 @@ describe('SidebarProvider permission replay', () => {
         })),
       });
       await createSidebarProviderInstance({ server });
-      const statusHandler = server.on.mock.calls.findLast(([event]) => event === 'status')?.[1];
-      const createStatusBarItem = getVscodeMock().window.createStatusBarItem;
-      const itemIndex = createStatusBarItem.mock.calls.findIndex(
-        ([id]) => id === 'varro.opencode-version'
-      );
-      const item = createStatusBarItem.mock.results[itemIndex]?.value;
+      const statusHandler = getServerListener(server, 'status');
+      const item = getStatusBarItem('varro.opencode-version');
       statusHandler?.({ state: 'running', url: server.url });
-      await vi.waitFor(() => expect(item.text).toBe(`$(robot) OpenCode ${version}`));
+      await waitFor(() => expect(item.text).toBe(`$(robot) OpenCode ${version}`));
       expect(item.tooltip).toContain(`OpenCode Server: ${version}\nServer port: ${testCase.port}`);
 
       statusHandler?.({ state: 'starting' });
       server.url = 'http://127.0.0.1:54322';
       statusHandler?.({ state: 'running', url: server.url });
-      await vi.waitFor(() => expect(item.text).toBe(`$(robot) OpenCode ${version}`));
+      await waitFor(() => expect(item.text).toBe(`$(robot) OpenCode ${version}`));
       expect(item.tooltip).toContain('Server port: 54322');
       expect(item.tooltip).not.toContain(`Server port: ${testCase.port}\n`);
     }
@@ -1566,15 +1569,11 @@ describe('SidebarProvider permission replay', () => {
       })),
     });
     await createSidebarProviderInstance({ server });
-    const statusHandler = server.on.mock.calls.findLast(([event]) => event === 'status')?.[1];
+    const statusHandler = getServerListener(server, 'status');
     statusHandler?.({ state: 'running', url: 'http://127.0.0.1:4096' });
 
-    const createStatusBarItem = getVscodeMock().window.createStatusBarItem;
-    const itemIndex = createStatusBarItem.mock.calls.findIndex(
-      ([id]) => id === 'varro.opencode-version'
-    );
-    const item = createStatusBarItem.mock.results[itemIndex]?.value;
-    await vi.waitFor(() => expect(item.text).toBe('$(robot) OpenCode 1.16.0*'));
+    const item = getStatusBarItem('varro.opencode-version');
+    await waitFor(() => expect(item.text).toBe('$(robot) OpenCode 1.16.0*'));
     expect(item.tooltip).toBe(
       `OpenCode CLI: ${readMaximumTestedOpenCodeVersion()}\nOpenCode Server: 1.16.0\nServer port: 4096\n\nCLI updated to OpenCode ${readMaximumTestedOpenCodeVersion()}; server 1.16.0 is stale.\n\nVarro extension: 0.26.4\nVerified w/ OpenCode ${readMaximumTestedOpenCodeVersion()}`
     );
@@ -1605,19 +1604,15 @@ describe('SidebarProvider permission replay', () => {
         });
       const server = createServer({ readServerInfo });
       await createSidebarProviderInstance({ server });
-      const statusHandler = server.on.mock.calls.findLast(([event]) => event === 'status')?.[1];
-      const createStatusBarItem = getVscodeMock().window.createStatusBarItem;
-      const itemIndex = createStatusBarItem.mock.calls.findIndex(
-        ([id]) => id === 'varro.opencode-version'
-      );
-      const item = createStatusBarItem.mock.results[itemIndex]?.value;
+      const statusHandler = getServerListener(server, 'status');
+      const item = getStatusBarItem('varro.opencode-version');
 
       statusHandler?.({ state: 'running', url: 'http://127.0.0.1:4096' });
-      await vi.waitFor(() => expect(item.text).toBe(`$(robot) OpenCode ${previousVersion}*`));
+      await waitFor(() => expect(item.text).toBe(`$(robot) OpenCode ${previousVersion}*`));
 
       statusHandler?.({ state: 'starting' });
       statusHandler?.({ state: 'running', url: 'http://127.0.0.1:4096' });
-      await vi.waitFor(() => expect(item.text).toBe(`$(robot) OpenCode ${updatedVersion}`));
+      await waitFor(() => expect(item.text).toBe(`$(robot) OpenCode ${updatedVersion}`));
       expect(readServerInfo).toHaveBeenCalledTimes(2);
     }
   );
@@ -1643,18 +1638,14 @@ describe('SidebarProvider permission replay', () => {
       });
     const server = createServer({ readServerInfo });
     await createSidebarProviderInstance({ server });
-    const statusHandler = server.on.mock.calls.findLast(([event]) => event === 'status')?.[1];
-    const createStatusBarItem = getVscodeMock().window.createStatusBarItem;
-    const itemIndex = createStatusBarItem.mock.calls.findIndex(
-      ([id]) => id === 'varro.opencode-version'
-    );
-    const item = createStatusBarItem.mock.results[itemIndex]?.value;
+    const statusHandler = getServerListener(server, 'status');
+    const item = getStatusBarItem('varro.opencode-version');
     expect(item.text).toBe('$(robot) OpenCode');
     statusHandler?.({ state: 'running', url: 'http://127.0.0.1:4096' });
     statusHandler?.({ state: 'stopped' });
     expect(item.text).toBe('$(robot) OpenCode');
     statusHandler?.({ state: 'running', url: 'http://127.0.0.1:4096' });
-    await vi.waitFor(() => expect(item.text).toBe(`$(robot) OpenCode ${v2Version}`));
+    await waitFor(() => expect(item.text).toBe(`$(robot) OpenCode ${v2Version}`));
     resolveOldInfo({ cliVersion: '1.18.31', health: { healthy: true, version: '1.18.31' } });
     await oldInfo;
     await Promise.resolve();
@@ -1679,15 +1670,11 @@ describe('SidebarProvider permission replay', () => {
       })),
     });
     await createSidebarProviderInstance({ server });
-    const statusHandler = server.on.mock.calls.findLast(([event]) => event === 'status')?.[1];
+    const statusHandler = getServerListener(server, 'status');
     statusHandler?.({ state: 'running', url: 'http://127.0.0.1:4096' });
 
-    const createStatusBarItem = getVscodeMock().window.createStatusBarItem;
-    const itemIndex = createStatusBarItem.mock.calls.findIndex(
-      ([id]) => id === 'varro.opencode-version'
-    );
-    const item = createStatusBarItem.mock.results[itemIndex]?.value;
-    await vi.waitFor(() => expect(item.text).toBe(`$(robot) OpenCode ${installedVersion}*`));
+    const item = getStatusBarItem('varro.opencode-version');
+    await waitFor(() => expect(item.text).toBe(`$(robot) OpenCode ${installedVersion}*`));
     expect(item.tooltip).toBe(
       `OpenCode CLI: ${installedVersion}\nOpenCode Server: ${installedVersion}\nServer port: 4096\n\nNew CLI version: OpenCode ${maximumTestedVersion} is not installed yet.\nAuto-updates are off.\n\nVarro extension: 0.26.4`
     );

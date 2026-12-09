@@ -46,6 +46,11 @@ function missingFileError() {
   return Object.assign(new Error('Missing owner marker'), { code: 'ENOENT' });
 }
 
+/** The awaited step settles within a few ticks, so poll tightly instead of idling for 50 ms. */
+function waitFor(check: () => void | Promise<void>) {
+  return vi.waitFor(check, { interval: 1 });
+}
+
 describe('DroppedFilesService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -416,7 +421,7 @@ describe('DroppedFilesService', () => {
 
     const first = service.fromContent([{ name: 'first.txt', content: 'YQ==', size: 1 }]);
     const second = service.fromContent([{ name: 'second.txt', content: 'Yg==', size: 1 }]);
-    await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
+    await waitFor(() => expect(create).toHaveBeenCalledOnce());
     creation.resolve('/tmp/varro-drops/drop-single-flight');
     await Promise.all([first, second]);
 
@@ -437,7 +442,7 @@ describe('DroppedFilesService', () => {
     services.push(service);
 
     const pendingFiles = service.fromContent([{ name: 'race.txt', content: 'cmFjZQ==', size: 4 }]);
-    await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
+    await waitFor(() => expect(create).toHaveBeenCalledOnce());
     const pendingDispose = service.dispose();
     creation.resolve(dropsDir);
 
@@ -462,7 +467,7 @@ describe('DroppedFilesService', () => {
     services.push(service);
 
     const pendingFiles = service.fromContent([{ name: 'race.txt', content: 'cmFjZQ==', size: 4 }]);
-    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
     const pendingDispose = service.dispose();
     await Promise.resolve();
 

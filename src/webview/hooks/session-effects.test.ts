@@ -10,6 +10,29 @@ import {
 import { deferred } from '../test-fixtures';
 import type { ProviderLimitStatus } from '../../shared/protocol';
 
+type ProviderLimitRefreshDeps = Parameters<typeof registerProviderLimitRefreshEffect>[0];
+
+/** Mounts provider-limit polling for a visible, idle, running GPT-4o session unless overridden. */
+function mountProviderLimitRefresh(overrides: Partial<ProviderLimitRefreshDeps>) {
+  return createRoot((cleanup) => {
+    registerProviderLimitRefreshEffect({
+      getServerState: () => 'running',
+      areProvidersLoaded: () => true,
+      isDocumentVisible: () => true,
+      isProviderWorking: () => false,
+      getRequestScope: () => 0,
+      getActiveProviderSelection: () => ({ providerID: 'openai', modelID: 'gpt-4o' }),
+      getProviderLimit: () => null,
+      loadProviderLimit: vi.fn(async () => null),
+      setProviderLimit: vi.fn(),
+      getPollIntervalMs: () => 120_000,
+      logError: vi.fn(),
+      ...overrides,
+    });
+    return cleanup;
+  });
+}
+
 describe('session effect helpers', () => {
   it.each([
     { working: true, interval: 120_000, calls: 3 },
@@ -21,21 +44,11 @@ describe('session effect helpers', () => {
     async ({ working, interval, calls }) => {
       vi.useFakeTimers();
       const loadProviderLimit = vi.fn(async () => null);
-      const dispose = createRoot((cleanup) => {
-        registerProviderLimitRefreshEffect({
-          getServerState: () => 'running',
-          areProvidersLoaded: () => true,
-          isDocumentVisible: () => false,
-          isProviderWorking: () => working,
-          getRequestScope: () => 0,
-          getActiveProviderSelection: () => ({ providerID: 'openai', modelID: 'gpt-4o' }),
-          getProviderLimit: () => null,
-          loadProviderLimit,
-          setProviderLimit: vi.fn(),
-          getPollIntervalMs: () => interval,
-          logError: vi.fn(),
-        });
-        return cleanup;
+      const dispose = mountProviderLimitRefresh({
+        isDocumentVisible: () => false,
+        isProviderWorking: () => working,
+        loadProviderLimit,
+        getPollIntervalMs: () => interval,
       });
       try {
         await vi.advanceTimersByTimeAsync(60_000);
@@ -55,21 +68,11 @@ describe('session effect helpers', () => {
       const [visible, setVisible] = createSignal(true);
       const [interval, setInterval] = createSignal(120_000);
       const loadProviderLimit = vi.fn(async () => null);
-      const dispose = createRoot((cleanup) => {
-        registerProviderLimitRefreshEffect({
-          getServerState: () => 'running',
-          areProvidersLoaded: () => true,
-          isDocumentVisible: visible,
-          isProviderWorking: working,
-          getRequestScope: () => 0,
-          getActiveProviderSelection: () => ({ providerID: 'openai', modelID: 'gpt-4o' }),
-          getProviderLimit: () => null,
-          loadProviderLimit,
-          setProviderLimit: vi.fn(),
-          getPollIntervalMs: interval,
-          logError: vi.fn(),
-        });
-        return cleanup;
+      const dispose = mountProviderLimitRefresh({
+        isDocumentVisible: visible,
+        isProviderWorking: working,
+        loadProviderLimit,
+        getPollIntervalMs: interval,
       });
       try {
         await vi.advanceTimersByTimeAsync(20_000);
@@ -103,21 +106,10 @@ describe('session effect helpers', () => {
     const [working, setWorking] = createSignal(true);
     const [selection, setSelection] = createSignal({ providerID: 'openai', modelID: 'gpt-4o' });
     const loadProviderLimit = vi.fn(async () => null);
-    const dispose = createRoot((cleanup) => {
-      registerProviderLimitRefreshEffect({
-        getServerState: () => 'running',
-        areProvidersLoaded: () => true,
-        isDocumentVisible: () => true,
-        isProviderWorking: working,
-        getRequestScope: () => 0,
-        getActiveProviderSelection: selection,
-        getProviderLimit: () => null,
-        loadProviderLimit,
-        setProviderLimit: vi.fn(),
-        getPollIntervalMs: () => 120_000,
-        logError: vi.fn(),
-      });
-      return cleanup;
+    const dispose = mountProviderLimitRefresh({
+      isProviderWorking: working,
+      getActiveProviderSelection: selection,
+      loadProviderLimit,
     });
     try {
       await vi.advanceTimersByTimeAsync(20_000);
@@ -146,21 +138,11 @@ describe('session effect helpers', () => {
     const pending = deferred<null>();
     const loadProviderLimit = vi.fn(() => pending.promise);
     const setProviderLimit = vi.fn();
-    const dispose = createRoot((cleanup) => {
-      registerProviderLimitRefreshEffect({
-        getServerState: () => 'running',
-        areProvidersLoaded: () => true,
-        isDocumentVisible: () => true,
-        isProviderWorking: working,
-        getRequestScope: () => scope,
-        getActiveProviderSelection: () => ({ providerID: 'openai', modelID: 'gpt-4o' }),
-        getProviderLimit: () => null,
-        loadProviderLimit,
-        setProviderLimit,
-        getPollIntervalMs: () => 120_000,
-        logError: vi.fn(),
-      });
-      return cleanup;
+    const dispose = mountProviderLimitRefresh({
+      isProviderWorking: working,
+      getRequestScope: () => scope,
+      loadProviderLimit,
+      setProviderLimit,
     });
     try {
       await Promise.resolve();
@@ -876,31 +858,9 @@ describe('session effect helpers', () => {
 
   it('refreshes provider limits immediately and skips unsupported models', async () => {
     vi.useFakeTimers();
-    const originalVisibility = document.visibilityState;
-    Object.defineProperty(document, 'visibilityState', {
-      configurable: true,
-      value: 'visible',
-    });
-
     const loadProviderLimit = vi.fn(async () => null);
     const setProviderLimit = vi.fn();
-
-    const dispose = createRoot((cleanup) => {
-      registerProviderLimitRefreshEffect({
-        getServerState: () => 'running',
-        areProvidersLoaded: () => true,
-        isDocumentVisible: () => true,
-        isProviderWorking: () => false,
-        getRequestScope: () => 0,
-        getActiveProviderSelection: () => ({ providerID: 'openai', modelID: 'gpt-4o' }),
-        getProviderLimit: () => null,
-        loadProviderLimit,
-        setProviderLimit,
-        getPollIntervalMs: () => 120_000,
-        logError: vi.fn(),
-      });
-      return cleanup;
-    });
+    const dispose = mountProviderLimitRefresh({ loadProviderLimit, setProviderLimit });
 
     try {
       await Promise.resolve();
@@ -909,10 +869,6 @@ describe('session effect helpers', () => {
       expect(setProviderLimit).toHaveBeenCalledWith('openai', 'gpt-4o', null);
     } finally {
       dispose();
-      Object.defineProperty(document, 'visibilityState', {
-        configurable: true,
-        value: originalVisibility,
-      });
       vi.useRealTimers();
     }
   });
@@ -923,22 +879,9 @@ describe('session effect helpers', () => {
       modelID: 'sonnet',
     });
     const loadProviderLimit = vi.fn(async () => null);
-
-    const dispose = createRoot((cleanup) => {
-      registerProviderLimitRefreshEffect({
-        getServerState: () => 'running',
-        areProvidersLoaded: () => true,
-        isDocumentVisible: () => true,
-        isProviderWorking: () => false,
-        getRequestScope: () => 0,
-        getActiveProviderSelection: selection,
-        getProviderLimit: () => null,
-        loadProviderLimit,
-        setProviderLimit: vi.fn(),
-        getPollIntervalMs: () => 120_000,
-        logError: vi.fn(),
-      });
-      return cleanup;
+    const dispose = mountProviderLimitRefresh({
+      getActiveProviderSelection: selection,
+      loadProviderLimit,
     });
 
     try {
@@ -956,29 +899,16 @@ describe('session effect helpers', () => {
 
   it('refreshes provider limits even when the current model was previously unsupported', async () => {
     const loadProviderLimit = vi.fn(async () => null);
-
-    const dispose = createRoot((cleanup) => {
-      registerProviderLimitRefreshEffect({
-        getServerState: () => 'running',
-        areProvidersLoaded: () => true,
-        isDocumentVisible: () => true,
-        isProviderWorking: () => false,
-        getRequestScope: () => 0,
-        getActiveProviderSelection: () => ({ providerID: 'openai', modelID: 'gpt-4o' }),
-        getProviderLimit: () => ({
-          providerID: 'openai',
-          modelID: 'gpt-4o',
-          status: 'unsupported',
-          source: 'provider',
-          checkedAt: 1,
-          note: 'Unsupported',
-        }),
-        loadProviderLimit,
-        setProviderLimit: vi.fn(),
-        getPollIntervalMs: () => 120_000,
-        logError: vi.fn(),
-      });
-      return cleanup;
+    const dispose = mountProviderLimitRefresh({
+      getProviderLimit: () => ({
+        providerID: 'openai',
+        modelID: 'gpt-4o',
+        status: 'unsupported',
+        source: 'provider',
+        checkedAt: 1,
+        note: 'Unsupported',
+      }),
+      loadProviderLimit,
     });
 
     try {
@@ -991,47 +921,27 @@ describe('session effect helpers', () => {
 
   it('keeps polling provider limits after an unsupported result', async () => {
     vi.useFakeTimers();
-    const originalVisibility = document.visibilityState;
-    Object.defineProperty(document, 'visibilityState', {
-      configurable: true,
-      value: 'visible',
-    });
-
-    const loadProviderLimit = vi.fn(async () => ({
+    const unsupported: ProviderLimitStatus = {
       providerID: 'anthropic',
       modelID: 'claude-sonnet-4',
-      status: 'unsupported' as const,
-      source: 'provider' as const,
+      status: 'unsupported',
+      source: 'provider',
       checkedAt: 1,
       note: 'Temporary unsupported state',
-    }));
-    let currentLimit: {
-      providerID: string;
-      modelID: string;
-      status: 'unsupported';
-      source: 'provider';
-      checkedAt: number;
-      note: string;
-    } | null = null;
-    const setProviderLimit = vi.fn((_, __, limit) => {
-      currentLimit = limit;
-    });
-
-    const dispose = createRoot((cleanup) => {
-      registerProviderLimitRefreshEffect({
-        getServerState: () => 'running',
-        areProvidersLoaded: () => true,
-        isDocumentVisible: () => true,
-        isProviderWorking: () => false,
-        getRequestScope: () => 0,
-        getActiveProviderSelection: () => ({ providerID: 'anthropic', modelID: 'claude-sonnet-4' }),
-        getProviderLimit: () => currentLimit,
-        loadProviderLimit,
-        setProviderLimit,
-        getPollIntervalMs: () => 30_000,
-        logError: vi.fn(),
-      });
-      return cleanup;
+    };
+    const loadProviderLimit = vi.fn(async () => unsupported);
+    let currentLimit: ProviderLimitStatus | null = null;
+    const setProviderLimit = vi.fn(
+      (_providerID: string, _modelID: string, limit: ProviderLimitStatus | null) => {
+        currentLimit = limit;
+      }
+    );
+    const dispose = mountProviderLimitRefresh({
+      getActiveProviderSelection: () => ({ providerID: 'anthropic', modelID: 'claude-sonnet-4' }),
+      getProviderLimit: () => currentLimit,
+      loadProviderLimit,
+      setProviderLimit,
+      getPollIntervalMs: () => 30_000,
     });
 
     try {
@@ -1046,82 +956,36 @@ describe('session effect helpers', () => {
       expect(setProviderLimit).toHaveBeenCalledTimes(2);
     } finally {
       dispose();
-      Object.defineProperty(document, 'visibilityState', {
-        configurable: true,
-        value: originalVisibility,
-      });
       vi.useRealTimers();
     }
   });
 
-  it('refreshes provider limits for the active Ralph model when it differs from the composer model', async () => {
+  it.each([
+    {
+      title: 'uses the configured provider-limit refresh interval',
+      working: false,
+      intervalMs: 30_000,
+      expectedDelayMs: 30_000,
+    },
+    {
+      title: 'polls provider limits more often while sessions are active on the default interval',
+      working: true,
+      intervalMs: 120_000,
+      expectedDelayMs: 30_000,
+    },
+    {
+      title: 'keeps a custom provider-limit refresh interval even while sessions are active',
+      working: true,
+      intervalMs: 45_000,
+      expectedDelayMs: 45_000,
+    },
+  ])('$title', async ({ working, intervalMs, expectedDelayMs }) => {
     vi.useFakeTimers();
-    const originalVisibility = document.visibilityState;
-    Object.defineProperty(document, 'visibilityState', {
-      configurable: true,
-      value: 'visible',
-    });
-
     const loadProviderLimit = vi.fn(async () => null);
-    const setProviderLimit = vi.fn();
-
-    const dispose = createRoot((cleanup) => {
-      registerProviderLimitRefreshEffect({
-        getServerState: () => 'running',
-        areProvidersLoaded: () => true,
-        isDocumentVisible: () => true,
-        isProviderWorking: () => false,
-        getRequestScope: () => 0,
-        getActiveProviderSelection: () => ({ providerID: 'openai', modelID: 'gpt-5' }),
-        getProviderLimit: () => null,
-        loadProviderLimit,
-        setProviderLimit,
-        getPollIntervalMs: () => 120_000,
-        logError: vi.fn(),
-      });
-      return cleanup;
-    });
-
-    try {
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(loadProviderLimit).toHaveBeenCalledWith('openai', 'gpt-5');
-      expect(setProviderLimit).toHaveBeenCalledWith('openai', 'gpt-5', null);
-    } finally {
-      dispose();
-      Object.defineProperty(document, 'visibilityState', {
-        configurable: true,
-        value: originalVisibility,
-      });
-      vi.useRealTimers();
-    }
-  });
-
-  it('uses the configured provider-limit refresh interval', async () => {
-    vi.useFakeTimers();
-    const originalVisibility = document.visibilityState;
-    Object.defineProperty(document, 'visibilityState', {
-      configurable: true,
-      value: 'visible',
-    });
-
-    const loadProviderLimit = vi.fn(async () => null);
-
-    const dispose = createRoot((cleanup) => {
-      registerProviderLimitRefreshEffect({
-        getServerState: () => 'running',
-        areProvidersLoaded: () => true,
-        isDocumentVisible: () => true,
-        isProviderWorking: () => false,
-        getRequestScope: () => 0,
-        getActiveProviderSelection: () => ({ providerID: 'openai', modelID: 'gpt-4o' }),
-        getProviderLimit: () => null,
-        loadProviderLimit,
-        setProviderLimit: vi.fn(),
-        getPollIntervalMs: () => 30_000,
-        logError: vi.fn(),
-      });
-      return cleanup;
+    const dispose = mountProviderLimitRefresh({
+      isProviderWorking: () => working,
+      loadProviderLimit,
+      getPollIntervalMs: () => intervalMs,
     });
 
     try {
@@ -1129,47 +993,21 @@ describe('session effect helpers', () => {
       await Promise.resolve();
       loadProviderLimit.mockClear();
 
-      vi.advanceTimersByTime(29_999);
+      vi.advanceTimersByTime(expectedDelayMs - 1);
       expect(loadProviderLimit).not.toHaveBeenCalled();
 
       vi.advanceTimersByTime(1);
       expect(loadProviderLimit).toHaveBeenCalledWith('openai', 'gpt-4o');
     } finally {
       dispose();
-      Object.defineProperty(document, 'visibilityState', {
-        configurable: true,
-        value: originalVisibility,
-      });
       vi.useRealTimers();
     }
   });
 
   it('does not refresh provider limits when polling is disabled', async () => {
     vi.useFakeTimers();
-    const originalVisibility = document.visibilityState;
-    Object.defineProperty(document, 'visibilityState', {
-      configurable: true,
-      value: 'visible',
-    });
-
     const loadProviderLimit = vi.fn(async () => null);
-
-    const dispose = createRoot((cleanup) => {
-      registerProviderLimitRefreshEffect({
-        getServerState: () => 'running',
-        areProvidersLoaded: () => true,
-        isDocumentVisible: () => true,
-        isProviderWorking: () => false,
-        getRequestScope: () => 0,
-        getActiveProviderSelection: () => ({ providerID: 'openai', modelID: 'gpt-4o' }),
-        getProviderLimit: () => null,
-        loadProviderLimit,
-        setProviderLimit: vi.fn(),
-        getPollIntervalMs: () => -1,
-        logError: vi.fn(),
-      });
-      return cleanup;
-    });
+    const dispose = mountProviderLimitRefresh({ loadProviderLimit, getPollIntervalMs: () => -1 });
 
     try {
       await Promise.resolve();
@@ -1178,57 +1016,6 @@ describe('session effect helpers', () => {
       expect(loadProviderLimit).not.toHaveBeenCalled();
     } finally {
       dispose();
-      Object.defineProperty(document, 'visibilityState', {
-        configurable: true,
-        value: originalVisibility,
-      });
-      vi.useRealTimers();
-    }
-  });
-
-  it('polls provider limits more often while sessions are active on the default interval', async () => {
-    vi.useFakeTimers();
-    const originalVisibility = document.visibilityState;
-    Object.defineProperty(document, 'visibilityState', {
-      configurable: true,
-      value: 'visible',
-    });
-
-    const loadProviderLimit = vi.fn(async () => null);
-
-    const dispose = createRoot((cleanup) => {
-      registerProviderLimitRefreshEffect({
-        getServerState: () => 'running',
-        areProvidersLoaded: () => true,
-        isDocumentVisible: () => true,
-        isProviderWorking: () => true,
-        getRequestScope: () => 0,
-        getActiveProviderSelection: () => ({ providerID: 'openai', modelID: 'gpt-4o' }),
-        getProviderLimit: () => null,
-        loadProviderLimit,
-        setProviderLimit: vi.fn(),
-        getPollIntervalMs: () => 120_000,
-        logError: vi.fn(),
-      });
-      return cleanup;
-    });
-
-    try {
-      await Promise.resolve();
-      await Promise.resolve();
-      loadProviderLimit.mockClear();
-
-      vi.advanceTimersByTime(29_999);
-      expect(loadProviderLimit).not.toHaveBeenCalled();
-
-      vi.advanceTimersByTime(1);
-      expect(loadProviderLimit).toHaveBeenCalledWith('openai', 'gpt-4o');
-    } finally {
-      dispose();
-      Object.defineProperty(document, 'visibilityState', {
-        configurable: true,
-        value: originalVisibility,
-      });
       vi.useRealTimers();
     }
   });
@@ -1262,21 +1049,10 @@ describe('session effect helpers', () => {
         .mockResolvedValue(recovered)
         .mockResolvedValueOnce(failure());
       const setProviderLimit = vi.fn();
-      const dispose = createRoot((cleanup) => {
-        registerProviderLimitRefreshEffect({
-          getServerState: () => 'running',
-          areProvidersLoaded: () => true,
-          isDocumentVisible: () => true,
-          isProviderWorking: () => false,
-          getRequestScope: () => 0,
-          getActiveProviderSelection: () => ({ providerID: 'zai', modelID: 'glm-5.3' }),
-          getProviderLimit: () => null,
-          loadProviderLimit,
-          setProviderLimit,
-          getPollIntervalMs: () => 120_000,
-          logError: vi.fn(),
-        });
-        return cleanup;
+      const dispose = mountProviderLimitRefresh({
+        getActiveProviderSelection: () => ({ providerID: 'zai', modelID: 'glm-5.3' }),
+        loadProviderLimit,
+        setProviderLimit,
       });
       try {
         await vi.advanceTimersByTimeAsync(expectedDelayMs - 1);
@@ -1293,51 +1069,4 @@ describe('session effect helpers', () => {
       }
     }
   );
-
-  it('keeps a custom provider-limit refresh interval even while sessions are active', async () => {
-    vi.useFakeTimers();
-    const originalVisibility = document.visibilityState;
-    Object.defineProperty(document, 'visibilityState', {
-      configurable: true,
-      value: 'visible',
-    });
-
-    const loadProviderLimit = vi.fn(async () => null);
-
-    const dispose = createRoot((cleanup) => {
-      registerProviderLimitRefreshEffect({
-        getServerState: () => 'running',
-        areProvidersLoaded: () => true,
-        isDocumentVisible: () => true,
-        isProviderWorking: () => true,
-        getRequestScope: () => 0,
-        getActiveProviderSelection: () => ({ providerID: 'openai', modelID: 'gpt-4o' }),
-        getProviderLimit: () => null,
-        loadProviderLimit,
-        setProviderLimit: vi.fn(),
-        getPollIntervalMs: () => 45_000,
-        logError: vi.fn(),
-      });
-      return cleanup;
-    });
-
-    try {
-      await Promise.resolve();
-      await Promise.resolve();
-      loadProviderLimit.mockClear();
-
-      vi.advanceTimersByTime(44_999);
-      expect(loadProviderLimit).not.toHaveBeenCalled();
-
-      vi.advanceTimersByTime(1);
-      expect(loadProviderLimit).toHaveBeenCalledWith('openai', 'gpt-4o');
-    } finally {
-      dispose();
-      Object.defineProperty(document, 'visibilityState', {
-        configurable: true,
-        value: originalVisibility,
-      });
-      vi.useRealTimers();
-    }
-  });
 });

@@ -68,6 +68,22 @@ function createProvider(id: string): Provider {
   };
 }
 
+/** `provider-1` whose two models share a family, with model-2 released a year after model-1. */
+function createVersionedProvider(): Provider {
+  const provider = createProvider('provider-1');
+  provider.models['model-1'] = {
+    ...provider.models['model-1']!,
+    family: 'model',
+    release_date: '2025-01-01',
+  };
+  provider.models['model-2'] = {
+    ...provider.models['model-2']!,
+    family: 'model',
+    release_date: '2026-01-01',
+  };
+  return provider;
+}
+
 describe('routingStore', () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -210,17 +226,7 @@ describe('routingStore', () => {
   });
 
   it('hides superseded models when a provider is first connected', () => {
-    const connected = createProvider('provider-1');
-    connected.models['model-1'] = {
-      ...connected.models['model-1']!,
-      family: 'model',
-      release_date: '2025-01-01',
-    };
-    connected.models['model-2'] = {
-      ...connected.models['model-2']!,
-      family: 'model',
-      release_date: '2026-01-01',
-    };
+    const connected = createVersionedProvider();
 
     routingStore.setProviders([connected], {}, ['provider-1']);
     flushSolid();
@@ -237,17 +243,7 @@ describe('routingStore', () => {
   });
 
   it('hides newly superseded models when persisted visibility contains duplicates', () => {
-    const connected = createProvider('provider-1');
-    connected.models['model-1'] = {
-      ...connected.models['model-1']!,
-      family: 'model',
-      release_date: '2025-01-01',
-    };
-    connected.models['model-2'] = {
-      ...connected.models['model-2']!,
-      family: 'model',
-      release_date: '2026-01-01',
-    };
+    const connected = createVersionedProvider();
     setState(storePath('hiddenModels', ['provider-1:existing', 'provider-1:existing']));
     flushSolid();
 
@@ -282,17 +278,7 @@ describe('routingStore', () => {
       };
 
       try {
-        const connected = createProvider('provider-1');
-        connected.models['model-1'] = {
-          ...connected.models['model-1']!,
-          family: 'model',
-          release_date: '2025-01-01',
-        };
-        connected.models['model-2'] = {
-          ...connected.models['model-2']!,
-          family: 'model',
-          release_date: '2026-01-01',
-        };
+        const connected = createVersionedProvider();
         routingStore.setProviders([connected], {}, ['provider-1']);
         flushSolid();
         expect(routingStore.isModelVisible('provider-1', 'model-1')).toBe(false);
@@ -325,17 +311,7 @@ describe('routingStore', () => {
   );
 
   it('keeps the provider default enabled on first connection', () => {
-    const connected = createProvider('provider-1');
-    connected.models['model-1'] = {
-      ...connected.models['model-1']!,
-      family: 'model',
-      release_date: '2025-01-01',
-    };
-    connected.models['model-2'] = {
-      ...connected.models['model-2']!,
-      family: 'model',
-      release_date: '2026-01-01',
-    };
+    const connected = createVersionedProvider();
 
     routingStore.setProviders([connected], { 'provider-1': 'model-1' }, ['provider-1']);
     flushSolid();
@@ -344,17 +320,7 @@ describe('routingStore', () => {
   });
 
   it('does not change checkbox choices when newer models appear', () => {
-    const connected = createProvider('provider-1');
-    connected.models['model-1'] = {
-      ...connected.models['model-1']!,
-      family: 'model',
-      release_date: '2025-01-01',
-    };
-    connected.models['model-2'] = {
-      ...connected.models['model-2']!,
-      family: 'model',
-      release_date: '2026-01-01',
-    };
+    const connected = createVersionedProvider();
     routingStore.setProviders([connected], {}, ['provider-1']);
     flushSolid();
     routingStore.setModelVisible('provider-1', 'model-1', true);

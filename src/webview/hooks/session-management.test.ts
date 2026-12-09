@@ -12,6 +12,7 @@ import {
   SessionManagementOperations,
 } from './session/session-management';
 import { deferred } from '../test-fixtures';
+import { waitFor } from './wait-for.test-support';
 
 function session(id = 'session-1', overrides?: Partial<Session>): Session {
   return {
@@ -111,7 +112,7 @@ describe('session management helpers', () => {
     expect(forkRemoteSession).toHaveBeenCalledTimes(1);
 
     remoteFork.resolve(session('fork-1'));
-    await vi.waitFor(() => expect(selectSession).toHaveBeenCalledWith('fork-1'));
+    await waitFor(() => expect(selectSession).toHaveBeenCalledWith('fork-1'));
     const whileOpening = operations.forkSession('session-1', 'message-2');
     expect(forkRemoteSession).toHaveBeenCalledTimes(1);
     selection.resolve();
@@ -220,7 +221,7 @@ describe('session management helpers', () => {
       'auto'
     );
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(setPermissionModeForSession).toHaveBeenCalledWith('session-auto', 'auto')
     );
     expect(setPendingSessionPermissionMode).toHaveBeenCalledWith('session-auto', 'auto');

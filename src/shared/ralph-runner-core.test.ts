@@ -330,6 +330,46 @@ function createDeferred<T = void>() {
   return { promise, resolve };
 }
 
+const POLL_INTERVAL_MS = 50;
+const POLL_TIMEOUT_MS = 1_000;
+
+/**
+ * Polls a synchronous assertion on the fake clock: checks at once, then lets 50 ms of virtual time
+ * pass before each further check, with the last check at 950 ms (the same 20 checks `vi.waitFor`
+ * makes in one second). Timer-delayed runner work therefore gets the same chance to show up as
+ * under the original 50 ms poll, without real waiting. It does not wait real time, so it must not
+ * be used for work that needs real elapsed time or I/O; use `vi.waitFor` for that.
+ */
+async function pollUntil(assertion: () => void): Promise<void> {
+  if (!vi.isFakeTimers()) throw new Error('pollUntil needs fake timers');
+  for (let elapsed = 0; ; elapsed += POLL_INTERVAL_MS) {
+    try {
+      assertion();
+      return;
+    } catch (error) {
+      if (elapsed + POLL_INTERVAL_MS >= POLL_TIMEOUT_MS) throw error;
+    }
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+  }
+}
+
+/**
+ * Awaits a promise that must settle at the current virtual time: drains microtasks and timers that
+ * are already due, but lets no further time pass. Assertions that follow therefore observe the
+ * state at the promise boundary, before any later or detached timer work could run.
+ */
+async function settledNow<T>(promise: Promise<T>): Promise<T> {
+  const progress = { settled: false };
+  const markSettled = () => {
+    progress.settled = true;
+  };
+  void promise.then(markSettled, markSettled);
+  await vi.advanceTimersByTimeAsync(0);
+  if (!progress.settled)
+    throw new Error('Expected the promise to settle without more virtual time');
+  return promise;
+}
+
 async function flushMicrotasks(): Promise<void> {
   for (let index = 0; index < 20; index += 1) await Promise.resolve();
 }
@@ -371,106 +411,72 @@ describe('ralph runner stop conditions', () => {
     expect(harness.createSession).not.toHaveBeenCalled();
   });
 
-  it('marks the run incomplete when the iteration limit is reached with outstanding plan items', async () => {
-    const harness = createHarness();
-    const config = createConfig({ iterations: 1 });
+  it.each([
+    ['outstanding checklist items', '# Plan\n- [ ] next chunk'],
+    ['plain list items left', '# Plan\n- `src/extension/session.ts` - add coverage'],
+  ])(
+    'marks the run incomplete when the iteration limit is reached with %s',
+    async (_label, plan) => {
+      const harness = createHarness();
+      const config = createConfig({ iterations: 1 });
 
-    // Default plan still has `- [ ]` items.
-    harness.store.startRun(config);
-    harness.store.upsertIteration(config.managerSessionId, createIteration(1));
-    harness.store.setStatus(config.managerSessionId, 'paused');
+      harness.readWorkspaceFile.mockResolvedValue(plan);
+      harness.store.startRun(config);
+      harness.store.upsertIteration(config.managerSessionId, createIteration(1));
+      harness.store.setStatus(config.managerSessionId, 'paused');
 
-    await harness.runner.resume(config.managerSessionId);
+      await harness.runner.resume(config.managerSessionId);
 
-    const run = harness.store.getRun(config.managerSessionId);
-    expect(run?.status).toBe('incomplete');
-    expect(run?.stopReason).toBe('iteration_limit_with_gap');
-    expect(harness.createSession).not.toHaveBeenCalled();
-  });
+      const run = harness.store.getRun(config.managerSessionId);
+      expect(run?.status).toBe('incomplete');
+      expect(run?.stopReason).toBe('iteration_limit_with_gap');
+      expect(harness.createSession).not.toHaveBeenCalled();
+    }
+  );
 
-  it('does not stop on consecutive passes when the plan still has unchecked items', async () => {
-    const harness = createHarness();
-    const config = createConfig();
+  it.each([
+    ['the plan still has unchecked items', '# Plan\n- [ ] next chunk', 'passed'],
+    [
+      'a plan table still has unchecked items',
+      '# Plan\n| Done | Item |\n|---|---|\n| [ ] | settings.spec.ts |',
+      'passed',
+    ],
+    ['the plan is checked off without a DONE marker', '# Plan\n- [x] all done', 'passed'],
+    ['the most recent iteration has a failed verdict', '# Plan\n- [x] all done', 'failed'],
+  ] as const)(
+    'continues after two completed iterations when %s',
+    async (_label, plan, latestStatus) => {
+      const harness = createHarness();
+      const config = createConfig();
 
-    harness.store.startRun(config);
-    harness.store.upsertIteration(config.managerSessionId, createIteration(1));
-    harness.store.upsertIteration(config.managerSessionId, createIteration(2));
-    harness.store.setStatus(config.managerSessionId, 'paused');
+      harness.readWorkspaceFile.mockResolvedValue(plan);
+      harness.store.startRun(config);
+      harness.store.upsertIteration(config.managerSessionId, createIteration(1));
+      harness.store.upsertIteration(
+        config.managerSessionId,
+        createIteration(
+          2,
+          latestStatus === 'failed'
+            ? { status: 'failed', verification: { lint: 'pass', typecheck: 'fail', test: 'pass' } }
+            : {}
+        )
+      );
+      harness.store.setStatus(config.managerSessionId, 'paused');
 
-    // Make the next iteration fail-fast by having createSession reject so we
-    // don't actually run a child iteration; we just need to observe that the
-    // loop did NOT stop with status `done` immediately on resume.
-    harness.createSession.mockRejectedValue(new Error('halt for assertion'));
+      // A rejected child creation halts the loop right after it decides to run iteration 3.
+      harness.createSession.mockRejectedValue(new Error('halt for assertion'));
 
-    await harness.runner.resume(config.managerSessionId);
+      await harness.runner.resume(config.managerSessionId);
 
-    const run = harness.store.getRun(config.managerSessionId);
-    expect(run?.status).toBe('failed');
-    // We attempted to start iteration 3 (proving consecutive-passes did not stop us).
-    expect(harness.createSession).toHaveBeenCalledTimes(1);
-    expect(harness.readWorkspaceFile).toHaveBeenCalledWith(
-      'RALPH.md',
-      expect.any(AbortSignal),
-      '/workspace'
-    );
-  });
-
-  it('does not stop on consecutive passes when a plan table still has unchecked items', async () => {
-    const harness = createHarness();
-    const config = createConfig();
-
-    harness.readWorkspaceFile.mockResolvedValue(
-      '# Plan\n| Done | Item |\n|---|---|\n| [ ] | settings.spec.ts |'
-    );
-    harness.store.startRun(config);
-    harness.store.upsertIteration(config.managerSessionId, createIteration(1));
-    harness.store.upsertIteration(config.managerSessionId, createIteration(2));
-    harness.store.setStatus(config.managerSessionId, 'paused');
-
-    harness.createSession.mockRejectedValue(new Error('halt for assertion'));
-
-    await harness.runner.resume(config.managerSessionId);
-
-    expect(harness.store.getRun(config.managerSessionId)?.status).toBe('failed');
-    expect(harness.createSession).toHaveBeenCalledTimes(1);
-  });
-
-  it('continues after two consecutive passing iterations without a DONE marker', async () => {
-    const harness = createHarness();
-    const config = createConfig();
-
-    harness.readWorkspaceFile.mockResolvedValue('# Plan\n- [x] all done');
-    harness.store.startRun(config);
-    harness.store.upsertIteration(config.managerSessionId, createIteration(1));
-    harness.store.upsertIteration(config.managerSessionId, createIteration(2));
-    harness.store.setStatus(config.managerSessionId, 'paused');
-
-    harness.createSession.mockRejectedValue(new Error('halt for assertion'));
-
-    await harness.runner.resume(config.managerSessionId);
-
-    expect(harness.store.getRun(config.managerSessionId)?.status).toBe('failed');
-    expect(harness.createSession).toHaveBeenCalledTimes(1);
-  });
-
-  it('marks the run incomplete when the iteration limit is reached with plain list items left', async () => {
-    const harness = createHarness();
-    const config = createConfig({ iterations: 1 });
-
-    harness.readWorkspaceFile.mockResolvedValue(
-      '# Plan\n- `src/extension/session.ts` - add coverage'
-    );
-    harness.store.startRun(config);
-    harness.store.upsertIteration(config.managerSessionId, createIteration(1));
-    harness.store.setStatus(config.managerSessionId, 'paused');
-
-    await harness.runner.resume(config.managerSessionId);
-
-    const run = harness.store.getRun(config.managerSessionId);
-    expect(run?.status).toBe('incomplete');
-    expect(run?.stopReason).toBe('iteration_limit_with_gap');
-    expect(harness.createSession).not.toHaveBeenCalled();
-  });
+      expect(harness.store.getRun(config.managerSessionId)?.status).toBe('failed');
+      expect(harness.createSession).toHaveBeenCalledTimes(1);
+      expect(harness.readWorkspaceFile).toHaveBeenCalledWith(
+        'RALPH.md',
+        expect.any(AbortSignal),
+        '/workspace'
+      );
+    }
+  );
 
   it('adds more iterations before resuming an incomplete run', async () => {
     const harness = createHarness();
@@ -534,30 +540,6 @@ describe('ralph runner stop conditions', () => {
     expect(harness.store.getRun(config.managerSessionId)?.status).toBe('failed');
     expect(harness.createSession).toHaveBeenCalledTimes(1);
   });
-
-  it('does not stop on consecutive passes when the most recent iteration has a failed verdict', async () => {
-    const harness = createHarness();
-    const config = createConfig();
-
-    harness.readWorkspaceFile.mockResolvedValue('# Plan\n- [x] all done');
-    harness.store.startRun(config);
-    harness.store.upsertIteration(config.managerSessionId, createIteration(1));
-    harness.store.upsertIteration(
-      config.managerSessionId,
-      createIteration(2, {
-        status: 'failed',
-        verification: { lint: 'pass', typecheck: 'fail', test: 'pass' },
-      })
-    );
-    harness.store.setStatus(config.managerSessionId, 'paused');
-
-    harness.createSession.mockRejectedValue(new Error('halt for assertion'));
-
-    await harness.runner.resume(config.managerSessionId);
-
-    expect(harness.store.getRun(config.managerSessionId)?.status).toBe('failed');
-    expect(harness.createSession).toHaveBeenCalledTimes(1);
-  });
 });
 
 describe('ralph runner cancellation', () => {
@@ -570,6 +552,8 @@ describe('ralph runner cancellation', () => {
     'listMessages',
     'abortSession',
   ] as const)('does not let a never-settling %s port hang shutdown', async (blockedPort) => {
+    // Fake timers run the production cleanup deadline (two 250 ms waits) without real sleeps.
+    vi.useFakeTimers();
     const never = new Promise<never>(() => {});
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
@@ -595,27 +579,36 @@ describe('ralph runner cancellation', () => {
     const runPromise = harness.runner.start(config);
     const blockedMock = harness[blockedPort];
     if (blockedPort === 'abortSession') {
-      await vi.waitFor(() => expect(harness.idleListenerCount()).toBe(1));
+      await pollUntil(() => expect(harness.idleListenerCount()).toBe(1));
     } else {
-      await vi.waitFor(() => expect(blockedMock).toHaveBeenCalled());
+      await pollUntil(() => expect(blockedMock).toHaveBeenCalled());
     }
 
-    await expect(harness.runner.shutdown()).resolves.toBeUndefined();
+    // Record the port calls when shutdown resolves: the virtual time that follows must not be
+    // able to supply an abort that shutdown only scheduled.
+    let blockedCallsAtShutdown: number | null = null;
+    const shutdown = harness.runner.shutdown().then(() => {
+      blockedCallsAtShutdown = blockedMock.mock.calls.length;
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(blockedCallsAtShutdown).not.toBeNull();
+    await expect(shutdown).resolves.toBeUndefined();
     await expect(runPromise).resolves.toBeUndefined();
-    if (blockedPort === 'abortSession') expect(blockedMock).toHaveBeenCalled();
+    if (blockedPort === 'abortSession') expect(blockedCallsAtShutdown).toBeGreaterThan(0);
     expect(harness.runner.activeIds()).toEqual([]);
   });
 
   it('shuts down active loops without changing their resumable running state', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     harness.createSession.mockResolvedValueOnce('child-1');
 
     const runPromise = harness.runner.start(config);
-    await vi.waitFor(() => expect(harness.idleListenerCount()).toBe(1));
+    await pollUntil(() => expect(harness.idleListenerCount()).toBe(1));
 
-    await harness.runner.shutdown();
-    await runPromise;
+    await settledNow(harness.runner.shutdown());
+    await settledNow(runPromise);
 
     const run = harness.store.getRun(config.managerSessionId);
     expect(run?.status).toBe('running');
@@ -631,17 +624,18 @@ describe('ralph runner cancellation', () => {
   });
 
   it('stops without sending work when child creation finishes after cancellation', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     const childCreation = createDeferred<string>();
     harness.createSession.mockReturnValueOnce(childCreation.promise);
 
     const runPromise = harness.runner.start(config);
-    await vi.waitFor(() => expect(harness.createSession).toHaveBeenCalledTimes(1));
+    await pollUntil(() => expect(harness.createSession).toHaveBeenCalledTimes(1));
 
     harness.runner.stop(config.managerSessionId);
     childCreation.resolve('child-1');
-    await runPromise;
+    await settledNow(runPromise);
 
     const run = harness.store.getRun(config.managerSessionId);
     expect(run?.status).toBe('stopped');
@@ -659,6 +653,7 @@ describe('ralph runner cancellation', () => {
   });
 
   it('stops after a plan read used to build the primary prompt', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     const promptPlanRead = createDeferred<string | null>();
@@ -668,11 +663,11 @@ describe('ralph runner cancellation', () => {
       .mockReturnValueOnce(promptPlanRead.promise);
 
     const runPromise = harness.runner.start(config);
-    await vi.waitFor(() => expect(harness.readWorkspaceFile).toHaveBeenCalledTimes(2));
+    await pollUntil(() => expect(harness.readWorkspaceFile).toHaveBeenCalledTimes(2));
 
     harness.runner.stop(config.managerSessionId);
     promptPlanRead.resolve('# Plan\n- [ ] next chunk');
-    await runPromise;
+    await settledNow(runPromise);
 
     expect(harness.store.getRun(config.managerSessionId)?.status).toBe('stopped');
     expect(harness.store.getRun(config.managerSessionId)?.iterations[0]?.status).toBe('aborted');
@@ -686,6 +681,7 @@ describe('ralph runner cancellation', () => {
   });
 
   it('retries abort after an in-flight prompt settles following cancellation', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     const promptSend = createDeferred();
@@ -696,11 +692,11 @@ describe('ralph runner cancellation', () => {
       .mockResolvedValueOnce(undefined);
 
     const runPromise = harness.runner.start(config);
-    await vi.waitFor(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(1));
+    await pollUntil(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(1));
 
     harness.runner.stop(config.managerSessionId);
     promptSend.resolve();
-    await runPromise;
+    await settledNow(runPromise);
 
     expect(harness.store.getRun(config.managerSessionId)?.status).toBe('stopped');
     expect(harness.store.getRun(config.managerSessionId)?.iterations[0]?.status).toBe('aborted');
@@ -714,6 +710,7 @@ describe('ralph runner cancellation', () => {
   });
 
   it('re-aborts after an in-flight prompt settles following cancellation', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     const promptSend = createDeferred();
@@ -721,12 +718,12 @@ describe('ralph runner cancellation', () => {
     harness.sendPrompt.mockReturnValueOnce(promptSend.promise);
 
     const runPromise = harness.runner.start(config);
-    await vi.waitFor(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(1));
+    await pollUntil(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(1));
 
     harness.runner.stop(config.managerSessionId);
-    await vi.waitFor(() => expect(harness.abortSession).toHaveBeenCalledTimes(1));
+    await pollUntil(() => expect(harness.abortSession).toHaveBeenCalledTimes(1));
     promptSend.resolve();
-    await runPromise;
+    await settledNow(runPromise);
 
     expect(harness.abortSession).toHaveBeenCalledTimes(2);
     expect(harness.abortSession.mock.calls.every(([sessionID]) => sessionID === 'child-1')).toBe(
@@ -735,6 +732,7 @@ describe('ralph runner cancellation', () => {
   });
 
   it('retries a failed child abort during cancellation cleanup', async () => {
+    vi.useFakeTimers();
     const harness = createHarness({ cleanupTimeoutMs: 5 });
     const config = createConfig({ iterations: 1 });
     const promptSend = createDeferred();
@@ -745,10 +743,12 @@ describe('ralph runner cancellation', () => {
       .mockResolvedValueOnce(undefined);
 
     const runPromise = harness.runner.start(config);
-    await vi.waitFor(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(1));
+    await pollUntil(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(1));
 
     harness.runner.stop(config.managerSessionId);
-    await runPromise;
+    // The pending prompt never settles, so the run waits out its 5 ms cleanup deadline.
+    await vi.advanceTimersByTimeAsync(5);
+    await settledNow(runPromise);
 
     expect(harness.abortSession).toHaveBeenCalledTimes(2);
     expect(harness.logError).toHaveBeenCalledWith(
@@ -777,15 +777,16 @@ describe('ralph runner cancellation', () => {
   });
 
   it('cancels an idle wait immediately on stop', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     harness.createSession.mockResolvedValueOnce('child-1');
 
     const runPromise = harness.runner.start(config);
-    await vi.waitFor(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(1));
+    await pollUntil(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(1));
 
     harness.runner.stop(config.managerSessionId);
-    await runPromise;
+    await settledNow(runPromise);
 
     expect(harness.store.getRun(config.managerSessionId)?.status).toBe('stopped');
     expect(harness.sendPrompt).toHaveBeenCalledTimes(1);
@@ -794,6 +795,7 @@ describe('ralph runner cancellation', () => {
   });
 
   it('stops during verification without summarizing or launching repair work', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     harness.createSession.mockResolvedValueOnce('child-1');
@@ -806,10 +808,10 @@ describe('ralph runner cancellation', () => {
     );
 
     const runPromise = harness.runner.start(config);
-    await vi.waitFor(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(2));
+    await pollUntil(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(2));
 
     harness.runner.stop(config.managerSessionId);
-    await runPromise;
+    await settledNow(runPromise);
 
     expect(harness.store.getRun(config.managerSessionId)?.status).toBe('stopped');
     expect(harness.store.getRun(config.managerSessionId)?.iterations[0]?.status).toBe('aborted');
@@ -818,6 +820,7 @@ describe('ralph runner cancellation', () => {
   });
 
   it('stops while the primary iteration summary is being read', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     const sessionList = createDeferred<[]>();
@@ -826,11 +829,11 @@ describe('ralph runner cancellation', () => {
     settlePromptsViaIdle(harness);
 
     const runPromise = harness.runner.start(config);
-    await vi.waitFor(() => expect(harness.listSessions).toHaveBeenCalledTimes(1));
+    await pollUntil(() => expect(harness.listSessions).toHaveBeenCalledTimes(1));
 
     harness.runner.stop(config.managerSessionId);
     sessionList.resolve([]);
-    await runPromise;
+    await settledNow(runPromise);
 
     expect(harness.store.getRun(config.managerSessionId)?.status).toBe('stopped');
     expect(harness.listMessages).not.toHaveBeenCalled();
@@ -838,6 +841,7 @@ describe('ralph runner cancellation', () => {
   });
 
   it('stops when repair child creation finishes after cancellation', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     const repairCreation = createDeferred<string>();
@@ -850,11 +854,11 @@ describe('ralph runner cancellation', () => {
     settlePromptsViaIdle(harness);
 
     const runPromise = harness.runner.start(config);
-    await vi.waitFor(() => expect(harness.createSession).toHaveBeenCalledTimes(2));
+    await pollUntil(() => expect(harness.createSession).toHaveBeenCalledTimes(2));
 
     harness.runner.stop(config.managerSessionId);
     repairCreation.resolve('repair-1');
-    await runPromise;
+    await settledNow(runPromise);
 
     expect(harness.store.getRun(config.managerSessionId)?.status).toBe('stopped');
     expect(harness.sendPrompt).toHaveBeenCalledTimes(2);
@@ -869,6 +873,7 @@ describe('ralph runner cancellation', () => {
   });
 
   it('stops during repair execution without sending repair verification', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     const repairSend = createDeferred();
@@ -884,11 +889,11 @@ describe('ralph runner cancellation', () => {
     );
 
     const runPromise = harness.runner.start(config);
-    await vi.waitFor(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(3));
+    await pollUntil(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(3));
 
     harness.runner.stop(config.managerSessionId);
     repairSend.resolve();
-    await runPromise;
+    await settledNow(runPromise);
 
     expect(harness.store.getRun(config.managerSessionId)?.status).toBe('stopped');
     expect(harness.sendPrompt).toHaveBeenCalledTimes(3);
@@ -901,6 +906,7 @@ describe('ralph runner cancellation', () => {
   });
 
   it('stops during repair verification without starting another repair', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     harness.createSession.mockResolvedValueOnce('child-1').mockResolvedValueOnce('repair-1');
@@ -916,10 +922,10 @@ describe('ralph runner cancellation', () => {
     );
 
     const runPromise = harness.runner.start(config);
-    await vi.waitFor(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(4));
+    await pollUntil(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(4));
 
     harness.runner.stop(config.managerSessionId);
-    await runPromise;
+    await settledNow(runPromise);
 
     expect(harness.store.getRun(config.managerSessionId)?.status).toBe('stopped');
     expect(harness.sendPrompt).toHaveBeenCalledTimes(4);
@@ -938,10 +944,14 @@ describe('ralph runner cancellation', () => {
     harness.createSession.mockResolvedValueOnce('child-1');
 
     const runPromise = harness.runner.start(config);
-    await vi.waitFor(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(1));
+    // Startup reaches the prompt without any virtual time passing.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.sendPrompt).toHaveBeenCalledTimes(1);
 
+    // The run must fail at its 25 ms deadline, not merely eventually.
     await vi.advanceTimersByTimeAsync(25);
-    await runPromise;
+    expect(harness.store.getRun(config.managerSessionId)?.status).toBe('failed');
+    await settledNow(runPromise);
 
     const run = harness.store.getRun(config.managerSessionId);
     expect(run?.status).toBe('failed');
@@ -964,6 +974,11 @@ describe('ralph runner cancellation', () => {
       'iteration 1 failed',
       expect.objectContaining({ message: expect.stringContaining('child-1') })
     );
+
+    // Nothing is sent or aborted again once the run has failed.
+    await vi.advanceTimersByTimeAsync(50);
+    expect(harness.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(harness.abortSession).toHaveBeenCalledTimes(1);
   });
 
   it('generates lexically increasing OpenCode message ids for rapid prompts', async () => {
@@ -985,6 +1000,8 @@ describe('ralph runner cancellation', () => {
   });
 
   it('does not accept a completed assistant from an older prompt', async () => {
+    // Fake timers let the test wait out a wrongly delayed acceptance without a real sleep.
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     harness.readWorkspaceFile.mockResolvedValue('# Plan\n- [x] done');
@@ -1010,11 +1027,13 @@ describe('ralph runner cancellation', () => {
     );
 
     const runPromise = harness.runner.start(config);
-    await vi.waitFor(() => expect(harness.sendPrompt).toHaveBeenCalledTimes(1));
-    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.sendPrompt).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(50);
     expect(harness.sendPrompt).toHaveBeenCalledTimes(1);
 
     harness.emitStatus('child-1', { type: 'completed', messageID: firstPromptMessageID });
+    await vi.advanceTimersByTimeAsync(0);
     await runPromise;
 
     expect(harness.sendPrompt).toHaveBeenCalledTimes(2);
@@ -1138,6 +1157,7 @@ describe('ralph runner cancellation', () => {
 
 describe('ralph runner restart safety', () => {
   it('reattaches an active persisted child without creating duplicate work', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     harness.readWorkspaceFile.mockResolvedValue('# Plan\n- [x] done');
@@ -1150,11 +1170,11 @@ describe('ralph runner restart safety', () => {
     );
 
     harness.runner.reattachAll();
-    await vi.waitFor(() => expect(harness.idleListenerCount()).toBe(1));
+    await pollUntil(() => expect(harness.idleListenerCount()).toBe(1));
     expect(harness.createSession).not.toHaveBeenCalled();
 
     harness.emitIdle('child-1');
-    await vi.waitFor(() =>
+    await pollUntil(() =>
       expect(harness.store.getRun(config.managerSessionId)?.status).toBe('done')
     );
 
@@ -1173,6 +1193,7 @@ describe('ralph runner restart safety', () => {
   });
 
   it('settles an already-idle persisted child without replacing its reference', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     harness.readWorkspaceFile.mockResolvedValue('# Plan\n- [x] done');
@@ -1185,7 +1206,7 @@ describe('ralph runner restart safety', () => {
     );
 
     harness.runner.reattachAll();
-    await vi.waitFor(() =>
+    await pollUntil(() =>
       expect(harness.store.getRun(config.managerSessionId)?.status).toBe('done')
     );
 
@@ -1197,6 +1218,7 @@ describe('ralph runner restart safety', () => {
   });
 
   it('fails a recovered iteration when its child is missing', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     harness.getSessionStatus.mockResolvedValue({ type: 'missing' });
@@ -1208,7 +1230,7 @@ describe('ralph runner restart safety', () => {
     );
 
     harness.runner.reattachAll();
-    await vi.waitFor(() =>
+    await pollUntil(() =>
       expect(harness.store.getRun(config.managerSessionId)?.status).toBe('failed')
     );
 
@@ -1229,6 +1251,7 @@ describe('ralph runner restart safety', () => {
   });
 
   it('resumes verification when restart occurred before its prompt was admitted', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     let verificationRequested = false;
@@ -1252,7 +1275,7 @@ describe('ralph runner restart safety', () => {
     );
 
     harness.runner.reattachAll();
-    await vi.waitFor(() =>
+    await pollUntil(() =>
       expect(harness.store.getRun(config.managerSessionId)?.status).toBe('done')
     );
 
@@ -1263,6 +1286,7 @@ describe('ralph runner restart safety', () => {
   });
 
   it('resumes persisted verification when its admitted prompt has no later response', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     let verificationResumed = false;
@@ -1307,7 +1331,7 @@ describe('ralph runner restart safety', () => {
     );
 
     harness.runner.reattachAll();
-    await vi.waitFor(() =>
+    await pollUntil(() =>
       expect(harness.store.getRun(config.managerSessionId)?.status).toBe('done')
     );
 
@@ -1318,6 +1342,7 @@ describe('ralph runner restart safety', () => {
   });
 
   it('recovers repair work by verifying the persisted repair child', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     let verificationRequested = false;
@@ -1348,7 +1373,7 @@ describe('ralph runner restart safety', () => {
     );
 
     harness.runner.reattachAll();
-    await vi.waitFor(() =>
+    await pollUntil(() =>
       expect(harness.store.getRun(config.managerSessionId)?.status).toBe('done')
     );
 
@@ -1363,7 +1388,31 @@ describe('ralph runner restart safety', () => {
     );
   });
 
+  it('fails a recovered repair phase that has no repair session instead of guessing one', async () => {
+    vi.useFakeTimers();
+    const harness = createHarness();
+    const config = createConfig({ iterations: 1 });
+    harness.store.startRun(config);
+    harness.store.upsertIteration(
+      config.managerSessionId,
+      createIteration(1, { status: 'running', phase: 'repair', endedAt: null })
+    );
+
+    harness.runner.reattachAll();
+    await pollUntil(() =>
+      expect(harness.store.getRun(config.managerSessionId)?.status).toBe('failed')
+    );
+
+    expect(harness.store.getRun(config.managerSessionId)?.iterations[0]?.note).toContain(
+      'persisted in repair phase without a repair session'
+    );
+    expect(harness.getSessionStatus).not.toHaveBeenCalled();
+    expect(harness.sendPrompt).not.toHaveBeenCalled();
+    expect(harness.createSession).not.toHaveBeenCalled();
+  });
+
   it('marks a persisted pending iteration before advancing the run', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
     const config = createConfig({ iterations: 1 });
     harness.store.startRun(config);
@@ -1376,7 +1425,7 @@ describe('ralph runner restart safety', () => {
     });
 
     harness.runner.reattachAll();
-    await vi.waitFor(() =>
+    await pollUntil(() =>
       expect(harness.store.getRun(config.managerSessionId)?.status).toBe('incomplete')
     );
 
@@ -1543,6 +1592,53 @@ describe('ralph runner iteration repair', () => {
     expect(maxActiveReads).toBeGreaterThan(1);
     expect(maxActiveReads).toBeLessThanOrEqual(4);
     expect(harness.store.getRun(config.managerSessionId)?.status).toBe('done');
+  });
+
+  it('rolls up changed files, tokens, and cost from sub-agent sessions into the iteration', async () => {
+    const harness = createHarness();
+    const config = createConfig({ iterations: 1 });
+    harness.readWorkspaceFile.mockResolvedValue('# Plan\n- [x] all done');
+    harness.createSession.mockResolvedValueOnce('child-1');
+    harness.listSessions.mockResolvedValue([
+      { id: 'child-1' },
+      { id: 'sub-1', parentID: 'child-1' },
+      { id: 'unrelated', parentID: 'other-root' },
+    ]);
+    const messagesBySession = {
+      'child-1': [
+        { info: { role: 'user' }, parts: [{ type: 'patch', files: ['src/a.ts'] }] },
+        {
+          info: { role: 'assistant', cost: 0.25, tokens: { input: 10, output: 5 } },
+          parts: [{ type: 'text', text: 'lint: PASS' }],
+        },
+      ],
+      'sub-1': [
+        {
+          info: { role: 'assistant', cost: 0.5, tokens: { input: 1, output: 2, total: 4 } },
+          parts: [{ type: 'patch', files: ['src/a.ts', 'src/b.ts'] }],
+        },
+      ],
+      unrelated: [
+        {
+          info: { role: 'assistant', cost: 9, tokens: { input: 100 } },
+          parts: [{ type: 'patch', files: ['src/unrelated.ts'] }],
+        },
+      ],
+    } satisfies Record<string, RalphMessageEntry[]>;
+    const sessionMessages = new Map<string, RalphMessageEntry[]>(Object.entries(messagesBySession));
+    harness.listMessages.mockImplementation(
+      async (sessionID) => sessionMessages.get(sessionID) ?? []
+    );
+    settlePromptsViaIdle(harness, { immediate: true });
+
+    await harness.runner.start(config);
+
+    expect(harness.store.getRun(config.managerSessionId)?.iterations[0]).toMatchObject({
+      status: 'passed',
+      filesChanged: ['src/a.ts', 'src/b.ts'],
+      tokens: { input: 11, output: 7, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 19 },
+      cost: 0.75,
+    });
   });
 
   it('marks an iteration failed when the final assistant text is a usage-limit interruption without verdicts', async () => {

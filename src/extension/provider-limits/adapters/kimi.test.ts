@@ -13,6 +13,9 @@ const provider: ProviderMetadata = {
   },
 };
 
+const fetchStatus = (overrides: Partial<Parameters<typeof adapter.fetch>[0]> = {}) =>
+  adapter.fetch({ provider, authStore: {}, modelID: null, checkedAt: 1_000, ...overrides });
+
 describe('createKimiAdapter', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn());
@@ -43,37 +46,32 @@ describe('createKimiAdapter', () => {
         'User-Agent': VARRO_USER_AGENT,
       });
 
-      return new Response(
-        JSON.stringify({
-          usage: {
-            limit: '2048',
-            used: '214',
-            remaining: '1834',
-            resetTime: '2026-07-31T03:12:57.965Z',
-          },
-          limits: [
-            {
-              window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' },
-              detail: {
-                limit: '200',
-                used: '139',
-                remaining: '61',
-                resetTime: '2026-07-24T08:12:57.965Z',
-              },
+      return Response.json({
+        usage: {
+          limit: '2048',
+          used: '214',
+          remaining: '1834',
+          resetTime: '2026-07-31T03:12:57.965Z',
+        },
+        limits: [
+          {
+            window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' },
+            detail: {
+              limit: '200',
+              used: '139',
+              remaining: '61',
+              resetTime: '2026-07-24T08:12:57.965Z',
             },
-          ],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
+          },
+        ],
+      });
     });
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: {
         'kimi-for-coding': { type: 'api', key: 'kimi_test_key_12345' },
       },
       modelID: 'kimi-for-coding',
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -108,30 +106,22 @@ describe('createKimiAdapter', () => {
 
   it('derives remaining counts from used values and accepts a detailed 7-day window', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          usage: { limit: 100, used: 20, resetAt: '2026-07-30T00:00:00.000Z' },
-          limits: [
-            {
-              window: { duration: 5, timeUnit: 'TIME_UNIT_HOUR' },
-              detail: { limit: 20, used: 5, reset_at: '2026-07-24T05:00:00.000Z' },
-            },
-            {
-              window: { duration: 7, timeUnit: 'TIME_UNIT_DAY' },
-              detail: { limit: 120, used: 30, reset_time: '2026-07-31T00:00:00.000Z' },
-            },
-          ],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        usage: { limit: 100, used: 20, resetAt: '2026-07-30T00:00:00.000Z' },
+        limits: [
+          {
+            window: { duration: 5, timeUnit: 'TIME_UNIT_HOUR' },
+            detail: { limit: 20, used: 5, reset_at: '2026-07-24T05:00:00.000Z' },
+          },
+          {
+            window: { duration: 7, timeUnit: 'TIME_UNIT_DAY' },
+            detail: { limit: 120, used: 30, reset_time: '2026-07-31T00:00:00.000Z' },
+          },
+        ],
+      })
     );
 
-    const status = await adapter.fetch({
-      provider,
-      authStore: {},
-      modelID: null,
-      checkedAt: 1_000,
-    });
+    const status = await fetchStatus();
 
     expect(status.status).toBe('available');
     if (status.status !== 'available') throw new Error('Expected available Kimi status');
@@ -158,11 +148,8 @@ describe('createKimiAdapter', () => {
   });
 
   it('returns unsupported without credentials or bounded quotas', async () => {
-    const missingCredentials = await adapter.fetch({
+    const missingCredentials = await fetchStatus({
       provider: { ...provider, options: { apiKey: 'opencode-oauth-dummy-key' } },
-      authStore: {},
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(fetch).not.toHaveBeenCalled();
@@ -171,18 +158,8 @@ describe('createKimiAdapter', () => {
       note: 'No Kimi For Coding credentials available',
     });
 
-    vi.mocked(fetch).mockResolvedValue(
-      new Response(JSON.stringify({ usage: {}, limits: [] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-    const missingQuotas = await adapter.fetch({
-      provider,
-      authStore: {},
-      modelID: null,
-      checkedAt: 2_000,
-    });
+    vi.mocked(fetch).mockResolvedValue(Response.json({ usage: {}, limits: [] }));
+    const missingQuotas = await fetchStatus({ checkedAt: 2_000 });
 
     expect(missingQuotas).toMatchObject({
       status: 'unsupported',
@@ -193,12 +170,7 @@ describe('createKimiAdapter', () => {
   it('treats rejected API keys as unsupported', async () => {
     vi.mocked(fetch).mockResolvedValue(new Response('{}', { status: 401 }));
 
-    const status = await adapter.fetch({
-      provider,
-      authStore: {},
-      modelID: null,
-      checkedAt: 1_000,
-    });
+    const status = await fetchStatus();
 
     expect(status).toMatchObject({
       status: 'unsupported',

@@ -25,14 +25,13 @@ import {
   hasAssistantModelChangeBetween,
   installMessageListTestEnvironment,
   installQueuedAnimationFrameMocks,
-  measureTranscriptRows,
+  measureTranscriptRowsUntilLastMounted,
   settleBottomFollow,
   reasoningPart,
   testDiffOverlayOwner,
   textPart,
   toolPart,
   userMessage,
-  setStateRecord,
   flushFrame,
   installTrackedResizeObservers,
   captureResizeObserverCallbacks,
@@ -44,6 +43,9 @@ import {
   conversationTurns,
   defineLayoutMetrics,
   backScrollTop,
+  openSession,
+  openBusySession,
+  wheelThenScroll,
 } from './MessageList.test-utils';
 import { fixture } from '../test-fixtures';
 import { navArrowDownIcon } from '../lib/ui-icons';
@@ -110,10 +112,7 @@ function mountResizableAssistantRows(
     return new DOMRect(0, 0, 500, 40);
   });
 
-  setState(storePath('activeSessionId', 'session-1'));
-  flushSolid();
-  replaceMessages(assistantRows(50));
-  flushSolid();
+  openSession(assistantRows(50));
 
   list = mountList();
   defineLayoutMetrics(
@@ -137,15 +136,9 @@ function mountFollowedTurn(listMetrics: { clientWidth?: number; offsetWidth?: nu
   const layout = { trackHeight: 1200, scrollHeight: 1200 };
   mockTrackRects(() => layout.trackHeight);
 
-  setState(storePath('activeSessionId', 'session-1'));
-  flushSolid();
-  replaceMessages(promptAndResponse('Prompt 1', 'Initial response'));
-  flushSolid();
+  openSession(promptAndResponse('Prompt 1', 'Initial response'));
 
-  mountList();
-
-  // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-  const list = container?.querySelector('.interactive-list') as HTMLDivElement | null;
+  const list: HTMLDivElement | null = mountList();
   expect(list).toBeInstanceOf(HTMLDivElement);
 
   const scrollTop = { value: 0 };
@@ -291,10 +284,7 @@ describe('MessageList auto-scroll', () => {
       flushSolid();
       let height = 1200;
       mockTrackRects(() => height);
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages(promptAndResponse('Prompt', 'Response'));
-      flushSolid();
+      openSession(promptAndResponse('Prompt', 'Response'));
       const list = mountList();
       defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => height });
       for (let frame = 0; frame < 4; frame += 1) {
@@ -410,10 +400,7 @@ describe('MessageList auto-scroll', () => {
       vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
       let height = 1200;
       mockTrackRects(() => height);
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages(promptAndResponse('Prompt', 'Response'));
-      flushSolid();
+      openSession(promptAndResponse('Prompt', 'Response'));
       const list = mountList();
       defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => height });
       for (let frame = 0; frame < 4; frame += 1) {
@@ -422,11 +409,7 @@ describe('MessageList auto-scroll', () => {
       }
       expect(list.scrollTop).toBe(800);
       if (detached) {
-        list.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true }));
-        flushSolid();
-        list.scrollTop = 200;
-        list.dispatchEvent(new Event('scroll'));
-        flushSolid();
+        wheelThenScroll(list, -400, 200);
       }
       flushSolid();
 
@@ -485,10 +468,7 @@ describe('MessageList auto-scroll', () => {
       flushSolid();
       let height = 1200;
       mockTrackRects(() => height);
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages(promptAndResponse('Prompt', 'Response'));
-      flushSolid();
+      openSession(promptAndResponse('Prompt', 'Response'));
       const list = mountList();
       defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => height });
       for (let frame = 0; frame < 4; frame += 1) {
@@ -552,10 +532,7 @@ describe('MessageList auto-scroll', () => {
           element.classList.contains('interactive-list-track') ? height : viewportHeight
         );
       });
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages(promptAndResponse('Prompt', 'Response'));
-      flushSolid();
+      openSession(promptAndResponse('Prompt', 'Response'));
       const list = mountList();
       const track = list.querySelector<HTMLElement>('.interactive-list-track')!;
       Object.defineProperty(list, 'clientHeight', {
@@ -578,11 +555,7 @@ describe('MessageList auto-scroll', () => {
       flushSolid();
       expect(list.scrollTop).toBe(800);
       if (detached) {
-        list.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true }));
-        flushSolid();
-        list.scrollTop = 200;
-        list.dispatchEvent(new Event('scroll'));
-        flushSolid();
+        wheelThenScroll(list, -400, 200);
       }
       flushSolid();
 
@@ -627,10 +600,7 @@ describe('MessageList auto-scroll', () => {
       mockTrackRects(() => height);
       setShowFileDiffs(!enabled);
       flushSolid();
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages(promptAndResponse('Prompt', 'Response'));
-      flushSolid();
+      openSession(promptAndResponse('Prompt', 'Response'));
       const list = mountList();
       defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => height });
       for (let frame = 0; frame < 4; frame += 1) {
@@ -639,11 +609,7 @@ describe('MessageList auto-scroll', () => {
       }
       expect(list.scrollTop).toBe(height - 400);
       if (detached) {
-        list.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true }));
-        flushSolid();
-        list.scrollTop = 200;
-        list.dispatchEvent(new Event('scroll'));
-        flushSolid();
+        wheelThenScroll(list, -400, 200);
       }
       flushSolid();
 
@@ -657,11 +623,7 @@ describe('MessageList auto-scroll', () => {
       expect(list.scrollTop).toBe(detached ? 200 : height - 400);
       expect(container?.querySelector('.append-scroll-bottom-reserve')).toBeNull();
       if (interrupted) {
-        list.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true }));
-        flushSolid();
-        list.scrollTop = 200;
-        list.dispatchEvent(new Event('scroll'));
-        flushSolid();
+        wheelThenScroll(list, -400, 200);
       }
       flushSolid();
       for (let frame = 0; frame < 4; frame += 1) animationFrames.flush();
@@ -695,10 +657,7 @@ describe('MessageList auto-scroll', () => {
     mockTrackRects(() => height);
     setShowFileDiffs(false);
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(promptAndResponse('Prompt', 'Response'));
-    flushSolid();
+    openSession(promptAndResponse('Prompt', 'Response'));
     const list = mountList();
     let releaseDuringMeasurement = false;
     let released = 0;
@@ -738,10 +697,7 @@ describe('MessageList auto-scroll', () => {
     flushSolid();
     let height = 1200;
     mockTrackRects(() => height);
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(promptAndResponse('Prompt', 'Response'));
-    flushSolid();
+    openSession(promptAndResponse('Prompt', 'Response'));
     const list = mountList();
     defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => height });
     await Promise.resolve();
@@ -766,10 +722,7 @@ describe('MessageList auto-scroll', () => {
       flushSolid();
       let height = initialHeight;
       mockTrackRects(() => height);
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages(promptAndResponse('Prompt', 'Response'));
-      flushSolid();
+      openSession(promptAndResponse('Prompt', 'Response'));
       const list = mountList();
       defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => height });
       await Promise.resolve();
@@ -777,11 +730,7 @@ describe('MessageList auto-scroll', () => {
       for (let frame = 0; frame < 20; frame += 1) animationFrames.flush();
       expect(list.scrollTop).toBe(height - 400);
 
-      list.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true }));
-      flushSolid();
-      list.scrollTop = 200;
-      list.dispatchEvent(new Event('scroll'));
-      flushSolid();
+      wheelThenScroll(list, -400, 200);
       requestMessageListScrollToBottom();
       await Promise.resolve();
       flushSolid();
@@ -828,31 +777,24 @@ describe('MessageList auto-scroll', () => {
           messageId?.startsWith('user-') ? 200 : rowHeight
         );
       });
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages(
+      openSession(
         Array.from({ length: messageCount }, (_, index) => ({
           info: assistantMessage(`assistant-${index}`),
           parts: [textPart(`text-${index}`, `Response ${index}`)],
         }))
       );
-      flushSolid();
       list = mountList();
       defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => height });
       for (let frame = 0; frame < 20; frame += 1) {
         await Promise.resolve();
         flushFrame(animationFrames);
       }
-      if (messageCount >= 50) await measureTranscriptRows(list, animationFrames);
+      if (messageCount >= 50) await measureTranscriptRowsUntilLastMounted(list, animationFrames);
       flushSolid();
       const previousBottom = initialHeight - 400;
       expect(list.scrollTop).toBe(previousBottom);
 
-      list.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true }));
-      flushSolid();
-      list.scrollTop = 200;
-      list.dispatchEvent(new Event('scroll'));
-      flushSolid();
+      wheelThenScroll(list, -400, 200);
       // Use the current bottom, including output received while the reader was detached.
       height += rowHeight;
       userRowsStartTop = height;
@@ -891,11 +833,7 @@ describe('MessageList auto-scroll', () => {
       expect(list.scrollTop).toBe(height - 400);
 
       // The same reveal still yields to a new gesture after the immediate jump.
-      list.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true }));
-      flushSolid();
-      list.scrollTop = 200;
-      list.dispatchEvent(new Event('scroll'));
-      flushSolid();
+      wheelThenScroll(list, -400, 200);
       (() => {
         requestMessageListScrollToBottom('user-next');
         expect(list.scrollTop).toBe(height - 400);
@@ -926,10 +864,7 @@ describe('MessageList auto-scroll', () => {
     async (detach) => {
       const animationFrames = installQueuedAnimationFrameMocks();
       flushSolid();
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages(promptAndResponse('Prompt', 'Response'));
-      flushSolid();
+      openSession(promptAndResponse('Prompt', 'Response'));
       startLoading();
       flushSolid();
       const list = mountList();
@@ -993,10 +928,7 @@ describe('MessageList auto-scroll', () => {
   it('restores bottom follow on send after scrolling up and follows subsequent growth', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(promptAndResponse('Prompt', 'Response'));
-    flushSolid();
+    openSession(promptAndResponse('Prompt', 'Response'));
     const list = mountList();
     let height = 1200;
     defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => height });
@@ -1004,11 +936,7 @@ describe('MessageList auto-scroll', () => {
     flushFrame(animationFrames);
     expect(list.scrollTop).toBe(800);
 
-    list.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true }));
-    flushSolid();
-    list.scrollTop = 400;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -400, 400);
     await Promise.resolve();
     flushFrame(animationFrames);
     expect(list.scrollTop).toBe(400);
@@ -1034,10 +962,7 @@ describe('MessageList auto-scroll', () => {
     it(`cancels ${cause} when an upward wheel takes ownership`, async () => {
       const animationFrames = installQueuedAnimationFrameMocks();
       flushSolid();
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages(promptAndResponse('Prompt', 'Response'));
-      flushSolid();
+      openSession(promptAndResponse('Prompt', 'Response'));
       const list = mountList();
       let top = 0;
       defineLayoutMetrics(list, { clientHeight: 400, scrollHeight: 1200 });
@@ -1133,15 +1058,9 @@ describe('MessageList auto-scroll', () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(assistantRows(60));
-    flushSolid();
+    openSession(assistantRows(60));
 
-    mountList();
-
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const list = container?.querySelector('.interactive-list') as HTMLDivElement | null;
+    const list: HTMLDivElement | null = mountList();
     expect(list).toBeInstanceOf(HTMLDivElement);
 
     const scrollTop = { value: 0 };
@@ -1171,15 +1090,9 @@ describe('MessageList auto-scroll', () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(assistantRows(60));
-    flushSolid();
+    openSession(assistantRows(60));
 
-    mountList();
-
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const list = container?.querySelector('.interactive-list') as HTMLDivElement | null;
+    const list: HTMLDivElement | null = mountList();
     expect(list).toBeInstanceOf(HTMLDivElement);
 
     const scrollTop = { value: 0 };
@@ -1226,12 +1139,7 @@ describe('MessageList auto-scroll', () => {
       return new DOMRect(0, 0, 500, 400);
     });
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages(assistantRows(60));
-    flushSolid();
+    openBusySession(assistantRows(60));
 
     mountList();
     await Promise.resolve();
@@ -1254,17 +1162,12 @@ describe('MessageList auto-scroll', () => {
 
     mockTrackRects(() => 800);
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages([
+    openBusySession([
       {
         info: assistantMessage('assistant-1'),
         parts: [toolPart('tool-1', 'assistant-1')],
       },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -1307,17 +1210,12 @@ describe('MessageList auto-scroll', () => {
           element.classList.contains('interactive-list-track') ? trackHeight : viewportHeight
         );
       });
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-      flushSolid();
-      replaceMessages([
+      openBusySession([
         {
           info: assistantMessage('assistant-1'),
           parts: [{ ...textPart('text-1', 'Paused'), messageID: 'assistant-1' }],
         },
       ]);
-      flushSolid();
       setState(storePath('streamingPartId', 'text-1'));
       flushSolid();
       setState(storePath('streamingText', trigger === 'part' ? '' : 'Paused'));
@@ -1428,10 +1326,7 @@ describe('MessageList auto-scroll', () => {
         return new DOMRect(0, 0, 500, 40);
       });
 
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages(baseMessages);
-      flushSolid();
+      openSession(baseMessages);
       list = mountList();
       defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: totalHeight });
       backScrollTop(list, scrollTop);
@@ -1506,13 +1401,9 @@ describe('MessageList auto-scroll', () => {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
-    await measureTranscriptRows(list, animationFrames);
+    await measureTranscriptRowsUntilLastMounted(list, animationFrames);
     flushSolid();
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-    flushSolid();
-    scrollTop.value = 2000;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -200, 2000, scrollTop);
     await Promise.resolve();
     flushFrame(animationFrames);
     await Promise.resolve();
@@ -1588,10 +1479,7 @@ describe('MessageList auto-scroll', () => {
       return new DOMRect(0, 0, 500, 40);
     });
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(assistantRows(50));
-    flushSolid();
+    openSession(assistantRows(50));
     list = mountList();
     defineLayoutMetrics(list, { clientHeight: 400, scrollHeight: 50 * rowHeight });
     backScrollTop(list, scrollTop);
@@ -1606,11 +1494,7 @@ describe('MessageList auto-scroll', () => {
     expect(staleRow).toBeInstanceOf(HTMLDivElement);
     expect(rowObserver).toBeDefined();
 
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-    flushSolid();
-    scrollTop.value = 0;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -200, 0, scrollTop);
     await Promise.resolve();
     flushFrame(animationFrames);
     await Promise.resolve();
@@ -1652,11 +1536,7 @@ describe('MessageList auto-scroll', () => {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-    flushSolid();
-    scrollTop.value = 2000;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -200, 2000, scrollTop);
     await Promise.resolve();
     flushFrame(animationFrames);
     await Promise.resolve();
@@ -1741,11 +1621,7 @@ describe('MessageList auto-scroll', () => {
 
     // Remember row 19 while it intersects the viewport, then let geometry move before the
     // ResizeObserver width batch. It remains mounted in overscan but row 20 is now first visible.
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-    flushSolid();
-    scrollTop.value = 1975;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -200, 1975, scrollTop);
     await Promise.resolve();
     flushFrame(animationFrames);
     await Promise.resolve();
@@ -1821,9 +1697,7 @@ describe('MessageList auto-scroll', () => {
       return new DOMRect(0, 0, hostWidth, 40);
     });
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 50 }, (_, index) => {
         const messageId = `assistant-${index}`;
         return {
@@ -1837,7 +1711,6 @@ describe('MessageList auto-scroll', () => {
         };
       })
     );
-    flushSolid();
     list = mountList();
     defineLayoutMetrics(
       list,
@@ -1851,13 +1724,9 @@ describe('MessageList auto-scroll', () => {
       flushFrame(animationFrames);
     }
 
-    await measureTranscriptRows(list, animationFrames);
+    await measureTranscriptRowsUntilLastMounted(list, animationFrames);
     flushSolid();
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-    flushSolid();
-    scrollTop.value = 20 * rowHeight;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -200, 20 * rowHeight, scrollTop);
     await Promise.resolve();
     flushFrame(animationFrames);
     await Promise.resolve();
@@ -1928,9 +1797,7 @@ describe('MessageList auto-scroll', () => {
       }
       return new DOMRect(0, 0, hostWidth, 40);
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 50 }, (_, index) => {
         const messageId = `assistant-${index}`;
         return {
@@ -1944,7 +1811,6 @@ describe('MessageList auto-scroll', () => {
         };
       })
     );
-    flushSolid();
     const list = mountList();
     Object.defineProperties(list, {
       clientHeight: { configurable: true, value: 631 },
@@ -1963,7 +1829,7 @@ describe('MessageList auto-scroll', () => {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
-    await measureTranscriptRows(list, animationFrames);
+    await measureTranscriptRowsUntilLastMounted(list, animationFrames);
     flushSolid();
     list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
     flushSolid();
@@ -2025,9 +1891,7 @@ describe('MessageList auto-scroll', () => {
       }
       return new DOMRect(0, 0, width, 40);
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 60 }, (_, index) => {
         const id = `assistant-${index}`;
         return {
@@ -2036,7 +1900,6 @@ describe('MessageList auto-scroll', () => {
         };
       })
     );
-    flushSolid();
     const list = mountList();
     Object.defineProperties(list, {
       clientHeight: { configurable: true, value: 631 },
@@ -2059,7 +1922,7 @@ describe('MessageList auto-scroll', () => {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
-    await measureTranscriptRows(list, animationFrames);
+    await measureTranscriptRowsUntilLastMounted(list, animationFrames);
     flushSolid();
     list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -720 }));
     flushSolid();
@@ -2136,9 +1999,7 @@ describe('MessageList auto-scroll', () => {
       return new DOMRect(0, 0, listWidth, 40);
     });
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 50 }, (_, index) => {
         const messageId = index % 2 === 0 ? `user-${index}` : `assistant-${index}`;
         return {
@@ -2150,7 +2011,6 @@ describe('MessageList auto-scroll', () => {
         };
       })
     );
-    flushSolid();
     list = mountList();
     for (const row of container?.querySelectorAll<HTMLElement>('[data-msg-id]') ?? []) {
       const messageId = row.dataset.msgId;
@@ -2175,7 +2035,7 @@ describe('MessageList auto-scroll', () => {
       flushFrame(animationFrames);
     }
 
-    await measureTranscriptRows(list, animationFrames);
+    await measureTranscriptRowsUntilLastMounted(list, animationFrames);
     flushSolid();
     const userIndex = 20;
     const assistantIndex = 21;
@@ -2297,9 +2157,7 @@ describe('MessageList auto-scroll', () => {
       return new DOMRect(0, 0, 500, 40);
     });
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 60 }, (_, index) => {
         const messageId = index === 20 ? `user-${index}` : `assistant-${index}`;
         return {
@@ -2308,7 +2166,6 @@ describe('MessageList auto-scroll', () => {
         };
       })
     );
-    flushSolid();
     list = mountList();
     defineLayoutMetrics(
       list,
@@ -2322,13 +2179,9 @@ describe('MessageList auto-scroll', () => {
       flushFrame(animationFrames);
     }
 
-    await measureTranscriptRows(list, animationFrames);
+    await measureTranscriptRowsUntilLastMounted(list, animationFrames);
     flushSolid();
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-    flushSolid();
-    scrollTop.value = 1976;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -200, 1976, scrollTop);
     await Promise.resolve();
     flushFrame(animationFrames);
     await Promise.resolve();
@@ -2423,9 +2276,7 @@ describe('MessageList auto-scroll', () => {
       return new DOMRect(0, 0, 720, 40);
     });
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 60 }, (_, index) => {
         const messageId = index % 2 === 0 ? `assistant-${index}` : `user-${index}`;
         return {
@@ -2434,7 +2285,6 @@ describe('MessageList auto-scroll', () => {
         };
       })
     );
-    flushSolid();
     list = mountList();
     defineLayoutMetrics(
       list,
@@ -2605,12 +2455,7 @@ describe('MessageList auto-scroll', () => {
         };
       });
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages(messagesWith(running));
-    flushSolid();
+    openBusySession(messagesWith(running));
     mountList();
     // SAFETY: The rendered MessageList fixture always provides its transcript element.
     list = container?.querySelector('.interactive-list') as HTMLDivElement;
@@ -2625,11 +2470,7 @@ describe('MessageList auto-scroll', () => {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-    flushSolid();
-    scrollTop.value = 2000;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -200, 2000, scrollTop);
     await Promise.resolve();
     flushFrame(animationFrames);
     await vi.advanceTimersByTimeAsync(500);
@@ -2710,11 +2551,7 @@ describe('MessageList auto-scroll', () => {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-    flushSolid();
-    scrollTop.value = 30;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -200, 30, scrollTop);
     await Promise.resolve();
     flushFrame(animationFrames);
     await Promise.resolve();
@@ -2765,9 +2602,7 @@ describe('MessageList auto-scroll', () => {
       return new DOMRect(0, 0, 500, 40);
     });
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 50 }, (_, index) => {
         const messageId = `assistant-${index}`;
         return {
@@ -2784,7 +2619,6 @@ describe('MessageList auto-scroll', () => {
         };
       })
     );
-    flushSolid();
 
     list = mountList();
     defineLayoutMetrics(list, { clientHeight: 400, scrollHeight: 5000 });
@@ -2793,11 +2627,7 @@ describe('MessageList auto-scroll', () => {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-    flushSolid();
-    scrollTop.value = 0;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -200, 0, scrollTop);
     await Promise.resolve();
     flushFrame(animationFrames);
     await Promise.resolve();
@@ -2863,11 +2693,7 @@ describe('MessageList auto-scroll', () => {
       };
       setShowFileDiffs(true);
       flushSolid();
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-      flushSolid();
-      replaceMessages(
+      openBusySession(
         Array.from({ length: 50 }, (_, index) => {
           const messageId = `assistant-${index}`;
           return {
@@ -2879,7 +2705,6 @@ describe('MessageList auto-scroll', () => {
           };
         })
       );
-      flushSolid();
 
       for (let mount = 0; mount < (reopened ? 2 : 1); mount += 1) {
         if (mount > 0) cleanup?.();
@@ -2891,14 +2716,10 @@ describe('MessageList auto-scroll', () => {
           await Promise.resolve();
           flushFrame(animationFrames);
         }
-        if (mount === 0) await measureTranscriptRows(list, animationFrames);
+        if (mount === 0) await measureTranscriptRowsUntilLastMounted(list, animationFrames);
         flushSolid();
       }
-      list!.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-      flushSolid();
-      scrollTop.value = 4000;
-      list!.dispatchEvent(new Event('scroll'));
-      flushSolid();
+      wheelThenScroll(list!, -200, 4000, scrollTop);
       await Promise.resolve();
       flushFrame(animationFrames);
       await Promise.resolve();
@@ -2969,9 +2790,7 @@ describe('MessageList auto-scroll', () => {
       return new DOMRect(0, 0, 500, 40);
     });
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 50 }, (_, index) => {
         const messageId = `assistant-${index}`;
         return {
@@ -2988,7 +2807,6 @@ describe('MessageList auto-scroll', () => {
         };
       })
     );
-    flushSolid();
 
     list = mountList();
     defineLayoutMetrics(
@@ -3002,13 +2820,9 @@ describe('MessageList auto-scroll', () => {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
-    await measureTranscriptRows(list, animationFrames);
+    await measureTranscriptRowsUntilLastMounted(list, animationFrames);
     flushSolid();
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-    flushSolid();
-    scrollTop.value = 2000;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -200, 2000, scrollTop);
     await Promise.resolve();
     flushFrame(animationFrames);
     await Promise.resolve();
@@ -3096,9 +2910,7 @@ describe('MessageList auto-scroll', () => {
 
     setShowThinkingPreference(true);
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 50 }, (_, index) => {
         if (index === 20) {
           return {
@@ -3122,7 +2934,6 @@ describe('MessageList auto-scroll', () => {
         };
       })
     );
-    flushSolid();
 
     list = mountList();
     Object.defineProperty(list, 'clientHeight', {
@@ -3151,13 +2962,9 @@ describe('MessageList auto-scroll', () => {
       flushFrame(animationFrames);
     }
 
-    await measureTranscriptRows(list, animationFrames);
+    await measureTranscriptRowsUntilLastMounted(list, animationFrames);
     flushSolid();
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-    flushSolid();
-    scrollTop.value = 1998;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -200, 1998, scrollTop);
     for (let frame = 0; frame < 4; frame += 1) {
       await Promise.resolve();
       flushFrame(animationFrames);
@@ -3219,9 +3026,7 @@ describe('MessageList auto-scroll', () => {
       }
       return new DOMRect(0, 0, 500, 40);
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 50 }, (_, index) => {
         const messageId = `assistant-${index}`;
         return {
@@ -3233,7 +3038,6 @@ describe('MessageList auto-scroll', () => {
         };
       })
     );
-    flushSolid();
 
     list = mountList();
     defineLayoutMetrics(list, { clientHeight: 400, scrollHeight: 4900 });
@@ -3247,13 +3051,9 @@ describe('MessageList auto-scroll', () => {
       container?.querySelector('.interactive-list-track')?.classList.contains('virtualized')
     ).toBe(true);
 
-    await measureTranscriptRows(list, animationFrames);
+    await measureTranscriptRowsUntilLastMounted(list, animationFrames);
     flushSolid();
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-    flushSolid();
-    scrollTop.value = 3000;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -200, 3000, scrollTop);
     await Promise.resolve();
     flushFrame(animationFrames);
     await Promise.resolve();
@@ -3285,20 +3085,13 @@ describe('MessageList auto-scroll', () => {
       }
       return new DOMRect(0, 0, 500, 40);
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(assistantRows(50));
-    flushSolid();
+    openSession(assistantRows(50));
     list = mountList();
     defineLayoutMetrics(list, { clientHeight: 400, scrollHeight: 5000 });
     backScrollTop(list, scrollTop);
-    await measureTranscriptRows(list, animationFrames);
+    await measureTranscriptRowsUntilLastMounted(list, animationFrames);
     flushSolid();
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-    flushSolid();
-    list.scrollTop = 0;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -200, 0);
     await Promise.resolve();
     flushFrame(animationFrames);
     // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
@@ -3321,11 +3114,7 @@ describe('MessageList auto-scroll', () => {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -200 }));
-    flushSolid();
-    scrollTop.value = 3000;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -200, 3000, scrollTop);
     await Promise.resolve();
     flushFrame(animationFrames);
     await Promise.resolve();
@@ -3365,9 +3154,7 @@ describe('MessageList auto-scroll', () => {
       }
       return new DOMRect(0, 0, 500, 40);
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 50 }, (_, index) => {
         const messageId = `assistant-${index}`;
         return {
@@ -3379,7 +3166,6 @@ describe('MessageList auto-scroll', () => {
         };
       })
     );
-    flushSolid();
 
     list = mountList();
     Object.defineProperty(list, 'clientHeight', { configurable: true, value: 400 });
@@ -3396,13 +3182,9 @@ describe('MessageList auto-scroll', () => {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
-    await measureTranscriptRows(list, animationFrames);
+    await measureTranscriptRowsUntilLastMounted(list, animationFrames);
     flushSolid();
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -50 }));
-    flushSolid();
-    scrollTop.value = 4450;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -50, 4450, scrollTop);
     await Promise.resolve();
     flushFrame(animationFrames);
     await Promise.resolve();
@@ -3477,9 +3259,7 @@ describe('MessageList auto-scroll', () => {
       }
       return new DOMRect(0, 0, 500, 40);
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 50 }, (_, index) => {
         const messageId = `assistant-${index}`;
         return {
@@ -3491,7 +3271,6 @@ describe('MessageList auto-scroll', () => {
         };
       })
     );
-    flushSolid();
 
     list = mountList();
     defineLayoutMetrics(
@@ -3508,13 +3287,9 @@ describe('MessageList auto-scroll', () => {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
-    await measureTranscriptRows(list, animationFrames);
+    await measureTranscriptRowsUntilLastMounted(list, animationFrames);
     flushSolid();
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -50 }));
-    flushSolid();
-    scrollTop.value = 4450;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -50, 4450, scrollTop);
     await Promise.resolve();
     flushFrame(animationFrames);
     await Promise.resolve();
@@ -3578,9 +3353,7 @@ describe('MessageList auto-scroll', () => {
       }
       return new DOMRect(0, 0, 500, 40);
     });
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 50 }, (_, index) => {
         const messageId = `assistant-${index}`;
         return {
@@ -3594,7 +3367,6 @@ describe('MessageList auto-scroll', () => {
         };
       })
     );
-    flushSolid();
 
     list = mountList();
     Object.defineProperty(list, 'clientHeight', { configurable: true, value: 400 });
@@ -3613,13 +3385,9 @@ describe('MessageList auto-scroll', () => {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
-    await measureTranscriptRows(list, animationFrames);
+    await measureTranscriptRowsUntilLastMounted(list, animationFrames);
     flushSolid();
-    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -50 }));
-    flushSolid();
-    scrollTop.value = 4450;
-    list.dispatchEvent(new Event('scroll'));
-    flushSolid();
+    wheelThenScroll(list, -50, 4450, scrollTop);
     await Promise.resolve();
     flushFrame(animationFrames);
     await Promise.resolve();
@@ -3701,15 +3469,9 @@ describe('MessageList auto-scroll', () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(assistantRows(60));
-    flushSolid();
+    openSession(assistantRows(60));
 
-    mountList();
-
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const list = container?.querySelector('.interactive-list') as HTMLDivElement | null;
+    const list: HTMLDivElement | null = mountList();
     expect(list).toBeInstanceOf(HTMLDivElement);
 
     const scrollTop = { value: 0 };
@@ -3768,15 +3530,9 @@ describe('MessageList auto-scroll', () => {
 
     mockTrackRects(() => trackHeight);
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(conversationTurns(1));
-    flushSolid();
+    openSession(conversationTurns(1));
 
-    mountList();
-
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const list = container?.querySelector('.interactive-list') as HTMLDivElement | null;
+    const list: HTMLDivElement | null = mountList();
     expect(list).toBeInstanceOf(HTMLDivElement);
 
     let scrollHeightValue = 1200;
@@ -3809,15 +3565,9 @@ describe('MessageList auto-scroll', () => {
 
     mockTrackRects(() => trackHeight);
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(conversationTurns(1));
-    flushSolid();
+    openSession(conversationTurns(1));
 
-    mountList();
-
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const list = container?.querySelector('.interactive-list') as HTMLDivElement | null;
+    const list: HTMLDivElement | null = mountList();
     expect(list).toBeInstanceOf(HTMLDivElement);
 
     let scrollHeightValue = 1200;
@@ -3852,14 +3602,8 @@ describe('MessageList auto-scroll', () => {
 
     mockTrackRects(() => trackHeight);
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(conversationTurns(1));
-    flushSolid();
-    mountList();
-
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const list = container?.querySelector('.interactive-list') as HTMLDivElement | null;
+    openSession(conversationTurns(1));
+    const list: HTMLDivElement | null = mountList();
     let scrollHeightValue = 1200;
     const scrollTop = { value: 0 };
     defineLayoutMetrics(list!, { clientHeight: 400 }, { scrollHeight: () => scrollHeightValue });
@@ -3894,10 +3638,7 @@ describe('MessageList auto-scroll', () => {
   it('keeps the latest message fully visible when the last response grows', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(promptAndResponse('Prompt 1', 'Initial response'));
-    flushSolid();
+    openSession(promptAndResponse('Prompt 1', 'Initial response'));
 
     mountList();
     await Promise.resolve();
@@ -3966,17 +3707,11 @@ describe('MessageList auto-scroll', () => {
 
     mockTrackRects(() => trackHeight);
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('user-1'), parts: [textPart('text-1', 'Run checks')] },
       { info: assistantMessage('assistant-1'), parts: [toolPart('tool-1', 'assistant-1')] },
     ]);
-    flushSolid();
-    mountList();
-
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const list = container?.querySelector('.interactive-list') as HTMLDivElement | null;
+    const list: HTMLDivElement | null = mountList();
     let scrollHeightValue = 1200;
     const scrollTop = { value: 0 };
     defineLayoutMetrics(list!, { clientHeight: 400 }, { scrollHeight: () => scrollHeightValue });
@@ -4013,24 +3748,18 @@ describe('MessageList auto-scroll', () => {
       info: userMessage('user-1'),
       parts: [textPart('text-1', 'Explain the result')],
     };
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       userEntry,
       {
         info: assistantMessage('assistant-1'),
         parts: [{ ...textPart('text-2', 'Initial response'), messageID: 'assistant-1' }],
       },
     ]);
-    flushSolid();
     setState(storePath('streamingPartId', 'text-2'));
     flushSolid();
     setState(storePath('streamingText', 'Initial response'));
     flushSolid();
-    mountList();
-
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const list = container?.querySelector('.interactive-list') as HTMLDivElement | null;
+    const list: HTMLDivElement | null = mountList();
     let scrollHeightValue = 1200;
     const scrollTop = { value: 0 };
     defineLayoutMetrics(list!, { clientHeight: 400 }, { scrollHeight: () => scrollHeightValue });
@@ -4080,16 +3809,8 @@ describe('MessageList auto-scroll', () => {
 
     mockTrackRects(() => trackHeight);
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
-    flushSolid();
-    replaceMessages(promptAndResponse('Explain the result', 'Committed response'));
-    flushSolid();
-    mountList();
-
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const list = container?.querySelector('.interactive-list') as HTMLDivElement | null;
+    openBusySession(promptAndResponse('Explain the result', 'Committed response'));
+    const list: HTMLDivElement | null = mountList();
     let scrollHeightValue = 1200;
     const scrollTop = { value: 0 };
     defineLayoutMetrics(list!, { clientHeight: 400 }, { scrollHeight: () => scrollHeightValue });
@@ -4120,16 +3841,10 @@ describe('MessageList auto-scroll', () => {
 
     mockTrackRects(() => trackHeight);
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(promptAndResponse('Explain the result', 'Final response'));
-    flushSolid();
+    openSession(promptAndResponse('Explain the result', 'Final response'));
     startLoading(1);
     flushSolid();
-    mountList();
-
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const list = container?.querySelector('.interactive-list') as HTMLDivElement | null;
+    const list: HTMLDivElement | null = mountList();
     let scrollHeightValue = 1200;
     const scrollTop = { value: 0 };
     defineLayoutMetrics(list!, { clientHeight: 400 }, { scrollHeight: () => scrollHeightValue });
@@ -4183,9 +3898,7 @@ describe('MessageList auto-scroll', () => {
       return new DOMRect(0, 0, 500, 400);
     });
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(
+    openSession(
       Array.from({ length: 50 }, (_, index) => {
         const messageId = `assistant-${index}`;
         return {
@@ -4197,7 +3910,6 @@ describe('MessageList auto-scroll', () => {
         };
       })
     );
-    flushSolid();
     list = mountList();
     defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => scrollHeightValue });
     backScrollTop(list, scrollTop);
@@ -4508,17 +4220,11 @@ describe('MessageList auto-scroll', () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(promptAndResponse('Prompt 1', 'Initial response'));
-    flushSolid();
+    openSession(promptAndResponse('Prompt 1', 'Initial response'));
     startLoading(1);
     flushSolid();
 
-    mountList();
-
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const list = container?.querySelector('.interactive-list') as HTMLDivElement | null;
+    const list: HTMLDivElement | null = mountList();
     expect(list).toBeInstanceOf(HTMLDivElement);
 
     const scrollTop = { value: 0 };
@@ -4646,10 +4352,7 @@ describe('MessageList auto-scroll', () => {
         }
         return new DOMRect(0, 0, 500, 40);
       });
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages(baseMessages);
-      flushSolid();
+      openSession(baseMessages);
 
       list = mountList();
       defineLayoutMetrics(
@@ -4739,15 +4442,9 @@ describe('MessageList auto-scroll', () => {
 
     mockTrackRects(() => trackHeight);
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(promptAndResponse('Prompt 1', 'Initial response'));
-    flushSolid();
+    openSession(promptAndResponse('Prompt 1', 'Initial response'));
 
-    mountList();
-
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const list = container?.querySelector('.interactive-list') as HTMLDivElement | null;
+    const list: HTMLDivElement | null = mountList();
     expect(list).toBeInstanceOf(HTMLDivElement);
 
     let scrollHeightValue = 1200;
@@ -4803,10 +4500,7 @@ describe('MessageList auto-scroll', () => {
     const trackHeight = 1200;
     mockTrackRects(() => trackHeight);
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(promptAndResponse('Prompt 1', 'Initial response'));
-    flushSolid();
+    openSession(promptAndResponse('Prompt 1', 'Initial response'));
 
     mountList();
     expect(resizeCallbacks.length).toBeGreaterThanOrEqual(2);
@@ -4878,10 +4572,7 @@ describe('MessageList auto-scroll', () => {
       return new DOMRect(0, 0, 500, 40);
     });
 
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages(assistantRows(50));
-    flushSolid();
+    openSession(assistantRows(50));
     list = mountList();
     // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
     const track = container?.querySelector('.interactive-list-track') as HTMLDivElement;
@@ -4896,7 +4587,7 @@ describe('MessageList auto-scroll', () => {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
-    await measureTranscriptRows(list, animationFrames);
+    await measureTranscriptRowsUntilLastMounted(list, animationFrames);
     flushSolid();
     list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -100 }));
     flushSolid();
@@ -4948,15 +4639,9 @@ describe('MessageList auto-scroll', () => {
 
       mockTrackRects(() => trackHeight);
 
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages(promptAndResponse('Prompt 1', 'Initial response'));
-      flushSolid();
+      openSession(promptAndResponse('Prompt 1', 'Initial response'));
 
-      mountList();
-
-      // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-      const list = container?.querySelector('.interactive-list') as HTMLDivElement | null;
+      const list: HTMLDivElement | null = mountList();
       expect(list).toBeInstanceOf(HTMLDivElement);
 
       const scrollHeightValue = 1200;

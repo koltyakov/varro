@@ -3,8 +3,10 @@ import { readMaximumTestedOpenCodeVersion } from './extension-manifest';
 import {
   createServer,
   createSidebarProviderInstance,
-  getVscodeMock,
+  getServerListener,
+  getStatusBarItem,
   loadSidebarProvider,
+  waitFor,
 } from './sidebar-provider.test-support';
 
 const MINUTE = 60_000;
@@ -13,11 +15,7 @@ const DAY = 24 * HOUR;
 const WEEK = 7 * DAY;
 const NOW = new Date('2026-10-01T12:00:00Z').getTime();
 
-function getVersionItem() {
-  const createStatusBarItem = getVscodeMock().window.createStatusBarItem;
-  const index = createStatusBarItem.mock.calls.findIndex(([id]) => id === 'varro.opencode-version');
-  return createStatusBarItem.mock.results[index]!.value;
-}
+const getVersionItem = () => getStatusBarItem('varro.opencode-version');
 
 describe('SidebarProvider server uptime', () => {
   beforeEach(async () => {
@@ -38,9 +36,9 @@ describe('SidebarProvider server uptime', () => {
       });
       const { provider } = await createSidebarProviderInstance({ server });
       try {
-        const statusHandler = server.on.mock.calls.findLast(([event]) => event === 'status')?.[1];
+        const statusHandler = getServerListener(server, 'status');
         statusHandler?.({ state: 'running', url: server.url });
-        await vi.waitFor(() =>
+        await waitFor(() =>
           expect(getVersionItem().tooltip).toContain('Server port: 4096\nServer PID: 79285')
         );
       } finally {
@@ -58,9 +56,9 @@ describe('SidebarProvider server uptime', () => {
       });
       const { provider } = await createSidebarProviderInstance({ server });
       try {
-        const statusHandler = server.on.mock.calls.findLast(([event]) => event === 'status')?.[1];
+        const statusHandler = getServerListener(server, 'status');
         statusHandler?.({ state: 'running', url: server.url });
-        await vi.waitFor(() => expect(getVersionItem().text).toBe(`$(robot) OpenCode ${version}`));
+        await waitFor(() => expect(getVersionItem().text).toBe(`$(robot) OpenCode ${version}`));
         expect(getVersionItem().tooltip).not.toContain('Server PID:');
       } finally {
         await provider.dispose();
@@ -93,9 +91,9 @@ describe('SidebarProvider server uptime', () => {
     const { provider } = await createSidebarProviderInstance({ server });
     const now = vi.spyOn(Date, 'now').mockReturnValue(NOW);
     try {
-      const statusHandler = server.on.mock.calls.findLast(([event]) => event === 'status')?.[1];
+      const statusHandler = getServerListener(server, 'status');
       statusHandler?.({ state: 'running', url: server.url });
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(getVersionItem().tooltip).toContain(
           `Server port: 4096\nServer uptime: ${expected}\n\nVarro extension:`
         )
@@ -119,9 +117,9 @@ describe('SidebarProvider server uptime', () => {
       });
       const { provider } = await createSidebarProviderInstance({ server });
       try {
-        const statusHandler = server.on.mock.calls.findLast(([event]) => event === 'status')?.[1];
+        const statusHandler = getServerListener(server, 'status');
         statusHandler?.({ state: 'running', url: server.url });
-        await vi.waitFor(() => expect(getVersionItem().text).toBe(`$(robot) OpenCode ${version}`));
+        await waitFor(() => expect(getVersionItem().text).toBe(`$(robot) OpenCode ${version}`));
         expect(getVersionItem().tooltip).not.toContain('Server uptime:');
       } finally {
         await provider.dispose();
@@ -145,7 +143,7 @@ describe('SidebarProvider server uptime', () => {
     });
     const { provider } = await createSidebarProviderInstance({ server });
     try {
-      const statusHandler = server.on.mock.calls.findLast(([event]) => event === 'status')?.[1];
+      const statusHandler = getServerListener(server, 'status');
       const item = getVersionItem();
       statusHandler?.({ state: 'running', url: server.url });
       await vi.waitFor(() => expect(item.tooltip).toContain('Server uptime: 1 hr 59 min'));

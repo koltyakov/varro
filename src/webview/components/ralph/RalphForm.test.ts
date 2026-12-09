@@ -127,6 +127,30 @@ function createDeferred<T>() {
   return { promise, resolve };
 }
 
+/**
+ * `vi.waitFor` with a 1 ms poll instead of idling 50 ms per retry. The default poll advanced fake
+ * clocks by 50 ms before each check, so under fake timers the clock still moves 50 ms past the point
+ * where the condition held. Under real timers the next animation frame runs, or with `quiet` the
+ * full 50 ms poll window passes, for absence, count and identity checks that a defect acting a
+ * frame or a few timer ticks later must still fail. The condition is then checked again.
+ */
+async function waitFor<T>(
+  callback: () => T | Promise<T>,
+  options: { timeout?: number; quiet?: boolean } = {}
+) {
+  await vi.waitFor(callback, { timeout: options.timeout, interval: 1 });
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(50);
+  else
+    await new Promise<void>((resolve) => {
+      // jsdom's frame timer can stall after a fake-timer test; never wait more than two frames.
+      setTimeout(resolve, options.quiet ? 50 : 34);
+      if (!options.quiet && !vi.isMockFunction(requestAnimationFrame))
+        requestAnimationFrame(() => resolve());
+    });
+  flushSolid();
+  return callback();
+}
+
 beforeEach(() => {
   vi.mocked(ralphRunner.start).mockReset();
   clientMocks.create.mockReset();
@@ -267,9 +291,12 @@ describe('RalphForm', () => {
       .querySelector<HTMLButtonElement>('.ralph-form-card .model-picker-btn')
       ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     flushSolid();
-    await vi.waitFor(() => {
-      expect(document.body.querySelector('.ralph-form-card .dropdown-menu')).not.toBeNull();
-    });
+    await waitFor(
+      () => {
+        expect(document.body.querySelector('.ralph-form-card .dropdown-menu')).not.toBeNull();
+      },
+      { quiet: true }
+    );
     flushSolid();
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
@@ -325,7 +352,7 @@ describe('RalphForm', () => {
     );
     startButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     flushSolid();
-    await vi.waitFor(() => expect(clientMocks.create).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(clientMocks.create).toHaveBeenCalledTimes(1), { quiet: true });
     flushSolid();
 
     const cancelButton = Array.from(document.body.querySelectorAll('button')).find(
@@ -336,14 +363,17 @@ describe('RalphForm', () => {
     creation.resolve({ id: 'orphaned-ralph-session' });
     flushSolid();
 
-    await vi.waitFor(() => {
-      expect(openCodeMocks.deleteSessionImmediately).toHaveBeenCalledWith(
-        'orphaned-ralph-session',
-        {
-          directory: '/repo',
-        }
-      );
-    });
+    await waitFor(
+      () => {
+        expect(openCodeMocks.deleteSessionImmediately).toHaveBeenCalledWith(
+          'orphaned-ralph-session',
+          {
+            directory: '/repo',
+          }
+        );
+      },
+      { quiet: true }
+    );
     flushSolid();
     expect(openCodeMocks.deleteSessionImmediately).toHaveBeenCalledTimes(2);
     expect(clientMocks.sendAsync).not.toHaveBeenCalled();
@@ -374,7 +404,9 @@ describe('RalphForm', () => {
     );
     startButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     flushSolid();
-    await vi.waitFor(() => expect(openCodeMocks.selectSession).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(openCodeMocks.selectSession).toHaveBeenCalledTimes(1), {
+      quiet: true,
+    });
     flushSolid();
 
     const cancelButton = Array.from(document.body.querySelectorAll('button')).find(
@@ -385,11 +417,13 @@ describe('RalphForm', () => {
     selection.resolve();
     flushSolid();
 
-    await vi.waitFor(() =>
-      expect(openCodeMocks.deleteSessionImmediately).toHaveBeenCalledWith(
-        'orphaned-ralph-session',
-        { directory: '/repo' }
-      )
+    await waitFor(
+      () =>
+        expect(openCodeMocks.deleteSessionImmediately).toHaveBeenCalledWith(
+          'orphaned-ralph-session',
+          { directory: '/repo' }
+        ),
+      { quiet: true }
     );
     flushSolid();
     expect(ralphRunner.start).not.toHaveBeenCalled();
@@ -412,7 +446,7 @@ describe('RalphForm', () => {
     );
     startButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     flushSolid();
-    await vi.waitFor(() => expect(clientMocks.sendAsync).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(clientMocks.sendAsync).toHaveBeenCalledTimes(1), { quiet: true });
     flushSolid();
 
     const cancelButton = Array.from(document.body.querySelectorAll('button')).find(
@@ -421,12 +455,15 @@ describe('RalphForm', () => {
     cancelButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     flushSolid();
 
-    await vi.waitFor(() => {
-      expect(openCodeMocks.deleteSessionImmediately).toHaveBeenCalledWith(
-        'orphaned-ralph-session',
-        { directory: '/repo' }
-      );
-    });
+    await waitFor(
+      () => {
+        expect(openCodeMocks.deleteSessionImmediately).toHaveBeenCalledWith(
+          'orphaned-ralph-session',
+          { directory: '/repo' }
+        );
+      },
+      { quiet: true }
+    );
     flushSolid();
     anchor.resolve();
     flushSolid();

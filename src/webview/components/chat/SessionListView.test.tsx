@@ -216,6 +216,35 @@ function installBridgeSender(
   return send;
 }
 
+/**
+ * `vi.waitFor` with a 1 ms poll instead of idling 50 ms per retry. The default poll advanced fake
+ * clocks by 50 ms before each check, so under fake timers the clock still moves 50 ms past the point
+ * where the condition held. Under real timers the next animation frame runs, or with `quiet` the
+ * full 50 ms poll window passes, for absence, count and identity checks that a defect acting a
+ * frame or a few timer ticks later must still fail. The condition is then checked again.
+ */
+async function waitFor<T>(
+  callback: () => T | Promise<T>,
+  options: { timeout?: number; quiet?: boolean } = {}
+) {
+  await vi.waitFor(callback, { timeout: options.timeout, interval: 1 });
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(50);
+  else
+    await new Promise<void>((resolve) => {
+      // jsdom's frame timer can stall after a fake-timer test; never wait more than two frames.
+      setTimeout(resolve, options.quiet ? 50 : 34);
+      if (!options.quiet && !vi.isMockFunction(requestAnimationFrame))
+        requestAnimationFrame(() => resolve());
+    });
+  flushSolid();
+  return callback();
+}
+
+/** Fakes only the search debounce timer, leaving jsdom's animation frames real. */
+function useSearchDebounceClock() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+}
+
 function restoreRealTimers() {
   // Unmounting a focused input queues jsdom's focus fixup on its rendering interval.
   // Finish that frame before discarding fake timers, or later frames can stall.
@@ -629,12 +658,15 @@ describe('SessionListView model details', () => {
     );
     flushSolid();
 
-    await vi.waitFor(() => {
-      flushSolid();
-      expect(container.querySelector('.chat-header-location')?.getAttribute('aria-label')).toBe(
-        'Session Git worktree'
-      );
-    });
+    await waitFor(
+      () => {
+        flushSolid();
+        expect(container.querySelector('.chat-header-location')?.getAttribute('aria-label')).toBe(
+          'Session Git worktree'
+        );
+      },
+      { quiet: true }
+    );
     expect(location).toHaveBeenCalledExactlyOnceWith('worktree', { directory });
     expect(appState.sessions[0]?.isGitWorktree).toBe(true);
     const label = container.querySelector('.session-item-folder')!;
@@ -717,7 +749,9 @@ describe('SessionListView model details', () => {
     ).find((button) => button.textContent === 'Hide from this list');
     expect(action).toBeDefined();
     click(action!);
-    await vi.waitFor(() => expect(container.querySelectorAll('.session-item')).toHaveLength(1));
+    await waitFor(() => expect(container.querySelectorAll('.session-item')).toHaveLength(1), {
+      quiet: true,
+    });
     flushSolid();
     expect(container.querySelector('.session-item')?.textContent).toContain('local');
     expect(hide).toHaveBeenCalledExactlyOnceWith('moved', { directory: '/repo' });
@@ -749,7 +783,7 @@ describe('SessionListView model details', () => {
       .find((button) => button.textContent === 'Hide from this list')!
       .click();
     flushSolid();
-    await vi.waitFor(() => expect(error()).toBe('Storage unavailable'));
+    await waitFor(() => expect(error()).toBe('Storage unavailable'), { quiet: true });
     flushSolid();
     expect(container.querySelectorAll('.session-item')).toHaveLength(1);
     expect(reloadSessionsMock).not.toHaveBeenCalled();
@@ -784,20 +818,36 @@ describe('SessionListView model details', () => {
   });
 
   it('does not restore hidden links through native search results', async () => {
+    useSearchDebounceClock();
     const moved = session('moved', Date.now(), {
       directory: '/outside',
       transfer: { originDirectory: '/repo', available: false, hidden: true },
     });
     seedSessions([moved]);
-    vi.spyOn(client.session, 'list').mockResolvedValue({ items: [moved], hasMore: false });
-    renderSessionList();
-    const search = container.querySelector<HTMLInputElement>('.session-list-search-input')!;
-    search.value = 'moved';
-    search.dispatchEvent(new InputEvent('input', { bubbles: true }));
-    flushSolid();
-    await vi.waitFor(() => expect(client.session.list).toHaveBeenCalled());
-    flushSolid();
-    expect(container.querySelectorAll('.session-item')).toHaveLength(0);
+    const visible = session('moved-visible', Date.now() - 1);
+    vi.spyOn(client.session, 'list').mockResolvedValue({ items: [moved, visible], hasMore: false });
+    try {
+      renderSessionList();
+      const search = container.querySelector<HTMLInputElement>('.session-list-search-input')!;
+      search.value = 'moved';
+      search.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(200);
+      flushSolid();
+      // The visible result proves the search page was applied before checking the hidden link.
+      await waitFor(() => {
+        flushSolid();
+        expect(
+          Array.from(container.querySelectorAll<HTMLElement>('.session-item')).map(
+            (row) => row.dataset.sessionId
+          )
+        ).toEqual(['moved-visible']);
+      });
+    } finally {
+      unmount();
+      vi.useRealTimers();
+      flushSolid();
+    }
   });
 
   it.each([false, true])(
@@ -845,7 +895,9 @@ describe('SessionListView model details', () => {
     flushSolid();
     selector?.querySelector<HTMLButtonElement>('[data-workspace-path="/repo"]')?.click();
     flushSolid();
-    await vi.waitFor(() => expect(container.querySelectorAll('.session-item')).toHaveLength(1));
+    await waitFor(() => expect(container.querySelectorAll('.session-item')).toHaveLength(1), {
+      quiet: true,
+    });
     flushSolid();
     const row = container.querySelector('.session-item');
     expect(row?.textContent).toContain('Transferred conversation');
@@ -917,11 +969,14 @@ describe('SessionListView model details', () => {
     openRepoWorkspace();
 
     renderSessionList();
-    await vi.waitFor(() => {
-      expect(container.querySelector('.session-history-scope-trigger')?.textContent).toContain(
-        'Folder'
-      );
-    });
+    await waitFor(
+      () => {
+        expect(container.querySelector('.session-history-scope-trigger')?.textContent).toContain(
+          'Folder'
+        );
+      },
+      { quiet: true }
+    );
     flushSolid();
     const trigger = container.querySelector<HTMLButtonElement>('.session-history-scope-trigger')!;
     click(trigger);
@@ -936,7 +991,7 @@ describe('SessionListView model details', () => {
 
     resolveSet({ scope: 'descendants', git: true });
     flushSolid();
-    await vi.waitFor(() => expect(reloadSessionsMock).toHaveBeenCalledOnce());
+    await waitFor(() => expect(reloadSessionsMock).toHaveBeenCalledOnce(), { quiet: true });
     flushSolid();
   });
 
@@ -963,7 +1018,7 @@ describe('SessionListView model details', () => {
     );
 
     renderSessionList();
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(container.querySelector('.session-history-scope-trigger')?.textContent).toContain(
         'Folder'
       );
@@ -985,14 +1040,17 @@ describe('SessionListView model details', () => {
         diagnostics: [],
       })
     );
-    await vi.waitFor(() => {
-      expect(container.querySelector('.session-history-scope-trigger')?.textContent).toContain(
-        'Project'
-      );
-      expect(container.querySelector('.session-item-folder')?.getAttribute('title')).toBe(
-        '/repo-b/nested'
-      );
-    });
+    await waitFor(
+      () => {
+        expect(container.querySelector('.session-history-scope-trigger')?.textContent).toContain(
+          'Project'
+        );
+        expect(container.querySelector('.session-item-folder')?.getAttribute('title')).toBe(
+          '/repo-b/nested'
+        );
+      },
+      { quiet: true }
+    );
     flushSolid();
     expect(reloadSessionsMock).toHaveBeenCalledOnce();
 
@@ -1022,7 +1080,7 @@ describe('SessionListView model details', () => {
     openRepoWorkspace();
 
     renderSessionList();
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(container.querySelector('.session-history-scope-trigger')?.textContent).toContain(
         'Folder'
       );
@@ -1059,9 +1117,12 @@ describe('SessionListView model details', () => {
       );
 
       renderSessionList();
-      await vi.waitFor(() => {
-        expect(container.querySelectorAll('.session-item-folder')).toHaveLength(1);
-      });
+      await waitFor(
+        () => {
+          expect(container.querySelectorAll('.session-item-folder')).toHaveLength(1);
+        },
+        { quiet: true }
+      );
       flushSolid();
 
       const folder = container.querySelector<HTMLElement>('.session-item-folder');
@@ -1131,7 +1192,7 @@ describe('SessionListView model details', () => {
     flushSolid();
     selector?.querySelector<HTMLButtonElement>('[data-workspace-path="/repo-b"]')?.click();
     flushSolid();
-    await vi.waitFor(() => expect(getScope).toHaveBeenCalledWith('/repo-b'));
+    await waitFor(() => expect(getScope).toHaveBeenCalledWith('/repo-b'));
     flushSolid();
     expect(send).toHaveBeenCalledWith({
       type: 'workspace/select',
@@ -1220,17 +1281,25 @@ describe('SessionListView model details', () => {
     expect(selectSession).not.toHaveBeenCalled();
   });
 
-  it('reveals an editor when its session is selected from the sidebar', () => {
+  it.each([
+    {
+      name: 'reveals an editor when its session is selected from the sidebar',
+      visibleEditorIds: ['session-1'],
+      selectedModel: { providerID: 'openai', modelID: 'gpt-5.6-sol', variant: 'xhigh' },
+    },
+    {
+      name: 'reveals a hidden editor when its session is selected from the sidebar',
+      visibleEditorIds: [],
+      selectedModel: undefined,
+    },
+  ])('$name', ({ visibleEditorIds, selectedModel }) => {
     const send = installBridgeSender();
     applyState(storePath('editorTabsOpen', true));
-    applyState(storePath('editorSessionIds', ['session-1']));
+    applyState(storePath('editorSessionIds', visibleEditorIds));
     applyState(storePath('openEditorSessionIds', ['session-1']));
     applyState(storePath('sessions', [session('session-1', Date.now())]));
-    applyState(
-      storePath('sessionSelectedModels', {
-        'session-1': { providerID: 'openai', modelID: 'gpt-5.6-sol', variant: 'xhigh' },
-      })
-    );
+    if (selectedModel)
+      applyState(storePath('sessionSelectedModels', { 'session-1': selectedModel }));
     vi.mocked(selectSession).mockClear();
 
     renderSessionList();
@@ -1243,7 +1312,7 @@ describe('SessionListView model details', () => {
         directory: '/repo',
         rootSessionId: 'session-1',
         title: 'session-1',
-        model: { providerID: 'openai', modelID: 'gpt-5.6-sol', variant: 'xhigh' },
+        model: selectedModel,
       },
     });
     expect(selectSession).not.toHaveBeenCalled();
@@ -1370,30 +1439,6 @@ describe('SessionListView model details', () => {
     expect(container.querySelector('.session-item-indicator.is-failed')).toBeNull();
   });
 
-  it('reveals a hidden editor when its session is selected from the sidebar', () => {
-    const send = installBridgeSender();
-    applyState(storePath('editorTabsOpen', true));
-    applyState(storePath('editorSessionIds', []));
-    applyState(storePath('openEditorSessionIds', ['session-1']));
-    applyState(storePath('sessions', [session('session-1', Date.now())]));
-    vi.mocked(selectSession).mockClear();
-
-    renderSessionList();
-    click(container.querySelector<HTMLButtonElement>('.session-item-main')!);
-
-    expect(send).toHaveBeenCalledWith({
-      type: 'session/open-in-editor',
-      payload: {
-        sessionId: 'session-1',
-        directory: '/repo',
-        rootSessionId: 'session-1',
-        title: 'session-1',
-        model: undefined,
-      },
-    });
-    expect(selectSession).not.toHaveBeenCalled();
-  });
-
   it('opens unrelated sessions in the sidebar while another chat editor is open', () => {
     const send = installBridgeSender();
     applyState(storePath('editorTabsOpen', true));
@@ -1436,18 +1481,21 @@ describe('SessionListView model details', () => {
 
     renderSessionList();
 
-    await vi.waitFor(() => {
-      const row = container.querySelector('.session-item');
-      expect(row?.getAttribute('title')).toBeNull();
-      expect(row?.classList.contains('has-model-details')).toBe(true);
-      expect(row?.querySelector('.session-item-model-meta')?.textContent).toBe(
-        ' · GPT-5.6 Sol · Very High'
-      );
-      const icon = row?.querySelector<HTMLElement>('.session-item-provider-icon');
-      expect(icon).not.toBeNull();
-      expect(icon?.style.getPropertyValue('--provider-icon-mask')).toContain('url(');
-      expect(row?.querySelector('.session-item-provider-name')).toBeNull();
-    });
+    await waitFor(
+      () => {
+        const row = container.querySelector('.session-item');
+        expect(row?.getAttribute('title')).toBeNull();
+        expect(row?.classList.contains('has-model-details')).toBe(true);
+        expect(row?.querySelector('.session-item-model-meta')?.textContent).toBe(
+          ' · GPT-5.6 Sol · Very High'
+        );
+        const icon = row?.querySelector<HTMLElement>('.session-item-provider-icon');
+        expect(icon).not.toBeNull();
+        expect(icon?.style.getPropertyValue('--provider-icon-mask')).toContain('url(');
+        expect(row?.querySelector('.session-item-provider-name')).toBeNull();
+      },
+      { quiet: true }
+    );
     flushSolid();
 
     vi.mocked(selectSession).mockClear();
@@ -1491,17 +1539,20 @@ describe('SessionListView model details', () => {
 
     renderSessionList();
 
-    await vi.waitFor(() => {
-      const details = container.querySelector('.session-item-model-meta');
-      expect(details?.textContent).toBe(` · ${text} · High`);
-      expect(details?.textContent).not.toContain('⚡');
-      const icons = details?.querySelectorAll<HTMLElement>('.model-speed-icon');
-      expect(icons).toHaveLength(count);
-      icons?.forEach((icon) => {
-        expect(icon.classList).toContain('ui-icon');
-        expect(icon.style.getPropertyValue('--ui-icon-mask')).toBe(toCssUrl(flashSolidIcon));
-      });
-    });
+    await waitFor(
+      () => {
+        const details = container.querySelector('.session-item-model-meta');
+        expect(details?.textContent).toBe(` · ${text} · High`);
+        expect(details?.textContent).not.toContain('⚡');
+        const icons = details?.querySelectorAll<HTMLElement>('.model-speed-icon');
+        expect(icons).toHaveLength(count);
+        icons?.forEach((icon) => {
+          expect(icon.classList).toContain('ui-icon');
+          expect(icon.style.getPropertyValue('--ui-icon-mask')).toBe(toCssUrl(flashSolidIcon));
+        });
+      },
+      { quiet: true }
+    );
     flushSolid();
   });
 
@@ -1534,15 +1585,18 @@ describe('SessionListView model details', () => {
 
     renderSessionList();
 
-    await vi.waitFor(() => {
-      expect(container.querySelector('.session-item-model-meta')?.textContent).toBe(
-        ' · Claude Sonnet · Default'
-      );
-      expect(container.querySelector('.session-item-provider-icon')).toBeNull();
-      expect(container.querySelector('.session-item-provider-name')?.textContent).toBe(
-        'Local Gateway'
-      );
-    });
+    await waitFor(
+      () => {
+        expect(container.querySelector('.session-item-model-meta')?.textContent).toBe(
+          ' · Claude Sonnet · Default'
+        );
+        expect(container.querySelector('.session-item-provider-icon')).toBeNull();
+        expect(container.querySelector('.session-item-provider-name')?.textContent).toBe(
+          'Local Gateway'
+        );
+      },
+      { quiet: true }
+    );
     flushSolid();
   });
 
@@ -1582,7 +1636,7 @@ describe('SessionListView model details', () => {
 
     renderSessionList();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(container.querySelector('.session-item-model-meta')?.textContent).toBe(
         ' · GPT-5.6 Sol · High'
       );
@@ -1614,9 +1668,12 @@ describe('SessionListView model details', () => {
 
     renderSessionList();
 
-    await vi.waitFor(() => {
-      expect(container.querySelectorAll('.session-item.has-model-details')).toHaveLength(2);
-    });
+    await waitFor(
+      () => {
+        expect(container.querySelectorAll('.session-item.has-model-details')).toHaveLength(2);
+      },
+      { quiet: true }
+    );
     flushSolid();
     const list = container.querySelector('.session-list-view')!;
 
@@ -1700,10 +1757,13 @@ describe('SessionListView queued messages', () => {
       )
     );
 
-    await vi.waitFor(() => {
-      expect(row('session-1').querySelector('.session-item-queued-counter')).toBeNull();
-      expect(row('session-2').querySelector('[aria-label="1 queued message"]')).not.toBeNull();
-    });
+    await waitFor(
+      () => {
+        expect(row('session-1').querySelector('.session-item-queued-counter')).toBeNull();
+        expect(row('session-2').querySelector('[aria-label="1 queued message"]')).not.toBeNull();
+      },
+      { quiet: true }
+    );
     flushSolid();
   });
 });
@@ -1718,11 +1778,11 @@ describe('SessionListView diff summaries', () => {
       .mockReturnValueOnce(current.promise);
     seedSessions([session('pending', Date.now())]);
     renderSessionList();
-    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(1), { quiet: true });
     unmount();
     resetSessionDiffSummaryStateForTests();
     renderSessionList();
-    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2), { quiet: true });
     const summary = {
       files: 1,
       additions: 4,
@@ -1737,7 +1797,9 @@ describe('SessionListView diff summaries', () => {
     expect(getSessionDiffSummaryStateForTests().active).toBe(1);
     expect(container.querySelector('.session-item-meta-skeleton')).not.toBeNull();
     current.resolve(summary);
-    await vi.waitFor(() => expect(getSessionDiffSummaryStateForTests().active).toBe(0));
+    await waitFor(() => expect(getSessionDiffSummaryStateForTests().active).toBe(0), {
+      quiet: true,
+    });
   });
 
   it('does not reread settled row statistics when another summary resolves', async () => {
@@ -1762,7 +1824,7 @@ describe('SessionListView diff summaries', () => {
     renderSessionList();
     const settledRow = container.querySelector('[data-session-id="settled"]');
     const pendingRow = container.querySelector('[data-session-id="pending"]');
-    await vi.waitFor(() => expect(settledRow?.textContent).toContain('900 tokens'));
+    await waitFor(() => expect(settledRow?.textContent).toContain('900 tokens'), { quiet: true });
     flushSolid();
     expect(pendingRow?.querySelector('.session-item-meta-skeleton')).not.toBeNull();
     const previousText = settledRow?.textContent;
@@ -1777,7 +1839,9 @@ describe('SessionListView diff summaries', () => {
       activeStartedAt: null,
     });
     flushSolid();
-    await vi.waitFor(() => expect(getSessionDiffSummaryStateForTests().active).toBe(0));
+    await waitFor(() => expect(getSessionDiffSummaryStateForTests().active).toBe(0), {
+      quiet: true,
+    });
     flushSolid();
 
     expect(settledTokenReads).toBe(0);
@@ -1802,9 +1866,12 @@ describe('SessionListView diff summaries', () => {
 
     renderSessionList();
 
-    await vi.waitFor(() => {
-      expect(container.querySelector('.session-item-meta-skeleton')).not.toBeNull();
-    });
+    await waitFor(
+      () => {
+        expect(container.querySelector('.session-item-meta-skeleton')).not.toBeNull();
+      },
+      { quiet: true }
+    );
     flushSolid();
     expect(container.querySelector('.session-item-meta')?.textContent).not.toContain('0 files');
 
@@ -1817,10 +1884,13 @@ describe('SessionListView diff summaries', () => {
       activeStartedAt: null,
     });
     flushSolid();
-    await vi.waitFor(() => {
-      expect(container.querySelector('.session-item-meta-skeleton')).toBeNull();
-      expect(container.querySelector('.session-item-meta')?.textContent).toContain('2 files');
-    });
+    await waitFor(
+      () => {
+        expect(container.querySelector('.session-item-meta-skeleton')).toBeNull();
+        expect(container.querySelector('.session-item-meta')?.textContent).toContain('2 files');
+      },
+      { quiet: true }
+    );
     flushSolid();
     expect(container.querySelector('.session-item-cost')).toBeNull();
   });
@@ -1861,15 +1931,18 @@ describe('SessionListView diff summaries', () => {
 
     renderSessionList();
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(diffSummarySpy).toHaveBeenCalledWith('session-1', expect.any(Number), {
         directory: '/repo',
       })
     );
     flushSolid();
-    await vi.waitFor(() => {
-      expect(container.querySelector('.session-item-meta')?.textContent).toContain('2 files');
-    });
+    await waitFor(
+      () => {
+        expect(container.querySelector('.session-item-meta')?.textContent).toContain('2 files');
+      },
+      { quiet: true }
+    );
     flushSolid();
     expect(container.querySelector('.session-item-meta')?.textContent).toContain('+6');
     expect(container.querySelector('.session-item-meta')?.textContent).toContain('-4');
@@ -1900,7 +1973,7 @@ describe('SessionListView diff summaries', () => {
 
     renderSessionList();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const meta = container.querySelector('.session-item-meta')?.textContent;
       expect(meta).toContain('62 files');
       expect(meta).toContain('+8190');
@@ -1924,13 +1997,16 @@ describe('SessionListView diff summaries', () => {
 
     renderSessionList();
 
-    await vi.waitFor(() => {
-      const meta = container.querySelector('.session-item-meta')?.textContent;
-      expect(meta).toContain('Large change set');
-      expect(meta).not.toContain('+0');
-      expect(meta).not.toContain('-0');
-      expect(meta).not.toContain('tokens');
-    });
+    await waitFor(
+      () => {
+        const meta = container.querySelector('.session-item-meta')?.textContent;
+        expect(meta).toContain('Large change set');
+        expect(meta).not.toContain('+0');
+        expect(meta).not.toContain('-0');
+        expect(meta).not.toContain('tokens');
+      },
+      { quiet: true }
+    );
     flushSolid();
   });
 
@@ -1953,13 +2029,13 @@ describe('SessionListView diff summaries', () => {
 
     renderSessionList();
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(diffSummarySpy).toHaveBeenCalledWith('session-1', expect.any(Number), {
         directory: '/repo',
       })
     );
     flushSolid();
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const meta = container.querySelector('.session-item-meta')?.textContent;
       expect(meta).toContain('2 files');
       expect(meta).toContain('+6');
@@ -2035,7 +2111,9 @@ describe('SessionListView diff summaries', () => {
       activeStartedAt: null,
     });
     flushSolid();
-    await vi.waitFor(() => expect(getSessionDiffSummaryStateForTests().active).toBe(0));
+    await waitFor(() => expect(getSessionDiffSummaryStateForTests().active).toBe(0), {
+      quiet: true,
+    });
     flushSolid();
   });
 
@@ -2085,9 +2163,9 @@ describe('SessionListView diff summaries', () => {
       );
     }
 
-    await vi.waitFor(() => expect(diffSummarySpy).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(diffSummarySpy).toHaveBeenCalledTimes(3), { quiet: true });
     flushSolid();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(getSessionDiffSummaryStateForTests()).toMatchObject({ active: 0, queued: 0 })
     );
     flushSolid();
@@ -2097,16 +2175,18 @@ describe('SessionListView diff summaries', () => {
     mockEmptyDiffSummary();
     renderSessionList();
 
+    // Three batches of 70 stay under the 100-request queue limit and together exceed the
+    // 200-entry cache limit.
     for (let batch = 0; batch < 3; batch += 1) {
       applyState(
         storePath(
           'sessions',
-          Array.from({ length: 90 }, (_, index) =>
+          Array.from({ length: 70 }, (_, index) =>
             session(`batch-${batch}-session-${index}`, Date.now() - index)
           )
         )
       );
-      await vi.waitFor(
+      await waitFor(
         () => {
           const state = getSessionDiffSummaryStateForTests();
           expect(state.active).toBe(0);
@@ -2130,7 +2210,9 @@ describe('SessionListView diff summaries', () => {
 
     renderSessionList();
 
-    await vi.waitFor(() => expect(getSessionDiffSummaryStateForTests().active).toBe(0));
+    await waitFor(() => expect(getSessionDiffSummaryStateForTests().active).toBe(0), {
+      quiet: true,
+    });
     flushSolid();
     expect(diffSummarySpy).toHaveBeenCalledTimes(1);
 
@@ -2140,7 +2222,7 @@ describe('SessionListView diff summaries', () => {
     expect(diffSummarySpy).toHaveBeenCalledTimes(1);
 
     applyState(storePath('sessions', [session('session-1', updated + 1)]));
-    await vi.waitFor(() => expect(diffSummarySpy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(diffSummarySpy).toHaveBeenCalledTimes(2), { quiet: true });
     flushSolid();
   });
 
@@ -2159,7 +2241,7 @@ describe('SessionListView diff summaries', () => {
     ]);
 
     renderSessionList();
-    await vi.waitFor(() => expect(diffSummarySpy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(diffSummarySpy).toHaveBeenCalledTimes(1), { quiet: true });
     flushSolid();
 
     seedSessions([
@@ -2175,7 +2257,7 @@ describe('SessionListView diff summaries', () => {
       }),
     ]);
 
-    await vi.waitFor(() => expect(diffSummarySpy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(diffSummarySpy).toHaveBeenCalledTimes(2), { quiet: true });
     flushSolid();
     expect(diffSummarySpy).toHaveBeenNthCalledWith(2, 'session-1', 100_001, {
       directory: '/repo',
@@ -2231,11 +2313,11 @@ describe('SessionListView pins', () => {
     openSessionActions(row());
     clickMenuItem('Pin session');
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(setPinned).toHaveBeenCalledWith('session-1', true, { directory: '/repo' })
     );
     flushSolid();
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(row().classList.contains('is-pinned')).toBe(true);
       const pinnedIcon = row().querySelector<HTMLElement>('.session-item-pinned-icon');
       expect(pinnedIcon?.classList).toContain('ui-icon');
@@ -2245,14 +2327,17 @@ describe('SessionListView pins', () => {
     openSessionActions(row());
     clickMenuItem('Unpin session');
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(setPinned).toHaveBeenLastCalledWith('session-1', false, { directory: '/repo' })
     );
     flushSolid();
-    await vi.waitFor(() => {
-      expect(row().classList.contains('is-pinned')).toBe(false);
-      expect(row().querySelector('[aria-label="Pinned session"]')).toBeNull();
-    });
+    await waitFor(
+      () => {
+        expect(row().classList.contains('is-pinned')).toBe(false);
+        expect(row().querySelector('[aria-label="Pinned session"]')).toBeNull();
+      },
+      { quiet: true }
+    );
     flushSolid();
   });
 
@@ -2275,17 +2360,20 @@ describe('SessionListView pins', () => {
     openSessionActions(row());
     clickMenuItem('Mark as ToDo');
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(setTodo).toHaveBeenCalledWith('older', true, { directory: '/repo' })
     );
     flushSolid();
-    await vi.waitFor(() => {
-      const marker = row().querySelector<HTMLElement>('.session-item-indicator.is-todo');
-      expect(marker?.getAttribute('aria-label')).toBe('ToDo');
-      expect(
-        marker?.querySelector<HTMLElement>('.ui-icon')?.style.getPropertyValue('--ui-icon-mask')
-      ).toBe(toCssUrl(squareIcon));
-    });
+    await waitFor(
+      () => {
+        const marker = row().querySelector<HTMLElement>('.session-item-indicator.is-todo');
+        expect(marker?.getAttribute('aria-label')).toBe('ToDo');
+        expect(
+          marker?.querySelector<HTMLElement>('.ui-icon')?.style.getPropertyValue('--ui-icon-mask')
+        ).toBe(toCssUrl(squareIcon));
+      },
+      { quiet: true }
+    );
     expect(order()).toEqual(['newer', 'older']);
 
     // The host clears the mark when the next prompt reaches the session.
@@ -2295,13 +2383,13 @@ describe('SessionListView pins', () => {
     applyState(storePath('todoSessionIds', ['older']));
     openSessionActions(row());
     clickMenuItem('Remove ToDo mark');
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(setTodo).toHaveBeenLastCalledWith('older', false, { directory: '/repo' })
     );
     flushSolid();
-    await vi.waitFor(() =>
-      expect(row().querySelector('.session-item-indicator.is-todo')).toBeNull()
-    );
+    await waitFor(() => expect(row().querySelector('.session-item-indicator.is-todo')).toBeNull(), {
+      quiet: true,
+    });
   });
 
   it('prefers a live status indicator over the todo mark', () => {
@@ -2336,7 +2424,9 @@ describe('SessionListView pins', () => {
       renderSessionList();
       const badge = () =>
         container.querySelector<HTMLElement>('[data-session-id="with-goal"] .session-item-goal');
-      await vi.waitFor(() => expect(badge()?.getAttribute('aria-label')).toBe('Goal active'));
+      await waitFor(() => expect(badge()?.getAttribute('aria-label')).toBe('Goal active'), {
+        quiet: true,
+      });
       const iconMask = () =>
         badge()?.querySelector<HTMLElement>('.ui-icon')?.style.getPropertyValue('--ui-icon-mask');
       expect(iconMask()).toBe(toCssUrl(pasteClipboardIcon));
@@ -2449,14 +2539,14 @@ describe('SessionListView pins', () => {
     dispatchDragEvent(rows()[1]!, 'drop', dataTransfer);
     flushSolid();
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(reorderPinned).toHaveBeenCalledWith('pinned-older', 'pinned-newer', {
         directory: '/repo',
         targetDirectory: '/repo',
       })
     );
     flushSolid();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(rows().map((row) => row.dataset.sessionId)).toEqual([
         'pinned-newer',
         'pinned-older',
@@ -2480,14 +2570,14 @@ describe('SessionListView pins', () => {
       .dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown' }));
     flushSolid();
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(reorderPinned).toHaveBeenCalledWith('first', 'second', {
         directory: '/repo',
         targetDirectory: '/repo',
       })
     );
     flushSolid();
-    await vi.waitFor(() => expect(error()).toBe('write failed'));
+    await waitFor(() => expect(error()).toBe('write failed'));
     flushSolid();
     expect(appState.pinnedSessionIds).toEqual(['first', 'second']);
     expect(
@@ -2516,7 +2606,7 @@ describe('SessionListView pins', () => {
       .querySelector<HTMLButtonElement>('[aria-label="Reorder pinned session: first"]')!
       .dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown' }));
     flushSolid();
-    await vi.waitFor(() => expect(error()).toBe('write failed'));
+    await waitFor(() => expect(error()).toBe('write failed'));
     flushSolid();
 
     expect(appState.pinnedSessionIds).toEqual(['second', 'third', 'first']);
@@ -3101,7 +3191,7 @@ describe('SessionListView actions', () => {
       flushSolid();
 
       expect(document.querySelector('[role="menu"]')).toBeNull();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(unshare).toHaveBeenCalledWith('session-1', { directory: '/repo' })
       );
       flushSolid();
@@ -3114,14 +3204,17 @@ describe('SessionListView actions', () => {
 
       pendingUnshare.resolve(unshareResult);
       flushSolid();
-      await vi.waitFor(() => {
-        const feedback = document.querySelector<HTMLElement>('.session-action-feedback');
-        expect(feedback?.textContent?.trim()).toBe('Session unshared');
-        expect(feedback?.getAttribute('aria-live')).toBe('polite');
-        expect(feedback?.querySelector('.session-action-feedback-glyph')?.classList).toContain(
-          'ui-icon'
-        );
-      });
+      await waitFor(
+        () => {
+          const feedback = document.querySelector<HTMLElement>('.session-action-feedback');
+          expect(feedback?.textContent?.trim()).toBe('Session unshared');
+          expect(feedback?.getAttribute('aria-live')).toBe('polite');
+          expect(feedback?.querySelector('.session-action-feedback-glyph')?.classList).toContain(
+            'ui-icon'
+          );
+        },
+        { quiet: true }
+      );
       flushSolid();
       expect(appState.sessions[0]?.time.updated).toBe(activityUpdatedAt);
       expect(row.querySelector('.session-item-shared-marker')).toBeNull();
@@ -3137,9 +3230,9 @@ describe('SessionListView actions', () => {
       ).toBe(false);
       unsharedActions.find((button) => button.textContent?.trim() === 'Copy session ID')!.click();
       flushSolid();
-      await vi.waitFor(() => expect(writeText).toHaveBeenLastCalledWith('session-1'));
+      await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('session-1'));
       flushSolid();
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(document.querySelector('.session-action-feedback')?.textContent?.trim()).toBe(
           'Session ID copied'
         );
@@ -3240,7 +3333,7 @@ describe('SessionListView actions', () => {
     const now = Date.now();
     seedSessions([session('session-1', now, { title: 'First session' })]);
     renderSessionList();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(document.activeElement).toBe(
         container.querySelector<HTMLInputElement>('.session-list-search-input')
       )
@@ -3276,13 +3369,16 @@ describe('SessionListView actions', () => {
       session('archived-session', now - 2 * 24 * 60 * 60 * 1_000),
     ]);
 
-    await vi.waitFor(() => {
-      const updatedInput = document.querySelector<HTMLInputElement>('[id^="session-rename-"]');
-      expect(updatedInput?.value).toBe('Draft rename');
-      expect(document.activeElement).toBe(updatedInput);
-      expect(updatedInput?.selectionStart).toBe(5);
-      expect(updatedInput?.selectionEnd).toBe(5);
-    });
+    await waitFor(
+      () => {
+        const updatedInput = document.querySelector<HTMLInputElement>('[id^="session-rename-"]');
+        expect(updatedInput?.value).toBe('Draft rename');
+        expect(document.activeElement).toBe(updatedInput);
+        expect(updatedInput?.selectionStart).toBe(5);
+        expect(updatedInput?.selectionEnd).toBe(5);
+      },
+      { quiet: true }
+    );
     flushSolid();
     expect(
       container.querySelector('.session-item')?.classList.contains('is-context-selected')
@@ -3393,11 +3489,13 @@ describe('SessionListView actions', () => {
       input.closest('form')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true }));
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(renameSessionMock).toHaveBeenCalledWith('session-1', 'Better title');
       });
       flushSolid();
-      await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+      await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull(), {
+        quiet: true,
+      });
       flushSolid();
     }
   );
@@ -3478,9 +3576,9 @@ describe('SessionListView load errors', () => {
     renderSessionList();
 
     expect(container.textContent).not.toContain('0+');
-    await vi.waitFor(() => expect(loadMoreSessionsMock).toHaveBeenCalledOnce());
+    await waitFor(() => expect(loadMoreSessionsMock).toHaveBeenCalledOnce(), { quiet: true });
     flushSolid();
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const archive = Array.from(
         container.querySelectorAll<HTMLButtonElement>('.session-list-section-toggle')
       ).find((button) => button.textContent?.includes('Archive'));
@@ -3534,7 +3632,7 @@ describe('SessionListView load errors', () => {
       [{ target: continuation, isIntersecting: true } as IntersectionObserverEntry],
       {} as IntersectionObserver
     );
-    await vi.waitFor(() => expect(loadMoreSessionsMock).toHaveBeenCalledOnce());
+    await waitFor(() => expect(loadMoreSessionsMock).toHaveBeenCalledOnce(), { quiet: true });
     flushSolid();
 
     applyState(storePath('sessionsHasMore', false));
@@ -3607,7 +3705,7 @@ describe('SessionListView load errors', () => {
       {} as IntersectionObserver
     );
 
-    await vi.waitFor(() => expect(loadMoreSessionsMock).toHaveBeenCalledOnce());
+    await waitFor(() => expect(loadMoreSessionsMock).toHaveBeenCalledOnce(), { quiet: true });
     flushSolid();
   });
 
@@ -3620,7 +3718,7 @@ describe('SessionListView load errors', () => {
 
     renderSessionList();
 
-    await vi.waitFor(() => expect(loadMoreSessionsMock).toHaveBeenCalledOnce());
+    await waitFor(() => expect(loadMoreSessionsMock).toHaveBeenCalledOnce(), { quiet: true });
     flushSolid();
   });
 
@@ -3639,48 +3737,60 @@ describe('SessionListView load errors', () => {
     });
     applyState(storePath('sessions', loadedSessions));
     applyState(storePath('sessionsHasMore', true));
-    renderSessionList();
+    useSearchDebounceClock();
+    try {
+      renderSessionList();
 
-    await vi.waitFor(() => expect(loadMoreSessionsMock).toHaveBeenCalledOnce());
-    flushSolid();
+      await waitFor(() => expect(loadMoreSessionsMock).toHaveBeenCalledOnce(), { quiet: true });
+      flushSolid();
 
-    const getArchive = () =>
-      Array.from(
-        container.querySelectorAll<HTMLButtonElement>('.session-list-section-toggle')
-      ).find((button) => button.textContent?.includes('Archive'))!;
-    expect(getArchive().textContent).toContain('1+');
-    click(getArchive());
+      const getArchive = () =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>('.session-list-section-toggle')
+        ).find((button) => button.textContent?.includes('Archive'))!;
+      expect(getArchive().textContent).toContain('1+');
+      click(getArchive());
 
-    const search = container.querySelector<HTMLInputElement>('.session-list-search-input')!;
-    search.value = '  flick  ';
-    search.dispatchEvent(new InputEvent('input', { bubbles: true }));
-    flushSolid();
+      const search = container.querySelector<HTMLInputElement>('.session-list-search-input')!;
+      search.value = '  flick  ';
+      search.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(200);
+      flushSolid();
 
-    await vi.waitFor(() => {
-      expect(container.querySelector('.session-item-title-text')?.textContent).toBe(
-        'Flick through old notes'
+      await waitFor(
+        () => {
+          expect(container.querySelector('.session-item-title-text')?.textContent).toBe(
+            'Flick through old notes'
+          );
+        },
+        { quiet: true }
       );
-    });
-    flushSolid();
-    expect(client.session.list).toHaveBeenCalledOnce();
-    expect(client.session.list).toHaveBeenCalledWith({
-      limit: 30,
-      search: 'flick',
-      roots: true,
-      signal: expect.any(AbortSignal),
-    });
-    expect(loadMoreSessionsMock).toHaveBeenCalledOnce();
-    expect(container.querySelector('.session-list-continuation')).toBeNull();
-    expect(appState.sessions).toEqual(loadedSessions);
+      flushSolid();
+      expect(client.session.list).toHaveBeenCalledOnce();
+      expect(client.session.list).toHaveBeenCalledWith({
+        limit: 30,
+        search: 'flick',
+        roots: true,
+        signal: expect.any(AbortSignal),
+      });
+      expect(loadMoreSessionsMock).toHaveBeenCalledOnce();
+      expect(container.querySelector('.session-list-continuation')).toBeNull();
+      expect(appState.sessions).toEqual(loadedSessions);
 
-    const clearIcon = container.querySelector<HTMLElement>('.session-list-search-clear-icon');
-    expect(clearIcon?.classList).toContain('ui-icon');
-    expect(clearIcon?.style.getPropertyValue('--ui-icon-width')).toBe('10px');
-    click(container.querySelector<HTMLButtonElement>('.session-list-search-clear')!);
+      const clearIcon = container.querySelector<HTMLElement>('.session-list-search-clear-icon');
+      expect(clearIcon?.classList).toContain('ui-icon');
+      expect(clearIcon?.style.getPropertyValue('--ui-icon-width')).toBe('10px');
+      click(container.querySelector<HTMLButtonElement>('.session-list-search-clear')!);
 
-    expect(container.textContent).not.toContain('Flick through old notes');
-    expect(getArchive().textContent).toContain('1+');
-    expect(appState.sessions).toEqual(loadedSessions);
+      expect(container.textContent).not.toContain('Flick through old notes');
+      expect(getArchive().textContent).toContain('1+');
+      expect(appState.sessions).toEqual(loadedSessions);
+    } finally {
+      unmount();
+      vi.useRealTimers();
+      flushSolid();
+    }
   });
 
   it('debounces search, aborts immediately, and ignores stale responses', async () => {
@@ -3800,7 +3910,7 @@ describe('SessionListView load errors', () => {
     cleanup = render(() => <SessionListView subagentParentId="parent" />, container);
     flushSolid();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(
         Array.from(container.querySelectorAll('.session-item-title-text')).map(
           (element) => element.textContent
@@ -3852,7 +3962,7 @@ describe('SessionListView load errors', () => {
     expect(retry).not.toBeNull();
     retry!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     flushSolid();
-    await vi.waitFor(() => expect(reloadSessionsMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(reloadSessionsMock).toHaveBeenCalledTimes(1), { quiet: true });
     flushSolid();
   });
 

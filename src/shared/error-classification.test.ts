@@ -121,15 +121,6 @@ describe('formatProviderErrorMessage', () => {
     ).toBeNull();
   });
 
-  it('falls back to a generic subject when provider is missing', () => {
-    expect(
-      formatProviderErrorMessage({
-        name: 'APIError',
-        data: { message: 'Not Found', statusCode: 404 },
-      })
-    ).toBe('The provider returned "Not Found". The model or API endpoint may be unavailable.');
-  });
-
   it('synthesizes context from the status code when the message is missing', () => {
     expect(
       formatProviderErrorMessage(

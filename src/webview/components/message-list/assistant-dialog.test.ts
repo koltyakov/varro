@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { TaskSessionInfo } from '../../lib/task-session';
-import type { AssistantMessage, MessageEntry, UserMessage } from '../../types';
+import type { AssistantMessage, MessageEntry, Part, TextPart, UserMessage } from '../../types';
 import { flushesAssistantDialog, getAssistantDialogSummaryMap } from './assistant-dialog';
 
 function userMessage(id: string, sessionID: string, created: number): MessageEntry<UserMessage> {
@@ -46,6 +46,14 @@ function assistantMessage(
     },
     parts: [],
   };
+}
+
+/**
+ * Builds the single text part that TPS calculations read. Only the keys in `fields` are added, so
+ * callers pass `{ time }` exactly where the part should have a `time` key, even an undefined one.
+ */
+function helloPart(messageID: string, fields: Partial<TextPart> = {}): Part {
+  return { id: 'text', messageID, sessionID: 'session-1', type: 'text', text: 'Hello', ...fields };
 }
 
 function incompleteAssistantMessage(
@@ -179,16 +187,7 @@ describe('getAssistantDialogSummaryMap', () => {
     { start: 2_000, end: 5_000 },
   ])('omits TPS when generation timing is unavailable or invalid: %s', (time) => {
     const message = assistantMessage('assistant-1', 'session-1', 'user-1', 1_000, 4_000);
-    message.parts = [
-      {
-        id: 'text',
-        messageID: 'assistant-1',
-        sessionID: 'session-1',
-        type: 'text',
-        text: 'Hello',
-        time,
-      },
-    ];
+    message.parts = [helloPart('assistant-1', { time })];
     expect(
       getAssistantDialogSummaryMap([message]).get('assistant-1')?.tokensPerSecond
     ).toBeUndefined();
@@ -196,15 +195,7 @@ describe('getAssistantDialogSummaryMap', () => {
 
   it.each([0, -1, Number.NaN])('omits TPS for unusable response duration: %s', (duration) => {
     const message = assistantMessage('assistant-1', 'session-1', 'user-1', 1_000, 1_000 + duration);
-    message.parts = [
-      {
-        id: 'text',
-        messageID: 'assistant-1',
-        sessionID: 'session-1',
-        type: 'text',
-        text: 'Hello',
-      },
-    ];
+    message.parts = [helloPart('assistant-1')];
     expect(
       getAssistantDialogSummaryMap([message]).get('assistant-1')?.tokensPerSecond
     ).toBeUndefined();
@@ -217,16 +208,7 @@ describe('getAssistantDialogSummaryMap', () => {
   ])('omits TPS for burst-delivered generation timing: $output tokens', ({ output, time }) => {
     const message = assistantMessage('assistant-1', 'session-1', 'user-1', 1_000, 5_000);
     message.info.tokens.output = output;
-    message.parts = [
-      {
-        id: 'text',
-        messageID: 'assistant-1',
-        sessionID: 'session-1',
-        type: 'text',
-        text: 'Hello',
-        time,
-      },
-    ];
+    message.parts = [helloPart('assistant-1', { time })];
     expect(
       getAssistantDialogSummaryMap([message]).get('assistant-1')?.tokensPerSecond
     ).toBeUndefined();
@@ -235,16 +217,7 @@ describe('getAssistantDialogSummaryMap', () => {
   it('keeps fast but plausible streamed generation TPS', () => {
     const message = assistantMessage('assistant-1', 'session-1', 'user-1', 1_000, 5_000);
     message.info.tokens.output = 400;
-    message.parts = [
-      {
-        id: 'text',
-        messageID: 'assistant-1',
-        sessionID: 'session-1',
-        type: 'text',
-        text: 'Hello',
-        time: { start: 4_000, end: 4_200 },
-      },
-    ];
+    message.parts = [helloPart('assistant-1', { time: { start: 4_000, end: 4_200 } })];
     expect(getAssistantDialogSummaryMap([message]).get('assistant-1')?.tokensPerSecond).toBe(2_000);
   });
 
@@ -272,16 +245,7 @@ describe('getAssistantDialogSummaryMap', () => {
   it('hides TPS when reasoning tokens have no corresponding generation timing', () => {
     const message = assistantMessage('assistant-1', 'session-1', 'user-1', 1_000, 4_000);
     message.info.tokens.reasoning = 100;
-    message.parts = [
-      {
-        id: 'text',
-        messageID: 'assistant-1',
-        sessionID: 'session-1',
-        type: 'text',
-        text: 'Hello',
-        time: { start: 2_000, end: 4_000 },
-      },
-    ];
+    message.parts = [helloPart('assistant-1', { time: { start: 2_000, end: 4_000 } })];
     expect(
       getAssistantDialogSummaryMap([message]).get('assistant-1')?.tokensPerSecond
     ).toBeUndefined();

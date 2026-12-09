@@ -12,6 +12,7 @@ import {
   mountUseOpenCode,
   session,
   userMessage,
+  waitFor,
 } from './useOpenCode.test-support';
 import { deferred } from '../test-fixtures';
 
@@ -58,6 +59,15 @@ function mockRuntimeBootstrap() {
   clientMocks.providerList.mockResolvedValue({ providers: [], default: {} });
   clientMocks.questionList.mockResolvedValue([]);
   clientMocks.sessionStatus.mockResolvedValue({});
+}
+
+/** Loads fresh modules, then the message-window store from the same module reset. */
+async function loadModulesWithMessageWindow() {
+  const modules = await loadModules();
+  flushSolid();
+  const messageWindow = await import('../lib/message-window');
+  flushSolid();
+  return { ...modules, messageWindow };
 }
 
 describe('useOpenCode session state flows', () => {
@@ -114,7 +124,7 @@ describe('useOpenCode session state flows', () => {
         payload: { sessionId: moved.id, directory: '/repo', available: true },
       });
       flushSolid();
-      await vi.waitFor(() => {
+      await waitFor(() => {
         flushSolid();
         expect(stateModule.state.messagesLoading).toBe(false);
         expect(clientMocks.sessionGet).toHaveBeenCalledWith(moved.id, { directory: '/repo' });
@@ -169,7 +179,7 @@ describe('useOpenCode session state flows', () => {
         payload: { sessionId: current.id, directory: '/worktrees/feature', available: false },
       });
       flushSolid();
-      await vi.waitFor(() => {
+      await waitFor(() => {
         flushSolid();
         expect(stateModule.state.messagesLoading).toBe(false);
         expect(clientMocks.sessionGet).toHaveBeenCalledWith(current.id, {
@@ -354,7 +364,7 @@ describe('useOpenCode session state flows', () => {
     flushSolid();
 
     const selection = hookModule.selectSession('session-b', { directory: '/repo-b' });
-    await vi.waitFor(() => expect(clientMocks.sessionActivate).toHaveBeenCalledOnce());
+    await waitFor(() => expect(clientMocks.sessionActivate).toHaveBeenCalledOnce());
     flushSolid();
 
     expect(stateModule.state.pendingSessionSelectionId).toBe('session-b');
@@ -560,7 +570,7 @@ describe('useOpenCode session state flows', () => {
       handlers.get('session.idle')?.({ properties: { sessionID: 'session-1' } });
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(clientMocks.sessionGet).toHaveBeenCalledWith('session-1', {
           directory: undefined,
         });
@@ -599,7 +609,7 @@ describe('useOpenCode session state flows', () => {
       handlers.get('session.idle')?.({ properties: { sessionID: 'session-1' } });
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(stateModule.state.sessions[0]?.title).toBe('Test Message');
       });
       flushSolid();
@@ -798,10 +808,7 @@ describe('useOpenCode session state flows', () => {
     clientMocks.sessionStatus.mockResolvedValue({});
     clientMocks.questionList.mockResolvedValue([]);
 
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     await hookModule.selectSession('session-1');
     flushSolid();
     await hookModule.loadFullSessionHistory('session-1');
@@ -832,10 +839,7 @@ describe('useOpenCode session state flows', () => {
     clientMocks.sessionStatus.mockResolvedValue({});
     clientMocks.questionList.mockResolvedValue([]);
 
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     await hookModule.selectSession('session-1');
     flushSolid();
 
@@ -874,10 +878,7 @@ describe('useOpenCode session state flows', () => {
     clientMocks.sessionStatus.mockResolvedValue({});
     clientMocks.questionList.mockResolvedValue([]);
 
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     await hookModule.selectSession('session-1');
     flushSolid();
     await hookModule.loadOlderSessionHistoryPage('session-1', { prefetchBoundaryPrompts: false });
@@ -915,10 +916,7 @@ describe('useOpenCode session state flows', () => {
       { nextCursor: 'cursor-oldest' }
     );
     clientMocks.sessionMessages.mockResolvedValue(older);
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     stateModule.setState(storePath('activeSessionId', 'session-1'));
     flushSolid();
     stateModule.setState(storePath('messages', [textEntry('user-2', 'current')]));
@@ -944,10 +942,7 @@ describe('useOpenCode session state flows', () => {
     clientMocks.sessionStatus.mockResolvedValue({});
     clientMocks.questionList.mockResolvedValue([]);
 
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     await hookModule.selectSession('session-1');
     flushSolid();
     messageWindow.setSessionHistoryCursor('session-1', 'cursor-older');
@@ -955,7 +950,7 @@ describe('useOpenCode session state flows', () => {
     clientMocks.sessionMessages.mockReturnValueOnce(olderPage.promise);
 
     const load = hookModule.loadOlderSessionHistoryPage('session-1');
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(clientMocks.sessionMessages).toHaveBeenLastCalledWith('session-1', {
         limit: 200,
         before: 'cursor-older',
@@ -983,10 +978,7 @@ describe('useOpenCode session state flows', () => {
   });
 
   it('preserves child-session messages and streaming state while loading older parent history', async () => {
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     const childInfo = assistantMessage('child-assistant', 'child-user');
     childInfo.sessionID = 'child-1';
     const childPart: Part = {
@@ -1032,10 +1024,7 @@ describe('useOpenCode session state flows', () => {
   });
 
   it('preserves interleaved child entry identities while loading older parent history', async () => {
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     const childBefore = userEntry('child-before', 'child-1');
     const parentCurrent = userEntry('parent-current');
     const childAfter = userEntry('child-after', 'child-1');
@@ -1072,10 +1061,7 @@ describe('useOpenCode session state flows', () => {
   });
 
   it('preserves active-session streaming state while prepending older history', async () => {
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     const currentInfo = assistantMessage('parent-assistant', 'parent-user');
     currentInfo.time = { created: 1 };
     const currentPart: Part = {
@@ -1196,10 +1182,7 @@ describe('useOpenCode session state flows', () => {
       clientMocks.sessionStatus.mockResolvedValue({ 'session-1': { type: 'busy' } });
       clientMocks.sessionMessages.mockResolvedValue([{ info, parts: [] }]);
 
-      const { stateModule, hookModule } = await loadModules();
-      flushSolid();
-      const messageWindow = await import('../lib/message-window');
-      flushSolid();
+      const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
       stateModule.setState(storePath('activeSessionId', 'session-1'));
       flushSolid();
       stateModule.setState(storePath('sessions', [session('session-1')]));
@@ -1231,10 +1214,7 @@ describe('useOpenCode session state flows', () => {
     });
 
     try {
-      const { stateModule, hookModule } = await loadModules();
-      flushSolid();
-      const messageWindow = await import('../lib/message-window');
-      flushSolid();
+      const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
       const currentInfo = assistantMessage('parent-assistant', 'parent-user');
       currentInfo.time = { created: 1 };
       const currentPart: Part = {
@@ -1296,10 +1276,7 @@ describe('useOpenCode session state flows', () => {
     });
 
     try {
-      const { stateModule, hookModule } = await loadModules();
-      flushSolid();
-      const messageWindow = await import('../lib/message-window');
-      flushSolid();
+      const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
       const currentInfo = assistantMessage('parent-assistant', 'parent-user');
       currentInfo.time = { created: 1 };
       const currentPart: Part = {
@@ -1399,14 +1376,11 @@ describe('useOpenCode session state flows', () => {
     clientMocks.sessionStatus.mockResolvedValue({});
     clientMocks.questionList.mockResolvedValue([]);
 
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     await hookModule.selectSession('session-a');
     flushSolid();
     const staleLoad = hookModule.loadOlderSessionHistoryPage('session-a');
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(clientMocks.sessionMessages).toHaveBeenCalledWith('session-a', {
         limit: 200,
         before: 'cursor-stale',
@@ -1463,10 +1437,7 @@ describe('useOpenCode session state flows', () => {
     clientMocks.sessionStatus.mockResolvedValue({});
     clientMocks.questionList.mockResolvedValue([]);
 
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     await hookModule.selectSession('session-a');
     flushSolid();
     await expect(hookModule.loadOlderSessionHistoryPage('session-a')).resolves.toBe(true);
@@ -1522,14 +1493,11 @@ describe('useOpenCode session state flows', () => {
     clientMocks.sessionStatus.mockResolvedValue({});
     clientMocks.questionList.mockResolvedValue([]);
 
-    const { hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { hookModule, messageWindow } = await loadModulesWithMessageWindow();
     await hookModule.selectSession('session-1');
     flushSolid();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(clientMocks.sessionMessages).toHaveBeenNthCalledWith(2, 'session-1', {
         limit: 200,
         before: 'cursor-1',
@@ -1553,7 +1521,7 @@ describe('useOpenCode session state flows', () => {
     });
     expect(messageWindow.getSessionHistoryCursor('session-1')).toBe('cursor-2');
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(clientMocks.sessionMessages).toHaveBeenNthCalledWith(3, 'session-1', {
         limit: 200,
         before: 'cursor-2',
@@ -1600,7 +1568,7 @@ describe('useOpenCode session state flows', () => {
     const messageWindow = await import('../lib/message-window');
     flushSolid();
     await hookModule.selectSession('session-1');
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(messageWindow.getSessionHistoryPromptCursor('session-1')).toBe('D');
     });
     await expect(hookModule.loadOlderSessionHistoryPage('session-1')).resolves.toBe(true);
@@ -1640,7 +1608,7 @@ describe('useOpenCode session state flows', () => {
     const messageWindow = await import('../lib/message-window');
     flushSolid();
     await hookModule.selectSession('session-1');
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(messageWindow.getSessionHistoryPromptCursor('session-1')).toBe('B');
     });
 
@@ -1650,7 +1618,7 @@ describe('useOpenCode session state flows', () => {
     expect(messageWindow.getSessionHistoryCursor('session-1')).toBe('B');
     expect(messageWindow.getSessionHistoryPromptCursor('session-1')).toBe('B');
     await expect(hookModule.loadOlderSessionHistoryPage('session-1')).resolves.toBe(true);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(messageWindow.getSessionHistoryPromptCursor('session-1')).toBeUndefined();
       expect(
         messageWindow.getSessionHistoryPrompts('session-1').map((entry) => entry.info.id)
@@ -1727,14 +1695,11 @@ describe('useOpenCode session state flows', () => {
       clientMocks.sessionStatus.mockResolvedValue({});
       clientMocks.questionList.mockResolvedValue([]);
 
-      const { stateModule, hookModule } = await loadModules();
-      flushSolid();
-      const messageWindow = await import('../lib/message-window');
-      flushSolid();
+      const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
       await hookModule.selectSession('session-1');
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(messageWindow.getSessionHistoryPrompts('session-1')).toContainEqual(root);
       });
       flushSolid();
@@ -1793,25 +1758,22 @@ describe('useOpenCode session state flows', () => {
       return boundaryLoads === 1 ? staleBoundary.promise : boundary;
     });
 
-    const { hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { hookModule, messageWindow } = await loadModulesWithMessageWindow();
     const dispose = mountUseOpenCode(hookModule);
     flushSolid();
 
     try {
-      await vi.waitFor(() => expect(handlers.has('message.updated')).toBe(true));
+      await waitFor(() => expect(handlers.has('message.updated')).toBe(true));
       flushSolid();
       await hookModule.selectSession('session-1');
       flushSolid();
-      await vi.waitFor(() => expect(boundaryLoads).toBe(1));
+      await waitFor(() => expect(boundaryLoads).toBe(1));
       flushSolid();
 
       handlers.get('message.updated')?.({ properties: { info: completedAssistant } });
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(latestLoads).toBeGreaterThanOrEqual(2);
         expect(boundaryLoads).toBe(2);
         expect(
@@ -1856,7 +1818,7 @@ describe('useOpenCode session state flows', () => {
     flushSolid();
     await hookModule.selectSession('session-1');
     flushSolid();
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(clientMocks.sessionMessages).toHaveBeenCalledWith('session-1', {
         limit: 200,
         before: 'cursor-a',
@@ -1869,7 +1831,7 @@ describe('useOpenCode session state flows', () => {
     try {
       firstPromptPage.resolve(olderPage);
       flushSolid();
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(clientMocks.sessionMessages).toHaveBeenCalledWith('session-1', {
           limit: 200,
           before: 'cursor-b',
@@ -1929,14 +1891,11 @@ describe('useOpenCode session state flows', () => {
     clientMocks.sessionStatus.mockResolvedValue({});
     clientMocks.questionList.mockResolvedValue([]);
 
-    const { hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { hookModule, messageWindow } = await loadModulesWithMessageWindow();
     await hookModule.selectSession('session-1');
     flushSolid();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(clientMocks.sessionMessages).toHaveBeenCalledWith('session-1', {
         limit: 200,
         before: 'cursor-valid',
@@ -1992,14 +1951,11 @@ describe('useOpenCode session state flows', () => {
     clientMocks.sessionStatus.mockResolvedValue({});
     clientMocks.questionList.mockResolvedValue([]);
 
-    const { hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { hookModule, messageWindow } = await loadModulesWithMessageWindow();
     await hookModule.selectSession('session-1');
     flushSolid();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(clientMocks.sessionMessages).toHaveBeenCalledWith('session-1', {
         limit: 200,
         before: 'cursor-valid',
@@ -2061,7 +2017,7 @@ describe('useOpenCode session state flows', () => {
     await hookModule.selectSession('session-1');
     flushSolid();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(clientMocks.sessionMessages).toHaveBeenCalledWith('session-1', {
         limit: 200,
         before: 'cursor-older',
@@ -2085,7 +2041,7 @@ describe('useOpenCode session state flows', () => {
     const { stateModule, dispose } = await loadAndMountUseOpenCode();
 
     try {
-      await vi.waitFor(() => expect(handlers.has('session.error')).toBe(true));
+      await waitFor(() => expect(handlers.has('session.error')).toBe(true));
       flushSolid();
       stateModule.setState(storePath('sessions', [session('session-1')]));
       flushSolid();
@@ -2098,7 +2054,7 @@ describe('useOpenCode session state flows', () => {
         properties: { sessionID: 'session-1', error: { name: 'UnexpectedFailure' } },
       });
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(1));
       flushSolid();
 
       handlers.get('message.updated')?.({ properties: { info: userMessage('message-3') } });
@@ -2134,7 +2090,7 @@ describe('useOpenCode session state flows', () => {
     const { stateModule, dispose } = await loadAndMountUseOpenCode();
 
     try {
-      await vi.waitFor(() => expect(handlers.has('session.error')).toBe(true));
+      await waitFor(() => expect(handlers.has('session.error')).toBe(true));
       flushSolid();
       stateModule.setState(storePath('sessions', [session('session-1')]));
       flushSolid();
@@ -2147,7 +2103,7 @@ describe('useOpenCode session state flows', () => {
         properties: { sessionID: 'session-1', error: { name: 'UnexpectedFailure' } },
       });
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(1));
       flushSolid();
       handlers.get('message.updated')?.({ properties: { info: userMessage('message-3') } });
       flushSolid();
@@ -2192,7 +2148,7 @@ describe('useOpenCode session state flows', () => {
     const { stateModule, dispose } = await loadAndMountUseOpenCode();
 
     try {
-      await vi.waitFor(() => expect(handlers.has('session.error')).toBe(true));
+      await waitFor(() => expect(handlers.has('session.error')).toBe(true));
       flushSolid();
       stateModule.setState(storePath('sessions', [session('session-1')]));
       flushSolid();
@@ -2205,7 +2161,7 @@ describe('useOpenCode session state flows', () => {
         properties: { sessionID: 'session-1', error: { name: 'UnexpectedFailure' } },
       });
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(1));
       flushSolid();
       handlers.get('message.part.updated')?.({
         properties: {
@@ -2246,12 +2202,12 @@ describe('useOpenCode session state flows', () => {
     const { stateModule, hookModule, dispose } = await loadAndMountUseOpenCode();
 
     try {
-      await vi.waitFor(() => expect(handlers.has('session.next.text.delta')).toBe(true));
+      await waitFor(() => expect(handlers.has('session.next.text.delta')).toBe(true));
       flushSolid();
       stateModule.setState(storePath('sessions', [session('session-1')]));
       flushSolid();
       const selection = hookModule.selectSession('session-1');
-      await vi.waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(1));
       flushSolid();
 
       handlers.get('session.next.text.delta')?.({
@@ -2332,7 +2288,7 @@ describe('useOpenCode session state flows', () => {
     const { stateModule, dispose } = await loadAndMountUseOpenCode();
 
     try {
-      await vi.waitFor(() => expect(handlers.has('session.error')).toBe(true));
+      await waitFor(() => expect(handlers.has('session.error')).toBe(true));
       flushSolid();
       stateModule.setState(
         storePath('sessions', [
@@ -2352,7 +2308,7 @@ describe('useOpenCode session state flows', () => {
         properties: { sessionID: 'session-1', error: { name: 'UnexpectedFailure' } },
       });
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(1));
       flushSolid();
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       flushSolid();
@@ -2389,9 +2345,11 @@ describe('useOpenCode session state flows', () => {
     };
     clientMocks.sessionGet.mockImplementation(async (id) => (id === child.id ? child : parent));
     clientMocks.sessionMessages.mockResolvedValue([result]);
+    vi.useFakeTimers();
     const { stateModule, dispose } = await loadAndMountUseOpenCode();
     try {
-      await vi.waitFor(() => expect(handlers.has('session.next.synthetic')).toBe(true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(handlers.has('session.next.synthetic')).toBe(true);
       flushSolid();
       stateModule.setState(storePath('sessions', [parent]));
       flushSolid();
@@ -2407,15 +2365,20 @@ describe('useOpenCode session state flows', () => {
       flushSolid();
       handlers.get('session.next.synthetic')?.({ properties: { sessionID: parent.id } });
       flushSolid();
-      await vi.waitFor(() =>
-        expect(stateModule.state.messages.map((entry) => entry.info.id)).toEqual(['native-result'])
-      );
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
+      expect(stateModule.state.messages.map((entry) => entry.info.id)).toEqual(['native-result']);
       const retained = stateModule.state.messages[0];
       handlers.get('session.next.synthetic')?.({ properties: { sessionID: parent.id } });
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(2));
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
+      // Each synthetic event costs exactly one history read, with no delayed re-read before the
+      // next 1 s loading-status poll.
+      expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(999);
+      flushSolid();
+      expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(2);
       expect(stateModule.state.messages).toHaveLength(1);
       expect(stateModule.state.messages[0]).toBe(retained);
       expect(stateModule.state.messages[0]?.parts[0]).toMatchObject({
@@ -2435,6 +2398,7 @@ describe('useOpenCode session state flows', () => {
     } finally {
       dispose();
       flushSolid();
+      vi.useRealTimers();
     }
   });
 
@@ -2453,7 +2417,7 @@ describe('useOpenCode session state flows', () => {
     const { stateModule, dispose } = await loadAndMountUseOpenCode();
 
     try {
-      await vi.waitFor(() => expect(handlers.has('session.idle')).toBe(true));
+      await waitFor(() => expect(handlers.has('session.idle')).toBe(true));
       flushSolid();
       stateModule.setState(
         storePath('sessions', [
@@ -2484,7 +2448,7 @@ describe('useOpenCode session state flows', () => {
       handlers.get('session.idle')?.({ properties: { sessionID: 'child-1' } });
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(stateModule.state.messages.map((entry) => entry.info.id)).toEqual([
           'parent-before',
           'parent-task',
@@ -2525,7 +2489,7 @@ describe('useOpenCode session state flows', () => {
     const { stateModule, dispose } = await loadAndMountUseOpenCode();
 
     try {
-      await vi.waitFor(() => expect(handlers.has('session.idle')).toBe(true));
+      await waitFor(() => expect(handlers.has('session.idle')).toBe(true));
       flushSolid();
       stateModule.setState(
         storePath('sessions', [
@@ -2554,7 +2518,7 @@ describe('useOpenCode session state flows', () => {
       handlers.get('session.idle')?.({ properties: { sessionID: 'child-1' } });
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(stateModule.state.streamingPartId).toBeNull();
         expect(stateModule.state.streamingText).toBe('');
         const child = stateModule.state.messages.find((entry) => entry.info.id === childInfo.id);
@@ -2585,7 +2549,7 @@ describe('useOpenCode session state flows', () => {
     const { stateModule, hookModule, dispose } = await loadAndMountUseOpenCode();
 
     try {
-      await vi.waitFor(() => expect(handlers.has('session.idle')).toBe(true));
+      await waitFor(() => expect(handlers.has('session.idle')).toBe(true));
       flushSolid();
       stateModule.setState(
         storePath('sessions', [
@@ -2595,12 +2559,12 @@ describe('useOpenCode session state flows', () => {
       );
       flushSolid();
       const selection = hookModule.selectSession('session-1');
-      await vi.waitFor(() => expect(stateModule.state.activeSessionId).toBe('session-1'));
+      await waitFor(() => expect(stateModule.state.activeSessionId).toBe('session-1'));
       flushSolid();
 
       handlers.get('session.idle')?.({ properties: { sessionID: 'child-1' } });
       flushSolid();
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(stateModule.state.messages.map((entry) => entry.info.id)).toEqual(['child-message']);
       });
       flushSolid();
@@ -2661,7 +2625,7 @@ describe('useOpenCode session state flows', () => {
     const { stateModule, hookModule, dispose } = await loadAndMountUseOpenCode();
 
     try {
-      await vi.waitFor(() => expect(handlers.has('session.idle')).toBe(true));
+      await waitFor(() => expect(handlers.has('session.idle')).toBe(true));
       flushSolid();
       stateModule.setState(
         storePath('sessions', [
@@ -2676,12 +2640,12 @@ describe('useOpenCode session state flows', () => {
       );
       flushSolid();
       const selection = hookModule.selectSession('session-1');
-      await vi.waitFor(() => expect(stateModule.state.activeSessionId).toBe('session-1'));
+      await waitFor(() => expect(stateModule.state.activeSessionId).toBe('session-1'));
       flushSolid();
 
       handlers.get('session.idle')?.({ properties: { sessionID: 'grandchild-1' } });
       flushSolid();
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(stateModule.state.messages.map((entry) => entry.info.id)).toEqual([
           'grandchild-message',
         ]);
@@ -2691,7 +2655,7 @@ describe('useOpenCode session state flows', () => {
 
       handlers.get('session.idle')?.({ properties: { sessionID: 'child-1' } });
       flushSolid();
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(stateModule.state.messages.map((entry) => entry.info.id)).toEqual([
           'grandchild-message',
           'child-before',
@@ -2745,7 +2709,7 @@ describe('useOpenCode session state flows', () => {
     const { stateModule, dispose } = await loadAndMountUseOpenCode();
 
     try {
-      await vi.waitFor(() => expect(handlers.has('session.idle')).toBe(true));
+      await waitFor(() => expect(handlers.has('session.idle')).toBe(true));
       flushSolid();
       const childInfo = assistantMessage('child-assistant', 'child-user');
       childInfo.sessionID = 'child-1';
@@ -2789,7 +2753,7 @@ describe('useOpenCode session state flows', () => {
         },
       });
       flushSolid();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(clientMocks.sessionMessages).toHaveBeenCalledWith('child-1', {
           limit: 200,
           directory: '/repo',
@@ -2807,7 +2771,7 @@ describe('useOpenCode session state flows', () => {
       ]);
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const child = stateModule.state.messages.find(
           (entry) => entry.info.id === 'child-assistant'
         );
@@ -2839,15 +2803,12 @@ describe('useOpenCode session state flows', () => {
         : [userEntry('message-3')];
     });
 
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     const dispose = mountUseOpenCode(hookModule);
     flushSolid();
 
     try {
-      await vi.waitFor(() => expect(handlers.has('message.removed')).toBe(true));
+      await waitFor(() => expect(handlers.has('message.removed')).toBe(true));
       flushSolid();
       await hookModule.selectSession('session-1');
       flushSolid();
@@ -2855,7 +2816,7 @@ describe('useOpenCode session state flows', () => {
       flushSolid();
 
       const pageLoad = hookModule.loadOlderSessionHistoryPage('session-1');
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(clientMocks.sessionMessages).toHaveBeenCalledWith('session-1', {
           limit: 200,
           before: 'cursor-older',
@@ -2903,15 +2864,12 @@ describe('useOpenCode session state flows', () => {
       .mockReturnValueOnce(staleBackground.promise)
       .mockResolvedValueOnce(freshSelection);
 
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     const dispose = mountUseOpenCode(hookModule);
     flushSolid();
 
     try {
-      await vi.waitFor(() => expect(handlers.has('session.error')).toBe(true));
+      await waitFor(() => expect(handlers.has('session.error')).toBe(true));
       flushSolid();
       stateModule.setState(storePath('sessions', [session('session-a'), session('session-b')]));
       flushSolid();
@@ -2924,7 +2882,7 @@ describe('useOpenCode session state flows', () => {
         properties: { sessionID: 'session-b', error: { name: 'UnexpectedFailure' } },
       });
       flushSolid();
-      await vi.waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(1));
       flushSolid();
 
       await hookModule.selectSession('session-b');
@@ -2955,10 +2913,7 @@ describe('useOpenCode session state flows', () => {
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([userEntry('message-new')]);
 
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     const dispose = mountUseOpenCode(hookModule);
     flushSolid();
     const seedOldHistory = (suffix: string) => {
@@ -2971,7 +2926,7 @@ describe('useOpenCode session state flows', () => {
     };
 
     try {
-      await vi.waitFor(() => expect(handlers.has('session.error')).toBe(true));
+      await waitFor(() => expect(handlers.has('session.error')).toBe(true));
       flushSolid();
       await hookModule.selectSession('session-1');
       flushSolid();
@@ -2982,7 +2937,7 @@ describe('useOpenCode session state flows', () => {
         properties: { sessionID: 'session-1', error: { name: 'UnexpectedFailure' } },
       });
       flushSolid();
-      await vi.waitFor(() => expect(stateModule.state.messages).toEqual([]));
+      await waitFor(() => expect(stateModule.state.messages).toEqual([]));
       flushSolid();
       expect(messageWindow.getSessionHistoryCursor('session-1')).toBeUndefined();
       expect(messageWindow.getSessionHistoryPromptCursor('session-1')).toBeUndefined();
@@ -2997,7 +2952,7 @@ describe('useOpenCode session state flows', () => {
         properties: { sessionID: 'session-1', error: { name: 'UnexpectedFailure' } },
       });
       flushSolid();
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(stateModule.state.messages.map((entry) => entry.info.id)).toEqual(['message-new']);
       });
       flushSolid();
@@ -3014,10 +2969,7 @@ describe('useOpenCode session state flows', () => {
   });
 
   it('continues full-history loading through an empty continuation page', async () => {
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     // SAFETY: The test installs the typed mock implementation before this statement.
     const emptyPage = [] as Awaited<ReturnType<typeof clientMocks.sessionMessages>>;
     emptyPage.nextCursor = 'cursor-b';
@@ -3048,10 +3000,7 @@ describe('useOpenCode session state flows', () => {
   });
 
   it('terminates a cursor cycle across separate one-page history loads', async () => {
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     // SAFETY: The test installs the typed mock implementation before this statement.
     const pageA = [userEntry('message-2')] as Awaited<
       ReturnType<typeof clientMocks.sessionMessages>
@@ -3095,10 +3044,7 @@ describe('useOpenCode session state flows', () => {
   });
 
   it('terminates a prompt cursor cycle across separate history requests', async () => {
-    const { hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { hookModule, messageWindow } = await loadModulesWithMessageWindow();
     // SAFETY: The test installs the typed mock implementation before this statement.
     const pageA = [userEntry('prompt-a')] as Awaited<
       ReturnType<typeof clientMocks.sessionMessages>
@@ -3134,15 +3080,12 @@ describe('useOpenCode session state flows', () => {
     clientMocks.sessionGet.mockImplementation(async (id) => session(id as string));
     clientMocks.sessionMessages.mockResolvedValue([userEntry('message-kept')]);
 
-    const { stateModule, hookModule } = await loadModules();
-    flushSolid();
-    const messageWindow = await import('../lib/message-window');
-    flushSolid();
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
     const dispose = mountUseOpenCode(hookModule);
     flushSolid();
 
     try {
-      await vi.waitFor(() => expect(handlers.has('session.next.revert.committed')).toBe(true));
+      await waitFor(() => expect(handlers.has('session.next.revert.committed')).toBe(true));
       flushSolid();
       stateModule.setState(storePath('sessions', [session('session-1')]));
       flushSolid();
@@ -3165,7 +3108,7 @@ describe('useOpenCode session state flows', () => {
       });
       flushSolid();
 
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(stateModule.state.messages.map((entry) => entry.info.id)).toEqual(['message-kept']);
       });
       flushSolid();
@@ -3198,7 +3141,7 @@ describe('useOpenCode session state flows', () => {
     flushSolid();
 
     try {
-      await vi.waitFor(() => expect(handlers.has('session.next.revert.staged')).toBe(true));
+      await waitFor(() => expect(handlers.has('session.next.revert.staged')).toBe(true));
       stateModule.setState(storePath('sessions', [session('session-1')]));
       stateModule.setState(storePath('activeSessionId', 'session-1'));
       flushSolid();
@@ -3207,14 +3150,14 @@ describe('useOpenCode session state flows', () => {
       handlers.get('session.next.revert.staged')?.({
         properties: { sessionID: 'session-1', revert: { messageID: 'message-reverted' } },
       });
-      await vi.waitFor(() => {
+      await waitFor(() => {
         flushSolid();
         expect(stateModule.state.sessions[0]?.revert?.messageID).toBe('message-reverted');
       });
 
       staged = false;
       handlers.get('session.next.revert.cleared')?.({ properties: { sessionID: 'session-1' } });
-      await vi.waitFor(() => {
+      await waitFor(() => {
         flushSolid();
         expect(stateModule.state.sessions[0]?.revert).toBeUndefined();
       });

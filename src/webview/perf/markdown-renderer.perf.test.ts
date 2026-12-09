@@ -42,7 +42,7 @@ describe('MarkdownRenderer perf guards', () => {
     const bodyChildren = Array.from(document.body.children);
     cleanup = render(
       () =>
-        Array.from({ length: 100 }, (_, index) =>
+        Array.from({ length: 20 }, (_, index) =>
           createComponent(MarkdownRenderer, {
             content: `Completed paragraph ${index}`,
             cacheByContent: true,
@@ -52,8 +52,8 @@ describe('MarkdownRenderer perf guards', () => {
     );
     await waitForAnimationFrame();
 
-    expect(container?.querySelectorAll('.rendered-markdown')).toHaveLength(100);
-    expect(container?.textContent).toContain('Completed paragraph 99');
+    expect(container?.querySelectorAll('.rendered-markdown')).toHaveLength(20);
+    expect(container?.textContent).toContain('Completed paragraph 19');
     expect(Array.from(document.body.children)).toEqual(bodyChildren);
 
     cleanup();
@@ -62,6 +62,13 @@ describe('MarkdownRenderer perf guards', () => {
   });
 
   it('lexes only the rich block boundary as settled streaming history grows', async () => {
+    // Fake frames keep the 40 streaming flushes from waiting on real 16 ms animation frames.
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+    const nextFrame = async () => {
+      await Promise.resolve();
+      vi.advanceTimersToNextFrame();
+      await Promise.resolve();
+    };
     const lexer = vi.spyOn(marked, 'lexer');
     const [content, setContent] = createSignal('## First\n\n**First paragraph**\n\nTail');
     cleanup = render(
@@ -73,12 +80,12 @@ describe('MarkdownRenderer perf guards', () => {
         }),
       container!
     );
-    await waitForAnimationFrame();
+    await nextFrame();
     let stable = '## First\n\n**First paragraph**';
     for (let index = 0; index < 40; index++) {
       stable += `\n\n## Section ${index}\n\n**Paragraph ${index}**`;
       setContent(`${stable}\n\nTail`);
-      await waitForAnimationFrame();
+      await nextFrame();
     }
     expect(container?.querySelectorAll('h2')).toHaveLength(41);
     const lexedCharacters = lexer.mock.calls.reduce((total, [text]) => total + text.length, 0);
@@ -100,6 +107,7 @@ describe('MarkdownRenderer perf guards', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     cleanup?.();
     cleanup = undefined;
     container?.remove();

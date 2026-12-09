@@ -33,6 +33,11 @@ vi.mock('node:worker_threads', async () => {
   };
 });
 
+/** Delivers the final reply of the nth worker started by the test. */
+function finish(index: number, reply: Omit<WorkerMessage, 'complete'>) {
+  workers.instances[index]!.emit('message', { ...reply, complete: true });
+}
+
 afterEach(() => {
   for (const worker of workers.instances.splice(0)) worker.emit('exit', 0);
   vi.useRealTimers();
@@ -43,18 +48,12 @@ describe('About database worker deadlines', () => {
   it('does not recache an old worker after cleanup invalidates its snapshot', async () => {
     const reader = new AboutDatabase({ isAttachOnly: false });
     const old = reader.read();
-    const first = workers.instances[0]!;
     reader.invalidate();
-    first.emit('message', { sizeBytes: 1000, projects: 1, sessions: 9, complete: true });
+    finish(0, { sizeBytes: 1000, projects: 1, sessions: 9 });
     await old;
     expect(reader.snapshot().sessions).toBe('Loading...');
     const current = reader.read();
-    workers.instances[1]!.emit('message', {
-      sizeBytes: 1000,
-      projects: 1,
-      sessions: 2,
-      complete: true,
-    });
+    finish(1, { sizeBytes: 1000, projects: 1, sessions: 2 });
     expect((await current).sessions).toBe('2');
   });
 
@@ -64,19 +63,9 @@ describe('About database worker deadlines', () => {
     reader.invalidate();
     const current = reader.read();
     expect(workers.instances).toHaveLength(2);
-    workers.instances[1]!.emit('message', {
-      sizeBytes: 1000,
-      projects: 1,
-      sessions: 2,
-      complete: true,
-    });
+    finish(1, { sizeBytes: 1000, projects: 1, sessions: 2 });
     await current;
-    workers.instances[0]!.emit('message', {
-      sizeBytes: 1000,
-      projects: 1,
-      sessions: 9,
-      complete: true,
-    });
+    finish(0, { sizeBytes: 1000, projects: 1, sessions: 9 });
     await old;
     expect(reader.snapshot().sessions).toBe('2');
   });
@@ -95,13 +84,7 @@ describe('About database worker deadlines', () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.UTC(2026, 9, 29, 12));
     const reading = new AboutDatabase({ isAttachOnly: false }).read();
-    workers.instances[0]!.emit('message', {
-      sizeBytes: 1_000_000,
-      oldestAt,
-      projects: 1,
-      sessions: 2,
-      complete: true,
-    });
+    finish(0, { sizeBytes: 1_000_000, oldestAt, projects: 1, sessions: 2 });
     expect((await reading).age).toBe(expected);
   });
 
@@ -109,12 +92,11 @@ describe('About database worker deadlines', () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.UTC(2026, 1, 28, 12));
     const reading = new AboutDatabase({ isAttachOnly: false }).read();
-    workers.instances[0]!.emit('message', {
+    finish(0, {
       sizeBytes: 1_000_000,
       oldestAt: Date.UTC(2026, 0, 31, 12),
       projects: 1,
       sessions: 2,
-      complete: true,
     });
     expect((await reading).age).toBe('1 month');
   });
@@ -155,12 +137,7 @@ describe('About database worker deadlines', () => {
     await vi.advanceTimersByTimeAsync(30_001);
     const second = reader.read();
     expect(workers.instances).toHaveLength(2);
-    workers.instances[1]!.emit('message', {
-      sizeBytes: 1_000_000,
-      projects: 2,
-      sessions: 3,
-      complete: true,
-    });
+    finish(1, { sizeBytes: 1_000_000, projects: 2, sessions: 3 });
     expect((await second).sessions).toBe('3');
   });
 

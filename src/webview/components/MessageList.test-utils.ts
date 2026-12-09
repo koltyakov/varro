@@ -2,6 +2,7 @@ import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { flush as flushSolid, reconcile, untrack } from 'solid-js';
 import {
+  replaceMessages,
   setExpandThinking,
   setGroupActiveEdits,
   setState,
@@ -230,6 +231,79 @@ export async function measureTranscriptRows(
   await Promise.resolve();
   settleBottomFollow(animationFrames, list);
   await Promise.resolve();
+}
+
+/**
+ * Same walk as `measureTranscriptRows`, but stops once the last message row has mounted. The walk
+ * mounts a contiguous range, so every row has been measured by then; later steps only re-scroll the
+ * mounted tail.
+ */
+export async function measureTranscriptRowsUntilLastMounted(
+  list: HTMLElement,
+  animationFrames: ReturnType<typeof installQueuedAnimationFrameMocks>
+) {
+  list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -1 }));
+  const step = Math.max(100, list.clientHeight);
+  const extent = Math.max(list.scrollHeight, state.messages.length * 160);
+  const lastMessageId = untrack(() => state.messages.at(-1)?.info.id);
+  const lastRowMounted = () =>
+    lastMessageId !== undefined &&
+    [...list.querySelectorAll<HTMLElement>('[data-msg-id]')].some(
+      (row) => row.dataset.msgId === lastMessageId
+    );
+  for (let top = 0; top <= extent; top += step) {
+    list.scrollTop = top;
+    list.dispatchEvent(new Event('scroll'));
+    await Promise.resolve();
+    animationFrames.flush();
+    await Promise.resolve();
+    if (lastRowMounted()) break;
+  }
+  requestMessageListScrollToBottom();
+  await Promise.resolve();
+  settleBottomFollow(animationFrames, list);
+  await Promise.resolve();
+}
+
+/**
+ * Activates `session-1` and replaces its transcript with `messages`, flushing Solid after each
+ * step. Callers pass arguments that do not read or write app state, so evaluating them before the
+ * session switch is equivalent to the inline sequence.
+ */
+export function openSession(messages: Parameters<typeof replaceMessages>[0]): void {
+  setState(storePath('activeSessionId', 'session-1'));
+  flushSolid();
+  replaceMessages(messages);
+  flushSolid();
+}
+
+/** Like `openSession`, with `session-1` marked busy between the session switch and the transcript. */
+export function openBusySession(messages: Parameters<typeof replaceMessages>[0]): void {
+  setState(storePath('activeSessionId', 'session-1'));
+  flushSolid();
+  setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
+  flushSolid();
+  replaceMessages(messages);
+  flushSolid();
+}
+
+/**
+ * Dispatches an outer wheel event, then the browser's resulting scroll event at `top`, flushing Solid
+ * after each. With `scrollBox` (the `backScrollTop` box) the position is moved directly, as a native
+ * scroll would, instead of through the element's `scrollTop` setter.
+ */
+export function wheelThenScroll(
+  list: HTMLElement,
+  deltaY: number,
+  top: number,
+  scrollBox?: { value: number }
+): void {
+  list.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true }));
+  flushSolid();
+  if (scrollBox) scrollBox.value = top;
+  else list.scrollTop = top;
+  list.dispatchEvent(new Event('scroll'));
+  flushSolid();
 }
 
 export interface TrackedResizeObserver {

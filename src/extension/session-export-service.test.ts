@@ -453,9 +453,13 @@ describe('SessionExportService', () => {
     );
   });
 
-  it('rejects a session from another workspace before spawning the CLI', async () => {
+  it.each([
+    ['a session from another workspace', { id: 'session-1', directory: '/other' }],
+    ['malformed direct session metadata', { directory: '/repo' }],
+    ['a mismatched direct session ID', { id: 'session-2', directory: '/repo' }],
+  ])('rejects %s before spawning the CLI', async (_name, session) => {
     const server = createServer();
-    server.request.mockResolvedValue({ id: 'session-1', directory: '/other' });
+    server.request.mockResolvedValue(session as never);
     const service = new SessionExportService(server, 1000);
 
     await expect(service.exportSession('session-1')).rejects.toThrow(
@@ -470,38 +474,6 @@ describe('SessionExportService', () => {
     expect(mocks.showErrorMessage).toHaveBeenCalledWith(
       'Failed to export session: Session does not belong to the current workspace'
     );
-  });
-
-  it('rejects malformed direct session metadata before spawning the CLI', async () => {
-    const server = createServer();
-    server.request.mockResolvedValue({ directory: '/repo' } as never);
-    const service = new SessionExportService(server, 1000);
-
-    await expect(service.exportSession('session-1')).rejects.toThrow(
-      'Session does not belong to the current workspace'
-    );
-
-    expect(server.request).toHaveBeenCalledWith('GET', '/session/session-1', undefined, {
-      directory: '/repo',
-    });
-    expect(mocks.mkdtemp).not.toHaveBeenCalled();
-    expect(mocks.spawn).not.toHaveBeenCalled();
-  });
-
-  it('rejects a mismatched direct session ID before spawning the CLI', async () => {
-    const server = createServer();
-    server.request.mockResolvedValue({ id: 'session-2', directory: '/repo' });
-    const service = new SessionExportService(server, 1000);
-
-    await expect(service.exportSession('session-1')).rejects.toThrow(
-      'Session does not belong to the current workspace'
-    );
-
-    expect(server.request).toHaveBeenCalledWith('GET', '/session/session-1', undefined, {
-      directory: '/repo',
-    });
-    expect(mocks.mkdtemp).not.toHaveBeenCalled();
-    expect(mocks.spawn).not.toHaveBeenCalled();
   });
 
   it('authorizes a session beyond the default list page with direct lookup', async () => {

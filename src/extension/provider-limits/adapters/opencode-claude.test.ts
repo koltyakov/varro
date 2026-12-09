@@ -5,6 +5,9 @@ import { createOpenCodeClaudeAdapter } from './opencode-claude';
 const adapter = createOpenCodeClaudeAdapter();
 const provider = createProvider('http://127.0.0.1:43127/provider-limit', 'local-secret');
 
+const fetchStatus = (overrides: Partial<Parameters<typeof adapter.fetch>[0]> = {}) =>
+  adapter.fetch({ provider, authStore: {}, modelID: null, checkedAt: 1_000, ...overrides });
+
 function createProvider(url: string, token: string): ProviderMetadata {
   return {
     id: 'varro-claude',
@@ -64,11 +67,9 @@ describe('createOpenCodeClaudeAdapter', () => {
   it('coordinates the exact IPC URL and token captured before metadata changes', async () => {
     const mutableProvider = createProvider('http://127.0.0.1:43127/provider-limit', 'original');
     vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify(availableResponse())));
-    const status = await adapter.fetch({
+    const status = await fetchStatus({
       provider: mutableProvider,
-      authStore: {},
       modelID: 'model-a',
-      checkedAt: 1_000,
       coordinate: async (identity, poll) => {
         expect(identity).toEqual(['http://127.0.0.1:43127/provider-limit', 'original']);
         mutableProvider.options = createProvider(
@@ -132,12 +133,7 @@ describe('createOpenCodeClaudeAdapter', () => {
   it('normalizes the model without replacing the source freshness timestamp', async () => {
     vi.mocked(fetch).mockResolvedValue(Response.json(availableResponse()));
 
-    const status = await adapter.fetch({
-      provider,
-      authStore: {},
-      modelID: 'claude-sonnet-5',
-      checkedAt: 5_000,
-    });
+    const status = await fetchStatus({ modelID: 'claude-sonnet-5', checkedAt: 5_000 });
 
     expect(fetch).toHaveBeenCalledWith(
       'http://127.0.0.1:43127/provider-limit',
@@ -173,9 +169,7 @@ describe('createOpenCodeClaudeAdapter', () => {
       })
     );
 
-    await expect(
-      adapter.fetch({ provider, authStore: {}, modelID: 'claude-opus-5', checkedAt: 5_000 })
-    ).resolves.toEqual({
+    await expect(fetchStatus({ modelID: 'claude-opus-5', checkedAt: 5_000 })).resolves.toEqual({
       providerID: 'varro-claude',
       modelID: 'claude-opus-5',
       status: 'unsupported',
@@ -238,12 +232,7 @@ describe('createOpenCodeClaudeAdapter', () => {
   ])('rejects an invalid %s', async (_name, payload) => {
     vi.mocked(fetch).mockResolvedValue(Response.json(payload));
 
-    const status = await adapter.fetch({
-      provider,
-      authStore: {},
-      modelID: null,
-      checkedAt: 5_000,
-    });
+    const status = await fetchStatus({ checkedAt: 5_000 });
 
     expect(status).toEqual({
       providerID: 'varro-claude',
@@ -257,18 +246,14 @@ describe('createOpenCodeClaudeAdapter', () => {
 
   it('returns renderable statuses for rejected credentials, unsafe configuration, and failures', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 401 }));
-    await expect(
-      adapter.fetch({ provider, authStore: {}, modelID: null, checkedAt: 5_000 })
-    ).resolves.toMatchObject({
+    await expect(fetchStatus({ checkedAt: 5_000 })).resolves.toMatchObject({
       status: 'unsupported',
       note: 'Claude Code provider-limit endpoint rejected credentials (401)',
     });
 
     await expect(
-      adapter.fetch({
+      fetchStatus({
         provider: createProvider('http://localhost:43127/provider-limit', 'secret'),
-        authStore: {},
-        modelID: null,
         checkedAt: 5_000,
       })
     ).resolves.toMatchObject({
@@ -277,9 +262,7 @@ describe('createOpenCodeClaudeAdapter', () => {
     });
 
     vi.mocked(fetch).mockRejectedValueOnce(new Error('network down'));
-    await expect(
-      adapter.fetch({ provider, authStore: {}, modelID: null, checkedAt: 5_000 })
-    ).resolves.toMatchObject({
+    await expect(fetchStatus({ checkedAt: 5_000 })).resolves.toMatchObject({
       status: 'error',
       note: 'Failed to poll the Claude Code provider-limit endpoint',
     });

@@ -8,6 +8,7 @@ import {
   createSidebarProviderInstance,
   createStoredWorkspaceState,
   createWorkspaceState,
+  waitFor,
 } from './sidebar-provider.test-support';
 
 describe('session selection metadata', () => {
@@ -38,7 +39,7 @@ describe('session selection metadata', () => {
         body: { pinned: true },
       },
     });
-    await vi.waitFor(() => expect(finishWrite).toBeDefined());
+    await waitFor(() => expect(finishWrite).toBeDefined());
     expect(posted.some((message) => asRecord(message)?.type === 'pinned-sessions/sync')).toBe(
       false
     );
@@ -72,7 +73,7 @@ describe('session selection metadata', () => {
     });
     const todoSyncs = () =>
       posted.filter((message) => asRecord(message)?.type === 'todo-sessions/sync');
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(todoSyncs()).toEqual([
         { type: 'todo-sessions/sync', payload: { sessionIds: ['session-1'] } },
       ])
@@ -93,7 +94,7 @@ describe('session selection metadata', () => {
     expect(todoSyncs()).toHaveLength(1);
 
     eventHandler?.(userMessage(Number(markedAt) + 1));
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(todoSyncs().at(-1)).toEqual({
         type: 'todo-sessions/sync',
         payload: { sessionIds: [] },
@@ -183,7 +184,7 @@ describe('session selection metadata', () => {
       type: 'api/request',
       payload: { id: 1, method: 'GET', path: '/session/session-1' },
     });
-    await vi.waitFor(() => expect(request).toHaveBeenCalled());
+    await waitFor(() => expect(request).toHaveBeenCalled());
     const model = { providerID: 'openai', modelID: 'new-model' };
     await provider.handleMessage({
       type: 'session-model/update',

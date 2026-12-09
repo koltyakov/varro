@@ -39,6 +39,29 @@ function createHiddenSessions() {
   return Object.assign(new HiddenSessionManager(), actions);
 }
 
+/** A response body, a pending response, or `true`/`false` for a deletion. */
+type Answer = (body: unknown) => object | boolean;
+
+/**
+ * OpenCode answering the title flow for the untitled `session-1` with one user prompt. It answers
+ * only those two reads and the listed `METHOD path` requests; any other request fails.
+ */
+function serveTitleFlow(prompt: string, answers: Record<string, Answer>) {
+  const routes = new Map<string, Answer>([
+    ['GET /session/session-1', () => ({ id: 'session-1', title: 'New session' })],
+    [
+      'GET /session/session-1/message?limit=20',
+      () => [{ info: { role: 'user' }, parts: [{ type: 'text', text: prompt }] }],
+    ],
+    ...Object.entries(answers),
+  ]);
+  return vi.fn(async (method: string, path: string, body?: unknown, _options?: unknown) => {
+    const answer = routes.get(`${method} ${path}`);
+    if (!answer) throw new Error(`Unexpected request ${method} ${path}`);
+    return answer(body);
+  });
+}
+
 function resolveToolAction(rules: PermissionRule[], tool: string) {
   return rules.findLast((rule) => rule.permission === '*' || rule.permission === tool)?.action;
 }
@@ -118,32 +141,16 @@ describe('SessionTitleFallback', () => {
     ).toEqual([['POST', '/api/experimental/generate']]);
   });
   it('scopes the rename and helper flow to the session workspace', async () => {
-    const request = vi.fn(
-      async (method: string, path: string, _body?: unknown, _options?: unknown) => {
-        if (method === 'GET' && path === '/session/session-1') {
-          return { id: 'session-1', title: 'New session' };
-        }
-        if (method === 'GET' && path === '/session/session-1/message?limit=20') {
-          return [
-            {
-              info: { role: 'user' },
-              parts: [{ type: 'text', text: 'Fix workspace title routing' }],
-            },
-          ];
-        }
-        if (method === 'GET' && path === '/config') return {};
-        if (method === 'GET' && path === '/config/providers') return { providers: [] };
-        if (method === 'POST' && path === '/session') return { id: 'hidden-1' };
-        if (method === 'POST' && path === '/session/hidden-1/message') {
-          return { info: { structured: { title: 'Fix Workspace Title Routing' } } };
-        }
-        if (method === 'PATCH' && path === '/session/session-1') {
-          return { id: 'session-1', title: 'Fix Workspace Title Routing' };
-        }
-        if (method === 'DELETE' && path === '/session/hidden-1') return true;
-        throw new Error(`Unexpected request ${method} ${path}`);
-      }
-    );
+    const request = serveTitleFlow('Fix workspace title routing', {
+      'GET /config': () => ({}),
+      'GET /config/providers': () => ({ providers: [] }),
+      'POST /session': () => ({ id: 'hidden-1' }),
+      'POST /session/hidden-1/message': () => ({
+        info: { structured: { title: 'Fix Workspace Title Routing' } },
+      }),
+      'PATCH /session/session-1': () => ({ id: 'session-1', title: 'Fix Workspace Title Routing' }),
+      'DELETE /session/hidden-1': () => true,
+    });
     const fallback = new SessionTitleFallback({ request }, createHiddenSessions(), () => true);
 
     await fallback.renameIfUntitled('session-1', '/session-workspace');
@@ -154,35 +161,21 @@ describe('SessionTitleFallback', () => {
   });
 
   it('renames placeholder sessions from a hidden generated title', async () => {
-    const request = vi.fn(async (method: string, path: string, body?: unknown) => {
-      if (method === 'GET' && path === '/session/session-1') {
-        return { id: 'session-1', title: 'New session' };
-      }
-      if (method === 'GET' && path === '/session/session-1/message?limit=20') {
-        return [
-          {
-            info: { role: 'user' },
-            parts: [{ type: 'text', text: 'Fix the failing build command' }],
-          },
-        ];
-      }
-      if (method === 'POST' && path === '/session') {
+    const request = serveTitleFlow('Fix the failing build command', {
+      'POST /session': (body) => {
         expect(body).toMatchObject({ title: 'Varro session title fallback: session-1' });
         return { id: 'hidden-1' };
-      }
-      if (method === 'GET' && path === '/config') {
-        return { small_model: 'openai/gpt-4o-mini' };
-      }
-      if (method === 'POST' && path === '/session/hidden-1/message') {
+      },
+      'GET /config': () => ({ small_model: 'openai/gpt-4o-mini' }),
+      'POST /session/hidden-1/message': (body) => {
         expect(body).toMatchObject({ model: { providerID: 'openai', modelID: 'gpt-4o-mini' } });
         return { info: { structured: { title: 'Fix Failing Build' } } };
-      }
-      if (method === 'PATCH' && path === '/session/session-1') {
+      },
+      'PATCH /session/session-1': (body) => {
         expect(body).toEqual({ title: 'Fix Failing Build' });
         return { id: 'session-1', title: 'Fix Failing Build' };
-      }
-      if (method === 'DELETE' && path === '/session/hidden-1') return true;
-      throw new Error(`Unexpected request ${method} ${path}`);
+      },
+      'DELETE /session/hidden-1': () => true,
     });
 
     const hiddenSessions = new HiddenSessionManager();
@@ -209,31 +202,20 @@ describe('SessionTitleFallback', () => {
   it.each(['false response', 'rejected request'] as const)(
     'keeps a title helper session hidden after a %s deletion',
     async (failure) => {
-      const request = vi.fn(async (method: string, path: string) => {
-        if (method === 'GET' && path === '/session/session-1') {
-          return { id: 'session-1', title: 'New session' };
-        }
-        if (method === 'GET' && path === '/session/session-1/message?limit=20') {
-          return [
-            {
-              info: { role: 'user' },
-              parts: [{ type: 'text', text: 'Keep failed cleanup hidden' }],
-            },
-          ];
-        }
-        if (method === 'POST' && path === '/session') return { id: 'hidden-failed-delete' };
-        if (method === 'GET' && path === '/config') return {};
-        if (method === 'POST' && path === '/session/hidden-failed-delete/message') {
-          return { info: { structured: { title: 'Keep Failed Cleanup Hidden' } } };
-        }
-        if (method === 'DELETE' && path === '/session/hidden-failed-delete') {
+      const request = serveTitleFlow('Keep failed cleanup hidden', {
+        'POST /session': () => ({ id: 'hidden-failed-delete' }),
+        'GET /config': () => ({}),
+        'POST /session/hidden-failed-delete/message': () => ({
+          info: { structured: { title: 'Keep Failed Cleanup Hidden' } },
+        }),
+        'DELETE /session/hidden-failed-delete': () => {
           if (failure === 'rejected request') throw new Error('delete failed');
           return false;
-        }
-        if (method === 'PATCH' && path === '/session/session-1') {
-          return { id: 'session-1', title: 'Keep Failed Cleanup Hidden' };
-        }
-        throw new Error(`Unexpected request ${method} ${path}`);
+        },
+        'PATCH /session/session-1': () => ({
+          id: 'session-1',
+          title: 'Keep Failed Cleanup Hidden',
+        }),
       });
       const hiddenSessions = createHiddenSessions();
       const fallback = new SessionTitleFallback({ request }, hiddenSessions, () => true);
@@ -248,31 +230,17 @@ describe('SessionTitleFallback', () => {
 
   it('allows only the StructuredOutput synthetic tool in deny-all title sessions', async () => {
     let permissionRules: PermissionRule[] = [];
-    const request = vi.fn(async (method: string, path: string, body?: unknown) => {
-      if (method === 'GET' && path === '/session/session-1') {
-        return { id: 'session-1', title: 'New session' };
-      }
-      if (method === 'GET' && path === '/session/session-1/message?limit=20') {
-        return [
-          {
-            info: { role: 'user' },
-            parts: [{ type: 'text', text: 'Fix helper tool permissions' }],
-          },
-        ];
-      }
-      if (method === 'POST' && path === '/session') {
+    const request = serveTitleFlow('Fix helper tool permissions', {
+      'POST /session': (body) => {
         permissionRules = (body as { permission: PermissionRule[] }).permission;
         return { id: 'hidden-1' };
-      }
-      if (method === 'GET' && path === '/config') return {};
-      if (method === 'POST' && path === '/session/hidden-1/message') {
-        return { info: { structured: { title: 'Fix Helper Permissions' } } };
-      }
-      if (method === 'PATCH' && path === '/session/session-1') {
-        return { id: 'session-1', title: 'Fix Helper Permissions' };
-      }
-      if (method === 'DELETE' && path === '/session/hidden-1') return true;
-      throw new Error(`Unexpected request ${method} ${path}`);
+      },
+      'GET /config': () => ({}),
+      'POST /session/hidden-1/message': () => ({
+        info: { structured: { title: 'Fix Helper Permissions' } },
+      }),
+      'PATCH /session/session-1': () => ({ id: 'session-1', title: 'Fix Helper Permissions' }),
+      'DELETE /session/hidden-1': () => true,
     });
     const fallback = new SessionTitleFallback({ request }, createHiddenSessions(), () => true);
 
@@ -291,29 +259,20 @@ describe('SessionTitleFallback', () => {
 
   it('does not overwrite a session OpenCode renamed while the fallback was generating', async () => {
     let realSessionReads = 0;
-    const request = vi.fn(async (method: string, path: string) => {
-      if (method === 'GET' && path === '/session/session-1') {
+    const request = serveTitleFlow('Add dark mode', {
+      'GET /session/session-1': () => {
         realSessionReads += 1;
         return {
           id: 'session-1',
           title: realSessionReads === 1 ? 'New session' : 'OpenCode Title',
         };
-      }
-      if (method === 'GET' && path === '/session/session-1/message?limit=20') {
-        return [
-          {
-            info: { role: 'user' },
-            parts: [{ type: 'text', text: 'Add dark mode' }],
-          },
-        ];
-      }
-      if (method === 'POST' && path === '/session') return { id: 'hidden-1' };
-      if (method === 'GET' && path === '/config') return {};
-      if (method === 'POST' && path === '/session/hidden-1/message') {
-        return { info: { structured: { title: 'Add Dark Mode' } } };
-      }
-      if (method === 'DELETE' && path === '/session/hidden-1') return true;
-      throw new Error(`Unexpected request ${method} ${path}`);
+      },
+      'POST /session': () => ({ id: 'hidden-1' }),
+      'GET /config': () => ({}),
+      'POST /session/hidden-1/message': () => ({
+        info: { structured: { title: 'Add Dark Mode' } },
+      }),
+      'DELETE /session/hidden-1': () => true,
     });
 
     const fallback = new SessionTitleFallback({ request }, createHiddenSessions(), () => true);
@@ -323,53 +282,43 @@ describe('SessionTitleFallback', () => {
   });
 
   it('uses the current session model without reasoning when no small model is configured', async () => {
-    const request = vi.fn(async (method: string, path: string, body?: unknown) => {
-      if (method === 'GET' && path === '/session/session-1') {
-        return { id: 'session-1', title: 'New session' };
-      }
-      if (method === 'GET' && path === '/session/session-1/message?limit=20') {
-        return [
-          {
-            info: {
-              role: 'user',
-              model: { providerID: 'openai', modelID: 'gpt-5.6-sol', variant: 'high' },
-            },
-            parts: [{ type: 'text', text: 'Fix current model routing' }],
+    const request = serveTitleFlow('Fix current model routing', {
+      'GET /session/session-1/message?limit=20': () => [
+        {
+          info: {
+            role: 'user',
+            model: { providerID: 'openai', modelID: 'gpt-5.6-sol', variant: 'high' },
           },
-        ];
-      }
-      if (method === 'POST' && path === '/session') return { id: 'hidden-1' };
-      if (method === 'GET' && path === '/config') return {};
-      if (method === 'GET' && path === '/config/providers') {
-        return {
-          providers: [
-            {
-              id: 'openai',
-              models: {
-                'gpt-5.6-sol': {
-                  variants: {
-                    none: { reasoningEffort: 'none' },
-                    low: { reasoningEffort: 'low' },
-                    high: { reasoningEffort: 'high' },
-                  },
+          parts: [{ type: 'text', text: 'Fix current model routing' }],
+        },
+      ],
+      'POST /session': () => ({ id: 'hidden-1' }),
+      'GET /config': () => ({}),
+      'GET /config/providers': () => ({
+        providers: [
+          {
+            id: 'openai',
+            models: {
+              'gpt-5.6-sol': {
+                variants: {
+                  none: { reasoningEffort: 'none' },
+                  low: { reasoningEffort: 'low' },
+                  high: { reasoningEffort: 'high' },
                 },
               },
             },
-          ],
-        };
-      }
-      if (method === 'POST' && path === '/session/hidden-1/message') {
+          },
+        ],
+      }),
+      'POST /session/hidden-1/message': (body) => {
         expect(body).toMatchObject({
           model: { providerID: 'openai', modelID: 'gpt-5.6-sol' },
           variant: 'none',
         });
         return { info: { structured: { title: 'Fix Current Model Routing' } } };
-      }
-      if (method === 'PATCH' && path === '/session/session-1') {
-        return { id: 'session-1', title: 'Fix Current Model Routing' };
-      }
-      if (method === 'DELETE' && path === '/session/hidden-1') return true;
-      throw new Error(`Unexpected request ${method} ${path}`);
+      },
+      'PATCH /session/session-1': () => ({ id: 'session-1', title: 'Fix Current Model Routing' }),
+      'DELETE /session/hidden-1': () => true,
     });
 
     const fallback = new SessionTitleFallback({ request }, createHiddenSessions(), () => true);
@@ -424,34 +373,22 @@ describe('SessionTitleFallback', () => {
     try {
       const firstTitle = deferred<unknown>();
       let hiddenSessionCount = 0;
-      const request = vi.fn(async (method: string, path: string, body?: unknown) => {
-        if (method === 'GET' && path === '/session/session-1') {
-          return { id: 'session-1', title: 'New session' };
-        }
-        if (method === 'GET' && path === '/session/session-1/message?limit=20') {
-          return [
-            {
-              info: { role: 'user' },
-              parts: [{ type: 'text', text: 'Fix timeout races' }],
-            },
-          ];
-        }
-        if (method === 'POST' && path === '/session') {
+      const request = serveTitleFlow('Fix timeout races', {
+        'POST /session': () => {
           hiddenSessionCount += 1;
           return { id: `hidden-${hiddenSessionCount}` };
-        }
-        if (method === 'GET' && path === '/config') return {};
-        if (method === 'POST' && path === '/session/hidden-1/message') {
-          return firstTitle.promise;
-        }
-        if (method === 'POST' && path === '/session/hidden-2/message') {
-          return { info: { structured: { title: 'Retry Title' } } };
-        }
-        if (method === 'DELETE') return true;
-        if (method === 'PATCH' && path === '/session/session-1') {
-          return { id: 'session-1', title: (body as { title: string }).title };
-        }
-        throw new Error(`Unexpected request ${method} ${path}`);
+        },
+        'GET /config': () => ({}),
+        'POST /session/hidden-1/message': () => firstTitle.promise,
+        'POST /session/hidden-2/message': () => ({
+          info: { structured: { title: 'Retry Title' } },
+        }),
+        'DELETE /session/hidden-1': () => true,
+        'DELETE /session/hidden-2': () => true,
+        'PATCH /session/session-1': (body) => ({
+          id: 'session-1',
+          title: (body as { title: string }).title,
+        }),
       });
       const fallback = new SessionTitleFallback({ request }, createHiddenSessions(), () => true);
 
@@ -483,21 +420,9 @@ describe('SessionTitleFallback', () => {
     try {
       const hiddenSession = deferred<unknown>();
       const hiddenSessions = createHiddenSessions();
-      const request = vi.fn(async (method: string, path: string) => {
-        if (method === 'GET' && path === '/session/session-1') {
-          return { id: 'session-1', title: 'New session' };
-        }
-        if (method === 'GET' && path === '/session/session-1/message?limit=20') {
-          return [
-            {
-              info: { role: 'user' },
-              parts: [{ type: 'text', text: 'Clean up hidden sessions' }],
-            },
-          ];
-        }
-        if (method === 'POST' && path === '/session') return hiddenSession.promise;
-        if (method === 'DELETE' && path === '/session/hidden-late') return true;
-        throw new Error(`Unexpected request ${method} ${path}`);
+      const request = serveTitleFlow('Clean up hidden sessions', {
+        'POST /session': () => hiddenSession.promise,
+        'DELETE /session/hidden-late': () => true,
       });
       const fallback = new SessionTitleFallback({ request }, hiddenSessions, () => true);
 

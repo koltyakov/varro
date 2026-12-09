@@ -10,6 +10,9 @@ const provider: ProviderMetadata = {
   models: {},
 };
 
+const fetchStatus = (overrides: Partial<Parameters<typeof adapter.fetch>[0]> = {}) =>
+  adapter.fetch({ provider, authStore: {}, modelID: null, checkedAt: 1_000, ...overrides });
+
 describe('createOpenRouterAdapter', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn());
@@ -38,14 +41,12 @@ describe('createOpenRouterAdapter', () => {
   });
 
   it('returns unsupported without usable OpenRouter credentials', async () => {
-    const status = await adapter.fetch({
+    const status = await fetchStatus({
       provider: {
         ...provider,
         options: { apiKey: 'opencode-oauth-dummy-key' },
       },
-      authStore: {},
       modelID: 'openrouter/sonoma-sky-alpha',
-      checkedAt: 1_000,
     });
 
     expect(fetch).not.toHaveBeenCalled();
@@ -61,28 +62,22 @@ describe('createOpenRouterAdapter', () => {
 
   it('parses a bounded spend window from the auth key endpoint', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          data: {
-            label: 'Personal key',
-            usage: 17.5,
-            limit: 25,
-            limit_remaining: 7.5,
-            usage_daily: 1.25,
-            usage_weekly: 4.5,
-            usage_monthly: 17.5,
-            is_free_tier: true,
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        data: {
+          label: 'Personal key',
+          usage: 17.5,
+          limit: 25,
+          limit_remaining: 7.5,
+          usage_daily: 1.25,
+          usage_weekly: 4.5,
+          usage_monthly: 17.5,
+          is_free_tier: true,
+        },
+      })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { openrouter: { type: 'api', key: 'sk-or-v1-test' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -109,22 +104,17 @@ describe('createOpenRouterAdapter', () => {
 
   it('derives remaining spend when the endpoint omits limit_remaining', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          data: {
-            usage: 12.25,
-            limit: 20,
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        data: {
+          usage: 12.25,
+          limit: 20,
+        },
+      })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { openrouter: { type: 'api', key: 'sk-or-v1-test' } },
       modelID: 'qwen3-coder-30b',
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -150,23 +140,17 @@ describe('createOpenRouterAdapter', () => {
 
   it('derives precise remaining spend when limit_remaining is rounded', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          data: {
-            usage: 0.18,
-            limit: 1,
-            limit_remaining: 1,
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        data: {
+          usage: 0.18,
+          limit: 1,
+          limit_remaining: 1,
+        },
+      })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { openrouter: { type: 'api', key: 'sk-or-v1-test' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toMatchObject({ status: 'available' });
@@ -177,26 +161,22 @@ describe('createOpenRouterAdapter', () => {
 
   it('accepts oauth auth and camelCase spend fields', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          data: {
-            usage: '250',
-            limit: '1,000',
-            limitRemaining: '750',
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        data: {
+          usage: '250',
+          limit: '1,000',
+          limitRemaining: '750',
+        },
+      })
     );
 
-    const status = await adapter.fetch({
+    const status = await fetchStatus({
       provider: {
         ...provider,
         options: { apiKey: 'opencode-oauth-dummy-key' },
       },
       authStore: { openrouter: { type: 'oauth', access: 'oauth-openrouter-token' } },
       modelID: 'openrouter/quasar-beta',
-      checkedAt: 1_000,
     });
 
     expect(fetch).toHaveBeenCalledWith(
@@ -231,11 +211,8 @@ describe('createOpenRouterAdapter', () => {
   it('treats auth failures as unsupported', async () => {
     vi.mocked(fetch).mockResolvedValue(new Response('{}', { status: 401 }));
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { openrouter: { type: 'api', key: 'sk-or-v1-test' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -251,11 +228,8 @@ describe('createOpenRouterAdapter', () => {
   it('reports non-auth endpoint failures as errors', async () => {
     vi.mocked(fetch).mockResolvedValue(new Response('{}', { status: 429 }));
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { openrouter: { type: 'api', key: 'sk-or-v1-test' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -270,24 +244,18 @@ describe('createOpenRouterAdapter', () => {
 
   it('reports unsupported when OpenRouter does not expose a bounded spend limit', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          data: {
-            usage: 3.5,
-            limit: null,
-            limit_remaining: null,
-            is_free_tier: true,
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        data: {
+          usage: 3.5,
+          limit: null,
+          limit_remaining: null,
+          is_free_tier: true,
+        },
+      })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { openrouter: { type: 'api', key: 'sk-or-v1-test' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -308,11 +276,9 @@ describe('createOpenRouterAdapter', () => {
       })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { openrouter: { type: 'api', key: 'sk-or-v1-test' } },
       modelID: 'openrouter/sonoma-sky-alpha',
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({

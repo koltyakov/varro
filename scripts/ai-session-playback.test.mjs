@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import childProcess, { execFileSync } from 'node:child_process';
+import childProcess from 'node:child_process';
 import { once } from 'node:events';
 import fs, { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
@@ -8,6 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import {
   buildReplayTimeline,
@@ -49,12 +50,15 @@ test('historical reconstruction preserves part order when timestamps regress', (
   assert.deepEqual([...new Set(ids)], ['reasoning', 'text', 'tool']);
 });
 
-test('discovery isolates standard, playback, and raster modes', () => {
+test('discovery isolates standard, playback, and raster modes', async () => {
   const cwd = fileURLToPath(new URL('..', import.meta.url));
   const cli = fileURLToPath(new URL('../node_modules/@playwright/test/cli.js', import.meta.url));
-  for (const mode of ['', 'playback', 'raster']) {
-    const report = JSON.parse(
-      execFileSync(process.execPath, [cli, 'test', '--list', '--reporter=json'], {
+  const exec = promisify(childProcess.execFile);
+  const modes = ['', 'playback', 'raster'];
+  // Independent listings, so discover every mode concurrently.
+  const listings = await Promise.all(
+    modes.map((mode) =>
+      exec(process.execPath, [cli, 'test', '--list', '--reporter=json'], {
         cwd,
         encoding: 'utf8',
         timeout: 30_000,
@@ -66,7 +70,10 @@ test('discovery isolates standard, playback, and raster modes', () => {
           VARRO_PLAYBACK_FILE: path.join(cwd, 'nonexistent-playback-capture.json'),
         },
       })
-    );
+    )
+  );
+  for (const [index, mode] of modes.entries()) {
+    const report = JSON.parse(listings[index].stdout);
     const files = report.suites.map((suite) => suite.file);
     const servers = [report.config.webServer].flat();
     assert.equal(servers.length, 1);

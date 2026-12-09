@@ -10,6 +10,9 @@ import {
   type SchedulesServer,
 } from './schedules-service';
 
+// Polls every 5 ms instead of 50 ms; the 1 s timeout is unchanged.
+const waitFor = <T>(callback: () => T | Promise<T>) => vi.waitFor(callback, { interval: 5 });
+
 function automation(overrides: Record<string, unknown> = {}) {
   return {
     id: 'aut_1',
@@ -127,8 +130,8 @@ describe('SchedulesService', () => {
     expect(pending().at(-1)?.delay).toBe(SCHEDULES_CHAT_INTERVAL_MS);
 
     service.setPanelVisible(true);
-    await vi.waitFor(() => expect(server.request).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(pending().at(-1)?.delay).toBe(SCHEDULES_PANEL_INTERVAL_MS));
+    await waitFor(() => expect(server.request).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(pending().at(-1)?.delay).toBe(SCHEDULES_PANEL_INTERVAL_MS));
 
     server.request.mockResolvedValueOnce({ data: [automation({ running: true })] });
     await service.refresh();
@@ -151,7 +154,7 @@ describe('SchedulesService', () => {
 
     setChatVisible(true);
     fire();
-    await vi.waitFor(() => expect(server.request).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(server.request).toHaveBeenCalledTimes(2));
   });
 
   it('stops polling when the route is missing and probes again after a restart', async () => {
@@ -168,7 +171,7 @@ describe('SchedulesService', () => {
     expect(service.state).toMatchObject({ availability: 'unavailable', unsupported: true });
 
     emitStatus({ state: 'running', url: 'http://127.0.0.1:4096', apiVersion: 2 });
-    await vi.waitFor(() => expect(service.state.availability).toBe('available'));
+    await waitFor(() => expect(service.state.availability).toBe('available'));
     expect(service.state.unsupported).toBe(false);
   });
 
@@ -203,11 +206,11 @@ describe('SchedulesService', () => {
     let resolveStale: ((value: unknown) => void) | undefined;
     server.request.mockImplementationOnce(() => new Promise((resolve) => (resolveStale = resolve)));
     const stale = service.refresh();
-    await vi.waitFor(() => expect(resolveStale).toBeDefined());
+    await waitFor(() => expect(resolveStale).toBeDefined());
 
     server.request.mockResolvedValueOnce({ data: [automation({ id: 'aut_new' })] });
     emitStatus({ state: 'running', url: 'http://127.0.0.1:4096', apiVersion: 2 });
-    await vi.waitFor(() => expect(service.state.schedules[0]?.id).toBe('aut_new'));
+    await waitFor(() => expect(service.state.schedules[0]?.id).toBe('aut_new'));
 
     resolveStale?.({ data: [automation({ id: 'aut_old' })] });
     await stale;
@@ -233,7 +236,7 @@ describe('SchedulesService', () => {
       expect.objectContaining({ unscoped: true })
     );
     expect(service.state.schedules[0]?.status).toBe('paused');
-    await vi.waitFor(() => expect(server.request).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(server.request).toHaveBeenCalledTimes(3));
     resolveRefresh?.({ data: [automation({ status: 'paused' })] });
   });
 
@@ -257,12 +260,20 @@ describe('SchedulesService', () => {
     const { service, server } = setup();
     await service.refresh();
     server.request.mockRejectedValueOnce(new Error('404 Not Found'));
+    // Controlled time lets a later re-enable of Run Now show before the final check. The
+    // service's own polling uses the injected timers, not these.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await expect(service.control('aut_1', 'run')).rejects.toThrow('2.4.5');
 
-    await expect(service.control('aut_1', 'run')).rejects.toThrow('2.4.5');
-
-    expect(service.state.runNow).toBe(false);
-    await vi.waitFor(() => expect(server.request).toHaveBeenCalledTimes(3));
-    await vi.waitFor(() => expect(service.state.loading).toBe(false));
+      expect(service.state.runNow).toBe(false);
+      // Under fake timers each poll also advances the fake clock.
+      await waitFor(() => expect(server.request).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(service.state.loading).toBe(false));
+      await vi.advanceTimersByTimeAsync(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(service.state.runNow).toBe(false);
   });
 
@@ -299,7 +310,7 @@ describe('SchedulesService', () => {
       expect.objectContaining({ unscoped: true })
     );
     expect(service.state.schedules.map((item) => item.id)).toEqual(['aut_1']);
-    await vi.waitFor(() => expect(server.request).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(server.request).toHaveBeenCalledTimes(3));
     resolveRefresh?.({ data: [automation()] });
   });
 
@@ -312,7 +323,7 @@ describe('SchedulesService', () => {
     await service.delete('aut_1');
     expect(service.state.schedules).toHaveLength(0);
 
-    await vi.waitFor(() => expect(service.state.schedules).toHaveLength(1));
+    await waitFor(() => expect(service.state.schedules).toHaveLength(1));
     server.request.mockRejectedValueOnce(new Error('403 Automations are disabled'));
     await expect(service.delete('aut_1')).rejects.toThrow('Automations are disabled');
   });

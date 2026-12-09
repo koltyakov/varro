@@ -50,6 +50,27 @@ function renderAndFlush(code: () => JSX.Element) {
   flushSolid();
 }
 
+function repoFolders() {
+  return [
+    { name: 'Repo A', path: '/repo-a' },
+    { name: 'Repo B', path: '/repo-b' },
+  ];
+}
+
+function rect(left: number, top: number, width: number, height: number): DOMRect {
+  return {
+    x: left,
+    y: top,
+    top,
+    left,
+    right: left + width,
+    bottom: top + height,
+    width,
+    height,
+    toJSON: () => ({}),
+  };
+}
+
 function flushMicrotasks() {
   return Promise.resolve().then(() => Promise.resolve());
 }
@@ -160,10 +181,7 @@ describe('ToolbarPickers', () => {
   it('announces the selected workspace and marks its option as current', () => {
     renderAndFlush(() => (
       <WorkspacePicker
-        folders={[
-          { name: 'Repo A', path: '/repo-a' },
-          { name: 'Repo B', path: '/repo-b' },
-        ]}
+        folders={repoFolders()}
         selectedPath="/repo-b"
         showPicker={true}
         onToggle={vi.fn()}
@@ -182,10 +200,7 @@ describe('ToolbarPickers', () => {
   it('gives the all-folders option a secondary folder count', () => {
     renderAndFlush(() => (
       <WorkspacePicker
-        folders={[
-          { name: 'Repo A', path: '/repo-a' },
-          { name: 'Repo B', path: '/repo-b' },
-        ]}
+        folders={repoFolders()}
         selectedPath={null}
         showPicker={true}
         allLabel="All folders"
@@ -207,10 +222,7 @@ describe('ToolbarPickers', () => {
     const [selectedPath, setSelectedPath] = createSignal<string | null>(null);
     renderAndFlush(() => (
       <WorkspacePicker
-        folders={[
-          { name: 'Repo A', path: '/repo-a' },
-          { name: 'Repo B', path: '/repo-b' },
-        ]}
+        folders={repoFolders()}
         selectedPath={selectedPath()}
         showPicker={false}
         allLabel="Workspace"
@@ -336,26 +348,15 @@ describe('ToolbarPickers', () => {
 
   it('aligns the workspace popup and resizes it to the available boundary width', async () => {
     const boundary = document.createElement('div');
-    const boundaryRect = vi.spyOn(boundary, 'getBoundingClientRect').mockReturnValue({
-      x: 24,
-      y: 0,
-      top: 0,
-      left: 24,
-      right: 320,
-      bottom: 100,
-      width: 296,
-      height: 100,
-      toJSON: () => ({}),
-    });
+    const boundaryRect = vi
+      .spyOn(boundary, 'getBoundingClientRect')
+      .mockReturnValue(rect(24, 0, 296, 100));
 
     renderAndFlush(() => (
       <WorkspacePicker
         boundaryRef={boundary}
         alignTo="left"
-        folders={[
-          { name: 'Repo A', path: '/repo-a' },
-          { name: 'Repo B', path: '/repo-b' },
-        ]}
+        folders={repoFolders()}
         selectedPath="/repo-a"
         showPicker={true}
         onToggle={vi.fn()}
@@ -369,17 +370,7 @@ describe('ToolbarPickers', () => {
     expect(popup?.style.left).toBe('24px');
     expect(popup?.style.width).toBe('296px');
 
-    boundaryRect.mockReturnValue({
-      x: 24,
-      y: 0,
-      top: 0,
-      left: 24,
-      right: 204,
-      bottom: 100,
-      width: 180,
-      height: 100,
-      toJSON: () => ({}),
-    });
+    boundaryRect.mockReturnValue(rect(24, 0, 180, 100));
     window.dispatchEvent(new Event('resize'));
     flushSolid();
     await flushMicrotasks();
@@ -1474,28 +1465,8 @@ describe('ToolbarPickers', () => {
     const wrapper = container?.querySelector('.toolbar-picker')
       ?.parentElement as HTMLDivElement | null;
 
-    vi.spyOn(boundary, 'getBoundingClientRect').mockReturnValue({
-      x: 0,
-      y: 0,
-      top: 0,
-      left: 0,
-      right: 200,
-      bottom: 24,
-      width: 200,
-      height: 24,
-      toJSON: () => ({}),
-    });
-    vi.spyOn(wrapper!, 'getBoundingClientRect').mockReturnValue({
-      x: 140,
-      y: 0,
-      top: 0,
-      left: 140,
-      right: 200,
-      bottom: 24,
-      width: 60,
-      height: 24,
-      toJSON: () => ({}),
-    });
+    vi.spyOn(boundary, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 200, 24));
+    vi.spyOn(wrapper!, 'getBoundingClientRect').mockReturnValue(rect(140, 0, 60, 24));
 
     setShowPicker(true);
     flushSolid();

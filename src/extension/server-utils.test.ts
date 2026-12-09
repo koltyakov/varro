@@ -43,10 +43,31 @@ describe('server utils', () => {
       eventStream: 'degraded',
     });
 
+    // A running update without stream state keeps the previous one, or assumes degraded.
     expect(
       normalizeRunningStatus(
         { state: 'running', url: 'http://127.0.0.1:4096' },
         { state: 'running', url: 'http://127.0.0.1:4096', eventStream: 'degraded' }
+      )
+    ).toEqual({
+      state: 'running',
+      url: 'http://127.0.0.1:4096',
+      eventStream: 'degraded',
+    });
+    expect(
+      normalizeRunningStatus(
+        { state: 'running', url: 'http://127.0.0.1:4096' },
+        { state: 'running', url: 'http://127.0.0.1:4096', eventStream: 'healthy' }
+      )
+    ).toEqual({
+      state: 'running',
+      url: 'http://127.0.0.1:4096',
+      eventStream: 'healthy',
+    });
+    expect(
+      normalizeRunningStatus(
+        { state: 'running', url: 'http://127.0.0.1:4096' },
+        { state: 'running', url: 'http://127.0.0.1:4096' }
       )
     ).toEqual({
       state: 'running',
@@ -84,8 +105,16 @@ describe('server utils', () => {
     expect(getString(1)).toBeUndefined();
   });
 
-  it('waits for process exit or timeout and merges abort signals', async () => {
+  it('waits for process exit or timeout, and does not wait for a process that already exited', async () => {
     vi.useFakeTimers();
+
+    const exited = new EventEmitter() as MutableTestProcess;
+    exited.exitCode = 0;
+    exited.signalCode = null;
+    const alreadyExited = waitForProcessExit(exited, 1000);
+    // No exit event will come, so a pending timer would mean waiting out the whole timeout.
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(alreadyExited).resolves.toBe(true);
 
     const proc = new EventEmitter() as MutableTestProcess;
     proc.exitCode = null;

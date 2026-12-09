@@ -47,6 +47,27 @@ import {
   waitForTargetDisappearance,
 } from './ai-fuzzy-live.mjs';
 
+/**
+ * Runs `operation` under fake setTimeout and Date, advancing the clock 1 ms per macrotask.
+ * The controller's fixed settle sleeps and polling deadlines then take no real time, while
+ * every sleep, poll, and deadline still runs in its original order.
+ */
+async function withFakeClock(t, operation) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  try {
+    const result = operation();
+    const settled = result.then(
+      () => true,
+      () => true
+    );
+    const nextMacrotask = () => new Promise((resolve) => setImmediate(() => resolve(false)));
+    while (!(await Promise.race([settled, nextMacrotask()]))) t.mock.timers.tick(1);
+    return await result;
+  } finally {
+    t.mock.timers.reset();
+  }
+}
+
 const ready = {
   virtualized: true,
   busy: true,
@@ -610,7 +631,7 @@ test('held scrollbar actions require pointer ownership, boundary arrival, and pa
   );
 });
 
-test('held native scrollbar input releases the button even if an intermediate move fails', async () => {
+test('held native scrollbar input releases the button even if an intermediate move fails', async (t) => {
   const controller = Object.create(CdpController.prototype);
   controller.evaluate = async () => ({ x: 490, start: 20, end: 400 });
   const calls = [];
@@ -618,11 +639,14 @@ test('held native scrollbar input releases the button even if an intermediate mo
     calls.push(params.type);
     if (params.type === 'mouseMoved') throw new Error('lost target');
   };
-  await assert.rejects(controller.dragTranscriptScrollbar(1), /lost target/);
+  await assert.rejects(
+    withFakeClock(t, () => controller.dragTranscriptScrollbar(1)),
+    /lost target/
+  );
   assert.deepEqual(calls, ['mousePressed', 'mouseMoved', 'mouseReleased']);
 });
 
-test('native thumb targeting re-grabs once only after observed range growth with painted content', async () => {
+test('native thumb targeting re-grabs once only after observed range growth with painted content', async (t) => {
   const controller = Object.create(CdpController.prototype);
   controller.evaluate = async (expression) =>
     expression.includes('hasAttribute') ? true : { x: 490, start: 20, end: 1, range: 1000 };
@@ -638,13 +662,13 @@ test('native thumb targeting re-grabs once only after observed range growth with
       visibleRows: [{ messageId: 'visible', top: 0 }],
     },
   });
-  const result = await controller.dragTranscriptScrollbar(0);
+  const result = await withFakeClock(t, () => controller.dragTranscriptScrollbar(0));
   assert.equal(result.attempts.length, 2);
   assert.equal(result.attempts[1].reached, true);
   assert.equal(releases, 2);
 });
 
-test('native fractional grabs use distinct thumb endpoints and verify fractional arrival', async () => {
+test('native fractional grabs use distinct thumb endpoints and verify fractional arrival', async (t) => {
   const endpoints = [];
   for (const fraction of [0.25, 0.75, 0.5]) {
     const controller = Object.create(CdpController.prototype);
@@ -663,7 +687,9 @@ test('native fractional grabs use distinct thumb endpoints and verify fractional
         document: { querySelector: () => list },
         innerHeight: 1100,
       });
+    const firstAt = {};
     controller.call = async (_method, params) => {
+      firstAt[params.type] ??= Date.now();
       if (params.type === 'mouseReleased') endpoints.push(params.y);
     };
     controller.captureActionState = async () => ({
@@ -674,11 +700,13 @@ test('native fractional grabs use distinct thumb endpoints and verify fractional
         visibleRows: [{ messageId: 'visible', top: 0 }],
       },
     });
-    const result = await controller.dragTranscriptScrollbar(fraction);
+    const result = await withFakeClock(t, () => controller.dragTranscriptScrollbar(fraction));
     assert.equal(result.dispatched, true);
     assert.equal(result.held, true);
     assert.equal(result.attempts.length, 1);
     assert.equal(result.attempts[0].reached, true);
+    // The pressed thumb is held before it moves, so native pointer ownership can begin.
+    assert.ok(firstAt.mouseMoved - firstAt.mousePressed >= 400);
   }
   assert.deepEqual(endpoints, [340, 660, 500]);
 });
@@ -692,7 +720,7 @@ test('invalid scrollbar fractions never dispatch native input', async () => {
     await assert.rejects(controller.dragTranscriptScrollbar(fraction), /fraction/);
 });
 
-test('fractional arrival allows only native pointer quantization, not a wrong destination', async () => {
+test('fractional arrival allows only native pointer quantization, not a wrong destination', async (t) => {
   for (const [offset, expected] of [
     [12, true],
     [60, false],
@@ -711,14 +739,14 @@ test('fractional arrival allows only native pointer quantization, not a wrong de
         visibleRows: [{ messageId: 'visible', top: 0 }],
       },
     });
-    const result = await controller.dragTranscriptScrollbar(0.25);
+    const result = await withFakeClock(t, () => controller.dragTranscriptScrollbar(0.25));
     assert.equal(result.attempts[0].targetTolerance, 51.5);
     assert.equal(result.attempts[0].reached, expected);
     assert.equal(result.attempts.length, 1);
   }
 });
 
-test('fractional targeting checks the held destination when release shrinks the range', async () => {
+test('fractional targeting checks the held destination when release shrinks the range', async (t) => {
   const controller = Object.create(CdpController.prototype);
   const range = 30269;
   const top = 7555;
@@ -736,13 +764,13 @@ test('fractional targeting checks the held destination when release shrinks the 
         visibleRows: [{}],
       },
     });
-    const result = await controller.dragTranscriptScrollbar(0.25);
+    const result = await withFakeClock(t, () => controller.dragTranscriptScrollbar(0.25));
     assert.equal(result.attempts.length, 1);
     assert.equal(result.attempts[0].reached, drift === 0);
   }
 });
 
-test('fractional native targeting calibrates the held drag and preserves failed observations', async () => {
+test('fractional native targeting calibrates the held drag and preserves failed observations', async (t) => {
   for (const failure of [null, 'blank', 'ownership']) {
     const controller = Object.create(CdpController.prototype);
     const range = 29824;
@@ -770,7 +798,7 @@ test('fractional native targeting calibrates the held drag and preserves failed 
         visibleRows: [{}],
       },
     });
-    const result = await controller.dragTranscriptScrollbar(0.25);
+    const result = await withFakeClock(t, () => controller.dragTranscriptScrollbar(0.25));
     const [attempt] = result.attempts;
     assert.equal(result.attempts.length, 1);
     assert.equal(attempt.held, failure !== 'ownership');
@@ -860,57 +888,65 @@ test('keeps the latest live-gate sample and the best busy sample separately', as
   assert.equal(gate.observations.length, 2);
 });
 
-test('prepares the sticky gate even without a nested activity scroller', async () => {
+test('prepares the sticky gate even without a nested activity scroller', async (t) => {
   let wheelCount = 0;
-  const gate = await waitForLiveGate({
-    client: { isBusy: async () => true },
-    cdp: {
-      snapshot: async () => ({
-        ...ready,
-        nestedActivityScroller: null,
-        stickyMessageId: wheelCount >= 2 ? 'message-1' : null,
-      }),
-      click: async (selector) => {
-        assert.equal(selector, '.assistant-activity-summary[aria-expanded="false"]');
-        return true;
+  const gate = await withFakeClock(t, () =>
+    waitForLiveGate({
+      client: { isBusy: async () => true },
+      cdp: {
+        snapshot: async () => ({
+          ...ready,
+          nestedActivityScroller: null,
+          stickyMessageId: wheelCount >= 2 ? 'message-1' : null,
+        }),
+        click: async (selector) => {
+          assert.equal(selector, '.assistant-activity-summary[aria-expanded="false"]');
+          return true;
+        },
+        key: async (selector, key) => {
+          assert.equal(selector, '.interactive-list');
+          assert.equal(key, 'End');
+          wheelCount += 1;
+          return true;
+        },
       },
-      key: async (selector, key) => {
-        assert.equal(selector, '.interactive-list');
-        assert.equal(key, 'End');
-        wheelCount += 1;
-        return true;
-      },
-    },
-    sessionId: 'session',
-    scenario: 'AI-07',
-    timeoutMs: 1_000,
-    pollIntervalMs: 0,
-  });
+      sessionId: 'session',
+      scenario: 'AI-07',
+      timeoutMs: 1_000,
+      // A zero poll never yields to the fake clock once preparation stops; 1 ms lets a
+      // regressed attempt bound reach the deadline. The zero-poll path keeps its own real-clock test.
+      pollIntervalMs: 1,
+    })
+  );
 
   assert.equal(wheelCount, 2);
   assert.deepEqual(gate.missing, []);
 });
 
-test('bounds native sticky preparation while the marked prompt is not sticky', async () => {
+test('bounds native sticky preparation while the marked prompt is not sticky', async (t) => {
   let wheelCount = 0;
-  const gate = await waitForLiveGate({
-    client: { isBusy: async () => true },
-    cdp: {
-      snapshot: async () => ({
-        ...ready,
-        stickyMessageId: wheelCount >= 5 ? 'message-1' : null,
-      }),
-      click: async () => false,
-      key: async () => {
-        wheelCount += 1;
-        return true;
+  const gate = await withFakeClock(t, () =>
+    waitForLiveGate({
+      client: { isBusy: async () => true },
+      cdp: {
+        snapshot: async () => ({
+          ...ready,
+          stickyMessageId: wheelCount >= 5 ? 'message-1' : null,
+        }),
+        click: async () => false,
+        key: async () => {
+          wheelCount += 1;
+          return true;
+        },
       },
-    },
-    sessionId: 'session',
-    scenario: 'AI-08',
-    timeoutMs: 1_000,
-    pollIntervalMs: 0,
-  });
+      sessionId: 'session',
+      scenario: 'AI-08',
+      timeoutMs: 1_000,
+      // A zero poll never yields to the fake clock once preparation stops; 1 ms lets a
+      // regressed attempt bound reach the deadline. The zero-poll path keeps its own real-clock test.
+      pollIntervalMs: 1,
+    })
+  );
 
   assert.equal(wheelCount, 5);
   assert.deepEqual(gate.missing, []);
@@ -1079,7 +1115,7 @@ test('distinguishes canonical prompt admission from queued and unobserved input'
   assert.equal(classifyPromptDisposition([], [], marker).status, 'unobserved');
 });
 
-test('dispatches editable-control keys to the composer during AI-08', async () => {
+test('dispatches editable-control keys to the composer during AI-08', async (t) => {
   const keyCalls = [];
   const cdp = {
     key: async (selector, key) => {
@@ -1092,15 +1128,17 @@ test('dispatches editable-control keys to the composer during AI-08', async () =
     }),
   };
 
-  const results = await executeActionPlan(
-    cdp,
-    [
-      { step: 1, action: 'PageDown in composer' },
-      { step: 2, action: 'Space in composer' },
-      { step: 3, action: 'Shift+Space in composer' },
-    ],
-    'session',
-    0
+  const results = await withFakeClock(t, () =>
+    executeActionPlan(
+      cdp,
+      [
+        { step: 1, action: 'PageDown in composer' },
+        { step: 2, action: 'Space in composer' },
+        { step: 3, action: 'Shift+Space in composer' },
+      ],
+      'session',
+      0
+    )
   );
 
   assert.deepEqual(keyCalls, [
@@ -1114,7 +1152,7 @@ test('dispatches editable-control keys to the composer during AI-08', async () =
   );
 });
 
-test('dispatches both native scrollbar destinations through the AI-08 executor', async () => {
+test('dispatches both native scrollbar destinations through the AI-08 executor', async (t) => {
   const destinations = [];
   let fraction = 0;
   const cdp = {
@@ -1132,14 +1170,16 @@ test('dispatches both native scrollbar destinations through the AI-08 executor',
       },
     }),
   };
-  const results = await executeActionPlan(
-    cdp,
-    [
-      { step: 1, action: 'held scrollbar to top' },
-      { step: 2, action: 'held scrollbar to bottom' },
-    ],
-    'session',
-    0
+  const results = await withFakeClock(t, () =>
+    executeActionPlan(
+      cdp,
+      [
+        { step: 1, action: 'held scrollbar to top' },
+        { step: 2, action: 'held scrollbar to bottom' },
+      ],
+      'session',
+      0
+    )
   );
   assert.deepEqual(destinations, [0, 1]);
   assert.equal(
@@ -1148,12 +1188,14 @@ test('dispatches both native scrollbar destinations through the AI-08 executor',
   );
 });
 
-test('judges a held drag to bottom after release reveals output clipped during the hold', async () => {
+test('judges a held drag to bottom after release reveals output clipped during the hold', async (t) => {
   const run = async (gaps) => {
     const remaining = [...gaps];
+    const captures = [];
     const cdp = {
       dragTranscriptScrollbar: async () => ({ dispatched: true, held: true }),
       captureActionState: async () => {
+        captures.push(Date.now());
         const gap = remaining.length > 1 ? remaining.shift() : remaining[0];
         return {
           transcript: {
@@ -1165,19 +1207,21 @@ test('judges a held drag to bottom after release reveals output clipped during t
         };
       },
     };
-    const [result] = await executeActionPlan(
-      cdp,
-      [{ step: 19, action: 'held scrollbar to bottom' }],
-      'session',
-      0,
-      { isActive: async () => true }
+    const [result] = await withFakeClock(t, () =>
+      executeActionPlan(cdp, [{ step: 19, action: 'held scrollbar to bottom' }], 'session', 0, {
+        isActive: async () => true,
+      })
     );
-    return result;
+    return { result, captures };
   };
   // The stream grew 112 px under the held thumb; follow then eases to the new bottom.
-  assert.equal((await run([112, 80, 40, 20])).executed, true);
-  // A transcript that stays detached after release is still unverified.
-  assert.equal((await run([112])).executed, false);
+  assert.equal((await run([112, 80, 40, 20])).result.executed, true);
+  // A transcript that stays detached after release is still unverified, and only after the
+  // 2 s arrival window, polled every 34 ms, has run out.
+  const detached = await run([112]);
+  assert.equal(detached.result.executed, false);
+  const arrivalWindow = detached.captures.at(-1) - detached.captures[0];
+  assert.ok(arrivalWindow >= 2_000 && arrivalWindow < 2_034 + 34, `waited ${arrivalWindow} ms`);
 });
 
 test('stops the AI-08 action plan when the model stream settles', async () => {
@@ -1200,7 +1244,7 @@ test('stops the AI-08 action plan when the model stream settles', async () => {
   ]);
 });
 
-test('verifies a bottom-pinned jump against its detached starting point', async () => {
+test('verifies a bottom-pinned jump against its detached starting point', async (t) => {
   const calls = [];
   let top = 1000;
   const cdp = {
@@ -1229,11 +1273,8 @@ test('verifies a bottom-pinned jump against its detached starting point', async 
     }),
   };
 
-  const results = await executeActionPlan(
-    cdp,
-    [{ step: 14, action: 'click sticky or jump to latest' }],
-    'session',
-    0
+  const results = await withFakeClock(t, () =>
+    executeActionPlan(cdp, [{ step: 14, action: 'click sticky or jump to latest' }], 'session', 0)
   );
 
   assert.deepEqual(calls, [
@@ -1332,7 +1373,7 @@ test('allows bounded follow lag only for a verified active-stream jump', () => {
   );
 });
 
-test('waits for the expanded diff to mount before closing it', async () => {
+test('waits for the expanded diff to mount before closing it', async (t) => {
   let overlayAttempts = 0;
   let captures = 0;
   const cdp = {
@@ -1351,18 +1392,15 @@ test('waits for the expanded diff to mount before closing it', async () => {
     },
   };
 
-  const results = await executeActionPlan(
-    cdp,
-    [{ step: 13, action: 'focus and close diff' }],
-    'session',
-    0
+  const results = await withFakeClock(t, () =>
+    executeActionPlan(cdp, [{ step: 13, action: 'focus and close diff' }], 'session', 0)
   );
 
   assert.equal(overlayAttempts, 3);
   assert.equal(results[0].executed, true);
 });
 
-test('retries diff expansion against fresh active-stream geometry', async () => {
+test('retries diff expansion against fresh active-stream geometry', async (t) => {
   let clicks = 0;
   let captures = 0;
   const cdp = {
@@ -1376,11 +1414,8 @@ test('retries diff expansion against fresh active-stream geometry', async () => 
     },
   };
 
-  const results = await executeActionPlan(
-    cdp,
-    [{ step: 12, action: 'open file card and diff' }],
-    'session',
-    0
+  const results = await withFakeClock(t, () =>
+    executeActionPlan(cdp, [{ step: 12, action: 'open file card and diff' }], 'session', 0)
   );
 
   assert.equal(clicks, 2);
@@ -2178,58 +2213,72 @@ test('uses the current editor action label', async () => {
   assert.equal(clickedText, 'Open in Editor');
 });
 
-test('returns the sidebar from a managed child before using the session picker fallback', async () => {
+test('returns the sidebar from a managed child before using the session picker fallback', async (t) => {
   const root = { routeSessionId: 'root', title: 'Root' };
   let active = { routeSessionId: 'child', title: 'Child' };
   let escaped = false;
-  const restored = await restoreSidebarSessionFromPicker(
-    {
-      snapshot: async () => active,
-      clickText: async (text) => {
-        assert.equal(text, 'Return to parent');
-        active = root;
-        return true;
+  const restored = await withFakeClock(t, () =>
+    restoreSidebarSessionFromPicker(
+      {
+        snapshot: async () => active,
+        clickText: async (text) => {
+          assert.equal(text, 'Return to parent');
+          active = root;
+          return true;
+        },
+        click: async () => false,
+        key: async () => {
+          escaped = true;
+          return true;
+        },
       },
-      click: async () => false,
-      key: async () => {
-        escaped = true;
-        return true;
-      },
-    },
-    'root',
-    'Root'
+      'root',
+      'Root'
+    )
   );
 
   assert.equal(restored, true);
   assert.equal(escaped, false);
 });
 
-test('restores the exact sidebar session when Escape returns to an unrelated route', async () => {
+test('restores the exact sidebar session when Escape returns to an unrelated route', async (t) => {
   const root = { routeSessionId: 'root', title: 'Root' };
   let active = { routeSessionId: 'unrelated', title: 'Unrelated' };
   const actions = [];
-  const restored = await restoreSidebarSessionFromPicker(
-    {
-      snapshot: async () => active,
-      clickText: async () => false,
-      click: async (selector) => {
-        actions.push(selector);
-        return selector === '[aria-label="Back to sessions"]';
+  const at = {};
+  const restored = await withFakeClock(t, () =>
+    restoreSidebarSessionFromPicker(
+      {
+        snapshot: async () => active,
+        clickText: async () => false,
+        click: async (selector) => {
+          actions.push(selector);
+          at[selector] = Date.now();
+          return selector === '[aria-label="Back to sessions"]';
+        },
+        key: async () => {
+          at.escape = Date.now();
+          return true;
+        },
+        clickSession: async (sessionId) => {
+          actions.push(sessionId);
+          assert.equal(sessionId, 'root');
+          active = root;
+          return true;
+        },
       },
-      key: async () => true,
-      clickSession: async (sessionId) => {
-        actions.push(sessionId);
-        assert.equal(sessionId, 'root');
-        active = root;
-        return true;
-      },
-    },
-    'root',
-    'Root'
+      'root',
+      'Root'
+    )
   );
 
   assert.equal(restored, true);
   assert.deepEqual(actions.slice(-2), ['[aria-label="Back to sessions"]', 'root']);
+  // Escape follows the failed parent return after a settle, and the picker fallback starts only
+  // once Escape's 5 s window, polled every 250 ms, has run out.
+  assert.ok(at.escape - at['[aria-label^="Back to parent session"]'] >= 250);
+  const escapeWindow = at['[aria-label="Back to sessions"]'] - at.escape;
+  assert.ok(escapeWindow >= 5_000 && escapeWindow <= 5_250, `waited ${escapeWindow} ms`);
 });
 
 test('retains a failed live run when recording its replay', () => {
@@ -2255,34 +2304,36 @@ test('retains a failed live run when recording its replay', () => {
   assert.deepEqual(manifest.livePreparation['AI-08'].runs[0], failedRun);
 });
 
-test('scopes AI-08 disclosure actions to current-turn message identities', async () => {
+test('scopes AI-08 disclosure actions to current-turn message identities', async (t) => {
   const scope = { messageIds: ['assistant-current'], partIds: ['part-current'] };
   const clicks = [];
   let capture = 0;
-  const results = await executeActionPlan(
-    {
-      captureActionState: async (receivedScope) => {
-        assert.deepEqual(receivedScope, scope);
-        capture += 1;
-        return {
-          disclosures: [
-            {
-              messageId: 'assistant-current',
-              key: 'group-current',
-              expanded: capture > 1,
-            },
-          ],
-        };
+  const results = await withFakeClock(t, () =>
+    executeActionPlan(
+      {
+        captureActionState: async (receivedScope) => {
+          assert.deepEqual(receivedScope, scope);
+          capture += 1;
+          return {
+            disclosures: [
+              {
+                messageId: 'assistant-current',
+                key: 'group-current',
+                expanded: capture > 1,
+              },
+            ],
+          };
+        },
+        click: async (selector, receivedScope) => {
+          clicks.push([selector, receivedScope]);
+          return true;
+        },
       },
-      click: async (selector, receivedScope) => {
-        clicks.push([selector, receivedScope]);
-        return true;
-      },
-    },
-    [{ step: 9, action: 'expand disclosure' }],
-    'session',
-    0,
-    { scope }
+      [{ step: 9, action: 'expand disclosure' }],
+      'session',
+      0,
+      { scope }
+    )
   );
 
   assert.deepEqual(clicks, [
@@ -2291,30 +2342,32 @@ test('scopes AI-08 disclosure actions to current-turn message identities', async
   assert.equal(results[0].executed, true);
 });
 
-test('targets a visible current-turn disclosure before a hidden retained disclosure', async () => {
+test('targets a visible current-turn disclosure before a hidden retained disclosure', async (t) => {
   let expanded = false;
   const clicks = [];
   const scope = { messageIds: ['current'] };
-  const results = await executeActionPlan(
-    {
-      captureActionState: async () => ({
-        disclosures: [
-          { messageId: 'current', key: 'hidden', expanded: false, visible: false },
-          { messageId: 'current', key: 'visible', expanded, visible: true },
-        ],
-      }),
-      click: async (selector, receivedScope) => {
-        assert.deepEqual(receivedScope, scope);
-        clicks.push(selector);
-        if (!selector.includes('="visible"')) return false;
-        expanded = true;
-        return true;
+  const results = await withFakeClock(t, () =>
+    executeActionPlan(
+      {
+        captureActionState: async () => ({
+          disclosures: [
+            { messageId: 'current', key: 'hidden', expanded: false, visible: false },
+            { messageId: 'current', key: 'visible', expanded, visible: true },
+          ],
+        }),
+        click: async (selector, receivedScope) => {
+          assert.deepEqual(receivedScope, scope);
+          clicks.push(selector);
+          if (!selector.includes('="visible"')) return false;
+          expanded = true;
+          return true;
+        },
       },
-    },
-    [{ step: 9, action: 'expand disclosure' }],
-    'session',
-    0,
-    { scope }
+      [{ step: 9, action: 'expand disclosure' }],
+      'session',
+      0,
+      { scope }
+    )
   );
   assert.equal(results[0].executed, true);
   assert.equal(clicks.length, 1);

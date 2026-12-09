@@ -1,16 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import { isEditorContext, parseExtensionMessage } from './extension-message';
 
+/**
+ * Asserts that the parser accepts the message unchanged. The expected value is cloned first, so a
+ * parser that mutates its input cannot rewrite the expectation.
+ */
+function expectAccepted<Message>(message: Message) {
+  const expected = structuredClone(message);
+  expect(parseExtensionMessage(message)).toEqual(expected);
+}
+
+function expectRejected<Message>(message: Message) {
+  expect(parseExtensionMessage(message)).toBeNull();
+}
+
 describe('parseExtensionMessage', () => {
   it('validates authoritative pinned-session snapshots', () => {
     for (const sessionIds of [[], ['session-1', 'session-2']]) {
       const message = { type: 'pinned-sessions/sync', payload: { sessionIds } };
-      expect(parseExtensionMessage(message)).toEqual(message);
+      expectAccepted(message);
     }
     for (const sessionIds of [null, 'session-1', [1], [''], ['session-1', null]]) {
-      expect(
-        parseExtensionMessage({ type: 'pinned-sessions/sync', payload: { sessionIds } })
-      ).toBeNull();
+      expectRejected({ type: 'pinned-sessions/sync', payload: { sessionIds } });
     }
   });
   it('validates dictation results and provider names', () => {
@@ -18,14 +29,12 @@ describe('parseExtensionMessage', () => {
       type: 'dictation/result',
       payload: { requestId: '1', available: true, running: true, state: 'idle' },
     };
-    expect(parseExtensionMessage(message)).toEqual(message);
+    expectAccepted(message);
     for (const provider of ['handy', 'hex']) {
       const withProvider = { ...message, payload: { ...message.payload, provider } };
-      expect(parseExtensionMessage(withProvider)).toEqual(withProvider);
+      expectAccepted(withProvider);
     }
-    expect(
-      parseExtensionMessage({ ...message, payload: { ...message.payload, error: 'Start Handy' } })
-    ).toEqual({ ...message, payload: { ...message.payload, error: 'Start Handy' } });
+    expectAccepted({ ...message, payload: { ...message.payload, error: 'Start Handy' } });
     for (const payload of [
       {},
       { ...message.payload, running: 'true' },
@@ -39,7 +48,7 @@ describe('parseExtensionMessage', () => {
       { ...message.payload, provider: 'other' },
       { ...message.payload, requestId: '' },
     ]) {
-      expect(parseExtensionMessage({ ...message, payload })).toBeNull();
+      expectRejected({ ...message, payload });
     }
   });
   it('validates session transfer notices without accepting malformed destinations', () => {
@@ -47,15 +56,11 @@ describe('parseExtensionMessage', () => {
       type: 'session/transferred',
       payload: { sessionId: 'session-1', directory: '/outside', available: false },
     };
-    expect(parseExtensionMessage(message)).toEqual(message);
+    expectAccepted(message);
     for (const directory of ['', ' ', '/bad\npath', 'x'.repeat(4097), 42]) {
-      expect(
-        parseExtensionMessage({ ...message, payload: { ...message.payload, directory } })
-      ).toBeNull();
+      expectRejected({ ...message, payload: { ...message.payload, directory } });
     }
-    expect(
-      parseExtensionMessage({ ...message, payload: { ...message.payload, available: 'true' } })
-    ).toBeNull();
+    expectRejected({ ...message, payload: { ...message.payload, available: 'true' } });
   });
   it('preserves successful and failed agent selection acknowledgements', () => {
     for (const agent of ['build', undefined]) {
@@ -63,11 +68,9 @@ describe('parseExtensionMessage', () => {
         type: 'session-plan-state/update',
         payload: { sessionId: 'session-1', agent, selectionId: 'selection-4' },
       };
-      expect(parseExtensionMessage(message)).toEqual(message);
+      expectAccepted(message);
       for (const selectionId of ['', 'x'.repeat(129), 4, null]) {
-        expect(
-          parseExtensionMessage({ ...message, payload: { ...message.payload, selectionId } })
-        ).toBeNull();
+        expectRejected({ ...message, payload: { ...message.payload, selectionId } });
       }
     }
   });
@@ -80,14 +83,12 @@ describe('parseExtensionMessage', () => {
         ],
       },
     };
-    expect(parseExtensionMessage(message)).toEqual(message);
-    expect(parseExtensionMessage({ type: message.type, payload: { diagnostics: [] } })).toBeNull();
-    expect(
-      parseExtensionMessage({
-        type: message.type,
-        payload: { diagnostics: [{ message: 'Incomplete' }] },
-      })
-    ).toBeNull();
+    expectAccepted(message);
+    expectRejected({ type: message.type, payload: { diagnostics: [] } });
+    expectRejected({
+      type: message.type,
+      payload: { diagnostics: [{ message: 'Incomplete' }] },
+    });
   });
   it('validates rich editor diagnostics and full-file counts', () => {
     const diagnostic = {
@@ -158,14 +159,12 @@ describe('parseExtensionMessage', () => {
         },
       },
     };
-    expect(parseExtensionMessage(message)).toEqual(message);
+    expectAccepted(message);
     expect(
       parseExtensionMessage({ ...message, payload: { ...message.payload, directory: null } })
     ).not.toBeNull();
     for (const directory of [undefined, 42, {}]) {
-      expect(
-        parseExtensionMessage({ ...message, payload: { ...message.payload, directory } })
-      ).toBeNull();
+      expectRejected({ ...message, payload: { ...message.payload, directory } });
     }
     for (const invalid of [
       { providerID: null },
@@ -182,12 +181,10 @@ describe('parseExtensionMessage', () => {
       { creditBalance: -1 },
       { usageLimitResets: { credits: [null] } },
     ]) {
-      expect(
-        parseExtensionMessage({
-          ...message,
-          payload: { ...message.payload, status: { ...message.payload.status, ...invalid } },
-        })
-      ).toBeNull();
+      expectRejected({
+        ...message,
+        payload: { ...message.payload, status: { ...message.payload.status, ...invalid } },
+      });
     }
   });
 
@@ -206,7 +203,7 @@ describe('parseExtensionMessage', () => {
         },
       },
     };
-    expect(parseExtensionMessage(message)).toEqual(message);
+    expectAccepted(message);
     for (const invalid of [
       { codexLoginRequired: null },
       { codexLoginRequired: {} },
@@ -217,12 +214,10 @@ describe('parseExtensionMessage', () => {
       { providerID: 'anthropic' },
       { source: 'opencode' },
     ]) {
-      expect(
-        parseExtensionMessage({
-          ...message,
-          payload: { ...message.payload, status: { ...message.payload.status, ...invalid } },
-        })
-      ).toBeNull();
+      expectRejected({
+        ...message,
+        payload: { ...message.payload, status: { ...message.payload.status, ...invalid } },
+      });
     }
   });
 
@@ -233,19 +228,17 @@ describe('parseExtensionMessage', () => {
         type: 'workspace/select-failed',
         payload: { requestId, path: '/repo-b', error: 'Persistence failed' },
       };
-      expect(parseExtensionMessage(message)).toEqual(message);
+      expectAccepted(message);
     }
   );
 
   it.each([undefined, null, '7', -1, 1.5, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1])(
     'rejects workspace selection failure with invalid requestId %s',
     (requestId) => {
-      expect(
-        parseExtensionMessage({
-          type: 'workspace/select-failed',
-          payload: { requestId, path: '/repo-b', error: 'Persistence failed' },
-        })
-      ).toBeNull();
+      expectRejected({
+        type: 'workspace/select-failed',
+        payload: { requestId, path: '/repo-b', error: 'Persistence failed' },
+      });
     }
   );
 
@@ -263,181 +256,99 @@ describe('parseExtensionMessage', () => {
     { requestId: 7, path: '/repo-b', error: 42 },
     { requestId: 7, path: '/repo-b', error: { message: 'Persistence failed' } },
   ])('rejects malformed workspace selection failure payloads', (payload) => {
-    expect(parseExtensionMessage({ type: 'workspace/select-failed', payload })).toBeNull();
+    expectRejected({ type: 'workspace/select-failed', payload });
   });
 
   it('parses persisted session plan and agent state', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'session-plan-state/sync',
-        payload: { state: { 'session-1': 200 }, agents: { 'session-1': 'build' } },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'session-plan-state/sync',
       payload: { state: { 'session-1': 200 }, agents: { 'session-1': 'build' } },
     });
   });
 
   it('rejects non-objects and unknown types', () => {
-    expect(parseExtensionMessage(null)).toBeNull();
-    expect(parseExtensionMessage(undefined)).toBeNull();
-    expect(parseExtensionMessage(42)).toBeNull();
-    expect(parseExtensionMessage({ type: 'totally/unknown' })).toBeNull();
+    expectRejected(null);
+    expectRejected(undefined);
+    expectRejected(42);
+    expectRejected({ type: 'totally/unknown' });
   });
 
   it('parses command messages', () => {
-    expect(parseExtensionMessage({ type: 'command/new-session' })).toEqual({
+    expectAccepted({ type: 'command/new-session' });
+    expectAccepted({
       type: 'command/new-session',
+      payload: { prefill: '/init' },
     });
-    expect(
-      parseExtensionMessage({
-        type: 'command/new-session',
-        payload: { prefill: '/init' },
-      })
-    ).toEqual({ type: 'command/new-session', payload: { prefill: '/init' } });
-    expect(
-      parseExtensionMessage({ type: 'command/new-session', payload: { prefill: 1 } })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({ type: 'command/open-session', payload: { sessionId: 'session-1' } })
-    ).toEqual({ type: 'command/open-session', payload: { sessionId: 'session-1' } });
-    expect(
-      parseExtensionMessage({ type: 'command/open-session', payload: { sessionId: 1 } })
-    ).toBeNull();
-    expect(parseExtensionMessage({ type: 'command/focus-input' })).toEqual({
-      type: 'command/focus-input',
+    expectRejected({ type: 'command/new-session', payload: { prefill: 1 } });
+    expectAccepted({ type: 'command/open-session', payload: { sessionId: 'session-1' } });
+    expectRejected({ type: 'command/open-session', payload: { sessionId: 1 } });
+    expectAccepted({ type: 'command/focus-input' });
+    expectAccepted({ type: 'command/search-sessions' });
+    expectAccepted({ type: 'command/open-attention-sessions' });
+    expectAccepted({ type: 'command/open-completed-sessions' });
+    expectAccepted({ type: 'command/open-skill-settings' });
+    expectAccepted({ type: 'command/open-mcp-settings' });
+    expectAccepted({
+      type: 'command/switch-session',
+      payload: { direction: 'previous' },
     });
-    expect(parseExtensionMessage({ type: 'command/search-sessions' })).toEqual({
-      type: 'command/search-sessions',
-    });
-    expect(parseExtensionMessage({ type: 'command/open-attention-sessions' })).toEqual({
-      type: 'command/open-attention-sessions',
-    });
-    expect(parseExtensionMessage({ type: 'command/open-completed-sessions' })).toEqual({
-      type: 'command/open-completed-sessions',
-    });
-    expect(parseExtensionMessage({ type: 'command/open-skill-settings' })).toEqual({
-      type: 'command/open-skill-settings',
-    });
-    expect(parseExtensionMessage({ type: 'command/open-mcp-settings' })).toEqual({
-      type: 'command/open-mcp-settings',
-    });
-    expect(
-      parseExtensionMessage({
-        type: 'command/switch-session',
-        payload: { direction: 'previous' },
-      })
-    ).toEqual({ type: 'command/switch-session', payload: { direction: 'previous' } });
-    expect(
-      parseExtensionMessage({ type: 'command/switch-session', payload: { direction: 'sideways' } })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({ type: 'command/navigate-history', payload: { direction: 'back' } })
-    ).toEqual({ type: 'command/navigate-history', payload: { direction: 'back' } });
-    expect(
-      parseExtensionMessage({ type: 'command/navigate-history', payload: { direction: 'up' } })
-    ).toBeNull();
-    expect(parseExtensionMessage({ type: 'command/abort' })).toEqual({ type: 'command/abort' });
+    expectRejected({ type: 'command/switch-session', payload: { direction: 'sideways' } });
+    expectAccepted({ type: 'command/navigate-history', payload: { direction: 'back' } });
+    expectRejected({ type: 'command/navigate-history', payload: { direction: 'up' } });
+    expectAccepted({ type: 'command/abort' });
   });
 
   it('parses provider refresh re-validation requests', () => {
-    expect(parseExtensionMessage({ type: 'providers/refresh' })).toEqual({
+    expectAccepted({ type: 'providers/refresh' });
+    expectAccepted({
       type: 'providers/refresh',
+      payload: { revalidateAuth: true },
     });
-    expect(
-      parseExtensionMessage({
-        type: 'providers/refresh',
-        payload: { revalidateAuth: true },
-      })
-    ).toEqual({ type: 'providers/refresh', payload: { revalidateAuth: true } });
-    expect(
-      parseExtensionMessage({
-        type: 'providers/refresh',
-        payload: { revalidateAuth: false },
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'providers/refresh',
+      payload: { revalidateAuth: false },
+    });
   });
 
   it('parses provider refresh status', () => {
-    expect(parseExtensionMessage({ type: 'providers/status', payload: { pending: true } })).toEqual(
-      { type: 'providers/status', payload: { pending: true } }
-    );
-    expect(
-      parseExtensionMessage({ type: 'providers/status', payload: { pending: false } })
-    ).toEqual({ type: 'providers/status', payload: { pending: false } });
-    expect(
-      parseExtensionMessage({ type: 'providers/status', payload: { pending: 'yes' } })
-    ).toBeNull();
+    expectAccepted({ type: 'providers/status', payload: { pending: true } });
+    expectAccepted({ type: 'providers/status', payload: { pending: false } });
+    expectRejected({ type: 'providers/status', payload: { pending: 'yes' } });
   });
 
   it('parses VS Code open results', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'vscode/open-result',
-        payload: { requestId: 7, status: 'unavailable' },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'vscode/open-result',
       payload: { requestId: 7, status: 'unavailable' },
     });
-    expect(
-      parseExtensionMessage({
-        type: 'vscode/open-result',
-        payload: { requestId: '7', status: 'missing' },
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'vscode/open-result',
+      payload: { requestId: '7', status: 'missing' },
+    });
   });
 
   it('parses server/status and rejects malformed variants', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'server/status',
-        payload: { state: 'running', url: 'http://localhost:4096' },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'server/status',
       payload: { state: 'running', url: 'http://localhost:4096' },
     });
 
-    expect(
-      parseExtensionMessage({ type: 'server/status', payload: { state: 'running' } })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({ type: 'server/status', payload: { state: 'starting' } })
-    ).toEqual({
+    expectRejected({ type: 'server/status', payload: { state: 'running' } });
+    expectAccepted({ type: 'server/status', payload: { state: 'starting' } });
+    expectAccepted({
       type: 'server/status',
-      payload: { state: 'starting' },
+      payload: { state: 'starting', waitingForWindow: true },
     });
-    expect(
-      parseExtensionMessage({
-        type: 'server/status',
-        payload: { state: 'starting', waitingForWindow: true },
-      })
-    ).toEqual({ type: 'server/status', payload: { state: 'starting', waitingForWindow: true } });
-    expect(
-      parseExtensionMessage({
-        type: 'server/status',
-        payload: { state: 'starting', waitingForWindow: 'yes' },
-      })
-    ).toBeNull();
-    expect(parseExtensionMessage({ type: 'server/status', payload: { state: 'stopped' } })).toEqual(
-      {
-        type: 'server/status',
-        payload: { state: 'stopped' },
-      }
-    );
-    expect(
-      parseExtensionMessage({
-        type: 'server/status',
-        payload: { state: 'error', message: 'failed to bind port' },
-      })
-    ).toEqual({
+    expectRejected({
+      type: 'server/status',
+      payload: { state: 'starting', waitingForWindow: 'yes' },
+    });
+    expectAccepted({ type: 'server/status', payload: { state: 'stopped' } });
+    expectAccepted({
       type: 'server/status',
       payload: { state: 'error', message: 'failed to bind port' },
     });
-    expect(
-      parseExtensionMessage({ type: 'server/status', payload: { state: 'unknown' } })
-    ).toBeNull();
+    expectRejected({ type: 'server/status', payload: { state: 'unknown' } });
   });
 
   it('parses restart blockers only when directory counts match the total', () => {
@@ -452,28 +363,19 @@ describe('parseExtensionMessage', () => {
       },
     };
 
-    expect(parseExtensionMessage(message)).toEqual(message);
-    expect(
-      parseExtensionMessage({
-        ...message,
-        payload: { ...message.payload, totalSessionCount: 4 },
-      })
-    ).toBeNull();
+    expectAccepted(message);
+    expectRejected({
+      ...message,
+      payload: { ...message.payload, totalSessionCount: 4 },
+    });
   });
 
   it('parses api/response with data or error', () => {
-    expect(
-      parseExtensionMessage({ type: 'api/response', payload: { id: 1, data: { ok: true } } })
-    ).toEqual({ type: 'api/response', payload: { id: 1, data: { ok: true } } });
+    expectAccepted({ type: 'api/response', payload: { id: 1, data: { ok: true } } });
 
-    expect(
-      parseExtensionMessage({ type: 'api/response', payload: { id: 2, error: 'bad' } })
-    ).toEqual({
-      type: 'api/response',
-      payload: { id: 2, error: 'bad' },
-    });
+    expectAccepted({ type: 'api/response', payload: { id: 2, error: 'bad' } });
 
-    expect(parseExtensionMessage({ type: 'api/response', payload: { id: 'x' } })).toBeNull();
+    expectRejected({ type: 'api/response', payload: { id: 'x' } });
   });
 
   it('restores encoded api/response data and rejects undecodable bytes', () => {
@@ -515,13 +417,11 @@ describe('parseExtensionMessage', () => {
       },
     } as const;
 
-    expect(parseExtensionMessage(message)).toEqual(message);
-    expect(
-      parseExtensionMessage({
-        type: 'composer/images-sync',
-        payload: { images: [{ ...message.payload.images[0], size: '1' }] },
-      })
-    ).toBeNull();
+    expectAccepted(message);
+    expectRejected({
+      type: 'composer/images-sync',
+      payload: { images: [{ ...message.payload.images[0], size: '1' }] },
+    });
   });
 
   it('parses host queue synchronization snapshots', () => {
@@ -542,20 +442,18 @@ describe('parseExtensionMessage', () => {
       },
     } as const;
 
-    expect(parseExtensionMessage(message)).toEqual(message);
-    expect(
-      parseExtensionMessage({
-        ...message,
-        payload: {
-          messages: [
-            {
-              ...message.payload.messages[0],
-              queuedContext: { visionDelegationAvailable: 'yes' },
-            },
-          ],
-        },
-      })
-    ).toBeNull();
+    expectAccepted(message);
+    expectRejected({
+      ...message,
+      payload: {
+        messages: [
+          {
+            ...message.payload.messages[0],
+            queuedContext: { visionDelegationAvailable: 'yes' },
+          },
+        ],
+      },
+    });
   });
 
   it('parses host permission mode snapshots', () => {
@@ -564,40 +462,26 @@ describe('parseExtensionMessage', () => {
       payload: { modes: { 'session-1': 'full' } },
     } as const;
 
-    expect(parseExtensionMessage(message)).toEqual(message);
-    expect(
-      parseExtensionMessage({
-        type: 'permission-modes/sync',
-        payload: {
-          modes: { 'session-1': 'default' },
-          recoveringSessionIds: ['session-1'],
-        },
-      })
-    ).toEqual({
+    expectAccepted(message);
+    expectAccepted({
       type: 'permission-modes/sync',
       payload: {
         modes: { 'session-1': 'default' },
         recoveringSessionIds: ['session-1'],
       },
     });
-    expect(
-      parseExtensionMessage({
-        type: 'permission-modes/sync',
-        payload: { modes: { 'session-1': 'edits' } },
-      })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({
-        type: 'permission-modes/sync',
-        payload: { modes: { 'session-1': 'invalid' } },
-      })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({
-        type: 'permission-modes/sync',
-        payload: { modes: {}, recoveringSessionIds: ['constructor'] },
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'permission-modes/sync',
+      payload: { modes: { 'session-1': 'edits' } },
+    });
+    expectRejected({
+      type: 'permission-modes/sync',
+      payload: { modes: { 'session-1': 'invalid' } },
+    });
+    expectRejected({
+      type: 'permission-modes/sync',
+      payload: { modes: {}, recoveringSessionIds: ['constructor'] },
+    });
   });
 
   it('parses host session model snapshots with reasoning variants', () => {
@@ -610,46 +494,31 @@ describe('parseExtensionMessage', () => {
       },
     } as const;
 
-    expect(parseExtensionMessage(message)).toEqual(message);
-    expect(
-      parseExtensionMessage({
-        type: 'session-models/sync',
-        payload: { models: { 'session-1': { providerID: 'openai', modelID: 1 } } },
-      })
-    ).toBeNull();
+    expectAccepted(message);
+    expectRejected({
+      type: 'session-models/sync',
+      payload: { models: { 'session-1': { providerID: 'openai', modelID: 1 } } },
+    });
   });
 
   it.each(['__proto__', 'constructor', 'prototype', 'x'.repeat(513)])(
     'rejects unsafe persisted session ID %s in host snapshots',
     (sessionId) => {
-      expect(
-        parseExtensionMessage({
-          type: 'permission-modes/sync',
-          payload: { modes: { [sessionId]: 'full' } },
-        })
-      ).toBeNull();
-      expect(
-        parseExtensionMessage({
-          type: 'session-models/sync',
-          payload: {
-            models: { [sessionId]: { providerID: 'openai', modelID: 'gpt-5.6-sol' } },
-          },
-        })
-      ).toBeNull();
+      expectRejected({
+        type: 'permission-modes/sync',
+        payload: { modes: { [sessionId]: 'full' } },
+      });
+      expectRejected({
+        type: 'session-models/sync',
+        payload: {
+          models: { [sessionId]: { providerID: 'openai', modelID: 'gpt-5.6-sol' } },
+        },
+      });
     }
   );
 
   it('parses editor-tab lifecycle state', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'editor-tabs/state',
-        payload: {
-          open: true,
-          sessionIds: ['session-1'],
-          openSessionIds: ['session-1', 'session-2'],
-        },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'editor-tabs/state',
       payload: {
         open: true,
@@ -657,25 +526,11 @@ describe('parseExtensionMessage', () => {
         openSessionIds: ['session-1', 'session-2'],
       },
     });
-    expect(
-      parseExtensionMessage({ type: 'editor-tabs/state', payload: { open: 'yes' } })
-    ).toBeNull();
+    expectRejected({ type: 'editor-tabs/state', payload: { open: 'yes' } });
   });
 
   it('parses sibling workspace alert updates', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'sibling-workspace-alerts/update',
-        payload: [
-          {
-            name: 'Repo B',
-            path: '/repo-b',
-            kinds: ['attention', 'completed', 'error', 'plan-ready'],
-            count: 2,
-          },
-        ],
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'sibling-workspace-alerts/update',
       payload: [
         {
@@ -686,39 +541,25 @@ describe('parseExtensionMessage', () => {
         },
       ],
     });
-    expect(
-      parseExtensionMessage({
-        type: 'sibling-workspace-alerts/update',
-        payload: [{ name: 'Repo B', path: '/repo-b', kinds: ['unknown'], count: 1 }],
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'sibling-workspace-alerts/update',
+      payload: [{ name: 'Repo B', path: '/repo-b', kinds: ['unknown'], count: 1 }],
+    });
   });
 
   it('parses permission ownership and recovery updates', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'permission-automation/update',
-        payload: { owner: true, lease: 3 },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'permission-automation/update',
       payload: { owner: true, lease: 3 },
     });
-    expect(
-      parseExtensionMessage({
-        type: 'permission/actionable',
-        payload: { permissionId: 'perm-1' },
-      })
-    ).toEqual({ type: 'permission/actionable', payload: { permissionId: 'perm-1' } });
-    expect(
-      parseExtensionMessage({ type: 'schedules/summary', payload: { count: 2, running: 1 } })
-    ).toEqual({ type: 'schedules/summary', payload: { count: 2, running: 1 } });
-    expect(parseExtensionMessage({ type: 'schedules/summary', payload: null })).toEqual({
-      type: 'schedules/summary',
-      payload: null,
+    expectAccepted({
+      type: 'permission/actionable',
+      payload: { permissionId: 'perm-1' },
     });
+    expectAccepted({ type: 'schedules/summary', payload: { count: 2, running: 1 } });
+    expectAccepted({ type: 'schedules/summary', payload: null });
     for (const payload of [{ count: -1, running: 0 }, { count: 1.5, running: 0 }, { count: 1 }])
-      expect(parseExtensionMessage({ type: 'schedules/summary', payload })).toBeNull();
+      expectRejected({ type: 'schedules/summary', payload });
     expect(
       parseExtensionMessage({
         type: 'recovery/interrupted-sessions',
@@ -749,90 +590,52 @@ describe('parseExtensionMessage', () => {
       updatedAt: 1,
     } as const;
 
-    expect(
-      parseExtensionMessage({
-        type: 'ralph/state',
-        payload: {
-          runs: { 'manager-1': { ...run, legacyMigrationAcknowledged: true } },
-          activeIds: [],
-        },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'ralph/state',
       payload: {
         runs: { 'manager-1': { ...run, legacyMigrationAcknowledged: true } },
         activeIds: [],
       },
     });
-    expect(
-      parseExtensionMessage({
-        type: 'ralph/state',
-        payload: {
-          runs: { 'manager-1': { ...run, legacyMigrationAcknowledged: 'yes' } },
-          activeIds: [],
-        },
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'ralph/state',
+      payload: {
+        runs: { 'manager-1': { ...run, legacyMigrationAcknowledged: 'yes' } },
+        activeIds: [],
+      },
+    });
   });
 
   it('parses promptCache/learned and rejects malformed lifetimes', () => {
     const payload = { learned: { 'claude-agent/opus': { ms: 3_600_000, bounded: true } } };
-    expect(parseExtensionMessage({ type: 'promptCache/learned', payload })).toEqual({
+    expectAccepted({ type: 'promptCache/learned', payload });
+    expectRejected({
       type: 'promptCache/learned',
-      payload,
+      payload: { learned: { 'openai/*': { ms: 0, bounded: true } } },
     });
-    expect(
-      parseExtensionMessage({
-        type: 'promptCache/learned',
-        payload: { learned: { 'openai/*': { ms: 0, bounded: true } } },
-      })
-    ).toBeNull();
-    expect(parseExtensionMessage({ type: 'promptCache/learned', payload: {} })).toBeNull();
-    expect(parseExtensionMessage({ type: 'warming/state', payload })).toBeNull();
+    expectRejected({ type: 'promptCache/learned', payload: {} });
+    expectRejected({ type: 'warming/state', payload });
   });
 
   it('parses server/event requiring a type', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'server/event',
-        payload: { type: 'session.created', properties: { a: 1 } },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'server/event',
       payload: { type: 'session.created', properties: { a: 1 } },
     });
 
-    expect(parseExtensionMessage({ type: 'server/event', payload: {} })).toBeNull();
+    expectRejected({ type: 'server/event', payload: {} });
 
-    expect(
-      parseExtensionMessage({
-        type: 'server/event',
-        payload: { type: 'session.updated' },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'server/event',
       payload: { type: 'session.updated' },
     });
 
-    expect(
-      parseExtensionMessage({
-        type: 'server/event',
-        payload: { type: 'mcp.tools.changed', properties: { name: 'browser-bridge' } },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'server/event',
       payload: { type: 'mcp.tools.changed', properties: { name: 'browser-bridge' } },
     });
 
-    expect(
-      parseExtensionMessage({
-        type: 'server/event',
-        payload: {
-          type: 'workspace.status',
-          properties: { workspaceID: 'ws-1', status: 'connected' },
-        },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'server/event',
       payload: {
         type: 'workspace.status',
@@ -840,47 +643,25 @@ describe('parseExtensionMessage', () => {
       },
     });
 
-    expect(
-      parseExtensionMessage({
-        type: 'server/event',
-        payload: { type: 'totally.unknown', properties: { a: 1 } },
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'server/event',
+      payload: { type: 'totally.unknown', properties: { a: 1 } },
+    });
   });
 
   it('parses terminal-selection/update null and object payloads', () => {
-    expect(parseExtensionMessage({ type: 'terminal-selection/update', payload: null })).toEqual({
-      type: 'terminal-selection/update',
-      payload: null,
-    });
+    expectAccepted({ type: 'terminal-selection/update', payload: null });
 
-    expect(
-      parseExtensionMessage({
-        type: 'terminal-selection/update',
-        payload: { text: 'ls', terminalName: 'zsh' },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'terminal-selection/update',
       payload: { text: 'ls', terminalName: 'zsh' },
     });
 
-    expect(
-      parseExtensionMessage({ type: 'terminal-selection/update', payload: { text: 'ls' } })
-    ).toBeNull();
+    expectRejected({ type: 'terminal-selection/update', payload: { text: 'ls' } });
   });
 
   it('rejects malformed context/update payloads', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'context/update',
-        payload: {
-          workspacePath: '/repo',
-          activeFile: { path: '/repo/src/app.ts', relativePath: 'src/app.ts', language: 'ts' },
-          selection: { startLine: 1, endLine: 3 },
-          diagnostics: [{ path: '/repo/src/app.ts', severity: 'error', message: 'bad', line: 1 }],
-        },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'context/update',
       payload: {
         workspacePath: '/repo',
@@ -890,24 +671,12 @@ describe('parseExtensionMessage', () => {
       },
     });
 
-    expect(
-      parseExtensionMessage({
-        type: 'context/update',
-        payload: { workspacePath: '/repo', activeFile: { path: '/repo/src/app.ts' } },
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'context/update',
+      payload: { workspacePath: '/repo', activeFile: { path: '/repo/src/app.ts' } },
+    });
 
-    expect(
-      parseExtensionMessage({
-        type: 'context/update',
-        payload: {
-          workspacePath: null,
-          activeFile: null,
-          selection: null,
-          diagnostics: [],
-        },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'context/update',
       payload: {
         workspacePath: null,
@@ -917,35 +686,20 @@ describe('parseExtensionMessage', () => {
       },
     });
 
-    expect(
-      parseExtensionMessage({
-        type: 'context/update',
-        payload: {
-          workspacePath: '/repo',
-          activeWorkspacePath: 42,
-          activeFile: null,
-          selection: null,
-          diagnostics: [],
-        },
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'context/update',
+      payload: {
+        workspacePath: '/repo',
+        activeWorkspacePath: 42,
+        activeFile: null,
+        selection: null,
+        diagnostics: [],
+      },
+    });
   });
 
   it('rejects malformed dropped file payloads', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'files/dropped',
-        payload: [
-          { path: '/repo/src/app.ts', relativePath: 'src/app.ts', type: 'file' },
-          {
-            path: '/repo/src/lib.ts',
-            relativePath: 'src/lib.ts',
-            type: 'file',
-            lineRanges: [{ startLine: 3, endLine: 8 }],
-          },
-        ],
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'files/dropped',
       payload: [
         { path: '/repo/src/app.ts', relativePath: 'src/app.ts', type: 'file' },
@@ -958,19 +712,12 @@ describe('parseExtensionMessage', () => {
       ],
     });
 
-    expect(
-      parseExtensionMessage({
-        type: 'files/dropped',
-        payload: [{ path: '/repo/src/app.ts', type: 'file' }],
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'files/dropped',
+      payload: [{ path: '/repo/src/app.ts', type: 'file' }],
+    });
 
-    expect(
-      parseExtensionMessage({
-        type: 'files/dropped',
-        payload: [{ path: '/repo/src', relativePath: 'src', type: 'directory' }],
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'files/dropped',
       payload: [{ path: '/repo/src', relativePath: 'src', type: 'directory' }],
     });
@@ -985,27 +732,14 @@ describe('parseExtensionMessage', () => {
       size: 7,
     };
 
-    expect(parseExtensionMessage({ type: 'pdfs/picked', payload: [pdf] })).toEqual({
+    expectAccepted({ type: 'pdfs/picked', payload: [pdf] });
+    expectRejected({
       type: 'pdfs/picked',
-      payload: [pdf],
+      payload: [{ ...pdf, url: 'data:application/pdf;base64,bm90IGEgcGRm' }],
     });
-    expect(
-      parseExtensionMessage({
-        type: 'pdfs/picked',
-        payload: [{ ...pdf, url: 'data:application/pdf;base64,bm90IGEgcGRm' }],
-      })
-    ).toBeNull();
-    expect(parseExtensionMessage({ type: 'pdfs/picked', payload: {} })).toBeNull();
+    expectRejected({ type: 'pdfs/picked', payload: {} });
 
-    expect(
-      parseExtensionMessage({
-        type: 'pdfs/stored',
-        payload: {
-          id: 'pdf-1',
-          contextFile: { path: '/tmp/spec.pdf', relativePath: 'spec.pdf', type: 'file' },
-        },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'pdfs/stored',
       payload: {
         id: 'pdf-1',
@@ -1013,15 +747,7 @@ describe('parseExtensionMessage', () => {
       },
     });
 
-    expect(
-      parseExtensionMessage({
-        type: 'images/stored',
-        payload: {
-          id: 'image-1',
-          contextFile: { path: '/tmp/image.png', relativePath: 'image.png', type: 'file' },
-        },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'images/stored',
       payload: {
         id: 'image-1',
@@ -1031,27 +757,13 @@ describe('parseExtensionMessage', () => {
   });
 
   it('parses files/removed with a path and rejects malformed payloads', () => {
-    expect(
-      parseExtensionMessage({ type: 'files/removed', payload: { path: '/repo/src/app.ts' } })
-    ).toEqual({
-      type: 'files/removed',
-      payload: { path: '/repo/src/app.ts' },
-    });
+    expectAccepted({ type: 'files/removed', payload: { path: '/repo/src/app.ts' } });
 
-    expect(parseExtensionMessage({ type: 'files/removed', payload: {} })).toBeNull();
+    expectRejected({ type: 'files/removed', payload: {} });
   });
 
   it('rejects malformed files/search-results payloads', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'files/search-results',
-        payload: {
-          requestId: 1,
-          query: 'app',
-          files: [{ path: '/repo/src/app.ts', relativePath: 'src/app.ts', type: 'file' }],
-        },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'files/search-results',
       payload: {
         requestId: 1,
@@ -1060,27 +772,16 @@ describe('parseExtensionMessage', () => {
       },
     });
 
-    expect(
-      parseExtensionMessage({
-        type: 'files/search-results',
-        payload: {
-          requestId: 1,
-          query: 'app',
-          files: [{ path: '/repo/src/app.ts', relativePath: 'src/app.ts', type: 'weird' }],
-        },
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'files/search-results',
+      payload: {
+        requestId: 1,
+        query: 'app',
+        files: [{ path: '/repo/src/app.ts', relativePath: 'src/app.ts', type: 'weird' }],
+      },
+    });
 
-    expect(
-      parseExtensionMessage({
-        type: 'files/search-results',
-        payload: {
-          requestId: 2,
-          query: 'src',
-          files: [{ path: '/repo/src', relativePath: 'src', type: 'directory' }],
-        },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'files/search-results',
       payload: {
         requestId: 2,
@@ -1096,32 +797,21 @@ describe('parseExtensionMessage', () => {
       type: 'files/search-results',
       payload: { requestId: 1, query: 'users', files: [], tables: [table] },
     };
-    expect(parseExtensionMessage(message)).toEqual(message);
-    expect(
-      parseExtensionMessage({
-        ...message,
-        payload: { ...message.payload, tables: [{ ...table, id: 42 }] },
-      })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({
-        type: 'database/attached',
-        payload: { requestId: 'pick-1', error: 'Table removed' },
-      })
-    ).toEqual({
+    expectAccepted(message);
+    expectRejected({
+      ...message,
+      payload: { ...message.payload, tables: [{ ...table, id: 42 }] },
+    });
+    expectAccepted({
       type: 'database/attached',
       payload: { requestId: 'pick-1', error: 'Table removed' },
     });
     const file = { path: '/snapshots/users.json', relativePath: 'users.json', type: 'file' };
-    expect(
-      parseExtensionMessage({ type: 'database/attached', payload: { requestId: 'pick-1', file } })
-    ).toEqual({ type: 'database/attached', payload: { requestId: 'pick-1', file } });
-    expect(
-      parseExtensionMessage({
-        type: 'database/attached',
-        payload: { requestId: 'pick-1', file: { path: 'users' } },
-      })
-    ).toBeNull();
+    expectAccepted({ type: 'database/attached', payload: { requestId: 'pick-1', file } });
+    expectRejected({
+      type: 'database/attached',
+      payload: { requestId: 'pick-1', file: { path: 'users' } },
+    });
   });
 
   it('rejects malformed theme/update payloads', () => {
@@ -1134,38 +824,21 @@ describe('parseExtensionMessage', () => {
         colors: { 'editor.background': '#ffffff' },
       },
     };
-    expect(
-      parseExtensionMessage({ type: 'theme/update', payload: { theme: 'dark', windowChatTheme } })
-    ).toEqual({
+    expectAccepted({ type: 'theme/update', payload: { theme: 'dark', windowChatTheme } });
+    expectRejected({
       type: 'theme/update',
-      payload: { theme: 'dark', windowChatTheme },
-    });
-    expect(
-      parseExtensionMessage({
-        type: 'theme/update',
-        payload: {
-          theme: 'dark',
-          windowChatTheme: {
-            ...windowChatTheme,
-            counterpart: { ...windowChatTheme.counterpart, colors: { 'editor.background': 123 } },
-          },
+      payload: {
+        theme: 'dark',
+        windowChatTheme: {
+          ...windowChatTheme,
+          counterpart: { ...windowChatTheme.counterpart, colors: { 'editor.background': 123 } },
         },
-      })
-    ).toBeNull();
-    expect(parseExtensionMessage({ type: 'theme/update', payload: { theme: 'dark' } })).toEqual({
-      type: 'theme/update',
-      payload: { theme: 'dark' },
+      },
     });
-    expect(
-      parseExtensionMessage({ type: 'theme/update', payload: { theme: 'high-contrast-light' } })
-    ).toEqual({
-      type: 'theme/update',
-      payload: { theme: 'high-contrast-light' },
-    });
+    expectAccepted({ type: 'theme/update', payload: { theme: 'dark' } });
+    expectAccepted({ type: 'theme/update', payload: { theme: 'high-contrast-light' } });
 
-    expect(
-      parseExtensionMessage({ type: 'theme/update', payload: { theme: 'neon-future' } })
-    ).toBeNull();
+    expectRejected({ type: 'theme/update', payload: { theme: 'neon-future' } });
   });
 
   it.each([true, false, 'false', undefined])(
@@ -1215,28 +888,7 @@ describe('parseExtensionMessage', () => {
   });
 
   it('parses config/update with strict payload', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'config/update',
-        payload: {
-          showFileDiffs: true,
-          expandThinking: true,
-          groupActiveEdits: true,
-          showChangedFiles: true,
-          showTurnTimer: true,
-          groupComposerBlocks: true,
-          remoteImages: 'ask',
-          debugShowQuotaWarning: true,
-          autoAttachProblems: false,
-          autoAttachActiveFile: false,
-          desktopSessionPaneSide: 'left',
-          defaultPermissionMode: 'full',
-          chatFontSize: 13,
-          chatEditorFontSize: 12,
-          chatFontFamily: 'default',
-        },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'config/update',
       payload: {
         showFileDiffs: true,
@@ -1257,79 +909,58 @@ describe('parseExtensionMessage', () => {
       },
     });
 
-    expect(
-      parseExtensionMessage({
-        type: 'config/update',
-        payload: { desktopSessionPaneSide: 'left' },
-      })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({
-        type: 'config/update',
-        payload: {
-          desktopSessionPaneSide: 'bottom',
-          defaultPermissionMode: 'full',
-          chatFontSize: 13,
-          chatEditorFontSize: 12,
-          chatFontFamily: 'default',
-        },
-      })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({
+    expectRejected({
+      type: 'config/update',
+      payload: { desktopSessionPaneSide: 'left' },
+    });
+    expectRejected({
+      type: 'config/update',
+      payload: {
+        desktopSessionPaneSide: 'bottom',
+        defaultPermissionMode: 'full',
+        chatFontSize: 13,
+        chatEditorFontSize: 12,
+        chatFontFamily: 'default',
+      },
+    });
+    expectRejected({
+      type: 'config/update',
+      payload: {
+        desktopSessionPaneSide: 'left',
+        defaultPermissionMode: 'invalid',
+        chatFontSize: 13,
+        chatEditorFontSize: 12,
+        chatFontFamily: 'default',
+      },
+    });
+    for (const chatFontSize of [5, 101, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expectRejected({
         type: 'config/update',
         payload: {
           desktopSessionPaneSide: 'left',
-          defaultPermissionMode: 'invalid',
-          chatFontSize: 13,
+          defaultPermissionMode: 'full',
+          chatFontSize,
           chatEditorFontSize: 12,
           chatFontFamily: 'default',
         },
-      })
-    ).toBeNull();
-    for (const chatFontSize of [5, 101, Number.NaN, Number.POSITIVE_INFINITY]) {
-      expect(
-        parseExtensionMessage({
-          type: 'config/update',
-          payload: {
-            desktopSessionPaneSide: 'left',
-            defaultPermissionMode: 'full',
-            chatFontSize,
-            chatEditorFontSize: 12,
-            chatFontFamily: 'default',
-          },
-        })
-      ).toBeNull();
+      });
     }
     for (const chatEditorFontSize of [5, 101, Number.NaN, Number.POSITIVE_INFINITY]) {
-      expect(
-        parseExtensionMessage({
-          type: 'config/update',
-          payload: {
-            desktopSessionPaneSide: 'left',
-            defaultPermissionMode: 'full',
-            chatFontSize: 13,
-            chatEditorFontSize,
-            chatFontFamily: 'default',
-          },
-        })
-      ).toBeNull();
+      expectRejected({
+        type: 'config/update',
+        payload: {
+          desktopSessionPaneSide: 'left',
+          defaultPermissionMode: 'full',
+          chatFontSize: 13,
+          chatEditorFontSize,
+          chatFontFamily: 'default',
+        },
+      });
     }
   });
 
   it('parses auto permission mode in config/update', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'config/update',
-        payload: {
-          desktopSessionPaneSide: 'left',
-          defaultPermissionMode: 'auto',
-          chatFontSize: 13,
-          chatEditorFontSize: 12,
-          chatFontFamily: 'default',
-        },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'config/update',
       payload: {
         desktopSessionPaneSide: 'left',
@@ -1342,141 +973,82 @@ describe('parseExtensionMessage', () => {
   });
 
   it('parses session catalog invalidation', () => {
-    expect(parseExtensionMessage({ type: 'session/catalog-invalidated' })).toEqual({
-      type: 'session/catalog-invalidated',
-    });
+    expectAccepted({ type: 'session/catalog-invalidated' });
   });
 });
 
 describe('parseExtensionMessage queued message claim results', () => {
   const base = { requestId: 1, itemId: 'queued-1', sessionId: 'session-1' };
 
-  it('parses a granted claim carrying its lease', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'queued-messages/claim-result',
-        payload: { ...base, granted: true, lease: 9 },
-      })
-    ).toEqual({
-      type: 'queued-messages/claim-result',
-      payload: {
-        requestId: 1,
-        itemId: 'queued-1',
-        sessionId: 'session-1',
-        granted: true,
-        lease: 9,
-      },
-    });
-  });
-
-  it('parses a refused claim with no lease', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'queued-messages/claim-result',
-        payload: { ...base, granted: false },
-      })
-    ).toEqual({
-      type: 'queued-messages/claim-result',
-      payload: { requestId: 1, itemId: 'queued-1', sessionId: 'session-1', granted: false },
-    });
-  });
-
-  it('parses a refused claim for an item missing from the host queue', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'queued-messages/claim-result',
-        payload: { ...base, granted: false, deniedReason: 'missing' },
-      })
-    ).toEqual({
-      type: 'queued-messages/claim-result',
-      payload: {
-        requestId: 1,
-        itemId: 'queued-1',
-        sessionId: 'session-1',
-        granted: false,
-        deniedReason: 'missing',
-      },
-    });
+  it.each([
+    ['a granted claim carrying its lease', { granted: true, lease: 9 }],
+    ['a refused claim with no lease', { granted: false }],
+    [
+      'a refused claim for an item missing from the host queue',
+      { granted: false, deniedReason: 'missing' },
+    ],
+  ])('parses %s', (_label, result) => {
+    expectAccepted({ type: 'queued-messages/claim-result', payload: { ...base, ...result } });
   });
 
   it('rejects a granted claim without a lease', () => {
     // A grant is the mutual-exclusion token for dispatching a queued message.
     // Accepting one without a lease would let two windows both believe they own it.
-    expect(
-      parseExtensionMessage({
-        type: 'queued-messages/claim-result',
-        payload: { ...base, granted: true },
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'queued-messages/claim-result',
+      payload: { ...base, granted: true },
+    });
   });
 
   it('rejects a refused claim that still carries a lease', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'queued-messages/claim-result',
-        payload: { ...base, granted: false, lease: 9 },
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'queued-messages/claim-result',
+      payload: { ...base, granted: false, lease: 9 },
+    });
   });
 
   it('rejects invalid claim denial reasons', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'queued-messages/claim-result',
-        payload: { ...base, granted: false, deniedReason: 'busy' },
-      })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({
-        type: 'queued-messages/claim-result',
-        payload: { ...base, granted: true, lease: 9, deniedReason: 'missing' },
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'queued-messages/claim-result',
+      payload: { ...base, granted: false, deniedReason: 'busy' },
+    });
+    expectRejected({
+      type: 'queued-messages/claim-result',
+      payload: { ...base, granted: true, lease: 9, deniedReason: 'missing' },
+    });
   });
 
   it('rejects malformed leases on a granted claim', () => {
     for (const lease of [0, -1, 1.5, '9', null, Number.NaN]) {
-      expect(
-        parseExtensionMessage({
-          type: 'queued-messages/claim-result',
-          payload: { ...base, granted: true, lease },
-        })
-      ).toBeNull();
+      expectRejected({
+        type: 'queued-messages/claim-result',
+        payload: { ...base, granted: true, lease },
+      });
     }
   });
 
   it('rejects malformed identity and request fields', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'queued-messages/claim-result',
-        payload: { ...base, requestId: -1, granted: false },
-      })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({
-        type: 'queued-messages/claim-result',
-        payload: { ...base, requestId: 1.5, granted: false },
-      })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({
-        type: 'queued-messages/claim-result',
-        payload: { ...base, itemId: 7, granted: false },
-      })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({
-        type: 'queued-messages/claim-result',
-        payload: { ...base, sessionId: null, granted: false },
-      })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({
-        type: 'queued-messages/claim-result',
-        payload: { ...base, granted: 'yes' },
-      })
-    ).toBeNull();
-    expect(parseExtensionMessage({ type: 'queued-messages/claim-result' })).toBeNull();
+    expectRejected({
+      type: 'queued-messages/claim-result',
+      payload: { ...base, requestId: -1, granted: false },
+    });
+    expectRejected({
+      type: 'queued-messages/claim-result',
+      payload: { ...base, requestId: 1.5, granted: false },
+    });
+    expectRejected({
+      type: 'queued-messages/claim-result',
+      payload: { ...base, itemId: 7, granted: false },
+    });
+    expectRejected({
+      type: 'queued-messages/claim-result',
+      payload: { ...base, sessionId: null, granted: false },
+    });
+    expectRejected({
+      type: 'queued-messages/claim-result',
+      payload: { ...base, granted: 'yes' },
+    });
+    expectRejected({ type: 'queued-messages/claim-result' });
   });
 
   it('accepts requestId 0 as the first request of a session', () => {
@@ -1492,12 +1064,7 @@ describe('parseExtensionMessage queued message claim results', () => {
 describe('parseExtensionMessage queued session status', () => {
   it('parses busy and idle queue lifecycle updates', () => {
     for (const status of ['busy', 'idle'] as const) {
-      expect(
-        parseExtensionMessage({
-          type: 'queued-messages/session-status',
-          payload: { sessionId: 'session-1', status },
-        })
-      ).toEqual({
+      expectAccepted({
         type: 'queued-messages/session-status',
         payload: { sessionId: 'session-1', status },
       });
@@ -1505,86 +1072,59 @@ describe('parseExtensionMessage queued session status', () => {
   });
 
   it('rejects malformed queue lifecycle updates', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'queued-messages/session-status',
-        payload: { sessionId: 'session-1', status: 'retry' },
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'queued-messages/session-status',
+      payload: { sessionId: 'session-1', status: 'retry' },
+    });
   });
 });
 
 describe('parseExtensionMessage plan state and model preference syncs', () => {
   it('parses a plan-state update carrying a skip time', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'session-plan-state/update',
-        payload: { sessionId: 'session-1', skippedAt: 200 },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'session-plan-state/update',
       payload: { sessionId: 'session-1', skippedAt: 200 },
     });
   });
 
   it('parses a plan-state update carrying only an agent', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'session-plan-state/update',
-        payload: { sessionId: 'session-1', agent: 'plan' },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'session-plan-state/update',
       payload: { sessionId: 'session-1', agent: 'plan' },
     });
   });
 
   it('preserves an explicit null skip time that clears the skip', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'session-plan-state/update',
-        payload: { sessionId: 'session-1', skippedAt: null },
-      })
-    ).toEqual({
+    expectAccepted({
       type: 'session-plan-state/update',
       payload: { sessionId: 'session-1', skippedAt: null },
     });
   });
 
   it('rejects a plan-state update that changes nothing', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'session-plan-state/update',
-        payload: { sessionId: 'session-1' },
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'session-plan-state/update',
+      payload: { sessionId: 'session-1' },
+    });
   });
 
   it('rejects malformed plan-state updates', () => {
-    expect(
-      parseExtensionMessage({
-        type: 'session-plan-state/update',
-        payload: { sessionId: '', skippedAt: 1 },
-      })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({
-        type: 'session-plan-state/update',
-        payload: { sessionId: '__proto__', skippedAt: 1 },
-      })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({
-        type: 'session-plan-state/update',
-        payload: { sessionId: 'session-1', skippedAt: Number.NaN },
-      })
-    ).toBeNull();
-    expect(
-      parseExtensionMessage({
-        type: 'session-plan-state/update',
-        payload: { sessionId: 'session-1', agent: '  ' },
-      })
-    ).toBeNull();
+    expectRejected({
+      type: 'session-plan-state/update',
+      payload: { sessionId: '', skippedAt: 1 },
+    });
+    expectRejected({
+      type: 'session-plan-state/update',
+      payload: { sessionId: '__proto__', skippedAt: 1 },
+    });
+    expectRejected({
+      type: 'session-plan-state/update',
+      payload: { sessionId: 'session-1', skippedAt: Number.NaN },
+    });
+    expectRejected({
+      type: 'session-plan-state/update',
+      payload: { sessionId: 'session-1', agent: '  ' },
+    });
   });
 
   it('parses a model preference sync and rejects a non-object payload', () => {
@@ -1600,10 +1140,8 @@ describe('parseExtensionMessage plan state and model preference syncs', () => {
       modelDisplayNames: {},
     };
 
-    expect(parseExtensionMessage({ type: 'model-preferences/sync', payload: preferences })).toEqual(
-      { type: 'model-preferences/sync', payload: preferences }
-    );
-    expect(parseExtensionMessage({ type: 'model-preferences/sync' })).toBeNull();
-    expect(parseExtensionMessage({ type: 'model-preferences/sync', payload: [] })).toBeNull();
+    expectAccepted({ type: 'model-preferences/sync', payload: preferences });
+    expectRejected({ type: 'model-preferences/sync' });
+    expectRejected({ type: 'model-preferences/sync', payload: [] });
   });
 });

@@ -9,6 +9,9 @@ const provider: ProviderMetadata = {
   models: {},
 };
 
+const fetchStatus = (overrides: Partial<Parameters<typeof adapter.fetch>[0]> = {}) =>
+  adapter.fetch({ provider, authStore: {}, modelID: null, checkedAt: 1_000, ...overrides });
+
 describe('createOpenCodeGoAdapter', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn());
@@ -46,8 +49,7 @@ describe('createOpenCodeGoAdapter', () => {
       })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'opencode-go': { type: 'api', key: 'go-api-key' } },
       modelID: 'kimi-k3',
       checkedAt: 5_000,
@@ -113,11 +115,8 @@ describe('createOpenCodeGoAdapter', () => {
       })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'opencode-go': { type: 'api', key: 'go-api-key' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toMatchObject({
@@ -131,11 +130,8 @@ describe('createOpenCodeGoAdapter', () => {
       Response.json({ error: { type: 'EntitlementError' } }, { status: 403 })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'opencode-go': { type: 'api', key: 'go-api-key' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -151,11 +147,8 @@ describe('createOpenCodeGoAdapter', () => {
   it('reports rejected credentials as unsupported', async () => {
     vi.mocked(fetch).mockResolvedValue(Response.json({ error: 'unauthorized' }, { status: 401 }));
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'opencode-go': { type: 'api', key: 'bad-key' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toMatchObject({
@@ -169,11 +162,8 @@ describe('createOpenCodeGoAdapter', () => {
       Response.json({ usage: { rolling: { percent: '25', resetsAt: null } } })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'opencode-go': { type: 'api', key: 'go-api-key' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toMatchObject({
@@ -185,11 +175,8 @@ describe('createOpenCodeGoAdapter', () => {
   it('returns an error status when polling fails', async () => {
     vi.mocked(fetch).mockRejectedValue(new Error('network down'));
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { 'opencode-go': { type: 'api', key: 'go-api-key' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({

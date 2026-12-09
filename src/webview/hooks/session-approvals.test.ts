@@ -11,6 +11,7 @@ import {
   updatePermissionModeForSessionWithDependencies,
 } from './session/session-approvals';
 import { deferred } from '../test-fixtures';
+import { waitFor } from './wait-for.test-support';
 
 function permission(
   id: string,
@@ -550,13 +551,13 @@ describe('session-approvals helpers', () => {
       [{ permission: 'bash', pattern: '*', action: 'ask' }],
       'session-1'
     );
-    await vi.waitFor(() => expect(updateSessionPermission).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(updateSessionPermission).toHaveBeenCalledTimes(1));
     expect(updateSessionPermission).toHaveBeenNthCalledWith(1, 'session-1', 'full', {
       permission: [{ permission: 'bash', pattern: '*', action: 'allow' }],
     });
 
     fullUpdate.resolve(session('session-1'));
-    await vi.waitFor(() => expect(updateSessionPermission).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(updateSessionPermission).toHaveBeenCalledTimes(2));
     expect(updateSessionPermission).toHaveBeenNthCalledWith(2, 'session-1', 'auto', {
       permission: [{ permission: 'bash', pattern: '*', action: 'ask' }],
     });
@@ -626,9 +627,9 @@ describe('session-approvals helpers', () => {
       [{ permission: 'bash', pattern: '*', action: 'ask' }],
       'session-1'
     );
-    await vi.waitFor(() => expect(updateSessionPermission).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(updateSessionPermission).toHaveBeenCalledTimes(1));
     fullUpdate.reject(new Error('full failed'));
-    await vi.waitFor(() => expect(updateSessionPermission).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(updateSessionPermission).toHaveBeenCalledTimes(2));
     autoUpdate.reject(new Error('auto failed'));
     await Promise.all([full, auto]);
 
@@ -696,9 +697,9 @@ describe('session-approvals helpers', () => {
       [{ permission: 'bash', pattern: '*', action: 'ask' }],
       'session-1'
     );
-    await vi.waitFor(() => expect(updateSessionPermission).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(updateSessionPermission).toHaveBeenCalledTimes(1));
     fullUpdate.resolve(session('session-1'));
-    await vi.waitFor(() => expect(updateSessionPermission).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(updateSessionPermission).toHaveBeenCalledTimes(2));
     autoUpdate.reject(new Error('auto failed'));
     await Promise.all([full, auto]);
 

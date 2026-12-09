@@ -84,17 +84,13 @@ function assistant(id: string, parentID: string = 'u1'): MessageEntry<AssistantM
 }
 
 describe('getStickyUserMessagePreview', () => {
-  it('returns null when firstVisibleMessageIndex is null', () => {
-    expect(getStickyUserMessagePreview([], null)).toBeNull();
-  });
-
-  it('returns null when firstVisibleMessageIndex is negative', () => {
-    expect(getStickyUserMessagePreview([], -1)).toBeNull();
-  });
-
-  it('returns null when index is out of bounds', () => {
-    expect(getStickyUserMessagePreview([], 0)).toBeNull();
-    expect(getStickyUserMessagePreview([user('u1')], 5)).toBeNull();
+  it.each([
+    { input: 'a null index', messages: [], index: null },
+    { input: 'a negative index', messages: [], index: -1 },
+    { input: 'an index in an empty list', messages: [], index: 0 },
+    { input: 'an index past the end', messages: [user('u1')], index: 5 },
+  ])('returns null for $input', ({ messages, index }) => {
+    expect(getStickyUserMessagePreview(messages, index)).toBeNull();
   });
 
   it('returns null when first visible message is a user message', () => {
@@ -114,32 +110,15 @@ describe('getStickyUserMessagePreview', () => {
     });
   });
 
-  it('skips empty previews and continues searching', () => {
-    const messages = [
-      user('u1', 'good text'),
-      user('u2', ''), // mock will return '(no content)' for empty string... let's use undefined
-      assistant('a1'),
-    ];
-    // The mock returns '(no content)' for empty text which gets skipped
-    // Actually our mock checks `first.text` truthiness, empty string is falsy → '(no content)' → skipped
-    const result = getStickyUserMessagePreview(messages, 2);
-    expect(result).toEqual({
-      id: 'u1',
-      index: 0,
-      text: 'good text',
-      attachmentCount: 0,
-      imageCount: 0,
-    });
-  });
-
-  it('skips user messages with (no content) preview', () => {
+  it('skips user messages with empty text or no parts and continues searching', () => {
     const messages: MessageEntry[] = [
       user('u1', 'visible'),
-      { ...user('u2'), parts: [] },
-      assistant('a1'),
+      user('u2', ''),
+      { ...user('u3'), parts: [] },
+      // An unloaded parent makes the result depend on skipping, not on the parent match.
+      assistant('a1', 'unloaded-user'),
     ];
-    const result = getStickyUserMessagePreview(messages, 2);
-    expect(result).toEqual({
+    expect(getStickyUserMessagePreview(messages, 3)).toEqual({
       id: 'u1',
       index: 0,
       text: 'visible',

@@ -63,13 +63,7 @@ describe('ProviderLimitPopup', () => {
           },
         ],
       };
-      container = document.createElement('div');
-      document.body.append(container);
-      dispose = render(
-        () => <ProviderLimitPopup providerName="OpenAI" onClose={() => {}} limit={limit} />,
-        container
-      );
-      flushSolid();
+      mount('OpenAI', () => limit);
 
       const credits = container.querySelector('.provider-limit-credit-section');
       if (balance === undefined || balance === 0) {
@@ -87,26 +81,14 @@ describe('ProviderLimitPopup', () => {
   );
 
   it('names Claude Agent quotas after the Claude Code subscription', () => {
-    container = document.createElement('div');
-    document.body.append(container);
-    dispose = render(
-      () => (
-        <ProviderLimitPopup
-          providerName="Claude Agent"
-          onClose={() => {}}
-          limit={{
-            providerID: 'claude-agent',
-            status: 'available',
-            source: 'provider',
-            checkedAt: 1,
-            planName: 'Max 5x',
-            windows: [],
-          }}
-        />
-      ),
-      container
-    );
-    flushSolid();
+    mount('Claude Agent', () => ({
+      providerID: 'claude-agent',
+      status: 'available',
+      source: 'provider',
+      checkedAt: 1,
+      planName: 'Max 5x',
+      windows: [],
+    }));
 
     expect(container.querySelector('.provider-limit-popup-provider')?.textContent).toBe(
       'Claude Code · Max 5x'
@@ -135,26 +117,14 @@ describe('ProviderLimitPopup', () => {
   });
 
   it('shows the empty state when the credit balance is zero and there are no quotas', () => {
-    container = document.createElement('div');
-    document.body.append(container);
-    dispose = render(
-      () => (
-        <ProviderLimitPopup
-          providerName="OpenAI"
-          onClose={() => {}}
-          limit={{
-            providerID: 'openai',
-            status: 'available',
-            source: 'provider',
-            checkedAt: 1,
-            creditBalance: 0,
-            windows: [],
-          }}
-        />
-      ),
-      container
-    );
-    flushSolid();
+    mount('OpenAI', () => ({
+      providerID: 'openai',
+      status: 'available',
+      source: 'provider',
+      checkedAt: 1,
+      creditBalance: 0,
+      windows: [],
+    }));
 
     expect(container.querySelector('.provider-limit-credit-section')).toBeNull();
     expect(container.querySelector('.provider-limit-popup-empty')?.textContent).toBe(
@@ -166,41 +136,29 @@ describe('ProviderLimitPopup', () => {
     const sendToExtension = vi.fn();
     Reflect.set(window, '__sendToExtension', sendToExtension);
     flushSolid();
-    container = document.createElement('div');
-    document.body.append(container);
     const expiresAt = Date.parse('2026-09-12T12:00:00Z');
-    dispose = render(
-      () => (
-        <ProviderLimitPopup
-          providerName="xAI"
-          onClose={() => {}}
-          limit={{
-            providerID: 'xai',
-            modelID: null,
-            status: 'available',
-            source: 'provider',
-            checkedAt: 1,
-            windows: [
-              {
-                id: 'credits',
-                label: 'Weekly Credits',
-                unit: 'credits',
-                remaining: 89,
-                limit: 100,
-                resetAt: null,
-                percent: 11,
-              },
-            ],
-            usageLimitResets: {
-              availableCount: 1,
-              credits: [{ title: 'Weekly quota reset', expiresAt }],
-            },
-          }}
-        />
-      ),
-      container
-    );
-    flushSolid();
+    mount('xAI', () => ({
+      providerID: 'xai',
+      modelID: null,
+      status: 'available',
+      source: 'provider',
+      checkedAt: 1,
+      windows: [
+        {
+          id: 'credits',
+          label: 'Weekly Credits',
+          unit: 'credits',
+          remaining: 89,
+          limit: 100,
+          resetAt: null,
+          percent: 11,
+        },
+      ],
+      usageLimitResets: {
+        availableCount: 1,
+        credits: [{ title: 'Weekly quota reset', expiresAt }],
+      },
+    }));
 
     const toggle = container.querySelector<HTMLButtonElement>('.provider-limit-reset-toggle');
     expect(toggle?.textContent).toBe('Usage limit resets (1)');
@@ -232,30 +190,18 @@ describe('ProviderLimitPopup', () => {
 
   it.each(['error', 'unsupported'] as const)('shows a quota %s reason and retry time', (status) => {
     const retryAt = Date.parse('2026-11-17T10:05:00Z');
-    container = document.createElement('div');
-    document.body.append(container);
-    dispose = render(
-      () => (
-        <ProviderLimitPopup
-          providerName="Z.ai"
-          onClose={() => {}}
-          limit={{
-            providerID: 'zai',
-            status,
-            source: 'provider',
-            checkedAt: Date.now(),
-            retryAt,
-            failureKind: status === 'unsupported' ? 'authentication' : undefined,
-            note:
-              status === 'unsupported'
-                ? 'Z.ai quota endpoint rejected credentials (401)'
-                : 'Z.ai quota endpoint returned invalid quota data',
-          }}
-        />
-      ),
-      container
-    );
-    flushSolid();
+    mount('Z.ai', () => ({
+      providerID: 'zai',
+      status,
+      source: 'provider',
+      checkedAt: Date.now(),
+      retryAt,
+      failureKind: status === 'unsupported' ? 'authentication' : undefined,
+      note:
+        status === 'unsupported'
+          ? 'Z.ai quota endpoint rejected credentials (401)'
+          : 'Z.ai quota endpoint returned invalid quota data',
+    }));
     const message = container.querySelector('[role="status"]')?.textContent;
     expect(message).toContain(
       status === 'unsupported' ? 'Authentication failed' : 'invalid quota data'
@@ -275,37 +221,26 @@ describe('ProviderLimitPopup', () => {
     vi.setSystemTime(new Date('2026-11-17T10:00:00Z'));
     flushSolid();
     const checkedAt = Date.now() - 24 * 60 * 60_000 + 1_000;
-    container = document.createElement('div');
-    document.body.append(container);
-    dispose = render(
-      () => (
-        <ProviderLimitPopup
-          providerName="Z.ai"
-          onClose={() => {}}
-          limit={{
-            providerID: 'zai',
-            status: 'available',
-            source: 'provider',
-            checkedAt,
-            stale: true,
-            retryAt: Date.now() + 15_000,
-            note: 'Invalid quota data',
-            windows: [
-              {
-                id: 'five_hour',
-                label: '5-Hour Limit',
-                unit: 'unknown',
-                remaining: 75,
-                limit: 100,
-                resetAt: null,
-              },
-            ],
-          }}
-        />
-      ),
-      container
-    );
-    flushSolid();
+    const limit: ProviderLimitStatus = {
+      providerID: 'zai',
+      status: 'available',
+      source: 'provider',
+      checkedAt,
+      stale: true,
+      retryAt: Date.now() + 15_000,
+      note: 'Invalid quota data',
+      windows: [
+        {
+          id: 'five_hour',
+          label: '5-Hour Limit',
+          unit: 'unknown',
+          remaining: 75,
+          limit: 100,
+          resetAt: null,
+        },
+      ],
+    };
+    mount('Z.ai', () => limit);
     expect(container.querySelector('.provider-limit-row')).not.toBeNull();
     expect(container.querySelector('[role="status"]')?.textContent).toContain(
       'Quota data is stale'
@@ -331,20 +266,7 @@ describe('ProviderLimitPopup', () => {
       },
     };
     const [limit, setLimit] = createSignal(fresh);
-    container = document.createElement('div');
-    document.body.append(container);
-    dispose = render(
-      () => (
-        <ProviderLimitPopup
-          providerName="Z.ai"
-          onClose={() => {}}
-          limit={limit()}
-          resetsOnly={resetsOnly}
-        />
-      ),
-      container
-    );
-    flushSolid();
+    mount('Z.ai', limit, resetsOnly);
     expect(container.querySelector('[role="status"]')).toBeNull();
     setLimit({
       ...fresh,

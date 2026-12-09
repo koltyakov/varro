@@ -57,16 +57,81 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function createAskJudgeRequest() {
-  return vi.fn(async (method: string, path: string) => {
-    if (method === 'POST' && path === '/session') return { id: 'judge-session-1' };
-    if (method === 'GET' && path === '/config') return {};
-    if (method === 'POST' && path === '/session/judge-session-1/message') {
-      return { info: { structured_output: { decision: 'ask', reason: 'Needs user review.' } } };
+/** An OpenCode reply to a judge prompt; extra fields model incidental response data. */
+type JudgeMessageResponse = {
+  info: { structured?: Record<string, string>; structured_output?: Record<string, string> };
+  parts?: never[];
+  body?: unknown;
+};
+
+type JudgeServerOptions = {
+  /** Response to the judge prompt posted to a helper session. */
+  reply: (
+    sessionID: string,
+    body?: unknown
+  ) => JudgeMessageResponse | Promise<JudgeMessageResponse>;
+  /** `GET /config` response; `null` leaves the route unexpected. */
+  config?: Record<string, unknown> | null;
+  /** `GET /config/providers` response; the route is unexpected when omitted. */
+  providers?: { providers: unknown[] };
+  /** ID of the nth created helper session; every session is `judge-session-1` by default. */
+  sessionID?: (index: number) => string;
+  /** `DELETE` response for a created helper session. */
+  deleted?: (sessionID: string) => boolean;
+};
+
+/** Serves a judge's OpenCode requests. Any request outside these routes is unexpected. */
+function createJudgeServer({
+  reply,
+  config = {},
+  providers,
+  sessionID = () => 'judge-session-1',
+  deleted = () => true,
+}: JudgeServerOptions) {
+  const sessions: string[] = [];
+  const sessionBodies: unknown[] = [];
+  const request = vi.fn(
+    async (method: string, path: string, body?: unknown, _options?: unknown) => {
+      // Fresh copies per read, as a server would return, so a caller cannot mutate later replies.
+      if (method === 'GET' && path === '/config' && config) return structuredClone(config);
+      if (method === 'GET' && path === '/config/providers' && providers)
+        return structuredClone(providers);
+      if (method === 'POST' && path === '/session') {
+        const id = sessionID(sessions.length + 1);
+        sessions.push(id);
+        sessionBodies.push(body);
+        return { id };
+      }
+      const [, id, message] = /^\/session\/([^/]+)(\/message)?$/.exec(path) ?? [];
+      if (id && sessions.includes(id)) {
+        if (method === 'POST' && message) return reply(id, body);
+        if (method === 'DELETE' && !message) return deleted(id);
+      }
+      throw new Error(`Unexpected request: ${method} ${path}`);
     }
-    if (method === 'DELETE' && path === '/session/judge-session-1') return true;
-    throw new Error(`Unexpected request: ${method} ${path}`);
-  });
+  );
+  return { request, sessions, sessionBodies };
+}
+
+/** A judge reply in the current `structured` response field. */
+function structuredReply(verdict: Record<string, string>) {
+  return { info: { structured: verdict } };
+}
+
+/** A judge reply in the legacy `structured_output` response field. */
+function structuredOutputReply(verdict: Record<string, string>) {
+  return { info: { structured_output: verdict } };
+}
+
+/** Gives each created helper session its own ID: `judge-session-1`, `judge-session-2`, ... */
+function numberedSession(index: number) {
+  return `judge-session-${index}`;
+}
+
+function createAskJudgeRequest() {
+  return createJudgeServer({
+    reply: () => structuredOutputReply({ decision: 'ask', reason: 'Needs user review.' }),
+  }).request;
 }
 
 function createWorkspaceJudge(request: ReturnType<typeof vi.fn>, workspace: string) {
@@ -85,6 +150,11 @@ function judgeBash(judge: AutoApproveJudge, id: string, command: string, workspa
 
 function resolveToolAction(rules: PermissionRule[], tool: string) {
   return rules.findLast((rule) => rule.permission === '*' || rule.permission === tool)?.action;
+}
+
+/** The awaited step settles within a few ticks, so poll tightly instead of idling for 50 ms. */
+function waitFor(check: () => void | Promise<void>) {
+  return vi.waitFor(check, { interval: 1 });
 }
 
 describe('AutoApproveJudge', () => {
@@ -258,18 +328,10 @@ describe('AutoApproveJudge', () => {
   });
 
   it('scopes model resolution and helper session requests to the permission workspace', async () => {
-    const request = vi.fn(
-      async (method: string, path: string, _body?: unknown, _options?: unknown) => {
-        if (method === 'GET' && path === '/config') return {};
-        if (method === 'GET' && path === '/config/providers') return { providers: [] };
-        if (method === 'POST' && path === '/session') return { id: 'judge-session-1' };
-        if (method === 'POST' && path === '/session/judge-session-1/message') {
-          return { info: { structured: { decision: 'ask', reason: 'Review.' } } };
-        }
-        if (method === 'DELETE' && path === '/session/judge-session-1') return true;
-        throw new Error(`Unexpected request: ${method} ${path}`);
-      }
-    );
+    const { request } = createJudgeServer({
+      providers: { providers: [] },
+      reply: () => structuredReply({ decision: 'ask', reason: 'Review.' }),
+    });
     const judge = new AutoApproveJudge({ request } as never, new HiddenSessionManager());
 
     await judge.judge(
@@ -313,99 +375,50 @@ describe('AutoApproveJudge', () => {
     );
   });
 
-  it('allows websearch without creating a judge session', async () => {
-    const request = vi.fn();
-    const judge = new AutoApproveJudge({ request } as never, new HiddenSessionManager());
-
-    await expect(
-      judge.judge({
-        permission: {
-          id: 'perm-websearch',
-          type: 'websearch',
-          sessionID: 'session-1',
-          title: 'Search documentation',
-          metadata: { query: 'OpenCode permissions' },
-        },
-      })
-    ).resolves.toEqual({ decision: 'allow', reason: 'Web search.' });
-    expect(request).not.toHaveBeenCalled();
-  });
-
-  it.each(['read', 'glob', 'grep', 'list', 'codesearch', 'lsp'])(
-    'allows known read-only %s requests without creating a judge session',
-    async (type) => {
+  it.each([
+    {
+      kind: 'websearch',
+      permission: { title: 'Search documentation', metadata: { query: 'OpenCode permissions' } },
+      reason: 'Web search.',
+    },
+    ...['read', 'glob', 'grep', 'list', 'codesearch', 'lsp'].map((type) => ({
+      kind: type,
+      permission: { title: type },
+      reason: 'Known read-only permission.',
+    })),
+    {
+      kind: 'task',
+      permission: {
+        title: 'task general',
+        pattern: 'general',
+        metadata: { description: 'Audit upstream release diff', subagent_type: 'general' },
+      },
+      reason: 'OpenCode subagent launch.',
+    },
+    {
+      kind: 'todowrite',
+      permission: { title: 'Update task list' },
+      reason: 'Session task list update.',
+    },
+    {
+      kind: 'question',
+      permission: { title: 'Ask the user' },
+      reason: 'Interactive user question.',
+    },
+  ])(
+    'allows $kind requests without creating a judge session',
+    async ({ kind, permission, reason }) => {
       const request = vi.fn();
       const judge = new AutoApproveJudge({ request } as never, new HiddenSessionManager());
 
       await expect(
         judge.judge({
-          permission: {
-            id: `perm-${type}`,
-            type,
-            sessionID: 'session-1',
-            title: type,
-          },
+          permission: { id: `perm-${kind}`, type: kind, sessionID: 'session-1', ...permission },
         })
-      ).resolves.toEqual({ decision: 'allow', reason: 'Known read-only permission.' });
+      ).resolves.toEqual({ decision: 'allow', reason });
       expect(request).not.toHaveBeenCalled();
     }
   );
-
-  it('allows OpenCode subagent launches without creating a judge session', async () => {
-    const request = vi.fn();
-    const judge = new AutoApproveJudge({ request } as never, new HiddenSessionManager());
-
-    await expect(
-      judge.judge({
-        permission: {
-          id: 'perm-task',
-          type: 'task',
-          sessionID: 'session-1',
-          title: 'task general',
-          pattern: 'general',
-          metadata: {
-            description: 'Audit upstream release diff',
-            subagent_type: 'general',
-          },
-        },
-      })
-    ).resolves.toEqual({ decision: 'allow', reason: 'OpenCode subagent launch.' });
-    expect(request).not.toHaveBeenCalled();
-  });
-
-  it('allows task-list updates without creating a judge session', async () => {
-    const request = vi.fn();
-    const judge = new AutoApproveJudge({ request } as never, new HiddenSessionManager());
-
-    await expect(
-      judge.judge({
-        permission: {
-          id: 'perm-todowrite',
-          type: 'todowrite',
-          sessionID: 'session-1',
-          title: 'Update task list',
-        },
-      })
-    ).resolves.toEqual({ decision: 'allow', reason: 'Session task list update.' });
-    expect(request).not.toHaveBeenCalled();
-  });
-
-  it('allows interactive user questions without creating a judge session', async () => {
-    const request = vi.fn();
-    const judge = new AutoApproveJudge({ request } as never, new HiddenSessionManager());
-
-    await expect(
-      judge.judge({
-        permission: {
-          id: 'perm-question',
-          type: 'question',
-          sessionID: 'session-1',
-          title: 'Ask the user',
-        },
-      })
-    ).resolves.toEqual({ decision: 'allow', reason: 'Interactive user question.' });
-    expect(request).not.toHaveBeenCalled();
-  });
 
   it('allows external directory access contained by prior always-approved scopes', async () => {
     const { root } = createTemporaryWorkspace();
@@ -861,7 +874,7 @@ describe('AutoApproveJudge', () => {
       { permission: { ...permission, id: 'perm-concurrent-two' } },
       workspace
     );
-    await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
+    await waitFor(() => expect(probe).toHaveBeenCalledOnce());
     probeResult.resolve({ gitDirectory, commonDirectory: gitDirectory });
 
     await expect(Promise.all([first, second])).resolves.toEqual([
@@ -1477,19 +1490,16 @@ describe('AutoApproveJudge', () => {
   it('uses the VS Code model setting and keeps the deleted session hidden', async () => {
     const hiddenSessions = new HiddenSessionManager();
     let judgeMessageBody: { system?: string } | undefined;
-    const request = vi.fn(async (method: string, path: string, body?: unknown) => {
-      if (method === 'POST' && path === '/session') return { id: 'judge-session-1' };
-      if (method === 'GET' && path === '/config') return { small_model: 'openai/gpt-5-mini' };
-      if (method === 'POST' && path === '/session/judge-session-1/message') {
+    const { request } = createJudgeServer({
+      config: { small_model: 'openai/gpt-5-mini' },
+      reply: (_sessionID, body) => {
         judgeMessageBody = body as { system?: string };
         return {
-          info: { structured_output: { decision: 'allow', reason: 'Model-reviewed command.' } },
+          ...structuredOutputReply({ decision: 'allow', reason: 'Model-reviewed command.' }),
           parts: [],
           body,
         };
-      }
-      if (method === 'DELETE' && path === '/session/judge-session-1') return true;
-      throw new Error(`Unexpected request: ${method} ${path}`);
+      },
     });
     const judge = new AutoApproveJudge(
       { request } as never,
@@ -1565,15 +1575,11 @@ describe('AutoApproveJudge', () => {
 
   it('gives the chat judge the same prior-rejection policy and the rejection feedback', async () => {
     let body: { system?: string; parts?: { text?: string }[] } | undefined;
-    const request = vi.fn(async (method: string, path: string, payload?: unknown) => {
-      if (method === 'POST' && path === '/session') return { id: 'judge-session-1' };
-      if (method === 'GET' && path === '/config') return {};
-      if (method === 'POST' && path === '/session/judge-session-1/message') {
+    const { request } = createJudgeServer({
+      reply: (_sessionID, payload) => {
         body = payload as typeof body;
-        return { info: { structured_output: { decision: 'ask', reason: 'Needs review.' } } };
-      }
-      if (method === 'DELETE' && path === '/session/judge-session-1') return true;
-      throw new Error(`Unexpected request: ${method} ${path}`);
+        return structuredOutputReply({ decision: 'ask', reason: 'Needs review.' });
+      },
     });
     const judge = new AutoApproveJudge(
       { request } as never,
@@ -1614,31 +1620,25 @@ describe('AutoApproveJudge', () => {
   it('prefers GPT Luna from a connected provider when small_model is absent', async () => {
     let messageBody: Record<string, unknown> | undefined;
     const isOpenAIPro = vi.fn(() => Promise.resolve(false));
-    const request = vi.fn(async (method: string, path: string, body?: unknown) => {
-      if (method === 'GET' && path === '/config') return {};
-      if (method === 'GET' && path === '/config/providers') {
-        return {
-          providers: [
-            {
-              id: 'openai',
-              models: {
-                'gpt-5.6-luna': { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna' },
-              },
+    const { request } = createJudgeServer({
+      providers: {
+        providers: [
+          {
+            id: 'openai',
+            models: {
+              'gpt-5.6-luna': { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna' },
             },
-            {
-              id: 'anthropic',
-              models: { opus: { id: 'opus', name: 'Claude Opus' } },
-            },
-          ],
-        };
-      }
-      if (method === 'POST' && path === '/session') return { id: 'judge-session-1' };
-      if (method === 'POST' && path === '/session/judge-session-1/message') {
+          },
+          {
+            id: 'anthropic',
+            models: { opus: { id: 'opus', name: 'Claude Opus' } },
+          },
+        ],
+      },
+      reply: (_sessionID, body) => {
         messageBody = body as Record<string, unknown>;
-        return { info: { structured: { decision: 'ask', reason: 'Needs user review.' } } };
-      }
-      if (method === 'DELETE' && path === '/session/judge-session-1') return true;
-      throw new Error(`Unexpected request: ${method} ${path}`);
+        return structuredReply({ decision: 'ask', reason: 'Needs user review.' });
+      },
     });
     const judge = new AutoApproveJudge(
       { request } as never,
@@ -1659,31 +1659,25 @@ describe('AutoApproveJudge', () => {
   it('prefers OpenAI GPT Luna Fast for a Pro plan', async () => {
     let messageBody: Record<string, unknown> | undefined;
     const isOpenAIPro = vi.fn(() => Promise.resolve(true));
-    const request = vi.fn(async (method: string, path: string, body?: unknown) => {
-      if (method === 'GET' && path === '/config') return {};
-      if (method === 'GET' && path === '/config/providers') {
-        return {
-          providers: [
-            {
-              id: 'openai',
-              models: {
-                'gpt-5.6-luna': { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna' },
-                'gpt-5.6-luna-fast': {
-                  id: 'gpt-5.6-luna-fast',
-                  name: 'GPT-5.6 Luna Fast',
-                },
+    const { request } = createJudgeServer({
+      providers: {
+        providers: [
+          {
+            id: 'openai',
+            models: {
+              'gpt-5.6-luna': { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna' },
+              'gpt-5.6-luna-fast': {
+                id: 'gpt-5.6-luna-fast',
+                name: 'GPT-5.6 Luna Fast',
               },
             },
-          ],
-        };
-      }
-      if (method === 'POST' && path === '/session') return { id: 'judge-session-1' };
-      if (method === 'POST' && path === '/session/judge-session-1/message') {
+          },
+        ],
+      },
+      reply: (_sessionID, body) => {
         messageBody = body as Record<string, unknown>;
-        return { info: { structured: { decision: 'ask', reason: 'Needs user review.' } } };
-      }
-      if (method === 'DELETE' && path === '/session/judge-session-1') return true;
-      throw new Error(`Unexpected request: ${method} ${path}`);
+        return structuredReply({ decision: 'ask', reason: 'Needs user review.' });
+      },
     });
     const judge = new AutoApproveJudge(
       { request } as never,
@@ -1702,34 +1696,28 @@ describe('AutoApproveJudge', () => {
 
   it('uses the request model with low reasoning when GPT Luna is unavailable', async () => {
     let messageBody: Record<string, unknown> | undefined;
-    const request = vi.fn(async (method: string, path: string, body?: unknown) => {
-      if (method === 'GET' && path === '/config') return {};
-      if (method === 'GET' && path === '/config/providers') {
-        return {
-          providers: [
-            {
-              id: 'anthropic',
-              models: {
-                opus: {
-                  id: 'opus',
-                  name: 'Claude Opus',
-                  variants: {
-                    high: { reasoningEffort: 'high' },
-                    low: { reasoningEffort: 'low' },
-                  },
+    const { request } = createJudgeServer({
+      providers: {
+        providers: [
+          {
+            id: 'anthropic',
+            models: {
+              opus: {
+                id: 'opus',
+                name: 'Claude Opus',
+                variants: {
+                  high: { reasoningEffort: 'high' },
+                  low: { reasoningEffort: 'low' },
                 },
               },
             },
-          ],
-        };
-      }
-      if (method === 'POST' && path === '/session') return { id: 'judge-session-1' };
-      if (method === 'POST' && path === '/session/judge-session-1/message') {
+          },
+        ],
+      },
+      reply: (_sessionID, body) => {
         messageBody = body as Record<string, unknown>;
-        return { info: { structured: { decision: 'ask', reason: 'Needs user review.' } } };
-      }
-      if (method === 'DELETE' && path === '/session/judge-session-1') return true;
-      throw new Error(`Unexpected request: ${method} ${path}`);
+        return structuredReply({ decision: 'ask', reason: 'Needs user review.' });
+      },
     });
     const judge = new AutoApproveJudge({ request } as never, new HiddenSessionManager());
 
@@ -1746,19 +1734,13 @@ describe('AutoApproveJudge', () => {
     'keeps a judge helper session hidden after a %s deletion',
     async (failure) => {
       const hiddenSessions = new HiddenSessionManager();
-      const request = vi.fn(async (method: string, path: string) => {
-        if (method === 'GET' && path === '/config') return {};
-        if (method === 'POST' && path === '/session') {
-          return { id: 'judge-session-failed-delete' };
-        }
-        if (method === 'POST' && path === '/session/judge-session-failed-delete/message') {
-          return { info: { structured: { decision: 'ask', reason: 'Needs user review.' } } };
-        }
-        if (method === 'DELETE' && path === '/session/judge-session-failed-delete') {
+      const { request } = createJudgeServer({
+        sessionID: () => 'judge-session-failed-delete',
+        reply: () => structuredReply({ decision: 'ask', reason: 'Needs user review.' }),
+        deleted: () => {
           if (failure === 'rejected request') throw new Error('delete failed');
           return false;
-        }
-        throw new Error(`Unexpected request: ${method} ${path}`);
+        },
       });
       const judge = new AutoApproveJudge({ request } as never, hiddenSessions);
 
@@ -1769,22 +1751,13 @@ describe('AutoApproveJudge', () => {
   );
 
   it('allows only the StructuredOutput synthetic tool in deny-all judge sessions', async () => {
-    let permissionRules: PermissionRule[] = [];
-    const request = vi.fn(async (method: string, path: string, body?: unknown) => {
-      if (method === 'POST' && path === '/session') {
-        permissionRules = (body as { permission: PermissionRule[] }).permission;
-        return { id: 'judge-session-1' };
-      }
-      if (method === 'GET' && path === '/config') return {};
-      if (method === 'POST' && path === '/session/judge-session-1/message') {
-        return { info: { structured: { decision: 'ask', reason: 'Needs user review.' } } };
-      }
-      if (method === 'DELETE' && path === '/session/judge-session-1') return true;
-      throw new Error(`Unexpected request: ${method} ${path}`);
+    const { request, sessionBodies } = createJudgeServer({
+      reply: () => structuredReply({ decision: 'ask', reason: 'Needs user review.' }),
     });
     const judge = new AutoApproveJudge({ request } as never, new HiddenSessionManager());
 
     await judge.judge({ permission: cargoBuildPermission('perm-structured-permission') });
+    const permissionRules = (sessionBodies[0] as { permission: PermissionRule[] }).permission;
 
     expect(resolveToolAction(permissionRules, 'StructuredOutput')).toBe('allow');
     expect(resolveToolAction(permissionRules, 'unknown_custom_tool')).toBe('deny');
@@ -1796,22 +1769,13 @@ describe('AutoApproveJudge', () => {
   });
 
   it('reads structured judge output from current OpenCode responses', async () => {
-    const request = vi.fn(async (method: string, path: string) => {
-      if (method === 'POST' && path === '/session') return { id: 'judge-session-1' };
-      if (method === 'GET' && path === '/config') return {};
-      if (method === 'POST' && path === '/session/judge-session-1/message') {
-        return {
-          info: {
-            structured: {
-              decision: 'allow',
-              reason: 'Current field.',
-              actionSummary: 'Run local build.',
-            },
-          },
-        };
-      }
-      if (method === 'DELETE' && path === '/session/judge-session-1') return true;
-      throw new Error(`Unexpected request: ${method} ${path}`);
+    const { request } = createJudgeServer({
+      reply: () =>
+        structuredReply({
+          decision: 'allow',
+          reason: 'Current field.',
+          actionSummary: 'Run local build.',
+        }),
     });
     const judge = new AutoApproveJudge({ request } as never, new HiddenSessionManager());
 
@@ -1825,26 +1789,14 @@ describe('AutoApproveJudge', () => {
   });
 
   it('reuses an allow verdict for an identical permission without a second judge session', async () => {
-    let sessionCount = 0;
-    const request = vi.fn(async (method: string, path: string) => {
-      if (method === 'POST' && path === '/session') {
-        sessionCount += 1;
-        return { id: `judge-session-${sessionCount}` };
-      }
-      if (method === 'GET' && path === '/config') return {};
-      if (method === 'POST' && path.endsWith('/message')) {
-        return {
-          info: {
-            structured_output: {
-              decision: 'allow',
-              reason: 'Local build.',
-              actionSummary: 'Build the project',
-            },
-          },
-        };
-      }
-      if (method === 'DELETE') return true;
-      throw new Error(`Unexpected request: ${method} ${path}`);
+    const { request, sessions } = createJudgeServer({
+      sessionID: numberedSession,
+      reply: () =>
+        structuredOutputReply({
+          decision: 'allow',
+          reason: 'Local build.',
+          actionSummary: 'Build the project',
+        }),
     });
     const judge = new AutoApproveJudge({ request } as never, new HiddenSessionManager());
 
@@ -1858,26 +1810,17 @@ describe('AutoApproveJudge', () => {
       reason: 'Local build.',
       actionSummary: 'Build the project',
     });
-    expect(sessionCount).toBe(1);
+    expect(sessions).toHaveLength(1);
   });
 
   it('returns and reuses a reject verdict for an identical permission', async () => {
-    let sessionCount = 0;
     let messageBody: Record<string, unknown> | undefined;
-    const request = vi.fn(async (method: string, path: string, body?: unknown) => {
-      if (method === 'POST' && path === '/session') {
-        sessionCount += 1;
-        return { id: `judge-session-${sessionCount}` };
-      }
-      if (method === 'GET' && path === '/config') return {};
-      if (method === 'POST' && path.endsWith('/message')) {
+    const { request, sessions } = createJudgeServer({
+      sessionID: numberedSession,
+      reply: (_sessionID, body) => {
         messageBody = body as Record<string, unknown>;
-        return {
-          info: { structured_output: { decision: 'reject', reason: 'Previously denied.' } },
-        };
-      }
-      if (method === 'DELETE') return true;
-      throw new Error(`Unexpected request: ${method} ${path}`);
+        return structuredOutputReply({ decision: 'reject', reason: 'Previously denied.' });
+      },
     });
     const judge = new AutoApproveJudge({ request } as never, new HiddenSessionManager());
     const approvedReferences = [
@@ -1899,7 +1842,7 @@ describe('AutoApproveJudge', () => {
       judge.judge({ permission: { ...permission, id: 'perm-2' }, approvedReferences })
     ).resolves.toEqual({ decision: 'reject', reason: 'Previously denied.' });
 
-    expect(sessionCount).toBe(1);
+    expect(sessions).toHaveLength(1);
     expect(messageBody).toEqual(
       expect.objectContaining({
         format: expect.objectContaining({
@@ -1919,22 +1862,13 @@ describe('AutoApproveJudge', () => {
   it('does not cache an allow verdict that arrives after the judge times out', async () => {
     vi.useFakeTimers();
     try {
-      const lateResponse = deferred<unknown>();
-      let sessionCount = 0;
-      const request = vi.fn(async (method: string, path: string) => {
-        if (method === 'GET' && path === '/config') return {};
-        if (method === 'POST' && path === '/session') {
-          sessionCount += 1;
-          return { id: `judge-session-${sessionCount}` };
-        }
-        if (method === 'POST' && path === '/session/judge-session-1/message') {
-          return lateResponse.promise;
-        }
-        if (method === 'POST' && path === '/session/judge-session-2/message') {
-          return { info: { structured: { decision: 'ask', reason: 'Second judge.' } } };
-        }
-        if (method === 'DELETE') return true;
-        throw new Error(`Unexpected request: ${method} ${path}`);
+      const lateResponse = deferred<JudgeMessageResponse>();
+      const { request, sessions } = createJudgeServer({
+        sessionID: numberedSession,
+        reply: (sessionID) =>
+          sessionID === 'judge-session-1'
+            ? lateResponse.promise
+            : structuredReply({ decision: 'ask', reason: 'Second judge.' }),
       });
       const judge = new AutoApproveJudge({ request } as never, new HiddenSessionManager());
 
@@ -1961,7 +1895,7 @@ describe('AutoApproveJudge', () => {
       await expect(
         judge.judge({ permission: cargoBuildPermission('perm-timeout-2') })
       ).resolves.toEqual({ decision: 'ask', reason: 'Second judge.' });
-      expect(sessionCount).toBe(2);
+      expect(sessions).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }
@@ -1971,42 +1905,28 @@ describe('AutoApproveJudge', () => {
     const { root, workspace } = createTemporaryWorkspace();
     const otherWorkspace = join(root, 'other-workspace');
     mkdirSync(otherWorkspace);
-    let sessionCount = 0;
-    const request = vi.fn(async (method: string, path: string) => {
-      if (method === 'POST' && path === '/session') {
-        sessionCount += 1;
-        return { id: `judge-session-${sessionCount}` };
-      }
-      if (method === 'GET' && path === '/config') return {};
-      if (method === 'POST' && path.endsWith('/message')) {
-        return { info: { structured: { decision: 'allow', reason: 'Local build.' } } };
-      }
-      if (method === 'DELETE') return true;
-      throw new Error(`Unexpected request: ${method} ${path}`);
+    const { request, sessions } = createJudgeServer({
+      sessionID: numberedSession,
+      reply: () => structuredReply({ decision: 'allow', reason: 'Local build.' }),
     });
     const judge = new AutoApproveJudge({ request } as never, new HiddenSessionManager());
 
     await judge.judge({ permission: cargoBuildPermission('perm-workspace-1') }, workspace);
     await judge.judge({ permission: cargoBuildPermission('perm-workspace-2') }, otherWorkspace);
 
-    expect(sessionCount).toBe(2);
+    expect(sessions).toHaveLength(2);
   });
 
   it('does not reuse an allow verdict across resolved model contexts', async () => {
-    let sessionCount = 0;
     let configuredModel = 'openai/model-one';
     const messageModels: unknown[] = [];
-    const request = vi.fn(async (method: string, path: string, body?: unknown) => {
-      if (method === 'POST' && path === '/session') {
-        sessionCount += 1;
-        return { id: `judge-session-${sessionCount}` };
-      }
-      if (method === 'POST' && path.endsWith('/message')) {
+    const { request, sessions } = createJudgeServer({
+      config: null,
+      sessionID: numberedSession,
+      reply: (_sessionID, body) => {
         messageModels.push((body as { model?: unknown }).model);
-        return { info: { structured: { decision: 'allow', reason: 'Local build.' } } };
-      }
-      if (method === 'DELETE') return true;
-      throw new Error(`Unexpected request: ${method} ${path}`);
+        return structuredReply({ decision: 'allow', reason: 'Local build.' });
+      },
     });
     const judge = new AutoApproveJudge(
       { request } as never,
@@ -2021,7 +1941,7 @@ describe('AutoApproveJudge', () => {
     configuredModel = 'openai/model-two';
     await judge.judge({ permission: cargoBuildPermission('perm-model-2') });
 
-    expect(sessionCount).toBe(2);
+    expect(sessions).toHaveLength(2);
     expect(messageModels).toEqual([
       { providerID: 'openai', modelID: 'model-one' },
       { providerID: 'openai', modelID: 'model-two' },
@@ -2029,18 +1949,9 @@ describe('AutoApproveJudge', () => {
   });
 
   it('does not reuse an allow verdict when permission metadata changes', async () => {
-    let sessionCount = 0;
-    const request = vi.fn(async (method: string, path: string) => {
-      if (method === 'POST' && path === '/session') {
-        sessionCount += 1;
-        return { id: `judge-session-${sessionCount}` };
-      }
-      if (method === 'GET' && path === '/config') return {};
-      if (method === 'POST' && path.endsWith('/message')) {
-        return { info: { structured_output: { decision: 'allow', reason: 'Safe fetch.' } } };
-      }
-      if (method === 'DELETE') return true;
-      throw new Error(`Unexpected request: ${method} ${path}`);
+    const { request, sessions } = createJudgeServer({
+      sessionID: numberedSession,
+      reply: () => structuredOutputReply({ decision: 'allow', reason: 'Safe fetch.' }),
     });
     const judge = new AutoApproveJudge({ request } as never, new HiddenSessionManager());
     const permission = {
@@ -2060,23 +1971,14 @@ describe('AutoApproveJudge', () => {
       },
     });
 
-    expect(sessionCount).toBe(2);
+    expect(sessions).toHaveLength(2);
   });
 
   it('does not reuse ask verdicts or allow verdicts across different prior approvals', async () => {
-    let sessionCount = 0;
     let decision: 'allow' | 'ask' = 'ask';
-    const request = vi.fn(async (method: string, path: string) => {
-      if (method === 'POST' && path === '/session') {
-        sessionCount += 1;
-        return { id: `judge-session-${sessionCount}` };
-      }
-      if (method === 'GET' && path === '/config') return {};
-      if (method === 'POST' && path.endsWith('/message')) {
-        return { info: { structured_output: { decision, reason: 'Judged.' } } };
-      }
-      if (method === 'DELETE') return true;
-      throw new Error(`Unexpected request: ${method} ${path}`);
+    const { request, sessions } = createJudgeServer({
+      sessionID: numberedSession,
+      reply: () => structuredOutputReply({ decision, reason: 'Judged.' }),
     });
     const judge = new AutoApproveJudge({ request } as never, new HiddenSessionManager());
     const permission = {
@@ -2095,7 +1997,7 @@ describe('AutoApproveJudge', () => {
       decision: 'ask',
       reason: 'Judged.',
     });
-    expect(sessionCount).toBe(2);
+    expect(sessions).toHaveLength(2);
 
     decision = 'allow';
     await expect(judge.judge({ permission })).resolves.toEqual({
@@ -2108,7 +2010,7 @@ describe('AutoApproveJudge', () => {
         approvedReferences: [{ type: 'bash', title: 'bash npm ci', response: 'once' }],
       })
     ).resolves.toEqual({ decision: 'allow', reason: 'Judged.' });
-    expect(sessionCount).toBe(4);
+    expect(sessions).toHaveLength(4);
   });
 
   it('writes an audit line for every auto-approve decision', async () => {

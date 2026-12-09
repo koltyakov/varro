@@ -11,6 +11,9 @@ const provider: ProviderMetadata = {
   models: {},
 };
 
+const fetchStatus = (overrides: Partial<Parameters<typeof adapter.fetch>[0]> = {}) =>
+  adapter.fetch({ provider, authStore: {}, modelID: null, checkedAt: 1_000, ...overrides });
+
 describe('createZaiAdapter', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn());
@@ -53,14 +56,12 @@ describe('createZaiAdapter', () => {
   });
 
   it('returns unsupported without usable Z.ai credentials', async () => {
-    const status = await adapter.fetch({
+    const status = await fetchStatus({
       provider: {
         ...provider,
         options: { apiKey: 'opencode-oauth-dummy-key' },
       },
-      authStore: {},
       modelID: 'glm-4.5',
-      checkedAt: 1_000,
     });
 
     expect(fetch).not.toHaveBeenCalled();
@@ -83,94 +84,85 @@ describe('createZaiAdapter', () => {
       });
 
       if (String(input).includes('/customer-package-reset/list')) {
-        return new Response(
-          JSON.stringify({
-            code: 200,
-            msg: 'Operation successful',
-            success: true,
-            data: {
-              fiveHourResets: [
-                {
-                  recordId: 10,
-                  expireTime: '2026-09-12T12:00:00Z',
-                  available: true,
-                },
-              ],
-              weekResets: [
-                {
-                  recordId: 20,
-                  expireTime: '2026-09-20T12:00:00Z',
-                  available: true,
-                },
-                {
-                  recordId: 21,
-                  expireTime: '2026-09-27T12:00:00Z',
-                  available: false,
-                },
-              ],
-            },
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-
-      return new Response(
-        JSON.stringify({
+        return Response.json({
           code: 200,
           msg: 'Operation successful',
           success: true,
           data: {
-            limits: [
+            fiveHourResets: [
               {
-                type: 'TIME_LIMIT',
-                unit: 5,
-                number: 1,
-                usage: 1000,
-                currentValue: 0,
-                remaining: 1000,
-                percentage: 0,
-                nextResetTime: 1778754725995,
-                usageDetails: [
-                  {
-                    modelCode: 'search-prime',
-                    usage: 0,
-                  },
-                  {
-                    modelCode: 'web-reader',
-                    usage: 0,
-                  },
-                  {
-                    modelCode: 'zread',
-                    usage: 0,
-                  },
-                ],
+                recordId: 10,
+                expireTime: '2026-09-12T12:00:00Z',
+                available: true,
+              },
+            ],
+            weekResets: [
+              {
+                recordId: 20,
+                expireTime: '2026-09-20T12:00:00Z',
+                available: true,
               },
               {
-                type: 'TOKENS_LIMIT',
-                unit: 3,
-                number: 5,
-                percentage: 13,
-                nextResetTime: 1770398385482,
-              },
-              {
-                type: 'CREDIT_LIMIT',
-                unit: 6,
-                number: 7,
-                percentage: 2,
-                nextResetTime: 1771000000000,
+                recordId: 21,
+                expireTime: '2026-09-27T12:00:00Z',
+                available: false,
               },
             ],
           },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
+        });
+      }
+
+      return Response.json({
+        code: 200,
+        msg: 'Operation successful',
+        success: true,
+        data: {
+          limits: [
+            {
+              type: 'TIME_LIMIT',
+              unit: 5,
+              number: 1,
+              usage: 1000,
+              currentValue: 0,
+              remaining: 1000,
+              percentage: 0,
+              nextResetTime: 1778754725995,
+              usageDetails: [
+                {
+                  modelCode: 'search-prime',
+                  usage: 0,
+                },
+                {
+                  modelCode: 'web-reader',
+                  usage: 0,
+                },
+                {
+                  modelCode: 'zread',
+                  usage: 0,
+                },
+              ],
+            },
+            {
+              type: 'TOKENS_LIMIT',
+              unit: 3,
+              number: 5,
+              percentage: 13,
+              nextResetTime: 1770398385482,
+            },
+            {
+              type: 'CREDIT_LIMIT',
+              unit: 6,
+              number: 7,
+              percentage: 2,
+              nextResetTime: 1771000000000,
+            },
+          ],
+        },
+      });
     });
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { zai: { type: 'api', key: 'zai_test_key_12345' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -228,22 +220,17 @@ describe('createZaiAdapter', () => {
 
   it('treats body-level auth failures as unsupported', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          code: 401,
-          msg: 'Unauthorized',
-          success: false,
-          data: null,
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        code: 401,
+        msg: 'Unauthorized',
+        success: false,
+        data: null,
+      })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { zai: { type: 'api', key: 'zai_test_key_12345' } },
       modelID: 'glm-4.5',
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -318,11 +305,8 @@ describe('createZaiAdapter', () => {
   it('treats HTTP auth failures as unsupported', async () => {
     vi.mocked(fetch).mockResolvedValue(new Response('{}', { status: 403 }));
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { zai: { type: 'api', key: 'zai_test_key_12345' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -339,31 +323,18 @@ describe('createZaiAdapter', () => {
   it('reports non-auth API failures and invalid payloads as errors', async () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            code: 500,
-            msg: 'quota temporarily unavailable',
-            success: false,
-            data: null,
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-      )
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify([]), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
+        Response.json({
+          code: 500,
+          msg: 'quota temporarily unavailable',
+          success: false,
+          data: null,
         })
       )
+      .mockResolvedValueOnce(Response.json([]))
       .mockResolvedValueOnce(new Response('{}', { status: 429 }));
 
     await expect(
-      adapter.fetch({
-        provider,
-        authStore: { zai: { type: 'api', key: 'zai_test_key_12345' } },
-        modelID: null,
-        checkedAt: 1_000,
-      })
+      fetchStatus({ authStore: { zai: { type: 'api', key: 'zai_test_key_12345' } } })
     ).resolves.toEqual({
       providerID: 'zai',
       modelID: null,
@@ -374,8 +345,7 @@ describe('createZaiAdapter', () => {
     });
 
     await expect(
-      adapter.fetch({
-        provider,
+      fetchStatus({
         authStore: { zai: { type: 'api', key: 'zai_test_key_12345' } },
         modelID: 'glm-4.5',
         checkedAt: 2_000,
@@ -390,10 +360,8 @@ describe('createZaiAdapter', () => {
     });
 
     await expect(
-      adapter.fetch({
-        provider,
+      fetchStatus({
         authStore: { zai: { type: 'api', key: 'zai_test_key_12345' } },
-        modelID: null,
         checkedAt: 3_000,
       })
     ).resolves.toEqual({
@@ -425,12 +393,7 @@ describe('createZaiAdapter', () => {
     },
   ])('treats $name as a refresh error rather than unsupported', async ({ payload }) => {
     vi.mocked(fetch).mockResolvedValueOnce(Response.json(payload));
-    const status = await adapter.fetch({
-      provider,
-      authStore: {},
-      modelID: 'glm-4.5',
-      checkedAt: 1_000,
-    });
+    const status = await fetchStatus({ modelID: 'glm-4.5' });
     expect(status).toMatchObject({ status: 'error', source: 'provider' });
     expect(status).not.toHaveProperty('windows');
     expect(status).not.toHaveProperty('failureKind');
@@ -450,56 +413,53 @@ describe('createZaiAdapter', () => {
         });
       }
 
-      return new Response(
-        JSON.stringify({
-          code: 200,
-          msg: 'OK',
-          success: true,
-          data: {
-            limits: [
-              null,
-              {
-                type: 'REQUESTS_LIMIT',
-                remaining: '1,500',
-                currentValue: '250',
-                percentage: 150,
-                nextResetTime: '90',
-              },
-              {
-                type: 'REQUESTS_LIMIT',
-                remaining: 10,
-                currentValue: 1,
-              },
-              {
-                type: 'NEGATIVE_LIMIT',
-                remaining: '2',
-                currentValue: -5,
-                percentage: -5,
-              },
-              {
-                type: 'TOKENS_LIMIT',
-                unit: 9,
-                number: 1,
-                percentage: 10,
-              },
-              {
-                type: 'TOKENS_LIMIT',
-                unit: 9,
-                number: 2,
-                percentage: 20,
-              },
-              {
-                type: '   ',
-                remaining: 50,
-              },
-            ],
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
+      return Response.json({
+        code: 200,
+        msg: 'OK',
+        success: true,
+        data: {
+          limits: [
+            null,
+            {
+              type: 'REQUESTS_LIMIT',
+              remaining: '1,500',
+              currentValue: '250',
+              percentage: 150,
+              nextResetTime: '90',
+            },
+            {
+              type: 'REQUESTS_LIMIT',
+              remaining: 10,
+              currentValue: 1,
+            },
+            {
+              type: 'NEGATIVE_LIMIT',
+              remaining: '2',
+              currentValue: -5,
+              percentage: -5,
+            },
+            {
+              type: 'TOKENS_LIMIT',
+              unit: 9,
+              number: 1,
+              percentage: 10,
+            },
+            {
+              type: 'TOKENS_LIMIT',
+              unit: 9,
+              number: 2,
+              percentage: 20,
+            },
+            {
+              type: '   ',
+              remaining: 50,
+            },
+          ],
+        },
+      });
     });
 
-    const status = await adapter.fetch({
+    const status = await fetchStatus({
       provider: {
         ...provider,
         options: { apiKey: 'opencode-oauth-dummy-key' },
@@ -508,7 +468,6 @@ describe('createZaiAdapter', () => {
         'zai-coding-plan': { type: 'oauth', access: 'oauth-token' },
       },
       modelID: 'glm-4.5',
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({
@@ -561,22 +520,16 @@ describe('createZaiAdapter', () => {
 
   it('reports a refresh error when the endpoint does not expose any windows', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          code: 200,
-          msg: 'OK',
-          success: true,
-          data: { limits: [] },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+      Response.json({
+        code: 200,
+        msg: 'OK',
+        success: true,
+        data: { limits: [] },
+      })
     );
 
-    const status = await adapter.fetch({
-      provider,
+    const status = await fetchStatus({
       authStore: { zai: { type: 'api', key: 'zai_test_key_12345' } },
-      modelID: null,
-      checkedAt: 1_000,
     });
 
     expect(status).toEqual({

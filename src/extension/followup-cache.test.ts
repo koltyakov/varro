@@ -4,6 +4,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import type * as FsPromises from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import type * as TimersPromises from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FollowupCache } from './followup-cache';
 import { EMPTY_FOLLOWUP_SUGGESTIONS } from '../shared/followups';
@@ -14,6 +16,11 @@ import { asRecord } from '../shared/type-utils';
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof FsPromises>();
   return { ...actual, rename: vi.fn(actual.rename) };
+});
+
+vi.mock('node:timers/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof TimersPromises>();
+  return { ...actual, setTimeout: vi.fn(actual.setTimeout) };
 });
 
 const storageKey = 'varro.followupCache.v1';
@@ -60,6 +67,7 @@ beforeEach(async () => {
   vi.stubEnv('VARRO_TEST_STATE_ROOT', directory);
   path = join(directory, 'followups', 'cache.json');
   vi.mocked(rename).mockReset();
+  vi.mocked(delay).mockReset();
 });
 
 afterEach(async () => {
@@ -174,10 +182,17 @@ describe('FollowupCache', () => {
       }
       await actual.rename(from, to);
     });
+    // Storage I/O stays real; only the 710 ms of retry backoff between attempts is skipped.
+    vi.mocked(delay).mockResolvedValue(undefined);
     await expect(
       new FollowupCache(legacy.persistence).get(hash('imported'), digest)
     ).rejects.toThrow('Windows sharing violation');
     expect(attempts).toBe(8);
+    // The skipped backoff must still be bounded: seven waits of at most 200 ms, 710 ms in total.
+    const waits = vi.mocked(delay).mock.calls.map(([ms]) => Number(ms));
+    expect(waits).toHaveLength(7);
+    expect(Math.max(...waits)).toBeLessThanOrEqual(200);
+    expect(waits.reduce((total, ms) => total + ms, 0)).toBeLessThanOrEqual(710);
     expect(await readFile(path, 'utf8')).toBe(committed);
     expect(legacy.values.has(storageKey)).toBe(true);
     expect(await readdir(join(directory, 'followups'))).toEqual(['cache.json']);

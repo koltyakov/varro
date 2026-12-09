@@ -46,6 +46,30 @@ function mount(onUnavailable?: () => void) {
   flushSolid();
 }
 
+/**
+ * `vi.waitFor` with a 1 ms poll instead of idling 50 ms per retry. The default poll advanced fake
+ * clocks by 50 ms before each check, so under fake timers the clock still moves 50 ms past the point
+ * where the condition held. Under real timers the next animation frame runs, or with `quiet` the
+ * full 50 ms poll window passes, for absence, count and identity checks that a defect acting a
+ * frame or a few timer ticks later must still fail. The condition is then checked again.
+ */
+async function waitFor<T>(
+  callback: () => T | Promise<T>,
+  options: { timeout?: number; quiet?: boolean } = {}
+) {
+  await vi.waitFor(callback, { timeout: options.timeout, interval: 1 });
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(50);
+  else
+    await new Promise<void>((resolve) => {
+      // jsdom's frame timer can stall after a fake-timer test; never wait more than two frames.
+      setTimeout(resolve, options.quiet ? 50 : 34);
+      if (!options.quiet && !vi.isMockFunction(requestAnimationFrame))
+        requestAnimationFrame(() => resolve());
+    });
+  flushSolid();
+  return callback();
+}
+
 beforeEach(() => {
   resetUnavailableLocalImages();
   bridge.apiCall.mockReset().mockResolvedValue(thumbnail);
@@ -67,8 +91,9 @@ afterEach(() => {
 describe('LocalMarkdownImage', () => {
   it('automatically loads a thumbnail even when remote images are disabled', async () => {
     mount();
-    await vi.waitFor(() =>
-      expect(container.querySelector('img')?.getAttribute('src')).toBe(thumbnail.url)
+    await waitFor(
+      () => expect(container.querySelector('img')?.getAttribute('src')).toBe(thumbnail.url),
+      { quiet: true }
     );
     expect(bridge.apiCall).toHaveBeenCalledExactlyOnceWith(
       'POST',
@@ -95,7 +120,7 @@ describe('LocalMarkdownImage', () => {
     expect(bridge.apiCall).not.toHaveBeenCalled();
     enter?.();
     flushSolid();
-    await vi.waitFor(() => expect(bridge.apiCall).toHaveBeenCalledOnce());
+    await waitFor(() => expect(bridge.apiCall).toHaveBeenCalledOnce(), { quiet: true });
     expect(disconnect).toHaveBeenCalled();
   });
 
@@ -103,10 +128,10 @@ describe('LocalMarkdownImage', () => {
     const original = { ...thumbnail, url: 'data:image/png;base64,BBBB', mime: 'image/png' };
     bridge.apiCall.mockResolvedValueOnce(thumbnail).mockResolvedValueOnce(original);
     mount();
-    await vi.waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+    await waitFor(() => expect(container.querySelector('img')).not.toBeNull(), { quiet: true });
     container.querySelector('button')?.click();
     flushSolid();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(document.body.querySelector('.chat-image-preview-img')?.getAttribute('src')).toBe(
         original.url
       )
@@ -143,7 +168,7 @@ describe('LocalMarkdownImage', () => {
     bridge.apiCall.mockRejectedValueOnce(new Error('Local image is not in an open workspace'));
     const onUnavailable = vi.fn();
     mount(onUnavailable);
-    await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledOnce());
+    await waitFor(() => expect(onUnavailable).toHaveBeenCalledOnce(), { quiet: true });
     flushSolid();
     expect(container.textContent).toBe('');
     expect(container.querySelector('.local-markdown-image')).toBeNull();
@@ -152,8 +177,10 @@ describe('LocalMarkdownImage', () => {
   it('collapses a remounted unavailable image without requesting it again', async () => {
     bridge.apiCall.mockRejectedValueOnce(new Error('Local image is not in an open workspace'));
     mount(vi.fn());
-    await vi.waitFor(() => expect(bridge.apiCall).toHaveBeenCalledOnce());
-    await vi.waitFor(() => expect(container.querySelector('.local-markdown-image')).toBeNull());
+    await waitFor(() => expect(bridge.apiCall).toHaveBeenCalledOnce(), { quiet: true });
+    await waitFor(() => expect(container.querySelector('.local-markdown-image')).toBeNull(), {
+      quiet: true,
+    });
     cleanup?.();
     cleanup = undefined;
     flushSolid();
@@ -187,7 +214,7 @@ describe('LocalMarkdownImage', () => {
       container
     );
     flushSolid();
-    await vi.waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+    await waitFor(() => expect(container.querySelector('img')).not.toBeNull(), { quiet: true });
     const image = container.querySelector('img');
 
     setDirectory('/workspace');
@@ -213,12 +240,12 @@ describe('LocalMarkdownImage', () => {
       container
     );
     flushSolid();
-    await vi.waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+    await waitFor(() => expect(container.querySelector('img')).not.toBeNull(), { quiet: true });
 
     setDirectory('/other');
     flushSolid();
 
-    await vi.waitFor(() => expect(bridge.apiCall).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(bridge.apiCall).toHaveBeenCalledTimes(2), { quiet: true });
     expect(bridge.apiCall.mock.calls[0]?.[3].signal.aborted).toBe(true);
     expect(bridge.apiCall.mock.calls[1]?.[2]).toEqual({
       path: 'chart.png',
@@ -244,7 +271,7 @@ describe('LocalMarkdownImage', () => {
       flushSolid();
     };
     mountScope('session-1');
-    await vi.waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+    await waitFor(() => expect(container.querySelector('img')).not.toBeNull(), { quiet: true });
 
     mountScope('session-1');
     expect(container.querySelector('.local-markdown-image-placeholder')).toBeNull();
@@ -253,7 +280,7 @@ describe('LocalMarkdownImage', () => {
 
     mountScope('session-2');
     expect(container.querySelector('.local-markdown-image-placeholder')).not.toBeNull();
-    await vi.waitFor(() => expect(bridge.apiCall).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(bridge.apiCall).toHaveBeenCalledTimes(2), { quiet: true });
     expect(bridge.apiCall.mock.calls[1]?.[2]).toEqual({
       path: 'chart.png',
       directory: '/workspace',
@@ -267,10 +294,10 @@ describe('LocalMarkdownImage', () => {
       .mockRejectedValueOnce(new Error('Local image is not in an open workspace'));
     const onUnavailable = vi.fn();
     mount(onUnavailable);
-    await vi.waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+    await waitFor(() => expect(container.querySelector('img')).not.toBeNull(), { quiet: true });
     container.querySelector('button')?.click();
     flushSolid();
-    await vi.waitFor(() => expect(bridge.apiCall).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(bridge.apiCall).toHaveBeenCalledTimes(2), { quiet: true });
     await Promise.resolve();
     flushSolid();
     expect(document.body.querySelector('.chat-image-preview-img')?.getAttribute('src')).toBe(

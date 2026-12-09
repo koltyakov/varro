@@ -12,6 +12,7 @@ import {
   undoSessionWithDependencies,
 } from './session/session-controls';
 import { deferred } from '../test-fixtures';
+import { waitFor } from './wait-for.test-support';
 
 function userMessage(id: string): Message {
   return {
@@ -1226,7 +1227,7 @@ describe('session-controls helpers', () => {
       }
     );
 
-    await vi.waitFor(() => expect(abortSession).toHaveBeenCalledWith('session-1'));
+    await waitFor(() => expect(abortSession).toHaveBeenCalledWith('session-1'));
     flushSolid();
     activeSessionId = 'session-2';
     abortGate.resolve();

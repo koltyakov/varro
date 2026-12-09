@@ -104,19 +104,39 @@ afterEach(() => {
 function completedState(
   input: UnknownRecord = {},
   title = '',
-  output = ''
+  output = '',
+  metadata: UnknownRecord = {}
 ): Extract<ToolPart['state'], { status: 'completed' }> {
   return {
     status: 'completed',
     input,
     output,
     title,
-    metadata: {},
+    metadata,
     time: { start: 0, end: 1 },
   };
 }
 
-function toolPart(tool: string, state: ToolPart['state']): ToolPart {
+function runningState(
+  input: UnknownRecord,
+  title: string,
+  metadata: UnknownRecord = {}
+): Extract<ToolPart['state'], { status: 'running' }> {
+  return { status: 'running', input, title, metadata, time: { start: 0 } };
+}
+
+function errorState(
+  input: UnknownRecord,
+  error: string
+): Extract<ToolPart['state'], { status: 'error' }> {
+  return { status: 'error', input, error, time: { start: 0, end: 1 } };
+}
+
+function toolPart(
+  tool: string,
+  state: ToolPart['state'],
+  ids: Partial<Pick<ToolPart, 'id' | 'sessionID' | 'messageID' | 'callID'>> = {}
+): ToolPart {
   return {
     id: 'tool-1',
     sessionID: 'session-1',
@@ -125,6 +145,7 @@ function toolPart(tool: string, state: ToolPart['state']): ToolPart {
     callID: 'call-1',
     tool,
     state,
+    ...ids,
   };
 }
 
@@ -142,6 +163,21 @@ function openRepoWorkspace() {
       diagnostics: [],
     })
   );
+}
+
+/** A pending bash permission linked to the default tool part through its message and call IDs. */
+function linkedPermission(overrides: Partial<Permission> = {}): Permission {
+  return {
+    id: 'perm-1',
+    type: 'bash',
+    sessionID: 'session-1',
+    messageID: 'message-1',
+    callID: 'call-1',
+    title: 'bash git status',
+    metadata: {},
+    time: { created: 1 },
+    ...overrides,
+  };
 }
 
 /** A pending question linked to the default tool part through its message and call IDs. */
@@ -162,6 +198,15 @@ function linkedCommandQuestion(): QuestionRequest {
 
 function renderToolCall(part: ToolPart) {
   cleanup = render(() => ToolCall({ part }), container!);
+  flushSolid();
+}
+
+function remount(view: Parameters<typeof render>[0]) {
+  cleanup?.();
+  flushSolid();
+  cleanup = undefined;
+  container!.innerHTML = '';
+  cleanup = render(view, container!);
   flushSolid();
 }
 
@@ -273,24 +318,15 @@ describe('formatToolTitle', () => {
 
   it('falls back to the command for errored bash calls without a title', () => {
     expect(
-      formatToolTitle('bash', {
-        status: 'error',
-        input: { command: 'npm test' },
-        error: 'Command failed with exit code 1',
-        time: { start: 0, end: 1 },
-      })
+      formatToolTitle(
+        'bash',
+        errorState({ command: 'npm test' }, 'Command failed with exit code 1')
+      )
     ).toBe('npm test');
   });
 
   it('keeps the raw tool name for errored bash calls without a command', () => {
-    expect(
-      formatToolTitle('bash', {
-        status: 'error',
-        input: {},
-        error: 'Command failed',
-        time: { start: 0, end: 1 },
-      })
-    ).toBe('bash');
+    expect(formatToolTitle('bash', errorState({}, 'Command failed'))).toBe('bash');
   });
 });
 
@@ -317,18 +353,14 @@ describe('getVisibleInputEntries', () => {
 describe('ToolCall', () => {
   describe('Code Mode', () => {
     function executePart(metadata: UnknownRecord = {}, tool = 'execute'): ToolPart {
-      return {
-        id: 'tool-execute',
-        sessionID: 'session-1',
-        messageID: 'message-1',
-        type: 'tool',
-        callID: 'call-execute',
+      return toolPart(
         tool,
-        state: {
+        {
           ...completedState({ code: 'return await tools.docs.lookup({ id: 1 });' }, '', 'Result'),
           metadata,
         },
-      };
+        { id: 'tool-execute', callID: 'call-execute' }
+      );
     }
 
     it.each([
@@ -678,15 +710,11 @@ describe('ToolCall', () => {
   });
 
   it('keeps an expanded generic tool body mounted in lightweight mode', () => {
-    const part: ToolPart = {
-      id: 'tool-expanded',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'tool',
-      callID: 'call-expanded',
-      tool: 'custom_tool',
-      state: completedState({ query: 'details' }, 'expanded output'),
-    };
+    const part: ToolPart = toolPart(
+      'custom_tool',
+      completedState({ query: 'details' }, 'expanded output'),
+      { id: 'tool-expanded', callID: 'call-expanded' }
+    );
     setToolCallExpanded(getToolCallExpansionKey(part), true);
     flushSolid();
 
@@ -708,13 +736,7 @@ describe('ToolCall', () => {
   });
 
   it('does not offer expansion when a generic tool has no details', () => {
-    const part = toolPart('apply_patch', {
-      status: 'running',
-      input: {},
-      title: 'apply_patch',
-      metadata: {},
-      time: { start: 0 },
-    });
+    const part = toolPart('apply_patch', runningState({}, 'apply_patch'));
 
     renderToolCall(part);
 
@@ -754,16 +776,10 @@ describe('ToolCall', () => {
   it.each(['apply_patch', 'patch'])(
     'shows files from running %s input in the compact edit card',
     (tool) => {
-      const part: ToolPart = {
-        id: 'tool-1',
-        sessionID: 'session-1',
-        messageID: 'message-1',
-        type: 'tool',
-        callID: 'call-1',
+      const part: ToolPart = toolPart(
         tool,
-        state: {
-          status: 'running',
-          input: {
+        runningState(
+          {
             patchText: `*** Begin Patch
 *** Update File: src/app.ts
 @@
@@ -775,11 +791,9 @@ describe('ToolCall', () => {
 +new
 *** End Patch`,
           },
-          title: 'apply_patch',
-          metadata: {},
-          time: { start: 0 },
-        },
-      };
+          'apply_patch'
+        )
+      );
 
       renderToolCall(part);
 
@@ -799,26 +813,18 @@ describe('ToolCall', () => {
   );
 
   it.each(['apply_patch', 'patch'])('animates a pending %s file-change card', (tool) => {
-    const part: ToolPart = {
-      id: 'tool-1',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'tool',
-      callID: 'call-1',
-      tool,
-      state: {
-        status: 'pending',
-        input: {
-          patchText: `*** Begin Patch
+    const part: ToolPart = toolPart(tool, {
+      status: 'pending',
+      input: {
+        patchText: `*** Begin Patch
 *** Update File: src/app.ts
 @@
 -old
 +new
 *** End Patch`,
-        },
-        raw: '',
       },
-    };
+      raw: '',
+    });
 
     renderToolCall(part);
 
@@ -846,12 +852,13 @@ describe('ToolCall', () => {
   });
 
   it('renders failed bash errors in the terminal result row', () => {
-    const part = toolPart('bash', {
-      status: 'error',
-      input: { command: 'opencode --version' },
-      error: 'The user rejected permission to use this specific tool call.',
-      time: { start: 0, end: 1 },
-    });
+    const part = toolPart(
+      'bash',
+      errorState(
+        { command: 'opencode --version' },
+        'The user rejected permission to use this specific tool call.'
+      )
+    );
 
     renderToolCall(part);
     toggleHeader();
@@ -882,20 +889,14 @@ describe('ToolCall', () => {
     ['edit', 'The user declined this tool call'],
     ['edit', 'The user rejected permission to use this specific tool call.'],
   ])('labels a rejected %s permission separately from a tool failure: %s', (tool, error) => {
-    const part: ToolPart = {
-      id: 'tool-rejected',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'tool',
-      callID: 'call-rejected',
+    const part: ToolPart = toolPart(
       tool,
-      state: {
-        status: 'error',
-        input: { filePath: 'packages/core/package.json', oldString: 'old', newString: 'new' },
-        error,
-        time: { start: 0, end: 1 },
-      },
-    };
+      errorState(
+        { filePath: 'packages/core/package.json', oldString: 'old', newString: 'new' },
+        error
+      ),
+      { id: 'tool-rejected', callID: 'call-rejected' }
+    );
 
     renderToolCall(part);
 
@@ -1064,13 +1065,7 @@ describe('ToolCall', () => {
     async (title) => {
       const writeText = vi.fn(() => Promise.resolve());
       vi.stubGlobal('navigator', { clipboard: { writeText } });
-      const part = toolPart('bash', {
-        status: 'running',
-        input: { command: 'git status' },
-        title,
-        metadata: {},
-        time: { start: 0 },
-      });
+      const part = toolPart('bash', runningState({ command: 'git status' }, title));
 
       renderToolCall(part);
 
@@ -1100,13 +1095,7 @@ describe('ToolCall', () => {
   );
 
   it('expands a running command before output arrives and shows a waiting message', () => {
-    const part = toolPart('bash', {
-      status: 'running',
-      input: { command: 'npm test' },
-      title: 'npm test',
-      metadata: {},
-      time: { start: 0 },
-    });
+    const part = toolPart('bash', runningState({ command: 'npm test' }, 'npm test'));
 
     renderToolCall(part);
     toggleHeader();
@@ -1125,13 +1114,7 @@ describe('ToolCall', () => {
   });
 
   it('keeps the $ row above the waiting message when the title is not the command', () => {
-    const part = toolPart('bash', {
-      status: 'running',
-      input: { command: 'git status' },
-      title: 'Check the repo',
-      metadata: {},
-      time: { start: 0 },
-    });
+    const part = toolPart('bash', runningState({ command: 'git status' }, 'Check the repo'));
 
     renderToolCall(part);
     toggleHeader();
@@ -1145,13 +1128,10 @@ describe('ToolCall', () => {
   });
 
   it('replaces the waiting message with live output once it streams', () => {
-    const part = toolPart('bash', {
-      status: 'running',
-      input: { command: 'npm test' },
-      title: 'npm test',
-      metadata: { output: '   ' },
-      time: { start: 0 },
-    });
+    const part = toolPart(
+      'bash',
+      runningState({ command: 'npm test' }, 'npm test', { output: '   ' })
+    );
 
     renderToolCall(part);
     toggleHeader();
@@ -1163,13 +1143,7 @@ describe('ToolCall', () => {
     cleanup = undefined;
     renderToolCall({
       ...part,
-      state: {
-        status: 'running',
-        input: { command: 'npm test' },
-        title: 'npm test',
-        metadata: { output: 'test 1' },
-        time: { start: 0 },
-      },
+      state: runningState({ command: 'npm test' }, 'npm test', { output: 'test 1' }),
     });
 
     expect(container?.querySelector('.tool-invocation-header')?.getAttribute('aria-expanded')).toBe(
@@ -1203,13 +1177,12 @@ describe('ToolCall', () => {
   });
 
   it('keeps expanded running command output scrolled to its latest line', async () => {
-    const part = toolPart('bash', {
-      status: 'running',
-      input: { command: 'npm test' },
-      title: 'npm test',
-      metadata: { content: [{ type: 'text', text: 'test 1' }] },
-      time: { start: 0 },
-    });
+    const part = toolPart(
+      'bash',
+      runningState({ command: 'npm test' }, 'npm test', {
+        content: [{ type: 'text', text: 'test 1' }],
+      })
+    );
 
     renderToolCall(part);
     toggleHeader();
@@ -1219,13 +1192,9 @@ describe('ToolCall', () => {
     cleanup = undefined;
     const updatedPart: ToolPart = {
       ...part,
-      state: {
-        status: 'running',
-        input: { command: 'npm test' },
-        title: 'npm test',
-        metadata: { content: [{ type: 'text', text: 'test 1\ntest 2\ntest 3' }] },
-        time: { start: 0 },
-      },
+      state: runningState({ command: 'npm test' }, 'npm test', {
+        content: [{ type: 'text', text: 'test 1\ntest 2\ntest 3' }],
+      }),
     };
     cleanup = render(() => ToolCall({ part: updatedPart }), container!);
     flushSolid();
@@ -1303,16 +1272,17 @@ describe('ToolCall', () => {
 
   it('renders failed search errors as a structured table row', () => {
     openRepoWorkspace();
-    const part = toolPart('functions.grep', {
-      status: 'error',
-      input: {
-        pattern: 'disablePageUnloadEvents',
-        path: '/repo/node_modules/@microsoft',
-        include: '*.{ts,d.ts,js,mjs}',
-      },
-      error: 'Ripgrep JSON record exceeded 65536 bytes',
-      time: { start: 0, end: 1 },
-    });
+    const part = toolPart(
+      'functions.grep',
+      errorState(
+        {
+          pattern: 'disablePageUnloadEvents',
+          path: '/repo/node_modules/@microsoft',
+          include: '*.{ts,d.ts,js,mjs}',
+        },
+        'Ripgrep JSON record exceeded 65536 bytes'
+      )
+    );
 
     renderToolCall(part);
     toggleHeader();
@@ -1387,16 +1357,17 @@ describe('ToolCall', () => {
   });
 
   it('renders web fetch details and errors in the structured table', () => {
-    const part = toolPart('webfetch', {
-      status: 'error',
-      input: {
-        url: 'https://api.github.com/search/code?q=defaultViewLocation%20repo%3Amicrosoft%2Fvscode',
-        format: 'text',
-        timeout: 30,
-      },
-      error: 'StatusCode: non 2xx status code (401)',
-      time: { start: 0, end: 1 },
-    });
+    const part = toolPart(
+      'webfetch',
+      errorState(
+        {
+          url: 'https://api.github.com/search/code?q=defaultViewLocation%20repo%3Amicrosoft%2Fvscode',
+          format: 'text',
+          timeout: 30,
+        },
+        'StatusCode: non 2xx status code (401)'
+      )
+    );
 
     renderToolCall(part);
     toggleHeader();
@@ -1457,13 +1428,10 @@ describe('ToolCall', () => {
   });
 
   it('keeps generic running status below the shared detail panel', () => {
-    const part = toolPart('custom_lookup', {
-      status: 'running',
-      input: { query: 'current item' },
-      title: 'Looking up current item',
-      metadata: {},
-      time: { start: 0 },
-    });
+    const part = toolPart(
+      'custom_lookup',
+      runningState({ query: 'current item' }, 'Looking up current item')
+    );
 
     renderToolCall(part);
     toggleHeader();
@@ -1513,12 +1481,10 @@ describe('ToolCall', () => {
   });
 
   it('uses the cable tag icon for incomplete task tools', () => {
-    const part = toolPart('task', {
-      status: 'error',
-      input: { prompt: 'Review the implementation' },
-      error: 'Task failed',
-      time: { start: 0, end: 1 },
-    });
+    const part = toolPart(
+      'task',
+      errorState({ prompt: 'Review the implementation' }, 'Task failed')
+    );
 
     renderToolCall(part);
 
@@ -1573,18 +1539,18 @@ describe('ToolCall', () => {
   });
 
   it('renders prompt immediately before the task result, on the shared label/value grid', () => {
-    const part = toolPart('task', {
-      status: 'completed',
-      input: {
-        subagent_type: 'explore',
-        prompt: 'Thoroughly explore the test suite for this project',
-        task_id: 'task-1',
-      },
-      output: '<task_result>Full report</task_result>',
-      title: 'Research test suite improvements',
-      metadata: {},
-      time: { start: 0, end: 1 },
-    });
+    const part = toolPart(
+      'task',
+      completedState(
+        {
+          subagent_type: 'explore',
+          prompt: 'Thoroughly explore the test suite for this project',
+          task_id: 'task-1',
+        },
+        'Research test suite improvements',
+        '<task_result>Full report</task_result>'
+      )
+    );
 
     renderToolCall(part);
 
@@ -1645,25 +1611,18 @@ describe('ToolCall', () => {
       '## Tests',
       'Ready',
     ].join('\n');
-    const part: ToolPart = {
-      id: 'tool-markdown-preview',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'tool',
-      callID: 'call-markdown-preview',
-      tool: 'task',
-      state: {
-        status: 'completed',
-        input: {
+    const part: ToolPart = toolPart(
+      'task',
+      completedState(
+        {
           subagent_type: 'general',
           prompt,
         },
-        output: `<task_result>${result}</task_result>`,
-        title: 'Review implementation',
-        metadata: {},
-        time: { start: 0, end: 1 },
-      },
-    };
+        'Review implementation',
+        `<task_result>${result}</task_result>`
+      ),
+      { id: 'tool-markdown-preview', callID: 'call-markdown-preview' }
+    );
 
     renderToolCall(part);
     // The default subagent is not labeled in the header.
@@ -1713,16 +1672,14 @@ describe('ToolCall', () => {
         },
       ])
     );
-    const part = toolPart('task', {
-      status: 'running',
-      input: {
-        subagent_type: 'explore',
-        prompt: 'Inspect the repository',
-      },
-      title: 'Inspect the repository',
-      metadata: { sessionId: 'subagent-session-1' },
-      time: { start: 0 },
-    });
+    const part = toolPart(
+      'task',
+      runningState(
+        { subagent_type: 'explore', prompt: 'Inspect the repository' },
+        'Inspect the repository',
+        { sessionId: 'subagent-session-1' }
+      )
+    );
 
     renderToolCall(part);
     toggleHeader();
@@ -2162,16 +2119,13 @@ describe('ToolCall', () => {
   });
 
   it('does not duplicate the running status dot in expanded task details', () => {
-    const part = toolPart('task', {
-      status: 'running',
-      input: {
-        subagent_type: 'explore',
-        prompt: 'Review the codebase for performance issues',
-      },
-      title: 'Scan hotspots',
-      metadata: {},
-      time: { start: 0 },
-    });
+    const part = toolPart(
+      'task',
+      runningState(
+        { subagent_type: 'explore', prompt: 'Review the codebase for performance issues' },
+        'Scan hotspots'
+      )
+    );
 
     renderToolCall(part);
 
@@ -2600,16 +2554,14 @@ describe('ToolCall', () => {
 
   it('opens the running subagent session from its status card', () => {
     applyState(storePath('activeSessionId', 'session-1'));
-    const part = toolPart('task', {
-      status: 'running',
-      input: {
-        subagent_type: 'general',
-        prompt: 'Review the implementation',
-      },
-      title: 'Review implementation',
-      metadata: { sessionId: 'subagent-session-1' },
-      time: { start: 0 },
-    });
+    const part = toolPart(
+      'task',
+      runningState(
+        { subagent_type: 'general', prompt: 'Review the implementation' },
+        'Review implementation',
+        { sessionId: 'subagent-session-1' }
+      )
+    );
 
     renderToolCall(part);
     toggleHeader();
@@ -2636,27 +2588,22 @@ describe('ToolCall', () => {
           session('wrong-child', { title: 'Audit auth', parentID: 'session-1' }),
         ])
       );
-      const part: ToolPart = {
-        id: 'native-result',
-        sessionID: 'session-1',
-        messageID: 'native-message',
-        type: 'tool',
-        tool: 'task',
-        callID: 'native-result',
-        state:
-          status === 'completed'
-            ? {
-                ...completedState({ description: 'Audit auth' }, 'Audit auth', 'Result'),
-                metadata: { sessionID: 'native-child' },
-              }
-            : {
-                status: 'error',
-                input: { description: 'Audit auth' },
-                error: 'Child failed',
-                metadata: { sessionID: 'native-child' },
-                time: { start: 0, end: 1 },
-              },
-      };
+      const part: ToolPart = toolPart(
+        'task',
+        status === 'completed'
+          ? {
+              ...completedState({ description: 'Audit auth' }, 'Audit auth', 'Result'),
+              metadata: { sessionID: 'native-child' },
+            }
+          : {
+              status: 'error',
+              input: { description: 'Audit auth' },
+              error: 'Child failed',
+              metadata: { sessionID: 'native-child' },
+              time: { start: 0, end: 1 },
+            },
+        { id: 'native-result', messageID: 'native-message', callID: 'native-result' }
+      );
       renderToolCall(part);
       expect(selectSessionMock).not.toHaveBeenCalled();
       expect(container?.querySelector('.tool-invocation-header-shell')?.textContent).not.toContain(
@@ -2735,15 +2682,10 @@ describe('ToolCall', () => {
       })
     );
 
-    const part = toolPart('task', {
-      status: 'running',
-      input: {
-        prompt: 'Do something',
-      },
-      title: 'Working',
-      metadata: { sessionId: 'subagent-session-1' },
-      time: { start: 0 },
-    });
+    const part = toolPart(
+      'task',
+      runningState({ prompt: 'Do something' }, 'Working', { sessionId: 'subagent-session-1' })
+    );
 
     renderToolCall(part);
 
@@ -2758,15 +2700,12 @@ describe('ToolCall', () => {
   });
 
   it('shows an active subagent status when task has no retry status', () => {
-    const part = toolPart('task', {
-      status: 'running',
-      input: {
-        prompt: 'Do something',
-      },
-      title: 'Working',
-      metadata: { sessionId: 'subagent-session-no-retry' },
-      time: { start: 0 },
-    });
+    const part = toolPart(
+      'task',
+      runningState({ prompt: 'Do something' }, 'Working', {
+        sessionId: 'subagent-session-no-retry',
+      })
+    );
 
     renderToolCall(part);
 
@@ -2801,15 +2740,10 @@ describe('ToolCall', () => {
       ])
     );
 
-    const part = toolPart('task', {
-      status: 'running',
-      input: {
-        prompt: 'Do something',
-      },
-      title: 'Working',
-      metadata: { sessionId: 'subagent-session-1' },
-      time: { start: 0 },
-    });
+    const part = toolPart(
+      'task',
+      runningState({ prompt: 'Do something' }, 'Working', { sessionId: 'subagent-session-1' })
+    );
 
     renderToolCall(part);
 
@@ -2833,15 +2767,10 @@ describe('ToolCall', () => {
   });
 
   it('hides usage until the subagent session total loads', () => {
-    const part = toolPart('task', {
-      status: 'running',
-      input: {
-        prompt: 'Do something',
-      },
-      title: 'Working',
-      metadata: { sessionId: 'subagent-session-1' },
-      time: { start: 0 },
-    });
+    const part = toolPart(
+      'task',
+      runningState({ prompt: 'Do something' }, 'Working', { sessionId: 'subagent-session-1' })
+    );
 
     renderToolCall(part);
 
@@ -2982,15 +2911,10 @@ describe('ToolCall', () => {
       ])
     );
 
-    const part = toolPart('task', {
-      status: 'running',
-      input: {
-        prompt: 'Do something',
-      },
-      title: 'Working',
-      metadata: { sessionId: 'subagent-session-1' },
-      time: { start: 0 },
-    });
+    const part = toolPart(
+      'task',
+      runningState({ prompt: 'Do something' }, 'Working', { sessionId: 'subagent-session-1' })
+    );
 
     renderToolCall(part);
 
@@ -3000,27 +2924,21 @@ describe('ToolCall', () => {
   });
 
   it('does not attribute session totals to a subagent session inferred from its title', () => {
-    const part = toolPart('task', {
-      status: 'running',
-      input: {
-        description: 'Research Varro SDK usage',
-        prompt: 'Do something',
-      },
-      title: 'Research Varro SDK usage',
-      metadata: {},
-      time: { start: 0 },
-    });
+    const part = toolPart(
+      'task',
+      runningState(
+        { description: 'Research Varro SDK usage', prompt: 'Do something' },
+        'Research Varro SDK usage'
+      )
+    );
     const otherTask: ToolPart = {
       ...part,
       id: 'tool-2',
       callID: 'call-2',
-      state: {
-        status: 'running',
-        input: { description: 'Research auth flow', prompt: 'Do something else' },
-        title: 'Research auth flow',
-        metadata: {},
-        time: { start: 0 },
-      },
+      state: runningState(
+        { description: 'Research auth flow', prompt: 'Do something else' },
+        'Research auth flow'
+      ),
     };
     applyState(
       storePath('sessions', [
@@ -3059,17 +2977,17 @@ describe('ToolCall', () => {
   });
 
   it('shows an explicit empty task result when the tagged payload has no content', () => {
-    const part = toolPart('task', {
-      status: 'completed',
-      input: {
-        subagent_type: 'explore',
-        prompt: 'Inspect the repository',
-      },
-      output: '<task_result>   </task_result>',
-      title: 'Inspect the repository',
-      metadata: {},
-      time: { start: 0, end: 1 },
-    });
+    const part = toolPart(
+      'task',
+      completedState(
+        {
+          subagent_type: 'explore',
+          prompt: 'Inspect the repository',
+        },
+        'Inspect the repository',
+        '<task_result>   </task_result>'
+      )
+    );
 
     renderToolCall(part);
 
@@ -3082,12 +3000,10 @@ describe('ToolCall', () => {
   });
 
   it('renders aborted tool errors with neutral aborted styling', () => {
-    const part = toolPart('browser-bridge_browser_investigate', {
-      status: 'error',
-      input: { objective: 'Check current page' },
-      error: 'Aborted',
-      time: { start: 0, end: 1 },
-    });
+    const part = toolPart(
+      'browser-bridge_browser_investigate',
+      errorState({ objective: 'Check current page' }, 'Aborted')
+    );
 
     renderToolCall(part);
 
@@ -3117,20 +3033,11 @@ describe('ToolCall', () => {
     const error = Array.from({ length: 7 }, (_, index) => `browser failure ${index + 1}`).join(
       '\n'
     );
-    const part: ToolPart = {
-      id: 'tool-long-error',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'tool',
-      callID: 'call-long-error',
-      tool: 'browser-bridge_browser_investigate',
-      state: {
-        status: 'error',
-        input: { objective: 'Check current page' },
-        error,
-        time: { start: 0, end: 1 },
-      },
-    };
+    const part: ToolPart = toolPart(
+      'browser-bridge_browser_investigate',
+      errorState({ objective: 'Check current page' }, error),
+      { id: 'tool-long-error', callID: 'call-long-error' }
+    );
 
     renderToolCall(part);
     toggleHeader();
@@ -3156,18 +3063,7 @@ describe('ToolCall', () => {
   it('shows a pending command card before its linked permission prompt', () => {
     const part = toolPart('bash', completedState({ command: 'git status' }, 'git status'));
 
-    const permission: Permission = {
-      id: 'perm-1',
-      type: 'bash',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      callID: 'call-1',
-      title: 'bash git status',
-      metadata: {},
-      time: { created: 1 },
-    };
-
-    applyState(storePath('permissions', [permission]));
+    applyState(storePath('permissions', [linkedPermission()]));
 
     renderToolCall(part);
 
@@ -3192,38 +3088,22 @@ describe('ToolCall', () => {
   });
 
   it('shows later permission-linked tool cards as waiting without another prompt', () => {
-    const part: ToolPart = {
+    const part: ToolPart = toolPart('bash', completedState({ command: 'npm test' }, 'npm test'), {
       id: 'tool-2',
-      sessionID: 'session-1',
       messageID: 'message-2',
-      type: 'tool',
       callID: 'call-2',
-      tool: 'bash',
-      state: completedState({ command: 'npm test' }, 'npm test'),
-    };
+    });
 
     applyState(
       storePath('permissions', [
-        {
-          id: 'perm-1',
-          type: 'bash',
-          sessionID: 'session-1',
-          messageID: 'message-1',
-          callID: 'call-1',
-          title: 'bash git status',
-          metadata: {},
-          time: { created: 1 },
-        },
-        {
+        linkedPermission(),
+        linkedPermission({
           id: 'perm-2',
-          type: 'bash',
-          sessionID: 'session-1',
           messageID: 'message-2',
           callID: 'call-2',
           title: 'bash npm test',
-          metadata: {},
           time: { created: 2 },
-        },
+        }),
       ])
     );
 
@@ -3270,15 +3150,11 @@ describe('ToolCall', () => {
   });
 
   it('shows the collapsed permission prompt only on the primary linked tool call', () => {
-    const part: ToolPart = {
-      id: 'tool-2',
-      sessionID: 'session-1',
-      messageID: 'message-2',
-      type: 'tool',
-      callID: 'call-2',
-      tool: 'bash',
-      state: completedState({ command: 'git status' }, 'git status'),
-    };
+    const part: ToolPart = toolPart(
+      'bash',
+      completedState({ command: 'git status' }, 'git status'),
+      { id: 'tool-2', messageID: 'message-2', callID: 'call-2' }
+    );
 
     applyState(
       storePath('permissions', [
@@ -3411,22 +3287,23 @@ describe('ToolCall', () => {
   });
 
   it('shows completed questions and answers as a compact read-only summary', () => {
-    const part = toolPart('question', {
-      status: 'completed',
-      input: {
-        questions: [
-          { question: 'Which environment should I target?' },
-          { question: 'Which checks should I run?', multiple: true },
-          { question: 'Anything else?' },
-        ],
-      },
-      output: 'User has answered your questions.',
-      title: 'Asked 3 questions',
-      metadata: {
-        answers: [['Staging'], ['Tests', 'Lint'], []],
-      },
-      time: { start: 0, end: 1 },
-    });
+    const part = toolPart(
+      'question',
+      completedState(
+        {
+          questions: [
+            { question: 'Which environment should I target?' },
+            { question: 'Which checks should I run?', multiple: true },
+            { question: 'Anything else?' },
+          ],
+        },
+        'Asked 3 questions',
+        'User has answered your questions.',
+        {
+          answers: [['Staging'], ['Tests', 'Lint'], []],
+        }
+      )
+    );
 
     renderToolCall(part);
 
@@ -3458,20 +3335,21 @@ describe('ToolCall', () => {
   });
 
   it('shows skipped questions as a compact summary instead of raw JSON', () => {
-    const part = toolPart('question', {
-      status: 'error',
-      input: {
-        questions: [
-          {
-            question: 'Which machine identifier should be used?',
-            header: 'Machine identity',
-            options: [{ label: 'Anonymous ID', description: 'Use a generated identifier' }],
-          },
-        ],
-      },
-      error: 'QuestionRejectedError: The user dismissed this question',
-      time: { start: 0, end: 1 },
-    });
+    const part = toolPart(
+      'question',
+      errorState(
+        {
+          questions: [
+            {
+              question: 'Which machine identifier should be used?',
+              header: 'Machine identity',
+              options: [{ label: 'Anonymous ID', description: 'Use a generated identifier' }],
+            },
+          ],
+        },
+        'QuestionRejectedError: The user dismissed this question'
+      )
+    );
 
     renderToolCall(part);
 
@@ -3546,51 +3424,23 @@ describe('ToolCall', () => {
   });
 
   it('matches a linked permission prompt across the same session tree', () => {
-    const part: ToolPart = {
-      id: 'tool-1',
-      sessionID: 'child-1',
-      messageID: 'message-1',
-      type: 'tool',
-      callID: 'call-1',
-      tool: 'bash',
-      state: completedState({ command: 'git status' }, 'git status'),
-    };
+    const part: ToolPart = toolPart(
+      'bash',
+      completedState({ command: 'git status' }, 'git status'),
+      { sessionID: 'child-1' }
+    );
 
     applyState(
       storePath('sessions', [
-        {
-          id: 'session-1',
-          projectID: 'project-1',
-          directory: '/repo',
-          title: 'Session 1',
-          version: '1',
-          time: { created: 0, updated: 1 },
-        },
-        {
-          id: 'child-1',
-          projectID: 'project-1',
-          directory: '/repo',
+        session('session-1', { title: 'Session 1', time: { created: 0, updated: 1 } }),
+        session('child-1', {
           parentID: 'session-1',
           title: 'Child 1',
-          version: '1',
           time: { created: 0, updated: 2 },
-        },
+        }),
       ])
     );
-    applyState(
-      storePath('permissions', [
-        {
-          id: 'perm-1',
-          type: 'bash',
-          sessionID: 'session-1',
-          messageID: 'message-1',
-          callID: 'call-1',
-          title: 'bash git status',
-          metadata: {},
-          time: { created: 1 },
-        },
-      ])
-    );
+    applyState(storePath('permissions', [linkedPermission()]));
 
     renderToolCall(part);
 
@@ -3631,13 +3481,7 @@ describe('ToolCall', () => {
   });
 
   it('uses the stable read-card shell without a transient running label while reads start', () => {
-    const part = toolPart('read', {
-      status: 'running',
-      input: {},
-      title: 'read',
-      metadata: {},
-      time: { start: 0 },
-    });
+    const part = toolPart('read', runningState({}, 'read'));
 
     renderToolCall(part);
 
@@ -3667,14 +3511,10 @@ describe('ToolCall', () => {
     flushSolid();
     openRepoWorkspace();
 
-    const directoryPart = toolPart('read', {
-      status: 'completed',
-      input: { file_path: '/repo/src' },
-      output: '<type>directory</type>',
-      title: 'Read src',
-      metadata: {},
-      time: { start: 0, end: 1 },
-    });
+    const directoryPart = toolPart(
+      'read',
+      completedState({ file_path: '/repo/src' }, 'Read src', '<type>directory</type>')
+    );
 
     cleanup = render(() => ToolCall({ part: directoryPart }), container!);
     flushSolid();
@@ -3701,15 +3541,11 @@ describe('ToolCall', () => {
     cleanup = undefined;
     container!.innerHTML = '';
 
-    const currentDirectoryPart: ToolPart = {
-      id: 'tool-2',
-      sessionID: 'session-1',
-      messageID: 'message-2',
-      type: 'tool',
-      callID: 'call-2',
-      tool: 'read',
-      state: completedState({ file_path: './' }, 'Read current directory'),
-    };
+    const currentDirectoryPart: ToolPart = toolPart(
+      'read',
+      completedState({ file_path: './' }, 'Read current directory'),
+      { id: 'tool-2', messageID: 'message-2', callID: 'call-2' }
+    );
 
     cleanup = render(() => ToolCall({ part: currentDirectoryPart }), container!);
     flushSolid();
@@ -3724,15 +3560,11 @@ describe('ToolCall', () => {
   it('recognizes a conventional folder when the read output lacks directory markers', () => {
     const sendSpy = setExtensionSender();
     flushSolid();
-    const part: ToolPart = {
-      id: 'tool-docs',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'tool',
-      callID: 'call-docs',
-      tool: 'read',
-      state: completedState({ file_path: '/repo/docs' }, 'README.md\narchitecture.md'),
-    };
+    const part: ToolPart = toolPart(
+      'read',
+      completedState({ file_path: '/repo/docs' }, 'README.md\narchitecture.md'),
+      { id: 'tool-docs', callID: 'call-docs' }
+    );
 
     renderToolCall(part);
 
@@ -3752,18 +3584,14 @@ describe('ToolCall', () => {
   });
 
   it('renders read paths containing edit as reads rather than file changes', () => {
-    const part: ToolPart = {
-      id: 'tool-edit-path-read',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'tool',
-      callID: 'call-edit-path-read',
-      tool: 'read',
-      state: completedState(
+    const part: ToolPart = toolPart(
+      'read',
+      completedState(
         { filePath: 'src/webview/lib/message-edit-state.ts' },
         'src/webview/lib/message-edit-state.ts'
       ),
-    };
+      { id: 'tool-edit-path-read', callID: 'call-edit-path-read' }
+    );
 
     renderToolCall(part);
 
@@ -3803,12 +3631,7 @@ describe('FileChangeCard', () => {
     expect(icon?.getAttribute('src')).toBe(getFileTypeIcon('src/foo.ts'));
     expect(fileStatusSpy).not.toHaveBeenCalled();
 
-    cleanup?.();
-    flushSolid();
-    cleanup = undefined;
-    container!.innerHTML = '';
-    cleanup = render(() => ToolCall({ part, compactFileChanges: true }), container!);
-    flushSolid();
+    remount(() => ToolCall({ part, compactFileChanges: true }));
 
     const compactHeader = container?.querySelector('.file-change-card-header');
     expect(compactHeader?.classList).not.toContain('is-standalone');
@@ -3914,12 +3737,9 @@ describe('FileChangeCard', () => {
 
   describe('combined counts for merged edits', () => {
     const claudeEdit = (): ToolPart =>
-      toolPart('edit', {
-        status: 'completed',
-        input: { path: 'src/app.ts', oldString: 'a', newString: 'b\nc' },
-        output: 'ok',
-        title: 'edit',
-        metadata: {
+      toolPart(
+        'edit',
+        completedState({ path: 'src/app.ts', oldString: 'a', newString: 'b\nc' }, 'edit', 'ok', {
           files: [
             {
               file: 'src/app.ts',
@@ -3929,9 +3749,8 @@ describe('FileChangeCard', () => {
               patch: '@@ -1 +1,2 @@\n-a\n+b\n+c',
             },
           ],
-        },
-        time: { start: 0, end: 1 },
-      });
+        })
+      );
     const totalsFor = (part: ToolPart, edits: number, additions: number, deletions: number) =>
       new Map([
         [
@@ -3982,19 +3801,15 @@ describe('FileChangeCard', () => {
     });
 
     it('applies each file’s combined counts to split multi-file cards', () => {
-      const part = toolPart('apply_patch', {
-        status: 'completed',
-        input: {},
-        output: '',
-        title: 'apply_patch',
-        metadata: {
+      const part = toolPart(
+        'apply_patch',
+        completedState({}, 'apply_patch', '', {
           files: [
             { type: 'update', relativePath: 'src/app.ts', additions: 1, deletions: 0 },
             { type: 'update', relativePath: 'src/util.ts', additions: 2, deletions: 2 },
           ],
-        },
-        time: { start: 0, end: 1 },
-      });
+        })
+      );
       const [app, util] = getToolFileChanges(part.tool, part.state);
       publishFileEditTotals(
         new Map([
@@ -4131,16 +3946,10 @@ describe('FileChangeCard', () => {
   });
 
   it('replaces separate compact rows with inline changes unless compact rows are requested', () => {
-    const part: ToolPart = {
-      id: 'tool-inline-menu',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'tool',
-      callID: 'call-inline-menu',
-      tool: 'apply_patch',
-      state: {
-        status: 'completed',
-        input: {
+    const part: ToolPart = toolPart(
+      'apply_patch',
+      completedState(
+        {
           patchText: `*** Begin Patch
 *** Update File: src/one.ts
 @@
@@ -4160,12 +3969,11 @@ describe('FileChangeCard', () => {
 +four
 *** End Patch`,
         },
-        output: '',
-        title: 'apply_patch',
-        metadata: {},
-        time: { start: 0, end: 1 },
-      },
-    };
+        'apply_patch',
+        ''
+      ),
+      { id: 'tool-inline-menu', callID: 'call-inline-menu' }
+    );
 
     renderToolCall(part);
     expect(container?.querySelectorAll('.file-change-card')).toHaveLength(4);
@@ -4178,28 +3986,17 @@ describe('FileChangeCard', () => {
       4
     );
 
-    cleanup?.();
-    flushSolid();
-    cleanup = undefined;
-    container!.innerHTML = '';
-    cleanup = render(() => ToolCall({ part, compactFileChanges: true }), container!);
-    flushSolid();
+    remount(() => ToolCall({ part, compactFileChanges: true }));
 
     expect(container?.querySelectorAll('.file-change-card')).toHaveLength(4);
     expect(container?.querySelector('.file-change-inline-diffs')).toBeNull();
   });
 
   it('keeps the compact completed row when inline previews are disabled', () => {
-    const part: ToolPart = {
-      id: 'tool-compact-patch',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'tool',
-      callID: 'call-compact-patch',
-      tool: 'apply_patch',
-      state: {
-        status: 'completed',
-        input: {
+    const part: ToolPart = toolPart(
+      'apply_patch',
+      completedState(
+        {
           patchText: `*** Begin Patch
 *** Update File: src/app.ts
 @@
@@ -4207,12 +4004,11 @@ describe('FileChangeCard', () => {
 +const newValue = 2;
 *** End Patch`,
         },
-        output: '',
-        title: 'apply_patch',
-        metadata: {},
-        time: { start: 0, end: 1 },
-      },
-    };
+        'apply_patch',
+        ''
+      ),
+      { id: 'tool-compact-patch', callID: 'call-compact-patch' }
+    );
 
     renderToolCall(part);
 
@@ -4225,16 +4021,10 @@ describe('FileChangeCard', () => {
   it('shows live apply_patch changes inline when enabled', () => {
     setShowFileDiffs(true);
     flushSolid();
-    const part: ToolPart = {
-      id: 'tool-inline-patch',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'tool',
-      callID: 'call-inline-patch',
-      tool: 'apply_patch',
-      state: {
-        status: 'running',
-        input: {
+    const part: ToolPart = toolPart(
+      'apply_patch',
+      runningState(
+        {
           patchText: `*** Begin Patch
 *** Update File: src/app.ts
 @@
@@ -4244,11 +4034,10 @@ describe('FileChangeCard', () => {
 +export const enabled = true;
 *** End Patch`,
         },
-        title: 'apply_patch',
-        metadata: {},
-        time: { start: 0 },
-      },
-    };
+        'apply_patch'
+      ),
+      { id: 'tool-inline-patch', callID: 'call-inline-patch' }
+    );
 
     renderToolCall(part);
 
@@ -4277,18 +4066,13 @@ describe('FileChangeCard', () => {
   it.each(['pending', 'running'] as const)(
     'expands a retained file-card header after %s becomes error',
     (status) => {
-      const initial: ToolPart = {
-        id: 'tool-retained-error',
-        sessionID: 'session-1',
-        messageID: 'message-1',
-        type: 'tool',
-        callID: 'call-retained-error',
-        tool: 'edit',
-        state:
-          status === 'pending'
-            ? { status, input: { filePath: 'src/a.ts' }, raw: '' }
-            : { status, input: { filePath: 'src/a.ts' }, time: { start: 0 } },
-      };
+      const initial: ToolPart = toolPart(
+        'edit',
+        status === 'pending'
+          ? { status, input: { filePath: 'src/a.ts' }, raw: '' }
+          : { status, input: { filePath: 'src/a.ts' }, time: { start: 0 } },
+        { id: 'tool-retained-error', callID: 'call-retained-error' }
+      );
       const [part, setPart] = createSignal(initial);
       cleanup = render(
         () =>
@@ -4307,12 +4091,7 @@ describe('FileChangeCard', () => {
       expect(getToolCallExpanded(getToolCallExpansionKey(initial))).toBe(false);
       setPart({
         ...initial,
-        state: {
-          status: 'error',
-          input: initial.state.input,
-          error: 'Edit failed',
-          time: { start: 0, end: 1 },
-        },
+        state: errorState(initial.state.input, 'Edit failed'),
       });
       flushSolid();
       expect(container!.querySelector('.file-change-card-header')).toBe(header);
@@ -4343,15 +4122,11 @@ describe('FileChangeCard', () => {
           : {
               patchText: `*** Begin Patch\n*** Update File: src/${name}.ts\n*** Move to: src/${name}-moved.ts\n@@\n-old\n+new\n*** End Patch`,
             };
-      const initial: ToolPart = {
-        id: 'tool-retained-path',
-        sessionID: 'session-1',
-        messageID: 'message-1',
-        type: 'tool',
-        callID: 'call-retained-path',
-        tool: kind === 'edit' ? 'edit' : 'apply_patch',
-        state: { status: 'running', input: input('a'), time: { start: 0 } },
-      };
+      const initial: ToolPart = toolPart(
+        kind === 'edit' ? 'edit' : 'apply_patch',
+        { status: 'running', input: input('a'), time: { start: 0 } },
+        { id: 'tool-retained-path', callID: 'call-retained-path' }
+      );
       const [part, setPart] = createSignal(initial);
       cleanup = render(
         () =>
@@ -4392,14 +4167,9 @@ describe('FileChangeCard', () => {
     flushSolid();
     const sendSpy = setExtensionSender();
     flushSolid();
-    const part: ToolPart = {
-      id: 'tool-failed-patch',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'tool',
-      callID: 'call-failed-patch',
-      tool: 'apply_patch',
-      state: {
+    const part: ToolPart = toolPart(
+      'apply_patch',
+      {
         status: 'error',
         input: {
           patchText: `*** Begin Patch
@@ -4425,7 +4195,8 @@ describe('FileChangeCard', () => {
         metadata: {},
         time: { start: 0, end: 1 },
       },
-    };
+      { id: 'tool-failed-patch', callID: 'call-failed-patch' }
+    );
 
     renderToolCall(part);
 
@@ -4465,12 +4236,7 @@ describe('FileChangeCard', () => {
     expect(errorToggle?.getAttribute('aria-expanded')).toBe('false');
     expect(container?.querySelector('.file-edit-error-detail')).toBeNull();
 
-    cleanup?.();
-    flushSolid();
-    cleanup = undefined;
-    container!.innerHTML = '';
-    cleanup = render(() => ToolCall({ part, compactFileChanges: true }), container!);
-    flushSolid();
+    remount(() => ToolCall({ part, compactFileChanges: true }));
 
     expect(container?.querySelector('.file-edit-error-label')?.textContent).toBe('failed');
     expect(container?.querySelector('.file-edit-error-toggle')).toBeNull();
@@ -4482,14 +4248,9 @@ describe('FileChangeCard', () => {
     const send = setExtensionSender();
     flushSolid();
     const error = Array.from({ length: 8 }, (_, index) => `failure line ${index + 1}`).join('\n');
-    const part: ToolPart = {
-      id: 'tool-long-patch-error',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'tool',
-      callID: 'call-long-patch-error',
-      tool: 'apply_patch',
-      state: {
+    const part: ToolPart = toolPart(
+      'apply_patch',
+      {
         status: 'error',
         input: {
           patchText: `*** Begin Patch
@@ -4503,7 +4264,8 @@ describe('FileChangeCard', () => {
         metadata: {},
         time: { start: 0, end: 1 },
       },
-    };
+      { id: 'tool-long-patch-error', callID: 'call-long-patch-error' }
+    );
 
     renderToolCall(part);
 
@@ -4531,14 +4293,9 @@ describe('FileChangeCard', () => {
   it('keeps aborted apply_patch status visible beside proposed inline changes', () => {
     setShowFileDiffs(true);
     flushSolid();
-    const part: ToolPart = {
-      id: 'tool-aborted-patch',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'tool',
-      callID: 'call-aborted-patch',
-      tool: 'apply_patch',
-      state: {
+    const part: ToolPart = toolPart(
+      'apply_patch',
+      {
         status: 'error',
         input: {
           patchText: `*** Begin Patch
@@ -4550,7 +4307,8 @@ describe('FileChangeCard', () => {
         metadata: {},
         time: { start: 0, end: 1 },
       },
-    };
+      { id: 'tool-aborted-patch', callID: 'call-aborted-patch' }
+    );
 
     renderToolCall(part);
 
@@ -4565,16 +4323,10 @@ describe('FileChangeCard', () => {
   it('replaces the compact completed row with inline file previews', () => {
     setShowFileDiffs(true);
     flushSolid();
-    const part: ToolPart = {
-      id: 'tool-mixed-patch',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'tool',
-      callID: 'call-mixed-patch',
-      tool: 'apply_patch',
-      state: {
-        status: 'completed',
-        input: {
+    const part: ToolPart = toolPart(
+      'apply_patch',
+      completedState(
+        {
           patchText: `*** Begin Patch
 *** Update File: src/app.ts
 @@
@@ -4584,9 +4336,9 @@ describe('FileChangeCard', () => {
 *** Move to: src/renamed.ts
 *** End Patch`,
         },
-        output: '',
-        title: 'apply_patch',
-        metadata: {
+        'apply_patch',
+        '',
+        {
           files: [
             { type: 'update', relativePath: 'src/app.ts', additions: 1, deletions: 1 },
             {
@@ -4604,10 +4356,10 @@ describe('FileChangeCard', () => {
               deletions: 0,
             },
           ],
-        },
-        time: { start: 0, end: 1 },
-      },
-    };
+        }
+      ),
+      { id: 'tool-mixed-patch', callID: 'call-mixed-patch' }
+    );
 
     renderToolCall(part);
 
@@ -4639,21 +4391,10 @@ describe('FileChangeCard', () => {
       ),
       '*** End Patch',
     ].join('\n');
-    const part: ToolPart = {
+    const part: ToolPart = toolPart('apply_patch', runningState({ patchText }, 'apply_patch'), {
       id: 'tool-bounded-patch',
-      sessionID: 'session-1',
-      messageID: 'message-1',
-      type: 'tool',
       callID: 'call-bounded-patch',
-      tool: 'apply_patch',
-      state: {
-        status: 'running',
-        input: { patchText },
-        title: 'apply_patch',
-        metadata: {},
-        time: { start: 0 },
-      },
-    };
+    });
 
     renderToolCall(part);
 

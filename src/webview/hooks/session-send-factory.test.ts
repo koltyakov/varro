@@ -14,6 +14,7 @@ import {
 } from '../lib/state';
 import type * as BridgeModule from '../lib/bridge';
 import { deferred } from '../test-fixtures';
+import { waitFor } from './wait-for.test-support';
 
 const { postMessage } = vi.hoisted(() => ({
   postMessage: vi.fn(),
@@ -780,7 +781,7 @@ describe('SessionSendOperations', () => {
     const pending = operations.sendMessage('Start the Sol turn');
     flushSolid();
     try {
-      await vi.waitFor(() => expect(sendAsync).toHaveBeenCalledOnce());
+      await waitFor(() => expect(sendAsync).toHaveBeenCalledOnce());
       flushSolid();
       expect(sendAsync.mock.calls[0]?.[1]).toMatchObject({
         model: { providerID: expected.providerID, modelID: expected.modelID },
@@ -834,7 +835,7 @@ describe('SessionSendOperations', () => {
 
     const pending = operations.sendMessage('send pending context');
     flushSolid();
-    await vi.waitFor(() => expect(sendAsync).toHaveBeenCalledOnce());
+    await waitFor(() => expect(sendAsync).toHaveBeenCalledOnce());
     flushSolid();
 
     expect(appStore.state.droppedFiles).toEqual([]);
@@ -889,7 +890,7 @@ describe('SessionSendOperations', () => {
 
     const pending = operations.sendMessage('retry context');
     flushSolid();
-    await vi.waitFor(() => expect(sendAsync).toHaveBeenCalledOnce());
+    await waitFor(() => expect(sendAsync).toHaveBeenCalledOnce());
     flushSolid();
     expect(appStore.state.droppedFiles).toEqual([]);
 
@@ -946,7 +947,7 @@ describe('SessionSendOperations', () => {
     flushSolid();
     const second = operations.sendMessage('second');
     flushSolid();
-    await vi.waitFor(() => expect(createSession).toHaveBeenCalled());
+    await waitFor(() => expect(createSession).toHaveBeenCalled());
     flushSolid();
     creation.resolve('session-new');
     flushSolid();
@@ -996,13 +997,13 @@ describe('SessionSendOperations', () => {
 
     const first = operations.sendMessage('first draft');
     flushSolid();
-    await vi.waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
     flushSolid();
     startNewChatDraft();
     flushSolid();
     const second = operations.sendMessage('second draft');
     flushSolid();
-    await vi.waitFor(() => expect(createSession).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(2));
     flushSolid();
 
     secondCreation.resolve('session-second');
@@ -1217,12 +1218,15 @@ describe('SessionSendOperations', () => {
     composerStore.setTerminalSelection({ text: 'sent command', terminalName: 'zsh' });
     flushSolid();
     const send = deferred<void>();
-    const operations = createOperations(vi.fn(() => send.promise));
+    const sendAsync = vi.fn(() => send.promise);
+    const operations = createOperations(sendAsync);
 
     const pending = operations.sendMessage('send captured context');
     flushSolid();
-    await vi.waitFor(() => expect(appStore.state.messages).toHaveLength(0));
+    // The replacement context arrives while the captured send is on the network.
+    await waitFor(() => expect(sendAsync).toHaveBeenCalledOnce());
     flushSolid();
+    expect(appStore.state.messages).toHaveLength(0);
     composerStore.addContextFile({
       path: '/repo/new.ts',
       relativePath: 'new.ts',

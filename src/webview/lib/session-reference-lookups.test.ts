@@ -109,6 +109,7 @@ describe('session reference lookups', () => {
   );
 
   it('limits concurrent requests and drains queued IDs', async () => {
+    vi.useFakeTimers();
     const releases: Array<() => void> = [];
     let active = 0;
     let maximum = 0;
@@ -121,7 +122,10 @@ describe('session reference lookups', () => {
     });
     const requests = Array.from({ length: 12 }, (_, i) => lookupSessionReference(`ses_${i}`));
     for (let round = 0; round < 3; round++) {
-      await vi.waitFor(() => expect(releases).toHaveLength(4));
+      // Hold the admitted requests open for 50 ms: no queued ID may start in the meantime.
+      await vi.advanceTimersByTimeAsync(50);
+      expect(releases).toHaveLength(4);
+      expect(active).toBe(4);
       flushSolid();
       releases.splice(0).forEach((release) => release());
     }

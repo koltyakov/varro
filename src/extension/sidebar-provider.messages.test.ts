@@ -12,6 +12,17 @@ import {
   getVscodeMock,
 } from './sidebar-provider.test-support';
 
+/** Workspace state backed by `values`; stored null or undefined reads as the fallback. */
+function createMapWorkspaceState(values: Map<string, unknown>) {
+  return {
+    get: vi.fn((key: string, fallback?: unknown) => values.get(key) ?? fallback),
+    update: vi.fn((key: string, value: unknown) => {
+      values.set(key, value);
+      return Promise.resolve();
+    }),
+  };
+}
+
 describe('SidebarProvider session message responses', () => {
   it('finishes the ready handshake while permission recovery is stalled', async () => {
     const { provider } = await createSidebarProviderInstance();
@@ -197,13 +208,7 @@ describe('SidebarProvider session message responses', () => {
       ['varro.sessionPermissionModes', { 'session-1': 'full' }],
       ['varro.sessionPermissionModeFallbacks', ['session-1']],
     ]);
-    const workspaceState = {
-      get: vi.fn((key: string, fallback?: unknown) => values.get(key) ?? fallback),
-      update: vi.fn((key: string, value: unknown) => {
-        values.set(key, value);
-        return Promise.resolve();
-      }),
-    };
+    const workspaceState = createMapWorkspaceState(values);
     let permission = [{ permission: '*', pattern: '*', action: 'allow' }];
     const server = createServer({
       request: vi.fn(async (method: string, path: string) => {
@@ -256,13 +261,7 @@ describe('SidebarProvider session message responses', () => {
 
   it('persists a preconfigured mode without sending a second OpenCode rule update', async () => {
     const values = new Map<string, unknown>();
-    const workspaceState = {
-      get: vi.fn((key: string, fallback?: unknown) => values.get(key) ?? fallback),
-      update: vi.fn((key: string, value: unknown) => {
-        values.set(key, value);
-        return Promise.resolve();
-      }),
-    };
+    const workspaceState = createMapWorkspaceState(values);
     const server = createServer({
       request: vi.fn(async () => ({ id: 'fork-1', metadata: { custom: 'preserved' } })),
     });
@@ -300,13 +299,7 @@ describe('SidebarProvider session message responses', () => {
 
   it('ignores a stale preconfigured acknowledgement behind a newer mode update', async () => {
     const values = new Map<string, unknown>();
-    const workspaceState = {
-      get: vi.fn((key: string, fallback?: unknown) => values.get(key) ?? fallback),
-      update: vi.fn((key: string, value: unknown) => {
-        values.set(key, value);
-        return Promise.resolve();
-      }),
-    };
+    const workspaceState = createMapWorkspaceState(values);
     let releasePatch!: () => void;
     const patchPending = new Promise<void>((resolve) => {
       releasePatch = resolve;
@@ -360,13 +353,7 @@ describe('SidebarProvider session message responses', () => {
       ['varro.sessionPermissionModes', { missing: 'full' }],
       ['varro.sessionPermissionModeFallbacks', ['missing']],
     ]);
-    const workspaceState = {
-      get: vi.fn((key: string, fallback?: unknown) => values.get(key) ?? fallback),
-      update: vi.fn((key: string, value: unknown) => {
-        values.set(key, value);
-        return Promise.resolve();
-      }),
-    };
+    const workspaceState = createMapWorkspaceState(values);
     let catalogState: 'unavailable' | 'malformed' | 'complete' = 'unavailable';
     const server = createServer({
       request: vi.fn(async (method: string, path: string) => {
@@ -427,13 +414,7 @@ describe('SidebarProvider session message responses', () => {
         ['varro.sessionHistoryScopes', { [scopeKey]: scope }],
         ['varro.sessionHistoryScopeProjects', { '/repo': scopeKey }],
       ]);
-      const workspaceState = {
-        get: vi.fn((key: string, fallback?: unknown) => values.get(key) ?? fallback),
-        update: vi.fn((key: string, value: unknown) => {
-          values.set(key, value);
-          return Promise.resolve();
-        }),
-      };
+      const workspaceState = createMapWorkspaceState(values);
       const server = createServer({
         request: vi.fn(async (method: string, path: string) => {
           if (path === '/project/current') {
@@ -471,13 +452,7 @@ describe('SidebarProvider session message responses', () => {
         ['varro.sessionPermissionModes', { missing: 'full' }],
         ['varro.sessionPermissionModeFallbacks', ['missing']],
       ]);
-      const workspaceState = {
-        get: vi.fn((key: string, fallback?: unknown) => values.get(key) ?? fallback),
-        update: vi.fn((key: string, value: unknown) => {
-          values.set(key, value);
-          return Promise.resolve();
-        }),
-      };
+      const workspaceState = createMapWorkspaceState(values);
       let catalogAvailable = false;
       const server = createServer({
         request: vi.fn(async (method: string, path: string) => {

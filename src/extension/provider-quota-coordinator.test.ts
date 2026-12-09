@@ -859,7 +859,7 @@ describe.skipIf(process.platform === 'win32')('ProviderQuotaCoordinator', () => 
         })
     );
     const first = new ProviderQuotaCoordinator(root).get('token', null, poll);
-    await vi.waitFor(() => expect(poll).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(poll).toHaveBeenCalledTimes(1), { interval: 5 });
     now += 30_000;
     await vi.advanceTimersByTimeAsync(30_000);
     expect(await fs.readdir(join(await accountDirectory(), 'lock'))).toHaveLength(1);

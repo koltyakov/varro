@@ -1,5 +1,5 @@
 /* oxlint-disable anti-slop/no-module-mocking -- Tests exercise HTTP boundaries with deterministic wire responses and typed fixture assertions. */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type {
@@ -36,6 +36,63 @@ import { nativePdfFixture } from '../shared/native-pdf.test-support';
 
 vi.mock('./logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 afterEach(() => vi.unstubAllGlobals());
+
+type ConnectRoute = 'oauth' | 'key' | 'external';
+type ConnectResponse = { data: { attemptID: string } } | null;
+
+/**
+ * Serves one integration's catalog records and answers its exact `connect/<route>` requests.
+ * Anything else throws, as the hand-written fixtures did.
+ */
+function integrationWire(
+  integration: { id: string },
+  connect: Partial<Record<ConnectRoute, ConnectResponse>>,
+  provider: { integrationID?: string } = {}
+) {
+  return vi.fn(async (_method: string, path: string) => {
+    if (path === '/api/provider') return { data: [] };
+    if (path === '/api/integration') return { data: [integration] };
+    if (path === `/api/provider/${integration.id}`) return { data: provider };
+    if (path === `/api/integration/${integration.id}`) return { data: integration };
+    for (const [route, response] of Object.entries(connect))
+      if (path === `/api/integration/${integration.id}/connect/${route}`) return response;
+    throw new Error(`Unexpected request: ${path}`);
+  });
+}
+
+/** Answers the native provider, model and config catalogs, with no integrations. */
+function catalogAdapter(catalog: { providers?: unknown[]; models?: unknown[]; config: unknown }) {
+  return new OpenCodeV2Adapter(async (_method, path) => {
+    if (path === '/api/provider') return { data: catalog.providers ?? [] };
+    if (path === '/api/model') return { data: catalog.models ?? [] };
+    if (path === '/api/integration') return { data: [] };
+    if (path === '/api/config') return catalog.config;
+    throw new Error(`Unexpected request: ${path}`);
+  });
+}
+
+function stoppedTransport(
+  options: Partial<ConstructorParameters<typeof OpenCodeTransport>[0]> = {}
+) {
+  return new OpenCodeTransport({
+    getUrl: () => 'http://localhost:4096',
+    getWorkspaceCwd: () => undefined,
+    getStatus: () => ({ state: 'stopped' }),
+    isDisposing: () => false,
+    updateEventStreamState: () => {},
+    emitEvent: () => {},
+    ...options,
+  });
+}
+
+/** An isolated annotation directory under the AI test-data root, removed after the test. */
+async function annotationDirectory(prefix: string) {
+  const parent = resolve('artifacts/ai-test-data');
+  await mkdir(parent, { recursive: true });
+  const directory = await mkdtemp(join(parent, prefix));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
 
 describe('configured permission ordering', () => {
   it('preserves permissions from every document in priority order, including agent rules', async () => {
@@ -871,15 +928,10 @@ describe('v2 authentication fields', () => {
           },
         ],
       };
-      const wire = vi.fn(async (_method: string, path: string) => {
-        if (path === '/api/provider') return { data: [] };
-        if (path === '/api/provider/fixture') return { data: {} };
-        if (path === '/api/integration') return { data: [integration] };
-        if (path === '/api/integration/fixture') return { data: integration };
-        if (path.endsWith('/connect/oauth')) return { data: { attemptID: 'attempt' } };
-        if (path.endsWith('/connect/key')) return null;
-        if (path.endsWith('/connect/external')) return null;
-        throw new Error(`Unexpected request: ${path}`);
+      const wire = integrationWire(integration, {
+        oauth: { data: { attemptID: 'attempt' } },
+        key: null,
+        external: null,
       });
       const adapter = new OpenCodeV2Adapter(wire);
       expect(await adapter.request('GET', '/provider/auth', undefined)).toMatchObject({
@@ -949,14 +1001,7 @@ describe('v2 authentication fields', () => {
         },
       ],
     };
-    const wire = vi.fn(async (_method: string, path: string) => {
-      if (path === '/api/provider') return { data: [] };
-      if (path === '/api/integration') return { data: [integration] };
-      if (path === '/api/provider/amazon-bedrock') return { data: {} };
-      if (path === '/api/integration/amazon-bedrock') return { data: integration };
-      if (path.endsWith('/connect/external')) return null;
-      throw new Error(`Unexpected request: ${path}`);
-    });
+    const wire = integrationWire(integration, { external: null });
     const adapter = new OpenCodeV2Adapter(wire);
     expect(await adapter.request('GET', '/provider/auth', undefined)).toMatchObject({
       'amazon-bedrock': [
@@ -991,14 +1036,11 @@ describe('v2 authentication fields', () => {
         { id: 'claude-login', type: 'external', label: 'Claude Code login (claude auth login)' },
       ],
     };
-    const wire = vi.fn(async (_method: string, path: string) => {
-      if (path === '/api/provider') return { data: [] };
-      if (path === '/api/integration') return { data: [integration] };
-      if (path === '/api/provider/claude-agent') return { data: { integrationID: 'claude-agent' } };
-      if (path === '/api/integration/claude-agent') return { data: integration };
-      if (path === '/api/integration/claude-agent/connect/external') return null;
-      throw new Error(`Unexpected request: ${path}`);
-    });
+    const wire = integrationWire(
+      integration,
+      { external: null },
+      { integrationID: 'claude-agent' }
+    );
     const adapter = new OpenCodeV2Adapter(wire);
     expect(await adapter.request('GET', '/provider/auth', undefined)).toMatchObject({
       'claude-agent': [{ type: 'external', label: 'Claude Code login (claude auth login)' }],
@@ -1053,14 +1095,11 @@ describe('v2 authentication fields', () => {
           },
         ],
       };
-      const wire = vi.fn(async (_method: string, path: string) => {
-        if (path === '/api/provider') return { data: [] };
-        if (path === '/api/integration') return { data: [integration] };
-        if (path === '/api/provider/opencode') return { data: { integrationID: 'opencode' } };
-        if (path === '/api/integration/opencode') return { data: integration };
-        if (path.endsWith('/connect/oauth')) return { data: { attemptID: 'attempt-one' } };
-        throw new Error(`Unexpected request: ${path}`);
-      });
+      const wire = integrationWire(
+        integration,
+        { oauth: { data: { attemptID: 'attempt-one' } } },
+        { integrationID: 'opencode' }
+      );
       const adapter = new OpenCodeV2Adapter(wire);
       expect(await adapter.request('GET', '/provider/auth', undefined)).toEqual({
         opencode: [
@@ -1136,14 +1175,7 @@ describe('v2 authentication fields', () => {
         },
       ],
     };
-    const wire = vi.fn(async (_method: string, path: string) => {
-      if (path === '/api/provider') return { data: [] };
-      if (path === '/api/integration') return { data: [integration] };
-      if (path === '/api/provider/github-copilot') return { data: {} };
-      if (path === '/api/integration/github-copilot') return { data: integration };
-      if (path === '/api/integration/github-copilot/connect/key') return null;
-      throw new Error(`Unexpected request: ${path}`);
-    });
+    const wire = integrationWire(integration, { key: null });
     const adapter = new OpenCodeV2Adapter(wire);
 
     expect(await adapter.request('GET', '/provider/auth', undefined)).toMatchObject({
@@ -1243,7 +1275,8 @@ describe('v2 authentication fields', () => {
   });
 
   it('submits a pasted redirect URL unchanged and waits for authoritative OAuth completion', async () => {
-    vi.useFakeTimers();
+    // The adapter polls through node:timers/promises, which only this option fakes.
+    vi.useFakeTimers({ fakeNodeBuiltins: true });
     try {
       let statusReads = 0;
       let firstPoll!: () => void;
@@ -1847,26 +1880,23 @@ describe('v2 configured model catalogs', () => {
           ...definition,
         }))
       );
-      const adapter = new OpenCodeV2Adapter(async (_method, path) => {
-        if (path === '/api/provider') return { data: providers };
-        if (path === '/api/model') return { data: models };
-        if (path === '/api/integration') return { data: [] };
-        if (path === '/api/config')
-          return [
-            {
-              info: {
-                providers: {
-                  openai: {
-                    models: {
-                      'configured-flex': { settings: { serviceTier: 'flex' } },
-                      'configured-cyber': { modelID: 'gpt-6-cyber' },
-                    },
+      const adapter = catalogAdapter({
+        providers,
+        models,
+        config: [
+          {
+            info: {
+              providers: {
+                openai: {
+                  models: {
+                    'configured-flex': { settings: { serviceTier: 'flex' } },
+                    'configured-cyber': { modelID: 'gpt-6-cyber' },
                   },
                 },
               },
             },
-          ];
-        throw new Error(`Unexpected request: ${path}`);
+          },
+        ],
       });
       adapter.setServerVersion(version);
       for (const route of ['/provider', '/config/providers']) {
@@ -1945,45 +1975,39 @@ describe('v2 configured model catalogs', () => {
   });
 
   it('keeps modern native catalogs authoritative for chat models and defaults', async () => {
-    const adapter = new OpenCodeV2Adapter(async (_method, path) => {
-      if (path === '/api/provider') return { data: [{ id: 'custom', name: 'Custom' }] };
-      if (path === '/api/integration') return { data: [] };
-      if (path === '/api/model')
-        return {
-          data: [
-            {
-              id: 'chat',
-              modelID: 'chat',
-              providerID: 'custom',
-              name: 'Chat',
-              capabilities: { tools: true, input: ['text'], output: ['text'] },
-              variants: [],
-              time: { released: 0 },
-              cost: [base],
-              enabled: true,
-              limit: { context: 32000, output: 1000 },
-            },
-          ],
-        };
-      if (path === '/api/config')
-        return [
-          {
-            info: {
-              providers: {
-                custom: {
-                  models: {
-                    picture: { type: 'image' },
-                    judge: { type: 'decision' },
-                    excluded: {},
-                    chat: { limit: { context: 999 } },
-                  },
+    const adapter = catalogAdapter({
+      providers: [{ id: 'custom', name: 'Custom' }],
+      models: [
+        {
+          id: 'chat',
+          modelID: 'chat',
+          providerID: 'custom',
+          name: 'Chat',
+          capabilities: { tools: true, input: ['text'], output: ['text'] },
+          variants: [],
+          time: { released: 0 },
+          cost: [base],
+          enabled: true,
+          limit: { context: 32000, output: 1000 },
+        },
+      ],
+      config: [
+        {
+          info: {
+            providers: {
+              custom: {
+                models: {
+                  picture: { type: 'image' },
+                  judge: { type: 'decision' },
+                  excluded: {},
+                  chat: { limit: { context: 999 } },
                 },
-                unavailable: { models: { hidden: {} } },
               },
+              unavailable: { models: { hidden: {} } },
             },
           },
-        ];
-      throw new Error(`Unexpected request: ${path}`);
+        },
+      ],
     });
     adapter.setServerVersion('2.2.0');
     for (const route of ['/provider', '/config/providers']) {
@@ -2011,43 +2035,37 @@ describe('v2 configured model catalogs', () => {
     'respects native OpenCode model exclusions on %s while retaining custom providers',
     async (version, nativeExclusions) => {
       const ids = ['opencode', 'opencode-go', 'custom'];
-      const adapter = new OpenCodeV2Adapter(async (_method, path) => {
-        if (path === '/api/provider') return { data: ids.map((id) => ({ id, name: id })) };
-        if (path === '/api/integration') return { data: [] };
-        if (path === '/api/model')
-          return {
-            data: ids.map((providerID) => ({
-              id: 'available',
-              modelID: 'available',
-              providerID,
-              name: 'Available',
-              capabilities: { tools: true, input: ['text'], output: ['text'] },
-              variants: [],
-              time: { released: 0 },
-              cost: [base],
-              enabled: true,
-              limit: { context: 32000, output: 1000 },
-            })),
-          };
-        if (path === '/api/config')
-          return [
-            {
-              info: {
-                providers: Object.fromEntries(
-                  ids.map((id) => [
-                    id,
-                    {
-                      models: {
-                        hidden: { cost: { input: 0, output: 0 } },
-                        available: { limit: { context: 64000 } },
-                      },
+      const adapter = catalogAdapter({
+        providers: ids.map((id) => ({ id, name: id })),
+        models: ids.map((providerID) => ({
+          id: 'available',
+          modelID: 'available',
+          providerID,
+          name: 'Available',
+          capabilities: { tools: true, input: ['text'], output: ['text'] },
+          variants: [],
+          time: { released: 0 },
+          cost: [base],
+          enabled: true,
+          limit: { context: 32000, output: 1000 },
+        })),
+        config: [
+          {
+            info: {
+              providers: Object.fromEntries(
+                ids.map((id) => [
+                  id,
+                  {
+                    models: {
+                      hidden: { cost: { input: 0, output: 0 } },
+                      available: { limit: { context: 64000 } },
                     },
-                  ])
-                ),
-              },
+                  },
+                ])
+              ),
             },
-          ];
-        throw new Error(`Unexpected request: ${path}`);
+          },
+        ],
       });
       adapter.setServerVersion(version);
       for (const route of ['/provider', '/config/providers']) {
@@ -2072,23 +2090,20 @@ describe('v2 configured model catalogs', () => {
   );
 
   it('does not restore image, decision, excluded models or unavailable providers on 2.2.0', async () => {
-    const adapter = new OpenCodeV2Adapter(async (_method, path) => {
-      if (path === '/api/provider') return { data: [{ id: 'custom', name: 'Custom' }] };
-      if (path === '/api/integration' || path === '/api/model') return { data: [] };
-      if (path === '/api/config')
-        return [
-          {
-            info: {
-              providers: {
-                custom: {
-                  models: { picture: { type: 'image' }, judge: { type: 'decision' }, excluded: {} },
-                },
-                unavailable: { models: { hidden: {} } },
+    const adapter = catalogAdapter({
+      providers: [{ id: 'custom', name: 'Custom' }],
+      config: [
+        {
+          info: {
+            providers: {
+              custom: {
+                models: { picture: { type: 'image' }, judge: { type: 'decision' }, excluded: {} },
               },
+              unavailable: { models: { hidden: {} } },
             },
           },
-        ];
-      throw new Error(`Unexpected request: ${path}`);
+        },
+      ],
     });
     adapter.setServerVersion('2.2.0');
     expect(await adapter.request('GET', '/config/providers', undefined)).toMatchObject({
@@ -2117,16 +2132,11 @@ describe('v2 configured model catalogs', () => {
         },
       },
     };
-    const adapter = new OpenCodeV2Adapter(async (_method, path) => {
-      if (path === '/api/provider')
-        return {
-          data: [
-            { id: 'varro-claude', name: 'Claude Code (CLI)', activation: 'enabled', settings },
-          ],
-        };
-      if (path === '/api/model' || path === '/api/integration') return { data: [] };
-      if (path === '/api/config') return [{ info: {} }];
-      throw new Error(`Unexpected request: ${path}`);
+    const adapter = catalogAdapter({
+      providers: [
+        { id: 'varro-claude', name: 'Claude Code (CLI)', activation: 'enabled', settings },
+      ],
+      config: [{ info: {} }],
     });
     const catalog = asRecord(await adapter.request('GET', '/config/providers', undefined));
     const providers = catalog?.providers;
@@ -2206,18 +2216,14 @@ describe('v2 configured model catalogs', () => {
     ['tiered prices', [tier, base], 0.5, 1, [tier]],
     ['omitted cache prices', { input: 2, output: 8 }, 0, 0, []],
   ])('normalizes configured %s for catalog consumers', async (_name, cost, read, write, tiers) => {
-    const adapter = new OpenCodeV2Adapter(async (_method, path) => {
-      if (path === '/api/provider' || path === '/api/model' || path === '/api/integration')
-        return { data: [] };
-      if (path === '/api/config')
-        return [
-          {
-            info: {
-              providers: { fixture: { models: { priced: { cost, limit: { context: 64000 } } } } },
-            },
+    const adapter = catalogAdapter({
+      config: [
+        {
+          info: {
+            providers: { fixture: { models: { priced: { cost, limit: { context: 64000 } } } } },
           },
-        ];
-      throw new Error(`Unexpected request: ${path}`);
+        },
+      ],
     });
     expect(await adapter.request('GET', '/config/providers', undefined)).toMatchObject({
       providers: [
@@ -2255,17 +2261,12 @@ describe('v2 configured model catalogs', () => {
       enabled: true,
       limit: { context: 32000, input: 30000, output: 1000 },
     };
-    const adapter = new OpenCodeV2Adapter(async (_method, path) => {
-      if (path === '/api/provider') return { data: [{ id: 'fixture', name: 'Fixture' }] };
-      if (path === '/api/model') return { data: [model] };
-      if (path === '/api/integration') return { data: [] };
-      if (path === '/api/config')
-        return [
-          {
-            info: { providers: { fixture: { models: { priced: { limit: { context: 64000 } } } } } },
-          },
-        ];
-      throw new Error(`Unexpected request: ${path}`);
+    const adapter = catalogAdapter({
+      providers: [{ id: 'fixture', name: 'Fixture' }],
+      models: [model],
+      config: [
+        { info: { providers: { fixture: { models: { priced: { limit: { context: 64000 } } } } } } },
+      ],
     });
     expect(await adapter.request('GET', '/provider', undefined)).toMatchObject({
       all: [
@@ -2360,13 +2361,8 @@ describe('OpenCode connection discovery', () => {
         if (path === '/api/shell') return Response.json({ data: [] });
         throw new Error(`Unexpected request: ${path}`);
       });
-      const transport = new OpenCodeTransport({
-        getUrl: () => 'http://localhost:4096',
+      const transport = stoppedTransport({
         getWorkspaceCwd: () => '/workspace',
-        getStatus: () => ({ state: 'stopped' }),
-        isDisposing: () => false,
-        updateEventStreamState: () => {},
-        emitEvent: () => {},
         getAuthorization: () => 'Basic fixture',
       });
       expect(await transport.readHealthInfo()).toEqual({ healthy: true, version: '2.0.5' });
@@ -2401,14 +2397,7 @@ describe('OpenCode connection discovery', () => {
         ? Response.json({ version: '2.0.5', pid: 123, urls: [] })
         : new Response('', { status: 404 })
     );
-    const transport = new OpenCodeTransport({
-      getUrl: () => 'http://localhost:4096',
-      getWorkspaceCwd: () => undefined,
-      getStatus: () => ({ state: 'stopped' }),
-      isDisposing: () => false,
-      updateEventStreamState: () => {},
-      emitEvent: () => {},
-    });
+    const transport = stoppedTransport();
     expect((await transport.readHealthInfo()).healthy).toBe(true);
     vi.stubGlobal(
       'fetch',
@@ -2426,14 +2415,7 @@ describe('OpenCode connection discovery', () => {
 
   it('distinguishes failed authentication from a startup timeout', async () => {
     vi.stubGlobal('fetch', async () => new Response('', { status: 401 }));
-    const transport = new OpenCodeTransport({
-      getUrl: () => 'http://localhost:4096',
-      getWorkspaceCwd: () => undefined,
-      getStatus: () => ({ state: 'stopped' }),
-      isDisposing: () => false,
-      updateEventStreamState: () => {},
-      emitEvent: () => {},
-    });
+    const transport = stoppedTransport();
     expect(await transport.readHealthInfo()).toEqual({ healthy: false });
     expect(transport.healthError).toContain('authentication failed');
   });
@@ -3352,90 +3334,78 @@ describe('v2 transcript and permission projection', () => {
   it.each(['before-request', 'during-read'])(
     'does not save local annotations when cancelled %s',
     async (when) => {
-      const parent = resolve('artifacts/ai-test-data');
-      await mkdir(parent, { recursive: true });
-      const directory = await mkdtemp(join(parent, 'cancelled-annotations-'));
-      try {
-        const state = new OpenCodeV2SessionState(directory);
-        const wire = vi.fn();
-        const adapter = new OpenCodeV2Adapter(wire, state);
-        await state.update('ses_fixture', { metadata: { label: 'original' } });
-        const controller = new AbortController();
-        if (when === 'before-request') controller.abort(new Error('Cancelled fixture request'));
-        else {
-          const read = state.read.bind(state);
-          vi.spyOn(state, 'read').mockImplementationOnce(async (id) => {
-            controller.abort(new Error('Cancelled fixture request'));
-            return read(id);
-          });
-        }
-
-        await expect(
-          adapter.request(
-            'PATCH',
-            '/session/ses_fixture',
-            {
-              metadata: { label: 'cancelled' },
-            },
-            { signal: controller.signal }
-          )
-        ).rejects.toThrow('Cancelled fixture request');
-
-        expect(await state.read('ses_fixture')).toEqual({
-          metadata: { label: 'original' },
-          time: {},
+      const directory = await annotationDirectory('cancelled-annotations-');
+      const state = new OpenCodeV2SessionState(directory);
+      const wire = vi.fn();
+      const adapter = new OpenCodeV2Adapter(wire, state);
+      await state.update('ses_fixture', { metadata: { label: 'original' } });
+      const controller = new AbortController();
+      if (when === 'before-request') controller.abort(new Error('Cancelled fixture request'));
+      else {
+        const read = state.read.bind(state);
+        vi.spyOn(state, 'read').mockImplementationOnce(async (id) => {
+          controller.abort(new Error('Cancelled fixture request'));
+          return read(id);
         });
-        expect(wire).not.toHaveBeenCalled();
-      } finally {
-        await rm(directory, { recursive: true, force: true });
       }
+
+      await expect(
+        adapter.request(
+          'PATCH',
+          '/session/ses_fixture',
+          {
+            metadata: { label: 'cancelled' },
+          },
+          { signal: controller.signal }
+        )
+      ).rejects.toThrow('Cancelled fixture request');
+
+      expect(await state.read('ses_fixture')).toEqual({
+        metadata: { label: 'original' },
+        time: {},
+      });
+      expect(wire).not.toHaveBeenCalled();
     }
   );
 
   it('persists host annotations without issuing unsupported native patches', async () => {
-    const parent = resolve('artifacts/ai-test-data');
-    await mkdir(parent, { recursive: true });
-    const directory = await mkdtemp(join(parent, 'annotations-'));
-    try {
-      const session: SessionInfo = {
-        id: 'ses_local',
-        title: 'Original',
-        projectID: 'project',
-        location: { directory: '/repo' },
-        time: { created: 1, updated: 2 },
-        cost: 0,
-        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-      };
-      const wire = vi.fn(async () => ({ data: session }));
-      const state = new OpenCodeV2SessionState(directory);
-      const adapter = new OpenCodeV2Adapter(wire, state);
-      expect(
-        normalizeRecycleBinSession(await adapter.request('GET', '/session/ses_local', undefined))
-      ).toMatchObject({
-        id: session.id,
-        directory: '/repo',
-        version: '2',
-      });
-      wire.mockClear();
-      const metadata = { varro: { permissionMode: 'auto' } };
-      await adapter.request('PATCH', '/session/ses_local', { metadata });
-      expect(wire.mock.calls).toHaveLength(1);
-      expect(
-        asRecord(
-          await new OpenCodeV2Adapter(wire, new OpenCodeV2SessionState(directory)).request(
-            'GET',
-            '/session/ses_local',
-            undefined
-          )
-        )?.metadata
-      ).toEqual(metadata);
-      expect(JSON.parse(await readFile(join(directory, 'ses_local.json'), 'utf8'))).toMatchObject({
-        metadata,
-      });
-      await expect(state.read('../escape')).rejects.toThrow('Invalid OpenCode session ID');
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+    const directory = await annotationDirectory('annotations-');
+    const session: SessionInfo = {
+      id: 'ses_local',
+      title: 'Original',
+      projectID: 'project',
+      location: { directory: '/repo' },
+      time: { created: 1, updated: 2 },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    };
+    const wire = vi.fn(async () => ({ data: session }));
+    const state = new OpenCodeV2SessionState(directory);
+    const adapter = new OpenCodeV2Adapter(wire, state);
+    expect(
+      normalizeRecycleBinSession(await adapter.request('GET', '/session/ses_local', undefined))
+    ).toMatchObject({
+      id: session.id,
+      directory: '/repo',
+      version: '2',
+    });
+    wire.mockClear();
+    const metadata = { varro: { permissionMode: 'auto' } };
+    await adapter.request('PATCH', '/session/ses_local', { metadata });
+    expect(wire.mock.calls).toHaveLength(1);
+    expect(
+      asRecord(
+        await new OpenCodeV2Adapter(wire, new OpenCodeV2SessionState(directory)).request(
+          'GET',
+          '/session/ses_local',
+          undefined
+        )
+      )?.metadata
+    ).toEqual(metadata);
+    expect(JSON.parse(await readFile(join(directory, 'ses_local.json'), 'utf8'))).toMatchObject({
+      metadata,
+    });
+    await expect(state.read('../escape')).rejects.toThrow('Invalid OpenCode session ID');
   });
 });
 

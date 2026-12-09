@@ -214,19 +214,9 @@ const autoText = (id: string) =>
   });
 
 describe('row-layout passes from one projection parse', () => {
-  const automaticOnly = () =>
-    user('auto', [
-      text('auto-text', 'Summarize the task tool output above and continue with your task.', {
-        synthetic: true,
-      }),
-    ]);
+  const automaticOnly = () => user('auto', [autoText('auto-text')]);
   const mixed = () =>
-    user('mixed', [
-      text('mixed-auto', 'Summarize the task tool output above and continue with your task.', {
-        synthetic: true,
-      }),
-      text('mixed-text', 'Also check the logs'),
-    ]);
+    user('mixed', [autoText('mixed-auto'), text('mixed-text', 'Also check the logs')]);
 
   it('keeps user signatures, empty rows and automatic-action projection', () => {
     // SAFETY: Fixtures supply the summary and compaction fields these layout passes read.
@@ -326,11 +316,7 @@ describe('projectAutomaticActionMessageWithContent', () => {
       content: null,
     });
 
-    const automatic = user('auto', [
-      text('auto-text', 'Summarize the task tool output above and continue with your task.', {
-        synthetic: true,
-      }),
-    ]);
+    const automatic = user('auto', [autoText('auto-text')]);
     const projected = projectAutomaticActionMessageWithContent(automatic);
     expect(projected.content).toBeNull();
     expect(projected.message).toEqual(projectAutomaticActionMessage(automatic));

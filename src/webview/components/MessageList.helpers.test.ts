@@ -44,6 +44,7 @@ import {
   userMessage,
   setStateRecord,
   session,
+  openSession,
 } from './MessageList.test-utils';
 
 let container: HTMLDivElement | null = null;
@@ -224,9 +225,7 @@ describe('MessageList prompt numbers', () => {
   });
 
   it('shows prompt counters only while Alt is held', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('user-1'), parts: [textPart('user-text-1', 'First prompt')] },
       {
         info: assistantMessage('assistant-1'),
@@ -234,7 +233,6 @@ describe('MessageList prompt numbers', () => {
       },
       { info: userMessage('user-2'), parts: [textPart('user-text-2', 'Second prompt')] },
     ]);
-    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -283,12 +281,7 @@ describe('MessageList prompt numbers', () => {
     'shows counters on repeated Alt holds on %s, suppressing the menu only on Windows',
     async (userAgent, suppressAltMenu) => {
       vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
-      setState(storePath('activeSessionId', 'session-1'));
-      flushSolid();
-      replaceMessages([
-        { info: userMessage('user-1'), parts: [textPart('prompt', 'First prompt')] },
-      ]);
-      flushSolid();
+      openSession([{ info: userMessage('user-1'), parts: [textPart('prompt', 'First prompt')] }]);
       mountList();
       const composer = document.createElement('textarea');
       container!.append(composer);
@@ -321,10 +314,7 @@ describe('MessageList prompt numbers', () => {
 
   it('uses Alt mouse state and clears counters on blur on Windows, leaving Ctrl alone', async () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0; Win64; x64');
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([{ info: userMessage('user-1'), parts: [textPart('prompt', 'First prompt')] }]);
-    flushSolid();
+    openSession([{ info: userMessage('user-1'), parts: [textPart('prompt', 'First prompt')] }]);
     mountList();
     const ctrlDown = new KeyboardEvent('keydown', { key: 'Control', cancelable: true });
     window.dispatchEvent(ctrlDown);
@@ -388,10 +378,7 @@ describe('MessageList prompt numbers', () => {
 
   it('cancels Windows bare Alt before host listeners and removes capture listeners on cleanup', async () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0; Win64; x64');
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([{ info: userMessage('user-1'), parts: [textPart('prompt', 'First prompt')] }]);
-    flushSolid();
+    openSession([{ info: userMessage('user-1'), parts: [textPart('prompt', 'First prompt')] }]);
     mountList();
     const composer = document.createElement('textarea');
     container!.append(composer);
@@ -527,15 +514,12 @@ describe('MessageList prompt numbers', () => {
   });
 
   it('shares numbers and one navigation target across consecutive user bubbles', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('user-1'), parts: [textPart('first', 'First prompt')] },
       { info: userMessage('steer-1'), parts: [textPart('steer', 'Also do this')] },
       { info: assistantMessage('assistant-1'), parts: [textPart('answer', 'Response')] },
       { info: userMessage('user-2'), parts: [textPart('second', 'Next prompt')] },
     ]);
-    flushSolid();
     mountList();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Alt' }));
     flushSolid();
@@ -1349,12 +1333,9 @@ describe('MessageList prompt numbers', () => {
   });
 
   it('hides prompt counters when the window loses focus', async () => {
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    replaceMessages([
+    openSession([
       { info: userMessage('user-1'), parts: [textPart('user-text-1', 'First prompt')] },
     ]);
-    flushSolid();
 
     mountList();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Alt' }));

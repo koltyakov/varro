@@ -83,6 +83,30 @@ test('partitions mixed test files and translates test-name flags', () => {
   );
 });
 
+test('partitions mixed test files and translates a Node test-name flag for Vitest', () => {
+  assert.deepEqual(
+    partitionTestArguments(
+      ['scripts/ai-fuzzy-live.test.mjs', 'src/shared/protocol.test.ts', '--test-name-pattern', 'q'],
+      scriptTests
+    ),
+    {
+      vitestArgs: ['src/shared/protocol.test.ts', '--testNamePattern', 'q'],
+      nodeArgs: ['--test-name-pattern', 'q', 'scripts/ai-fuzzy-live.test.mjs'],
+      runVitest: true,
+      runNode: true,
+    }
+  );
+});
+
+test('Node-only options without test files run only the complete script suite', () => {
+  assert.deepEqual(partitionTestArguments(['--test-concurrency=2'], scriptTests), {
+    vitestArgs: [],
+    nodeArgs: ['--test-concurrency=2', ...scriptTests],
+    runVitest: false,
+    runNode: true,
+  });
+});
+
 test('runs both complete suites when no arguments are supplied', () => {
   assert.deepEqual(partitionTestArguments([], scriptTests), {
     vitestArgs: [],

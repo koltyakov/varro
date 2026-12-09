@@ -153,6 +153,17 @@ export function getVscodeMock() {
   return mocks.vscode;
 }
 
+/** The status bar item the provider created with `id`, for example `varro.opencode-version`. */
+export function getStatusBarItem(id: string) {
+  const create = mocks.vscode.window.createStatusBarItem;
+  return create.mock.results[create.mock.calls.findIndex(([itemId]) => itemId === id)]?.value;
+}
+
+/** The latest listener the provider registered on the fake server for `event`, e.g. `status`. */
+export function getServerListener(server: ReturnType<typeof createServer>, event: string) {
+  return server.on.mock.calls.findLast(([name]) => name === event)?.[1];
+}
+
 export function getConfigurationValue(key: string) {
   return mocks.configurationValues.get(key);
 }
@@ -293,6 +304,15 @@ export function attachTestView(provider: object) {
 
   (provider as { view?: unknown }).view = view;
   return { posted, view };
+}
+
+/**
+ * `vi.waitFor` polling every 5 ms instead of the default 50 ms. The 1 s timeout is unchanged, so
+ * only the delay after a condition becomes true shrinks. Use with real timers only: under fake
+ * timers each poll also advances the fake clock by the interval.
+ */
+export function waitFor<T>(callback: () => T | Promise<T>): Promise<T> {
+  return vi.waitFor(callback, { interval: 5 });
 }
 
 export async function loadSidebarProvider() {

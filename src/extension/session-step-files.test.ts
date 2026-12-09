@@ -1,12 +1,21 @@
 /* oxlint-disable anti-slop/no-object-parameters, anti-slop/require-safety-comment-for-type-assertion -- Fixtures are partial native rows and messages that the readers validate. */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SessionMessageInfo, SessionMessagesResponse } from '@opencode/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageFileChangeScan } from '../shared/tool-file-change';
 import { OpenCodeTransport } from './open-code-transport';
 import { OpenCodeResponseTooLargeError } from './opencode-response-error';
@@ -1363,11 +1372,15 @@ describe('combineSessionStepFiles', { timeout: 30_000 }, () => {
     mkdirSync(join(repo.root, 'other'));
     const directory = (folder: string) => (folder ? `${repo.root}/${folder}` : repo.root);
     const steps: NonNullable<SessionStepRecord['steps']> = [];
+    let previousEnd: string | undefined;
     const run = (folder: string, ...files: string[]) => {
       const at = steps.length * 2 + 1;
-      const start = repo.capture(folder || '.');
+      // Each step writes only inside its own folder and captures it, so nothing changes between
+      // one step's end and the next step's start: capturing again would return the same tree.
+      const start = previousEnd ?? repo.capture(folder || '.');
       for (const file of files) repo.write(file, `${at}\n`);
       const end = repo.capture(folder || '.');
+      previousEnd = end;
       steps.push(
         ...repo.record('root', files, [start, at], [end, at + 1], directory(folder)).steps!
       );
@@ -1568,24 +1581,70 @@ describe('rewound history', { timeout: 30_000 }, () => {
     time: { created: at },
   });
 
-  function createHistory() {
-    const data = mkdtempSync(join(tmpdir(), 'varro-step-rewind-'));
-    temporaryDirectories.push(data);
+  type SnapshotStore = { data: string; root: string; capture: () => string };
+
+  /** OpenCode names each snapshot repository after the real path of its checkout. */
+  function openSnapshotStore(data: string): SnapshotStore & { gitDirectory: string } {
     const root = join(data, 'repo').replaceAll('\\', '/');
-    mkdirSync(root);
     const hash = createHash('sha1').update(realpathSync.native(root)).digest('hex');
     const gitDirectory = join(data, 'snapshot', 'project', hash);
-    mkdirSync(gitDirectory, { recursive: true });
     const git = (...args: string[]) =>
       execFileSync('git', [`--git-dir=${gitDirectory}`, `--work-tree=${root}`, ...args], {
         cwd: root,
         encoding: 'utf8',
       }).trim();
-    git('init', '--quiet');
     const capture = () => {
       git('add', '--all', '.');
       return git('write-tree');
     };
+    return { data, root, gitDirectory, capture };
+  }
+
+  const templates = new Map<
+    string,
+    { data: string; gitDirectory: string; sessions: StoredSession[] }
+  >();
+  const templateDirectories: string[] = [];
+  afterAll(() => {
+    for (const directory of templateDirectories.splice(0)) {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * Creating the snapshots takes dozens of Git processes, so each history is built once. Every
+   * test gets its own copy of the store, the checkout and the stored sessions to change.
+   */
+  function copyHistory(name: string, build: (store: SnapshotStore) => StoredSession[]) {
+    let template = templates.get(name);
+    if (!template) {
+      const data = mkdtempSync(join(tmpdir(), 'varro-step-rewind-'));
+      templateDirectories.push(data);
+      mkdirSync(join(data, 'repo'));
+      const store = openSnapshotStore(data);
+      mkdirSync(store.gitDirectory, { recursive: true });
+      execFileSync('git', [`--git-dir=${store.gitDirectory}`, 'init', '--quiet']);
+      template = { data, gitDirectory: store.gitDirectory, sessions: build(store) };
+      templates.set(name, template);
+    }
+    const data = mkdtempSync(join(tmpdir(), 'varro-step-rewind-'));
+    temporaryDirectories.push(data);
+    cpSync(template.data, data, { recursive: true });
+    const store = openSnapshotStore(data);
+    // The copy keeps the repository name of the template's checkout until it is renamed.
+    renameSync(join(data, relative(template.data, template.gitDirectory)), store.gitDirectory);
+    return { store, sessions: structuredClone(template.sessions) };
+  }
+
+  const tool = (name: string, metadata?: object) => ({
+    type: 'tool',
+    id: 'call',
+    name,
+    time: { created: 0 },
+    state: { status: 'completed', input: {}, content: [{ type: 'text', text: '' }], metadata },
+  });
+
+  function buildHistory({ root, capture }: SnapshotStore): StoredSession[] {
     /** One native assistant step that writes a file and can call tools. */
     const step = (at: number, file: string, content: object[] = []) => {
       const start = capture();
@@ -1600,14 +1659,6 @@ describe('rewound history', { timeout: 30_000 }, () => {
         snapshot: { start, end: capture(), files: [file] },
       };
     };
-    const tool = (name: string, metadata?: object) => ({
-      type: 'tool',
-      id: 'call',
-      name,
-      time: { created: 0 },
-      state: { status: 'completed', input: {}, content: [{ type: 'text', text: '' }], metadata },
-    });
-    const before = capture();
     const sessions: StoredSession[] = [
       {
         id: 'ses_root',
@@ -1627,7 +1678,7 @@ describe('rewound history', { timeout: 30_000 }, () => {
       { id: 'ses_hidden', parentID: 'ses_root', createdAt: 71, messages: [user(72)] },
       { id: 'ses_nested', parentID: 'ses_hidden', createdAt: 74, messages: [user(75)] },
     ];
-    const [rootSession, kept, hidden, nested] = sessions as [
+    const [, kept, hidden, nested] = sessions as [
       StoredSession,
       StoredSession,
       StoredSession,
@@ -1636,7 +1687,13 @@ describe('rewound history', { timeout: 30_000 }, () => {
     kept.messages.push(step(40, 'kept-child.ts'), idle(46));
     hidden.messages.push(step(73, 'hidden-child.ts'), idle(79), report(83, 'ses_nested'));
     nested.messages.push(step(76, 'hidden-nested.ts'), idle(82));
-    return { data, root, before, sessions, rootSession, kept, capture };
+    return sessions;
+  }
+
+  function createHistory() {
+    const { store, sessions } = copyHistory('history', buildHistory);
+    const [rootSession, kept] = sessions as [StoredSession, StoredSession];
+    return { ...store, sessions, rootSession, kept };
   }
 
   function readLocal(sessions: readonly StoredSession[]) {
@@ -1696,7 +1753,9 @@ describe('rewound history', { timeout: 30_000 }, () => {
     ['local database', readLocal],
     ['API', readApi],
   ])('read from the %s', (_source, read) => {
-    const combine = async (history: ReturnType<typeof createHistory>) => {
+    const combine = async (
+      history: Pick<SnapshotStore, 'data' | 'root'> & { sessions: StoredSession[] }
+    ) => {
       const records = await read(history.sessions)(history.root);
       const result = await combineSessionStepFiles('ses_root', records, history.data);
       return {
@@ -1781,18 +1840,10 @@ describe('rewound history', { timeout: 30_000 }, () => {
       expect(result.truncated).toBe(true);
     });
 
-    /** An earlier subagent creates `late.ts` while the parent's later, rewound step runs. */
-    function createLateWork() {
-      const history = createHistory();
-      history.sessions.splice(1);
-      const { root, rootSession, capture } = history;
-      rootSession.messages.splice(1);
-      const file = (name: string) => join(root, name);
-      for (const name of ['kept-parent.ts', 'hidden-root.ts', 'kept-child.ts', 'hidden-child.ts'])
-        rmSync(file(name));
-      rmSync(file('hidden-nested.ts'));
-      rmSync(file('kept.ts'));
-      const native = (at: number, completed: number, content: object[], change: () => string[]) => {
+    /** One native assistant step whose snapshots enclose `change`. */
+    const nativeStep =
+      ({ capture }: SnapshotStore) =>
+      (at: number, completed: number, content: object[], change: () => string[]) => {
         const start = capture();
         const files = change();
         return {
@@ -1805,6 +1856,11 @@ describe('rewound history', { timeout: 30_000 }, () => {
           snapshot: { start, end: capture(), files },
         };
       };
+
+    /** An earlier subagent creates `late.ts` while the parent's later, rewound step runs. */
+    function buildLateWork(store: SnapshotStore): StoredSession[] {
+      const native = nativeStep(store);
+      const file = (name: string) => join(store.root, name);
       const subagent = {
         type: 'tool',
         id: 'call',
@@ -1812,13 +1868,13 @@ describe('rewound history', { timeout: 30_000 }, () => {
         time: { created: 0 },
         state: { status: 'completed', input: {}, metadata: { sessionID: 'ses_child' } },
       };
+      const rootSession: StoredSession = { id: 'ses_root', createdAt: 5, messages: [user(10)] };
       const child: StoredSession = {
         id: 'ses_child',
         parentID: 'ses_root',
         createdAt: 32,
         messages: [user(33)],
       };
-      history.sessions.push(child);
       rootSession.messages.push(
         native(30, 35, [subagent], () => {
           writeFileSync(file('kept.ts'), 'kept\n');
@@ -1836,10 +1892,20 @@ describe('rewound history', { timeout: 30_000 }, () => {
       });
       child.messages.push(late!, idle(77));
       rootSession.messages.push(parentStep, report(81, 'ses_child'), idle(90));
+      return [rootSession, child];
+    }
+
+    function createLateWork() {
+      const { store, sessions } = copyHistory('late work', buildLateWork);
+      const { root, capture } = store;
+      const [rootSession, child] = sessions as [StoredSession, StoredSession];
+      const file = (name: string) => join(root, name);
       return {
-        ...history,
+        ...store,
+        sessions,
+        rootSession,
         child,
-        native,
+        native: nativeStep(store),
         file,
         stage: () => {
           rootSession.revert = { messageID: 'msg_060ses_root', snapshot: capture(), files: [] };

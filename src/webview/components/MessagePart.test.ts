@@ -509,6 +509,7 @@ describe('MessagePart', () => {
     });
 
     afterEach(() => {
+      vi.useRealTimers();
       globalThis.ResizeObserver = originalResizeObserver;
     });
 
@@ -537,29 +538,33 @@ describe('MessagePart', () => {
       viewport.dispatchEvent(new Event('scroll'));
     }
 
-    it('opens live reasoning at the latest line and eases toward new text', async () => {
+    it('opens live reasoning at the latest line and eases toward new text', () => {
+      vi.useFakeTimers();
       const { viewport } = openReasoning({ start: 0 });
       expect(viewport.scrollTop).toBe(300);
 
       growTo(540);
       expect(viewport.scrollTop).toBe(300);
-      await nextFrame();
+      vi.advanceTimersToNextFrame();
       expect(viewport.scrollTop).toBeGreaterThan(300);
       expect(viewport.scrollTop).toBeLessThan(340);
-      await vi.waitFor(() => expect(viewport.scrollTop).toBe(340));
+      vi.advanceTimersByTime(1000);
+      expect(viewport.scrollTop).toBe(340);
     });
 
-    it('stops following when the reader scrolls up and resumes at the bottom', async () => {
+    it('stops following when the reader scrolls up and resumes at the bottom', () => {
+      vi.useFakeTimers();
       const { viewport, finish } = openReasoning({ start: 0 });
       scrollTo(viewport, 290);
       growTo(600);
-      await nextFrame();
-      await nextFrame();
+      vi.advanceTimersToNextFrame();
+      vi.advanceTimersToNextFrame();
       expect(viewport.scrollTop).toBe(290);
 
       scrollTo(viewport, 400);
       growTo(640);
-      await vi.waitFor(() => expect(viewport.scrollTop).toBe(440));
+      vi.advanceTimersByTime(1000);
+      expect(viewport.scrollTop).toBe(440);
 
       scrollTo(viewport, 100);
       finish();
@@ -600,12 +605,14 @@ describe('MessagePart', () => {
       expect(viewport.scrollTop).toBe(100);
     });
 
-    it('keeps following when shrinking text clamps the scroll position', async () => {
+    it('keeps following when shrinking text clamps the scroll position', () => {
+      vi.useFakeTimers();
       const { viewport } = openReasoning({ start: 0 });
       contentHeight = 480;
       scrollTo(viewport, 280);
       growTo(560);
-      await vi.waitFor(() => expect(viewport.scrollTop).toBe(360));
+      vi.advanceTimersByTime(1000);
+      expect(viewport.scrollTop).toBe(360);
     });
 
     it('returns followed reasoning to the top when it completes', () => {

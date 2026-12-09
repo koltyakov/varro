@@ -20,6 +20,23 @@ const shell: ShellInfo = {
   time: { started: 1 },
 };
 
+/** Answers no active model execution and the given shell snapshot. */
+const withShells = (shells: ShellInfo[]) =>
+  new OpenCodeV2Adapter(async (_method, path) => ({
+    data: path === '/api/session/active' ? {} : shells,
+  }));
+const status = (adapter: OpenCodeV2Adapter) =>
+  adapter.request('GET', '/session/status', undefined, { directory: '/repo' });
+/** ses_one is waiting on `shell`. */
+const WAITING_ON_SHELL = {
+  ses_one: {
+    type: 'busy',
+    background: true,
+    backgroundStartedAt: 1,
+    backgroundCommand: 'npm test',
+  },
+};
+
 let stateDirectory: string;
 beforeEach(async () => {
   stateDirectory = await mkdtemp(join(tmpdir(), 'varro-background-test-'));
@@ -125,13 +142,8 @@ describe('v2 background completion', () => {
   });
   it('bounds command summaries and keeps multiline commands on one line', async () => {
     const command = `python3\n  tools/serve.py 18765 ${'x'.repeat(1000)}`;
-    const adapter = new OpenCodeV2Adapter(async (_method, path) => ({
-      data: path === '/api/session/active' ? {} : [{ ...shell, command }],
-    }));
-    const statuses = await adapter.request('GET', '/session/status', undefined, {
-      directory: '/repo',
-    });
-    expect(statuses).toMatchObject({
+    const adapter = withShells([{ ...shell, command }]);
+    expect(await status(adapter)).toMatchObject({
       ses_one: { backgroundCommand: expect.stringContaining('python3 tools/serve.py 18765') },
     });
     expect(adapter.eventContext('ses_one')?.backgroundCommand?.length).toBeLessThanOrEqual(512);
@@ -182,17 +194,13 @@ describe('v2 background completion', () => {
   it('keeps waiting when one of several background commands exits', async () => {
     vi.useFakeTimers();
     const other = { ...shell, id: 'sh_second', command: 'npm run build' };
-    const adapter = new OpenCodeV2Adapter(async (_method, path) => ({
-      data: path === '/api/session/active' ? {} : [other],
-    }));
+    const adapter = withShells([other]);
     adapter.observe('shell.created', { info: shell }, undefined, '/repo');
     adapter.observe('shell.created', { info: other }, undefined, '/repo');
     adapter.observe('session.execution.succeeded', { sessionID: 'ses_one' });
     adapter.observe('shell.exited', { id: shell.id, status: 'exited' });
     vi.advanceTimersByTime(60_000);
-    expect(
-      await adapter.request('GET', '/session/status', undefined, { directory: '/repo' })
-    ).toEqual({
+    expect(await status(adapter)).toEqual({
       ses_one: {
         type: 'busy',
         background: true,
@@ -207,17 +215,7 @@ describe('v2 background completion', () => {
       data: path === '/api/session/active' ? { ses_other: { type: 'running' } } : [shell],
     }));
     const adapter = new OpenCodeV2Adapter(wire);
-    expect(
-      await adapter.request('GET', '/session/status', undefined, { directory: '/repo' })
-    ).toEqual({
-      ses_other: { type: 'busy' },
-      ses_one: {
-        type: 'busy',
-        background: true,
-        backgroundStartedAt: 1,
-        backgroundCommand: 'npm test',
-      },
-    });
+    expect(await status(adapter)).toEqual({ ses_other: { type: 'busy' }, ...WAITING_ON_SHELL });
     expect(wire).toHaveBeenCalledWith(
       'GET',
       '/api/shell?location%5Bdirectory%5D=%2Frepo',
@@ -235,7 +233,7 @@ describe('v2 background completion', () => {
       });
     });
     adapter.observe('shell.created', { info: shell }, undefined, '/repo');
-    const pending = adapter.request('GET', '/session/status', undefined, { directory: '/repo' });
+    const pending = status(adapter);
     adapter.observe('shell.exited', { id: shell.id, status: 'exited' });
     resolveShells({ data: [shell] });
     expect(await pending).toEqual({});
@@ -243,61 +241,40 @@ describe('v2 background completion', () => {
 
   it('recovers missed follow-up events after the bounded handoff window', async () => {
     vi.useFakeTimers();
-    const adapter = new OpenCodeV2Adapter(async (_method, path) => ({
-      data: path === '/api/session/active' ? {} : [],
-    }));
+    const adapter = withShells([]);
     adapter.observe('shell.created', { info: shell }, undefined, '/repo');
     adapter.observe('session.step.ended', { sessionID: 'ses_one', finish: 'stop' });
     adapter.observe('shell.exited', { id: shell.id, status: 'exited' });
-    expect(
-      await adapter.request('GET', '/session/status', undefined, { directory: '/repo' })
-    ).toEqual({ ses_one: { type: 'busy', background: true, backgroundCommand: 'npm test' } });
+    expect(await status(adapter)).toEqual({
+      ses_one: { type: 'busy', background: true, backgroundCommand: 'npm test' },
+    });
     vi.advanceTimersByTime(2_000);
-    expect(
-      await adapter.request('GET', '/session/status', undefined, { directory: '/repo' })
-    ).toEqual({});
+    expect(await status(adapter)).toEqual({});
   });
 
   it.each(['failed', 'interrupted'])(
     'does not turn a %s execution back into Waiting',
     async (outcome) => {
-      const adapter = new OpenCodeV2Adapter(async (_method, path) => ({
-        data: path === '/api/session/active' ? {} : [shell],
-      }));
+      const adapter = withShells([shell]);
       adapter.observe('shell.created', { info: shell }, undefined, '/repo');
       adapter.observe(`session.execution.${outcome}`, { sessionID: 'ses_one' });
-      expect(
-        await adapter.request('GET', '/session/status', undefined, { directory: '/repo' })
-      ).toEqual({});
+      expect(await status(adapter)).toEqual({});
     }
   );
 
   it('does not expire waiting while the command is still running', async () => {
     vi.useFakeTimers();
-    const adapter = new OpenCodeV2Adapter(async (_method, path) => ({
-      data: path === '/api/session/active' ? {} : [shell],
-    }));
+    const adapter = withShells([shell]);
     adapter.observe('shell.created', { info: shell }, undefined, '/repo');
     adapter.observe('session.step.ended', { sessionID: 'ses_one', finish: 'stop' });
-    await adapter.request('GET', '/session/status', undefined, { directory: '/repo' });
+    await status(adapter);
     vi.advanceTimersByTime(60_000);
-    expect(
-      await adapter.request('GET', '/session/status', undefined, { directory: '/repo' })
-    ).toEqual({
-      ses_one: {
-        type: 'busy',
-        background: true,
-        backgroundStartedAt: 1,
-        backgroundCommand: 'npm test',
-      },
-    });
+    expect(await status(adapter)).toEqual(WAITING_ON_SHELL);
     expect(adapter.eventContext('ses_one')?.backgroundPending).toBe(true);
   });
 
   it('does not assign an unowned preview server to a session', async () => {
-    const adapter = new OpenCodeV2Adapter(async (_method, path) => ({
-      data: path === '/api/session/active' ? {} : [{ ...shell, metadata: {} }],
-    }));
+    const adapter = withShells([{ ...shell, metadata: {} }]);
     expect(await adapter.request('GET', '/session/status', undefined)).toEqual({});
   });
 
@@ -317,9 +294,7 @@ describe('v2 background completion', () => {
 
   it('does not reconcile waiting work in another directory', async () => {
     vi.useFakeTimers();
-    const adapter = new OpenCodeV2Adapter(async (_method, path) => ({
-      data: path === '/api/session/active' ? {} : [],
-    }));
+    const adapter = withShells([]);
     adapter.observe('shell.created', { info: shell }, undefined, '/repo');
     adapter.observe('session.step.ended', { sessionID: 'ses_one', finish: 'stop' });
     adapter.observe('shell.exited', { id: shell.id, status: 'exited' });
@@ -336,19 +311,12 @@ describe('v2 background completion', () => {
         resolveShells = resolve;
       });
     });
-    const pending = adapter.request('GET', '/session/status', undefined, { directory: '/repo' });
+    const pending = status(adapter);
     adapter.observe('shell.created', { info: shell }, undefined, '/repo');
     adapter.observe('session.step.ended', { sessionID: 'ses_one', finish: 'stop' });
     adapter.observe('session.execution.succeeded', { sessionID: 'ses_one' });
     resolveShells({ data: [] });
-    expect(await pending).toEqual({
-      ses_one: {
-        type: 'busy',
-        background: true,
-        backgroundStartedAt: 1,
-        backgroundCommand: 'npm test',
-      },
-    });
+    expect(await pending).toEqual(WAITING_ON_SHELL);
   });
 
   it('stops only the waiting session shells when Stop is requested', async () => {

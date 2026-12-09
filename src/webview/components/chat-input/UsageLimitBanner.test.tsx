@@ -1,3 +1,4 @@
+import { flush as flushSolid } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import { UsageLimitBanner } from './UsageLimitBanner';
@@ -122,7 +123,14 @@ describe('UsageLimitBanner', () => {
     ]);
     expect(button('Switch model…')?.classList.contains('primary')).toBe(true);
 
-    await vi.advanceTimersByTimeAsync(2 * 3_600_000 + 11 * 60_000);
+    // Run every timer up to 90 s before the reset synchronously (fast), then cross the reset
+    // asynchronously so callbacks scheduled near it settle between ticks as they would live.
+    vi.advanceTimersByTime(2 * 3_600_000 + 10 * 60_000 - 90_000);
+    flushSolid();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(meta()).toMatch(/^GPT-5 · resets at .+ \(in under a minute\)$/);
+
+    await vi.advanceTimersByTimeAsync(90_000);
     expect(meta()).toBe('GPT-5 · limit window has reset');
     expect(button('Continue')?.classList.contains('primary')).toBe(true);
     expect(button('Try anyway')).toBeUndefined();

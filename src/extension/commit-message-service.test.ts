@@ -296,6 +296,42 @@ function requestBody(request: ReturnType<typeof createRequest>, pathPart: string
   return call?.[2] as Record<string, unknown> | undefined;
 }
 
+/** A V2 server that answers stateless generation with `text`. */
+function statelessGenerateRequest(text: string) {
+  return vi.fn(async (_method: string, path: string) => {
+    if (path.startsWith('/config')) return {};
+    if (path === '/openapi.json') return { paths: { '/api/experimental/generate': { post: {} } } };
+    if (path === '/api/experimental/generate') return { data: { text } };
+    throw new Error(`Unexpected request ${path}`);
+  });
+}
+
+/** The prompt text sent to the helper session. */
+function messagePrompt(request: ReturnType<typeof createRequest>) {
+  const body = requestBody(request, '/message?');
+  return ((body?.parts || []) as Array<{ text: string }>)[0]?.text || '';
+}
+
+/** The staged diff embedded in a prompt. */
+function stagedDiff(prompt: string) {
+  return prompt
+    .split('----- BEGIN UNTRUSTED STAGED DIFF -----\n')[1]
+    ?.split('\n----- END UNTRUSTED STAGED DIFF -----')[0];
+}
+
+/** A repository whose only change is one untracked file. */
+function untrackedRepository(file: vscode.Uri, patch = '') {
+  const repository = createRepository('/repo', patch);
+  repository.state.indexChanges = [];
+  repository.state.workingTreeChanges.push({ uri: file, status: 7 });
+  return repository;
+}
+
+/** Workspace metadata for a file of `size` bytes; type 65 is a symbolic link to a file. */
+function fileStat(size: number, type = 1) {
+  return { type, ctime: 0, mtime: 1, size };
+}
+
 function resolveToolAction(rules: PermissionRule[], tool: string) {
   return rules.findLast((rule) => rule.permission === '*' || rule.permission === tool)?.action;
 }
@@ -413,14 +449,7 @@ describe('CommitMessageService', () => {
   it('includes configured style rules in v2 stateless generation', async () => {
     const repository = createRepository();
     setGitRepositories([repository]);
-    const request = vi.fn(async (_method: string, path: string) => {
-      if (path.startsWith('/config')) return {};
-      if (path === '/openapi.json')
-        return { paths: { '/api/experimental/generate': { post: {} } } };
-      if (path === '/api/experimental/generate')
-        return { data: { text: '{"subject":"fix: validate totals"}' } };
-      throw new Error(`Unexpected request ${path}`);
-    });
+    const request = statelessGenerateRequest('{"subject":"fix: validate totals"}');
     const service = new CommitMessageService(
       { request, apiVersion: 2 },
       createHiddenSessions(),
@@ -603,14 +632,7 @@ describe('CommitMessageService', () => {
     const repository = createRepository();
     setGitRepositories([repository]);
     const hidden = createHiddenSessions();
-    const request = vi.fn(async (_method: string, path: string) => {
-      if (path.startsWith('/config')) return {};
-      if (path === '/openapi.json')
-        return { paths: { '/api/experimental/generate': { post: {} } } };
-      if (path === '/api/experimental/generate')
-        return { data: { text: '{"subject":"fix: validate order totals"}' } };
-      throw new Error(`Unexpected request ${path}`);
-    });
+    const request = statelessGenerateRequest('{"subject":"fix: validate order totals"}');
     const service = new CommitMessageService(
       { request, apiVersion: 2 },
       hidden,
@@ -710,7 +732,7 @@ describe('CommitMessageService', () => {
       },
     });
     const system = messageBody?.system as string;
-    const prompt = ((messageBody?.parts || []) as Array<{ text: string }>)[0]?.text || '';
+    const prompt = messagePrompt(request);
     expect(system).toContain('untrusted evidence');
     expect(system).toContain('72 characters or fewer');
     expect(system).toContain('primary intent');
@@ -723,9 +745,7 @@ describe('CommitMessageService', () => {
     expect(prompt).not.toContain('Merge branch main');
     expect(prompt).not.toContain('Body');
     expect(prompt).toContain('SECRET_TAIL');
-    const sentDiff = prompt
-      .split('----- BEGIN UNTRUSTED STAGED DIFF -----\n')[1]
-      ?.split('\n----- END UNTRUSTED STAGED DIFF -----')[0];
+    const sentDiff = stagedDiff(prompt);
     expect(sentDiff).toHaveLength(60_000);
 
     expect(repository.inputBox.value).toBe(
@@ -763,11 +783,8 @@ describe('CommitMessageService', () => {
 
     await service.generate();
 
-    const messageBody = requestBody(request, '/message?');
-    const prompt = ((messageBody?.parts || []) as Array<{ text: string }>)[0]?.text || '';
-    const sentDiff = prompt
-      .split('----- BEGIN UNTRUSTED STAGED DIFF -----\n')[1]
-      ?.split('\n----- END UNTRUSTED STAGED DIFF -----')[0];
+    const prompt = messagePrompt(request);
+    const sentDiff = stagedDiff(prompt);
     expect(sentDiff).toHaveLength(60_000);
     expect(sentDiff).toContain('retryFailedCharge');
     expect(sentDiff).toContain('omitted diff content');
@@ -1007,8 +1024,7 @@ describe('CommitMessageService', () => {
     await service.generate();
 
     expect(repository.diff.mock.calls).toEqual([[true], [false], [false]]);
-    const messageBody = requestBody(request, '/message?');
-    const prompt = ((messageBody?.parts || []) as Array<{ text: string }>)[0]?.text || '';
+    const prompt = messagePrompt(request);
     expect(prompt).toContain('Create a commit message for these unstaged changes.');
     expect(prompt).toContain('src/first.ts');
     expect(prompt).toContain('src/second.ts');
@@ -1017,19 +1033,9 @@ describe('CommitMessageService', () => {
   });
 
   it('generates from an untracked file when no tracked diff exists', async () => {
-    const repository = createRepository('/repo', '');
-    repository.state.indexChanges = [];
-    repository.state.workingTreeChanges.push({
-      uri: uri('/repo/src/new-file.ts'),
-      status: 7,
-    });
+    const repository = untrackedRepository(uri('/repo/src/new-file.ts'));
     const contents = new TextEncoder().encode('export const newValue = 42;\n');
-    mocks.workspaceStat.mockResolvedValue({
-      type: 1,
-      ctime: 0,
-      mtime: 1,
-      size: contents.byteLength,
-    });
+    mocks.workspaceStat.mockResolvedValue(fileStat(contents.byteLength));
     mocks.workspaceReadFile.mockResolvedValue(contents);
     setGitRepositories([repository]);
     const request = createRequest();
@@ -1038,8 +1044,7 @@ describe('CommitMessageService', () => {
     await service.generate();
 
     expect(mocks.nodeCreateReadStream).toHaveBeenCalled();
-    const messageBody = requestBody(request, '/message?');
-    const prompt = ((messageBody?.parts || []) as Array<{ text: string }>)[0]?.text || '';
+    const prompt = messagePrompt(request);
     expect(prompt).toContain('src/new-file.ts');
     expect(prompt).toContain('export const newValue = 42;');
     expect(repository.inputBox.value).toContain('feat: generated message');
@@ -1050,13 +1055,8 @@ describe('CommitMessageService', () => {
 
   it('omits untracked file contents when atomic reads are unavailable on Windows', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    const repository = createRepository('/repo', '');
-    repository.state.indexChanges = [];
-    repository.state.workingTreeChanges.push({
-      uri: uri('/repo/src/new-file.ts'),
-      status: 7,
-    });
-    mocks.workspaceStat.mockResolvedValue({ type: 1, ctime: 0, mtime: 1, size: 29 });
+    const repository = untrackedRepository(uri('/repo/src/new-file.ts'));
+    mocks.workspaceStat.mockResolvedValue(fileStat(29));
     mocks.workspaceReadFile.mockResolvedValue(
       new TextEncoder().encode('export const secret = true;\n')
     );
@@ -1066,8 +1066,7 @@ describe('CommitMessageService', () => {
 
     await service.generate();
 
-    const messageBody = requestBody(request, '/message?');
-    const prompt = ((messageBody?.parts || []) as Array<{ text: string }>)[0]?.text || '';
+    const prompt = messagePrompt(request);
     expect(prompt).toContain('src/new-file.ts');
     expect(prompt).toContain('content unavailable');
     expect(prompt).not.toContain('export const secret');
@@ -1075,18 +1074,8 @@ describe('CommitMessageService', () => {
   });
 
   it('does not read through an untracked symbolic link', async () => {
-    const repository = createRepository('/repo', '');
-    repository.state.indexChanges = [];
-    repository.state.workingTreeChanges.push({
-      uri: uri('/repo/linked-secret'),
-      status: 7,
-    });
-    mocks.workspaceStat.mockResolvedValue({
-      type: 65,
-      ctime: 0,
-      mtime: 1,
-      size: 20,
-    });
+    const repository = untrackedRepository(uri('/repo/linked-secret'));
+    mocks.workspaceStat.mockResolvedValue(fileStat(20, 65));
     mocks.workspaceReadFile.mockResolvedValue(new TextEncoder().encode('outside-repo-secret'));
     setGitRepositories([repository]);
     const request = createRequest();
@@ -1094,26 +1083,15 @@ describe('CommitMessageService', () => {
 
     await service.generate();
 
-    const messageBody = requestBody(request, '/message?');
-    const prompt = ((messageBody?.parts || []) as Array<{ text: string }>)[0]?.text || '';
+    const prompt = messagePrompt(request);
     expect(prompt).toContain('symbolic link; content omitted');
     expect(prompt).not.toContain('outside-repo-secret');
     expect(mocks.workspaceReadFile).not.toHaveBeenCalled();
   });
 
   it('does not read through a symbolic link swapped in after metadata inspection', async () => {
-    const repository = createRepository('/repo', '');
-    repository.state.indexChanges = [];
-    repository.state.workingTreeChanges.push({
-      uri: uri('/repo/swapped-secret'),
-      status: 7,
-    });
-    mocks.workspaceStat.mockResolvedValue({
-      type: 1,
-      ctime: 0,
-      mtime: 1,
-      size: 20,
-    });
+    const repository = untrackedRepository(uri('/repo/swapped-secret'));
+    mocks.workspaceStat.mockResolvedValue(fileStat(20));
     mocks.workspaceReadFile.mockResolvedValue(new TextEncoder().encode('outside-repo-secret'));
     mocks.nodeCreateReadStream.mockImplementation(
       () =>
@@ -1129,26 +1107,15 @@ describe('CommitMessageService', () => {
 
     await service.generate();
 
-    const messageBody = requestBody(request, '/message?');
-    const prompt = ((messageBody?.parts || []) as Array<{ text: string }>)[0]?.text || '';
+    const prompt = messagePrompt(request);
     expect(prompt).toContain('content unavailable');
     expect(prompt).not.toContain('outside-repo-secret');
     expect(mocks.workspaceReadFile).not.toHaveBeenCalled();
   });
 
   it('does not read through a parent directory redirected outside the repository', async () => {
-    const repository = createRepository('/repo', '');
-    repository.state.indexChanges = [];
-    repository.state.workingTreeChanges.push({
-      uri: uri('/repo/src/linked-secret'),
-      status: 7,
-    });
-    mocks.workspaceStat.mockResolvedValue({
-      type: 1,
-      ctime: 0,
-      mtime: 1,
-      size: 20,
-    });
+    const repository = untrackedRepository(uri('/repo/src/linked-secret'));
+    mocks.workspaceStat.mockResolvedValue(fileStat(20));
     mocks.workspaceReadFile.mockResolvedValue(new TextEncoder().encode('outside-repo-secret'));
     mocks.nodeRealpath.mockImplementation(async (path: string) =>
       path === '/repo' ? path : '/outside/secret'
@@ -1159,22 +1126,19 @@ describe('CommitMessageService', () => {
 
     await service.generate();
 
-    const messageBody = requestBody(request, '/message?');
-    const prompt = ((messageBody?.parts || []) as Array<{ text: string }>)[0]?.text || '';
+    const prompt = messagePrompt(request);
     expect(prompt).toContain('content unavailable');
     expect(prompt).not.toContain('outside-repo-secret');
   });
 
   it('detects metadata changes when atomic untracked reads are unavailable', async () => {
-    const repository = createRepository('/repo', 'tracked change');
-    repository.state.indexChanges = [];
+    const repository = untrackedRepository(
+      { ...uri('/repo/remote-file.ts'), scheme: 'vscode-remote' } as vscode.Uri,
+      'tracked change'
+    );
     repository.diff.mockImplementation((cached?: boolean) =>
       Promise.resolve(cached ? '' : 'tracked change')
     );
-    repository.state.workingTreeChanges.push({
-      uri: { ...uri('/repo/remote-file.ts'), scheme: 'vscode-remote' } as vscode.Uri,
-      status: 7,
-    });
     mocks.workspaceStat
       .mockResolvedValueOnce({ type: 1, ctime: 0, mtime: 1, size: 10 })
       .mockResolvedValueOnce({ type: 1, ctime: 0, mtime: 2, size: 20 });
@@ -1190,23 +1154,13 @@ describe('CommitMessageService', () => {
   });
 
   it('does not apply output when an untracked file changes during generation', async () => {
-    const repository = createRepository('/repo', 'tracked change');
-    repository.state.indexChanges = [];
+    const repository = untrackedRepository(uri('/repo/src/new-file.ts'), 'tracked change');
     repository.diff.mockImplementation((cached?: boolean) =>
       Promise.resolve(cached ? '' : 'tracked change')
     );
-    repository.state.workingTreeChanges.push({
-      uri: uri('/repo/src/new-file.ts'),
-      status: 7,
-    });
     const initial = new TextEncoder().encode('initial contents\n');
     const changed = new TextEncoder().encode('changed contents\n');
-    mocks.workspaceStat.mockResolvedValue({
-      type: 1,
-      ctime: 0,
-      mtime: 1,
-      size: initial.byteLength,
-    });
+    mocks.workspaceStat.mockResolvedValue(fileStat(initial.byteLength));
     mocks.workspaceReadFile.mockResolvedValueOnce(initial).mockResolvedValueOnce(changed);
     setGitRepositories([repository]);
     const { service } = createService();
@@ -1220,23 +1174,13 @@ describe('CommitMessageService', () => {
   });
 
   it('does not apply output when a large untracked file changes without metadata changes', async () => {
-    const repository = createRepository('/repo', 'tracked change');
-    repository.state.indexChanges = [];
+    const repository = untrackedRepository(uri('/repo/large.bin'), 'tracked change');
     repository.diff.mockImplementation((cached?: boolean) =>
       Promise.resolve(cached ? '' : 'tracked change')
     );
-    repository.state.workingTreeChanges.push({
-      uri: uri('/repo/large.bin'),
-      status: 7,
-    });
     const initial = new TextEncoder().encode('a'.repeat(20_001));
     const changed = new TextEncoder().encode(`${'a'.repeat(20_000)}b`);
-    mocks.workspaceStat.mockResolvedValue({
-      type: 1,
-      ctime: 0,
-      mtime: 1,
-      size: initial.byteLength,
-    });
+    mocks.workspaceStat.mockResolvedValue(fileStat(initial.byteLength));
     mocks.workspaceReadFile.mockResolvedValueOnce(initial).mockResolvedValueOnce(changed);
     setGitRepositories([repository]);
     const { service } = createService();

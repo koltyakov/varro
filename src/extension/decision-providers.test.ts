@@ -10,8 +10,18 @@ const update = vi.hoisted(() =>
   })
 );
 const debugEnabled = vi.hoisted(() => ({ value: false }));
+const ui = vi.hoisted(() => ({
+  showInputBox: vi.fn(),
+  showErrorMessage: vi.fn(),
+  showInformationMessage: vi.fn(),
+}));
 vi.mock('vscode', () => ({
   ConfigurationTarget: { Global: 1 },
+  ProgressLocation: { Notification: 15 },
+  window: {
+    ...ui,
+    withProgress: <T>(_options: { title: string }, task: () => Promise<T>) => task(),
+  },
   workspace: {
     getConfiguration: () => ({
       get: (key: string, fallback: string | boolean) =>
@@ -23,6 +33,11 @@ vi.mock('vscode', () => ({
 }));
 vi.mock('./logger', () => ({ logger: { warn: vi.fn() } }));
 const model = { providerID: 'typesafe-ai', modelID: 'jev', name: 'Jev' };
+
+/** Connect steps settle within a few ticks, so poll tightly instead of idling for 50 ms. */
+function waitFor(check: () => void) {
+  return vi.waitFor(check, { interval: 1 });
+}
 describe('native decision model settings', () => {
   beforeEach(() => {
     settings.clear();
@@ -107,6 +122,7 @@ describe('Jev selection in varro.permissions.decisionModel', () => {
   beforeEach(() => {
     settings.clear();
     update.mockClear();
+    for (const mock of Object.values(ui)) mock.mockReset();
   });
   it('derives the Jev state and model from the decision model setting', async () => {
     const providers = new DecisionProviders(undefined);
@@ -173,5 +189,90 @@ describe('Jev selection in varro.permissions.decisionModel', () => {
     await providers.handle({ action: 'disconnect' });
     expect(stored.has('varro.typesafe.apiKey')).toBe(false);
     expect(settings.get('permissions.decisionModel')).toBe(remaining);
+  });
+
+  it('prefers the stored key over the environment and reports where the credential came from', async () => {
+    const { stored, storage } = secrets();
+    vi.stubEnv('TYPESAFE_API_KEY', ' env-key ');
+    try {
+      // SAFETY: The fixture implements every SecretStorage member DecisionProviders calls.
+      const providers = new DecisionProviders(storage as never);
+      expect(await providers.getApiKey()).toBe('ts-key');
+      expect((await providers.status()).jev).toMatchObject({
+        connected: true,
+        credentialSource: 'secret',
+      });
+      stored.set('varro.typesafe.apiKey', '   ');
+      expect(await providers.getApiKey()).toBe('env-key');
+      expect((await providers.status()).jev.credentialSource).toBe('environment');
+      vi.stubEnv('TYPESAFE_API_KEY', '');
+      expect(await providers.hasApiKey()).toBe(false);
+      expect((await providers.status()).jev).toMatchObject({
+        connected: false,
+        credentialSource: null,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('stores a pasted key only after TypeSafe verifies it', async () => {
+    // A developer's own environment key must not change what this case observes.
+    vi.stubEnv('TYPESAFE_API_KEY', undefined);
+    try {
+      const { stored, storage } = secrets();
+      stored.clear();
+      const store = vi.spyOn(storage, 'store');
+      const evaluate = vi.fn().mockRejectedValueOnce(new Error('401 Unauthorized'));
+      const createClient = vi.fn(() => ({ evaluate }));
+      // SAFETY: The fixtures implement every SecretStorage and JevClient member used by connect.
+      const providers = new DecisionProviders(storage as never, createClient as never);
+      ui.showInputBox.mockResolvedValue('  ts-new  ');
+
+      await expect(providers.handle({ action: 'connect' })).resolves.toMatchObject({
+        jev: { connected: false },
+      });
+      // A rejected key is never written, not even temporarily.
+      expect(store).not.toHaveBeenCalled();
+      expect(stored.has('varro.typesafe.apiKey')).toBe(false);
+      expect(ui.showErrorMessage).toHaveBeenCalledWith(
+        'Could not connect TypeSafe Jev: 401 Unauthorized'
+      );
+
+      let verify!: (value: { ok: boolean }) => void;
+      evaluate.mockReturnValueOnce(
+        new Promise((resolve) => {
+          verify = resolve;
+        })
+      );
+      const connecting = providers.connect();
+      await waitFor(() => expect(evaluate).toHaveBeenCalledTimes(2));
+      expect(store).not.toHaveBeenCalled();
+      verify({ ok: true });
+      await expect(connecting).resolves.toBe(true);
+      expect(createClient).toHaveBeenLastCalledWith('ts-new');
+      expect(evaluate).toHaveBeenLastCalledWith(
+        'jev-latest',
+        'Connection check from Varro.',
+        expect.any(Object),
+        10_000
+      );
+      expect(store).toHaveBeenCalledExactlyOnceWith('varro.typesafe.apiKey', 'ts-new');
+      expect(stored.get('varro.typesafe.apiKey')).toBe('ts-new');
+      expect(ui.showInformationMessage).toHaveBeenCalledOnce();
+
+      ui.showInputBox.mockResolvedValue('   ');
+      await expect(providers.connect()).resolves.toBe(false);
+      expect(evaluate).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('refuses to connect without secret storage', async () => {
+    await expect(new DecisionProviders(undefined).connect()).rejects.toThrow(
+      'Secret storage is unavailable'
+    );
+    expect(ui.showInputBox).not.toHaveBeenCalled();
   });
 });
