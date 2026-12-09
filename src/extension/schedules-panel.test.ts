@@ -146,10 +146,16 @@ describe('SchedulesPanel', () => {
     await vi.waitFor(() =>
       expect(lastState(tab)?.state?.rows.map((row) => row.id)).toEqual(['aut_1'])
     );
+    // Live updates keep the page's displayed order.
+    expect(lastState(tab)).toMatchObject({ reorder: false });
 
     panel.open();
     expect(mocks.createWebviewPanel).toHaveBeenCalledOnce();
     expect(tab.reveal).toHaveBeenCalled();
+    // Revisiting the tab re-sorts it.
+    expect(tab.webview.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'state', reorder: true })
+    );
     await vi.waitFor(() => expect(server.request).toHaveBeenCalledTimes(2));
   });
 

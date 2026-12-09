@@ -335,7 +335,6 @@ export function renderSchedulesHtml(cspSource: string): string {
     }
     button:hover:not(:disabled) { background: var(--vscode-button-secondaryHoverBackground); }
     button:disabled { opacity: .55; cursor: default; }
-    button.danger:hover:not(:disabled) { color: var(--vscode-errorForeground); }
     button.link { padding: 0; border: 0; background: none; color: var(--vscode-textLink-foreground); }
     button.link:hover { background: none; text-decoration: underline; }
     :focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
@@ -383,8 +382,11 @@ export function renderSchedulesHtml(cspSource: string): string {
     .badge.paused, .badge.done { color: var(--vscode-descriptionForeground); }
     .badge.failed { color: var(--vscode-errorForeground); }
     .actions { display: flex; gap: 6px; }
-    /* One width for Pause, Resume, Run now, and Delete keeps the columns aligned across rows. */
-    .actions button { min-width: 80px; }
+    .actions button.icon { width: 28px; height: 28px; }
+    .actions button.pause { color: var(--vscode-charts-yellow, var(--vscode-editorWarning-foreground)); }
+    .actions button.resume { color: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
+    .actions button.run { color: var(--vscode-charts-blue, var(--vscode-textLink-foreground)); }
+    .actions button.danger { color: var(--vscode-errorForeground); }
     .details { display: grid; gap: 10px; padding: 0 12px 12px; border-top: 1px solid var(--schedules-border); padding-top: 10px; }
     dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0; }
     dt { color: var(--vscode-descriptionForeground); }
@@ -438,6 +440,10 @@ export function renderSchedulesHtml(cspSource: string): string {
       // Starts on: the count that opens this tab is scoped to the chat's folder.
       let currentProject = saved.currentProject !== false;
       let state = null;
+      // The displayed order. Live updates keep it, so a paused row stays put instead of jumping
+      // to the bottom; loading the tab, revisiting it, or pressing Refresh adopts the sorted order.
+      let order = null;
+      let reorderOnLoad = false;
       const content = document.getElementById('content');
       const notice = document.getElementById('notice');
       const summary = document.getElementById('summary');
@@ -474,6 +480,21 @@ export function renderSchedulesHtml(cspSource: string): string {
         fired: 'Ran', late: 'Ran late', skipped: 'Skipped', disabled: 'Skipped (turned off)', failed: 'Failed', expired: 'Expired',
       })[value] || value;
       const send = (message) => vscode.postMessage(message);
+      // Known rows keep their place; new rows take their sorted position.
+      const arrange = (rows) => {
+        if (!order) {
+          order = rows.map((row) => row.id);
+          return rows;
+        }
+        const byId = new Map(rows.map((row) => [row.id, row]));
+        const next = order.filter((id) => byId.has(id));
+        const known = new Set(next);
+        rows.forEach((row, index) => {
+          if (!known.has(row.id)) next.splice(Math.min(index, next.length), 0, row.id);
+        });
+        order = next;
+        return next.map((id) => byId.get(id));
+      };
 
       const control = (row, action) => {
         pending.add(row.id);
@@ -524,6 +545,33 @@ export function renderSchedulesHtml(cspSource: string): string {
         return details;
       };
 
+      // iconoir 7 regular icons: pause, play, flash, and trash.
+      const ICONS = {
+        pause: ['M6 18.4V5.6C6 5.26863 6.26863 5 6.6 5H9.4C9.73137 5 10 5.26863 10 5.6V18.4C10 18.7314 9.73137 19 9.4 19H6.6C6.26863 19 6 18.7314 6 18.4Z', 'M14 18.4V5.6C14 5.26863 14.2686 5 14.6 5H17.4C17.7314 5 18 5.26863 18 5.6V18.4C18 18.7314 17.7314 19 17.4 19H14.6C14.2686 19 14 18.7314 14 18.4Z'],
+        resume: ['M6.90588 4.53682C6.50592 4.2998 6 4.58808 6 5.05299V18.947C6 19.4119 6.50592 19.7002 6.90588 19.4632L18.629 12.5162C19.0211 12.2838 19.0211 11.7162 18.629 11.4838L6.90588 4.53682Z'],
+        run: ['M13 10V3L5 14H11V21L19 10H13Z'],
+        delete: ['M20 9L18.005 20.3463C17.8369 21.3026 17.0062 22 16.0353 22H7.96474C6.99379 22 6.1631 21.3026 5.99496 20.3463L4 9', 'M21 6L15.375 6M3 6L8.625 6M8.625 6V4C8.625 2.89543 9.52043 2 10.625 2H13.375C14.4796 2 15.375 2.89543 15.375 4V6M8.625 6L15.375 6'],
+      };
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const actionButton = (row, action, label, busy) => {
+        const button = el('button', 'icon ' + (action === 'delete' ? 'danger' : action));
+        button.type = 'button';
+        button.disabled = busy;
+        button.title = label;
+        button.setAttribute('aria-label', label + ': ' + row.name);
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        for (const [name, value] of [['viewBox', '0 0 24 24'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.5'], ['stroke-linecap', 'round'], ['stroke-linejoin', 'round'], ['aria-hidden', 'true']])
+          svg.setAttribute(name, value);
+        for (const d of ICONS[action]) {
+          const path = document.createElementNS(SVG_NS, 'path');
+          path.setAttribute('d', d);
+          svg.append(path);
+        }
+        button.append(svg);
+        button.addEventListener('click', () => control(row, action));
+        return button;
+      };
+
       const renderRow = (row) => {
         const item = el('li', 'schedule ' + row.status);
         item.dataset.id = row.id;
@@ -556,31 +604,11 @@ export function renderSchedulesHtml(cspSource: string): string {
         });
         const actions = el('div', 'actions');
         const busy = pending.has(row.id);
-        if (row.canPause || row.canResume) {
-          const toggle = el('button', '', row.canPause ? 'Pause' : 'Resume');
-          toggle.type = 'button';
-          toggle.disabled = busy;
-          toggle.setAttribute('aria-label', (row.canPause ? 'Pause ' : 'Resume ') + row.name);
-          toggle.addEventListener('click', () => control(row, row.canPause ? 'pause' : 'resume'));
-          actions.append(toggle);
-        }
-        if (row.canRunNow) {
-          const run = el('button', '', 'Run now');
-          run.type = 'button';
-          run.disabled = busy;
-          run.setAttribute('aria-label', 'Run ' + row.name + ' now');
-          run.addEventListener('click', () => control(row, 'run'));
-          actions.append(run);
-        }
-        if (row.canDelete) {
-          // The extension confirms with a native dialog; webviews cannot show confirm().
-          const remove = el('button', 'danger', 'Delete');
-          remove.type = 'button';
-          remove.disabled = busy;
-          remove.setAttribute('aria-label', 'Delete ' + row.name);
-          remove.addEventListener('click', () => control(row, 'delete'));
-          actions.append(remove);
-        }
+        if (row.canPause) actions.append(actionButton(row, 'pause', 'Pause', busy));
+        if (row.canResume) actions.append(actionButton(row, 'resume', 'Resume', busy));
+        if (row.canRunNow) actions.append(actionButton(row, 'run', 'Run now', busy));
+        // The extension confirms with a native dialog; webviews cannot show confirm().
+        if (row.canDelete) actions.append(actionButton(row, 'delete', 'Delete', busy));
         head.append(expand, actions);
         item.append(head);
         if (rowErrors.has(row.id)) item.append(el('div', 'row-error', rowErrors.get(row.id)));
@@ -658,13 +686,18 @@ export function renderSchedulesHtml(cspSource: string): string {
         refreshButton.classList.add('spinning');
         refreshButton.setAttribute('aria-busy', 'true');
         stopSpinning(MAX_SPIN_MS);
+        reorderOnLoad = true;
         send({ action: 'refresh' });
       });
       window.addEventListener('message', (event) => {
         const message = event.data;
         if (!message || typeof message !== 'object') return;
         if (message.type === 'state') {
-          state = message.state;
+          if (message.reorder || (reorderOnLoad && !message.state.loading)) {
+            order = null;
+            reorderOnLoad = false;
+          }
+          state = { ...message.state, rows: arrange(message.state.rows) };
           if (refreshStartedAt && !state.loading)
             stopSpinning(MIN_SPIN_MS - (Date.now() - refreshStartedAt));
           render();

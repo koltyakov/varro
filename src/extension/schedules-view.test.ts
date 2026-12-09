@@ -268,7 +268,12 @@ describe('Schedules page', () => {
 
     const buttons = [...item.querySelectorAll<HTMLButtonElement>('.actions button')];
     // Active schedules must be paused before they can be deleted.
-    expect(buttons.map((button) => button.textContent)).toEqual(['Pause', 'Run now']);
+    expect(buttons.map((button) => button.title)).toEqual(['Pause', 'Run now']);
+    expect(buttons.map((button) => button.className)).toEqual(['icon pause', 'icon run']);
+    expect(buttons[1]!.getAttribute('aria-label')).toBe(`Run now: ${name}`);
+    expect(
+      buttons.every((button) => button.textContent === '' && button.querySelector('svg'))
+    ).toBe(true);
     buttons[1]!.click();
     expect(view.postMessage).toHaveBeenLastCalledWith({
       action: 'control',
@@ -321,7 +326,9 @@ describe('Schedules page', () => {
 
     expect(view.page.querySelectorAll('.schedule')).toHaveLength(1);
     expect(
-      [...view.page.querySelectorAll('.actions button')].map((button) => button.textContent)
+      [...view.page.querySelectorAll<HTMLButtonElement>('.actions button')].map(
+        (button) => button.title
+      )
     ).toEqual(['Resume', 'Delete']);
 
     const toggle = view.page.querySelector<HTMLInputElement>('#show-done')!;
@@ -364,7 +371,7 @@ describe('Schedules page', () => {
     toggle.dispatchEvent(new window.Event('change'));
 
     const remove = view.page.querySelector<HTMLButtonElement>('button.danger')!;
-    expect(remove.getAttribute('aria-label')).toBe('Delete Morning summary');
+    expect(remove.getAttribute('aria-label')).toBe('Delete: Morning summary');
     remove.click();
 
     expect(view.postMessage).toHaveBeenLastCalledWith({ action: 'delete', id: 'aut_1' });
@@ -461,9 +468,42 @@ describe('Schedules page', () => {
     expect(refresh.classList.contains('spinning')).toBe(false);
   });
 
-  it('gives every row action the same minimum width', () => {
-    const html = renderSchedulesHtml('vscode-webview-resource:');
-    expect(html).toContain('.actions button { min-width: 80px; }');
+  it('keeps the displayed order through live updates until refreshed or revisited', () => {
+    const view = openPage();
+    const ids = () =>
+      [...view.page.querySelectorAll<HTMLElement>('.schedule')].map((item) => item.dataset.id);
+    const show = (statuses: Record<string, 'active' | 'paused'>, reorder = false) =>
+      view.receive({
+        type: 'state',
+        state: buildSchedulesViewState(
+          snapshot(
+            Object.entries(statuses).map(([id, status], index) =>
+              schedule({ id, status, nextDueAt: Date.now() + (index + 1) * 60_000 })
+            )
+          ),
+          []
+        ),
+        reorder,
+      });
+
+    show({ a: 'active', b: 'active', c: 'paused' });
+    expect(ids()).toEqual(['a', 'b', 'c']);
+
+    // Pausing a sorts it after b on the server, but the row stays where the user clicked it.
+    show({ a: 'paused', b: 'active', c: 'paused' });
+    expect(ids()).toEqual(['a', 'b', 'c']);
+    // A new schedule takes its sorted place; a removed one disappears.
+    show({ a: 'paused', b: 'active', d: 'active', c: 'paused' });
+    expect(ids()).toEqual(['a', 'd', 'b', 'c']);
+
+    view.page.querySelector<HTMLButtonElement>('#refresh')!.click();
+    show({ a: 'paused', b: 'active', d: 'active' });
+    expect(ids()).toEqual(['b', 'd', 'a']);
+
+    show({ a: 'active', b: 'active', d: 'active' });
+    expect(ids()).toEqual(['b', 'd', 'a']);
+    show({ a: 'active', b: 'active', d: 'active' }, true);
+    expect(ids()).toEqual(['a', 'b', 'd']);
   });
 
   it('sends Refresh to the extension from an icon button', () => {

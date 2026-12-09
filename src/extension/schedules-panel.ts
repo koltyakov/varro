@@ -45,7 +45,8 @@ export class SchedulesPanel {
     if (this.panel) {
       this.panel.reveal(vscode.ViewColumn.Active);
       if (options.focusProject) void this.panel.webview.postMessage({ type: 'focus-project' });
-      this.postState();
+      // Revisiting the tab re-sorts it; live updates keep the order the user is looking at.
+      this.postState(true);
       void this.deps.service.refresh();
       return;
     }
@@ -86,7 +87,8 @@ export class SchedulesPanel {
     this.deps.service.setPanelVisible(false);
   }
 
-  private postState(): void {
+  /** `reorder` asks the page to adopt the sorted order instead of keeping its displayed one. */
+  private postState(reorder = false): void {
     const panel = this.panel;
     if (!panel) return;
     void panel.webview.postMessage({
@@ -97,6 +99,7 @@ export class SchedulesPanel {
         vscode.env.language,
         this.projectPath
       ),
+      reorder,
     });
   }
 
