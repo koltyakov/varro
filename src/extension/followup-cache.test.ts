@@ -217,8 +217,9 @@ describe('FollowupCache', () => {
           env: { ...process.env, VARRO_FOLLOWUP_TEST_FILE: path },
           windowsHide: true,
           stdio: 'pipe',
-          // Bound fixture startup and release independently of Vitest's deadline.
-          timeout: 15_000,
+          // Bound fixture startup and release independently of Vitest's deadline. Hosted Windows
+          // runners usually start PowerShell in about 2 s, but have taken 14 s and over 15 s.
+          timeout: 45_000,
           killSignal: 'SIGKILL',
         }
       );
@@ -280,8 +281,8 @@ describe('FollowupCache', () => {
         await exited;
       }
     },
-    // Cold PowerShell startup on hosted Windows runners can exceed five seconds.
-    20_000
+    // Leave room after the fixture's own 45 s bound, so its diagnostics report a slow start.
+    60_000
   );
 
   it('admits each turn once across independent owners and reloads', async () => {
