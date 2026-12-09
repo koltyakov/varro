@@ -174,7 +174,12 @@ export function ProviderLimitPopup(props: {
                     <For each={resets().credits ?? []}>
                       {(credit) => (
                         <li class="provider-limit-reset-row">
-                          <Show when={!isGenericResetCreditTitle(credit.title)}>
+                          <Show
+                            when={
+                              limit()?.providerID === 'claude-agent' ||
+                              !isGenericResetCreditTitle(credit.title)
+                            }
+                          >
                             <span class="provider-limit-reset-title">{credit.title}: </span>
                           </Show>
                           <span class="provider-limit-reset-expiration">

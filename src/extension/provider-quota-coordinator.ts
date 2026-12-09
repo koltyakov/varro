@@ -14,6 +14,7 @@ import {
 
 const STALE_MS = 15 * 60_000;
 const MAX_BACKOFF_MS = 60 * 60_000;
+const CLAUDE_RESET_TITLES = new Set(['Full reset', 'Fable reset', 'Weekly reset', '5-hour reset']);
 const WINDOW_LABELS = new Map(
   Object.entries({
     spend: 'Spend',
@@ -50,6 +51,7 @@ type Quota = {
   creditBalance?: number;
   resetCount?: number;
   resetExpirations?: Array<number | null>;
+  resetTitles?: string[];
 };
 type Snapshot = {
   version: 2;
@@ -275,6 +277,10 @@ export class ProviderQuotaCoordinator {
                     resetExpirations: result.usageLimitResets?.credits?.map(
                       (credit) => credit.expiresAt
                     ),
+                    resetTitles:
+                      providerID === 'claude-agent'
+                        ? result.usageLimitResets?.credits?.map((credit) => credit.title)
+                        : undefined,
                   },
                   now
                 )
@@ -515,6 +521,11 @@ function sanitizeQuota(value: unknown, checkedAt: number): Quota | null {
     good.resetExpirations = raw.resetExpirations.map((expiration) =>
       expiration === null ? null : Number(expiration)
     );
+    if (Array.isArray(raw.resetTitles) && raw.resetTitles.length === good.resetExpirations.length) {
+      good.resetTitles = raw.resetTitles.map((title) =>
+        typeof title === 'string' && CLAUDE_RESET_TITLES.has(title) ? title : 'Usage limit reset'
+      );
+    }
   }
   return good;
 }
@@ -543,8 +554,8 @@ function render(
       status.usageLimitResets = {
         availableCount: snapshot.good.resetCount,
         credits:
-          snapshot.good.resetExpirations?.map((expiresAt) => ({
-            title: 'Full reset',
+          snapshot.good.resetExpirations?.map((expiresAt, index) => ({
+            title: snapshot.good?.resetTitles?.[index] ?? 'Full reset',
             expiresAt,
           })) ?? null,
       };

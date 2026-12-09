@@ -43,6 +43,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
 import { VARRO_USER_AGENT } from '../adapter-utils';
 
 const adapter = createAnthropicAdapter();
+const claudeAgentUsageUrl = 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1';
 
 const provider: ProviderMetadata = {
   id: 'anthropic',
@@ -113,8 +114,8 @@ describe('createAnthropicAdapter', () => {
       checkedAt: 1_000,
       coordinate: async (identity, poll, observation) => {
         expect(identity).toEqual([
-          'anthropic-usage-v2',
-          'https://api.anthropic.com/api/oauth/usage',
+          'claude-agent-usage-v3',
+          claudeAgentUsageUrl,
           'claude-code-token',
         ]);
         const result = await poll();
@@ -128,9 +129,12 @@ describe('createAnthropicAdapter', () => {
     });
 
     expect(fetch).toHaveBeenCalledWith(
-      'https://api.anthropic.com/api/oauth/usage',
+      claudeAgentUsageUrl,
       expect.objectContaining({
-        headers: expect.objectContaining({ Authorization: 'Bearer claude-code-token' }),
+        headers: expect.objectContaining({
+          Authorization: 'Bearer claude-code-token',
+          'User-Agent': 'claude-cli/2.1.334 (external, cli)',
+        }),
       })
     );
     expect(status).toMatchObject({
@@ -143,6 +147,69 @@ describe('createAnthropicAdapter', () => {
       ],
     });
     expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it('reports the remaining uses and expirations of active Claude Code reset grants', async () => {
+    vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'claude-token');
+    const checkedAt = Date.parse('2026-12-09T00:00:00Z');
+    const grant = {
+      id: 'fable',
+      label: 'Fable reset',
+      resets_total: 3,
+      resets_left: 2,
+      ends_at: '2026-12-31T00:00:00Z',
+      usable_now: false,
+      use_requires_limit: true,
+    };
+    vi.mocked(fetch).mockResolvedValue(
+      Response.json({
+        five_hour: { utilization: 20 },
+        cedar_ember: {
+          eligible: true,
+          at_limit: false,
+          grants: [
+            grant,
+            { id: 'weekly', label: 'Weekly reset', resets_left: 1, ends_at: null },
+            { ...grant, resets_left: 0 },
+            { ...grant, paused: true },
+            { ...grant, starts_at: '2026-12-10T00:00:00Z' },
+            { ...grant, ends_at: '2026-12-09T00:00:00Z' },
+            { ...grant, ends_at: 'invalid date' },
+            { ...grant, resets_left: 1.5 },
+          ],
+        },
+      })
+    );
+
+    const status = await fetchStatus({ provider: { id: 'claude-agent', models: {} }, checkedAt });
+    expect(status).toMatchObject({
+      status: 'available',
+      windows: [{ id: 'five_hour', remaining: 80 }],
+      usageLimitResets: {
+        availableCount: 3,
+        credits: [
+          { title: 'Fable reset', expiresAt: Date.parse(grant.ends_at) },
+          { title: 'Fable reset', expiresAt: Date.parse(grant.ends_at) },
+          { title: 'Weekly reset', expiresAt: null },
+        ],
+      },
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    undefined,
+    { eligible: false, grants: [{ resets_left: 1 }] },
+    { eligible: true, grants: [{ resets_left: 0 }] },
+    { eligible: true, grants: {} },
+  ])('keeps usage windows when there are no available Claude Code grants: %j', async (grants) => {
+    vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'claude-token');
+    vi.mocked(fetch).mockResolvedValue(
+      Response.json({ five_hour: { utilization: 20 }, cedar_ember: grants })
+    );
+    const status = await fetchStatus({ provider: { id: 'claude-agent', models: {} } });
+    expect(status).toMatchObject({ status: 'available', windows: [{ remaining: 80 }] });
+    expect(status).not.toHaveProperty('usageLimitResets');
   });
 
   it('reads the weekly Fable limit from the usage endpoint limits list', async () => {
@@ -270,7 +337,7 @@ describe('createAnthropicAdapter', () => {
     });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith(
-      'https://api.anthropic.com/api/oauth/usage',
+      claudeAgentUsageUrl,
       expect.objectContaining({
         headers: expect.objectContaining({ Authorization: 'Bearer idle-claude-token' }),
       })
@@ -288,7 +355,7 @@ describe('createAnthropicAdapter', () => {
     });
     expect(status).toMatchObject({ providerID: 'claude-agent', status: 'available' });
     expect(fetch).toHaveBeenCalledWith(
-      'https://api.anthropic.com/api/oauth/usage',
+      claudeAgentUsageUrl,
       expect.objectContaining({
         headers: expect.objectContaining({ Authorization: 'Bearer explicit-token' }),
       })
@@ -345,7 +412,7 @@ describe('createAnthropicAdapter', () => {
       );
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(fetch).toHaveBeenCalledWith(
-        'https://api.anthropic.com/api/oauth/usage',
+        claudeAgentUsageUrl,
         expect.objectContaining({
           headers: expect.objectContaining({ Authorization: 'Bearer keychain-token' }),
         })
@@ -357,7 +424,7 @@ describe('createAnthropicAdapter', () => {
     }
   );
 
-  it('shows fresh statusline limits for Claude Agent without polling', async () => {
+  it('keeps fresh Claude Agent statusline limits when there is no login to poll', async () => {
     vi.mocked(stat).mockResolvedValue({
       isFile: () => true,
       mtimeMs: Date.now(),
@@ -384,7 +451,33 @@ describe('createAnthropicAdapter', () => {
       ],
     });
     expect(fetch).not.toHaveBeenCalled();
-    expect(execFileMock).not.toHaveBeenCalled();
+  });
+
+  it('adds OAuth reset grants to fresh Claude Agent statusline windows', async () => {
+    vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'claude-token');
+    vi.mocked(stat).mockResolvedValue({
+      isFile: () => true,
+      mtimeMs: Date.now(),
+    } as Awaited<ReturnType<typeof stat>>);
+    vi.mocked(readFile).mockResolvedValue(
+      JSON.stringify({
+        rate_limits: { five_hour: { used_percentage: 25 }, seven_day: { used_percentage: 50 } },
+      })
+    );
+    vi.mocked(fetch).mockResolvedValue(
+      Response.json({
+        five_hour: { utilization: 10 },
+        cedar_ember: { eligible: true, grants: [{ id: 'weekly', resets_left: 1, ends_at: null }] },
+      })
+    );
+    const status = await fetchStatus({ provider: { id: 'claude-agent', models: {} } });
+    expect(status).toMatchObject({
+      windows: [
+        { id: 'five_hour', remaining: 75 },
+        { id: 'seven_day', remaining: 50 },
+      ],
+      usageLimitResets: { availableCount: 1 },
+    });
   });
 
   it('advertises local-file and OAuth-refresh capabilities', () => {
@@ -724,7 +817,7 @@ describe('createAnthropicAdapter', () => {
           headers: expect.objectContaining({
             Authorization: 'Bearer anthropic-file-token',
             'anthropic-beta': 'oauth-2025-04-20',
-            'User-Agent': 'claude-code/2.1.69',
+            'User-Agent': 'claude-code/2.1.334',
           }),
         })
       );

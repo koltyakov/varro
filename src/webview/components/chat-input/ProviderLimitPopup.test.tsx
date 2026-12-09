@@ -9,6 +9,27 @@ describe('ProviderLimitPopup', () => {
   let dispose: (() => void) | undefined;
   let container: HTMLDivElement;
 
+  function mount(
+    providerName: string,
+    limit: () => ProviderLimitStatus,
+    resetsOnly?: boolean
+  ): void {
+    container = document.createElement('div');
+    document.body.append(container);
+    dispose = render(
+      () => (
+        <ProviderLimitPopup
+          providerName={providerName}
+          onClose={() => {}}
+          limit={limit()}
+          resetsOnly={resetsOnly}
+        />
+      ),
+      container
+    );
+    flushSolid();
+  }
+
   afterEach(() => {
     dispose?.();
     flushSolid();
@@ -90,6 +111,27 @@ describe('ProviderLimitPopup', () => {
     expect(container.querySelector('.provider-limit-popup-provider')?.textContent).toBe(
       'Claude Code · Max 5x'
     );
+  });
+
+  it('distinguishes full and Fable reset grants in the Claude Code popup', () => {
+    const full = { title: 'Full reset', expiresAt: Date.parse('2026-12-10T22:00:00Z') };
+    const fable = { title: 'Fable reset', expiresAt: Date.parse('2027-03-09T07:59:00Z') };
+    mount('Claude', () => ({
+      providerID: 'claude-agent',
+      status: 'available',
+      source: 'provider',
+      checkedAt: Date.now(),
+      windows: [],
+      usageLimitResets: { availableCount: 3, credits: [full, fable, fable] },
+    }));
+
+    const toggle = container.querySelector<HTMLButtonElement>('.provider-limit-reset-toggle');
+    expect(toggle?.textContent).toBe('Usage limit resets (3)');
+    toggle?.click();
+    flushSolid();
+    expect(
+      Array.from(container.querySelectorAll('.provider-limit-reset-title'), (el) => el.textContent)
+    ).toEqual(['Full reset: ', 'Fable reset: ', 'Fable reset: ']);
   });
 
   it('shows the empty state when the credit balance is zero and there are no quotas', () => {

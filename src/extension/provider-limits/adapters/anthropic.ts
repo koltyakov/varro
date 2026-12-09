@@ -6,6 +6,8 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
 import { homedir } from 'os';
 import { join } from 'path';
 import type {
+  ProviderLimitResetCredit,
+  ProviderLimitResetCredits,
   ProviderLimitStatus,
   ProviderLimitUnit,
   ProviderLimitWindow,
@@ -33,10 +35,14 @@ import {
 import { delay } from '../../server-utils';
 
 const ANTHROPIC_USAGE_ENDPOINT = 'https://api.anthropic.com/api/oauth/usage';
+// Claude Code opts into saved reset grants on the same usage read. Keep spend windows included.
+const CLAUDE_AGENT_USAGE_ENDPOINT = `${ANTHROPIC_USAGE_ENDPOINT}?cedar_ember=1`;
 const ANTHROPIC_OAUTH_TOKEN_ENDPOINT = 'https://console.anthropic.com/v1/oauth/token';
 const ANTHROPIC_OAUTH_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
 const ANTHROPIC_BETA_HEADER = 'oauth-2025-04-20';
-const ANTHROPIC_USER_AGENT = 'claude-code/2.1.69';
+const ANTHROPIC_USER_AGENT = 'claude-code/2.1.334';
+// The usage API returns cedar_ember.ineligible_reason = "surface" for the generic usage agent.
+const CLAUDE_AGENT_USAGE_USER_AGENT = 'claude-cli/2.1.334 (external, cli)';
 const ANTHROPIC_STATUSLINE_STALENESS_MS = 5 * 60_000;
 const MERIDIAN_QUOTA_ENDPOINT_PATH = '/v1/usage/quota';
 const HIDDEN_MERIDIAN_WINDOW_IDS = new Set(['seven_day_omelette']);
@@ -110,7 +116,10 @@ export function createAnthropicAdapter(): ProviderLimitAdapter {
         statuslineStatus,
         localProxyStatus ? localProxyStatus.status : null
       );
-      if (combinedStatus && hasHiddenAnthropicWindows(combinedStatus)) return combinedStatus;
+      const claudeAgent = provider.id === 'claude-agent';
+      if (!claudeAgent && combinedStatus && hasHiddenAnthropicWindows(combinedStatus))
+        return combinedStatus;
+      const usageEndpoint = claudeAgent ? CLAUDE_AGENT_USAGE_ENDPOINT : ANTHROPIC_USAGE_ENDPOINT;
 
       let credentials = await resolveAnthropicCredentials(authStore, provider.id);
       if (!credentials?.accessToken) {
@@ -146,7 +155,7 @@ export function createAnthropicAdapter(): ProviderLimitAdapter {
             credentials = current;
             if (changed) throw new ProviderQuotaIdentityChanged();
           }
-          let response = await fetchAnthropicUsage(credentials.accessToken);
+          let response = await fetchAnthropicUsage(usageEndpoint, credentials.accessToken);
           let note = 'Polled Anthropic OAuth usage endpoint';
 
           if (
@@ -183,7 +192,7 @@ export function createAnthropicAdapter(): ProviderLimitAdapter {
               );
             }
 
-            response = await fetchAnthropicUsage(refreshed.accessToken);
+            response = await fetchAnthropicUsage(usageEndpoint, refreshed.accessToken);
             note = 'Polled Anthropic OAuth usage endpoint after refreshing OAuth token';
           }
 
@@ -209,7 +218,8 @@ export function createAnthropicAdapter(): ProviderLimitAdapter {
 
           const payload = await readBoundedResponseJson(response);
           const windows = extractAnthropicWindows(payload, checkedAt);
-          if (windows.length === 0) {
+          const resets = claudeAgent ? extractClaudeResetGrants(payload, checkedAt) : undefined;
+          if (windows.length === 0 && !resets) {
             return unsupportedProviderStatus(
               provider.id,
               modelID,
@@ -227,7 +237,7 @@ export function createAnthropicAdapter(): ProviderLimitAdapter {
             windows,
             note,
           };
-
+          if (resets) apiStatus.usageLimitResets = resets;
           return apiStatus;
         } catch (error) {
           if (error instanceof ProviderQuotaIdentityChanged) throw error;
@@ -244,7 +254,11 @@ export function createAnthropicAdapter(): ProviderLimitAdapter {
         const apiStatus = coordinate
           ? await coordinate(
               // Older hosts drop the weekly Fable window when publishing shared snapshots.
-              ['anthropic-usage-v2', ANTHROPIC_USAGE_ENDPOINT, accessToken],
+              [
+                claudeAgent ? 'claude-agent-usage-v3' : 'anthropic-usage-v2',
+                usageEndpoint,
+                accessToken,
+              ],
               poll,
               {
                 enabled: !combinedStatus && !localProxyBaseUrl,
@@ -286,6 +300,7 @@ function mergeAnthropicStatuses(
     checkedAt: Math.min(primary.checkedAt, secondary.checkedAt),
     windows,
   };
+  if (secondary.usageLimitResets) merged.usageLimitResets = secondary.usageLimitResets;
   if (note) merged.note = note;
   return merged;
 }
@@ -373,6 +388,52 @@ function shouldRefreshAnthropicCredentials(
     Boolean(credentials.refreshToken) &&
     Boolean(credentials.credentialsFilePath)
   );
+}
+
+function extractClaudeResetGrants(
+  payload: unknown,
+  checkedAt: number
+): ProviderLimitResetCredits | undefined {
+  const program = asRecord(asRecord(payload)?.cedar_ember);
+  if (program?.eligible !== true || !Array.isArray(program.grants)) return undefined;
+
+  let availableCount = 0;
+  const credits: ProviderLimitResetCredit[] = [];
+  for (const value of program.grants) {
+    const grant = asRecord(value);
+    if (!grant || grant.paused === true) continue;
+    // A subscriber may hold a reset before reaching the limit required to redeem it.
+    const remaining = grant.resets_left;
+    if (typeof remaining !== 'number' || !Number.isSafeInteger(remaining) || remaining <= 0)
+      continue;
+    if (grant.starts_at != null && !(Date.parse(getString(grant.starts_at)) <= checkedAt)) continue;
+    const expiresAt = grant.ends_at == null ? null : Date.parse(getString(grant.ends_at));
+    if (expiresAt !== null && !(expiresAt > checkedAt)) continue;
+
+    availableCount += remaining;
+    if (!Number.isSafeInteger(availableCount)) return undefined;
+    // Shared snapshots keep 32 expiration details. Retain the count even when details are absent.
+    if (grant.ends_at === undefined) continue;
+    const title = claudeResetTitle(grant);
+    const detailCount = Math.min(remaining, 32 - credits.length);
+    for (let i = 0; i < detailCount; i++) credits.push({ title, expiresAt });
+  }
+  return availableCount > 0 ? { availableCount, credits } : undefined;
+}
+
+function claudeResetTitle(grant: Record<string, unknown>) {
+  // Fable grants also have type "full", but only give back Fable's share of weekly usage.
+  if (grant.gives_back_weekly === true) return 'Fable reset';
+  switch (grant.type) {
+    case 'full':
+      return 'Full reset';
+    case 'weekly':
+      return 'Weekly reset';
+    case 'session':
+      return '5-hour reset';
+    default:
+      return getString(grant.label) || 'Usage limit reset';
+  }
 }
 
 function extractAnthropicWindows(payload: unknown, checkedAt: number): ProviderLimitWindow[] {
@@ -733,14 +794,17 @@ function getAnthropicPlanName(subscriptionType: unknown, rateLimitTier: unknown)
   return multiplier ? `Max ${multiplier}x` : plan;
 }
 
-async function fetchAnthropicUsage(token: string) {
-  return fetch(ANTHROPIC_USAGE_ENDPOINT, {
+async function fetchAnthropicUsage(endpoint: string, token: string) {
+  return fetch(endpoint, {
     headers: {
       Accept: 'application/json',
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
       'anthropic-beta': ANTHROPIC_BETA_HEADER,
-      'User-Agent': ANTHROPIC_USER_AGENT,
+      'User-Agent':
+        endpoint === CLAUDE_AGENT_USAGE_ENDPOINT
+          ? CLAUDE_AGENT_USAGE_USER_AGENT
+          : ANTHROPIC_USER_AGENT,
     },
     signal: AbortSignal.timeout(10_000),
   });

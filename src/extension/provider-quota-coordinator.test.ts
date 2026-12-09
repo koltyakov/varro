@@ -174,6 +174,7 @@ describe.skipIf(process.platform === 'win32')('ProviderQuotaCoordinator', () => 
   it.each(['openai', 'anthropic', 'claude-agent', 'varro-claude'])(
     'shares %s subscription windows across models and isolates credential rotation',
     async (providerID) => {
+      now = Date.parse('2026-12-09T00:00:00Z');
       const provider: ProviderMetadata = {
         id: providerID,
         models: {},
@@ -213,7 +214,28 @@ describe.skipIf(process.platform === 'win32')('ProviderQuotaCoordinator', () => 
               },
             }
           : providerID === 'anthropic' || providerID === 'claude-agent'
-            ? { five_hour: { utilization: 20 }, seven_day: { utilization: 30 } }
+            ? {
+                five_hour: { utilization: 20 },
+                seven_day: { utilization: 30 },
+                cedar_ember: {
+                  eligible: true,
+                  grants: [
+                    {
+                      type: 'full',
+                      label: 'secret title',
+                      resets_left: 1,
+                      ends_at: '2026-12-10T22:00:00Z',
+                    },
+                    {
+                      type: 'full',
+                      gives_back_weekly: true,
+                      label: 'secret model promotion',
+                      resets_left: 2,
+                      ends_at: '2027-03-09T07:59:00Z',
+                    },
+                  ],
+                },
+              }
             : {
                 schemaVersion: 1,
                 providerLimit: {
@@ -263,6 +285,20 @@ describe.skipIf(process.platform === 'win32')('ProviderQuotaCoordinator', () => 
         ],
       });
       expect(results[1]).toMatchObject({ providerID, modelID: 'model-b', checkedAt: now });
+      if (providerID === 'claude-agent') {
+        for (const result of results) {
+          expect(result).toMatchObject({
+            usageLimitResets: {
+              availableCount: 3,
+              credits: [
+                { title: 'Full reset', expiresAt: Date.parse('2026-12-10T22:00:00Z') },
+                { title: 'Fable reset', expiresAt: Date.parse('2027-03-09T07:59:00Z') },
+                { title: 'Fable reset', expiresAt: Date.parse('2027-03-09T07:59:00Z') },
+              ],
+            },
+          });
+        }
+      }
       const text = await fs.readFile(join(await accountDirectory(), 'snapshot.json'), 'utf8');
       expect(text).not.toContain('secret');
       expect(text).not.toContain('account-a');

@@ -14,7 +14,10 @@ async function updateQuota(page: Page, windows: ProviderLimitWindow[]) {
         status: 'available',
         source: 'provider',
         checkedAt,
-        usageLimitResets: { availableCount: 3, credits: null },
+        usageLimitResets: {
+          availableCount: 3,
+          credits: [{ title: 'Fable reset', expiresAt: checkedAt + 90 * 86_400_000 }],
+        },
         windows,
       },
     },
@@ -26,7 +29,7 @@ async function updateQuota(page: Page, windows: ProviderLimitWindow[]) {
 }
 
 for (const theme of ['dark', 'light']) {
-  for (const width of [320, 480]) {
+  for (const width of [240, 320, 480]) {
     test(`quota warning fits ${width}px ${theme} composer and persists dismissal`, async ({
       page,
     }, testInfo) => {
@@ -95,7 +98,13 @@ for (const theme of ['dark', 'light']) {
       await resets.click();
       const popup = warning.locator('.provider-limit-popup');
       await expect(popup).toBeVisible();
-      await expect(popup).toContainText('Expiration details unavailable for 3 resets.');
+      await expect(popup.locator('.provider-limit-reset-row')).toContainText(
+        'Fable reset: Expires'
+      );
+      await expect(popup).toContainText('Expiration details unavailable for 2 resets.');
+      expect(await popup.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+        true
+      );
       const usage = popup.locator('.provider-limit-reset-link');
       await expect(usage).toHaveAttribute('href', 'https://github.com/settings/billing');
       await expect

@@ -65,7 +65,8 @@ exclusive temporary files and atomic rename.
 
 Persisted data contains only numeric quotas, timestamps, fixed outcomes, backoff,
 reviewed window IDs/labels/units and allowlisted plan names. Reset-credit counts and
-up to 32 expiration timestamps survive sharing; titles become the fixed "Full reset".
+up to 32 expiration timestamps survive sharing. Claude Agent snapshots keep known
+reset types (full, Fable, weekly or 5-hour); other providers use the fixed "Full reset".
 Raw notes, arbitrary plan names/labels, responses, credentials, account IDs, endpoint
 URLs, model names and workspace paths are not written. Unknown window IDs return
 live results without publishing a snapshot, so new provider schemas do not stop

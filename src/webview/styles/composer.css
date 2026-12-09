@@ -1140,7 +1140,9 @@
 }
 
 .provider-limit-popup-resets {
-  width: 200px;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 24px));
+  white-space: normal;
 }
 
 .provider-limit-popup-header {
@@ -1323,6 +1325,8 @@
 }
 
 .provider-limit-reset-expiration {
+  display: inline-block;
+  max-width: 100%;
   font-variant-numeric: tabular-nums;
 }
 
