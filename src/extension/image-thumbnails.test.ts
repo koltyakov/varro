@@ -227,7 +227,9 @@ describe('WASM thumbnails', () => {
     expect(await thumbnails.get('broken', source(MagickFormat.Png, 'png', 1, 1))).not.toBeNull();
   });
 
+  // Starting the packaged WASM worker can take longer than Vitest's 5 s default on Windows CI.
+  // The smoke helper bounds the worker at 15 s; let it report its own timeout.
   it('runs from the self-contained packaged assets, including paths containing spaces', async () => {
     await smokeThumbnailWorker(directory);
-  });
+  }, 20_000);
 });
