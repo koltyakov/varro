@@ -181,6 +181,7 @@ function createActionFixture() {
     editorRouteChanged: vi.fn(),
     handleRalphMessage: vi.fn<SidebarProviderActionDeps['handleRalphMessage']>(),
     handlePromptCacheMessage: vi.fn<SidebarProviderActionDeps['handlePromptCacheMessage']>(),
+    updateQuotaContinuation: vi.fn(() => Promise.resolve()),
     updateQueuedMessages: vi.fn<SidebarProviderActionDeps['updateQueuedMessages']>(() =>
       Promise.resolve()
     ),

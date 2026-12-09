@@ -292,7 +292,7 @@ function getRunningToolOutput(state: ToolPart['state']) {
 
 type CodeModeToolCall = {
   tool: string;
-  status: 'running' | 'completed' | 'error';
+  status: 'running' | 'completed' | 'error' | 'interrupted';
   input: UnknownRecord;
 };
 
@@ -319,7 +319,10 @@ function getCodeModeToolCalls(toolName: string, state: ToolPart['state']): CodeM
     if (
       !isString(call?.tool) ||
       !call.tool.trim() ||
-      (call.status !== 'running' && call.status !== 'completed' && call.status !== 'error')
+      (call.status !== 'running' &&
+        call.status !== 'completed' &&
+        call.status !== 'error' &&
+        call.status !== 'interrupted')
     )
       return [];
     return [{ tool: call.tool, status: call.status, input: asRecord(call.input) ?? {} }];
@@ -2738,6 +2741,7 @@ const CODE_MODE_CALL_STATUS_LABELS: Record<CodeModeToolCall['status'], string> =
   running: 'Running',
   completed: 'Completed',
   error: 'Failed',
+  interrupted: 'Interrupted',
 };
 
 /**
@@ -2768,7 +2772,11 @@ function CodeModeToolCalls(props: { calls: CodeModeToolCall[]; toolTitle: string
               <li class="code-mode-tool-call" data-status={call().status}>
                 <ToolCallIcon
                   toolName={call().tool}
-                  statusClass={`tool-status-${call().status}`}
+                  statusClass={
+                    call().status === 'interrupted'
+                      ? 'tool-status-aborted'
+                      : `tool-status-${call().status}`
+                  }
                   statusLabel={CODE_MODE_CALL_STATUS_LABELS[call().status]}
                 />
                 <span class="code-mode-tool-call-signature" title={`${call().tool}(${args()})`}>

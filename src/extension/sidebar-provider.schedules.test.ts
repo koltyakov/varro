@@ -68,6 +68,43 @@ describe('SidebarProvider schedules', () => {
     }
   });
 
+  it('acknowledges a scheduled quota continuation and its cancellation without sending a prompt', async () => {
+    const request = vi.fn(async () => []);
+    const { provider } = await createSidebarProviderInstance({ server: createServer({ request }) });
+    try {
+      const { posted } = attachTestView(provider);
+      await provider.handleMessage({ type: 'ready' });
+      const entry = {
+        sessionId: 'session-1',
+        messageId: 'failed',
+        directory: '/repo',
+        model: { providerID: 'anthropic', modelID: 'model' },
+        agent: 'build',
+        resetAt: Date.now() + 60_000,
+      };
+      await provider.handleMessage({ type: 'quota-continuation/update', payload: entry });
+      expect(posted).toContainEqual({ type: 'quota-continuations/sync', payload: [entry] });
+      posted.length = 0;
+      await provider.handleMessage({
+        type: 'quota-continuation/update',
+        payload: {
+          sessionId: entry.sessionId,
+          messageId: entry.messageId,
+          resetAt: null,
+        },
+      });
+      expect(posted).toContainEqual({ type: 'quota-continuations/sync', payload: [] });
+      expect(request).not.toHaveBeenCalledWith(
+        'POST',
+        expect.stringContaining('/prompt_async'),
+        expect.anything(),
+        expect.anything()
+      );
+    } finally {
+      await provider.dispose();
+    }
+  });
+
   it('keeps the count hidden and the tab closed on V1', async () => {
     const server = createServer({ request: vi.fn(async () => []) });
     const { provider } = await createSidebarProviderInstance({ server });

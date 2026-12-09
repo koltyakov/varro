@@ -4,6 +4,7 @@ import {
   deriveUsageLimitNotice,
   getSafeUsageLimitAction,
   getExhaustedQuotaResetAt,
+  getReportedQuotaResetAt,
   getUsageLimitPresentation,
   isUsageLimitNoticeVisibleForModel,
   parseUsageLimitNotice,
@@ -42,6 +43,28 @@ function unfinishedReplyInfo(): Partial<AssistantMessage> {
 }
 
 describe('usage limit helpers', () => {
+  it('uses dated provider resets without guessing from a retry delay or time of day', () => {
+    const reset = Date.parse('2026-12-09T23:50:00Z');
+    expect(getReportedQuotaResetAt('Resets at 2026-12-09T23:50:00Z.')).toBe(reset);
+    expect(
+      getReportedQuotaResetAt(
+        'resets 5:50pm (America/Chicago) Resets at 12/9/2026, 5:50:00 PM CST.'
+      )
+    ).toBe(reset);
+    expect(getReportedQuotaResetAt('Resets at 5:50pm (America/Chicago)')).toBeNull();
+    expect(getReportedQuotaResetAt('retry in 45s attempt #2')).toBeNull();
+    expect(
+      getReportedQuotaResetAt('(Asia/Shanghai) Resets at 12/9/2026, 5:50:00 PM CST.')
+    ).toBeNull();
+  });
+  it('recognizes a five-hour subscription limit without an HTTP status in the message', () => {
+    const notice = parseUsageLimitNotice(
+      "You've hit your 5-hour limit · resets 5:50pm (America/Chicago)"
+    );
+    expect(notice).not.toBeNull();
+    expect(getUsageLimitPresentation(notice!).kind).toBe('quota');
+    expect(notice?.retryAt).toBeNull();
+  });
   it('detects 429 usage-limit messages and infers message units', () => {
     const notice = parseUsageLimitNotice(
       '429 The usage limit has been reached [retrying in 3s attempt #3]'
@@ -640,23 +663,17 @@ describe('usage limit helpers', () => {
     });
     expect(
       getExhaustedQuotaResetAt(
-        {
-          providerID: 'openai',
-          status: 'available',
-          source: 'provider',
-          checkedAt: now,
-          windows: [
-            window(0, now + 60_000),
-            window(0, now + 3_600_000),
-            window(4, now + 7_200_000),
-            window(0, now - 1),
-            window(0, null),
-          ],
-        },
+        [
+          window(0, now + 60_000),
+          window(0, now + 3_600_000),
+          window(4, now + 7_200_000),
+          window(0, now - 1),
+        ],
         now
       )
     ).toBe(now + 3_600_000);
-    expect(getExhaustedQuotaResetAt(null, now)).toBeNull();
+    expect(getExhaustedQuotaResetAt([window(0, now + 60_000), window(0, null)], now)).toBeNull();
+    expect(getExhaustedQuotaResetAt([], now)).toBeNull();
   });
 
   it('suppresses temporary service failures for the first three retries', () => {

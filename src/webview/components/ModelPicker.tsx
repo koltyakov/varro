@@ -75,6 +75,7 @@ export function ModelPicker(props: {
   popoverRef?: (el: HTMLDivElement) => void;
   currentSelection?: { providerID?: string | null; modelID?: string | null } | null;
   showManageModels?: boolean;
+  excludedProviderID?: string | null;
   popupGap?: number;
   matchTriggerWidth?: boolean;
 }) {
@@ -88,14 +89,16 @@ export function ModelPicker(props: {
   let repositionPopup: (() => void) | undefined;
   let detailsHoverTimer: ReturnType<typeof setTimeout> | undefined;
   const visibleProviders = createMemo(() =>
-    getVisibleProviders(state.providers).toSorted((a, b) => {
-      const aIndex = state.providerOrder.indexOf(a.id);
-      const bIndex = state.providerOrder.indexOf(b.id);
-      if (aIndex < 0 && bIndex < 0) return compareProviders(a, b);
-      if (aIndex < 0) return 1;
-      if (bIndex < 0) return -1;
-      return aIndex - bIndex;
-    })
+    getVisibleProviders(state.providers)
+      .filter((provider) => provider.id !== props.excludedProviderID)
+      .toSorted((a, b) => {
+        const aIndex = state.providerOrder.indexOf(a.id);
+        const bIndex = state.providerOrder.indexOf(b.id);
+        if (aIndex < 0 && bIndex < 0) return compareProviders(a, b);
+        if (aIndex < 0) return 1;
+        if (bIndex < 0) return -1;
+        return aIndex - bIndex;
+      })
   );
   type VisibleProvider = ReturnType<typeof visibleProviders>[number];
   type FlatItem = {
@@ -498,7 +501,9 @@ export function ModelPicker(props: {
               when={visibleProviders().length > 0}
               fallback={
                 <div class="model-picker-empty px-3 text-center text-[11px] text-vscode-muted">
-                  No models available
+                  {props.excludedProviderID
+                    ? 'No other providers available'
+                    : 'No models available'}
                 </div>
               }
             >

@@ -1,7 +1,7 @@
 import { Show, Loading, createMemo, createSignal, lazy, onSettled, untrack } from 'solid-js';
 import { Portal } from '@solidjs/web';
 import { MessageList } from '../MessageList';
-import { ChatInput } from '../ChatInput';
+import { ChatInput, type QuotaResetSection } from '../ChatInput';
 import { ActiveChatHeader, SessionPickerHeader } from './ChatHeader';
 import { WindowChatThemeToggle } from './WindowChatThemeToggle';
 import { SessionListView } from './SessionListView';
@@ -47,7 +47,7 @@ function activeRalphSessionId() {
 // composer DOM relocates into the edited message row (the Portal moves the
 // existing nodes - component state is preserved); otherwise it sits in the
 // bottom slot.
-function ComposerHost() {
+function ComposerHost(props: { onQuotaResetSection(section: QuotaResetSection | null): void }) {
   const [bottomMount, setBottomMount] = createSignal<HTMLElement | null>(null);
   const [parkingMount, setParkingMount] = createSignal<HTMLElement | null>(null);
   const mountTarget = () => {
@@ -70,8 +70,30 @@ function ComposerHost() {
       <div hidden ref={setParkingMount} />
       <Show when={!!mountTarget()}>
         <Portal mount={mountTarget()!}>
-          <ChatInput />
+          <ChatInput onQuotaResetSection={props.onQuotaResetSection} />
         </Portal>
+      </Show>
+    </>
+  );
+}
+
+function Conversation(props: {
+  managedParentId: string | null;
+  parentTitle: string | null;
+  onReturnToParent(): void;
+}) {
+  const [quotaResetSection, setQuotaResetSection] = createSignal<QuotaResetSection | null>(null);
+  return (
+    <>
+      <MessageList quotaResetSection={quotaResetSection()} />
+      <Show
+        when={props.managedParentId}
+        fallback={<ComposerHost onQuotaResetSection={setQuotaResetSection} />}
+      >
+        <ManagedSubagentFooter
+          parentTitle={props.parentTitle}
+          onReturnToParent={props.onReturnToParent}
+        />
       </Show>
     </>
   );
@@ -303,15 +325,11 @@ export function ChatWorkspace(props: {
         <Show
           when={activeRalphSessionId()}
           fallback={
-            <>
-              <MessageList />
-              <Show when={props.managedSubagentParentId} fallback={<ComposerHost />}>
-                <ManagedSubagentFooter
-                  parentTitle={props.managedSubagentParentTitle}
-                  onReturnToParent={props.onReturnToManagedSubagentParent}
-                />
-              </Show>
-            </>
+            <Conversation
+              managedParentId={props.managedSubagentParentId}
+              parentTitle={props.managedSubagentParentTitle}
+              onReturnToParent={props.onReturnToManagedSubagentParent}
+            />
           }
         >
           {(sessionId) => (

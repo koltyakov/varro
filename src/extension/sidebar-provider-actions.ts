@@ -93,6 +93,7 @@ export interface SidebarProviderActionDeps {
   handleRalphMessage: MessageRouterCallbacks['handleRalphMessage'];
   handlePromptCacheMessage: MessageRouterCallbacks['handlePromptCacheMessage'];
   updateQueuedMessages: MessageRouterCallbacks['updateQueuedMessages'];
+  updateQuotaContinuation: MessageRouterCallbacks['updateQuotaContinuation'];
   claimQueuedMessage: MessageRouterCallbacks['claimQueuedMessage'];
   releaseQueuedMessage: MessageRouterCallbacks['releaseQueuedMessage'];
   acknowledgeInterruptedSessions: MessageRouterCallbacks['acknowledgeInterruptedSessions'];
@@ -244,6 +245,7 @@ export function createSidebarProviderActions(
     handleRalphMessage: (msg) => deps.handleRalphMessage(msg),
     handlePromptCacheMessage: (msg) => deps.handlePromptCacheMessage(msg),
     updateQueuedMessages: (payload) => deps.updateQueuedMessages(payload),
+    updateQuotaContinuation: (payload) => deps.updateQuotaContinuation(payload),
     claimQueuedMessage: (payload) => deps.claimQueuedMessage(payload),
     releaseQueuedMessage: (payload) => deps.releaseQueuedMessage(payload),
     acknowledgeInterruptedSessions: (payload) => deps.acknowledgeInterruptedSessions(payload),

@@ -143,6 +143,7 @@ import { PromptCacheLearner } from './prompt-cache-learning';
 import { PromptCacheObserver } from './prompt-cache-observer';
 import { SchedulesPanel } from './schedules-panel';
 import { SchedulesService } from './schedules-service';
+import { QuotaContinuations } from './quota-continuations';
 import { WalkthroughService } from './walkthrough-service';
 import { RalphHost } from './ralph-host';
 import { InternalHelperCleanupCoordinator, RestProxy } from './rest-proxy';
@@ -296,6 +297,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly ralphHost: RalphHost;
   private readonly promptCacheObserver: PromptCacheObserver;
   private readonly schedules: SchedulesService;
+  private readonly quotaContinuations: QuotaContinuations;
   private readonly schedulesPanel: SchedulesPanel;
   private schedulesUnsupportedContext: boolean | undefined;
   // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Raw server events are parsed by parseServerEvent.
@@ -744,10 +746,22 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     });
     this.promptCacheEvents = (event) => {
       const parsed = parseServerEvent(event);
-      if (parsed) this.promptCacheObserver.handleServerEvent(parsed);
+      if (!parsed) return;
+      this.promptCacheObserver.handleServerEvent(parsed);
+      if (!parsed.properties) return;
+      if (
+        parsed.type === 'session.status' &&
+        ['busy', 'retry'].includes(parsed.properties.status?.type)
+      )
+        this.quotaContinuations.cancelSession(parsed.properties.sessionID);
+      if (parsed.type === 'message.updated' && parsed.properties.info?.role === 'user')
+        this.quotaContinuations.cancelSession(parsed.properties.info.sessionID);
+      if (parsed.type === 'session.deleted' && parsed.properties.info?.id)
+        this.quotaContinuations.cancelSession(parsed.properties.info.id);
     };
 
     this.windowStateDisposable = vscode.window.onDidChangeWindowState(() => {
+      this.quotaContinuations.wake();
       this.updateStatusBarItem();
       this.attentionNotifications.update();
     });
@@ -810,6 +824,16 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       }
     });
 
+    this.quotaContinuations = new QuotaContinuations(persistence, {
+      connected: () =>
+        server.status.state === 'running' && server.status.eventStream !== 'degraded',
+      prepare: (entry, signal) => this.restProxy.prepareQuotaContinuation(entry, signal),
+      changed: (payload) => this.post({ type: 'quota-continuations/sync', payload }),
+      report: (message) => {
+        void vscode.window.showWarningMessage(`Scheduled Continue: ${message}`);
+      },
+    });
+    server.on('status', this.quotaContinuations.wake);
     this.schedules = new SchedulesService(server, { isChatVisible: () => this.isAnyChatVisible() });
     this.schedulesPanel = new SchedulesPanel({
       extensionUri: this.extensionUri,
@@ -1009,6 +1033,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       ensureServerStarted: () => this.runtime.ensureServerStarted(),
       confirmPromptAdmission: (workspacePath) =>
         generatedDependencyTreeGuard.confirmPromptAdmission(workspacePath),
+      onPromptRequested: (sessionId) => this.quotaContinuations.cancelSession(sessionId),
       refreshOpenCodeConfig: (previousRouting, currentRouting, workspacePath) =>
         this.refreshOpenCodeWorkspaceState(previousRouting, currentRouting, workspacePath),
       refreshOpenCodeGlobalConfig: () => this.providerFileRefresh.refreshState(),
@@ -1311,6 +1336,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           try {
             const ready = await webviewSession.handleReady(documentId);
             if (!ready) return;
+            post({ type: 'quota-continuations/sync', payload: this.quotaContinuations.list() });
             if (endpointRef.endpoint) {
               this.setEndpointReady(
                 endpointRef.endpoint,
@@ -1419,6 +1445,23 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           if (msg.type === 'promptCache/samples') {
             this.promptCacheObserver.recordHistory(msg.payload.sessionId, msg.payload.samples);
           } else this.promptCacheObserver.sync();
+        },
+        updateQuotaContinuation: async (update) => {
+          try {
+            if (
+              update.resetAt !== null &&
+              !isSameWorkspacePath(
+                update.directory,
+                this.sessionState.directoryFor(update.sessionId) ?? endpointServer.getWorkspaceCwd()
+              )
+            )
+              throw new Error('The session directory has changed.');
+            await this.quotaContinuations.update(update);
+          } catch (error) {
+            void vscode.window.showWarningMessage(
+              `Scheduled Continue: ${error instanceof Error ? error.message : String(error)}`
+            );
+          }
         },
         updateQueuedMessages: ({ messages, mutationId }) =>
           this.updateQueuedMessages(webviewContext.viewId, messages, mutationId),
@@ -3381,6 +3424,16 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     directory?: string,
     selectionId?: string
   ): Promise<void> {
+    const scheduled = this.quotaContinuations.list().find((entry) => entry.sessionId === sessionId);
+    if (
+      scheduled &&
+      ((selection.model &&
+        (selection.model.providerID !== scheduled.model.providerID ||
+          selection.model.modelID !== scheduled.model.modelID ||
+          selection.model.variant !== scheduled.model.variant)) ||
+        (selection.agent && selection.agent !== scheduled.agent))
+    )
+      this.quotaContinuations.cancelSession(sessionId);
     // Share the permission update queue so concurrent selections cannot overwrite each other's metadata.
     return this.enqueuePermissionModeOperation(sessionId, async () => {
       const path = `/session/${encodeURIComponent(sessionId)}`;
@@ -3892,6 +3945,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   }
 
   async dispose() {
+    this.server.off('status', this.quotaContinuations.wake);
+    await this.quotaContinuations.dispose();
     this.dictationIntegration.dispose();
     this.schedulesPanel.dispose();
     this.schedules.dispose();

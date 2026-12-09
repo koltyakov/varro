@@ -3210,6 +3210,43 @@
   outline-offset: 2px;
 }
 
+.chat-quota-reset-section {
+  margin-block-start: 6px;
+  container-type: inline-size;
+  display: grid;
+  align-items: start;
+}
+
+/* Keep the transcript height when Cancel replaces the wrapping action buttons. */
+.chat-quota-reset-section > .chat-usage-limit-banner {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.chat-quota-reset-section > .chat-usage-limit-banner[inert] {
+  visibility: hidden;
+}
+
+.chat-quota-reset-section .chat-usage-limit-banner {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.chat-usage-limit-alternatives {
+  max-width: 100%;
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  gap: 6px;
+}
+
+@container (max-width: 240px) {
+  .chat-usage-limit-alternatives {
+    width: 100%;
+    grid-auto-flow: row;
+  }
+}
+
 .chat-usage-limit-banner {
   display: flex;
   align-items: flex-start;
@@ -3449,6 +3486,10 @@
 @media (max-width: 640px) {
   .chat-usage-limit-banner {
     flex-direction: column;
+  }
+
+  .chat-quota-reset-section .chat-usage-limit-banner {
+    flex-direction: row;
   }
 
   .chat-usage-limit-actions {

@@ -98,6 +98,7 @@ export type MessageRowSharedProps = {
   suppressTimestampAnimations?: boolean;
   lastAssistantID: string | null;
   errorActionMessageID?: string | null;
+  quotaResetMessageId?: string;
   assistantRetryStates?: ReadonlyMap<string, AssistantRetryState>;
   nearViewport?: boolean;
   outerListVirtualized?: boolean;
@@ -329,6 +330,7 @@ export function MessageRow(
             onResponseHoverChange={props.onResponseHoverChange}
             suppressTimestampAnimation={props.suppressTimestampAnimations}
             isLastAssistant={props.msg.info.id === props.lastAssistantID}
+            coveredByQuotaReset={props.quotaResetMessageId === props.msg.info.id}
             hideErrorAction={
               props.errorActionMessageID !== undefined &&
               props.msg.info.id !== props.errorActionMessageID

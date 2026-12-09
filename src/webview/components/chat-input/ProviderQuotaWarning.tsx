@@ -48,6 +48,7 @@ export function ProviderQuotaWarning(props: {
   modelName: string;
   providerName: string;
   forceShow?: boolean;
+  hideExhaustedWindows?: boolean;
   resetWarningDays?: number;
   promptCache?: PromptCacheWarningInput;
   openCodeV1?: boolean;
@@ -101,6 +102,7 @@ export function ProviderQuotaWarning(props: {
   const visibleWindows = createMemo(() =>
     lowWindows().filter(
       (window) =>
+        !(props.hideExhaustedWindows && window.remaining <= 0) &&
         (window.resetAt === null || window.resetAt > now()) &&
         (props.forceShow
           ? !debugDismissed()

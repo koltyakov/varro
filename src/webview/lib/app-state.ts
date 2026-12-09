@@ -36,6 +36,7 @@ import type {
 import type {
   AutoApproveActivity,
   SchedulesSummary,
+  QuotaContinuation,
   DesktopSessionPaneSide,
   EditorContext,
   InlineProblemAttachment,
@@ -181,6 +182,8 @@ export interface AppState {
   siblingWorkspaceAlerts: SiblingWorkspaceAlert[];
   /** Unfinished OpenCode V2 schedules in this view's folder; null hides the composer count. */
   schedulesSummary: SchedulesSummary | null;
+  /** Null until the host confirms support. */
+  quotaContinuations: QuotaContinuation[] | null;
   currentDocumentEnabledBySession: Record<string, boolean>;
   sessionStatus: Record<string, SessionStatus>;
   /** Process lifetime is independent of optimistic chat-turn status. Zero is authoritative cleanup. */
@@ -509,6 +512,7 @@ export function createAppState(): AppStateInstance {
     openEditorSessionIds: initialWebviewState.openEditorSessionIds ?? [],
     siblingWorkspaceAlerts: initialWebviewState.siblingWorkspaceAlerts ?? [],
     schedulesSummary: null,
+    quotaContinuations: null,
     currentDocumentEnabledBySession: {},
     sessionStatus: {},
     sessionBackgroundServices: {},

@@ -8,6 +8,7 @@ import {
   onSettled,
   untrack,
 } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { storePath } from '@solidjs/signals';
 import {
   getAgentConfiguredModel,
@@ -299,7 +300,7 @@ import { ComposerBlockGroup, type ComposerBlock } from './chat-input/ComposerBlo
 import { SessionRewindRow } from './chat-input/SessionRewindRow';
 import { captureSessionStatusSnapshotTime, sessionStore } from '../lib/stores/session-store';
 import { hasUserMessageContent, parseUserMessageContent } from './message/UserMessageContent';
-import { UsageLimitBanner } from './chat-input/UsageLimitBanner';
+import { formatResetClock, UsageLimitBanner } from './chat-input/UsageLimitBanner';
 import { ProviderQuotaWarning } from './chat-input/ProviderQuotaWarning';
 import {
   combineContextCharacters,
@@ -322,7 +323,9 @@ import {
   isPdfBytes,
 } from '../../shared/native-pdf';
 import {
+  deriveUsageLimitNotice,
   getExhaustedQuotaResetAt,
+  getReportedQuotaResetAt,
   getSafeUsageLimitAction,
   getUsageLimitPresentation,
   isUsageLimitNoticeVisibleForModel,
@@ -350,6 +353,7 @@ import {
   type ToolbarControl,
 } from './chat-input/toolbar-compact';
 import { createToolbarFitter } from './chat-input/toolbar-fit';
+import { getLowQuotaWindows } from './chat-input/provider-quota-warning';
 import { planMessageHistoryNavigation } from './chat-input/message-history-navigation';
 import { PromptCompletion } from './chat-input/prompt-completion';
 import { queuedMessageWasAdmitted } from './chat-input/queued-message-history';
@@ -902,7 +906,15 @@ function getFileSearchScopeKey() {
   });
 }
 
-export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => void } = {}) {
+export type QuotaResetSection = { messageId(): string | undefined; render(): JSX.Element };
+
+export function ChatInput(
+  props: {
+    newSession?: boolean;
+    onBeforeSend?: () => void;
+    onQuotaResetSection?: (section: QuotaResetSection | null) => void;
+  } = {}
+) {
   const queueOwnerViewId = readWebviewInstanceContext()?.viewId ?? 'sidebar';
   const ownsQueuedMessage = (item: (typeof state.queuedMessages)[number]) =>
     (item.ownerViewId ?? 'sidebar') === queueOwnerViewId;
@@ -6598,8 +6610,18 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
       }
     }
   );
+  const failedQuota = createMemo(() => {
+    const entry = currentSessionMessageEntries().at(-1);
+    if (entry?.info.role !== 'assistant' || !entry.info.error) return null;
+    const notice = deriveUsageLimitNotice({
+      sessionID: entry.info.sessionID,
+      status: null,
+      messages: [entry],
+    });
+    return notice && getUsageLimitPresentation(notice).kind === 'quota' ? notice : null;
+  });
   const visibleUsageLimit = createMemo(() => {
-    const notice = activeUsageLimit();
+    const notice = activeUsageLimit() ?? failedQuota();
     const hasActiveAssistantContext = getLatestAssistantMessageInfo(state.messages) !== null;
     return notice &&
       shouldDisplayUsageLimitNotice(notice) &&
@@ -6626,13 +6648,81 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
     }
     return current.modelName || notice.modelID || null;
   });
-  // A stopped turn's own retry hint is the reset time; otherwise fall back to polled quotas,
-  // which the quota warning would show if the banner did not replace it.
+  const stoppedQuota = () =>
+    visibleUsageLimit()?.source !== 'status' && activeUsageLimitPresentation()?.kind === 'quota';
+  const polledResetAt = createMemo(() => {
+    if (!visibleUsageLimit()) return null;
+    const model = currentModel();
+    const windows = getLowQuotaWindows(currentProviderLimit(), model.modelID, model.modelName);
+    return getExhaustedQuotaResetAt(windows, Date.now());
+  });
+  const stoppedReset = createMemo<{ messageId: string; resetAt: number } | null>((previous) => {
+    const notice = failedQuota();
+    if (!stoppedQuota() || !notice) return null;
+    const messageId = currentSessionMessageEntries().at(-1)!.info.id;
+    const reported = getReportedQuotaResetAt(notice.message);
+    const limit = currentProviderLimit();
+    // An unsuccessful refresh says nothing about the window that stopped this reply.
+    const retained =
+      (limit?.status !== 'available' || !limit.windows.length) && previous?.messageId === messageId
+        ? previous.resetAt
+        : 0;
+    const resetAt = Math.max(polledResetAt() ?? 0, reported ?? 0, retained);
+    if (resetAt <= Date.now()) return null;
+    return {
+      messageId,
+      resetAt: Math.max(resetAt, notice.retryAt ?? 0, visibleUsageLimit()?.retryAt ?? 0),
+    };
+  });
   const activeUsageLimitResetAt = createMemo(() => {
     const notice = visibleUsageLimit();
     if (!notice) return null;
-    if (notice.source !== 'status' && notice.retryAt !== null) return notice.retryAt;
-    return getExhaustedQuotaResetAt(currentProviderLimit(), Date.now());
+    if (stoppedQuota()) return stoppedReset()?.resetAt ?? null;
+    return (
+      Math.max(polledResetAt() ?? 0, notice.source === 'status' ? 0 : (notice.retryAt ?? 0)) || null
+    );
+  });
+  const scheduledContinuation = createMemo(() =>
+    state.quotaContinuations?.find((entry) => entry.sessionId === composerSessionId())
+  );
+  const quotaResetTurn = createMemo(() => {
+    const notice = visibleUsageLimit();
+    const resetAt = activeUsageLimitResetAt();
+    const sessionId = composerSessionId();
+    if (
+      !sessionId ||
+      !resetAt ||
+      !notice ||
+      !stoppedQuota() ||
+      (notice.sessionID && notice.sessionID !== sessionId) ||
+      isComposerBusy() ||
+      composerEditingMessage() ||
+      composerHasActivePermission() ||
+      composerHasActiveQuestion()
+    )
+      return null;
+    const info = currentSessionMessageEntries().at(-1)?.info;
+    if (info?.role !== 'assistant' || !info.error) return null;
+    const directory = sessionsById().get(sessionId)?.directory;
+    const { providerID, modelID } = currentModel();
+    const agent = composerSelectedAgent() || info.agent;
+    if (
+      !directory ||
+      !agent ||
+      !providerID ||
+      !modelID ||
+      (info.providerID && info.providerID !== providerID) ||
+      (info.modelID && info.modelID !== modelID)
+    )
+      return null;
+    return {
+      sessionId,
+      messageId: info.id,
+      directory,
+      resetAt,
+      agent,
+      model: { providerID, modelID, variant: info.variant ?? currentModel().variant ?? undefined },
+    };
   });
   const activeRalphManagerSessionId = createMemo(() =>
     ralphStore.isRalphSession(composerSessionId())
@@ -7374,6 +7464,92 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
     },
   ];
 
+  const [excludedQuotaProvider, setExcludedQuotaProvider] = createSignal<string | null>(null);
+  createEffect(showModelPicker, (open) => {
+    if (!open) setExcludedQuotaProvider(null);
+  });
+  const renderUsageLimit = () => (
+    <UsageLimitBanner
+      inactive={!!scheduledContinuation()}
+      kind={activeUsageLimitPresentation()!.kind}
+      title={activeUsageLimitPresentation()!.title}
+      message={visibleUsageLimit()!.action?.message.trim() || visibleUsageLimit()!.message}
+      summary={activeUsageLimitPresentation()!.summary}
+      modelLabel={activeUsageLimitModelLabel()}
+      retrying={visibleUsageLimit()!.source === 'status'}
+      retryAt={visibleUsageLimit()!.retryAt}
+      attempt={visibleUsageLimit()!.attempt}
+      resetAt={activeUsageLimitResetAt()}
+      onContinue={() => void handleUsageLimitContinue()}
+      onSchedule={
+        state.quotaContinuations && quotaResetTurn()
+          ? () => {
+              const entry = quotaResetTurn();
+              if (entry && entry.resetAt > Date.now())
+                postMessage({ type: 'quota-continuation/update', payload: entry });
+            }
+          : undefined
+      }
+      externalAction={activeUsageLimitAction()}
+      onExternalAction={(url) => postMessage({ type: 'vscode/open-external', payload: { url } })}
+      showStopRetrying={
+        !stoppedQuota() &&
+        (isComposerBusy() ||
+          visibleUsageLimit()!.source === 'status' ||
+          (visibleUsageLimit()!.attempt !== null && visibleUsageLimit()!.retryAt !== null)) &&
+        !composerHasActiveQuestion() &&
+        !composerHasActivePermission()
+      }
+      onStopRetrying={requestAbortSession}
+      onSwitchProvider={() => {
+        closePopups();
+        setExcludedQuotaProvider(visibleUsageLimit()?.providerID || currentModel().providerID);
+        setShowModelPicker(true);
+      }}
+    />
+  );
+  onSettled(() => {
+    if (!props.onQuotaResetSection) return;
+    props.onQuotaResetSection({
+      messageId: () =>
+        !hasExpandedDiffOverlay()
+          ? (scheduledContinuation()?.messageId ?? quotaResetTurn()?.messageId)
+          : undefined,
+      render: () => (
+        <>
+          <Show when={quotaResetTurn()}>{renderUsageLimit()}</Show>
+          <Show when={scheduledContinuation()} keyed>
+            {(entry) => (
+              <div class="chat-usage-limit-banner" data-tone="warning" role="status">
+                <span class="chat-usage-limit-copy">
+                  Resumes {formatResetClock(entry.resetAt, Date.now())}
+                </span>
+                <button
+                  type="button"
+                  class="chat-usage-limit-action"
+                  title="Cancel the scheduled continuation"
+                  onClick={() =>
+                    postMessage({
+                      type: 'quota-continuation/update',
+                      payload: {
+                        sessionId: entry.sessionId,
+                        messageId: entry.messageId,
+                        resetAt: null,
+                      },
+                    })
+                  }
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </Show>
+        </>
+      ),
+    });
+    return () => props.onQuotaResetSection?.(null);
+  });
+
   return (
     <div
       class={`interactive-input-part ${composerEditingMessage() ? ' editing-message' : ''}${editReconciliationPending() ? ' is-edit-reconciling' : ''} ${showModelPicker() ? 'model-picker-open' : ''} ${showMentionCompletionMenu() ? 'mention-completion-open' : ''}`}
@@ -7444,39 +7620,26 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
         </div>
       </Show>
 
-      <Show when={!hasExpandedDiffOverlay() && visibleUsageLimit()}>
-        <UsageLimitBanner
-          kind={activeUsageLimitPresentation()!.kind}
-          title={activeUsageLimitPresentation()!.title}
-          message={visibleUsageLimit()!.action?.message.trim() || visibleUsageLimit()!.message}
-          summary={activeUsageLimitPresentation()!.summary}
-          modelLabel={activeUsageLimitModelLabel()}
-          retrying={visibleUsageLimit()!.source === 'status'}
-          retryAt={visibleUsageLimit()!.retryAt}
-          attempt={visibleUsageLimit()!.attempt}
-          resetAt={activeUsageLimitResetAt()}
-          onContinue={() => void handleUsageLimitContinue()}
-          externalAction={activeUsageLimitAction()}
-          onExternalAction={(link) =>
-            postMessage({ type: 'vscode/open-external', payload: { url: link } })
-          }
-          showStopRetrying={
-            (isComposerBusy() ||
-              visibleUsageLimit()!.source === 'status' ||
-              (visibleUsageLimit()!.attempt !== null && visibleUsageLimit()!.retryAt !== null)) &&
-            !composerHasActiveQuestion() &&
-            !composerHasActivePermission()
-          }
-          onStopRetrying={requestAbortSession}
-          onSwitchModel={() => {
-            closePopups();
-            setShowModelPicker(true);
-          }}
-        />
+      <Show
+        when={
+          !hasExpandedDiffOverlay() &&
+          !scheduledContinuation() &&
+          visibleUsageLimit() &&
+          !stoppedQuota()
+        }
+      >
+        {renderUsageLimit()}
       </Show>
 
-      <Show when={!hasExpandedDiffOverlay() && !visibleUsageLimit() && !composerEditingMessage()}>
+      <Show
+        when={
+          !hasExpandedDiffOverlay() &&
+          (!visibleUsageLimit() || stoppedQuota()) &&
+          !composerEditingMessage()
+        }
+      >
         <ProviderQuotaWarning
+          hideExhaustedWindows={stoppedQuota() || !!scheduledContinuation()}
           limit={currentProviderLimit()}
           forceShow={state.debugShowQuotaWarning}
           resetWarningDays={state.debugResetWarningDays}
@@ -7508,6 +7671,7 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
         <Show when={showModelPicker()}>
           <Loading>
             <ModelPicker
+              excludedProviderID={excludedQuotaProvider()}
               onSelect={(sel) => {
                 if (sel.providerID && sel.modelID) {
                   const rememberedVariant = getStoredVariantForModel(sel.providerID, sel.modelID);

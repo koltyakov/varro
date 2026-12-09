@@ -49,6 +49,10 @@ export const VALID_WEBVIEW_MESSAGES = {
   'vscode/open-folder': { type: 'vscode/open-folder' },
   'vscode/show-output': { type: 'vscode/show-output' },
   'schedules/open': { type: 'schedules/open' },
+  'quota-continuation/update': {
+    type: 'quota-continuation/update',
+    payload: { sessionId: 'session-1', messageId: 'msg-1', resetAt: null },
+  },
   'chat/new-editor': { type: 'chat/new-editor' },
   'chat/new-window': { type: 'chat/new-window' },
   'window-chat-theme/set-reversed': {

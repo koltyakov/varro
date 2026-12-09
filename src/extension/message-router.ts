@@ -107,6 +107,9 @@ export interface MessageRouterCallbacks {
   openSettings(query?: string): Promise<void>;
   showOutput(): void;
   openSchedules(): Promise<void>;
+  updateQuotaContinuation(
+    update: Extract<WebviewMessage, { type: 'quota-continuation/update' }>['payload']
+  ): Promise<void>;
   setMermaidPreviewOpen(open: boolean): void | Promise<void>;
   restartServer(force: boolean): Promise<void>;
   checkServerRestart(checkId: number): Promise<void>;
@@ -335,6 +338,9 @@ export class MessageRouter {
           break;
         case 'vscode/show-output':
           this.callbacks.showOutput();
+          break;
+        case 'quota-continuation/update':
+          await this.callbacks.updateQuotaContinuation(msg.payload);
           break;
         case 'schedules/open':
           await this.callbacks.openSchedules();

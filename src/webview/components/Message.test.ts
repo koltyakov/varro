@@ -3362,7 +3362,10 @@ describe('Message assistant final answer rendering', () => {
       ...assistantMessage('message-3'),
       error: {
         name: 'server_error',
-        data: { message: '429 usage limit reached. retry in 45s attempt #2' },
+        data: {
+          message:
+            "You've hit your 5-hour limit · resets 5:50pm (America/Chicago) Resets at 12/9/2026, 5:50:00 PM CST.",
+        },
       },
     };
 
@@ -3390,21 +3393,30 @@ describe('Message assistant final answer rendering', () => {
     flushSolid();
 
     try {
+      const [covered, setCovered] = createSignal(true);
       mount(() =>
         Message({
           info: assistant,
           parts: [reasoningPart('reason-1', 'Inspecting')],
           isLastAssistant: true,
+          get coveredByQuotaReset() {
+            return covered();
+          },
         })
       );
 
       expect(container?.querySelector('.assistant-message-flow-item-error')).toBeNull();
 
-      setSessionUsageLimit('session-1', null);
+      setCovered(false);
       flushSolid();
 
       const errorBlock = container?.querySelector('.assistant-message-flow-item-error');
-      expect(errorBlock?.textContent).toContain('429 usage limit reached');
+      const errorButton = errorBlock?.querySelector<HTMLButtonElement>('button');
+      expect(errorButton?.textContent).toBe('5-hour limit reached');
+      errorButton?.click();
+      flushSolid();
+      expect(errorBlock?.textContent).toContain('Resets at 12/9/2026, 5:50:00 PM CST.');
+      expect(errorBlock?.textContent).not.toContain("You've hit");
     } finally {
       setSessionUsageLimit('session-1', null);
       flushSolid();

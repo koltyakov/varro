@@ -11,6 +11,7 @@ import {
 import type { DroppedContentDirectory } from '../../shared/dropped-content-policy';
 import { OPENCODE_TERMINAL_COMMANDS } from '../../shared/opencode-install';
 import { parseFollowupTitle } from '../../shared/followups';
+import { parseQuotaContinuation } from '../../shared/quota-continuation';
 import { isMarkdownHeadingTarget } from '../../shared/file-reference';
 import { isInlineProblemAttachment } from '../../shared/extension-message';
 import {
@@ -162,6 +163,7 @@ export const WEBVIEW_MESSAGE_TYPES = {
   'vscode/open-settings': true,
   'vscode/show-output': true,
   'schedules/open': true,
+  'quota-continuation/update': true,
   'vscode/mermaid-preview': true,
   'files/drop': true,
   'files/drop-content': true,
@@ -329,6 +331,10 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
       return payload?.force === true ? { type, payload: { force: true } } : { type };
     }
 
+    case 'quota-continuation/update': {
+      const payload = parseQuotaContinuation(message?.payload);
+      return payload ? { type, payload } : null;
+    }
     case 'queued-messages/update': {
       const payload = asRecord(message?.payload);
       const messages = sanitizeQueuedMessages(payload?.messages);

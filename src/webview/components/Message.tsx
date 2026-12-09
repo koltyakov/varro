@@ -8,6 +8,7 @@ import {
   isProviderAuthFailure,
 } from '../../shared/error-classification';
 import { normalizeSessionTitle } from '../../shared/session-title';
+import { getQuotaLimitLabel, isExhaustedQuotaMessage } from '../../shared/quota-continuation';
 import { retryMessage } from '../hooks/useOpenCode';
 import {
   getAssistantActivityPartKey,
@@ -37,7 +38,11 @@ import {
   isActiveSessionWorking,
   state,
 } from '../lib/state';
-import { parseUsageLimitNotice, shouldDisplayUsageLimitNotice } from '../lib/usage-limit';
+import {
+  getUsageLimitPresentation,
+  parseUsageLimitNotice,
+  shouldDisplayUsageLimitNotice,
+} from '../lib/usage-limit';
 import type { ToolCallPermissionMatch } from '../lib/tool-call-matching';
 import {
   getMessageBlockExpanded,
@@ -135,6 +140,7 @@ export function Message(props: {
   onTurnHoverChange?: (messageId: string, hovering: boolean) => void;
   onResponseHoverChange?: (messageId: string, hovering: boolean) => void;
   isLastAssistant?: boolean;
+  coveredByQuotaReset?: boolean;
   hideErrorAction?: boolean;
   retryState?: AssistantRetryState;
   nearViewport?: boolean;
@@ -273,16 +279,18 @@ export function Message(props: {
   });
   const sentTimestamp = createMemo(() => formatMessageSentTime(props.info.time.created));
   const assistant = () => (isAssistantMessage(props.info) ? props.info : null);
-  // While the composer's usage-limit banner is up for this session, the latest
-  // assistant 429 error card would repeat the same message and actions; hide it
-  // until the banner clears.
   const coveredByUsageLimitBanner = createMemo(() => {
+    if (props.coveredByQuotaReset) return true;
     if (!(props.isLastAssistant ?? false)) return false;
     const error = assistant()?.error;
     if (!error || isAbortedAssistantError(error)) return false;
     if (!parseUsageLimitNotice(error.data?.message || error.name)) return false;
     const activeNotice = getActiveUsageLimitNotice(props.info.sessionID);
-    return !!activeNotice && shouldDisplayUsageLimitNotice(activeNotice);
+    return (
+      !!activeNotice &&
+      shouldDisplayUsageLimitNotice(activeNotice) &&
+      (activeNotice.source === 'status' || getUsageLimitPresentation(activeNotice).kind !== 'quota')
+    );
   });
   const providerAuthRequired = createMemo(() => {
     const error = assistant()?.error;
@@ -343,6 +351,8 @@ export function Message(props: {
       return 'You are signed out of this provider. Re-authenticate to continue.';
     }
     const message = error?.data?.message?.trim();
+    if (message && isExhaustedQuotaMessage(message))
+      return `${getQuotaLimitLabel(message)} reached`;
     if (message) return message;
     return friendlyErrorName(error?.name);
   });
@@ -361,6 +371,14 @@ export function Message(props: {
       providerID: info?.providerID,
       modelID: info?.modelID,
     });
+    const messageRow = rows.find((row) => row.label === 'Message');
+    if (messageRow) {
+      // Claude can prefix the dated reset with the same limit and clock time as the heading.
+      messageRow.value = messageRow.value.replace(
+        /^you['’]ve hit your [\w -]+ limit\s*·\s*resets? [\d:]+\s*[ap]m\s*\([^)]+\)\s*(?=resets? at\b)/i,
+        ''
+      );
+    }
     return rows.length ? { summary: providerMessage, rows } : null;
   });
   const assistantRetryAt = createMemo(() => {

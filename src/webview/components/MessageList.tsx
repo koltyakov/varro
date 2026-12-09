@@ -93,6 +93,7 @@ import {
 } from './message/UserMessageContent';
 import { editingMessage } from '../lib/message-edit-state';
 import { hasExpandedDiffOverlay } from '../lib/diff-overlay-state';
+import type { QuotaResetSection } from './ChatInput';
 import {
   getPrefetchedSessionHistory,
   getSessionHistoryCursor,
@@ -473,7 +474,7 @@ function composerBlockRowGap(element: HTMLElement) {
   return parent ? Number.parseFloat(getComputedStyle(parent).rowGap) || 0 : 0;
 }
 
-export function MessageList() {
+export function MessageList(props: { quotaResetSection?: QuotaResetSection | null } = {}) {
   const pasteModifier = /Macintosh|Mac OS X/.test(navigator.userAgent) ? 'Cmd' : 'Ctrl';
   const [hintsDismissed, setHintsDismissed] = createSignal(
     readStored<unknown>(STORAGE_KEYS.starterHintsDismissed) === true
@@ -12372,6 +12373,7 @@ export function MessageList() {
               suppressTimestampAnimations={suppressTimestampAnimations()}
               lastAssistantID={lastAssistantID()}
               errorActionMessageID={errorActionMessageID()}
+              quotaResetMessageId={props.quotaResetSection?.messageId()}
               assistantRetryStates={assistantRetryStates()}
               outerListVirtualized={shouldVirtualize()}
               previousTrailingFileEventSignatureMap={previousTrailingFileEventSignatureMap()}
@@ -12455,6 +12457,7 @@ export function MessageList() {
                   elapsedStartedAt={loadingElapsedStartedAt()}
                   visible={!state.messagesLoading && showLoadingRow()}
                   collapsed={
+                    !!props.quotaResetSection?.messageId() ||
                     hasVisibleActivityTrayRows() ||
                     transferredLoadingRowSessionId() === state.activeSessionId
                   }
@@ -12511,6 +12514,11 @@ export function MessageList() {
               )
             }
           />
+          <Show when={props.quotaResetSection?.messageId()}>
+            <section class="chat-quota-reset-section" aria-label="Quota reset">
+              {props.quotaResetSection?.render()}
+            </section>
+          </Show>
           <Show when={appendBottomReserve() > 0.5}>
             <div
               class="append-scroll-bottom-reserve"

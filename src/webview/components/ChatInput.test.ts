@@ -1,4 +1,4 @@
-import { flush as flushSolid, OBSERVE, reconcile } from 'solid-js';
+import { flush as flushSolid, OBSERVE, reconcile, Show } from 'solid-js';
 import type { PathSetter } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -20,7 +20,7 @@ import type {
   TextPart,
   UserMessage,
 } from '../types';
-import { ChatInput, sendDroppedContent } from './ChatInput';
+import { ChatInput, sendDroppedContent, type QuotaResetSection } from './ChatInput';
 import {
   state,
   inputText,
@@ -419,7 +419,8 @@ afterEach(() => {
   setStateAndFlush('selectedModel', null);
   replaceStateAndFlush('sessionSelectedModels', {});
   setStateAndFlush('modelVariantSelections', {});
-  setStateAndFlush('providerLimits', {});
+  replaceStateAndFlush('providerLimits', {});
+  setStateAndFlush('quotaContinuations', null);
   setStateAndFlush('mcpStatus', {});
   replaceStateAndFlush('sessionStatus', {});
   resetSessionStatusSnapshotTracking();
@@ -14255,7 +14256,7 @@ describe('ChatInput', () => {
 
     const switchProviderButton = Array.from(
       container!.querySelectorAll<HTMLButtonElement>('button')
-    ).find((button) => button.textContent === 'Switch model…');
+    ).find((button) => button.textContent === 'Switch provider');
     await pickFromModelDropdown(switchProviderButton, 'Claude');
 
     expect(state.selectedModel).toEqual({
@@ -14278,7 +14279,7 @@ describe('ChatInput', () => {
 
     const switchProviderButton = Array.from(
       container!.querySelectorAll<HTMLButtonElement>('button')
-    ).find((button) => button.textContent === 'Switch model…');
+    ).find((button) => button.textContent === 'Switch provider');
     await pickFromModelDropdown(switchProviderButton, 'Claude');
 
     expect(abortSessionMock).toHaveBeenCalledTimes(1);
@@ -14331,7 +14332,125 @@ describe('ChatInput', () => {
     expect(container?.textContent).not.toContain('Usage limit reached');
   });
 
-  it('continues from the usage-limit banner and closes the notice', async () => {
+  it('schedules a stopped five-hour limit and lets the user cancel from the restored banner', () => {
+    const send = vi.fn<(message: WebviewMessage) => void>();
+    fixture<{ __sendToExtension?: (message: WebviewMessage) => void }>(window).__sendToExtension =
+      send;
+    setupModelState();
+    setStateAndFlush('activeSessionId', 'session-1');
+    setStateAndFlush('sessions', [session('session-1', 2000)]);
+    const failed = assistantMessageEntry({ input: 1, output: 0 });
+    const message = "You've hit your 5-hour limit";
+    setStateAndFlush('messages', [
+      {
+        ...failed,
+        info: {
+          ...failed.info,
+          agent: 'build',
+          time: { created: 1000, completed: 2000 },
+          error: { name: 'UnknownError', data: { message } },
+        },
+      },
+    ]);
+    const resetAt = Date.now() + 60_000;
+    setStateAndFlush('sessionUsageLimits', {
+      'session-1': {
+        sessionID: 'session-1',
+        source: 'message',
+        statusCode: 429,
+        unit: 'messages',
+        message,
+        attempt: null,
+        retryAt: Date.now() + 10_000,
+      },
+    });
+    setStateAndFlush('quotaContinuations', []);
+    let section: QuotaResetSection | null = null;
+    renderChatInput({
+      onQuotaResetSection: (value) => {
+        section = value;
+      },
+    });
+    const footer = document.createElement('section');
+    document.body.append(footer);
+    const unmountSection = render(
+      () =>
+        Show({
+          get when() {
+            return section?.messageId();
+          },
+          get children() {
+            return section!.render();
+          },
+        }),
+      footer
+    );
+    onTestFinished(() => {
+      unmountSection();
+      footer.remove();
+    });
+    expect(footer.childElementCount).toBe(0);
+    setStateAndFlush('providerLimits', {
+      'openai:gpt-4o': {
+        providerID: 'openai',
+        modelID: 'gpt-4o',
+        status: 'available',
+        source: 'provider',
+        checkedAt: Date.now(),
+        windows: [
+          {
+            id: 'five_hour',
+            label: '5-hour limit',
+            unit: 'messages',
+            remaining: 0,
+            limit: 100,
+            resetAt,
+          },
+          {
+            id: 'review',
+            label: 'Code review',
+            unit: 'messages',
+            remaining: 0,
+            limit: 100,
+            resetAt: resetAt + 86_400_000,
+          },
+        ],
+      },
+    });
+    expect(container?.querySelector('.chat-usage-limit-banner')).toBeNull();
+    const button = (text: string) =>
+      [...footer.querySelectorAll<HTMLButtonElement>('.chat-usage-limit-banner button')].find(
+        (item) => item.textContent === text
+      );
+    replaceStateAndFlush('sessionUsageLimits', {});
+    expect(button('Continue after reset')).toBeDefined();
+    button('Continue after reset')?.click();
+    const entry = {
+      sessionId: 'session-1',
+      messageId: 'assistant-1',
+      directory: '/repo',
+      agent: 'build',
+      resetAt,
+      model: { providerID: 'openai', modelID: 'gpt-4o' },
+    };
+    expect(send).toHaveBeenCalledWith({ type: 'quota-continuation/update', payload: entry });
+    setStateAndFlush('quotaContinuations', [entry]);
+    replaceStateAndFlush('sessionUsageLimits', {});
+    expect(footer.textContent).toContain('Resumes ');
+    button('Cancel')?.click();
+    expect(send).toHaveBeenCalledWith({
+      type: 'quota-continuation/update',
+      payload: { sessionId: 'session-1', messageId: 'assistant-1', resetAt: null },
+    });
+    expect(sendMessageMock).not.toHaveBeenCalled();
+    setStateAndFlush('quotaContinuations', []);
+    expect(footer.textContent).not.toContain('Resumes ');
+    expect(button('Continue after reset')).toBeDefined();
+    replaceStateAndFlush('messages', []);
+    expect(footer.childElementCount).toBe(0);
+  });
+
+  it('does not render a stopped quota in the composer', () => {
     setupModelState();
     setStateAndFlush('activeSessionId', 'session-1');
     setStateAndFlush('sessions', [session('session-1', 2_000)]);
@@ -14351,15 +14470,7 @@ describe('ChatInput', () => {
 
     renderChatInput();
 
-    const continueButton = Array.from(
-      container!.querySelectorAll<HTMLButtonElement>('button')
-    ).find((button) => button.textContent === 'Continue');
-    continueButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    await settle();
-
-    expect(sendMessageMock).toHaveBeenCalledWith('Continue', { noReply: false });
-    expect(state.sessionUsageLimits['session-1']).toBeUndefined();
-    expect(container?.textContent).not.toContain('Usage limit reached');
+    expect(container?.querySelector('.chat-usage-limit-banner')).toBeNull();
   });
 
   it('renders and opens a safe structured retry action through the extension bridge', () => {
@@ -14799,7 +14910,7 @@ describe('ChatInput', () => {
 
     expect(container?.textContent).toContain('Usage limit reached');
     expect(container?.textContent).toContain('Stop retrying');
-    expect(container?.textContent).toContain('Switch model…');
+    expect(container?.textContent).toContain('Switch provider');
   });
 
   it('shows a temporary service failure only from the fourth retry', () => {

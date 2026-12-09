@@ -9,7 +9,17 @@ import type {
   Session,
   PermissionApprovalRequest,
 } from '../shared/opencode-types';
-import { parseSessionPromptEndpoint } from '../shared/opencode-endpoints';
+import {
+  CURRENT_OPENCODE_ENDPOINTS,
+  parseSessionPromptEndpoint,
+} from '../shared/opencode-endpoints';
+import { createOpenCodeMessageID } from '../shared/opencode-id';
+import { isExhaustedQuotaMessage } from '../shared/quota-continuation';
+import {
+  readSessionAgentMetadata,
+  readSessionModelMetadata,
+} from '../shared/session-selection-metadata';
+import { normalizeModelVariant } from '../shared/model-variant';
 import {
   buildSessionSetupSystemPrompt,
   getSessionSetupGuideFromMetadata,
@@ -31,6 +41,7 @@ import type {
   DecisionProviderRequest,
   OpenCodeModelRouting,
   PermissionMode,
+  QuotaContinuation,
   ServerStatus,
   SessionDiffSummary,
   SessionFollowupUsage,
@@ -439,6 +450,7 @@ export interface RestProxyCallbacks {
   workspaceSessionStatusCoordinator?: WorkspaceSessionStatusCoordinator;
   internalHelperCleanupCoordinator?: InternalHelperCleanupCoordinator;
   confirmPromptAdmission(workspacePath: string): Promise<boolean>;
+  onPromptRequested?(sessionId: string): void;
   refreshOpenCodeConfig?(
     previousRouting: OpenCodeModelRouting | undefined,
     currentRouting: OpenCodeModelRouting | undefined,
@@ -2607,6 +2619,7 @@ export class RestProxy {
           });
           return;
         }
+        this.callbacks.onPromptRequested?.(promptSessionID);
         if (
           promptWorkspaceDirectory &&
           normalizeWorkspaceIdentity(promptWorkspaceDirectory) &&
@@ -2982,6 +2995,96 @@ export class RestProxy {
         }
       );
     });
+  }
+
+  async prepareQuotaContinuation(entry: QuotaContinuation, signal: AbortSignal) {
+    const { sessionId, directory, model, agent } = entry;
+    this.requireAuthorizedSessionDirectory(sessionId, directory);
+    const options = { directory, signal };
+    const path = `/session/${encodeURIComponent(sessionId)}`;
+    const session = asRecord(await this.requestServer('GET', path, undefined, options));
+    if (
+      session?.id !== sessionId ||
+      typeof session.directory !== 'string' ||
+      !isSameWorkspacePath(session.directory, directory) ||
+      this.isHiddenSession(sessionId) ||
+      session.revert ||
+      asRecord(session.time)?.archived
+    )
+      return null;
+    const nativeModel = parseSelectedModel(session.model);
+    const savedModel = readSessionModelMetadata(session.metadata);
+    if (
+      [nativeModel, savedModel].some(
+        (selected) =>
+          selected &&
+          (selected.providerID !== model.providerID ||
+            selected.modelID !== model.modelID ||
+            normalizeModelVariant(model.modelID, selected.variant) !==
+              normalizeModelVariant(model.modelID, model.variant))
+      )
+    )
+      return null;
+    if (
+      [session.agent, readSessionAgentMetadata(session.metadata)].some(
+        (selected) => selected && selected !== agent
+      )
+    )
+      return null;
+    if (!(await this.confirmPromptAdmission(directory, signal))) return null;
+    const [idle, history] = await Promise.all([
+      this.shouldAdmitInterruptedRecovery(sessionId, directory, signal),
+      this.requestServer('GET', `${path}/message?limit=2`, undefined, {
+        ...options,
+        stripMessageParts: true,
+      }),
+    ]);
+    const info = asRecord(asRecord(Array.isArray(history) ? history.at(-1) : null)?.info);
+    const providerError = asRecord(asRecord(info?.error)?.data);
+    if (
+      !idle ||
+      info?.id !== entry.messageId ||
+      info.sessionID !== sessionId ||
+      info.role !== 'assistant' ||
+      (info.agent && info.agent !== agent) ||
+      (info.providerID && info.providerID !== model.providerID) ||
+      (info.modelID && info.modelID !== model.modelID) ||
+      !(
+        providerError?.statusCode === 429 ||
+        (typeof providerError?.message === 'string' &&
+          isExhaustedQuotaMessage(providerError.message))
+      )
+    )
+      return null;
+    const body = this.withSessionSystemPrompt(
+      {
+        messageID: createOpenCodeMessageID(),
+        agent,
+        model: { providerID: model.providerID, modelID: model.modelID },
+        variant: model.variant,
+        parts: [{ type: 'text', text: 'Continue' }],
+      },
+      sessionId,
+      this.readAndRememberSessionWorkspaceScope(session),
+      directory
+    );
+    return async () => {
+      signal.throwIfAborted();
+      this.requireAuthorizedSessionDirectory(sessionId, directory);
+      if (this.isHiddenSession(sessionId)) return;
+      const attempt = this.callbacks.sessionState.markSessionBusy(sessionId);
+      try {
+        await this.requestServer(
+          'POST',
+          CURRENT_OPENCODE_ENDPOINTS.sessionPromptAsync(sessionId),
+          body,
+          options
+        );
+      } catch (error) {
+        if (attempt) await this.reconcileFailedPrompt(attempt, error, directory);
+        throw error;
+      }
+    };
   }
 
   private async shouldAdmitInterruptedRecovery(

@@ -71,7 +71,7 @@ For WSL, open the project in a VS Code WSL window, then install and authenticate
 
 | Version | Minimum supported | Tested with this release | npm package |
 | --- | --- | --- | --- |
-| v2, recommended | 2.0.6 | 2.5.0 | `@opencode/cli` |
+| v2, recommended | 2.0.6 | 2.5.1 | `@opencode/cli` |
 | v1, still supported | 1.16.0 | 1.19.6 | `opencode-ai` |
 
 OpenCode v2.0.5 lacks the API Varro uses to reload global configuration. If you're still using it, let active sessions finish and update OpenCode before reconnecting.
@@ -773,11 +773,13 @@ While Varro is connected to an OpenCode v1 server, the same row also recommends 
 
 For UI debugging, set `varro.debug.showQuotaWarning` to `true` to show available quotas regardless of remaining allowance or saved dismissals. The setting updates live. Closing the debug preview does not save a dismissal; toggle the setting off and on to show it again.
 
-If a provider or model hits a usage limit, Varro shows a usage-limit banner above the composer. It replaces quota warnings and names the limited model.
+If a quota stops a turn, the reset time appears below the last reply. If the time is unknown, the reply shows **Retry** instead.
 
-- While OpenCode retries on its own, the banner counts down to the next attempt and offers **Switch model…** and **Stop retrying**. It offers no **Continue**, because a new message would race the retry.
-- After the turn stops, the banner shows when the limit resets, from the provider's retry hint or Varro's polled quota. Until then **Switch model…** comes first and **Try anyway** sends `Continue` early. Once the reset time passes, **Continue** comes first.
-- Picking another model from **Switch model…** stops a retrying turn and continues it on the new model.
+- **Switch provider** lists models from other providers. **Try again** sends `Continue` immediately.
+- While OpenCode retries automatically, the composer shows the next attempt and **Stop retrying**. Choosing another provider stops the retry and continues the turn with that provider.
+- **Continue after reset** sends `Continue` once, at the time reported by the provider or its exhausted quota window. A retry delay alone doesn't establish a reset time.
+- **Cancel** removes the scheduled send. You can switch chats or reopen the workspace and still cancel. If the host was offline at the reset time, Varro checks the turn when it reconnects.
+- Varro skips the scheduled send if the conversation has moved on, the model or agent changed, or the session is busy or waiting for your input. It never redeems a reset credit. A reset time is an estimate: if the provider rejects the scheduled attempt, Varro does not schedule another one. Once the turn starts, use the normal **Stop** control.
 - Throttling and provider overload use the warning color; an exhausted quota uses the error color. Varro never switches models on its own.
 
 ### Prompt cache lifetimes
@@ -1256,7 +1258,7 @@ Other settings were renamed or removed without backward compatibility. Varro no 
 ## Troubleshooting
 
 - OpenCode CLI missing: install v2 with `npm install -g @opencode/cli` on macOS, Linux, or WSL, or download the native Windows CLI from the [v2 install page](https://opencode.ai/v2/docs/). V1 remains available with `npm install -g opencode-ai`.
-- OpenCode CLI incompatible: Varro supports the v1 API from `1.16.0` and the v2 API from `2.0.6`. This release was tested with v1 `1.19.6` and v2 `2.5.0`. Varro selects the API automatically, including when `varro.server.command` points to a custom binary such as `opencode2`. Updates use the installed CLI's package family.
+- OpenCode CLI incompatible: Varro supports the v1 API from `1.16.0` and the v2 API from `2.0.6`. This release was tested with v1 `1.19.6` and v2 `2.5.1`. Varro selects the API automatically, including when `varro.server.command` points to a custom binary such as `opencode2`. Updates use the installed CLI's package family.
 - OpenCode v2 authentication: Varro captures managed-server credentials automatically and redacts them from output. Existing local services use their registered credentials. An externally managed server can also use `OPENCODE_SERVER_PASSWORD` and `OPENCODE_SERVER_USERNAME` from the extension host's environment.
 - OpenCode v2 session settings: Varro stores mutable session annotations locally because the released v2 API cannot update session metadata. Session sharing is unavailable through this API, so its menu action is disabled. Existing v1-format configuration remains supported.
 - CLI not on `PATH`: set `varro.server.command` to the executable path.

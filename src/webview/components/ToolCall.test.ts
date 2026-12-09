@@ -419,7 +419,7 @@ describe('ToolCall', () => {
       }
     );
 
-    it('renders nested call inputs and all three statuses for namespaced execute tools', () => {
+    it('renders nested call inputs and statuses for namespaced execute tools', () => {
       const part = executePart(
         {
           toolCalls: [
@@ -430,6 +430,7 @@ describe('ToolCall', () => {
             },
             { tool: 'docs.lookup', status: 'completed', input: { id: 2 } },
             { tool: 'docs.lookup', status: 'error' },
+            { tool: 'docs.lookup', status: 'interrupted', input: { id: 3 } },
           ],
         },
         'functions.execute'
@@ -440,26 +441,27 @@ describe('ToolCall', () => {
       const list = container?.querySelector('.code-mode-tool-calls');
       expect(list?.getAttribute('aria-label')).toBe('Code Mode tool calls');
       const calls = Array.from(list?.querySelectorAll('.code-mode-tool-call') ?? []);
-      expect(calls).toHaveLength(3);
+      expect(calls).toHaveLength(4);
       expect(
         calls.map((call) => call.querySelector('.code-mode-tool-call-name')?.textContent)
-      ).toEqual(['docs.lookup', 'docs.lookup', 'docs.lookup']);
+      ).toEqual(['docs.lookup', 'docs.lookup', 'docs.lookup', 'docs.lookup']);
       expect(
         calls.map((call) => call.querySelector('[role="status"]')?.getAttribute('aria-label'))
-      ).toEqual(['Running', 'Completed', 'Failed']);
+      ).toEqual(['Running', 'Completed', 'Failed', 'Interrupted']);
       expect(calls.map((call) => call.getAttribute('data-status'))).toEqual([
         'running',
         'completed',
         'error',
+        'interrupted',
       ]);
-      for (const call of calls) {
-        expect(call.querySelector('.tool-call-icon')?.classList).toContain(
-          `tool-status-${call.getAttribute('data-status')}`
+      for (const [index, status] of ['running', 'completed', 'error', 'aborted'].entries()) {
+        expect(calls[index]?.querySelector('.tool-call-icon')?.classList).toContain(
+          `tool-status-${status}`
         );
       }
       expect(
         calls.map((call) => call.querySelector('.code-mode-tool-call-args')?.textContent)
-      ).toEqual(['(id: 0, cached: false, filter: {"tags":["api"]})', '(id: 2)', '()']);
+      ).toEqual(['(id: 0, cached: false, filter: {"tags":["api"]})', '(id: 2)', '()', '(id: 3)']);
       expect(
         container
           ?.querySelector<HTMLElement>('.tool-invocation-header .tool-call-icon')

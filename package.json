@@ -84,7 +84,7 @@
   "dependencies": {
     "@imagemagick/magick-wasm": "0.0.46",
     "@opencode-ai/sdk": "^1.19.6",
-    "@opencode/client": "^2.5.0",
+    "@opencode/client": "^2.5.1",
     "@solidjs/signals": "2.0.5",
     "@solidjs/web": "2.0.5",
     "cross-spawn": "8.0.0",

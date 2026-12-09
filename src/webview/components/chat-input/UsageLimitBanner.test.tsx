@@ -39,7 +39,7 @@ function renderBanner(overrides: Partial<BannerProps> = {}) {
     showStopRetrying: false,
     onStopRetrying: vi.fn(),
     onContinue: vi.fn(),
-    onSwitchModel: vi.fn(),
+    onSwitchProvider: vi.fn(),
     ...overrides,
   };
   cleanup = render(() => UsageLimitBanner(props), container!);
@@ -69,16 +69,16 @@ describe('UsageLimitBanner', () => {
     );
     expect(buttons().map((candidate) => candidate.textContent)).toEqual([
       'Continue',
-      'Switch model…',
+      'Switch provider',
       'Manage billing',
     ]);
     expect(button('Continue')?.classList.contains('primary')).toBe(true);
 
     button('Continue')?.click();
-    button('Switch model…')?.click();
+    button('Switch provider')?.click();
     button('Manage billing')?.click();
     expect(props.onContinue).toHaveBeenCalledOnce();
-    expect(props.onSwitchModel).toHaveBeenCalledOnce();
+    expect(props.onSwitchProvider).toHaveBeenCalledOnce();
     expect(props.onExternalAction).toHaveBeenCalledWith('https://example.com/billing');
   });
 
@@ -101,7 +101,7 @@ describe('UsageLimitBanner', () => {
     // The provider message only repeats the title, so it is not shown twice.
     expect(container?.querySelector('.chat-usage-limit-message')).toBeNull();
     expect(button('Continue')).toBeUndefined();
-    expect(button('Switch model…')?.classList.contains('primary')).toBe(true);
+    expect(button('Switch provider')?.classList.contains('primary')).toBe(true);
 
     await vi.advanceTimersByTimeAsync(5_000);
     expect(meta()).toBe('GPT-5 · retrying in 1:10 · attempt 3');
@@ -112,27 +112,29 @@ describe('UsageLimitBanner', () => {
     expect(props.onStopRetrying).toHaveBeenCalledOnce();
   });
 
-  it('shows the quota reset and leads with switching models until it passes', async () => {
+  it('shows one reset time without repeating the provider message', async () => {
     renderBanner({ resetAt: NOW + 2 * 3_600_000 + 10 * 60_000 });
 
-    const meta = () => container?.querySelector('.chat-usage-limit-meta')?.textContent ?? '';
-    expect(meta()).toMatch(/^GPT-5 · resets at .+ \(in 2h 10m\)$/);
+    const summary = () => container?.querySelector('.chat-usage-limit-title')?.textContent;
+    expect(summary()).toMatch(/^Usage limit resets at /);
+    expect(container?.querySelector('details')).toBeNull();
+    expect(container?.textContent).not.toContain('You have hit your plan limit.');
     expect(buttons().map((candidate) => candidate.textContent)).toEqual([
-      'Switch model…',
-      'Try anyway',
+      'Switch provider',
+      'Try again',
     ]);
-    expect(button('Switch model…')?.classList.contains('primary')).toBe(true);
+    expect(button('Switch provider')?.classList.contains('primary')).toBe(true);
 
     // Run every timer up to 90 s before the reset synchronously (fast), then cross the reset
     // asynchronously so callbacks scheduled near it settle between ticks as they would live.
     vi.advanceTimersByTime(2 * 3_600_000 + 10 * 60_000 - 90_000);
     flushSolid();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(meta()).toMatch(/^GPT-5 · resets at .+ \(in under a minute\)$/);
+    expect(summary()).toMatch(/^Usage limit resets at /);
 
     await vi.advanceTimersByTimeAsync(90_000);
-    expect(meta()).toBe('GPT-5 · limit window has reset');
+    expect(summary()).toBe('Usage limit has reset');
     expect(button('Continue')?.classList.contains('primary')).toBe(true);
-    expect(button('Try anyway')).toBeUndefined();
+    expect(button('Try again')).toBeUndefined();
   });
 });

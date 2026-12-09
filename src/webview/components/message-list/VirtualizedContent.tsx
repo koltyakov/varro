@@ -320,6 +320,7 @@ export function VirtualizedContent(
         suppressTimestampAnimations={props.suppressTimestampAnimations}
         lastAssistantID={props.lastAssistantID}
         errorActionMessageID={props.errorActionMessageID}
+        quotaResetMessageId={props.quotaResetMessageId}
         assistantRetryStates={props.assistantRetryStates}
         previousTrailingFileEventSignatureMap={props.previousTrailingFileEventSignatureMap}
         assistantDialogSummaryMap={props.assistantDialogSummaryMap}

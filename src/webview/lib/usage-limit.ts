@@ -1,5 +1,10 @@
-import type { ProviderLimitStatus, ProviderLimitUnit } from '../../shared/protocol';
+import type {
+  ProviderLimitStatus,
+  ProviderLimitUnit,
+  ProviderLimitWindow,
+} from '../../shared/protocol';
 import { isAbortedAssistantError } from '../../shared/error-classification';
+import { isExhaustedQuotaMessage } from '../../shared/quota-continuation';
 import type { MessageEntry, SessionStatus } from '../types';
 import { asRecord, isString, type UnknownRecord, isObject } from './runtime-values';
 
@@ -30,7 +35,6 @@ export function getUsageLimitPresentation(
   notice: Pick<UsageLimitNotice, 'message' | 'unit' | 'action'>
 ): UsageLimitPresentation {
   const actionTitle = notice.action?.title.trim();
-  const normalized = notice.message.toLowerCase();
   if (isServiceUnavailableMessage(notice.message)) {
     return {
       kind: 'overloaded',
@@ -39,12 +43,7 @@ export function getUsageLimitPresentation(
     };
   }
 
-  const isQuotaExhausted =
-    normalized.includes('usage limit') ||
-    normalized.includes('usage exceeded') ||
-    /\b(?:messages?|tokens?|credits?|quota)\b.*\b(?:exhausted|exceeded|limit)\b/.test(normalized);
-
-  if (isQuotaExhausted) {
+  if (isExhaustedQuotaMessage(notice.message)) {
     return {
       kind: 'quota',
       title: actionTitle || 'Usage limit reached',
@@ -67,16 +66,55 @@ export function getUsageLimitPresentation(
  * exhausted windows must reset before requests succeed, so the latest future reset wins.
  */
 export function getExhaustedQuotaResetAt(
-  limit: ProviderLimitStatus | null | undefined,
+  windows: readonly ProviderLimitWindow[],
   now: number
 ): number | null {
-  if (limit?.status !== 'available') return null;
   let resetAt: number | null = null;
-  for (const window of limit.windows) {
-    if (window.remaining > 0 || window.resetAt === null || window.resetAt <= now) continue;
+  for (const window of windows) {
+    if (window.remaining > 0) continue;
+    if (window.resetAt === null) return null;
+    if (window.resetAt <= now) continue;
     resetAt = resetAt === null ? window.resetAt : Math.max(resetAt, window.resetAt);
   }
   return resetAt;
+}
+
+/** A bare clock time or retry delay doesn't identify the end of a quota window. */
+export function getReportedQuotaResetAt(message: string): number | null {
+  const iso =
+    /\bresets? at (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))\b/i.exec(
+      message
+    );
+  if (iso) {
+    const time = Date.parse(iso[1]!);
+    return Number.isFinite(time) ? time : null;
+  }
+  // Claude also prints a dated US timestamp after the IANA zone. Verify the zone
+  // rather than interpreting an abbreviation such as CST in the user's timezone.
+  const local =
+    /\(([\w+-]+\/[\w/+-]+)\)\s*Resets at (\d{1,2}\/\d{1,2}\/\d{4}),?\s+(\d{1,2}:\d{2}:\d{2}\s+[AP]M)\s+([A-Z]{2,5})\b/i.exec(
+      message
+    );
+  if (!local) return null;
+  const time = Date.parse(`${local[2]} ${local[3]} ${local[4]}`);
+  if (!Number.isFinite(time)) return null;
+  try {
+    const reported = new Intl.DateTimeFormat('en-US', {
+      timeZone: local[1],
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      second: '2-digit',
+      timeZoneName: 'short',
+    })
+      .format(time)
+      .replace(/\s+/g, ' ');
+    return reported === `${local[2]}, ${local[3]} ${local[4]}` ? time : null;
+  } catch {
+    return null;
+  }
 }
 
 export function getSafeUsageLimitAction(
@@ -122,6 +160,7 @@ export function parseUsageLimitNotice(
 
   const normalized = normalizedMessage.toLowerCase();
   const isTextLimitError =
+    isExhaustedQuotaMessage(normalized) ||
     /(^|\b)429(\b|$)/.test(normalized) ||
     normalized.includes('usage limit') ||
     normalized.includes('usage exceeded') ||

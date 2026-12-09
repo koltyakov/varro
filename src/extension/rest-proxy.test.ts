@@ -9185,6 +9185,75 @@ describe('RestProxy handleRequest', () => {
     expect(callbacks.server.request).not.toHaveBeenCalled();
   });
 
+  it.each([
+    'ready',
+    'busy',
+    'retry',
+    'new message',
+    'changed model',
+    'permission',
+    'edited',
+    'moved',
+  ])('rechecks the stopped quota turn before a scheduled Continue: %s', async (condition) => {
+    const model = { providerID: 'anthropic', modelID: 'model', variant: 'high' };
+    const entry = {
+      sessionId: 'session-1',
+      messageId: 'failed',
+      agent: 'build',
+      model,
+      resetAt: Date.now(),
+      directory: '/repo',
+    };
+    const request = vi.fn(async (method: string, path: string) => {
+      if (method === 'POST') return true;
+      if (path === '/session/session-1')
+        return {
+          id: 'session-1',
+          directory: condition === 'moved' ? '/other' : '/repo',
+          revert: condition === 'edited' ? {} : undefined,
+          model: condition === 'changed model' ? { ...model, modelID: 'other' } : model,
+        };
+      if (path === '/session/status')
+        return ['busy', 'retry'].includes(condition) ? { 'session-1': { type: condition } } : {};
+      if (path === '/question') return [];
+      if (path === '/permission')
+        return condition === 'permission' ? [{ sessionID: 'session-1' }] : [];
+      if (path === '/session/session-1/message?limit=2')
+        return [
+          {
+            info: {
+              id: condition === 'new message' ? 'later' : 'failed',
+              sessionID: 'session-1',
+              role: 'assistant',
+              ...model,
+              error: { data: { message: "You've hit your 5-hour limit" } },
+            },
+          },
+        ];
+      throw new Error(`Unexpected ${path}`);
+    });
+    const { proxy } = createProxy({ server: serverWith(request) });
+    const send = await proxy.prepareQuotaContinuation(entry, new AbortController().signal);
+    if (condition === 'ready') {
+      expect(send).toBeTypeOf('function');
+      await send?.();
+      expect(request).toHaveBeenCalledWith(
+        'POST',
+        '/session/session-1/prompt_async',
+        expect.objectContaining({
+          agent: 'build',
+          model: { providerID: 'anthropic', modelID: 'model' },
+          variant: 'high',
+          parts: [{ type: 'text', text: 'Continue' }],
+        }),
+        withSignal({ directory: '/repo' })
+      );
+    } else {
+      expect(send).toBeNull();
+      expect(request.mock.calls.filter(([method]) => method !== 'GET')).toEqual([]);
+    }
+  });
+
   it('optimistically marks a session busy before forwarding prompt_async', async () => {
     const order: string[] = [];
     const serverRequest = vi.fn(() => {
