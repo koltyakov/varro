@@ -48,6 +48,7 @@ export const VALID_WEBVIEW_MESSAGES = {
   'webview/reload': { type: 'webview/reload' },
   'vscode/open-folder': { type: 'vscode/open-folder' },
   'vscode/show-output': { type: 'vscode/show-output' },
+  'schedules/open': { type: 'schedules/open' },
   'chat/new-editor': { type: 'chat/new-editor' },
   'chat/new-window': { type: 'chat/new-window' },
   'window-chat-theme/set-reversed': {

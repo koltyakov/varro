@@ -1060,7 +1060,8 @@
   color: currentColor;
 }
 
-.toolbar-lsp-count {
+.toolbar-lsp-count,
+.toolbar-schedules-count {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -1080,22 +1081,35 @@
   -webkit-user-select: none;
 }
 
-.toolbar-lsp-count:hover {
+.toolbar-lsp-count:hover,
+.toolbar-schedules-count:hover {
   color: var(--color-vscode-fg-soft);
 }
 
-.toolbar-lsp-count:focus-visible {
+.toolbar-lsp-count:focus-visible,
+.toolbar-schedules-count:focus-visible {
   outline: 1px solid var(--color-vscode-accent);
   outline-offset: 1px;
 }
 
-.toolbar-lsp-count-label {
+.toolbar-lsp-count-label,
+.toolbar-schedules-count-icon {
   color: color-mix(in srgb, var(--color-vscode-fg-soft) 34%, transparent);
   font-weight: 400;
 }
 
-.toolbar-lsp-count-value {
+.toolbar-lsp-count-value,
+.toolbar-schedules-count-value {
   color: currentColor;
+}
+
+/* Match the turn timer's icon-to-value spacing; the shared rule above suits text labels. */
+.toolbar-schedules-count {
+  gap: 3px;
+}
+
+.toolbar-schedules-count.is-running .toolbar-schedules-count-value {
+  color: var(--color-vscode-accent);
 }
 
 .toolbar-meta-compact-label {

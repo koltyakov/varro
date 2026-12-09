@@ -711,6 +711,15 @@ describe('parseExtensionMessage', () => {
       })
     ).toEqual({ type: 'permission/actionable', payload: { permissionId: 'perm-1' } });
     expect(
+      parseExtensionMessage({ type: 'schedules/summary', payload: { count: 2, running: 1 } })
+    ).toEqual({ type: 'schedules/summary', payload: { count: 2, running: 1 } });
+    expect(parseExtensionMessage({ type: 'schedules/summary', payload: null })).toEqual({
+      type: 'schedules/summary',
+      payload: null,
+    });
+    for (const payload of [{ count: -1, running: 0 }, { count: 1.5, running: 0 }, { count: 1 }])
+      expect(parseExtensionMessage({ type: 'schedules/summary', payload })).toBeNull();
+    expect(
       parseExtensionMessage({
         type: 'recovery/interrupted-sessions',
         payload: { claimId: 3, sessionIds: ['session-1', 'session-1'] },

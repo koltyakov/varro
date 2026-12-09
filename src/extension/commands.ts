@@ -267,6 +267,21 @@ export function registerCommands(
       }
     }),
 
+    vscode.commands.registerCommand('varro.schedules.open', async (args: unknown) => {
+      try {
+        const { directory } = asRecord(args) ?? {};
+        await sidebar.openSchedules(
+          typeof directory === 'string' && isAbsoluteWorkspacePath(directory)
+            ? directory
+            : undefined
+        );
+      } catch (err) {
+        const message = `Could not open schedules: ${err instanceof Error ? err.message : String(err)}`;
+        logger.error(message);
+        void vscode.window.showErrorMessage(message);
+      }
+    }),
+
     vscode.commands.registerCommand('varro.chat.exportUsageCsv', async () => {
       try {
         await sidebar.exportUsageCsv();

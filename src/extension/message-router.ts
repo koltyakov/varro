@@ -106,6 +106,7 @@ export interface MessageRouterCallbacks {
   openTransferredSession?(sessionId: string): Promise<void>;
   openSettings(query?: string): Promise<void>;
   showOutput(): void;
+  openSchedules(): Promise<void>;
   setMermaidPreviewOpen(open: boolean): void | Promise<void>;
   restartServer(force: boolean): Promise<void>;
   checkServerRestart(checkId: number): Promise<void>;
@@ -334,6 +335,9 @@ export class MessageRouter {
           break;
         case 'vscode/show-output':
           this.callbacks.showOutput();
+          break;
+        case 'schedules/open':
+          await this.callbacks.openSchedules();
           break;
         case 'vscode/mermaid-preview':
           await this.callbacks.setMermaidPreviewOpen(msg.payload.open);

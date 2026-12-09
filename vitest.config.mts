@@ -15,6 +15,7 @@ const jsdomBackendTests = [
   'src/extension/about-view.test.ts',
   'src/extension/commands.test.ts',
   'src/extension/opencode-v2.integration.test.ts',
+  'src/extension/schedules-view.test.ts',
   // These legacy filesystem mocks depend on jsdom's builtin-module resolution.
   'src/extension/server.test.ts',
   'src/extension/sidebar-provider.export.test.ts',

@@ -52,6 +52,7 @@ function createCallbacks(): MessageRouterCallbacks {
     openTransferredSession: vi.fn(() => Promise.resolve()),
     openSettings: vi.fn(() => Promise.resolve()),
     showOutput: vi.fn(),
+    openSchedules: vi.fn(() => Promise.resolve()),
     setMermaidPreviewOpen: vi.fn(),
     restartServer: vi.fn(() => Promise.resolve()),
     checkServerRestart: vi.fn(() => Promise.resolve()),
@@ -539,6 +540,7 @@ const DISPATCH_EXPECTATIONS = {
   'webview/reload': [{ callback: 'reloadWebview', args: [] }],
   'vscode/open-folder': [{ callback: 'openFolder', args: [] }],
   'vscode/show-output': [{ callback: 'showOutput', args: [] }],
+  'schedules/open': [{ callback: 'openSchedules', args: [] }],
   'chat/new-editor': [{ callback: 'openNewEditor', args: [] }],
   'chat/new-window': [{ callback: 'openNewWindow', args: [] }],
   'window-chat-theme/set-reversed': [], // Consumed by the owning WebviewSession.

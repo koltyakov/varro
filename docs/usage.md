@@ -1134,6 +1134,7 @@ Recorded steps have limits:
 - `Varro: Next Session`
 - `Varro: Go Back in Session History` or `Varro: Go Forward in Session History`, or `Alt+Left` / `Alt+Right` (`Ctrl+-` / `Ctrl+Shift+-` on macOS) while the sidebar chat has focus
 - `Varro: Restart Server`
+- `Varro: Show OpenCode Schedules` opens the **OpenCode Schedules** tab listing OpenCode v2 automations (timers, cron schedules, and MCP event watches) with their next and last runs and last output. You can pause or resume a schedule, run an active timer schedule now (OpenCode 2.4.5 or newer), and delete a paused or completed schedule after confirming. Pause an active schedule before deleting it. **Current project** limits the list to the chat's folder; turn it off to see schedules from every folder on the server. The composer shows a calendar count when the selected folder has unfinished schedules; select it to open the tab with **Current project** on. The command is hidden with OpenCode v1 or a server without automations
 - `Varro: About`
 - `Varro: Open GitHub`
 - `Varro: Show Output`

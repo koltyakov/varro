@@ -35,6 +35,7 @@ import type {
 } from './app-state-types';
 import type {
   AutoApproveActivity,
+  SchedulesSummary,
   DesktopSessionPaneSide,
   EditorContext,
   InlineProblemAttachment,
@@ -178,6 +179,8 @@ export interface AppState {
   /** Root session ids open in editor tabs, including hidden tabs. */
   openEditorSessionIds: string[];
   siblingWorkspaceAlerts: SiblingWorkspaceAlert[];
+  /** Unfinished OpenCode V2 schedules in this view's folder; null hides the composer count. */
+  schedulesSummary: SchedulesSummary | null;
   currentDocumentEnabledBySession: Record<string, boolean>;
   sessionStatus: Record<string, SessionStatus>;
   /** Process lifetime is independent of optimistic chat-turn status. Zero is authoritative cleanup. */
@@ -505,6 +508,7 @@ export function createAppState(): AppStateInstance {
     editorSessionIds: initialWebviewState.editorSessionIds ?? [],
     openEditorSessionIds: initialWebviewState.openEditorSessionIds ?? [],
     siblingWorkspaceAlerts: initialWebviewState.siblingWorkspaceAlerts ?? [],
+    schedulesSummary: null,
     currentDocumentEnabledBySession: {},
     sessionStatus: {},
     sessionBackgroundServices: {},

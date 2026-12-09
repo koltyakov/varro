@@ -3266,6 +3266,34 @@ describe('ChatInput', () => {
     ).toEqual(['Docs']);
   });
 
+  it('shows the folder schedule count and opens the Schedules tab', () => {
+    const send = vi.fn<(message: WebviewMessage) => void>();
+    fixture<{ __sendToExtension?: (message: WebviewMessage) => void }>(window).__sendToExtension =
+      send;
+    renderChatInput();
+
+    expect(container?.querySelector('.toolbar-schedules-count')).toBeNull();
+
+    setStateAndFlush('schedulesSummary', { count: 3, running: 1 });
+
+    const count = container?.querySelector<HTMLButtonElement>('.toolbar-schedules-count');
+    // The calendar icon replaces a text label; the accessible name carries the meaning.
+    expect(count?.querySelector('.toolbar-schedules-count-icon')).not.toBeNull();
+    expect(count?.textContent).toBe('3');
+    expect(count?.querySelector('.toolbar-schedules-count-value')?.textContent).toBe('3');
+    expect(count?.classList.contains('is-running')).toBe(true);
+    expect(count?.getAttribute('aria-label')).toBe(
+      '3 schedules in this folder, 1 running. Open Schedules'
+    );
+
+    count?.click();
+    flushSolid();
+    expect(send).toHaveBeenCalledWith({ type: 'schedules/open' });
+
+    setStateAndFlush('schedulesSummary', null);
+    expect(container?.querySelector('.toolbar-schedules-count')).toBeNull();
+  });
+
   it('shows weekly quota warnings above the composer and gives hard-limit notices priority', () => {
     setupModelState();
     setStateAndFlush('activeSessionId', 'session-1');

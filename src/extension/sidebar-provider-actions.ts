@@ -305,6 +305,12 @@ export function createSidebarProviderActions(
       );
     },
     showOutput: () => logger.show(),
+    openSchedules: async () => {
+      // The chat's folder becomes the tab's Current project.
+      await vscode.commands.executeCommand('varro.schedules.open', {
+        directory: deps.getWorkspaceDirectory(),
+      });
+    },
     restartServer: async (force) => {
       await vscode.commands.executeCommand(
         'varro.server.restart',

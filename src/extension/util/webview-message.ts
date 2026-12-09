@@ -161,6 +161,7 @@ export const WEBVIEW_MESSAGE_TYPES = {
   'vscode/open-folder': true,
   'vscode/open-settings': true,
   'vscode/show-output': true,
+  'schedules/open': true,
   'vscode/mermaid-preview': true,
   'files/drop': true,
   'files/drop-content': true,
@@ -232,6 +233,7 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
     case 'files/pick':
     case 'webview/reload':
     case 'vscode/show-output':
+    case 'schedules/open':
     case 'chat/new-editor':
     case 'chat/new-window':
     case 'promptCache/sync':

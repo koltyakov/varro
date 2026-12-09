@@ -215,6 +215,7 @@ export function createMountBridgeOperations(deps: {
         },
         setSiblingWorkspaceAlerts: (alerts) =>
           appStore.setState(storePath('siblingWorkspaceAlerts', alerts)),
+        setSchedulesSummary: (summary) => appStore.setState(storePath('schedulesSummary', summary)),
       },
       msg
     );
@@ -295,6 +296,9 @@ export function handleExtensionMessageWithDependencies(
       alerts: Extract<ExtensionMessage, { type: 'sibling-workspace-alerts/update' }>['payload']
     ): void;
     setPermissionAutomation?(owner: boolean, lease: number): void;
+    setSchedulesSummary?(
+      summary: Extract<ExtensionMessage, { type: 'schedules/summary' }>['payload']
+    ): void;
     permissionModesSynced?(): void;
     revealPermission?(permissionId: string): void;
     queueInterruptedSessionRecovery?(claimId: number, sessionIds: string[]): void;
@@ -520,6 +524,9 @@ export function handleExtensionMessageWithDependencies(
       break;
     case 'sibling-workspace-alerts/update':
       deps.setSiblingWorkspaceAlerts?.(msg.payload);
+      break;
+    case 'schedules/summary':
+      deps.setSchedulesSummary?.(msg.payload);
       break;
     case 'permission-automation/update':
       deps.setPermissionAutomation?.(msg.payload.owner, msg.payload.lease);

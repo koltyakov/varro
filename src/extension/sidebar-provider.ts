@@ -141,6 +141,8 @@ import { TodoSessionManager } from './todo-session-manager';
 import { QueuedMessageStore } from './queued-message-store';
 import { PromptCacheLearner } from './prompt-cache-learning';
 import { PromptCacheObserver } from './prompt-cache-observer';
+import { SchedulesPanel } from './schedules-panel';
+import { SchedulesService } from './schedules-service';
 import { WalkthroughService } from './walkthrough-service';
 import { RalphHost } from './ralph-host';
 import { InternalHelperCleanupCoordinator, RestProxy } from './rest-proxy';
@@ -209,6 +211,7 @@ interface WebviewEndpoint {
   route: WebviewRoute;
   workspacePath: string | null;
   siblingAlertsKey: string;
+  schedulesKey: string;
   ready: boolean;
   focused: boolean;
   selectedProviderID?: string;
@@ -292,6 +295,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly sessionTitleFallback: SessionTitleFallback;
   private readonly ralphHost: RalphHost;
   private readonly promptCacheObserver: PromptCacheObserver;
+  private readonly schedules: SchedulesService;
+  private readonly schedulesPanel: SchedulesPanel;
+  private schedulesUnsupportedContext: boolean | undefined;
   // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Raw server events are parsed by parseServerEvent.
   private readonly promptCacheEvents: (event: unknown) => void;
   private readonly messageRouter: MessageRouter;
@@ -802,6 +808,25 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       ) {
         this.postConfigState();
       }
+    });
+
+    this.schedules = new SchedulesService(server, { isChatVisible: () => this.isAnyChatVisible() });
+    this.schedulesPanel = new SchedulesPanel({
+      extensionUri: this.extensionUri,
+      service: this.schedules,
+      workspaceFolders: () => this.contextProvider.context.workspaceFolders ?? [],
+      openSession: (sessionId, directory) => this.openSession(sessionId, directory),
+    });
+    this.schedules.onDidChange((snapshot) => {
+      this.postScheduleSummaries();
+      // Hide the command on V1 and on servers without automations.
+      if (snapshot.unsupported === this.schedulesUnsupportedContext) return;
+      this.schedulesUnsupportedContext = snapshot.unsupported;
+      void vscode.commands.executeCommand(
+        'setContext',
+        'varro:schedulesUnsupported',
+        snapshot.unsupported
+      );
     });
 
     this.serverEventBridge.attach();
@@ -1561,6 +1586,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       route: webviewContext.initialRoute,
       workspacePath: initialWorkspacePath,
       siblingAlertsKey: '',
+      schedulesKey: '',
       ready: false,
       focused: false,
     };
@@ -2463,6 +2489,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     }
     this.reconcilePermissionAutomationOwners(true);
     this.reconcileQueuedMessageOwners();
+    this.postScheduleSummaries();
   }
 
   private postToEndpoints(msg: ExtensionMessage) {
@@ -2846,6 +2873,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     if (endpoint.ready === ready) return;
     endpoint.ready = ready;
     if (!ready) endpoint.siblingAlertsKey = '';
+    if (!ready) endpoint.schedulesKey = '';
     if (!ready) {
       for (const [sessionId, viewId] of this.deferredInterruptedRecoveryOwners) {
         if (viewId === endpoint.viewId) this.deferredInterruptedRecoveryOwners.delete(sessionId);
@@ -2855,6 +2883,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     if (!this.disposing) this.reconcileQueuedMessageOwners();
     this.reconcilePermissionAutomationOwners();
     this.postSiblingWorkspaceAlerts();
+    this.postScheduleSummaries();
+    if (ready && !this.disposing) this.schedules.wake();
   }
 
   private reconcilePermissionAutomationOwners(resendActionable = false) {
@@ -3647,6 +3677,45 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     }
   }
 
+  /** Posts each ready view the count of unfinished schedules in its workspace folder. */
+  private postScheduleSummaries() {
+    const folders = (this.contextProvider.context.workspaceFolders ?? []).map(
+      (folder) => folder.path
+    );
+    for (const endpoint of this.endpoints) {
+      if (!endpoint.ready) continue;
+      const payload = this.schedules.summaryFor(
+        endpoint.workspacePath ? [endpoint.workspacePath] : folders
+      );
+      const key = JSON.stringify(payload);
+      if (key === endpoint.schedulesKey) continue;
+      endpoint.schedulesKey = key;
+      endpoint.bridge.post({ type: 'schedules/summary', payload });
+    }
+  }
+
+  /**
+   * Opens the Schedules editor tab for OpenCode V2 automations. A chat's count passes its folder,
+   * which turns the Current project filter on; the command uses the selected workspace folder.
+   */
+  async openSchedules(directory?: string) {
+    if (this.disposing) return;
+    if (this.server.status.state === 'running' && this.server.apiVersion !== 2) {
+      await vscode.window.showInformationMessage(
+        'Schedules need an OpenCode V2 server. This window is connected to OpenCode V1.'
+      );
+      return;
+    }
+    const projectPath =
+      directory ??
+      this.contextProvider.context.workspacePath ??
+      this.contextProvider.context.workspaceFolders?.[0]?.path;
+    this.schedulesPanel.open({
+      projectPath: projectPath || undefined,
+      focusProject: directory !== undefined,
+    });
+  }
+
   private isAnyChatVisible() {
     return [...this.endpoints].some((endpoint) => endpoint.bridge.isVisible());
   }
@@ -3824,6 +3893,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 
   async dispose() {
     this.dictationIntegration.dispose();
+    this.schedulesPanel.dispose();
+    this.schedules.dispose();
     await this.commitMessageService.cancel();
     this.macOSTray?.dispose();
     this.notificationUriHandler.dispose();
@@ -4127,6 +4198,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     endpoint.contextFilesState.clearContextFiles();
     endpoint.contextFilesState.setTerminalSelection(null);
     endpoint.workspacePath = workspacePath;
+    this.postScheduleSummaries();
   }
 
   private async storePdf(

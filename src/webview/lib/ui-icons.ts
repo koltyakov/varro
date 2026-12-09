@@ -10,6 +10,7 @@ import brainWarningIcon from 'iconoir/icons/brain-warning.svg';
 import cableTagIcon from 'iconoir/icons/cable-tag.svg';
 import calendarIcon from 'iconoir/icons/calendar.svg';
 import calendarCheckIcon from 'iconoir/icons/calendar-check.svg';
+import calendarRotateIcon from 'iconoir/icons/calendar-rotate.svg';
 import cardShieldIcon from 'iconoir/icons/card-shield.svg';
 import chatBubbleQuestionIcon from 'iconoir/icons/chat-bubble-question.svg';
 import checkIcon from 'iconoir/icons/check.svg';
@@ -115,6 +116,7 @@ export {
   cableTagIcon,
   calendarIcon,
   calendarCheckIcon,
+  calendarRotateIcon,
   cardShieldIcon,
   chatBubbleQuestionIcon,
   checkCircleIcon,

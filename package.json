@@ -1,7 +1,7 @@
 {
   "name": "varro",
   "displayName": "Varro: OpenCode Workbench",
-  "version": "0.39.6",
+  "version": "0.39.7",
   "description": "OpenCode agent workbench with project-aware chat, parallel sessions, plan and change review, model and permission controls, commit messages, and usage insights.",
   "categories": [
     "AI",
@@ -128,7 +128,7 @@
       "cross-spawn": "7.1.2"
     },
     "@vscode/vsce": {
-      "minimatch": "11.0.11"
+      "minimatch": "11.0.12"
     },
     "mermaid": {
       "katex": "0.19.1"
@@ -274,6 +274,11 @@
       {
         "command": "varro.server.restart",
         "title": "Varro: Restart Server"
+      },
+      {
+        "command": "varro.schedules.open",
+        "title": "Varro: Show OpenCode Schedules",
+        "shortTitle": "OpenCode Schedules"
       },
       {
         "command": "varro.about",
@@ -497,6 +502,10 @@
         {
           "command": "varro.chat.showFileDiffs",
           "when": "!varro:showFileDiffs"
+        },
+        {
+          "command": "varro.schedules.open",
+          "when": "!varro:schedulesUnsupported"
         },
         {
           "command": "varro.chat.hideFileDiffs",

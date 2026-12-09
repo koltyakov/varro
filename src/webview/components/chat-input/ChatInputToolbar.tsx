@@ -8,13 +8,19 @@ import type {
   AutoApproveActivity,
   PermissionMode,
   ProviderLimitStatus,
+  SchedulesSummary,
   WorkspaceFolderContext,
 } from '../../../shared/protocol';
 import { postMessage } from '../../lib/bridge';
 import { isProviderLimitStale } from '../../lib/format';
 import { formatTurnDuration } from '../../lib/time-format';
 import { useSecondClock } from '../../lib/clock';
-import { dollarIcon, runningIcon, warningTriangleIcon } from '../../lib/ui-icons';
+import {
+  calendarRotateIcon,
+  dollarIcon,
+  runningIcon,
+  warningTriangleIcon,
+} from '../../lib/ui-icons';
 import { formatTurnCost } from '../../lib/message-metrics';
 import { Tooltip } from '../Tooltip';
 import { UiIcon } from '../UiIcon';
@@ -263,6 +269,8 @@ type ChatInputMetaToolbarProps = ToolbarSharedProps & {
   enabledMcpCount: number;
   availableMcpCount: number;
   activeLspNames: string[];
+  /** Unfinished OpenCode V2 schedules in this folder; null hides the count. */
+  schedulesSummary: SchedulesSummary | null;
   activeTurnStartedAt: number | null;
   activeTurnLastActivityAt: number | null;
   showLspPicker: boolean;
@@ -398,6 +406,7 @@ export function ChatInputMetaToolbar(props: ChatInputMetaToolbarProps) {
     props.allowRepositoryLink &&
     !props.showMcpControl &&
     props.activeLspNames.length === 0 &&
+    !props.schedulesSummary &&
     props.activeTurnStartedAt === null &&
     !hasContextControl() &&
     props.providerLimitBadges.length === 0;
@@ -408,6 +417,7 @@ export function ChatInputMetaToolbar(props: ChatInputMetaToolbarProps) {
     props.showMcpPicker ||
     props.activeLspNames.length > 0 ||
     props.showLspPicker ||
+    !!props.schedulesSummary ||
     props.activeTurnStartedAt !== null ||
     hasContextControl() ||
     props.providerLimitBadges.length > 0 ||
@@ -467,6 +477,10 @@ export function ChatInputMetaToolbar(props: ChatInputMetaToolbarProps) {
         <div class="toolbar-meta-right">
           <Show when={showRepositoryLink()}>
             <VarroRepositoryLink />
+          </Show>
+
+          <Show when={props.schedulesSummary}>
+            {(summary) => <SchedulesCount summary={summary()} />}
           </Show>
 
           <Show when={props.activeLspNames.length > 0 || props.showLspPicker}>
@@ -621,6 +635,32 @@ export function ChatInputMetaToolbar(props: ChatInputMetaToolbarProps) {
         </div>
       </div>
     </Show>
+  );
+}
+
+function SchedulesCount(props: { summary: SchedulesSummary }) {
+  const label = () => {
+    const { count, running } = props.summary;
+    const scheduled = `${count} schedule${count === 1 ? '' : 's'} in this folder`;
+    return `${scheduled}${running > 0 ? `, ${running} running` : ''}. Open Schedules`;
+  };
+  return (
+    <Tooltip content={label()}>
+      <button
+        type="button"
+        class={['toolbar-schedules-count', { 'is-running': props.summary.running > 0 }]}
+        aria-label={label()}
+        onClick={() => postMessage({ type: 'schedules/open' })}
+      >
+        <UiIcon
+          class="toolbar-schedules-count-icon"
+          source={calendarRotateIcon}
+          width={12}
+          height={12}
+        />
+        <span class="toolbar-schedules-count-value">{props.summary.count}</span>
+      </button>
+    </Tooltip>
   );
 }
 

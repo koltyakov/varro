@@ -1,0 +1,478 @@
+/* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type -- These tests build raw OpenCode payload fixtures and deliver untyped webview messages. */
+import { runInNewContext } from 'node:vm';
+import { describe, expect, it, vi } from 'vitest';
+import { parseSchedules, type ScheduleInfo, type SchedulesSnapshot } from './schedules-service';
+import {
+  buildSchedulesViewState,
+  describeCron,
+  describeTrigger,
+  renderSchedulesHtml,
+  type SchedulesViewState,
+} from './schedules-view';
+
+function schedule(overrides: Record<string, unknown> = {}): ScheduleInfo {
+  const [parsed] =
+    parseSchedules([
+      {
+        id: 'aut_1',
+        name: 'Morning summary',
+        directory: '/repo/packages/app',
+        sessionID: 'ses_creator',
+        trigger: { type: 'cron', cron: '0 9 * * 1-5' },
+        tz: 'UTC',
+        action: { type: 'prompt', prompt: 'Summarize issues', to: { session: 'ses_target' } },
+        status: 'active',
+        nextDueAt: Date.now() + 3_600_000,
+        runCount: 3,
+        lastRunAt: Date.now() - 60_000,
+        lastOutcome: 'fired',
+        lastOutput: 'All quiet',
+        time: { created: 1, updated: 2 },
+        ...overrides,
+      },
+    ]) ?? [];
+  if (!parsed) throw new Error('Invalid schedule fixture');
+  return parsed;
+}
+
+function snapshot(schedules: ScheduleInfo[], patch: Partial<SchedulesSnapshot> = {}) {
+  return {
+    availability: 'available',
+    unsupported: false,
+    schedules,
+    runNow: true,
+    loading: false,
+    ...patch,
+  } satisfies SchedulesSnapshot;
+}
+
+describe('describeCron', () => {
+  it.each([
+    ['0 9 * * *', 'Every day at 9:00 AM'],
+    ['30 9 * * 1-5', 'Weekdays at 9:30 AM'],
+    ['0 10 * * 0,6', 'Weekends at 10:00 AM'],
+    ['0 18 * * 1,3', 'Every Monday and Wednesday at 6:00 PM'],
+    ['0 9 * * 7', 'Every Sunday at 9:00 AM'],
+    ['5 * * * *', 'Every hour at :05'],
+    ['0 */6 * * *', 'Every 6 hours at :00'],
+    ['*/15 * * * *', 'Every 15 minutes'],
+    ['* * * * *', 'Every minute'],
+  ])('describes %s', (cron, label) => {
+    expect(describeCron(cron, 'en-US')).toBe(label);
+  });
+
+  it.each(['0 9 1 * *', '0 9-17 * * *', '0,15,30 * * * *', '@daily', '61 * * * *', '0 9 * * MON'])(
+    'keeps %s as cron text',
+    (cron) => {
+      expect(describeCron(cron, 'en-US')).toBeUndefined();
+    }
+  );
+});
+
+describe('describeTrigger', () => {
+  it('describes intervals, events, and one-off times', () => {
+    expect(describeTrigger(schedule({ trigger: { type: 'every', every: '1 hour' } }))).toBe(
+      'Every hour'
+    );
+    expect(describeTrigger(schedule({ trigger: { type: 'every', every: '30 minutes' } }))).toBe(
+      'Every 30 minutes'
+    );
+    expect(
+      describeTrigger(schedule({ trigger: { type: 'event', server: 'github', event: 'push' } }))
+    ).toBe('push from github');
+    // A wall-clock time without an offset is shown as written.
+    expect(
+      describeTrigger(
+        schedule({ trigger: { type: 'at', at: '2026-12-09T09:00' }, nextDueAt: undefined }),
+        'en-US'
+      )
+    ).toBe('Once, Dec 9, 2026, 9:00 AM');
+  });
+
+  it('falls back to the cron text and tolerates unknown time zones', () => {
+    expect(describeTrigger(schedule({ trigger: { type: 'cron', cron: '0 9 1 * *' } }))).toBe(
+      '0 9 1 * *'
+    );
+    expect(() =>
+      describeTrigger(
+        schedule({ trigger: { type: 'at', at: '2026-12-09T09:00:00Z' }, tz: 'Mars/Base' })
+      )
+    ).not.toThrow();
+  });
+});
+
+describe('buildSchedulesViewState', () => {
+  it('orders running and active schedules first and offers only valid controls', () => {
+    const state = buildSchedulesViewState(
+      snapshot([
+        schedule({ id: 'done', status: 'done', lastOutcome: 'expired' }),
+        schedule({ id: 'paused', status: 'paused', lastOutcome: 'failed' }),
+        schedule({ id: 'later', nextDueAt: Date.now() + 7_200_000 }),
+        schedule({ id: 'soon', nextDueAt: Date.now() + 60_000 }),
+        schedule({
+          id: 'event',
+          trigger: { type: 'event', server: 'github', event: 'push' },
+          nextDueAt: undefined,
+        }),
+        schedule({ id: 'running', running: true }),
+      ]),
+      [{ name: 'repo', path: '/repo' }],
+      'en-US'
+    );
+
+    expect(state.rows.map((row) => row.id)).toEqual([
+      'running',
+      'soon',
+      'later',
+      'event',
+      'paused',
+      'done',
+    ]);
+    const byId = new Map(state.rows.map((row) => [row.id, row]));
+    expect(byId.get('soon')).toMatchObject({
+      location: 'repo/packages/app',
+      trigger: 'Weekdays at 9:00 AM',
+      triggerDetail: '0 9 * * 1-5',
+      canPause: true,
+      canResume: false,
+      canRunNow: true,
+      targetSessionID: 'ses_target',
+      creatorSessionID: 'ses_creator',
+    });
+    expect(byId.get('soon')?.canDelete).toBe(false);
+    expect(byId.get('running')).toMatchObject({
+      statusLabel: 'Running',
+      canRunNow: false,
+      canDelete: false,
+    });
+    expect(byId.get('event')?.canRunNow).toBe(false);
+    expect(byId.get('paused')).toMatchObject({
+      statusLabel: 'Paused after a failure',
+      canPause: false,
+      canResume: true,
+      canRunNow: false,
+      canDelete: true,
+      nextDueAt: undefined,
+    });
+    expect(byId.get('done')).toMatchObject({
+      statusLabel: 'Expired',
+      canPause: false,
+      canResume: false,
+      canDelete: true,
+    });
+  });
+
+  it('marks rows inside the current project folder', () => {
+    const state = buildSchedulesViewState(
+      snapshot([
+        schedule({ id: 'here' }),
+        schedule({ id: 'root', directory: '/repo' }),
+        schedule({ id: 'other', directory: '/other' }),
+      ]),
+      [{ name: 'repo', path: '/repo' }],
+      'en-US',
+      '/repo/packages/app'
+    );
+    expect(state.project).toEqual({ name: 'repo/packages/app', path: '/repo/packages/app' });
+    expect(state.rows.map((row) => [row.id, row.inProject])).toEqual([
+      ['here', true],
+      ['root', false],
+      ['other', false],
+    ]);
+    expect(buildSchedulesViewState(snapshot([schedule()]), []).project).toBeUndefined();
+  });
+
+  it('hides Run now when the server lacks the route', () => {
+    const state = buildSchedulesViewState(snapshot([schedule()], { runNow: false }), []);
+    expect(state.rows[0]).toMatchObject({ canRunNow: false, location: '/repo/packages/app' });
+  });
+});
+
+function openPage() {
+  const page = document.implementation.createHTMLDocument();
+  page.documentElement.innerHTML = renderSchedulesHtml('vscode-webview-resource:');
+  const events = new window.EventTarget();
+  const postMessage = vi.fn();
+  const setState = vi.fn();
+  // The page reads time only through this clock, so spinner timing is deterministic.
+  let clock = Date.now();
+  const timers = new Map<number, { callback: () => void; at: number }>();
+  let nextTimer = 1;
+  // Execute only the script generated by the Schedules renderer with isolated page APIs.
+  runInNewContext(page.querySelector('script')!.textContent!, {
+    document: page,
+    window: events,
+    acquireVsCodeApi: () => ({ postMessage, getState: () => undefined, setState }),
+    setInterval: vi.fn(),
+    setTimeout: (callback: () => void, delay: number) => {
+      timers.set(nextTimer, { callback, at: clock + delay });
+      return nextTimer++;
+    },
+    clearTimeout: (id: number) => timers.delete(id),
+    Intl,
+    Date: Object.assign(
+      function FakeDate(...args: ConstructorParameters<typeof Date>) {
+        return new Date(...args);
+      },
+      { now: () => clock }
+    ),
+    Math,
+    Map,
+    Set,
+    Array,
+    String,
+  });
+  const receive = (data: unknown) => {
+    const event = new window.Event('message');
+    Object.defineProperty(event, 'data', { value: data });
+    events.dispatchEvent(event);
+  };
+  const advance = (ms: number) => {
+    clock += ms;
+    for (const [id, timer] of timers) {
+      if (timer.at > clock) continue;
+      timers.delete(id);
+      timer.callback();
+    }
+  };
+  return {
+    page,
+    postMessage,
+    receive,
+    advance,
+    show: (state: SchedulesViewState) => receive({ type: 'state', state }),
+  };
+}
+
+describe('Schedules page', () => {
+  it('asks for state when it loads', () => {
+    const view = openPage();
+    expect(view.page.querySelector('h1')?.textContent).toBe('Schedules');
+    expect(view.postMessage).toHaveBeenCalledExactlyOnceWith({ action: 'ready' });
+    expect(view.page.querySelector('#content')?.textContent).toContain('Loading schedules');
+  });
+
+  it('shows schedules as text and sends pause and run requests', () => {
+    const view = openPage();
+    const name = '<img src=x onerror=alert(1)>';
+    view.show(
+      buildSchedulesViewState(snapshot([schedule({ name })]), [{ name: 'repo', path: '/repo' }])
+    );
+
+    const item = view.page.querySelector('.schedule')!;
+    expect(item.querySelector('.title span')?.textContent).toBe(name);
+    expect(item.querySelector('img')).toBeNull();
+    expect(item.textContent).toContain('Weekdays at 9:00 AM');
+    expect(item.textContent).toContain('repo/packages/app');
+    expect(view.page.querySelector('#summary')?.textContent).toBe('1 active · 0 paused');
+
+    const buttons = [...item.querySelectorAll<HTMLButtonElement>('.actions button')];
+    // Active schedules must be paused before they can be deleted.
+    expect(buttons.map((button) => button.textContent)).toEqual(['Pause', 'Run now']);
+    buttons[1]!.click();
+    expect(view.postMessage).toHaveBeenLastCalledWith({
+      action: 'control',
+      id: 'aut_1',
+      control: 'run',
+    });
+    // Controls stay disabled until the extension answers.
+    expect(
+      [...view.page.querySelectorAll<HTMLButtonElement>('.actions button')].every(
+        (button) => button.disabled
+      )
+    ).toBe(true);
+
+    view.receive({ type: 'control-result', id: 'aut_1', error: 'Run now needs OpenCode 2.4.5' });
+    expect(view.page.querySelector('.row-error')?.textContent).toBe('Run now needs OpenCode 2.4.5');
+    expect(view.page.querySelector<HTMLButtonElement>('.actions button')?.disabled).toBe(false);
+  });
+
+  it('expands details with the action, last output, and session links', () => {
+    const view = openPage();
+    view.show(buildSchedulesViewState(snapshot([schedule()]), []));
+
+    view.page.querySelector<HTMLButtonElement>('.expand')!.click();
+
+    const details = view.page.querySelector('.details')!;
+    expect(view.page.querySelector('.expand')?.getAttribute('aria-expanded')).toBe('true');
+    expect(details.textContent).toContain('Summarize issues');
+    expect(details.querySelector('.last-output')?.textContent).toBe('All quiet');
+    const links = [...details.querySelectorAll<HTMLButtonElement>('button.link')];
+    expect(links).toHaveLength(2);
+    links[0]!.click();
+    expect(view.postMessage).toHaveBeenLastCalledWith({
+      action: 'openSession',
+      sessionId: 'ses_target',
+      directory: '/repo/packages/app',
+    });
+  });
+
+  it('hides completed schedules until asked and offers Resume for paused ones', () => {
+    const view = openPage();
+    view.show(
+      buildSchedulesViewState(
+        snapshot([
+          schedule({ id: 'paused', status: 'paused' }),
+          schedule({ id: 'done', status: 'done' }),
+        ]),
+        []
+      )
+    );
+
+    expect(view.page.querySelectorAll('.schedule')).toHaveLength(1);
+    expect(
+      [...view.page.querySelectorAll('.actions button')].map((button) => button.textContent)
+    ).toEqual(['Resume', 'Delete']);
+
+    const toggle = view.page.querySelector<HTMLInputElement>('#show-done')!;
+    toggle.checked = true;
+    toggle.dispatchEvent(new window.Event('change'));
+    expect(view.page.querySelectorAll('.schedule')).toHaveLength(2);
+  });
+
+  it('shows why schedules are unavailable instead of a list', () => {
+    const view = openPage();
+    view.show({
+      availability: 'unavailable',
+      reason: 'Schedules need an OpenCode V2 server.',
+      loading: false,
+      rows: [],
+    });
+
+    const notice = view.page.querySelector<HTMLElement>('#notice')!;
+    expect(notice.hidden).toBe(false);
+    expect(notice.textContent).toBe('Schedules need an OpenCode V2 server.');
+    expect(view.page.querySelector('.schedule')).toBeNull();
+  });
+
+  it('keeps rows visible beside a refresh error', () => {
+    const view = openPage();
+    view.show({
+      ...buildSchedulesViewState(snapshot([schedule()]), []),
+      error: '500 Internal error',
+    });
+
+    expect(view.page.querySelector('#notice')?.className).toBe('notice error');
+    expect(view.page.querySelectorAll('.schedule')).toHaveLength(1);
+  });
+
+  it('asks the extension to delete, including completed schedules', () => {
+    const view = openPage();
+    view.show(buildSchedulesViewState(snapshot([schedule({ status: 'done' })]), []));
+    const toggle = view.page.querySelector<HTMLInputElement>('#show-done')!;
+    toggle.checked = true;
+    toggle.dispatchEvent(new window.Event('change'));
+
+    const remove = view.page.querySelector<HTMLButtonElement>('button.danger')!;
+    expect(remove.getAttribute('aria-label')).toBe('Delete Morning summary');
+    remove.click();
+
+    expect(view.postMessage).toHaveBeenLastCalledWith({ action: 'delete', id: 'aut_1' });
+    expect(view.page.querySelector<HTMLButtonElement>('button.danger')?.disabled).toBe(true);
+    // A cancelled confirmation answers without an error and re-enables the row.
+    view.receive({ type: 'control-result', id: 'aut_1' });
+    expect(view.page.querySelector<HTMLButtonElement>('button.danger')?.disabled).toBe(false);
+    expect(view.page.querySelector('.row-error')).toBeNull();
+  });
+
+  it('filters to the current project until turned off, and turns it back on when asked', () => {
+    const view = openPage();
+    const toggle = view.page.querySelector<HTMLLabelElement>('#project-toggle')!;
+    const input = view.page.querySelector<HTMLInputElement>('#current-project')!;
+    view.show(buildSchedulesViewState(snapshot([schedule()]), []));
+    expect(toggle.hidden).toBe(true);
+
+    view.show(
+      buildSchedulesViewState(
+        snapshot([
+          schedule({ id: 'here', name: 'Here', directory: '/repo' }),
+          schedule({ id: 'away', name: 'Away', directory: '/other', status: 'paused' }),
+        ]),
+        [{ name: 'repo', path: '/repo' }],
+        'en-US',
+        '/repo'
+      )
+    );
+    const names = () =>
+      [...view.page.querySelectorAll('.title span:first-child')].map((node) => node.textContent);
+    expect(toggle.hidden).toBe(false);
+    expect(toggle.title).toBe('/repo');
+    expect(input.checked).toBe(true);
+    expect(names()).toEqual(['Here']);
+    expect(view.page.querySelector('#summary')?.textContent).toBe('1 active · 0 paused');
+
+    input.checked = false;
+    input.dispatchEvent(new window.Event('change'));
+    expect(names()).toEqual(['Here', 'Away']);
+    expect(view.page.querySelector('#summary')?.textContent).toBe('1 active · 1 paused');
+
+    view.receive({ type: 'focus-project' });
+    expect(input.checked).toBe(true);
+    expect(names()).toEqual(['Here']);
+  });
+
+  it('explains an empty current project when other folders have schedules', () => {
+    const view = openPage();
+    view.show(
+      buildSchedulesViewState(
+        snapshot([schedule({ directory: '/other' })]),
+        [{ name: 'repo', path: '/repo' }],
+        'en-US',
+        '/repo'
+      )
+    );
+    expect(view.page.querySelector('.empty')?.textContent).toBe(
+      'No schedules in repo. Turn off Current project to see other folders.'
+    );
+  });
+
+  it('spins Refresh until the refreshed list arrives, for at least a moment', () => {
+    const view = openPage();
+    const loaded = buildSchedulesViewState(snapshot([schedule()]), []);
+    view.show(loaded);
+    const refresh = view.page.querySelector<HTMLButtonElement>('#refresh')!;
+
+    refresh.click();
+    expect(refresh.classList.contains('spinning')).toBe(true);
+    expect(refresh.getAttribute('aria-busy')).toBe('true');
+    refresh.click();
+    expect(
+      view.postMessage.mock.calls.filter(([message]) => message.action === 'refresh')
+    ).toHaveLength(1);
+
+    view.show({ ...loaded, loading: true });
+    view.advance(100);
+    view.show(loaded);
+    // A quick answer keeps spinning until the minimum has passed.
+    view.advance(400);
+    expect(refresh.classList.contains('spinning')).toBe(true);
+    view.advance(100);
+    expect(refresh.classList.contains('spinning')).toBe(false);
+    expect(refresh.hasAttribute('aria-busy')).toBe(false);
+  });
+
+  it('stops spinning if no answer arrives', () => {
+    const view = openPage();
+    const refresh = view.page.querySelector<HTMLButtonElement>('#refresh')!;
+    refresh.click();
+    view.advance(14_999);
+    expect(refresh.classList.contains('spinning')).toBe(true);
+    view.advance(1);
+    expect(refresh.classList.contains('spinning')).toBe(false);
+  });
+
+  it('gives every row action the same minimum width', () => {
+    const html = renderSchedulesHtml('vscode-webview-resource:');
+    expect(html).toContain('.actions button { min-width: 80px; }');
+  });
+
+  it('sends Refresh to the extension from an icon button', () => {
+    const view = openPage();
+    const refresh = view.page.querySelector<HTMLButtonElement>('#refresh')!;
+    expect(refresh.getAttribute('aria-label')).toBe('Refresh');
+    expect(refresh.textContent?.trim()).toBe('');
+    expect(refresh.querySelector('svg')).not.toBeNull();
+    refresh.click();
+    expect(view.postMessage).toHaveBeenLastCalledWith({ action: 'refresh' });
+  });
+});

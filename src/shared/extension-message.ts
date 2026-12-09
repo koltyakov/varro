@@ -67,6 +67,7 @@ const KNOWN_TYPES = new Set<string>([
   'model-preferences/sync',
   'editor-tabs/state',
   'sibling-workspace-alerts/update',
+  'schedules/summary',
   'permission-automation/update',
   'permission/actionable',
   'recovery/interrupted-sessions',
@@ -753,6 +754,16 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
               openSessionIds: payload.openSessionIds,
             },
           }
+        : null;
+    }
+
+    case 'schedules/summary': {
+      if (record.payload === null) return { type, payload: null };
+      const payload = asRecord(record.payload);
+      const isCount = (count: unknown): count is number =>
+        isNumber(count) && Number.isSafeInteger(count) && count >= 0;
+      return payload && isCount(payload.count) && isCount(payload.running)
+        ? { type, payload: { count: payload.count, running: payload.running } }
         : null;
     }
 

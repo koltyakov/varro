@@ -7976,6 +7976,7 @@ export function ChatInput(props: { newSession?: boolean; onBeforeSend?: () => vo
           enabledMcpCount={enabledMcpCount()}
           availableMcpCount={availableMcpNames().length}
           activeLspNames={composerEditingMessage() ? [] : activeLspNames()}
+          schedulesSummary={composerEditingMessage() ? null : state.schedulesSummary}
           activeTurnStartedAt={composerEditingMessage() ? null : activeTurnStartedAt()}
           activeTurnLastActivityAt={loadingLastActivityAt()}
           showLspPicker={showLspPicker()}

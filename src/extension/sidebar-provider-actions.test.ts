@@ -630,6 +630,16 @@ describe('createSidebarProviderActions', () => {
     expect(mocks.vscode.commands.executeCommand).toHaveBeenCalledWith('varro.server.restart');
   });
 
+  it("opens Schedules scoped to the chat's folder", async () => {
+    const { actions } = createActionFixture();
+
+    await actions.openSchedules();
+
+    expect(mocks.vscode.commands.executeCommand).toHaveBeenCalledWith('varro.schedules.open', {
+      directory: '/repo',
+    });
+  });
+
   it('forwards host-backed actions to the injected dependencies', async () => {
     const {
       actions,

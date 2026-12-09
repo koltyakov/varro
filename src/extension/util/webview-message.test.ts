@@ -2145,6 +2145,7 @@ describe('parseWebviewMessage protocol coverage', () => {
     'webview/reload',
     'vscode/open-folder',
     'vscode/show-output',
+    'schedules/open',
     'chat/new-editor',
     'chat/new-window',
     'vscode/open-settings',
