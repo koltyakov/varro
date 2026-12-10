@@ -90,6 +90,18 @@ Updates stay within the installed CLI family. For an npm installation, use `npm 
 
 Supported v1 configuration remains accepted by v2. Native v2 configuration uses fields such as `agents`, `permissions`, and `mcp.servers`; v1 cannot read those native-v2-only shapes. Keep compatible configuration if switching between versions. Plugins require a v2 port. See the [upstream migration guide](https://opencode.ai/v2/docs/migrate-v1/).
 
+### Outdated OpenCode servers
+
+Varro runs its own OpenCode server. Terminal and desktop clients such as `opencode` start a separate background service that uses the same database. Updating the CLI replaces the executable on disk, but that service keeps running the old version until a newer client replaces it. Two server versions on one database can conflict.
+
+After its server starts, Varro checks the shared service registration in the background. It checks again every 30 minutes and whenever the registration changes. When the registered service is older than the installed OpenCode CLI, Varro shows one notification for that process across all windows:
+
+- **Stop Server** stops it, the same way a newer `opencode` client replaces an old service. Varro first checks that it is still the same process and refuses while it has active sessions, so no running work is interrupted. The next `opencode` launch starts the installed version.
+- **Show Details** opens `Varro: About`.
+- **Don't Show Again** turns off `varro.server.warnAboutOutdatedServices`.
+
+`Varro: About` always lists that service under **Other servers** in the database card. While it is outdated, About shows a notice with a **Stop server** action. Varro checks only the shared registration. It skips the check when it uses a custom database (`OPENCODE_DB`) or is attached to an external server. It never adopts or restarts that service.
+
 ### If restart does not switch to v2
 
 `Varro: Restart Server` may not be enough. An old OpenCode process can keep the port occupied, and Varro will not terminate a process it cannot identify as its own. This can also affect a leftover server from an earlier Varro run. On Windows, you may need to end the old `opencode.exe` process explicitly.
@@ -1232,6 +1244,7 @@ OpenCode CLI and Server:
 - `varro.server.autoUpdate` - automatically install updates within the installed CLI family in the background: v2 on Windows, macOS, and Linux; v1 on macOS and Linux. V1 stays on v1; v2 stays on v2. Native Windows v2 runs `update <latest-version>` through the resolved CLI and verifies the installed version without stopping the server first. Server restarts still wait for active work and require Varro ownership. Native Windows v1 uses an upgrade prompt instead because a running server can lock `opencode.exe`. Before opening a prompted Windows update command, Varro waits for active work and stops its managed server; stop a manually launched server yourself. Failed automatic updates show tailored recovery guidance. Defaults to `true`
 - `varro.server.autoStart` - auto-start `opencode serve` when Varro first needs it; defaults to `true`
 - `varro.server.autoRestart` - restart OpenCode if it stops unexpectedly; defaults to `true`. All open windows share up to three quick restarts. If OpenCode still does not stay up, Varro shows the exit code and its last error output, and keeps trying in the background at longer intervals. When off, Varro shows that message right away and waits for **Restart Server**; a window still reconnects if another window restarts the server. The choice applies to running windows, so a newly opened window can start the server again. Varro never launches a server while `varro.server.autoStart` is off
+- `varro.server.warnAboutOutdatedServices` - notify when an OpenCode service started by a terminal or desktop client is older than the installed CLI and shares Varro's database; defaults to `true`. `Varro: About` shows that service either way. See [Outdated OpenCode servers](#outdated-opencode-servers)
 - `varro.server.port` - leave empty to select and remember a local port automatically, or set an integer from 1 through 65535 for a fixed endpoint without fallback. An existing `"auto"` value still selects automatically. Reload the VS Code window after changing it
 
 ### Advanced and debug settings

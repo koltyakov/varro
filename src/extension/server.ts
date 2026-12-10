@@ -614,6 +614,11 @@ export class OpenCodeServer extends EventEmitter {
     return this.processManager.url;
   }
 
+  /** PID of the connected server, from its health response or Varro's launch record. */
+  get connectedProcessId(): number | null {
+    return this.transport.serverPid ?? this.processManager.managedProcessId;
+  }
+
   private get startAttemptId(): number {
     return this.lifecycle.startAttemptId;
   }
@@ -3682,7 +3687,8 @@ export class OpenCodeServer extends EventEmitter {
     }
   }
 
-  private async readInstalledCliVersion(): Promise<string | null> {
+  /** Cached local CLI version. Reading it does not grant lifecycle rights to any server. */
+  async readInstalledCliVersion(): Promise<string | null> {
     return this.processManager.readInstalledCliVersion();
   }
 

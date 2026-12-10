@@ -154,6 +154,13 @@ vi.mock('./server', () => ({
     disconnect = vi.fn(() => Promise.resolve());
     rescopeEventStream = vi.fn(() => Promise.resolve({ state: 'inactive', directory: undefined }));
     setBackgroundJudgeModelResolver = vi.fn();
+    readInstalledCliVersion = vi.fn(() => Promise.resolve(null));
+    on = vi.fn();
+    off = vi.fn();
+    status = { state: 'stopped' };
+    url = 'http://127.0.0.1:4096';
+    connectedProcessId = null;
+    isAttachOnly = false;
 
     constructor(...args: unknown[]) {
       latestServerInstance.current = {
@@ -795,7 +802,8 @@ describe('extension activation', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
-      expect.any(Function)
+      expect.any(Function),
+      expect.anything()
     );
     expect(registerCommandsMock.mock.calls[0]?.[1]).toMatchObject(
       latestSidebarProviderInstance.current!
@@ -832,7 +840,8 @@ describe('extension activation', () => {
         expect.anything(),
         expect.anything(),
         expect.anything(),
-        expect.any(Function)
+        expect.any(Function),
+        expect.anything()
       );
     }
   );
@@ -853,7 +862,8 @@ describe('extension activation', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
-      expect.any(Function)
+      expect.any(Function),
+      expect.anything()
     );
   });
 
@@ -1069,7 +1079,8 @@ describe('extension activation', () => {
         expect.anything(),
         expect.anything(),
         expect.anything(),
-        expect.any(Function)
+        expect.any(Function),
+        expect.anything()
       );
     }
   );
@@ -1734,6 +1745,7 @@ describe('extension manifest', () => {
         'varro.server.autoUpdate',
         'varro.server.autoStart',
         'varro.server.autoRestart',
+        'varro.server.warnAboutOutdatedServices',
         'varro.server.port',
       ],
       Debug: [

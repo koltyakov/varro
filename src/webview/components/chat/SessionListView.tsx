@@ -2663,7 +2663,13 @@ function SessionListItem(props: {
     const interactive = target.closest('button, a, input, textarea, select');
     if (interactive && !interactive.classList.contains('session-item-main')) return;
     const row = event.currentTarget;
-    if (row instanceof HTMLElement) row.setPointerCapture?.(event.pointerId);
+    if (row instanceof HTMLElement) {
+      try {
+        row.setPointerCapture?.(event.pointerId);
+      } catch {
+        // Capture is best-effort; the pointer may already be released or inactive.
+      }
+    }
     if (event.pointerType === 'mouse') {
       event.preventDefault();
       openedPointerId = event.pointerId;

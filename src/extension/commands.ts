@@ -23,6 +23,7 @@ import type { AboutViewData } from './about-view';
 import { AboutDatabase } from './about-database';
 import { DatabaseCompaction } from './database-compaction';
 import type { AboutDatabaseDetails } from './about-database';
+import type { OutdatedServiceMonitor, SharedServiceObservation } from './outdated-service-monitor';
 import { diagnosticTimeline } from './diagnostics';
 import { parseExtensionMessage } from '../shared/extension-message';
 import { toEditorDiagnostic } from './workspace-problems';
@@ -50,13 +51,25 @@ export function registerCommands(
   sidebar: SidebarProvider,
   contextProvider: ContextProvider,
   server: OpenCodeServer,
-  revealSidebar: () => PromiseLike<unknown>
+  revealSidebar: () => PromiseLike<unknown>,
+  outdatedServices?: OutdatedServiceMonitor
 ) {
   let aboutPanel: vscode.WebviewPanel | undefined;
   let aboutDiagnostics = '';
   let aboutDiagnosticsWithPaths = '';
   let aboutRefreshing = false;
   const aboutDatabase = new AboutDatabase(server);
+  const readSharedService = async (): Promise<SharedServiceObservation | null> => {
+    if (!outdatedServices) return null;
+    try {
+      return await outdatedServices.refresh();
+    } catch (error) {
+      logger.warn(
+        `Could not check the shared OpenCode service: ${error instanceof Error ? error.message : String(error)}`
+      );
+      return outdatedServices.snapshot();
+    }
+  };
   const databaseCompaction = new DatabaseCompaction(server);
   const refreshAboutDatabase = () => {
     void aboutDatabase
@@ -352,13 +365,17 @@ export function registerCommands(
                 aboutRefreshing = true;
                 try {
                   refreshAboutDatabase();
-                  const updatedInfo = await server.readServerInfo();
+                  const [updatedInfo, updatedServices] = await Promise.all([
+                    server.readServerInfo(),
+                    readSharedService(),
+                  ]);
                   const updatedDatabase = aboutDatabase.snapshot();
                   if (aboutPanel !== panel || !panel.visible) return;
                   const updatedMarkdown = renderAboutMarkdown(
                     context,
                     updatedInfo,
-                    updatedDatabase
+                    updatedDatabase,
+                    updatedServices
                   );
                   aboutDiagnostics = diagnosticTimeline.export(updatedMarkdown);
                   aboutDiagnosticsWithPaths = diagnosticTimeline.export(updatedMarkdown, false);
@@ -368,7 +385,8 @@ export function registerCommands(
                       readPackageJson(context),
                       updatedInfo,
                       panel.webview.asWebviewUri(iconPath).toString(),
-                      updatedDatabase
+                      updatedDatabase,
+                      updatedServices
                     ),
                   });
                 } catch (error) {
@@ -382,6 +400,10 @@ export function registerCommands(
               }
               if (action === 'compactDatabase') {
                 await vscode.commands.executeCommand('varro.database.compact');
+                return;
+              }
+              if (action === 'stopOutdatedServer') {
+                await outdatedServices?.stopFromUser();
                 return;
               }
               if (action !== 'copyDiagnostics' && action !== 'saveDiagnostics') return;
@@ -441,10 +463,13 @@ export function registerCommands(
         }
 
         refreshAboutDatabase();
-        const serverInfo = await server.readServerInfo();
+        const [serverInfo, sharedService] = await Promise.all([
+          server.readServerInfo(),
+          readSharedService(),
+        ]);
         if (aboutPanel !== panel || !panel.visible) return;
         const database = aboutDatabase.snapshot();
-        const markdown = renderAboutMarkdown(context, serverInfo, database);
+        const markdown = renderAboutMarkdown(context, serverInfo, database, sharedService);
         aboutDiagnostics = diagnosticTimeline.export(markdown);
         aboutDiagnosticsWithPaths = diagnosticTimeline.export(markdown, false);
         await panel.webview.postMessage({
@@ -453,7 +478,8 @@ export function registerCommands(
             pkg,
             serverInfo,
             panel.webview.asWebviewUri(iconPath).toString(),
-            database
+            database,
+            sharedService
           ),
         });
         const uri = await sidebar.openMarkdownDocument(markdown, 'Varro About', false);
@@ -843,11 +869,29 @@ function describeOpenCodeUpdate(
   return notice;
 }
 
+function describeSharedService(observation: SharedServiceObservation | null): string {
+  if (!observation) return 'Not checked';
+  if (observation.state === 'unchecked') return `Not checked (${observation.reason})`;
+  if (observation.state === 'none') return 'None detected';
+  const { service } = observation;
+  return observation.state === 'outdated'
+    ? `OpenCode ${service.version} · PID ${service.pid} · outdated (installed ${observation.installedVersion})`
+    : `OpenCode ${service.version} · PID ${service.pid} · up to date`;
+}
+
+function describeOutdatedService(observation: SharedServiceObservation | null): string | undefined {
+  if (observation?.state !== 'outdated') return undefined;
+  const { service, installedVersion } = observation;
+  return `OpenCode ${service.version} (PID ${service.pid}) uses this database while the installed OpenCode is ${installedVersion}. Different server versions on one database can conflict.`;
+}
+
 function renderAboutMarkdown(
   context: vscode.ExtensionContext,
   serverInfo: OpenCodeServerInfo,
-  database: AboutDatabaseDetails
+  database: AboutDatabaseDetails,
+  sharedService: SharedServiceObservation | null = null
 ) {
+  const outdatedService = describeOutdatedService(sharedService);
   const pkg = readPackageJson(context);
   const name = getString(pkg.displayName) || getString(pkg.name) || 'Varro';
   const description =
@@ -929,6 +973,8 @@ function renderAboutMarkdown(
     `- **History age:** ${database.age}`,
     `- **Projects:** ${database.projects}`,
     `- **Sessions:** ${database.sessions}`,
+    `- **Other servers:** ${describeSharedService(sharedService)}`,
+    ...(outdatedService ? ['', `**Outdated OpenCode server detected.** ${outdatedService}`] : []),
     '',
     database.note,
     '',
@@ -989,6 +1035,7 @@ function createInitialAboutViewData(
     serverStartedOn: placeholder,
     vscodeClients: placeholder,
     otherClients: '0',
+    otherServers: placeholder,
   };
 }
 
@@ -996,7 +1043,8 @@ function createAboutViewData(
   pkg: ExtensionPackageJson,
   serverInfo: OpenCodeServerInfo,
   logoUri: string,
-  database: AboutDatabaseDetails
+  database: AboutDatabaseDetails,
+  sharedService: SharedServiceObservation | null = null
 ) {
   const ownership = isVarroManagedServer(serverInfo) ? 'Managed by Varro' : 'Unmanaged';
   const serverStatus =
@@ -1028,6 +1076,8 @@ function createAboutViewData(
     serverStartedOn: formatAboutDateTime(serverInfo.connections?.startedAt),
     vscodeClients: String(serverInfo.connections?.vscodeClients ?? 'Unknown'),
     otherClients: String(serverInfo.connections?.otherClients ?? 'Unknown'),
+    otherServers: describeSharedService(sharedService),
+    outdatedServerNotice: describeOutdatedService(sharedService),
     updateTitle: update?.title,
     updateNotice: update
       ? [

@@ -166,7 +166,8 @@ const MAXIMUM_TESTED_OPENCODE_VERSION = readMaximumTestedOpenCodeVersion();
 function register(
   workspacePath: string | null = '/repo',
   server: unknown = {},
-  viewContainerCommand: string | (() => Promise<unknown>) = 'workbench.view.extension.varro'
+  viewContainerCommand: string | (() => Promise<unknown>) = 'workbench.view.extension.varro',
+  outdatedServices?: unknown
 ) {
   registeredCommands.clear();
   const sidebar = {
@@ -224,9 +225,10 @@ function register(
       sidebar: unknown,
       contextProvider: unknown,
       server: unknown,
-      revealSidebar: () => Promise<unknown>
+      revealSidebar: () => Promise<unknown>,
+      outdatedServices?: unknown
     ) => void
-  )(context, sidebar, contextProvider, server, revealSidebar);
+  )(context, sidebar, contextProvider, server, revealSidebar, outdatedServices);
   return { contextProvider, sidebar };
 }
 
@@ -379,6 +381,51 @@ describe('About command', () => {
     await runCommand('varro.database.compact');
     expect(maintenance.run).toHaveBeenCalledOnce();
     expect(invalidateAboutDatabaseMock).toHaveBeenCalledOnce();
+  });
+
+  it('shows an outdated shared server and stops it only through the monitor', async () => {
+    const outdatedServices = {
+      refresh: vi.fn(async () => ({
+        state: 'outdated',
+        installedVersion: '2.5.1',
+        service: { key: 'service-id', version: '2.4.6', pid: 30965, url: 'http://127.0.0.1:49374' },
+      })),
+      snapshot: vi.fn(() => ({ state: 'none' })),
+      stopFromUser: vi.fn(async () => ({ kind: 'busy' })),
+    };
+    register(
+      '/repo',
+      { readServerInfo: vi.fn(async () => runningServerInfo()) },
+      undefined,
+      outdatedServices
+    );
+    await runCommand('varro.about');
+    const { panel, receive } = aboutPanel();
+    expect(panel.webview.postMessage).toHaveBeenLastCalledWith({
+      type: 'about-update',
+      data: expect.objectContaining({
+        otherServers: 'OpenCode 2.4.6 · PID 30965 · outdated (installed 2.5.1)',
+        outdatedServerNotice: expect.stringContaining(
+          'OpenCode 2.4.6 (PID 30965) uses this database while the installed OpenCode is 2.5.1'
+        ),
+      }),
+    });
+    await receive({ action: 'copyDiagnostics' });
+    expect(vscodeMock.env.clipboard.writeText).toHaveBeenLastCalledWith(
+      expect.stringContaining(
+        '- **Other servers:** OpenCode 2.4.6 · PID 30965 · outdated (installed 2.5.1)'
+      )
+    );
+
+    await receive({ action: 'stopOutdatedServer' });
+    expect(outdatedServices.stopFromUser).toHaveBeenCalledOnce();
+
+    outdatedServices.refresh.mockRejectedValueOnce(new Error('registry unreadable'));
+    await receive({ action: 'refresh' });
+    expect(panel.webview.postMessage).toHaveBeenLastCalledWith({
+      type: 'about-update',
+      data: expect.objectContaining({ otherServers: 'None detected' }),
+    });
   });
 
   it('renders the page synchronously before server reads or report creation finish', async () => {

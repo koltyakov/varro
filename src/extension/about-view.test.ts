@@ -22,6 +22,7 @@ const data: AboutViewData = {
   serverStartedOn: 'Oct 1, 2026, 10:00:00 AM',
   vscodeClients: '1',
   otherClients: '0',
+  otherServers: 'None detected',
   databaseLocation: '/data/opencode/opencode.db',
   databaseSize: '1.2 GB',
   databaseReusable: '300.0 MB',
@@ -86,6 +87,44 @@ describe('About page', () => {
     const view = openPage();
     view.page.querySelector<HTMLButtonElement>('#compact-database')!.click();
     expect(view.postMessage).toHaveBeenLastCalledWith({ action: 'compactDatabase' });
+  });
+
+  it('shows an outdated shared server and asks the host to stop it', () => {
+    const view = openPage();
+    const notice = view.page.getElementById('outdated-server-notice')!;
+    const field = (name: string) =>
+      view.page.querySelector(`[data-about-field="${name}"]`)!.textContent;
+    expect(notice.hidden).toBe(true);
+    expect(field('otherServers')).toBe('None detected');
+    expect(
+      view.page
+        .querySelector('[data-about-field="otherServers"]')
+        ?.closest('section')
+        ?.getAttribute('aria-label')
+    ).toBe('OpenCode database');
+
+    const update = (updated: AboutViewData) =>
+      view.events.dispatchEvent(
+        new MessageEvent('message', { data: { type: 'about-update', data: updated } })
+      );
+    update({
+      ...data,
+      otherServers: 'OpenCode 2.4.6 · PID 30965 · outdated (installed 2.5.1)',
+      outdatedServerNotice: 'OpenCode 2.4.6 (PID 30965) <b>uses</b> this database.',
+    });
+    expect(notice.hidden).toBe(false);
+    expect(field('otherServers')).toBe('OpenCode 2.4.6 · PID 30965 · outdated (installed 2.5.1)');
+    expect(field('outdatedServerNotice')).toBe(
+      'OpenCode 2.4.6 (PID 30965) <b>uses</b> this database.'
+    );
+    expect(notice.querySelector('b')).toBeNull();
+
+    view.page.querySelector<HTMLButtonElement>('#stop-outdated-server')!.click();
+    expect(view.postMessage).toHaveBeenLastCalledWith({ action: 'stopOutdatedServer' });
+
+    update(data);
+    expect(notice.hidden).toBe(true);
+    expect(field('otherServers')).toBe('None detected');
   });
 
   it('shows a database card with escaped location, size, projects, and sessions', () => {

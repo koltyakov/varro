@@ -1,4 +1,7 @@
+import { basename, dirname, join } from 'node:path';
 import * as vscode from 'vscode';
+import type { ServerStatus } from '../shared/protocol';
+import { OutdatedServiceMonitor } from './outdated-service-monitor';
 import { OpenCodeServer } from './server';
 import { SidebarProvider } from './sidebar-provider';
 import { ContextProvider } from './context-provider';
@@ -8,7 +11,7 @@ import { readServerPortSetting, sweepStaleInjectedConfigDirectories } from './op
 import { disposeProcessInspection, prepareProcessInspection } from './process-inspection';
 import { diagnosticTimeline } from './diagnostics';
 import { measureStartupPhase } from '../shared/startup';
-import { prepareVarroScratchDirectory } from './varro-state-paths';
+import { getVarroStateDirectory, prepareVarroScratchDirectory } from './varro-state-paths';
 import {
   hasIgnoredWorkspaceServerCommand,
   readPromptTrace,
@@ -38,6 +41,7 @@ function syncShowFileDiffsContext(config: vscode.WorkspaceConfiguration): void {
 let server: OpenCodeServer | null = null;
 let contextProvider: ContextProvider | null = null;
 let sidebarProvider: SidebarProvider | null = null;
+let outdatedServices: OutdatedServiceMonitor | null = null;
 let contextUpdateGeneration = 0;
 
 async function disposeSafe(fn: () => PromiseLike<void> | void, label: string) {
@@ -211,6 +215,50 @@ export async function activate(context: vscode.ExtensionContext) {
   );
 }
 
+function createOutdatedServiceMonitor(openCode: OpenCodeServer): OutdatedServiceMonitor {
+  const setting = 'server.warnAboutOutdatedServices';
+  return new OutdatedServiceMonitor({
+    readInstalledCliVersion: () => openCode.readInstalledCliVersion(),
+    connectedServer: () => ({
+      url: openCode.url,
+      pid: openCode.connectedProcessId,
+      attachOnly: openCode.isAttachOnly,
+    }),
+    onServerRunning: (listener) => {
+      let running = openCode.status.state === 'running';
+      const handler = (status: ServerStatus) => {
+        const wasRunning = running;
+        running = status.state === 'running';
+        if (running && !wasRunning) listener();
+      };
+      openCode.on('status', handler);
+      return () => openCode.off('status', handler);
+    },
+    isServerRunning: () => openCode.status.state === 'running',
+    warningsEnabled: () => vscode.workspace.getConfiguration('varro').get<boolean>(setting, true),
+    disableWarnings: () =>
+      vscode.workspace
+        .getConfiguration('varro')
+        .update(setting, false, vscode.ConfigurationTarget.Global),
+    showWarning: (message, ...items) => vscode.window.showWarningMessage(message, ...items),
+    showInformation: (message, ...items) => vscode.window.showInformationMessage(message, ...items),
+    showError: (message) => vscode.window.showErrorMessage(message),
+    openDetails: async () => {
+      await vscode.commands.executeCommand('varro.about');
+    },
+    watchRegistry: (file, onChange) => {
+      const watcher = vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(vscode.Uri.file(dirname(file)), basename(file))
+      );
+      watcher.onDidCreate(onChange);
+      watcher.onDidChange(onChange);
+      watcher.onDidDelete(onChange);
+      return watcher;
+    },
+    noticeDirectory: join(getVarroStateDirectory('servers'), 'outdated-service-notices'),
+  });
+}
+
 function warnAboutIgnoredWorkspaceServerCommand(config: vscode.WorkspaceConfiguration) {
   if (!hasIgnoredWorkspaceServerCommand(config)) return;
   logger.warn(
@@ -378,9 +426,26 @@ async function activateExtension(context: vscode.ExtensionContext) {
     })
   );
 
+  // Background only: it waits for a running connection and never gates startup.
+  outdatedServices = createOutdatedServiceMonitor(server);
+  try {
+    outdatedServices.start();
+  } catch (err) {
+    logger.warn(
+      `Could not start the outdated OpenCode server check: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+
   const primarySidebarFallback = usesPrimarySidebarForExtensions();
   const revealSidebar = createSidebarRevealer(sidebarProvider, primarySidebarFallback);
-  registerCommands(context, sidebarProvider!, contextProvider!, server!, revealSidebar);
+  registerCommands(
+    context,
+    sidebarProvider!,
+    contextProvider!,
+    server!,
+    revealSidebar,
+    outdatedServices
+  );
   // View commands can wait for this extension's activation before resolving.
   // Do not make activation wait for its own first-run reveal or placement.
   void (async () => {
@@ -412,6 +477,8 @@ async function activateExtension(context: vscode.ExtensionContext) {
 export async function deactivate() {
   configurePromptTrace(() => false);
   contextUpdateGeneration += 1;
+  await disposeSafe(() => outdatedServices?.dispose(), 'outdated service monitor dispose');
+  outdatedServices = null;
   await disposeSafe(() => sidebarProvider?.dispose(), 'sidebarProvider dispose');
   await disposeSafe(() => contextProvider?.dispose(), 'contextProvider dispose');
   await disposeSafe(() => server?.disconnect(), 'server disconnect');

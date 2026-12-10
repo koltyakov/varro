@@ -276,6 +276,27 @@ the verified registration. The private lease credential remains necessary for
 older builds and editor profiles/installations that do not share secret storage.
 Missing secret storage is not permission to retry without authentication.
 
+## Outdated shared services
+
+Terminal and desktop clients register one shared background service in OpenCode's
+default `opencode/service.json` under `XDG_STATE_HOME`. Varro's own launches use the
+private `servers/opencode-service/` registry instead, so a CLI upgrade leaves the shared
+service running its old executable until a newer client replaces it.
+
+`OutdatedServiceMonitor` inspects only that shared registration, in the background after
+Varro's connection runs, every 30 minutes, and when the registration file changes. It
+skips the check when Varro uses `OPENCODE_DB`, is attached to an external server, or the
+registration is Varro's connected server. The registration must be a private regular file
+of this user with a loopback HTTP URL before its credentials are sent, and only to that URL.
+An authenticated `/api/info` response must report the registered PID; a stale PID is
+treated as no service. Inspection never adopts, restarts, or grants lifecycle rights.
+
+One notification is shown per service process across windows, coordinated by an
+exclusive marker under `servers/outdated-service-notices/`. Stopping requires an
+explicit user action. It re-inspects the same registration, refuses unless
+`/api/session/active` confirms the service is idle, and then uses OpenCode's own
+`Service.stop`, which rechecks the registration before signaling and removes it.
+
 ## Connection admission
 
 Before ordinary REST requests, event subscriptions, cleanup, or incompatible-server

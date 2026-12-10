@@ -23,6 +23,7 @@ test('About copies diagnostics without local paths and waits for export acknowle
     serverStartedOn: 'Oct 1, 2026, 10:00:00 AM',
     vscodeClients: '1',
     otherClients: '0',
+    otherServers: 'None detected',
     databaseLocation: '/Users/alex/.local/share/opencode/opencode.db',
     databaseSize: '1.2 GB',
     databaseReusable: '300.0 MB',

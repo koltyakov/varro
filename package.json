@@ -1,7 +1,7 @@
 {
   "name": "varro",
   "displayName": "Varro: OpenCode Workbench",
-  "version": "0.39.9",
+  "version": "0.39.10",
   "description": "OpenCode agent workbench with project-aware chat, parallel sessions, plan and change review, model and permission controls, commit messages, and usage insights.",
   "categories": [
     "AI",
@@ -101,14 +101,14 @@
     "@solidjs/vite-plugin": "3.0.1",
     "@tailwindcss/vite": "4.3.5",
     "@types/css.escape": "1.5.2",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@types/vscode": "1.107.0",
     "@vitest/coverage-v8": "5.1.2",
     "@vscode/vsce": "4.1.1",
     "css.escape": "1.5.1",
     "esbuild": "0.28.2",
     "iconoir": "7.12.2",
-    "jsdom": "31.0.1",
+    "jsdom": "31.1.0",
     "material-icon-theme": "5.41.0",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
@@ -911,8 +911,14 @@
             "default": true,
             "markdownDescription": "Restart the OpenCode server if it stops unexpectedly. Turn off to restart it yourself. Varro never starts a server while `#varro.server.autoStart#` is off."
           },
-          "varro.server.port": {
+          "varro.server.warnAboutOutdatedServices": {
             "order": 5,
+            "type": "boolean",
+            "default": true,
+            "description": "Warn when an OpenCode server started by a terminal or desktop client is older than the installed OpenCode CLI and uses the same database as Varro. About always shows it."
+          },
+          "varro.server.port": {
+            "order": 6,
             "type": [
               "integer",
               "null"
@@ -1009,7 +1015,7 @@
     "vscode": "^1.107.0"
   },
   "volta": {
-    "node": "24.23.0",
+    "node": "24.24.0",
     "npm": "12.2.3"
   },
   "allowScripts": {
