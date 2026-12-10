@@ -1,10 +1,11 @@
 import { vi } from 'vitest';
 
 /**
- * `vi.waitFor` with a 1 ms poll. Hook flows settle through several promise and task hops, so the
- * default 50 ms interval only adds fixed idle time per wait. The timeout stays at the default.
- * Under fake timers each poll also advances fake time by the interval, so keep the default there.
+ * `vi.waitFor` with its default 50 ms poll. Do not shorten the interval: many hook tests check
+ * that something did not happen, or happened once, right after a wait, and the 50 ms between
+ * polls is what gives a premature or duplicate effect time to show up. A 1 ms poll let most of
+ * those effects through. To make a test faster, hold the relevant state on a fake clock instead.
  */
 export function waitFor<T>(callback: () => T | Promise<T>): Promise<T> {
-  return vi.waitFor(callback, vi.isFakeTimers() ? undefined : { interval: 1 });
+  return vi.waitFor(callback);
 }

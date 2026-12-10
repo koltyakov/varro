@@ -91,30 +91,6 @@ function renderHeader(
   );
 }
 
-/**
- * `vi.waitFor` with a 1 ms poll instead of idling 50 ms per retry. The default poll advanced fake
- * clocks by 50 ms before each check, so under fake timers the clock still moves 50 ms past the point
- * where the condition held. Under real timers the next animation frame runs, or with `quiet` the
- * full 50 ms poll window passes, for absence, count and identity checks that a defect acting a
- * frame or a few timer ticks later must still fail. The condition is then checked again.
- */
-async function waitFor<T>(
-  callback: () => T | Promise<T>,
-  options: { timeout?: number; quiet?: boolean } = {}
-) {
-  await vi.waitFor(callback, { timeout: options.timeout, interval: 1 });
-  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(50);
-  else
-    await new Promise<void>((resolve) => {
-      // jsdom's frame timer can stall after a fake-timer test; never wait more than two frames.
-      setTimeout(resolve, options.quiet ? 50 : 34);
-      if (!options.quiet && !vi.isMockFunction(requestAnimationFrame))
-        requestAnimationFrame(() => resolve());
-    });
-  flushSolid();
-  return callback();
-}
-
 beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -313,12 +289,10 @@ describe('ActiveChatHeader', () => {
         indicator.previousElementSibling?.classList.contains('chat-header-session-title')
       ).toBe(true);
       expect(indicator.hasAttribute('title')).toBe(false);
-      await waitFor(
-        () =>
-          expect(indicator.getAttribute('aria-label')).toBe(
-            isGitWorktree ? 'Session Git worktree' : 'Session folder'
-          ),
-        { quiet: true }
+      await vi.waitFor(() =>
+        expect(indicator.getAttribute('aria-label')).toBe(
+          isGitWorktree ? 'Session Git worktree' : 'Session folder'
+        )
       );
       flushSolid();
       expect(
@@ -960,7 +934,7 @@ describe('ActiveChatHeader', () => {
       .click();
     flushSolid();
 
-    await waitFor(() => {
+    await vi.waitFor(() => {
       expect(deleteSessionMock).toHaveBeenCalledWith('session-1');
       expect(showSessionPicker()).toBe(true);
     });
@@ -989,16 +963,13 @@ describe('ActiveChatHeader', () => {
     unpin!.click();
     flushSolid();
 
-    await waitFor(() =>
+    await vi.waitFor(() =>
       expect(setPinned).toHaveBeenCalledWith('session-1', false, { directory: '/repo' })
     );
     flushSolid();
-    await waitFor(
-      () => {
-        expect(container.querySelector('[aria-label="Pinned session"]')).toBeNull();
-      },
-      { quiet: true }
-    );
+    await vi.waitFor(() => {
+      expect(container.querySelector('[aria-label="Pinned session"]')).toBeNull();
+    });
     flushSolid();
   });
 
@@ -1022,18 +993,15 @@ describe('ActiveChatHeader', () => {
       .click();
     flushSolid();
 
-    await waitFor(
-      () => {
-        expect(unshare).toHaveBeenCalledWith('session-1', { directory: '/repo' });
-        const feedback = document.body.querySelector<HTMLElement>('.session-action-feedback');
-        expect(feedback?.textContent?.trim()).toBe('Session unshared');
-        expect(feedback?.querySelector('.session-action-feedback-glyph')?.classList).toContain(
-          'ui-icon'
-        );
-        expect(container.querySelector('[aria-label="Session is shared"]')).toBeNull();
-      },
-      { quiet: true }
-    );
+    await vi.waitFor(() => {
+      expect(unshare).toHaveBeenCalledWith('session-1', { directory: '/repo' });
+      const feedback = document.body.querySelector<HTMLElement>('.session-action-feedback');
+      expect(feedback?.textContent?.trim()).toBe('Session unshared');
+      expect(feedback?.querySelector('.session-action-feedback-glyph')?.classList).toContain(
+        'ui-icon'
+      );
+      expect(container.querySelector('[aria-label="Session is shared"]')).toBeNull();
+    });
     flushSolid();
   });
 
@@ -1067,7 +1035,7 @@ describe('ActiveChatHeader', () => {
     renderHeader('session-root');
     flushSolid();
 
-    await waitFor(() => {
+    await vi.waitFor(() => {
       const duration = container.querySelector('.chat-header-session-duration');
       expect(duration?.textContent).toBe('1m 5s');
     });
@@ -1094,7 +1062,7 @@ describe('ActiveChatHeader', () => {
     flushSolid();
     renderHeader();
     flushSolid();
-    await waitFor(() =>
+    await vi.waitFor(() =>
       expect(container.querySelector('.chat-header-session-duration')?.textContent).toBe('10s')
     );
     flushSolid();

@@ -8,7 +8,6 @@ import {
   provider,
   session,
   userMessage,
-  waitFor,
 } from './useOpenCode.test-support';
 
 const clientMocks = getClientMocks();
@@ -65,25 +64,40 @@ describe('command helpers', () => {
       );
       const onAccepted = vi.fn();
 
-      const operation = hookModule.runSlashCommandByName(name, 'check machines', {
-        targetSessionId: null,
-        newSessionWorkspace: { scope: 'folder', directory: '/repo-b' },
-        onAccepted,
-      });
-      flushSolid();
-      await waitFor(() => expect(clientMocks.sessionCommand).toHaveBeenCalled());
-      flushSolid();
-      expect(clientMocks.sessionCreate.mock.calls[0]?.[1]).toEqual({ directory: '/repo-b' });
-      expect(clientMocks.sessionCommand.mock.calls[0]?.[0]).toBe('created');
-      expect(stateModule.state.activeSessionId).toBe('created');
-      expect(onAccepted).not.toHaveBeenCalled();
-      accept();
-      flushSolid();
+      vi.useFakeTimers();
+      try {
+        let settled = false;
+        const operation = hookModule.runSlashCommandByName(name, 'check machines', {
+          targetSessionId: null,
+          newSessionWorkspace: { scope: 'folder', directory: '/repo-b' },
+          onAccepted,
+        });
+        void operation.then(() => {
+          settled = true;
+        });
+        flushSolid();
+        await vi.advanceTimersByTimeAsync(0);
+        flushSolid();
+        expect(clientMocks.sessionCommand).toHaveBeenCalled();
+        expect(clientMocks.sessionCreate.mock.calls[0]?.[1]).toEqual({ directory: '/repo-b' });
+        expect(clientMocks.sessionCommand.mock.calls[0]?.[0]).toBe('created');
+        expect(stateModule.state.activeSessionId).toBe('created');
+        // Nothing reports acceptance while the backend command stays pending.
+        await vi.advanceTimersByTimeAsync(50);
+        flushSolid();
+        expect(onAccepted).not.toHaveBeenCalled();
+        expect(settled).toBe(false);
+        accept();
+        await vi.advanceTimersByTimeAsync(0);
+        flushSolid();
 
-      expect(await operation).toBe(true);
-      flushSolid();
-      expect(onAccepted).toHaveBeenCalledTimes(1);
-      expect(stateModule.state.activeSessionId).toBe('created');
+        expect(await operation).toBe(true);
+        flushSolid();
+        expect(onAccepted).toHaveBeenCalledTimes(1);
+        expect(stateModule.state.activeSessionId).toBe('created');
+      } finally {
+        vi.useRealTimers();
+      }
     }
   );
 

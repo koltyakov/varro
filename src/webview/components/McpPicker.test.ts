@@ -57,30 +57,6 @@ async function flushMicrotasks(count = 2) {
   }
 }
 
-/**
- * `vi.waitFor` with a 1 ms poll instead of idling 50 ms per retry. The default poll advanced fake
- * clocks by 50 ms before each check, so under fake timers the clock still moves 50 ms past the point
- * where the condition held. Under real timers the next animation frame runs, or with `quiet` the
- * full 50 ms poll window passes, for absence, count and identity checks that a defect acting a
- * frame or a few timer ticks later must still fail. The condition is then checked again.
- */
-async function waitFor<T>(
-  callback: () => T | Promise<T>,
-  options: { timeout?: number; quiet?: boolean } = {}
-) {
-  await vi.waitFor(callback, { timeout: options.timeout, interval: 1 });
-  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(50);
-  else
-    await new Promise<void>((resolve) => {
-      // jsdom's frame timer can stall after a fake-timer test; never wait more than two frames.
-      setTimeout(resolve, options.quiet ? 50 : 34);
-      if (!options.quiet && !vi.isMockFunction(requestAnimationFrame))
-        requestAnimationFrame(() => resolve());
-    });
-  flushSolid();
-  return callback();
-}
-
 beforeEach(() => {
   resetDefaultAppState();
   flushSolid();
@@ -773,7 +749,7 @@ describe('McpPicker', () => {
 
     container?.querySelector<HTMLButtonElement>('.mcp-picker-action')?.click();
     flushSolid();
-    await waitFor(() => expect(mocks.startAuth).toHaveBeenCalledWith('oauth'));
+    await vi.waitFor(() => expect(mocks.startAuth).toHaveBeenCalledWith('oauth'));
     flushSolid();
 
     expect(onChange).toHaveBeenCalledWith(['oauth']);
@@ -792,7 +768,7 @@ describe('McpPicker', () => {
     flushSolid();
     document.querySelector<HTMLFormElement>('.provider-connect-form')?.requestSubmit();
 
-    await waitFor(() =>
+    await vi.waitFor(() =>
       expect(mocks.completeAuth).toHaveBeenCalledWith('oauth', 'oauth-code', 'state-1')
     );
     flushSolid();
@@ -1044,7 +1020,7 @@ describe('McpPicker', () => {
 
     container?.querySelector<HTMLButtonElement>('.mcp-picker-action')?.click();
     flushSolid();
-    await waitFor(() => expect(mocks.startAuth).toHaveBeenCalledWith('oauth'), { quiet: true });
+    await vi.waitFor(() => expect(mocks.startAuth).toHaveBeenCalledWith('oauth'));
     flushSolid();
     document.querySelector<HTMLButtonElement>('.provider-connect-close')?.click();
     flushSolid();
@@ -1082,9 +1058,8 @@ describe('McpPicker', () => {
     container?.querySelector<HTMLButtonElement>('.mcp-picker-action')?.click();
     flushSolid();
 
-    await waitFor(
-      () => expect(document.querySelector('[role="alert"]')?.textContent).toContain('Only HTTPS'),
-      { quiet: true }
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain('Only HTTPS')
     );
     flushSolid();
     expect(mocks.postMessage).not.toHaveBeenCalled();
@@ -1134,7 +1109,7 @@ describe('McpPicker', () => {
     );
     container?.querySelector<HTMLButtonElement>('.mcp-picker-action')?.click();
     flushSolid();
-    await waitFor(() => expect(mocks.startAuth).toHaveBeenCalledTimes(1), { quiet: true });
+    await vi.waitFor(() => expect(mocks.startAuth).toHaveBeenCalledTimes(1));
     flushSolid();
 
     const removeButton = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
@@ -1143,9 +1118,9 @@ describe('McpPicker', () => {
     removeButton?.click();
     flushSolid();
 
-    await waitFor(() => expect(mocks.removeAuth).toHaveBeenCalledWith('oauth'));
+    await vi.waitFor(() => expect(mocks.removeAuth).toHaveBeenCalledWith('oauth'));
     flushSolid();
-    await waitFor(() => expect(mocks.startAuth).toHaveBeenCalledTimes(2), { quiet: true });
+    await vi.waitFor(() => expect(mocks.startAuth).toHaveBeenCalledTimes(2));
     flushSolid();
     expect(mocks.status).toHaveBeenCalled();
   });

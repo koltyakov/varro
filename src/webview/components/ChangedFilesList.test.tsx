@@ -117,30 +117,6 @@ function coverage(from: number, through: number): SessionStepFiles['covered'] {
 
 const stepFiles = vi.spyOn(client.varro.session, 'stepFiles');
 
-/**
- * `vi.waitFor` with a 1 ms poll instead of idling 50 ms per retry. The default poll advanced fake
- * clocks by 50 ms before each check, so under fake timers the clock still moves 50 ms past the point
- * where the condition held. Under real timers the next animation frame runs, or with `quiet` the
- * full 50 ms poll window passes, for absence, count and identity checks that a defect acting a
- * frame or a few timer ticks later must still fail. The condition is then checked again.
- */
-async function waitFor<T>(
-  callback: () => T | Promise<T>,
-  options: { timeout?: number; quiet?: boolean } = {}
-) {
-  await vi.waitFor(callback, { timeout: options.timeout, interval: 1 });
-  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(50);
-  else
-    await new Promise<void>((resolve) => {
-      // jsdom's frame timer can stall after a fake-timer test; never wait more than two frames.
-      setTimeout(resolve, options.quiet ? 50 : 34);
-      if (!options.quiet && !vi.isMockFunction(requestAnimationFrame))
-        requestAnimationFrame(() => resolve());
-    });
-  flushSolid();
-  return callback();
-}
-
 describe('ChangedFilesList', () => {
   beforeEach(() => {
     stepFiles.mockReset().mockResolvedValue({ applies: false, files: [] });
@@ -533,7 +509,7 @@ describe('ChangedFilesList', () => {
       applyState(storePath('editorContext', 'workspacePath', '/workspace'));
       applyState(storePath('messages', [{ info: assistantMessage(), parts }]));
       mountView(() => <ChangedFilesList />);
-      await waitFor(() => expect(stepFiles).toHaveBeenCalled());
+      await vi.waitFor(() => expect(stepFiles).toHaveBeenCalled());
       await Promise.resolve();
       flushSolid();
     }
@@ -616,7 +592,7 @@ describe('ChangedFilesList', () => {
       const undone = [fileEditPart('src/own.ts'), fileEditPart('src/g.ts')];
       applyState(storePath('messages', [{ info: assistantMessage(), parts: undone }]));
       mountView(() => <ChangedFilesList />);
-      await waitFor(() => expect(stepFiles).toHaveBeenCalled());
+      await vi.waitFor(() => expect(stepFiles).toHaveBeenCalled());
       expect(count()).toBe('2');
 
       // Without the server's snapshots there is no covered range, only equal endpoints.
@@ -628,13 +604,10 @@ describe('ChangedFilesList', () => {
           { path: '/workspace/src/g.ts', from: 1, through: 8 },
         ],
       });
-      await waitFor(
-        () => {
-          flushSolid();
-          expect(container?.textContent).not.toContain('Files');
-        },
-        { quiet: true }
-      );
+      await vi.waitFor(() => {
+        flushSolid();
+        expect(container?.textContent).not.toContain('Files');
+      });
 
       const newer = assistantMessage('assistant-2');
       newer.time = { created: 9, completed: 10 };
@@ -736,19 +709,16 @@ describe('ChangedFilesList', () => {
       applyState(storePath('sessions', [session({ summary })]));
       applyState(storePath('sessionStatus', 'session-1', { type: 'busy' }));
       mountView(() => <ChangedFilesList />);
-      await waitFor(() => expect(stepFiles).toHaveBeenCalled());
+      await vi.waitFor(() => expect(stepFiles).toHaveBeenCalled());
       expand();
       // Nothing is known yet, so the summary bridges the gap.
       expect(rows()).toEqual(['unrelated.ts']);
 
       respond({ applies: true, files: [], covered: coverage(1, 2) });
-      await waitFor(
-        () => {
-          flushSolid();
-          expect(container?.textContent).not.toContain('Files');
-        },
-        { quiet: true }
-      );
+      await vi.waitFor(() => {
+        flushSolid();
+        expect(container?.textContent).not.toContain('Files');
+      });
 
       const running = assistantMessage();
       running.time = { created: 3 };
@@ -819,7 +789,7 @@ describe('ChangedFilesList', () => {
         storePath('messages', [{ info: assistantMessage(), parts: [patchPart('/workspace/m.ts')] }])
       );
       mountView(() => <ChangedFilesList />);
-      await waitFor(() => expect(stepFiles).toHaveBeenCalled(), { quiet: true });
+      await vi.waitFor(() => expect(stepFiles).toHaveBeenCalled());
       flushSolid();
 
       expect(container?.textContent).not.toContain('Files');
@@ -842,7 +812,7 @@ describe('ChangedFilesList', () => {
       expect(container?.querySelector('.changed-files-badge')).toBeNull();
 
       respond({ applies: true, files: [{ path: '/workspace/made.ts' }] });
-      await waitFor(() => expect(stepFiles).toHaveBeenCalled(), { quiet: true });
+      await vi.waitFor(() => expect(stepFiles).toHaveBeenCalled());
       await Promise.resolve();
       flushSolid();
       expect(count()).toBe('1');
@@ -870,7 +840,7 @@ describe('ChangedFilesList', () => {
         storePath('messages', [{ info: assistantMessage(), parts: [fileEditPart('src/app.ts')] }])
       );
       mountView(() => <ChangedFilesList />);
-      await waitFor(() => expect(stepFiles).toHaveBeenCalled());
+      await vi.waitFor(() => expect(stepFiles).toHaveBeenCalled());
       await Promise.resolve();
       flushSolid();
 

@@ -227,11 +227,13 @@ describe('NativeNotifications', () => {
         finish = resolve;
       });
       const run = vi.fn<RunCommand>(async () => {}).mockReturnValueOnce(pending);
-      // A fake clock lets the test hold the first delivery past any premature acceptance.
+      // A fake clock holds the first delivery, before and after dismissal, past any premature
+      // eviction or acceptance.
       vi.useFakeTimers();
       const notifications = new NativeNotifications(SOUND, APP_ID, platform, run, '/storage');
       const delivery = notifications.show(NOTIFICATION);
       await waitFor(() => expect(run).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(50);
       const dismissal = notifications.dismiss();
       await notifications.show(NOTIFICATION);
       expect(run).toHaveBeenCalledTimes(2);
@@ -277,9 +279,13 @@ describe('NativeNotifications', () => {
       .spyOn(MacOSNotificationHelper.prototype, 'executable')
       .mockReturnValue(executable);
     const run = vi.fn<RunCommand>(async () => {});
+    // A fake clock holds the installation past any premature fallback before focus returns.
+    vi.useFakeTimers();
     const notifications = new NativeNotifications(SOUND, APP_ID, 'darwin', run, '/storage');
     const delivery = notifications.show(NOTIFICATION);
     await waitFor(() => expect(helper).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(50);
+    expect(run).not.toHaveBeenCalled();
     await notifications.dismiss();
     finish('/notifier');
     await delivery;
@@ -299,14 +305,19 @@ describe('NativeNotifications', () => {
       command.onStarted?.(close);
       return pending;
     });
+    // A fake clock holds the delivery before dismissal, and the partial ID after it, past any
+    // premature eviction or acceptance.
+    vi.useFakeTimers();
     const notifications = linuxNotifications(run, { targetUrl: TARGET_URL });
     const delivery = notifications.show(NOTIFICATION);
     await waitFor(() => expect(run).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(50);
     const dismissal = notifications.dismiss();
     const output = run.mock.calls[0]?.[0].onStdout;
     output?.('12');
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(50);
     expect(run).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
     output?.('3\n');
     await dismissal;
     expect(close).toHaveBeenCalledOnce();

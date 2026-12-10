@@ -624,6 +624,7 @@ describe('registerSessionEventHandlers', () => {
   });
 
   it('keeps full-access permission prompts hidden when auto-approval races or fails', async () => {
+    vi.useFakeTimers();
     const handlers = installHandlers();
 
     const respondPermission = vi
@@ -647,16 +648,18 @@ describe('registerSessionEventHandlers', () => {
     });
     flushSolid();
 
-    await waitFor(() => {
-      expect(respondPermission).toHaveBeenCalledWith('session-1', 'perm-1', 'once', {
-        rethrow: true,
-      });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(respondPermission).toHaveBeenCalledWith('session-1', 'perm-1', 'once', {
+      rethrow: true,
     });
+    // Run past several animation frames so a deferred reveal would have happened.
+    await vi.advanceTimersByTimeAsync(50);
     flushSolid();
     expect(addPermission).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'perm-1' }));
   });
 
   it('hands a failed full-access reply to bounded recovery while full access remains', async () => {
+    vi.useFakeTimers();
     const handlers = installHandlers();
     const error = new Error('Permission backend unavailable');
     const fullAccessReplyFailed = vi.fn();
@@ -674,12 +677,14 @@ describe('registerSessionEventHandlers', () => {
     });
     flushSolid();
 
-    await waitFor(() =>
-      expect(fullAccessReplyFailed).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'perm-1', sessionID: 'session-1' }),
-        error
-      )
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fullAccessReplyFailed).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'perm-1', sessionID: 'session-1' }),
+      error
     );
+    // Recovery owns the request: no prompt flashes on a later frame before its first retry.
+    await vi.advanceTimersByTimeAsync(50);
+    flushSolid();
     expect(addPermission).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'perm-1' }));
   });
 

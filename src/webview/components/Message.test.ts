@@ -397,7 +397,7 @@ describe('getAssistantContainerVariant', () => {
   const readTool = (id: string, filePath: string) =>
     toolPart(id, completedToolState({ filePath }, 'Done', 'Read'));
 
-  it.each([
+  const cases = [
     [
       'renders intermediate text updates inline when mixed with structured parts',
       true,
@@ -479,24 +479,28 @@ describe('getAssistantContainerVariant', () => {
     ['renders no container for a highlighted turn without layout parts', false, [], true, false],
   ] satisfies Array<
     [
-      name: string,
+      title: string,
       structured: boolean,
       parts: Part[],
       highlight: boolean,
       expected: 'bare' | 'plain' | false,
     ]
-  >)('%s', (_name, structured, parts, highlight, expected) => {
-    expect(
-      getAssistantContainerVariant({
-        isUser: false,
-        isSubagent: false,
-        hasStructuredAssistantParts: structured,
-        layoutParts: parts,
-        highlightFinalAnswer: highlight,
-        hasError: false,
-      })
-    ).toBe(expected);
-  });
+  >;
+
+  for (const [title, structured, parts, highlight, expected] of cases) {
+    it(title, () => {
+      expect(
+        getAssistantContainerVariant({
+          isUser: false,
+          isSubagent: false,
+          hasStructuredAssistantParts: structured,
+          layoutParts: parts,
+          highlightFinalAnswer: highlight,
+          hasError: false,
+        })
+      ).toBe(expected);
+    });
+  }
 
   it('renders errored assistant turns plain even without a final answer', () => {
     expect(
@@ -1516,12 +1520,15 @@ describe('parseUserMessageContent', () => {
     ]);
   });
 
-  it.each([
-    ['slash-containing prose when whitespace touches the slash', 'Use /help'],
-    ['route-like slash-prefixed prose', '/service/v2/resources should paginate results.'],
-    ['standalone extensionless slash-prefixed routes', '/service/v2/resources'],
+  for (const [title, text] of [
+    ['keeps slash-containing prose as text when whitespace touches the slash', 'Use /help'],
     [
-      'test output dividers and source locations',
+      'keeps route-like slash-prefixed prose as text',
+      '/service/v2/resources should paginate results.',
+    ],
+    ['keeps standalone extensionless slash-prefixed routes as text', '/service/v2/resources'],
+    [
+      'keeps test output dividers and source locations as text',
       [
         'FAIL src/extension/open-code-process.test.ts > OpenCodeProcess',
         'src/extension/open-code-process.test.ts:585:58',
@@ -1529,7 +1536,7 @@ describe('parseUserMessageContent', () => {
       ].join('\n'),
     ],
     [
-      'file-like lines in audit output',
+      'keeps file-like lines in audit output as text',
       [
         'NPM audit report results:',
         '{',
@@ -1544,13 +1551,15 @@ describe('parseUserMessageContent', () => {
         '}',
       ].join('\n'),
     ],
-    ['relative folder lines in mixed text', 'See that\n\nsrc/'],
-  ])('keeps %s as text', (_label, text) => {
-    const parsed = parseUserMessageContent([textPart('text-1', text)]);
+    ['keeps relative folder lines in mixed text', 'See that\n\nsrc/'],
+  ] satisfies Array<[title: string, text: string]>) {
+    it(title, () => {
+      const parsed = parseUserMessageContent([textPart('text-1', text)]);
 
-    expect(parsed.messageTexts).toEqual([text]);
-    expect(parsed.attachments).toEqual([]);
-  });
+      expect(parsed.messageTexts).toEqual([text]);
+      expect(parsed.attachments).toEqual([]);
+    });
+  }
 
   it('rejects quoted dependency paths as standalone attachments', () => {
     const lines = [

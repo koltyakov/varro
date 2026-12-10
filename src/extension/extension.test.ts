@@ -1129,6 +1129,8 @@ describe('extension activation', () => {
   });
 
   it('reveals the declared secondary view without moving it after installation in VS Code', async () => {
+    // A fake clock lets the test outlast a late layout command after the marker write.
+    vi.useFakeTimers();
     const globalState = createGlobalState(() => false);
     const { activate } = await import('./extension');
 
@@ -1137,6 +1139,7 @@ describe('extension activation', () => {
     await waitFor(() => {
       expect(globalState.update).toHaveBeenCalledWith('layout.initialSidebarReveal.v1', true);
     });
+    await vi.advanceTimersByTimeAsync(50);
     expect(executeCommandMock).toHaveBeenCalledWith('varro.chat.focus');
     expect(layoutCommands()).toEqual([['varro.chat.focus']]);
     expect(globalState.update).toHaveBeenCalledWith('layout.initialSidebarReveal.v1', true);

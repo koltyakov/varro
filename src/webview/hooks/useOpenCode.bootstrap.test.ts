@@ -1,9 +1,7 @@
 import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { describe, expect, it, vi } from 'vitest';
-import { AUTO_APPROVE_JUDGE_TIMEOUT_MS } from '../../shared/protocol';
 import type { ProviderLimitStatus } from '../../shared/protocol';
-import { STARTUP_PROVIDER_LIMIT_TIMEOUT_MS } from '../../shared/startup';
 import type { onMessage } from '../lib/bridge';
 import {
   captureBridgeHandler,
@@ -22,6 +20,14 @@ import {
 
 const clientMocks = getClientMocks();
 const bridgeMocks = getBridgeMocks();
+
+// docs/permission-lifecycle.md: the judge and ancestry reads share a 20-second budget. This stays
+// independent of AUTO_APPROVE_JUDGE_TIMEOUT_MS so that shortening the shared constant fails here.
+const JUDGE_BUDGET_MS = 20_000;
+
+// docs/windows-startup.md: the goal and quota reads each hold the transcript reveal for at most one
+// second. This stays independent of the shared constants so that shortening them fails here.
+const STARTUP_REVEAL_BUDGET_MS = 1_000;
 
 function setupInterruptedRecoveryClientMocks() {
   clientMocks.health.mockResolvedValue({ healthy: true, version: '1.0.0' });
@@ -90,25 +96,30 @@ describe('useOpenCode initialization', () => {
           finishJudge = resolve;
         })
     );
+    vi.useFakeTimers();
     try {
       fixture.recover('session-1');
       fixture.start();
       flushSolid();
-      await waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(fixture.stateModule.connectionInitialized()).toBe(true);
+      // Nothing replies or resumes the root while the judge stays pending.
+      await vi.advanceTimersByTimeAsync(50);
       flushSolid();
       expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
       expect(clientMocks.sessionRespondPermission).not.toHaveBeenCalled();
       expect(clientMocks.sessionSendAsync).not.toHaveBeenCalled();
       finishJudge({ decision: 'ask', reason: 'Please review' });
-      await waitFor(() =>
-        expect(fixture.stateModule.state.permissions).toContainEqual(
-          expect.objectContaining({ id: permission.id })
-        )
-      );
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
+      expect(fixture.stateModule.state.permissions).toContainEqual(
+        expect.objectContaining({ id: permission.id })
+      );
     } finally {
       fixture.dispose();
       flushSolid();
+      vi.useRealTimers();
     }
   });
 
@@ -150,7 +161,7 @@ describe('useOpenCode initialization', () => {
       expect(fixture.stateModule.connectionInitialized()).toBe(true);
       expect(clientMocks.sessionGet).toHaveBeenCalledWith('unknown-child', expect.anything());
       // The child stays visible and its root stays paused for the whole ancestry budget.
-      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(JUDGE_BUDGET_MS - 1);
       flushSolid();
       expect(fixture.stateModule.state.permissions).toContainEqual(
         expect.objectContaining({ id: 'perm-child' })
@@ -205,10 +216,15 @@ describe('useOpenCode initialization', () => {
           finishCatalog = resolve;
         })
     );
+    vi.useFakeTimers();
     try {
       fixture.start();
       flushSolid();
-      await waitFor(() => expect(clientMocks.sessionStatus).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(clientMocks.sessionStatus).toHaveBeenCalledOnce();
+      // A slow session catalog is never treated as empty: readiness waits for it.
+      await vi.advanceTimersByTimeAsync(50);
       flushSolid();
       expect(fixture.stateModule.connectionInitialized()).toBe(false);
       finishCatalog([session('session-1')]);
@@ -218,6 +234,7 @@ describe('useOpenCode initialization', () => {
     } finally {
       fixture.dispose();
       flushSolid();
+      vi.useRealTimers();
     }
   });
 
@@ -327,13 +344,16 @@ describe('useOpenCode initialization', () => {
           finishCatalog = resolve;
         })
     );
+    vi.useFakeTimers();
     try {
       fixture.start();
       flushSolid();
-      await waitFor(() => expect(clientMocks.sessionList).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
+      expect(clientMocks.sessionList).toHaveBeenCalledOnce();
       fixture.events.get('server.connected')?.({});
-      await Promise.resolve();
+      // The catalog stays pending across the connect event and later time.
+      await vi.advanceTimersByTimeAsync(50);
       flushSolid();
       expect(clientMocks.sessionList).toHaveBeenCalledOnce();
       expect(fixture.stateModule.connectionInitialized()).toBe(false);
@@ -345,6 +365,7 @@ describe('useOpenCode initialization', () => {
     } finally {
       fixture.dispose();
       flushSolid();
+      vi.useRealTimers();
     }
   });
 
@@ -907,7 +928,7 @@ describe('useOpenCode initialization', () => {
       flushSolid();
       expect(stateModule.state.messages.map((message) => message.info.id)).toEqual(['user-1']);
       // The reveal keeps waiting on the polling read for its whole quota budget.
-      await vi.advanceTimersByTimeAsync(STARTUP_PROVIDER_LIMIT_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(STARTUP_REVEAL_BUDGET_MS - 1);
       flushSolid();
       expect(stateModule.state.messagesLoading).toBe(true);
 

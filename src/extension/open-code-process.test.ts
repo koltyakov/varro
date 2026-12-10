@@ -3438,11 +3438,12 @@ describe('OpenCodeProcess server ownership leases', () => {
       }
     };
     /**
-     * Refused attempts before the deadline: the claim's own time, one 100 ms poll, and the poll at
-     * one second, which reports the wait and must not be aborted. With the final attempt, the
-     * window inspects the claim four times.
+     * Refused attempts before the deadline: the claim's own time, three 100 ms polls, and the poll
+     * at one second, which reports the wait and must not be aborted. So the fourth inspection is
+     * not the last one, and the loop has requested its 500 ms post-notice delay and must notice the
+     * abort on its next iteration. With the final attempt, the window inspects the claim six times.
      */
-    const pollInstants = (from: number) => [from, from + 100, from + 1000];
+    const pollInstants = (from: number) => [0, 100, 200, 300, 1000].map((offset) => from + offset);
     /** No other program listens on the recorded launch port, whatever the host has on port 1. */
     const freeLaunchPort = () => {
       const find = processInspection.findListeningPids;

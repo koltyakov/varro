@@ -42,30 +42,6 @@ function imageAction(root: ParentNode = container) {
   );
 }
 
-/**
- * `vi.waitFor` with a 1 ms poll instead of idling 50 ms per retry. The default poll advanced fake
- * clocks by 50 ms before each check, so under fake timers the clock still moves 50 ms past the point
- * where the condition held. Under real timers the next animation frame runs, or with `quiet` the
- * full 50 ms poll window passes, for absence, count and identity checks that a defect acting a
- * frame or a few timer ticks later must still fail. The condition is then checked again.
- */
-async function waitFor<T>(
-  callback: () => T | Promise<T>,
-  options: { timeout?: number; quiet?: boolean } = {}
-) {
-  await vi.waitFor(callback, { timeout: options.timeout, interval: 1 });
-  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(50);
-  else
-    await new Promise<void>((resolve) => {
-      // jsdom's frame timer can stall after a fake-timer test; never wait more than two frames.
-      setTimeout(resolve, options.quiet ? 50 : 34);
-      if (!options.quiet && !vi.isMockFunction(requestAnimationFrame))
-        requestAnimationFrame(() => resolve());
-    });
-  flushSolid();
-  return callback();
-}
-
 beforeEach(() => {
   bridge.apiCall.mockReset().mockResolvedValue(preview);
   bridge.postMessage.mockReset();
@@ -118,9 +94,8 @@ describe('RemoteMarkdownImage', () => {
       { url: 'https://images.test/chart.png' },
       { signal: expect.any(AbortSignal), retries: 0, timeoutMs: 20_000 }
     );
-    await waitFor(
-      () => expect(container.querySelector('img')?.getAttribute('src')).toBe(preview.url),
-      { quiet: true }
+    await vi.waitFor(() =>
+      expect(container.querySelector('img')?.getAttribute('src')).toBe(preview.url)
     );
     flushSolid();
     imageAction()?.click();
@@ -139,7 +114,7 @@ describe('RemoteMarkdownImage', () => {
     flushSolid();
     imageAction()?.click();
     flushSolid();
-    await waitFor(() => expect(container.querySelector('img')).not.toBeNull(), { quiet: true });
+    await vi.waitFor(() => expect(container.querySelector('img')).not.toBeNull());
     flushSolid();
     cleanup?.();
     flushSolid();
@@ -155,7 +130,7 @@ describe('RemoteMarkdownImage', () => {
     flushSolid();
     imageAction()?.click();
     flushSolid();
-    await waitFor(() => expect(container.querySelector('img')).not.toBeNull(), { quiet: true });
+    await vi.waitFor(() => expect(container.querySelector('img')).not.toBeNull());
     flushSolid();
     applyState(storePath('remoteImages', 'off'));
     expect(container.querySelector('img')).toBeNull();
@@ -199,19 +174,15 @@ describe('RemoteMarkdownImage', () => {
     flushSolid();
     imageAction()?.click();
     flushSolid();
-    await waitFor(
-      () =>
-        expect(container.querySelector('[role="status"]')?.textContent).toContain(
-          'public internet'
-        ),
-      { quiet: true }
+    await vi.waitFor(() =>
+      expect(container.querySelector('[role="status"]')?.textContent).toContain('public internet')
     );
     flushSolid();
     expect(imageAction()?.textContent).toBe('Retry image');
     expect(bridge.apiCall).toHaveBeenCalledOnce();
     imageAction()?.click();
     flushSolid();
-    await waitFor(() => expect(container.querySelector('img')).not.toBeNull(), { quiet: true });
+    await vi.waitFor(() => expect(container.querySelector('img')).not.toBeNull());
     flushSolid();
     expect(bridge.apiCall).toHaveBeenCalledTimes(2);
   });
@@ -226,9 +197,9 @@ describe('RemoteMarkdownImage', () => {
     flushSolid();
     imageAction()?.click();
     flushSolid();
-    await waitFor(() => expect(container.textContent).toContain('Invalid image preview response'), {
-      quiet: true,
-    });
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain('Invalid image preview response')
+    );
     flushSolid();
     expect(container.querySelector('img')).toBeNull();
   });
@@ -260,7 +231,7 @@ describe('RemoteMarkdownImage', () => {
     imageAction(anchor)?.click();
     flushSolid();
     expect(clicked).not.toHaveBeenCalled();
-    await waitFor(() => expect(anchor.querySelector('img')).not.toBeNull(), { quiet: true });
+    await vi.waitFor(() => expect(anchor.querySelector('img')).not.toBeNull());
     flushSolid();
   });
 
@@ -305,7 +276,7 @@ describe('RemoteMarkdownImage', () => {
     expect(bridge.apiCall).not.toHaveBeenCalled();
     intersect();
     flushSolid();
-    await waitFor(() => expect(container.querySelector('img')).not.toBeNull(), { quiet: true });
+    await vi.waitFor(() => expect(container.querySelector('img')).not.toBeNull());
     flushSolid();
     expect(bridge.apiCall).toHaveBeenCalledWith(
       'POST',
@@ -318,21 +289,15 @@ describe('RemoteMarkdownImage', () => {
 
   it('does not automatically retry a failed image in a loop', async () => {
     bridge.apiCall.mockRejectedValue(new Error('Image server returned HTTP 403'));
-    // Control animation frames so a retry scheduled for the next frame is observed.
-    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
-    try {
-      applyState(storePath('remoteImages', 'on'));
-      mount();
-      flushSolid();
-      await waitFor(() => expect(container.textContent).toContain('HTTP 403'), { quiet: true });
-      vi.advanceTimersToNextFrame();
-      await vi.advanceTimersByTimeAsync(0);
-      flushSolid();
-      expect(bridge.apiCall).toHaveBeenCalledOnce();
-      expect(imageAction()?.textContent).toBe('Retry image');
-    } finally {
-      vi.useRealTimers();
-    }
+    applyState(storePath('remoteImages', 'on'));
+    mount();
+    flushSolid();
+    await vi.waitFor(() => expect(container.textContent).toContain('HTTP 403'));
+    flushSolid();
+    await Promise.resolve();
+    flushSolid();
+    expect(bridge.apiCall).toHaveBeenCalledOnce();
+    expect(imageAction()?.textContent).toBe('Retry image');
   });
 
   it('cancels an automatic request when returning to ask mode', async () => {
@@ -345,7 +310,7 @@ describe('RemoteMarkdownImage', () => {
     applyState(storePath('remoteImages', 'on'));
     mount();
     flushSolid();
-    await waitFor(() => expect(bridge.apiCall).toHaveBeenCalledOnce(), { quiet: true });
+    await vi.waitFor(() => expect(bridge.apiCall).toHaveBeenCalledOnce());
     flushSolid();
     const requestSignal = bridge.apiCall.mock.calls[0]![3].signal;
     applyState(storePath('remoteImages', 'ask'));
@@ -392,9 +357,8 @@ describe('RemoteMarkdownImage', () => {
     flushSolid();
     container.querySelector<HTMLButtonElement>('.remote-markdown-image-copy-url')?.click();
     flushSolid();
-    await waitFor(
-      () => expect(container.querySelector('[aria-label="Image URL copied"]')).not.toBeNull(),
-      { quiet: true }
+    await vi.waitFor(() =>
+      expect(container.querySelector('[aria-label="Image URL copied"]')).not.toBeNull()
     );
     flushSolid();
     expect(writeText).toHaveBeenCalledExactlyOnceWith(source);

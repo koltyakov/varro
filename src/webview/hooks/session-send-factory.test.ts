@@ -833,27 +833,39 @@ describe('SessionSendOperations', () => {
     const sendAsync = vi.fn(() => send.promise);
     const operations = createOperations(sendAsync);
 
-    const pending = operations.sendMessage('send pending context');
-    flushSolid();
-    await waitFor(() => expect(sendAsync).toHaveBeenCalledOnce());
-    flushSolid();
+    vi.useFakeTimers();
+    try {
+      const pending = operations.sendMessage('send pending context');
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(sendAsync).toHaveBeenCalledOnce();
+      // The host clear waits for acceptance, however long the backend takes.
+      await vi.advanceTimersByTimeAsync(50);
+      flushSolid();
 
-    expect(appStore.state.droppedFiles).toEqual([]);
-    expect(appStore.state.clipboardImages).toEqual([]);
-    expect(appStore.state.terminalSelection).toBeNull();
-    expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'files/clear' }));
-    expect(postMessage).not.toHaveBeenCalledWith({ type: 'terminal-selection/clear' });
+      expect(appStore.state.droppedFiles).toEqual([]);
+      expect(appStore.state.clipboardImages).toEqual([]);
+      expect(appStore.state.terminalSelection).toBeNull();
+      expect(postMessage).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'files/clear' })
+      );
+      expect(postMessage).not.toHaveBeenCalledWith({ type: 'terminal-selection/clear' });
 
-    send.resolve();
-    flushSolid();
-    await pending;
-    flushSolid();
+      send.resolve();
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(0);
+      await pending;
+      flushSolid();
 
-    expect(postMessage).toHaveBeenCalledWith({
-      type: 'files/clear',
-      payload: { sentSessionId: 'session-1' },
-    });
-    expect(postMessage).toHaveBeenCalledWith({ type: 'terminal-selection/clear' });
+      expect(postMessage).toHaveBeenCalledWith({
+        type: 'files/clear',
+        payload: { sentSessionId: 'session-1' },
+      });
+      expect(postMessage).toHaveBeenCalledWith({ type: 'terminal-selection/clear' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('restores composer attachments when a pending send fails', async () => {
@@ -888,16 +900,26 @@ describe('SessionSendOperations', () => {
     const sendAsync = vi.fn(() => send.promise);
     const operations = createOperations(sendAsync);
 
-    const pending = operations.sendMessage('retry context');
-    flushSolid();
-    await waitFor(() => expect(sendAsync).toHaveBeenCalledOnce());
-    flushSolid();
-    expect(appStore.state.droppedFiles).toEqual([]);
+    vi.useFakeTimers();
+    try {
+      const pending = operations.sendMessage('retry context');
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(sendAsync).toHaveBeenCalledOnce();
+      // Nothing commits the send while the backend is still deciding.
+      await vi.advanceTimersByTimeAsync(50);
+      flushSolid();
+      expect(appStore.state.droppedFiles).toEqual([]);
 
-    send.reject(new Error('send failed'));
-    flushSolid();
-    await expect(pending).resolves.toBe(false);
-    flushSolid();
+      send.reject(new Error('send failed'));
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(pending).resolves.toBe(false);
+      flushSolid();
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(appStore.state.droppedFiles).toMatchObject([
       { path: '/repo/retry.ts', relativePath: 'retry.ts', type: 'file' },

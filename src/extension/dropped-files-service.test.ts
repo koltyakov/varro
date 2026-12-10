@@ -1,5 +1,6 @@
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/no-known-value-widening, anti-slop/no-module-mocking, anti-slop/no-unsafe-dictionary-type, anti-slop/require-safety-comment-for-type-assertion -- These tests exercise VS Code file-drop boundaries with partial URI and document fixtures. */
-import { access, readFile, stat } from 'fs/promises';
+import fsPromises, { access, readFile, stat } from 'fs/promises';
+import { syncBuiltinESMExports } from 'module';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -419,13 +420,24 @@ describe('DroppedFilesService', () => {
     });
     services.push(service);
 
-    const first = service.fromContent([{ name: 'first.txt', content: 'YQ==', size: 1 }]);
-    const second = service.fromContent([{ name: 'second.txt', content: 'Yg==', size: 1 }]);
-    await waitFor(() => expect(create).toHaveBeenCalledOnce());
-    creation.resolve('/tmp/varro-drops/drop-single-flight');
-    await Promise.all([first, second]);
+    // A premature second attempt reaches `create` only after the drops-root mkdir. Settle that
+    // mkdir at once, so the fake clock alone decides whether such an attempt can start.
+    const mkdirSpy = vi.spyOn(fsPromises, 'mkdir').mockResolvedValue(undefined);
+    syncBuiltinESMExports();
+    vi.useFakeTimers();
+    try {
+      const first = service.fromContent([{ name: 'first.txt', content: 'YQ==', size: 1 }]);
+      const second = service.fromContent([{ name: 'second.txt', content: 'Yg==', size: 1 }]);
+      await waitFor(() => expect(create).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(50);
+      creation.resolve('/tmp/varro-drops/drop-single-flight');
+      await Promise.all([first, second]);
 
-    expect(create).toHaveBeenCalledOnce();
+      expect(create).toHaveBeenCalledOnce();
+    } finally {
+      mkdirSpy.mockRestore();
+      syncBuiltinESMExports();
+    }
   });
 
   it('removes a temp directory if dispose races its creation', async () => {
@@ -466,15 +478,22 @@ describe('DroppedFilesService', () => {
     });
     services.push(service);
 
+    // A fake clock holds the write past any premature cut-off, before and after dispose.
+    vi.useFakeTimers();
     const pendingFiles = service.fromContent([{ name: 'race.txt', content: 'cmFjZQ==', size: 4 }]);
     await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(50);
     const pendingDispose = service.dispose();
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(50);
 
-    expect(remove).not.toHaveBeenCalledWith(dropsDir, { recursive: true, force: true });
-    contentWrite.resolve();
-    await pendingFiles;
-    await pendingDispose;
+    try {
+      expect(remove).not.toHaveBeenCalledWith(dropsDir, { recursive: true, force: true });
+    } finally {
+      // Release the write even if the check fails, so teardown's dispose does not wait on it.
+      contentWrite.resolve();
+      await pendingFiles;
+      await pendingDispose;
+    }
 
     expect(remove).toHaveBeenCalledWith(dropsDir, { recursive: true, force: true });
   });

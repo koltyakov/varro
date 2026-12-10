@@ -327,16 +327,23 @@ describe('HandyIntegration', () => {
           release = resolve;
         })
     );
-    const integration = new HandyIntegration();
-    const probe = integration.request('status');
-    const start = integration.request('start');
-    await waitFor(() => expect(release).toBeTypeOf('function'));
-    release?.({ stdout: '123\n', stderr: '' });
-    await probe;
-    expect(await start).toMatchObject({ state: 'recording' });
-    expect(
-      mocks.runFile.mock.calls.filter(([, args]) => args[0] === '--toggle-transcription')
-    ).toHaveLength(1);
+    // A fake clock holds the probe past any premature give-up by the waiting start command.
+    vi.useFakeTimers();
+    try {
+      const integration = new HandyIntegration();
+      const probe = integration.request('status');
+      const start = integration.request('start');
+      await waitFor(() => expect(release).toBeTypeOf('function'));
+      await vi.advanceTimersByTimeAsync(50);
+      release?.({ stdout: '123\n', stderr: '' });
+      await probe;
+      expect(await start).toMatchObject({ state: 'recording' });
+      expect(
+        mocks.runFile.mock.calls.filter(([, args]) => args[0] === '--toggle-transcription')
+      ).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([

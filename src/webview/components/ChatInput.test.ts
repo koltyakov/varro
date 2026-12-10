@@ -837,9 +837,9 @@ function focusComposer() {
 
 // Puts the caret in the draft's first text node (at its end by default) and fires the keyup the
 // composer uses to detect completions.
-function keyUpInDraft(key: string | undefined, caret = inputText().length) {
+function keyUpInDraft(key: string | undefined, caret?: number) {
   const editor = focusPopulatedComposer();
-  setCollapsedSelection(editor.firstChild, caret);
+  setCollapsedSelection(editor.firstChild, caret ?? inputText().length);
   flushSolid();
   editor.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true }));
   flushSolid();
@@ -2615,6 +2615,7 @@ describe('ChatInput', () => {
   it.each([false, true])(
     'attaches pathless external folders after the drop data expires, remote=%s',
     async (remoteExtensionHost) => {
+      vi.useFakeTimers();
       const sent = captureBridgeMessages();
       fixture<{ __initialWebviewState?: { remoteExtensionHost: boolean } }>(
         window
@@ -2663,6 +2664,8 @@ describe('ChatInput', () => {
           },
         })
       );
+      // Advance past the next animation frame so a repeated post scheduled after the first fails.
+      await vi.advanceTimersByTimeAsync(50);
       expect(sent.filter((message) => message.type === 'files/drop-content')).toHaveLength(1);
     }
   );
@@ -2691,8 +2694,8 @@ describe('ChatInput', () => {
         payload: { paths: ['/outside/external'] },
       })
     );
-    // Run the next task too, so a directory read scheduled after the path post is still caught.
-    await vi.advanceTimersByTimeAsync(1);
+    // Advance past the next animation frame so a directory read scheduled after the path post fails.
+    await vi.advanceTimersByTimeAsync(50);
     expect(createReader).not.toHaveBeenCalled();
   });
 
@@ -8525,8 +8528,8 @@ describe('ChatInput', () => {
     renderChatInput();
     clickSelectorAndFlush('[aria-label="Send as Steer"]');
     await waitForExpectation(() => expect(state.queuedMessages).toEqual([]));
-    // Run the next task too, so a duplicate send scheduled after the admission check is caught.
-    await vi.advanceTimersByTimeAsync(1);
+    // Advance past the next animation frame so a send scheduled after the admission check fails.
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(sendMessageMock).not.toHaveBeenCalled();
   });
@@ -8643,6 +8646,7 @@ describe('ChatInput', () => {
   );
 
   it('removes a pending queued steer when the backend admits it', async () => {
+    vi.useFakeTimers();
     setupLoadingActiveTurn();
     setStateAndFlush('queuedMessages', [
       { id: 'q1', sessionId: 'session-1', text: 'test 1' },
@@ -8660,6 +8664,8 @@ describe('ChatInput', () => {
 
     clickSelectorAndFlush('[aria-label="Send as Steer"]');
     await waitForExpectation(() => expect(resolveSteer).toBeDefined());
+    // Advance past the next animation frame so a row removed before admission fails.
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(state.queuedMessages.map((item) => item.id)).toEqual(['q1', 'q2']);
 

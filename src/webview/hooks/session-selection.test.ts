@@ -6,7 +6,10 @@ import {
 } from './session/session-selection';
 import { deferred } from '../test-fixtures';
 import { waitFor } from './wait-for.test-support';
-import { STARTUP_GOAL_TIMEOUT_MS, STARTUP_PROVIDER_LIMIT_TIMEOUT_MS } from '../../shared/startup';
+
+// docs/windows-startup.md: the goal and quota reads each hold the transcript reveal for at most one
+// second. This stays independent of the shared constants so that shortening them fails here.
+const STARTUP_REVEAL_BUDGET_MS = 1_000;
 
 function assistantMessage(id: string): Extract<Message, { role: 'assistant' }> {
   return {
@@ -487,41 +490,51 @@ describe('session-selection helpers', () => {
     const todos = deferred<void>();
     const requestMessageListScrollToBottom = vi.fn();
 
-    const selection = selectSessionWithDependencies(
-      createSelectionDependencies({
-        getActiveSessionId: () => 'session-1',
-        setMessagesLoading,
-        loadSession: vi.fn(() => loadPromise),
-        setMessagesIncremental,
-        requestMessageListScrollToBottom,
-        syncTodosForSession: vi.fn(() => todos.promise),
-        mergeSessionStatuses: vi.fn((statuses) => statuses),
-      }),
-      { next: () => 1 },
-      'session-1'
-    );
+    vi.useFakeTimers();
+    try {
+      const selection = selectSessionWithDependencies(
+        createSelectionDependencies({
+          getActiveSessionId: () => 'session-1',
+          setMessagesLoading,
+          loadSession: vi.fn(() => loadPromise),
+          setMessagesIncremental,
+          requestMessageListScrollToBottom,
+          syncTodosForSession: vi.fn(() => todos.promise),
+          mergeSessionStatuses: vi.fn((statuses) => statuses),
+        }),
+        { next: () => 1 },
+        'session-1'
+      );
 
-    await waitFor(() => expect(setMessagesLoading).toHaveBeenCalledWith(true));
-    expect(setMessagesLoading).not.toHaveBeenCalledWith(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(setMessagesLoading).toHaveBeenCalledWith(true);
+      expect(setMessagesLoading).not.toHaveBeenCalledWith(false);
 
-    resolveLoad({
-      session: {
-        id: 'session-1',
-        projectID: 'project-1',
-        directory: '/repo',
-        title: 'Session 1',
-        version: '1',
-        time: { created: 0, updated: 2 },
-      },
-      messages: [{ info: assistantMessage('assistant-1'), parts: [] }],
-    });
-    await waitFor(() => expect(setMessagesIncremental).toHaveBeenCalledTimes(1));
+      resolveLoad({
+        session: {
+          id: 'session-1',
+          projectID: 'project-1',
+          directory: '/repo',
+          title: 'Session 1',
+          version: '1',
+          time: { created: 0, updated: 2 },
+        },
+        messages: [{ info: assistantMessage('assistant-1'), parts: [] }],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(setMessagesIncremental).toHaveBeenCalledTimes(1);
+      // Loading and the initial scroll wait for the todo read, not only for the messages.
+      await vi.advanceTimersByTimeAsync(50);
 
-    expect(setMessagesLoading).not.toHaveBeenCalledWith(false);
-    expect(requestMessageListScrollToBottom).not.toHaveBeenCalled();
+      expect(setMessagesLoading).not.toHaveBeenCalledWith(false);
+      expect(requestMessageListScrollToBottom).not.toHaveBeenCalled();
 
-    todos.resolve();
-    await selection;
+      todos.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await selection;
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(setMessagesLoading.mock.lastCall).toEqual([false]);
     const loadingCompleteCallOrder = setMessagesLoading.mock.invocationCallOrder[1];
@@ -590,7 +603,7 @@ describe('session-selection helpers', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(deps.setMessagesIncremental).toHaveBeenCalled();
       // Loading holds for the goal read's whole reveal budget.
-      await vi.advanceTimersByTimeAsync(STARTUP_GOAL_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(STARTUP_REVEAL_BUDGET_MS - 1);
       expect(setMessagesLoading).not.toHaveBeenCalledWith(false);
 
       goal.resolve(null);
@@ -634,7 +647,7 @@ describe('session-selection helpers', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(calls).toEqual(['quota', 'load', 'model:loaded', 'quota']);
       // Loading holds for the quota read's whole reveal budget.
-      await vi.advanceTimersByTimeAsync(STARTUP_PROVIDER_LIMIT_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(STARTUP_REVEAL_BUDGET_MS - 1);
       expect(setMessagesLoading).not.toHaveBeenCalledWith(false);
 
       quota.resolve(undefined);

@@ -70,12 +70,14 @@ afterEach(() => {
 // Bridge replies settle through a short promise chain; poll every millisecond instead of
 // sleeping through the default 50 ms interval after each reply. With real timers the next render
 // frame then runs, or with `quiet` the full 50 ms poll window passes for absence, count and
-// identity checks, and the condition is checked again. The fake-clock tests below control their
-// clock explicitly around each wait.
+// identity checks, and the condition is checked again. On a fake clock only `quiet` waits move
+// the clock, by the same 50 ms; other fake-clock waits leave it where the test placed it.
 async function settled(assertion: () => void, options: { quiet?: boolean } = {}) {
   await vi.waitFor(assertion, { interval: 1 });
-  if (vi.isFakeTimers()) return;
-  if (options.quiet) await new Promise<void>((resolve) => setTimeout(resolve, 50));
+  if (vi.isFakeTimers()) {
+    if (!options.quiet) return;
+    await vi.advanceTimersByTimeAsync(50);
+  } else if (options.quiet) await new Promise<void>((resolve) => setTimeout(resolve, 50));
   else await nextFrame();
   flushSolid();
   assertion();
@@ -93,12 +95,8 @@ async function nextFrame() {
   flushSolid();
 }
 
-// Detail reads are throttled to one per 100 ms by setTimeout and Date.now.
-function useThrottleClock() {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-}
-
-// Also fakes animation frames, so highlight commits run inside the advanced interval.
+// Detail reads are throttled to one per 100 ms by setTimeout and Date.now. Animation frames are
+// faked too, so highlight commits and any frame-scheduled read run inside the advanced interval.
 function useThrottleAndFrameClock() {
   vi.useFakeTimers({
     toFake: ['setTimeout', 'clearTimeout', 'Date', 'requestAnimationFrame', 'cancelAnimationFrame'],
@@ -314,7 +312,10 @@ it('requests the completed path once when a running tool becomes deferred with n
   await Promise.resolve();
   expect(requests.map((r) => r.path)).toEqual([path]);
   respond(requests[0]!, { ...summary, state: { ...summary.state, output: 'full' } });
-  await settled(() => expect(readPart?.().state).toMatchObject({ output: 'full' }));
+  // Wait the full 50 ms poll window so the count also catches a second read a few ticks later.
+  await settled(() => expect(readPart?.().state).toMatchObject({ output: 'full' }), {
+    quiet: true,
+  });
   expect(requests.map((r) => r.path)).toEqual([path]);
 });
 
@@ -597,7 +598,7 @@ it('retains loaded inline diffs across lightweight core transitions', async () =
 });
 
 it('keeps streaming summaries local, coalesces open-detail reads, and releases them on collapse', async () => {
-  useThrottleClock();
+  useThrottleAndFrameClock();
   const [part, setPart] = createStore<ToolPart>({
     id: 'p1',
     sessionID: 's1',

@@ -1195,6 +1195,9 @@ test('judges a held drag to bottom after release reveals output clipped during t
     const cdp = {
       dragTranscriptScrollbar: async () => ({ dispatched: true, held: true }),
       captureActionState: async () => {
+        // The 2 s window at a 34 ms poll needs 60 captures. The bound turns a poll loop that
+        // stops yielding to the fake clock into a failure instead of a hang.
+        if (captures.length >= 75) throw new Error('too many held-drag polls');
         captures.push(Date.now());
         const gap = remaining.length > 1 ? remaining.shift() : remaining[0];
         return {
@@ -2246,10 +2249,17 @@ test('restores the exact sidebar session when Escape returns to an unrelated rou
   let active = { routeSessionId: 'unrelated', title: 'Unrelated' };
   const actions = [];
   const at = {};
+  let snapshots = 0;
   const restored = await withFakeClock(t, () =>
     restoreSidebarSessionFromPicker(
       {
-        snapshot: async () => active,
+        // Restoring needs 22 snapshots. The bound turns a poll loop that stops yielding to the
+        // fake clock into a failure instead of a hang.
+        snapshot: async () => {
+          snapshots += 1;
+          if (snapshots > 30) throw new Error('too many sidebar polls');
+          return active;
+        },
         clickText: async () => false,
         click: async (selector) => {
           actions.push(selector);

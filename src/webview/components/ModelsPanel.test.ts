@@ -192,30 +192,6 @@ function clearStateRecord(key: 'providerLimitPins' | 'providerLimits' | 'provide
   });
 }
 
-/**
- * `vi.waitFor` with a 1 ms poll instead of idling 50 ms per retry. The default poll advanced fake
- * clocks by 50 ms before each check, so under fake timers the clock still moves 50 ms past the point
- * where the condition held. Under real timers the next animation frame runs, or with `quiet` the
- * full 50 ms poll window passes, for absence, count and identity checks that a defect acting a
- * frame or a few timer ticks later must still fail. The condition is then checked again.
- */
-async function waitFor<T>(
-  callback: () => T | Promise<T>,
-  options: { timeout?: number; quiet?: boolean } = {}
-) {
-  await vi.waitFor(callback, { timeout: options.timeout, interval: 1 });
-  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(50);
-  else
-    await new Promise<void>((resolve) => {
-      // jsdom's frame timer can stall after a fake-timer test; never wait more than two frames.
-      setTimeout(resolve, options.quiet ? 50 : 34);
-      if (!options.quiet && !vi.isMockFunction(requestAnimationFrame))
-        requestAnimationFrame(() => resolve());
-    });
-  flushSolid();
-  return callback();
-}
-
 function renderPanel() {
   cleanup = render(() => ModelsPanel(), container!);
   flushSolid();
@@ -444,9 +420,8 @@ describe('ModelsPanel', () => {
     const originalHeaderMarkup = header?.innerHTML;
     expect(header?.querySelector('.models-provider-limit-pin, .chat-header-btn')).toBeNull();
     openContextMenu(header);
-    await waitFor(
-      () => expect(findButton(document, 'Pin limits to status bar')?.disabled).toBe(false),
-      { quiet: true }
+    await vi.waitFor(() =>
+      expect(findButton(document, 'Pin limits to status bar')?.disabled).toBe(false)
     );
     flushSolid();
     click(findButton(document, 'Pin limits to status bar'));
@@ -494,9 +469,8 @@ describe('ModelsPanel', () => {
     await Promise.resolve();
     flushSolid();
     openContextMenu(container?.querySelector<HTMLElement>('.models-provider-header'));
-    await waitFor(
-      () => expect(findButton(document, 'Pin limits to status bar')?.disabled).toBe(false),
-      { quiet: true }
+    await vi.waitFor(() =>
+      expect(findButton(document, 'Pin limits to status bar')?.disabled).toBe(false)
     );
     flushSolid();
     click(findButton(document, 'Pin limits to status bar'));
@@ -548,9 +522,8 @@ describe('ModelsPanel', () => {
     expect(state.providerLimitPins).toEqual({});
     resolve(availableLimit());
     flushSolid();
-    await waitFor(
-      () => expect(findButton(document, 'Pin limits to status bar')?.disabled).toBe(false),
-      { quiet: true }
+    await vi.waitFor(() =>
+      expect(findButton(document, 'Pin limits to status bar')?.disabled).toBe(false)
     );
     flushSolid();
     click(findButton(document, 'Pin limits to status bar'));
@@ -596,9 +569,8 @@ describe('ModelsPanel', () => {
   it('does not save a new pin if limits become unavailable while its name dialog is open', async () => {
     renderPanel();
     openContextMenu(container?.querySelector<HTMLElement>('.models-provider-header'));
-    await waitFor(
-      () => expect(findButton(document, 'Pin limits to status bar')?.disabled).toBe(false),
-      { quiet: true }
+    await vi.waitFor(() =>
+      expect(findButton(document, 'Pin limits to status bar')?.disabled).toBe(false)
     );
     flushSolid();
     click(findButton(document, 'Pin limits to status bar'));
@@ -659,7 +631,7 @@ describe('ModelsPanel', () => {
     cleanup = render(() => [ModelsPanel(), SessionActionFeedback()], container!);
     flushSolid();
     openContextMenu(container?.querySelector<HTMLElement>('.models-provider-header'));
-    await waitFor(() =>
+    await vi.waitFor(() =>
       expect(document.querySelector('.session-action-feedback.is-warning')?.textContent).toContain(
         'Could not check provider limits: API call timed out'
       )
@@ -671,7 +643,7 @@ describe('ModelsPanel', () => {
     clientMocks.testPromptCompletion.mockRejectedValueOnce(new Error('API call timed out'));
     cleanup = render(() => [ModelsPanel(), SessionActionFeedback()], container!);
     flushSolid();
-    await waitFor(() => expect(clientMocks.promptCompletionModels).toHaveBeenCalled());
+    await vi.waitFor(() => expect(clientMocks.promptCompletionModels).toHaveBeenCalled());
     flushSolid();
     await Promise.resolve();
     flushSolid();
@@ -682,7 +654,7 @@ describe('ModelsPanel', () => {
     flushSolid();
     findButton(document.body, 'Test prompt completion')!.click();
     flushSolid();
-    await waitFor(() =>
+    await vi.waitFor(() =>
       expect(document.querySelector('.session-action-feedback.is-warning')?.textContent).toContain(
         'Prompt completion test could not finish: API call timed out'
       )
@@ -698,7 +670,7 @@ describe('ModelsPanel', () => {
         })
     );
     renderPanel();
-    await waitFor(() => expect(clientMocks.promptCompletionModels).toHaveBeenCalled());
+    await vi.waitFor(() => expect(clientMocks.promptCompletionModels).toHaveBeenCalled());
     flushSolid();
     await Promise.resolve();
     flushSolid();
@@ -738,9 +710,7 @@ describe('ModelsPanel', () => {
 
   it('hides the completion group for an unsupported model', async () => {
     renderPanel();
-    await waitFor(() => expect(clientMocks.promptCompletionModels).toHaveBeenCalled(), {
-      quiet: true,
-    });
+    await vi.waitFor(() => expect(clientMocks.promptCompletionModels).toHaveBeenCalled());
     flushSolid();
     await Promise.resolve();
     flushSolid();
@@ -764,7 +734,7 @@ describe('ModelsPanel', () => {
         })
     );
     renderPanel();
-    await waitFor(() => expect(clientMocks.promptCompletionModels).toHaveBeenCalled());
+    await vi.waitFor(() => expect(clientMocks.promptCompletionModels).toHaveBeenCalled());
     flushSolid();
     await Promise.resolve();
     flushSolid();
@@ -892,9 +862,8 @@ describe('ModelsPanel', () => {
       const openCatalog = async () => {
         click(findButton(container, 'Add models'));
         const dialog = document.body.querySelector<HTMLElement>('.models-model-catalog-dialog')!;
-        await waitFor(
-          () => expect(dialog.querySelector('.models-model-catalog-row')).not.toBeNull(),
-          { quiet: true }
+        await vi.waitFor(() =>
+          expect(dialog.querySelector('.models-model-catalog-row')).not.toBeNull()
         );
         const search = dialog.querySelector<HTMLInputElement>(
           '[aria-label="Search OpenAI models"]'
@@ -1068,7 +1037,7 @@ describe('ModelsPanel', () => {
         },
       });
       renderPanel();
-      await waitFor(() => expect(clientMocks.decisionProviderStatus).toHaveBeenCalled());
+      await vi.waitFor(() => expect(clientMocks.decisionProviderStatus).toHaveBeenCalled());
       flushSolid();
       await Promise.resolve();
       flushSolid();
@@ -1094,35 +1063,29 @@ describe('ModelsPanel', () => {
       .mockResolvedValueOnce({ jev: { ...connected.jev, autoApprove: true } })
       .mockResolvedValueOnce(disconnected);
     renderPanel();
-    await waitFor(() => expect(clientMocks.decisionProviderStatus).toHaveBeenCalled(), {
-      quiet: true,
-    });
+    await vi.waitFor(() => expect(clientMocks.decisionProviderStatus).toHaveBeenCalled());
     flushSolid();
     expect(container?.querySelector('.decision-provider')).toBeNull();
 
-    // Opening the actions menu toggles it, so open it once and then wait for the item.
-    container?.querySelector<HTMLButtonElement>('[aria-label="Provider actions"]')?.click();
-    flushSolid();
-    const addDecisionModel = await waitFor(() => {
-      const button = findButton(container, 'Add decision model');
+    const addDecisionModel = await vi.waitFor(() => {
+      const button = openProviderAction(container, 'Add decision model');
+      flushSolid();
       expect(button).toBeInstanceOf(HTMLButtonElement);
       return button!;
     });
+    flushSolid();
     addDecisionModel.click();
     flushSolid();
-    await waitFor(() =>
+    await vi.waitFor(() =>
       expect(clientMocks.updateDecisionProvider).toHaveBeenCalledWith({ action: 'connect' })
     );
     flushSolid();
 
-    const section = await waitFor(
-      () => {
-        const element = container?.querySelector<HTMLElement>('.decision-provider');
-        expect(element).toBeInstanceOf(HTMLElement);
-        return element!;
-      },
-      { quiet: true }
-    );
+    const section = await vi.waitFor(() => {
+      const element = container?.querySelector<HTMLElement>('.decision-provider');
+      expect(element).toBeInstanceOf(HTMLElement);
+      return element!;
+    });
     flushSolid();
     const firstProvider = container!.querySelector('.models-provider');
     expect(
@@ -1134,7 +1097,7 @@ describe('ModelsPanel', () => {
     const autoApprove = container!.querySelector<HTMLInputElement>('.decision-provider-checkbox')!;
     autoApprove.click();
     flushSolid();
-    await waitFor(() => expect(autoApprove.checked).toBe(true));
+    await vi.waitFor(() => expect(autoApprove.checked).toBe(true));
     flushSolid();
     expect(clientMocks.updateDecisionProvider).toHaveBeenLastCalledWith({
       action: 'update',
@@ -1142,9 +1105,7 @@ describe('ModelsPanel', () => {
     });
 
     click(findButton(container, 'Disconnect'));
-    await waitFor(() => expect(container?.querySelector('.decision-provider')).toBeNull(), {
-      quiet: true,
-    });
+    await vi.waitFor(() => expect(container?.querySelector('.decision-provider')).toBeNull());
     flushSolid();
   });
 
@@ -1170,7 +1131,7 @@ describe('ModelsPanel', () => {
       jev: { ...jev, autoApprove: true },
     });
     renderPanel();
-    const select = await waitFor(() => {
+    const select = await vi.waitFor(() => {
       const element = container?.querySelector<HTMLSelectElement>(
         'select[aria-label="Native permission reviewer"]'
       );
@@ -1182,7 +1143,7 @@ describe('ModelsPanel', () => {
     container!.querySelector<HTMLInputElement>('.decision-provider-checkbox')!.click();
     flushSolid();
 
-    await waitFor(() => expect(select.value).toBe(''));
+    await vi.waitFor(() => expect(select.value).toBe(''));
     expect(container!.querySelector<HTMLInputElement>('.decision-provider-checkbox')?.checked).toBe(
       true
     );
@@ -1206,7 +1167,7 @@ describe('ModelsPanel', () => {
       });
       renderPanel();
 
-      await waitFor(() =>
+      await vi.waitFor(() =>
         expect(container?.querySelector('.models-route-tag-approve')?.classList).toContain(
           'models-route-tag-overridden'
         )
@@ -2276,19 +2237,16 @@ describe('ModelsPanel', () => {
     openContextMenu(row);
     expect(findButton(document, 'Use as small model')).toBeUndefined();
     click(findButton(document, 'Use for session titles'));
-    await waitFor(
-      () => {
-        flushSolid();
-        expect(
-          container?.querySelector('[aria-label="Agent model: title (old)"]')?.textContent
-        ).toBe('titleold');
-        expect(
-          container?.querySelector('[aria-label="Agent model: title (new)"]')?.textContent
-        ).toBe('titlenew');
-        expect(container?.querySelector('.models-route-tag-small')).toBeNull();
-      },
-      { quiet: true }
-    );
+    await vi.waitFor(() => {
+      flushSolid();
+      expect(container?.querySelector('[aria-label="Agent model: title (old)"]')?.textContent).toBe(
+        'titleold'
+      );
+      expect(container?.querySelector('[aria-label="Agent model: title (new)"]')?.textContent).toBe(
+        'titlenew'
+      );
+      expect(container?.querySelector('.models-route-tag-small')).toBeNull();
+    });
     applyState(storePath('providerRefreshPending', false));
     expect(container?.querySelectorAll('[aria-label="Agent model: title"]')).toHaveLength(1);
   });
@@ -3138,6 +3096,7 @@ describe('ModelsPanel', () => {
     expect(renamedMarker?.textContent).toBe('renamed');
     expect(renamedMarker?.getAttribute('aria-label')).toBe('Renamed model. Original name: GPT-5');
     expect(renamedMarker?.getAttribute('title')).toBeNull();
+    expect(renamedMarker?.getAttribute('aria-label')).toBe('Renamed model. Original name: GPT-5');
     expect(JSON.parse(window.localStorage.getItem(STORAGE_KEYS.modelDisplayNames)!)).toEqual({
       'openai:gpt-5': 'Primary coder',
     });

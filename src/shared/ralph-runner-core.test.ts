@@ -334,11 +334,14 @@ const POLL_INTERVAL_MS = 50;
 const POLL_TIMEOUT_MS = 1_000;
 
 /**
- * Polls a synchronous assertion on the fake clock: checks at once, then lets 50 ms of virtual time
- * pass before each further check, with the last check at 950 ms (the same 20 checks `vi.waitFor`
- * makes in one second). Timer-delayed runner work therefore gets the same chance to show up as
- * under the original 50 ms poll, without real waiting. It does not wait real time, so it must not
- * be used for work that needs real elapsed time or I/O; use `vi.waitFor` for that.
+ * Polls a synchronous assertion on the fake clock. It is not `vi.waitFor`:
+ * - it never waits real time; its budget is virtual time only;
+ * - it checks once before any time passes, then after each further 50 ms of virtual time, advanced
+ *   with `advanceTimersByTimeAsync` so promise callbacks run between timers. Under fake timers
+ *   `vi.waitFor` instead advances the clock synchronously before every check, the first included;
+ * - its last check is at 950 virtual ms, so runner timers get the same 20 chances to fire that the
+ *   original real-timer `vi.waitFor` (50 ms interval, 1 s timeout) gave them, and no 21st.
+ * Use `vi.waitFor` for work that needs real elapsed time or I/O.
  */
 async function pollUntil(assertion: () => void): Promise<void> {
   if (!vi.isFakeTimers()) throw new Error('pollUntil needs fake timers');

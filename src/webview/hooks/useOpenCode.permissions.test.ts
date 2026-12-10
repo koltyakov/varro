@@ -1,7 +1,6 @@
 import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { describe, expect, it, vi } from 'vitest';
-import { AUTO_APPROVE_JUDGE_TIMEOUT_MS } from '../../shared/protocol';
 import type { Permission } from '../types';
 import {
   captureBridgeHandler,
@@ -16,6 +15,10 @@ import {
   waitFor,
 } from './useOpenCode.test-support';
 import { deferred } from '../test-fixtures';
+
+// docs/permission-lifecycle.md: the judge and ancestry reads share a 20-second budget. This stays
+// independent of AUTO_APPROVE_JUDGE_TIMEOUT_MS so that shortening the shared constant fails here.
+const JUDGE_BUDGET_MS = 20_000;
 
 const clientMocks = getClientMocks();
 const bridgeMocks = getBridgeMocks();
@@ -92,20 +95,30 @@ describe('useOpenCode permission and config flows', () => {
       const { stateModule, hookModule } = await loadModules();
       stateModule.setPermissionModeForSession('session-1', mode);
       flushSolid();
+      vi.useFakeTimers();
       const dispose = mountUseOpenCode(hookModule);
       flushSolid();
       try {
         handlers.get('server.connected')?.({});
-        await waitFor(() => expect(stateModule.state.permissions[0]?.id).toBe(pending.id));
+        await vi.advanceTimersByTimeAsync(0);
+        flushSolid();
+        expect(stateModule.state.permissions[0]?.id).toBe(pending.id);
         handlers.get('permission.asked')?.({
           properties: { ...pending, id: 'perm-event', patterns: 'distinct request' },
         });
-        await waitFor(() => expect(stateModule.state.permissions).toHaveLength(2));
+        await vi.advanceTimersByTimeAsync(0);
+        flushSolid();
+        expect(stateModule.state.permissions).toHaveLength(2);
+        // Run past several frames so deferred automatic work would have started.
+        await vi.advanceTimersByTimeAsync(50);
+        flushSolid();
+        expect(stateModule.state.permissions).toHaveLength(2);
         expect(clientMocks.varroJudgePermission).not.toHaveBeenCalled();
         expect(clientMocks.sessionRespondPermission).not.toHaveBeenCalled();
       } finally {
         dispose();
         flushSolid();
+        vi.useRealTimers();
       }
     }
   );
@@ -667,6 +680,7 @@ describe('useOpenCode permission and config flows', () => {
       permissionAutomation: { owner: false, lease: 1 },
     };
 
+    vi.useFakeTimers();
     const { stateModule, dispose } = await mountRuntimeInAutoMode();
 
     try {
@@ -674,12 +688,11 @@ describe('useOpenCode permission and config flows', () => {
         properties: permissionListItem('perm-failover'),
       });
       flushSolid();
-      await waitFor(() =>
-        expect(stateModule.state.permissions).toEqual([
-          expect.objectContaining({ id: 'perm-failover' }),
-        ])
-      );
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
+      expect(stateModule.state.permissions).toEqual([
+        expect.objectContaining({ id: 'perm-failover' }),
+      ]);
       expect(clientMocks.varroJudgePermission).not.toHaveBeenCalled();
       bridge.send({
         type: 'permission-automation/update',
@@ -687,30 +700,30 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
-      await waitFor(() =>
-        expect(stateModule.state.permissions).toEqual([
-          expect.objectContaining({
-            id: 'perm-failover',
-            autoApproveReason: 'Needs confirmation.',
-          }),
-        ])
-      );
-      flushSolid();
+      expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
+      expect(stateModule.state.permissions).toEqual([
+        expect.objectContaining({
+          id: 'perm-failover',
+          autoApproveReason: 'Needs confirmation.',
+        }),
+      ]);
 
       bridge.send({
         type: 'permission-automation/update',
         payload: { owner: true, lease: 2 },
       });
       flushSolid();
-      await Promise.resolve();
+      // Run past several animation frames so a deferred second read would have started.
+      await vi.advanceTimersByTimeAsync(50);
       flushSolid();
       expect(clientMocks.permissionList).toHaveBeenCalledOnce();
       expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
     } finally {
       dispose();
       flushSolid();
+      vi.useRealTimers();
     }
   });
 
@@ -812,7 +825,7 @@ describe('useOpenCode permission and config flows', () => {
       flushSolid();
       expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
       // Hidden, with no attention, for the judge's whole budget.
-      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(JUDGE_BUDGET_MS - 1);
       flushSolid();
       expect(stateModule.state.permissions).toEqual([]);
       expect(deriveSessionIndicators(stateModule.state.sessions).attentionIds).not.toContain(
@@ -1295,7 +1308,7 @@ describe('useOpenCode permission and config flows', () => {
       flushSolid();
       expect(clientMocks.permissionList).toHaveBeenCalledOnce();
       // Still hidden while the pending list read stays unresolved.
-      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(JUDGE_BUDGET_MS - 1);
       flushSolid();
       expect(stateModule.state.permissions).toEqual([]);
 
@@ -1305,7 +1318,7 @@ describe('useOpenCode permission and config flows', () => {
       flushSolid();
       expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
       // Still hidden for the judge's whole budget.
-      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(JUDGE_BUDGET_MS - 1);
       flushSolid();
       expect(stateModule.state.permissions).toEqual([]);
 
@@ -1361,6 +1374,7 @@ describe('useOpenCode permission and config flows', () => {
     clientMocks.varroSessionUpdatePermissionMode.mockReturnValue(modeUpdate.promise);
     clientMocks.permissionList.mockRejectedValue(new Error('Permission list failed'));
 
+    vi.useFakeTimers();
     const { stateModule, hookModule } = await loadWithSession1InAutoMode();
     stateModule.addPermission(permission('perm-pending-full'));
     flushSolid();
@@ -1371,22 +1385,23 @@ describe('useOpenCode permission and config flows', () => {
       expect(stateModule.state.permissions).toEqual([]);
       const update = hookModule.updatePermissionModeForSession('full', 'session-1');
       flushSolid();
-      await waitFor(() =>
-        expect(clientMocks.varroSessionUpdatePermissionMode).toHaveBeenCalledWith(
-          'session-1',
-          'full',
-          { directory: '/repo' }
-        )
-      );
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
+      expect(clientMocks.varroSessionUpdatePermissionMode).toHaveBeenCalledWith(
+        'session-1',
+        'full',
+        { directory: '/repo' }
+      );
 
       serverEventHandlers.get('server.connected')?.({});
       flushSolid();
-      await waitFor(() =>
-        expect(stateModule.state.permissions).toContainEqual(
-          expect.objectContaining({ id: 'perm-pending-full' })
-        )
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(stateModule.state.permissions).toContainEqual(
+        expect.objectContaining({ id: 'perm-pending-full' })
       );
+      // Nothing answers the request while the full-access PATCH stays unconfirmed.
+      await vi.advanceTimersByTimeAsync(50);
       flushSolid();
       expect(bridgeMocks.postMessage).toHaveBeenCalledWith({
         type: 'permission/reveal',
@@ -1396,6 +1411,7 @@ describe('useOpenCode permission and config flows', () => {
 
       modeUpdate.reject(new Error('Permission mode update failed'));
       flushSolid();
+      await vi.advanceTimersByTimeAsync(0);
       await update;
       flushSolid();
 
@@ -1406,6 +1422,7 @@ describe('useOpenCode permission and config flows', () => {
     } finally {
       dispose();
       flushSolid();
+      vi.useRealTimers();
     }
   });
 
@@ -1581,7 +1598,7 @@ describe('useOpenCode permission and config flows', () => {
         payload: { permissionId: 'perm-timeout' },
       });
 
-      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(JUDGE_BUDGET_MS - 1);
       flushSolid();
       expect(stateModule.state.permissions).toEqual([]);
 
@@ -1640,7 +1657,7 @@ describe('useOpenCode permission and config flows', () => {
       await Promise.resolve();
       flushSolid();
 
-      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(JUDGE_BUDGET_MS);
       flushSolid();
       expect(stateModule.state.permissions).toEqual([
         expect.objectContaining({
@@ -1703,7 +1720,7 @@ describe('useOpenCode permission and config flows', () => {
       await Promise.resolve();
       flushSolid();
 
-      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(JUDGE_BUDGET_MS);
       flushSolid();
       expect(stateModule.state.permissions).toEqual([
         expect.objectContaining({ id: 'perm-timeout-response' }),
@@ -1756,7 +1773,7 @@ describe('useOpenCode permission and config flows', () => {
       await Promise.resolve();
       flushSolid();
 
-      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(JUDGE_BUDGET_MS);
       flushSolid();
       expect(stateModule.state.permissions).toEqual([
         expect.objectContaining({ id: 'perm-user-first' }),
@@ -1902,7 +1919,7 @@ describe('useOpenCode permission and config flows', () => {
       flushSolid();
       expect(clientMocks.sessionGet).toHaveBeenCalledWith('child-1', { directory: undefined });
       // The prompt stays hidden for the whole ancestry budget while the read is pending.
-      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(JUDGE_BUDGET_MS - 1);
       flushSolid();
       expect(clientMocks.varroJudgePermission).not.toHaveBeenCalled();
       expect(stateModule.state.permissions).toEqual([]);
@@ -1959,7 +1976,7 @@ describe('useOpenCode permission and config flows', () => {
       expect(clientMocks.sessionGet).toHaveBeenCalledWith('child-1', { directory: undefined });
       expect(stateModule.state.permissions).toEqual([]);
 
-      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(JUDGE_BUDGET_MS - 1);
       flushSolid();
       expect(stateModule.state.permissions).toEqual([]);
       expect(clientMocks.varroJudgePermission).not.toHaveBeenCalled();
@@ -2020,7 +2037,7 @@ describe('useOpenCode permission and config flows', () => {
       flushSolid();
       expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
       // Hidden and unrevealed for the judge's whole budget.
-      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(JUDGE_BUDGET_MS - 1);
       flushSolid();
       expect(stateModule.state.permissions).toEqual([]);
       expect(bridgeMocks.postMessage).not.toHaveBeenCalledWith({
@@ -2069,6 +2086,7 @@ describe('useOpenCode permission and config flows', () => {
       .mockRejectedValueOnce(new Error('Permission backend unavailable'))
       .mockResolvedValue(undefined);
 
+    vi.useFakeTimers();
     const { stateModule, hookModule, dispose } = await mountRuntimeInAutoMode();
 
     try {
@@ -2077,15 +2095,17 @@ describe('useOpenCode permission and config flows', () => {
       });
       flushSolid();
 
-      await waitFor(() =>
-        expect(stateModule.state.permissions).toEqual([
-          expect.objectContaining({
-            id: 'perm-response-failed',
-            autoApproveReason:
-              'Failed to apply the automatic decision: Permission backend unavailable',
-          }),
-        ])
-      );
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(stateModule.state.permissions).toEqual([
+        expect.objectContaining({
+          id: 'perm-response-failed',
+          autoApproveReason:
+            'Failed to apply the automatic decision: Permission backend unavailable',
+        }),
+      ]);
+      // Auto mode has no hidden retry phase: the failed reply is not sent again.
+      await vi.advanceTimersByTimeAsync(50);
       flushSolid();
       expect(clientMocks.sessionRespondPermission).toHaveBeenCalledTimes(1);
       expect(stateModule.state.sessionAutoPermissionCounts).toEqual({
@@ -2108,6 +2128,7 @@ describe('useOpenCode permission and config flows', () => {
     } finally {
       dispose();
       flushSolid();
+      vi.useRealTimers();
     }
   });
 
@@ -2146,7 +2167,7 @@ describe('useOpenCode permission and config flows', () => {
       expect(clientMocks.sessionGet).toHaveBeenCalledWith('child-1', { directory: undefined });
       expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
       // Hidden for the judge's whole budget.
-      await vi.advanceTimersByTimeAsync(AUTO_APPROVE_JUDGE_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(JUDGE_BUDGET_MS - 1);
       flushSolid();
       expect(stateModule.state.permissions).toEqual([]);
 
