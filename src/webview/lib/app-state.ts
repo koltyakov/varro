@@ -318,6 +318,10 @@ export interface AppStateInstance {
   setStartupAddonWarning: Setter<string | null>;
   showSessionPicker: Accessor<boolean>;
   setShowSessionPicker: Setter<boolean>;
+  /** True when the visible composer belongs to the session list's new chat. */
+  sessionListOwnsComposer: Accessor<boolean>;
+  /** Desktop layouts and editor tabs keep the chat visible while the list is open. */
+  setSessionListCovered: (covered: boolean) => void;
   manualWorkspaceSelection: Accessor<boolean>;
   setManualWorkspaceSelection: Setter<boolean>;
   showModelPicker: Accessor<boolean>;
@@ -655,6 +659,8 @@ export function createAppState(): AppStateInstance {
   );
   let activeId: string | null = null;
   let picker = false;
+  // A covered list leaves the visible chat's composer in charge of sends.
+  let listCovered = false;
   let pendingFolder: string | null = null;
   let typedForFolder: string | null = null;
   let bootstrapId =
@@ -725,7 +731,7 @@ export function createAppState(): AppStateInstance {
     if (nextId !== activeId || nextWorkspace !== workspace || picker) bootstrapId = null;
     activeId = nextId;
     workspace = nextWorkspace;
-    const nextSession = picker ? null : (activeId ?? bootstrapId);
+    const nextSession = picker && !listCovered ? null : (activeId ?? bootstrapId);
     const nextKey = inputDraftKey(workspace, null);
     const workspaceChanged = key !== nextKey;
     if (!workspaceChanged && sessionId === nextSession) return;
@@ -791,6 +797,18 @@ export function createAppState(): AppStateInstance {
     picker = isFunction(value) ? value(picker) : value;
     selectDraft(activeId, workspace, state);
     return publishSessionPicker(picker);
+  };
+  const [readListCovered, publishListCovered] = createSignal(false);
+  const sessionListOwnsComposer = () => {
+    showSessionPicker();
+    readListCovered();
+    return picker && !listCovered;
+  };
+  const setSessionListCovered = (covered: boolean) => {
+    if (listCovered === covered) return;
+    listCovered = covered;
+    selectDraft(activeId, workspace, state);
+    publishListCovered(covered);
   };
   const storedWorkspacePath = readStored<unknown>(STORAGE_KEYS.workspacePath);
   const initialManualWorkspaceSelection =
@@ -914,6 +932,8 @@ export function createAppState(): AppStateInstance {
     setStartupAddonWarning,
     showSessionPicker,
     setShowSessionPicker,
+    sessionListOwnsComposer,
+    setSessionListCovered,
     manualWorkspaceSelection,
     setManualWorkspaceSelection,
     showModelPicker,
@@ -1051,6 +1071,8 @@ export const startupAddonWarning = defaultAppState.startupAddonWarning;
 export const setStartupAddonWarning = defaultAppState.setStartupAddonWarning;
 export const showSessionPicker = defaultAppState.showSessionPicker;
 export const setShowSessionPicker = defaultAppState.setShowSessionPicker;
+export const sessionListOwnsComposer = defaultAppState.sessionListOwnsComposer;
+export const setSessionListCovered = defaultAppState.setSessionListCovered;
 export const manualWorkspaceSelection = defaultAppState.manualWorkspaceSelection;
 export const setManualWorkspaceSelection = defaultAppState.setManualWorkspaceSelection;
 
@@ -1117,6 +1139,7 @@ export function resetDefaultAppState() {
   setStartupWaitingForPlugins(next.startupWaitingForPlugins());
   setStartupAddonWarning(next.startupAddonWarning());
   setShowSessionPicker(next.showSessionPicker());
+  setSessionListCovered(false);
   if (next.currentDraftKey() === currentDraftKey()) setInputText(next.inputText());
   setManualWorkspaceSelection(next.manualWorkspaceSelection());
   setShowModelPicker(next.showModelPicker());

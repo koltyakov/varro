@@ -8,7 +8,7 @@ import {
   messageIndex,
   messageStructureVersion,
   setState,
-  showSessionPicker,
+  sessionListOwnsComposer,
   state,
   streamingDeltaQueue,
 } from './app-state';
@@ -1019,7 +1019,7 @@ function recordSettledAssistantMarkers(messages: MessageEntry[]) {
   const activeSessionId = readLatestActiveSessionId();
   for (const [sessionId, message] of settledMessages) {
     if (message.error) continue;
-    if (activeSessionId === sessionId && !showSessionPicker()) {
+    if (activeSessionId === sessionId && !sessionListOwnsComposer()) {
       markSessionSeen(sessionId, message.time.completed);
     } else {
       markSessionResponseCompleted(sessionId, message.time.completed);

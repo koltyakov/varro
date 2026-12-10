@@ -20,7 +20,8 @@ import { reconcileStoreField } from '../../lib/store-reconcile';
 type LifecycleState = {
   activeSessionId: string | null;
   sessions: Session[];
-  showSessionPicker: boolean;
+  /** True only when the open session list replaces the visible chat. */
+  sessionListOwnsComposer: boolean;
 };
 
 type LifecycleDependencies = {
@@ -67,7 +68,7 @@ export class SessionLifecycleOperations {
       getState: () => ({
         activeSessionId: appStore.state.activeSessionId,
         sessions: appStore.state.sessions,
-        showSessionPicker: uiStore.showSessionPicker(),
+        sessionListOwnsComposer: uiStore.sessionListOwnsComposer(),
       }),
       getCurrentWorkspacePath: deps.getCurrentWorkspacePath,
       isSessionTransferred: (sessionId) =>
@@ -314,7 +315,7 @@ export function getNextSessionIdAfterDeletion(sessions: Session[]) {
 export const removeDeletedSessionTree = hideDeletedSessionTree;
 
 export function upsertSession(deps: LifecycleDependencies, session: Session) {
-  const { activeSessionId, sessions, showSessionPicker } = deps.getState();
+  const { activeSessionId, sessions, sessionListOwnsComposer } = deps.getState();
   const existing = sessions.find((item) => item.id === session.id);
   if (isNumber(session.time.archived)) {
     if (existing) {
@@ -326,7 +327,7 @@ export function upsertSession(deps: LifecycleDependencies, session: Session) {
 
   applySessions(deps, [session, ...sessions.filter((item) => item.id !== session.id)]);
 
-  if (session.id === activeSessionId && !showSessionPicker) {
+  if (session.id === activeSessionId && !sessionListOwnsComposer) {
     deps.markSessionSeen(session.id, session.time.updated);
   }
 }

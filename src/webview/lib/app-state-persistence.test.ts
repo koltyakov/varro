@@ -176,6 +176,27 @@ describe('composer draft persistence', () => {
     expect(app.inputText()).toBe('new chat');
   });
 
+  it('keeps the visible chat as the draft owner while a covered session list is open', () => {
+    const app = createAppState();
+    app.setState((draft) => {
+      draft.activeSessionId = 'root';
+    });
+    app.setSessionListCovered(true);
+    app.setShowSessionPicker(true);
+    expect(app.draftSessionId()).toBe('root');
+    expect(app.sessionListOwnsComposer()).toBe(false);
+
+    // Narrowing reveals the list composer, which starts a new chat.
+    app.setSessionListCovered(false);
+    expect(app.draftSessionId()).toBeNull();
+    expect(app.sessionListOwnsComposer()).toBe(true);
+
+    app.setSessionListCovered(true);
+    expect(app.draftSessionId()).toBe('root');
+    app.setShowSessionPicker(false);
+    expect(app.draftSessionId()).toBe('root');
+  });
+
   it('does not resurrect a sent or cleared draft when returning to another session', () => {
     const app = createAppState();
     app.setState((draft) => {

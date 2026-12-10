@@ -58,6 +58,10 @@ import {
   setShowSkillSettings,
   showSkillSettings,
   setShowSessionPicker,
+  showSessionPicker,
+  setSessionListCovered,
+  draftSessionId,
+  getEffectiveComposerSessionId,
   setSessionUsageLimit,
   setMessagesIncremental,
   removeResolvedQuestion,
@@ -380,6 +384,8 @@ afterEach(() => {
   setDesktopSessionPaneSide('left');
   flushSolid();
   setShowSessionPicker(false);
+  flushSolid();
+  setSessionListCovered(false);
   flushSolid();
   setShowModels(false);
   flushSolid();
@@ -2014,6 +2020,34 @@ describe('header status badges', () => {
     expect(
       container?.querySelector('.session-list-view:not(.session-list-view-sidebar)')
     ).toBeInstanceOf(HTMLDivElement);
+  });
+
+  it('keeps sending to the visible chat after Escape opens the desktop session list', async () => {
+    desktopMediaQueryMatches = true;
+    applyState(storePath('sessions', [session('active', 500), session('other', 400)]));
+    applyState(storePath('activeSessionId', 'active'));
+
+    renderChat();
+    expect(draftSessionId()).toBe('active');
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    flushSolid();
+    await Promise.resolve();
+    flushSolid();
+
+    expect(showSessionPicker()).toBe(true);
+    expect(container?.querySelector('.chat-main-shell')).toBeInstanceOf(HTMLDivElement);
+    expect(draftSessionId()).toBe('active');
+    expect(getEffectiveComposerSessionId()).toBe('active');
+
+    // Narrowing reveals the list composer, which owns a new chat draft.
+    desktopMediaQueryMatches = false;
+    for (const listener of desktopMediaQueryListeners) {
+      // SAFETY: Chat only reads `matches` from the media query change event.
+      listener({ matches: false } as MediaQueryListEvent);
+    }
+    flushSolid();
+    expect(draftSessionId()).toBeNull();
   });
 
   it('opens MCP settings as a separate screen and returns to the same chat with Escape', async () => {

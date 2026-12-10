@@ -14,6 +14,7 @@ import {
   state,
   showSessionPicker,
   setPersistentShowSessionPicker as setShowSessionPicker,
+  setSessionListCovered,
   showModels,
   openAttentionSessionsKey,
   openCompletedSessionsKey,
@@ -419,6 +420,11 @@ export function Chat() {
   );
   const shouldRenderWorkspace = () =>
     isEditorSurface || !showSessionPicker() || isDesktopSessionLayout();
+  // An open list here only filters the sidebar, so sends still target the visible chat.
+  createEffect(
+    () => isEditorSurface || isDesktopSessionLayout(),
+    (covered) => setSessionListCovered(covered)
+  );
   // A resize covers the list composer without closing it. Keep its pick local to this draft.
   let coveredListDraft: { key: string; sessionId: string; agent: string | null } | null = null;
   createEffect(

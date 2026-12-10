@@ -5,8 +5,8 @@ import {
 } from '../../shared/workspace-path';
 import {
   readLatestActiveSessionId,
+  sessionListOwnsComposer,
   setShowSessionPicker,
-  showSessionPicker,
   state,
 } from './app-state';
 import { resolveNewChatAgentModel } from './agent-model-selection';
@@ -36,7 +36,8 @@ type LastOpenedViewInput =
 export function setPersistentShowSessionPicker(value: boolean) {
   setShowSessionPicker(value);
   if (value) {
-    restoreSelectedModelForComposer(null);
+    // A covered list keeps the visible chat's composer and its model.
+    if (sessionListOwnsComposer()) restoreSelectedModelForComposer(null);
     persistLastOpenedView({ type: 'sessions-list' });
     return;
   }
@@ -55,7 +56,7 @@ export function setPersistentShowSessionPicker(value: boolean) {
 }
 
 export function getEffectiveComposerSessionId(): string | null {
-  return showSessionPicker() ? null : state.activeSessionId;
+  return sessionListOwnsComposer() ? null : state.activeSessionId;
 }
 
 export function restoreSelectedModelForComposer(

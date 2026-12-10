@@ -760,7 +760,10 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
         ) ||
         hadActiveAssistantReply ||
         hasActiveAssistantReply(activeMessages);
-      if (readWebviewInstanceContext()?.surface === 'editor' || !uiStore.showSessionPicker()) {
+      if (
+        readWebviewInstanceContext()?.surface === 'editor' ||
+        !uiStore.sessionListOwnsComposer()
+      ) {
         sessionStore.markSessionSeen(sessionId);
       }
       const handedOffTodos = deps.handoffTodosToMessages();
@@ -946,7 +949,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
     sessionStore.markSessionResponseInterrupted(sessionId, interruptedAt);
     if (
       sessionId === deps.getActiveSessionId() &&
-      (readWebviewInstanceContext()?.surface === 'editor' || !uiStore.showSessionPicker())
+      (readWebviewInstanceContext()?.surface === 'editor' || !uiStore.sessionListOwnsComposer())
     ) {
       sessionStore.markSessionSeen(sessionId);
     }

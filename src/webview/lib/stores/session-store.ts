@@ -39,7 +39,7 @@ import {
   replaceMessages,
   setMessagesIncremental,
   setRecycleBinEntries,
-  showSessionPicker,
+  sessionListOwnsComposer,
   setSessionCompacting,
   setSessionFailed,
   setSessions,
@@ -355,7 +355,7 @@ function recordStatusCompletionTransition(
 
   const isActiveSessionVisible =
     state.activeSessionId === sessionId &&
-    (readWebviewInstanceContext()?.surface === 'editor' || !showSessionPicker());
+    (readWebviewInstanceContext()?.surface === 'editor' || !sessionListOwnsComposer());
   if (isActiveSessionVisible) markSessionSeen(sessionId);
   else markSessionResponseCompleted(sessionId);
 }

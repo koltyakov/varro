@@ -11,7 +11,7 @@ import type {
 import { JEV_DECISION_PROVIDER_ID } from '../../shared/protocol';
 import { LARGE_MODEL_CATALOG_THRESHOLD } from '../../shared/provider-order';
 import type { ProviderAuthMethodsByProvider } from '../../shared/opencode-types';
-import { setState, showSessionPicker, state } from './app-state';
+import { sessionListOwnsComposer, setState, state } from './app-state';
 import { postMessage } from './bridge';
 import { providerRequiresReconnection } from './provider-connection-state';
 import { STORAGE_KEYS, writeStored } from './state-storage';
@@ -113,7 +113,7 @@ export function setSelectedModel(
     const composerSessionId =
       options?.composerSessionId !== undefined
         ? options.composerSessionId
-        : showSessionPicker()
+        : sessionListOwnsComposer()
           ? null
           : state.activeSessionId;
     const activeTurnModel = composerSessionId
@@ -200,7 +200,7 @@ export function applySessionSelectedModelsSnapshot(
     setState((draft) => reconcileStoreField(draft, 'sessionSelectedModels', models));
     writeStored(STORAGE_KEYS.sessionSelectedModels, models);
   }
-  const sessionId = showSessionPicker() ? null : state.activeSessionId;
+  const sessionId = sessionListOwnsComposer() ? null : state.activeSessionId;
   const activeModel = sessionId ? models[sessionId] : undefined;
   if (sessionId && activeModel) {
     setSelectedModel(activeModel, { sessionId, persistGlobal: false });
@@ -350,7 +350,7 @@ export function applySessionSelectedAgentUpdate(
   setSelectedAgent(agent, {
     sessionId,
     persistGlobal: false,
-    updateSelection: !showSessionPicker() && state.activeSessionId === sessionId,
+    updateSelection: !sessionListOwnsComposer() && state.activeSessionId === sessionId,
     publishHost: false,
   });
 }

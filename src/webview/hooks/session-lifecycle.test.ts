@@ -104,12 +104,12 @@ function createDeps(overrides?: {
   sessions?: Session[];
   workspace?: string | null;
   workspacePaths?: string[];
-  showSessionPicker?: boolean;
+  sessionListOwnsComposer?: boolean;
 }) {
   const current = {
     activeSessionId: overrides?.activeSessionId ?? null,
     sessions: overrides?.sessions ?? [],
-    showSessionPicker: overrides?.showSessionPicker ?? false,
+    sessionListOwnsComposer: overrides?.sessionListOwnsComposer ?? false,
   };
   const sessionStatus: Record<string, SessionStatus> = {};
 
@@ -474,7 +474,7 @@ describe('session-lifecycle helpers', () => {
     const setup = createDeps({
       activeSessionId: 'session-1',
       sessions: [session('session-1', '/repo', 1)],
-      showSessionPicker: true,
+      sessionListOwnsComposer: true,
     });
 
     upsertSession(setup.deps, session('session-1', '/repo', 3));
