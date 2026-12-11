@@ -503,7 +503,7 @@ function automaticActionPart(part: TextPart, title: string): ToolPart {
     tool: 'automatic_action',
     callID: `automatic:${part.id}`,
     state:
-      input.state === 'failed'
+      input.state === 'failed' || input.state === 'error'
         ? {
             status: 'error',
             input: { ...input, description: title },

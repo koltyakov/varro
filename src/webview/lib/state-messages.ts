@@ -425,11 +425,7 @@ function mergeTextPartUpdate(
   }
   // Only a history read can overtake the event stream. An ordered full-part
   // event establishes a new baseline for subsequent deltas.
-  if (
-    history !== undefined &&
-    incoming.time?.end === undefined &&
-    incoming.text.startsWith(visible)
-  ) {
+  if (history !== undefined && incoming.text.startsWith(visible)) {
     const offset = current[nextDeltaOffset] ?? visible.length;
     if (offset < incoming.text.length) return { ...incoming, [nextDeltaOffset]: offset };
   }
@@ -490,6 +486,19 @@ export function getMessagePartById(messageId: string, partId: string) {
   const message = state.messages[location.msgIdx];
   if (message?.info.id !== messageId) return null;
   return message.parts[location.partIdx] || null;
+}
+
+// A missing owner has no previous part for mergeTextPartUpdate to compare against.
+// Start at the beginning of the recovered thought, once, before replaying its events.
+export function beginReasoningReplay(messageId: string, partId: string) {
+  setState((draft) => {
+    const message = draft.messages.find((entry) => entry.info.id === messageId);
+    const part = message?.parts.find((candidate) => candidate.id === partId);
+    if (part?.type === 'reasoning' && part.text) {
+      const recovered: StreamingTextPart = part;
+      recovered[nextDeltaOffset] ??= 0;
+    }
+  });
 }
 
 export function applyMessagePartDelta(

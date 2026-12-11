@@ -52,24 +52,40 @@ export function registerReasoningEventHandlers(ctx: ReasoningEventContext): Arra
     }
     return message.info.id;
   };
+  const recovering = new Map<string, Array<(messageID: string) => void>>();
   const withReasoningMessage = (
     sessionId: string,
     reasoningId: string,
     apply: (messageID: string) => void,
     assistantMessageID?: string
   ) => {
+    const key = `${sessionId}:${assistantMessageID ?? ''}:${reasoningId}`;
+    const pending = recovering.get(key);
+    if (pending) {
+      pending.push(apply);
+      return;
+    }
     const messageID = ensureReasoningPart(sessionId, reasoningId, assistantMessageID);
     if (messageID) {
       apply(messageID);
       return;
     }
+    const events = [apply];
+    recovering.set(key, events);
     void ctx
       .syncSessionMessages(sessionId)
       .then(() => {
+        recovering.delete(key);
+        if (!ctx.isSessionInActiveTree(sessionId)) return;
         const syncedMessageID = ensureReasoningPart(sessionId, reasoningId, assistantMessageID);
-        if (syncedMessageID) apply(syncedMessageID);
+        if (!syncedMessageID) return;
+        sessionStore.beginReasoningReplay(syncedMessageID, reasoningId);
+        for (const event of events) event(syncedMessageID);
       })
-      .catch((err) => ctx.logError('syncSessionMessages', err));
+      .catch((err) => {
+        recovering.delete(key);
+        ctx.logError('syncSessionMessages', err);
+      });
   };
 
   // Marks progress unless the event belongs to an assistant message that already finished.

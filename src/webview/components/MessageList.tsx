@@ -7368,11 +7368,20 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     return Math.max(0, top + rowRect.top - containerRect.top - getMessageJumpTopInset());
   }
 
-  async function keepEditingMessageVisible(messageId: string, revealEpoch: number) {
+  async function keepEditingMessageVisible(
+    messageId: string,
+    revealEpoch: number,
+    inputEpoch: number
+  ) {
     let stableFrames = 0;
     for (let attempt = 0; attempt < 12; attempt += 1) {
       if (attempt > 0) await waitForAnimationFrame();
-      if (editRevealEpoch !== revealEpoch || editingMessage()?.messageId !== messageId) return;
+      if (
+        directScrollInputEpoch !== inputEpoch ||
+        editRevealEpoch !== revealEpoch ||
+        editingMessage()?.messageId !== messageId
+      )
+        return;
 
       const container = containerRef;
       const row = mountedMessageRows.get(messageId);
@@ -7894,6 +7903,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   function onWheel(event: WheelEvent) {
+    if (event.ctrlKey) return;
     if (stickyNavigationOwnsScroll()) cancelStickyNavigation();
     // A purely horizontal gesture cannot move the transcript's vertical scroll position.
     if (event.deltaY === 0) return;
@@ -9337,14 +9347,15 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       })
     );
     untrack(disengageBottomFollow);
+    const inputEpoch = directScrollInputEpoch;
     queueMicrotask(() => {
-      if (editRevealEpoch !== revealEpoch) return;
+      if (directScrollInputEpoch !== inputEpoch || editRevealEpoch !== revealEpoch) return;
       refreshPendingHistoryAnchor({
         sessionId: editing.sessionId,
         messageId: editing.messageId,
         owner: 'edit',
       });
-      void keepEditingMessageVisible(editing.messageId, revealEpoch);
+      void keepEditingMessageVisible(editing.messageId, revealEpoch, inputEpoch);
     });
   });
 

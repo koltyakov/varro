@@ -105,8 +105,7 @@ describe('MessageList prompt numbers', () => {
     flushSolid();
     const summary = container!.querySelector<HTMLButtonElement>('.assistant-activity-summary')!;
     expect(container!.querySelectorAll('.assistant-activity-summary')).toHaveLength(1);
-    expect(summary.textContent).toContain('1 command');
-    expect(summary.textContent).toContain('1 action');
+    expect(summary.textContent).toBe('Explored: 1 command, 1 failed');
     const automatic = () => container!.querySelector('[data-msg-id="automatic"]')!;
     expect(automatic().classList.contains('interactive-item-render-empty')).toBe(true);
     summary.click();

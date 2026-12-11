@@ -78,6 +78,22 @@ export function VirtualizedContent(
     props.assistantActivityGroupMap
       ?.get(messageId)
       ?.some((group) => pinnedActivityGroupKeys().has(group.key)) ?? false;
+  // Keep live rows mounted through the activity debounce. Collapsed history still
+  // participates in grouping and absolute geometry without mounting every member.
+  const canOmitRow = (message: MessageEntry, index: number) => {
+    const { info } = message;
+    return (
+      props.outerListVirtualized &&
+      props.renderEmptyMessageIds?.has(info.id) &&
+      info.role === 'assistant' &&
+      info.time.completed !== undefined &&
+      index !== pinnedIndex() &&
+      !props.forceVirtualContent?.(info.id) &&
+      !props.assistantActivityGroupMap
+        ?.get(info.id)
+        ?.some((group) => group.ownerMessageId === info.id)
+    );
+  };
   const pinnedSegments = createMemo<PinnedSegment[]>(() => {
     if (!hasPinnedGap()) return [];
     const start = pinnedGapStart()!;
@@ -86,7 +102,7 @@ export function VirtualizedContent(
     let gapStart = start;
     for (let index = start; index < end; index += 1) {
       const message = props.messages[index];
-      if (!message) continue;
+      if (!message || canOmitRow(message, index)) continue;
       const forceContent =
         !!props.forceVirtualContent?.(message.info.id) ||
         needsPinnedActivityContent(message.info.id);
@@ -100,15 +116,16 @@ export function VirtualizedContent(
   });
   const renderItems = createMemo<RenderItem[]>(() => {
     const range = visibleRange();
-    if (!hasPinnedGap()) {
-      return props.messages
-        .slice(range.start, range.end)
-        .map((message) => getMessageRenderItem(message.info.id));
-    }
-
-    const items: RenderItem[] = props.messages
-      .slice(range.start, pinnedGapStart()!)
-      .map((message) => getMessageRenderItem(message.info.id));
+    const items: RenderItem[] = [];
+    const appendRows = (start: number, end: number) => {
+      for (let index = start; index < end; index++) {
+        const message = props.messages[index];
+        if (message && !canOmitRow(message, index))
+          items.push(getMessageRenderItem(message.info.id));
+      }
+    };
+    appendRows(range.start, hasPinnedGap() ? pinnedGapStart()! : range.end);
+    if (!hasPinnedGap()) return items;
     for (const segment of pinnedSegments()) {
       if (segment.type === 'gap') {
         items.push({ type: 'gap', start: segment.start, end: segment.end });
@@ -116,16 +133,22 @@ export function VirtualizedContent(
         items.push(getMessageRenderItem(segment.messageId));
       }
     }
-    items.push(
-      ...props.messages
-        .slice(pinnedGapEnd()!, range.end)
-        .map((message) => getMessageRenderItem(message.info.id))
-    );
+    appendRows(pinnedGapEnd()!, range.end);
     return items;
   });
   const messageIndexes = createMemo(
     () => new Map(props.messages.map((message, index) => [message.info.id, index] as const))
   );
+  const previousVisibleIndexes = createMemo(() => {
+    const empty = props.renderEmptyMessageIds;
+    if (!empty?.size) return undefined;
+    let previous = -1;
+    return props.messages.map((message, index) => {
+      const before = previous;
+      if (!empty.has(message.info.id)) previous = index;
+      return before;
+    });
+  });
   // Keep the temporary gap inert through pin removal, then hydrate its bounded remainder when input is idle.
   const retainedPinnedPlaceholderMessageIds = new Set<string>();
   const [retainedPlaceholderVersion, setRetainedPlaceholderVersion] = createSignal(0);
@@ -228,14 +251,8 @@ export function VirtualizedContent(
       () => !!props.forceVirtualContent?.(messageId) || needsPinnedActivityContent(messageId)
     );
     const previousVisibleIndex = createMemo(() => {
-      let previousIndex = absoluteIndex() - 1;
-      while (
-        previousIndex >= 0 &&
-        props.renderEmptyMessageIds?.has(props.messages[previousIndex]!.info.id)
-      ) {
-        previousIndex -= 1;
-      }
-      return previousIndex;
+      const index = absoluteIndex();
+      return previousVisibleIndexes()?.[index] ?? index - 1;
     });
     const presentationRole = createMemo(() => projectAutomaticActionMessage(message()).info.role);
     const previousPresentationRole = createMemo(() => {

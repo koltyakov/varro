@@ -3558,6 +3558,75 @@ describe('MessageList auto-scroll', () => {
     flushSolid();
   });
 
+  it('leaves Ctrl+wheel to zoom while following streaming growth', async () => {
+    const frames = installQueuedAnimationFrameMocks();
+    onTestFinished(() => frames.restore());
+    let height = 1400;
+    mockTrackRects(() => height);
+    openBusySession(promptAndResponse('Prompt', 'Initial'));
+    setState(storePath('streamingPartId', 'text-2'));
+    setState(storePath('streamingText', 'Initial stream'));
+    const list = mountList();
+    defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => height });
+    backScrollTop(list, { value: 0 });
+    await Promise.resolve();
+    flushFrame(frames);
+    await Promise.resolve();
+    settleBottomFollow(frames, list);
+    expect(list.scrollTop).toBe(1000);
+    const zoom = new WheelEvent('wheel', {
+      ctrlKey: true,
+      deltaY: -40,
+      bubbles: true,
+      cancelable: true,
+    });
+    list.dispatchEvent(zoom);
+    expect(zoom.defaultPrevented).toBe(false);
+    expect(list.scrollTop).toBe(1000);
+    height += 200;
+    setState(storePath('streamingText', 'Initial stream grows'));
+    flushSolid();
+    await Promise.resolve();
+    settleBottomFollow(frames, list);
+    expect(list.scrollTop).toBe(1200);
+  });
+
+  it('yields inline edit reveal to PageUp before the next frame', async () => {
+    const frames = installQueuedAnimationFrameMocks();
+    onTestFinished(() => frames.restore());
+    const top = { value: 1100 };
+    mockElementRects((element) =>
+      element.dataset.msgId === 'user-2'
+        ? new DOMRect(0, 1300 - top.value, 500, 188)
+        : new DOMRect(0, 0, 500, 400)
+    );
+    openSession(conversationTurns(2));
+    const list = mountList();
+    defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => 1500 });
+    backScrollTop(list, top);
+    await Promise.resolve();
+    flushFrame(frames);
+    await Promise.resolve();
+    flushFrame(frames);
+    startEditingMessage('user-2', 'session-1', 'Prompt 2');
+    flushSolid();
+    const slot = list.querySelector('.inline-edit-composer-slot')!;
+    slot.appendChild(document.createElement('div')).className = 'interactive-input-part';
+    await Promise.resolve();
+    flushSolid();
+    expect(list.scrollTop).toBe(1100);
+    list.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true, cancelable: true })
+    );
+    list.dispatchEvent(new Event('scroll'));
+    flushSolid();
+    expect(list.scrollTop).toBe(700);
+    flushFrame(frames);
+    await Promise.resolve();
+    flushSolid();
+    expect(list.scrollTop).toBe(700);
+  });
+
   it('keeps bottom follow active after a downward wheel that cannot move the list', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();

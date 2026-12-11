@@ -338,7 +338,7 @@ describe('MessageList virtualization perf guards', { timeout: 60_000 }, () => {
     expect(container?.querySelector('.virtual-spacer-top')).toBeTruthy();
   });
 
-  it('bootstraps batched measurements when collapsed activity has exact zero-height rows', async () => {
+  it('keeps only the activity owner after virtualization and remounts a changed member', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement
     ) {
@@ -349,7 +349,7 @@ describe('MessageList virtualization perf guards', { timeout: 60_000 }, () => {
     const prompt = createUserMessage('prompt');
     const messages = [
       entry(prompt, [createTextPart('prompt-text', prompt.id, 'Inspect')]),
-      ...Array.from({ length: 60 }, (_, index) => {
+      ...Array.from({ length: 400 }, (_, index) => {
         const id = `message-${index}`;
         const info = createAssistantMessage(id);
         info.parentID = prompt.id;
@@ -375,8 +375,64 @@ describe('MessageList virtualization perf guards', { timeout: 60_000 }, () => {
     // Bootstrap must complete before paint, even when no observer re-delivers the unchanged zeros.
     await settleMicrotasks();
 
-    expect(container?.querySelector('.interactive-item-render-empty')).not.toBeNull();
+    expect(container?.querySelector('.interactive-item-render-empty')).toBeNull();
     expect(container?.querySelector('.interactive-list-track.virtualized')).not.toBeNull();
+    expect(messageRowMounts.current).toBe(2);
+    const owner = container?.querySelector('[data-msg-id^="message-"]');
+    expect(owner?.classList).toContain('interactive-response-follows-request');
+    expect(container?.querySelector('[data-msg-id="message-200"]')).toBeNull();
+    const changed = messages[201]!;
+    setMessagesIncremental(
+      messages.map((message) =>
+        message === changed
+          ? {
+              ...changed,
+              parts: [...changed.parts, createTextPart('new-text', changed.info.id, 'New output')],
+            }
+          : message
+      )
+    );
+    await settleMicrotasks();
+    expect(container?.querySelector('[data-msg-id="message-200"]')?.textContent).toContain(
+      'New output'
+    );
+    expect(messageRowMounts.current).toBeLessThan(6);
+  });
+
+  it.each([100, 200])('bounds adjacency work for %i forced empty rows', async (count) => {
+    const messages = Array.from({ length: count + 2 }, (_, index) =>
+      entry(createAssistantMessage(`m-${index}`), [])
+    );
+    const empty = new Set(messages.slice(1, -1).map((message) => message.info.id));
+    const probes = vi.spyOn(empty, 'has');
+    cleanup = render(
+      () =>
+        VirtualizedContent({
+          messages,
+          renderEmptyMessageIds: empty,
+          forceVirtualContent: () => true,
+          outerListVirtualized: true,
+          modelChangeMap: new Map(),
+          promptNumberMap: new Map(),
+          showPromptNumbers: false,
+          showSentTimestamps: false,
+          lastAssistantID: null,
+          previousTrailingFileEventSignatureMap: new Map(),
+          assistantDialogSummaryMap: new Map(),
+          isFinalAssistantMessage: () => false,
+          hasBuildAgent: false,
+          latestPlanImplementationMessageId: null,
+          questionRequestForTool: () => null,
+          permissionMatchForTool: () => null,
+        }),
+      container!
+    );
+    await settleMicrotasks();
+    expect(messageRowMounts.current).toBe(count + 2);
+    expect(container?.querySelector(`[data-msg-id="m-${count + 1}"]`)?.classList).toContain(
+      'interactive-response-follows-response'
+    );
+    expect(probes.mock.calls.length).toBeLessThan(5 * messages.length);
   });
 
   it.each([0, 599])(

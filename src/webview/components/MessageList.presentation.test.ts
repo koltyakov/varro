@@ -545,16 +545,16 @@ describe('streaming presentation handoff', () => {
       const items = container?.querySelectorAll<HTMLElement>('.assistant-active-activity-item');
       expect(items).toHaveLength(1);
       expect(items?.[0]?.dataset.activityPartId).toBe('running');
-      expect(container?.querySelector('.assistant-activity-summary')?.textContent).toContain(
-        'Explored: 1 search'
+      expect(container?.querySelector('.assistant-activity-summary')?.textContent).toBe(
+        status === 'error' ? 'Explored: 1 failed' : 'Explored: 1 search'
       );
       upsertPart(completeSearch(running));
       flushSolid();
       await vi.advanceTimersByTimeAsync(3_000);
       flushSolid();
       expect(container?.querySelectorAll('.assistant-active-activity-item')).toHaveLength(0);
-      expect(container?.querySelector('.assistant-activity-summary')?.textContent).toContain(
-        'Explored: 2 searches'
+      expect(container?.querySelector('.assistant-activity-summary')?.textContent).toBe(
+        status === 'error' ? 'Explored: 1 search, 1 failed' : 'Explored: 2 searches'
       );
     }
   );

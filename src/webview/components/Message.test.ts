@@ -2054,6 +2054,7 @@ describe('Message user editing', () => {
     [
       '<shell command="npm test > results.txt" state="failed">Long test output</shell>',
       'Background command failed: npm test > results.txt',
+      '1 failed',
     ],
     [
       '<shell command="npm test" state="cancelled">Long test output</shell>',
@@ -2066,6 +2067,17 @@ describe('Message user editing', () => {
     [
       '<shell command="npm test" state="error">Long test output</shell>',
       'Background command failed: npm test',
+      '1 failed',
+    ],
+    [
+      '<background-result kind="shell" command="npm test" state="failed">Long test output</background-result>',
+      'Background command failed: npm test',
+      '1 failed',
+    ],
+    [
+      '<background-result kind="shell" command="npm test" state="error">Long test output</background-result>',
+      'Background command failed: npm test',
+      '1 failed',
     ],
     ['The following tool was executed by the user', 'Ran a shell command'],
     [
@@ -2082,15 +2094,15 @@ describe('Message user editing', () => {
     ],
     ['Reading MCP resource: example (resource://example)', 'Added MCP resource context'],
     ['Unknown internal instruction with a long private payload', 'Added automatic context'],
-  ])('shows a short action for automatic prompt %s', (text, label) => {
+  ])('shows a short action for automatic prompt %s', (text, label, count = '1 action') => {
     mount(() =>
       Message({
         info: userMessage('automatic'),
         parts: [{ ...textPart('auto', text), synthetic: true }],
       })
     );
-    expect(container?.querySelector('.assistant-activity-summary')?.textContent).toContain(
-      '1 action'
+    expect(container?.querySelector('.assistant-activity-summary')?.textContent).toBe(
+      `Explored: ${count}`
     );
     expect(container?.querySelector('.user-message-card')).toBeNull();
     expect(container?.textContent).not.toContain(text);
@@ -2100,7 +2112,9 @@ describe('Message user editing', () => {
     container?.querySelector<HTMLButtonElement>('.tool-invocation-header')?.click();
     flushSolid();
     expect(container?.querySelector('.tool-invocation-detail')?.textContent).toContain(
-      text.startsWith('<shell ') ? 'Long test output' : text
+      text.startsWith('<shell ') || text.startsWith('<background-result ')
+        ? 'Long test output'
+        : text
     );
     flushSolid();
   });

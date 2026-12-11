@@ -84,7 +84,7 @@ function reasoningPart(text: string): Part {
   };
 }
 
-function textPart(id: string, text: string): Part {
+function textPart(id: string, text: string): Extract<Part, { type: 'text' }> {
   return {
     id,
     sessionID: 'session-1',
@@ -723,6 +723,28 @@ describe('state streaming deltas', () => {
       finishMessageStreaming('message-1');
       flushSolid();
       expect(state.messages[0]?.parts[0]).toMatchObject({ text: 'go go go go go' });
+    }
+  );
+
+  it.each([true, false])(
+    'consumes outstanding deltas after finalized history (preserveExtraParts=%s)',
+    (preserveExtraParts) => {
+      const info = assistantMessage();
+      upsertMessage({ info, parts: [textPart('text-1', 'Hel')] });
+      flushSolid();
+      const final: Part = {
+        ...textPart('text-1', 'Hello'),
+        time: { start: 1, end: 2 },
+      };
+      setMessagesIncremental([{ info, parts: [final] }], { preserveExtraParts });
+      flushSolid();
+      applyMessagePartDelta('message-1', 'text-1', 'lo', 'session-1');
+      finishMessageStreaming('message-1');
+      flushSolid();
+      expect(state.messages[0]?.parts[0]).toMatchObject(final);
+      upsertPart(final);
+      flushSolid();
+      expect(state.messages[0]?.parts[0]).toMatchObject(final);
     }
   );
 

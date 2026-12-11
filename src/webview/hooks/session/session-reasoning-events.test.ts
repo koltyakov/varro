@@ -1,4 +1,7 @@
+import { flush } from 'solid-js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as messagesStore from '../../lib/state-messages';
+import { state } from '../../lib/app-state';
 import { waitFor } from '../wait-for.test-support';
 import type { AssistantMessage, MessageEntry, Part } from '../../types';
 import type { ServerEvent } from '../../../shared/protocol';
@@ -15,7 +18,12 @@ const { serverEventsOn, upsertPart, applyMessagePartDelta, markLoadingActivity }
 /* oxlint-disable anti-slop/no-module-mocking -- These tests exercise reasoning-event integration across store modules. */
 vi.mock('../../lib/client', () => ({ serverEvents: { on: serverEventsOn } }));
 vi.mock('../../lib/stores/session-store', () => ({
-  sessionStore: { upsertPart, applyMessagePartDelta },
+  sessionStore: {
+    upsertPart,
+    applyMessagePartDelta,
+    beginReasoningReplay: (messageId: string, partId: string) =>
+      messagesStore.beginReasoningReplay(messageId, partId),
+  },
 }));
 vi.mock('../../lib/stores/ui-store', () => ({ uiStore: { markLoadingActivity } }));
 
@@ -76,7 +84,7 @@ function install(options: Options = {}) {
   });
 
   const cleanups = registerReasoningEventHandlers({
-    getMessages: () => messages,
+    getMessages: () => options.messages ?? messages,
     syncSessionMessages,
     logError,
     isSessionInActiveTree: () => options.inActiveTree !== false,
@@ -308,6 +316,56 @@ describe('reasoning message resolution', () => {
       expect.objectContaining({ messageID: 'assistant-latest' })
     );
   });
+
+  it.each([
+    { recovered: 'Planning', deltas: ['Planning'], expected: 'Planning' },
+    { recovered: 'Plann', deltas: ['Plan', 'ning', 'ning'], expected: 'Planningning' },
+  ])(
+    'replays only reasoning beyond the recovered "$recovered" before completion',
+    async ({ recovered, deltas, expected }) => {
+      messagesStore.replaceMessages([]);
+      flush();
+      const owner = {
+        sessionID: SESSION_ID,
+        reasoningID: REASONING_ID,
+        assistantMessageID: MESSAGE_ID,
+      };
+      const harness = install({
+        get messages() {
+          return state.messages;
+        },
+        syncSessionMessages: async () => {
+          await Promise.resolve();
+          messagesStore.replaceMessages([
+            entry(MESSAGE_ID, {}, [
+              {
+                sessionID: SESSION_ID,
+                messageID: MESSAGE_ID,
+                id: REASONING_ID,
+                type: 'reasoning',
+                text: recovered,
+                time: { start: 1 },
+              },
+            ]),
+          ]);
+          flush();
+        },
+      });
+      upsertPart.mockImplementation(messagesStore.upsertPart);
+      applyMessagePartDelta.mockImplementation(messagesStore.applyMessagePartDelta);
+      for (const delta of deltas) harness.emit('session.next.reasoning.delta', { ...owner, delta });
+      await waitFor(() => expect(applyMessagePartDelta).toHaveBeenCalledTimes(deltas.length));
+      messagesStore.finishMessageStreaming(MESSAGE_ID);
+      flush();
+      expect(state.messages[0]?.parts[0]).toMatchObject({ text: expected });
+      harness.emit('session.next.reasoning.ended', { ...owner, text: expected, timestamp: 2 });
+      flush();
+      expect(state.messages[0]?.parts[0]).toMatchObject({ text: expected, time: { end: 2 } });
+      applyMessagePartDelta.mockReset();
+      messagesStore.clearMessages();
+      flush();
+    }
+  );
 
   it('loads the named message without attaching its reasoning to the previous step', async () => {
     const messages = [entry('assistant-latest')];

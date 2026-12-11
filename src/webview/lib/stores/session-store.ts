@@ -7,6 +7,7 @@ import { captureSessionStateTime, resetSessionStateClock } from '../session-stat
 import { clearQuestionResponsePending } from '../state-permissions';
 import {
   applyMessagePartDelta,
+  beginReasoningReplay,
   clearMessages,
   clearSessionSeen,
   clearSkippedPlanSession,
@@ -143,6 +144,7 @@ export const sessionStore = {
   upsertMessageInfo,
   upsertPart,
   applyMessagePartDelta,
+  beginReasoningReplay,
   removeMessage,
   removeMessagePart,
   setActiveSessionId(sessionId: string | null) {
