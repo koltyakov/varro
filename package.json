@@ -1,20 +1,38 @@
 {
   "name": "varro",
   "displayName": "Varro: OpenCode Workbench",
-  "version": "0.39.10",
+  "version": "0.39.12",
   "description": "OpenCode agent workbench with project-aware chat, parallel sessions, plan and change review, model and permission controls, commit messages, and usage insights.",
   "categories": [
     "AI",
     "Chat"
   ],
   "keywords": [
-    "agentic-coding",
+    "agentic coding",
     "ai",
+    "ai agent",
+    "ai coding agent",
     "chat",
-    "coding-agent",
-    "commit-message",
+    "code review",
+    "coding agent",
+    "commit message",
+    "mcp",
+    "open code",
     "opencode",
-    "opencode-gui"
+    "opencode agent",
+    "opencode chat",
+    "opencode extension",
+    "opencode gui",
+    "opencode mcp",
+    "opencode permissions",
+    "opencode sessions",
+    "opencode sidebar",
+    "opencode ui",
+    "opencode usage",
+    "opencode v2",
+    "opencode vscode",
+    "parallel sessions",
+    "plan review"
   ],
   "homepage": "https://github.com/koltyakov/varro#readme",
   "bugs": {
@@ -97,7 +115,7 @@
     "solid-js": "2.0.5"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.2",
+    "@playwright/test": "1.66.0",
     "@solidjs/vite-plugin": "3.0.1",
     "@tailwindcss/vite": "4.3.5",
     "@types/css.escape": "1.5.2",
@@ -108,7 +126,7 @@
     "css.escape": "1.5.1",
     "esbuild": "0.28.2",
     "iconoir": "7.12.2",
-    "jsdom": "31.1.0",
+    "jsdom": "31.2.0",
     "material-icon-theme": "5.41.0",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
