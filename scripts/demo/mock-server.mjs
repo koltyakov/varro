@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import edition from './edition.json' with { type: 'json' };
@@ -13,6 +13,7 @@ const opencodeVersion = process.env.VARRO_DEMO_OPENCODE_VERSION;
 if (!opencodeVersion) throw new Error('Missing demo OpenCode version');
 const rootID = 'ses_browser_picker';
 const childID = 'ses_browser_review';
+const featuresID = 'ses_features';
 const mcpServers = { atlassian: false, 'browser-bridge': true, control: true, lightpanda: false };
 const providers = edition.providers.map(({ id, name, models, context, catalogOnly = [] }) => ({
   id,
@@ -20,22 +21,24 @@ const providers = edition.providers.map(({ id, name, models, context, catalogOnl
   source: 'api',
   models: Object.fromEntries([
     ...catalogOnly.map((modelID) => [modelID, { id: modelID, name: modelID }]),
-    ...models.map(({ id: modelID, name: modelName, context: modelContext, noVariants }) => [
-      modelID,
-      {
-        id: modelID,
-        name: modelName,
-        capabilities: {
-          reasoning: !noVariants,
-          vision: true,
-          toolcall: true,
-          input: { text: true, image: true, pdf: true },
+    ...models.map(
+      ({ id: modelID, name: modelName, context: modelContext, noVariants, audio, video }) => [
+        modelID,
+        {
+          id: modelID,
+          name: modelName,
+          capabilities: {
+            reasoning: !noVariants,
+            vision: true,
+            toolcall: true,
+            input: { text: true, image: true, pdf: true, audio: !!audio, video: !!video },
+          },
+          limit: { context: modelContext ?? context, output: 32000 },
+          cost: { input: 0, output: 0 },
+          variants: noVariants ? {} : { medium: {}, high: {} },
         },
-        limit: { context: modelContext ?? context, output: 32000 },
-        cost: { input: 0, output: 0 },
-        variants: noVariants ? {} : { medium: {}, high: {} },
-      },
-    ]),
+      ]
+    ),
   ]),
 }));
 
@@ -102,30 +105,200 @@ export class OpenCodeServer extends EventEmitter {
     this.directory = process.env.VARRO_DEMO_WORKSPACE;
     if (!this.directory || !process.env.VARRO_TEST_STATE_ROOT)
       throw new Error('Missing isolated demo workspace');
-    this.session(rootID, edition.title);
-    this.session('ses_guide', 'Browser quickstart notes');
-    this.session('ses_catalog', 'Check worker capabilities');
-    this.seedExchange(rootID, edition.openingQuestion, edition.openingAnswer);
-    this.seedExchange(
-      'ses_guide',
-      'Where is the Browser Bridge quickstart?',
-      'Start with `docs/quickstart.md` in the Browser Bridge repo. It covers connecting a Chrome window.'
-    );
-    this.seedExchange(
-      'ses_catalog',
-      'Check which workers are available.',
-      'I’ll check the worker list before choosing where to open a browser.'
-    );
+    // Earlier sessions for the list: [id, title, prompt, answer, size, diffs].
+    const change = (file, additions, deletions) => ({
+      file,
+      before: '',
+      after: '',
+      additions,
+      deletions,
+    });
+    this.seededDiffs = {};
+    // Hours since each earlier session was last active, so the list shows real ages.
+    const ageHours = { ses_guide: 2, ses_routing: 3, ses_tunnel: 10, ses_install: 11 };
+    for (const [id, title, prompt, answer, size, diffs = []] of [
+      [rootID, edition.title, edition.openingQuestion, edition.openingAnswer, 1],
+      [
+        'ses_catalog',
+        'Check worker capabilities',
+        'Check which workers are available.',
+        'I’ll check the worker list before choosing where to open a browser.',
+        0.4,
+      ],
+      [
+        'ses_guide',
+        'Browser quickstart notes',
+        'Where is the Browser Bridge quickstart?',
+        'Start with `docs/quickstart.md` in the Browser Bridge repo. It covers connecting a Chrome window.',
+        1.6,
+        [change('docs/quickstart.md', 18, 4), change('README.md', 6, 2)],
+      ],
+      [
+        'ses_tunnel',
+        'Forward a dev server to the worker',
+        'Expose my local dev server to the worker browser.',
+        'Run `control tunnel` with the local port; the worker browser then opens it on loopback.',
+        2.7,
+        [
+          change('docs/tunnels.md', 31, 9),
+          change('internal/tunnel/forward.go', 12, 5),
+          change('internal/tunnel/forward_test.go', 40, 0),
+        ],
+      ],
+      [
+        'ses_install',
+        'Review the worker install steps',
+        'Check the worker install steps for gaps.',
+        'Two steps were missing: restarting the node and rediscovering its capabilities. Both are added.',
+        0.8,
+        [change('docs/install.md', 7, 1)],
+      ],
+    ]) {
+      const session = this.session(id, title);
+      const age = (ageHours[id] ?? 0) * 3_600_000;
+      session.time.created -= age;
+      session.time.updated -= age;
+      this.seedExchange(id, prompt, answer, size, age);
+      this.seededDiffs[id] = diffs;
+    }
     this.statuses.ses_catalog = { type: 'busy' };
     // Rich Markdown for the side panel once the main chat moves to an editor.
-    this.session('ses_routing', edition.richTitle);
-    this.seedExchange('ses_routing', edition.richQuestion, edition.richAnswer);
+    const routingAge = ageHours.ses_routing * 3_600_000;
+    const routing = this.session('ses_routing', edition.richTitle);
+    routing.time.created -= routingAge;
+    routing.time.updated -= routingAge;
+    this.seedExchange('ses_routing', edition.richQuestion, edition.richAnswer, 1.2, routingAge);
+    // The tour writes this flag after its last shot to add the README chat session.
+    const flag = path.join(this.directory, '.demo/features-session');
+    this.featureWatch = setInterval(() => {
+      if (!existsSync(flag)) return;
+      clearInterval(this.featureWatch);
+      this.addFeatureSession();
+    }, 300);
+    this.seededDiffs.ses_routing = [change('docs/routing.md', 18, 3)];
   }
 
-  seedExchange(sessionID, prompt, text) {
+  // A finished session that shows many chat features at once for the README
+  // chat still. The tour adds it after the last shot, so the recorded story
+  // and the session list still never show it.
+  addFeatureSession() {
+    if (this.messages.has(featuresID)) return;
+    const end = Date.now() - 3 * 60_000;
+    const start = end - 150_000;
+    const session = this.session(featuresID, 'OpenCode Features Test with Image-Based Question');
+    session.time = { created: start, updated: end };
+    this.event('session.created', { info: session });
+    const model = edition.openingModel;
+    const image = (file) => ({
+      type: 'file',
+      mime: 'image/png',
+      filename: path.basename(file),
+      url: `data:image/png;base64,${readFileSync(file).toString('base64')}`,
+    });
+    const user = this.message(
+      featuresID,
+      { role: 'user', agent: 'build', model, time: { created: start } },
+      [
+        {
+          type: 'text',
+          text: 'Test message to show up some features. Ask me a question, based on images. Apply a dummy change and roll it back. Do not think too much, that’s for a test to make a chat output screenshot then.',
+        },
+        { type: 'text', text: '[Active file: README.md]' },
+        { type: 'text', text: '[Attached file: compose.yaml]' },
+        image(path.join(this.directory, '.demo/which-browser.png')),
+        image(
+          path.resolve(this.directory, '../browser-bridge/packages/extension/assets/icon-128.png')
+        ),
+      ]
+    );
+    const answer = this.message(featuresID, {
+      role: 'assistant',
+      parentID: user.info.id,
+      time: { created: start + 400, completed: end },
+      finish: 'stop',
+      agent: 'build',
+      mode: 'build',
+      ...model,
+      path: { cwd: this.directory, root: this.directory },
+      cost: 0,
+      tokens: { input: 380, output: 389, reasoning: 120, cache: { read: 10872, write: 0 } },
+    });
+    let at = start + 1_000;
+    const step = (ms) => ({ start: (at += 2_000), end: (at += ms) });
+    const thought = (text) => this.part(answer, { type: 'reasoning', text, time: step(1_200) });
+    const tool = (name, input, output, extra = {}) =>
+      this.part(answer, {
+        type: 'tool',
+        tool: name,
+        callID: `${name}_${++this.sequence}`,
+        state: { status: 'completed', input, output, metadata: {}, time: step(900), ...extra },
+      });
+    const file = path.join(this.directory, 'compose.yaml');
+    const original = readFileSync(file, 'utf8');
+    const comment = '# Temporary demo comment\n';
+    const edit = (before, after, additions, deletions) =>
+      tool(
+        'edit',
+        { filePath: file, oldString: before.slice(0, 40), newString: after.slice(0, 40) },
+        'Edit applied.',
+        {
+          title: 'compose.yaml',
+          metadata: { filediff: { file: 'compose.yaml', before, after, additions, deletions } },
+        }
+      );
+    thought('Plan one reversible edit, then ask which pictured card to lead with.');
+    this.part(answer, {
+      type: 'text',
+      text: 'I’ll briefly modify `compose.yaml`, restore it exactly, then ask which of the two pictured cards you prefer.',
+    });
+    tool('read', { filePath: file }, original.split('\n').slice(0, 20).join('\n'), {
+      title: 'compose.yaml',
+    });
+    this.part(answer, {
+      type: 'text',
+      text: 'The file is small and clean. I’m adding one harmless temporary comment and immediately removing it so the final worktree content is unchanged.',
+    });
+    edit(original, comment + original, 1, 0);
+    edit(comment + original, original, 0, 1);
+    tool(
+      'question',
+      {
+        questions: [
+          {
+            header: 'Picker',
+            question: 'Based on the images, which card should lead the browser guide?',
+            options: [
+              { label: 'Browser Bridge card', description: 'Your open tab' },
+              { label: 'Picker overview', description: 'Both browsers side by side' },
+            ],
+          },
+        ],
+      },
+      'Browser Bridge card',
+      { title: 'Asked 1 question', metadata: { answers: [['Browser Bridge card']] } }
+    );
+    thought('Confirm the rollback left no diff.');
+    tool(
+      'bash',
+      { command: 'git diff --stat -- compose.yaml', description: 'Check for changes' },
+      '',
+      {
+        title: 'Check for changes',
+        metadata: { exit: 0 },
+      }
+    );
+    this.part(answer, {
+      type: 'text',
+      text: 'Selected: **Browser Bridge card**.\n\nApplied and rolled back a dummy change in `compose.yaml`. Verified no diff remains.',
+    });
+    this.statuses[featuresID] = { type: 'idle' };
+  }
+
+  seedExchange(sessionID, prompt, text, size, age = 0) {
     const agent = 'build';
     const model = edition.openingModel;
-    const created = Date.now() - 45000;
+    // Earlier work with realistic duration, cached tokens and change totals.
+    const created = Date.now() - age - 10 * 60_000;
     const user = this.message(sessionID, { role: 'user', agent, model, time: { created } }, [
       { type: 'text', text: prompt },
     ]);
@@ -134,13 +307,18 @@ export class OpenCodeServer extends EventEmitter {
       {
         role: 'assistant',
         parentID: user.info.id,
-        time: { created: created + 200, completed: created + 2100 },
+        time: { created: created + 200, completed: created + Math.round(74_000 * size) },
         finish: 'stop',
         agent,
         mode: agent,
         ...model,
         path: { cwd: this.directory, root: this.directory },
-        tokens: { input: 20, output: 44, reasoning: 0, cache: { read: 860, write: 0 } },
+        tokens: {
+          input: Math.round(600 * size),
+          output: Math.round(1200 * size),
+          reasoning: Math.round(300 * size),
+          cache: { read: Math.round(46000 * size), write: 0 },
+        },
         cost: 0,
       },
       [{ type: 'text', text }]
@@ -156,7 +334,7 @@ export class OpenCodeServer extends EventEmitter {
       directory: this.directory,
       projectID: 'control',
       version: '2',
-      time: { created: now - 60000, updated: now },
+      time: { created: now - 15 * 60_000, updated: now },
       permission: [],
     };
     this.sessions.push(item);
@@ -172,6 +350,7 @@ export class OpenCodeServer extends EventEmitter {
     return { health: { healthy: true, version: opencodeVersion } };
   }
   disconnect() {
+    clearInterval(this.featureWatch);
     this.removeAllListeners();
   }
   getWorkspaceCwd() {
@@ -583,7 +762,7 @@ export class OpenCodeServer extends EventEmitter {
           return messageID
             ? this.messages.get(id).find((m) => m.info.id === messageID)
             : page(this.messages.get(id));
-        if (action === 'diff') return id === rootID ? this.diffs : [];
+        if (action === 'diff') return id === rootID ? this.diffs : (this.seededDiffs[id] ?? []);
         if (action === 'goal') return null;
         if (action === 'step-files') return { id, files: [] };
         if (action === 'todo') return id === rootID ? this.todos : [];

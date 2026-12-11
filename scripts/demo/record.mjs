@@ -400,10 +400,49 @@ try {
     }
     shots.push({ id, hero });
   }
+
+  // Saves a README still under stills/ at CSS-pixel size, without the pointer
+  // overlay. `height` temporarily resizes the window for a taller still, and
+  // `prepare` runs after that resize, just before the capture. `style` adds CSS
+  // that applies only to the capture, inside webviews too. `measure` returns a
+  // clip measured after the resize.
+  async function still(name, { locator, clip, measure, height, prepare, style = '' }) {
+    await mkdir(path.join(output, 'stills'), { recursive: true });
+    const size = await page.evaluate(() => [outerWidth, outerHeight]);
+    const resize = async ([width, tall]) => {
+      await page.evaluate(([w, h]) => resizeTo(w, h), [width, tall]);
+      for (let i = 0; i < 50 && (await page.evaluate(() => outerHeight)) !== tall; i++)
+        await delay(100);
+      await delay(600);
+    };
+    if (height) await resize([size[0], height]);
+    try {
+      await prepare?.();
+      const options = {
+        path: path.join(output, 'stills', `${name}.png`),
+        animations: 'disabled',
+        caret: 'hide',
+        scale: 'css',
+        style: `x-pw-glass { display: none !important; } ${style}`,
+      };
+      if (locator) await locator.screenshot(options);
+      else
+        await page.screenshot({
+          ...options,
+          clip: measure ? await measure() : clip,
+        });
+    } finally {
+      if (height) {
+        await resize(size);
+        await checkNarrowWidth();
+      }
+    }
+  }
   await playTour({
     page,
     workspace,
     shot,
+    still,
     checkNarrowWidth,
     runCommand: (label) => executeVscodeCommand(port, label),
   });

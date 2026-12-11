@@ -26,5 +26,7 @@ export async function activate(context: ExtensionContext) {
   }
   const store = new ModelPreferencesStore(new HostPersistence(context.globalState));
   await store.migrateLegacy(preferences);
+  // Pin one earlier session so the session list shows the pinned group.
+  await context.workspaceState.update('varro.pinnedSessionIds', ['ses_guide']);
   return activateVarro(context);
 }

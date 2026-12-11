@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { expect } from '@playwright/test';
@@ -73,7 +73,7 @@ async function verifyModelCatalog(panel) {
         .map(([purpose]) => purpose);
       await expect(row.locator('.models-route-tag-text')).toHaveText(routes);
       await expect(row.locator('.models-model-badges .model-capability-tag')).toHaveCount(
-        model.noVariants ? 3 : 4
+        (model.noVariants ? 3 : 4) + (model.audio ? 1 : 0) + (model.video ? 1 : 0)
       );
     }
   }
@@ -82,7 +82,7 @@ async function verifyModelCatalog(panel) {
   );
 }
 
-export async function playTour({ page, workspace, shot, checkNarrowWidth, runCommand }) {
+export async function playTour({ page, workspace, shot, still, checkNarrowWidth, runCommand }) {
   let view = await surface(page, 'sidebar');
   // The side panel stays available after the main chat moves to an editor.
   const sidebarView = view;
@@ -119,6 +119,45 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
       return Math.max(8, ...ends) + 16;
     });
     await composer().click({ position: { x, y: box.height - 10 } });
+  }
+  // Hides the transcript in stills, so popups show over a plain background and
+  // their rounded corners pick up no stray pixels.
+  const hideTranscript = '.interactive-list-shell { visibility: hidden !important; }';
+  // Pastes the Browser Bridge icon into the composer as an image attachment.
+  async function pasteImage() {
+    const bytes = await readFile(
+      path.resolve(workspace, '../browser-bridge/packages/extension/assets/icon-128.png')
+    );
+    await composer().evaluate((editor, image) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(
+        new File([Uint8Array.from(atob(image), (c) => c.charCodeAt(0))], 'browser-bridge.png', {
+          type: 'image/png',
+        })
+      );
+      editor.dispatchEvent(
+        new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer })
+      );
+    }, bytes.toString('base64'));
+    await expect(
+      view
+        .locator('.inline-chip, .chat-attachment-chip')
+        .filter({ hasText: /image|browser-bridge/i })
+        .first()
+    ).toBeVisible();
+  }
+  // Types a short mention prefix like a user would, lets the lookup list show
+  // its matches, then accepts the highlighted match or clicks the right one.
+  async function mention(before, query, title, chip) {
+    await composer().press('End');
+    await page.keyboard.type(`${before}${query}`, { delay: 45 });
+    const option = view.locator('.composer-completion-item').filter({ hasText: title }).first();
+    await option.waitFor();
+    await hold(900);
+    if ((await option.getAttribute('class')).split(' ').includes('selected'))
+      await pressKey(composer(), 'Enter', '⏎ Enter');
+    else await option.click();
+    await expect(composer().locator(`[data-chip-type="${chip}"]`)).toBeVisible();
   }
   // Caption meaningful key presses such as Enter and Esc. Plain typing is
   // self-explanatory and stays uncaptioned.
@@ -205,26 +244,7 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
     await activeFile.hover();
     await hold(edition.readPauseMs);
     await composer().pressSequentially(edition.prompt, { delay: 0 });
-    const bytes = await readFile(
-      path.resolve(workspace, '../browser-bridge/packages/extension/assets/icon-128.png')
-    );
-    await composer().evaluate((editor, image) => {
-      const transfer = new DataTransfer();
-      transfer.items.add(
-        new File([Uint8Array.from(atob(image), (c) => c.charCodeAt(0))], 'browser-bridge.png', {
-          type: 'image/png',
-        })
-      );
-      editor.dispatchEvent(
-        new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer })
-      );
-    }, bytes.toString('base64'));
-    await expect(
-      view
-        .locator('.inline-chip, .chat-attachment-chip')
-        .filter({ hasText: /image|browser-bridge/i })
-        .first()
-    ).toBeVisible();
+    await pasteImage();
     await hold(edition.readPauseMs);
   });
   await shot('03-watch-the-fix', 2.2, async () => {
@@ -277,6 +297,21 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
     await view.locator('.toolbar-limit-chip').click();
     const popup = view.locator('.provider-limit-popup');
     await popup.waitFor();
+    // Frame the popup with the whole composer beside it, inside the panel, and
+    // hide the transcript behind it so only the popup and composer show.
+    const [panelBox, popupBox] = await Promise.all(
+      [view.locator('body'), popup].map((target) => target.boundingBox())
+    );
+    const top = popupBox.y - 12;
+    await still('limits', {
+      clip: {
+        x: panelBox.x,
+        y: top,
+        width: panelBox.width,
+        height: panelBox.y + panelBox.height - top,
+      },
+      style: hideTranscript,
+    });
     await hold(1600);
     // Dismiss by clicking into the composer, where the pointer goes next.
     await clickComposerInput();
@@ -284,24 +319,10 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
   });
   await shot('compose-with-context', 2.4, async () => {
     await composer().click();
-    // Type a short prefix like a user would, let the lookup list show its
-    // matches, then accept the highlighted match or click the right one.
-    for (const [before, query, title, chip] of [
-      ['Ask ', '@rev', 'review', 'mention-agent'],
-      [' to draft a ', '$rel', 'release-note', 'mention-skill'],
-      [' ', '@brow', 'docs/browser.md', 'mention-file'],
-      [' ', '&Brow', 'Browser quickstart notes', 'mention-session'],
-    ]) {
-      await composer().press('End');
-      await page.keyboard.type(`${before}${query}`, { delay: 45 });
-      const option = view.locator('.composer-completion-item').filter({ hasText: title }).first();
-      await option.waitFor();
-      await hold(900);
-      if ((await option.getAttribute('class')).split(' ').includes('selected'))
-        await pressKey(composer(), 'Enter', '⏎ Enter');
-      else await option.click();
-      await expect(composer().locator(`[data-chip-type="${chip}"]`)).toBeVisible();
-    }
+    await mention('Ask ', '@rev', 'review', 'mention-agent');
+    await mention(' to draft a ', '$rel', 'release-note', 'mention-skill');
+    await mention(' ', '@brow', 'docs/browser.md', 'mention-file');
+    await mention(' ', '&Brow', 'Browser quickstart notes', 'mention-session');
     await hold(edition.readPauseMs);
   });
   // Clear drafts between shots so nothing the viewer just saw vanishes on camera.
@@ -355,6 +376,7 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
     await view.getByLabel(/Context usage/).click();
     const popup = view.getByText('Context Window', { exact: true });
     await popup.waitFor();
+    await still('context', { locator: view.locator('.context-popup'), style: hideTranscript });
     await hold(1600);
     // Dismiss by clicking into the composer, where the pointer goes next.
     await clickComposerInput();
@@ -394,6 +416,10 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
   await shot('auto-approve', 2.4, async () => {
     const mode = view.locator('.permission-mode-button');
     await mode.click();
+    await still('permissions', {
+      locator: view.locator('.permission-mode-popover'),
+      style: hideTranscript,
+    });
     const auto = view.locator('[data-permission-mode-option="auto"]');
     await auto.hover();
     await hold(edition.readPauseMs);
@@ -462,6 +488,11 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
   await shot('08-sessions', 2, async () => {
     await view.getByLabel('Back to sessions').click();
     await view.locator('.session-item').filter({ hasText: 'Check worker capabilities' }).waitFor();
+    // Show a row's hover state, which adds its model details.
+    await view.locator('.session-item').filter({ hasText: edition.richTitle }).hover();
+    await wait(300);
+    const list = await view.locator('body').boundingBox();
+    await still('sessions', { clip: { ...list, height: 386 } });
     await hold(1700);
     await session.click({ button: 'right' });
     await hold(1200);
@@ -519,4 +550,47 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
       .hover();
     await hold(2600);
   });
+
+  // README stills that need a taller window or content outside the story.
+  await page.keyboard.press('F8');
+  await expect(page.locator('.part.auxiliarybar')).toBeVisible();
+  view = sidebarView;
+  // The whole model catalog: grow the window by whatever the list overflows.
+  await picker.click();
+  await view.getByRole('button', { name: 'Manage models' }).click();
+  await expect(panel).toBeVisible();
+  const overflow = await panel.evaluate((element) => {
+    const scroller = [element, ...element.querySelectorAll('*')].find(
+      (node) =>
+        node.scrollHeight > node.clientHeight + 1 &&
+        /auto|scroll/.test(getComputedStyle(node).overflowY)
+    );
+    return scroller ? scroller.scrollHeight - scroller.clientHeight : 0;
+  });
+  await still('providers', {
+    height: edition.window.height + overflow + 24,
+    // Start at the webview edge, clear of the workbench focus border.
+    measure: async () => {
+      const [body, models] = await Promise.all(
+        [view.locator('body'), panel].map((target) => target.boundingBox())
+      );
+      return { x: body.x, y: models.y, width: body.width, height: models.height };
+    },
+  });
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+  // A finished session that shows many chat features at once, with a draft
+  // that mixes text, an image and inline context.
+  await writeFile(path.join(workspace, '.demo/features-session'), '');
+  await view.getByLabel('Back to sessions').click();
+  await view.locator('.session-item').filter({ hasText: 'OpenCode Features Test' }).click();
+  await expect(view.locator('.chat-turn-assistant').last()).toContainText(
+    'Verified no diff remains.'
+  );
+  await composer().click();
+  await page.keyboard.type('You can queue messages. ');
+  await pasteImage();
+  await mention(' ', '&Brow', 'Browser quickstart notes', 'mention-session');
+  await mention('; reference context easily ', '@comp', 'compose.yaml', 'mention-file');
+  await still('chat', { locator: view.locator('body'), height: edition.window.height + 340 });
 }

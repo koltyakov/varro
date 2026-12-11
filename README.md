@@ -12,7 +12,7 @@ Varro runs [OpenCode](https://opencode.ai) inside VS Code. It adds project-aware
 
 OpenCode remains responsible for agents, providers, models, commands, skills, MCP servers, and their configuration. Varro reads that configuration and provides a VS Code interface for it.
 
-![The Varro OpenCode workbench in VS Code](https://raw.githubusercontent.com/koltyakov/varro/main/assets/demo.png)
+![The Varro OpenCode workbench in VS Code](https://raw.githubusercontent.com/koltyakov/varro/main/assets/demo.gif)
 
 ## Quick start
 
