@@ -16,7 +16,10 @@ export function BusySendMenu(props: {
   sideQuestionDisabledReason?: string;
   onStopAndSend: () => void;
   queueOnly?: boolean;
+  steerByDefault?: boolean;
 }) {
+  const plainHint = 'Enter';
+  const modifiedHint = '\u2303Enter';
   return (
     <div ref={props.ref} class="toolbar-popover busy-menu" onClick={(e) => e.stopPropagation()}>
       <button class="toolbar-popover-item" onClick={props.onQueue}>
@@ -24,7 +27,7 @@ export function BusySendMenu(props: {
           <UiIcon source={transitionUpIcon} width={14} height={14} />
         </span>
         <span class="busy-menu-label">Queue</span>
-        <span class="busy-menu-hint">Enter</span>
+        <span class="busy-menu-hint">{props.steerByDefault ? modifiedHint : plainHint}</span>
       </button>
       <button
         class="toolbar-popover-item"
@@ -36,7 +39,7 @@ export function BusySendMenu(props: {
           <UiIcon source={transitionUpSolidIcon} width={14} height={14} />
         </span>
         <span class="busy-menu-label">Steer</span>
-        <span class="busy-menu-hint">{'\u2303'}Enter</span>
+        <span class="busy-menu-hint">{props.steerByDefault ? plainHint : modifiedHint}</span>
       </button>
       <Show when={props.onSideQuestion}>
         <button

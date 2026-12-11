@@ -1,4 +1,4 @@
-import type { DesktopSessionPaneSide, PermissionMode } from './protocol';
+import type { BusySendMode, DesktopSessionPaneSide, PermissionMode } from './protocol';
 import type { RemoteImageMode } from './remote-images';
 
 export const DEFAULT_PROVIDER_LIMIT_POLL_INTERVAL_SECONDS = 120;
@@ -15,6 +15,7 @@ export type ExtensionConfigState = {
   groupActiveEdits?: boolean;
   showChangedFiles?: boolean;
   showTurnTimer?: boolean;
+  busySendMode?: BusySendMode;
   groupComposerBlocks?: boolean;
   remoteImages?: RemoteImageMode;
   promptCompletionModel?: string;
@@ -40,6 +41,7 @@ export type WebviewConfigUpdatePayload = Pick<
   | 'groupActiveEdits'
   | 'showChangedFiles'
   | 'showTurnTimer'
+  | 'busySendMode'
   | 'groupComposerBlocks'
   | 'promptCompletionModel'
   | 'followupsEnabled'

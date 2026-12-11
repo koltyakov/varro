@@ -6,6 +6,7 @@ import {
 } from '../shared/provider-limit-config';
 import {
   isPermissionMode,
+  type BusySendMode,
   type DesktopSessionPaneSide,
   type PermissionMode,
 } from '../shared/protocol';
@@ -18,6 +19,7 @@ const DEFAULT_CHAT_EDITOR_FONT_SIZE = 12;
 const DEFAULT_CHAT_FONT_FAMILY = 'default';
 // These mirror the contributed defaults in package.json.
 const DEFAULT_DESKTOP_SESSION_PANE_SIDE: DesktopSessionPaneSide = 'right';
+const DEFAULT_BUSY_SEND_MODE: BusySendMode = 'queue';
 const DEFAULT_PERMISSION_MODE: PermissionMode = 'auto';
 /** Least to most permissive. */
 const PERMISSION_MODE_RANK: Record<PermissionMode, number> = { default: 0, auto: 1, full: 2 };
@@ -32,6 +34,7 @@ export function readExtensionConfigState(
     groupActiveEdits: config.get<boolean>('chat.groupActiveEdits', false),
     showChangedFiles: config.get<boolean>('chat.showChangedFiles', false),
     showTurnTimer: config.get<boolean>('chat.showTurnTimer', true),
+    busySendMode: readBusySendMode(config),
     groupComposerBlocks: config.get<boolean>('chat.tabbedPanels', true),
     // Never let a repository opt the user into network requests through workspace settings.
     remoteImages: parseRemoteImageMode(config.inspect?.('chat.remoteImages')?.globalValue),
@@ -117,6 +120,11 @@ function readPromptCacheWarningTokens(config: vscode.WorkspaceConfiguration): nu
 function readDesktopSessionPaneSide(config: vscode.WorkspaceConfiguration): DesktopSessionPaneSide {
   const value = config.get<unknown>('chat.sessionsPaneSide');
   return value === 'left' || value === 'right' ? value : DEFAULT_DESKTOP_SESSION_PANE_SIDE;
+}
+
+function readBusySendMode(config: vscode.WorkspaceConfiguration): BusySendMode {
+  const value = config.get<unknown>('chat.busySendMode');
+  return value === 'queue' || value === 'steer' ? value : DEFAULT_BUSY_SEND_MODE;
 }
 
 /** A repository may start new chats in a stricter mode than the user's, never a more permissive one. */

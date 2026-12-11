@@ -887,6 +887,28 @@ describe('parseExtensionMessage', () => {
     else expect(parsed.payload).not.toHaveProperty('promptCacheWarningTokens');
   });
 
+  it.each([
+    ['queue', true],
+    ['steer', true],
+    ['interrupt', false],
+    [true, false],
+  ])('accepts only known busy send modes: %s', (value, accepted) => {
+    const parsed = parseExtensionMessage({
+      type: 'config/update',
+      payload: {
+        busySendMode: value,
+        desktopSessionPaneSide: 'left',
+        defaultPermissionMode: 'default',
+        chatFontSize: 13,
+        chatEditorFontSize: 12,
+        chatFontFamily: 'default',
+      },
+    });
+    if (parsed?.type !== 'config/update') throw new Error('Expected a config update');
+    if (accepted) expect(parsed.payload.busySendMode).toBe(value);
+    else expect(parsed.payload).not.toHaveProperty('busySendMode');
+  });
+
   it('parses config/update with strict payload', () => {
     expectAccepted({
       type: 'config/update',

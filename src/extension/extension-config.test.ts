@@ -77,6 +77,7 @@ describe('readExtensionConfigState', () => {
       expandThinking: false,
       groupActiveEdits: false,
       showTurnTimer: true,
+      busySendMode: 'queue',
       groupComposerBlocks: true,
       followupsEnabled: true,
       debugShowQuotaWarning: false,
@@ -108,6 +109,13 @@ describe('readExtensionConfigState', () => {
     mocks.values.set('varro.chat.showTurnTimer', false);
 
     expect(readExtensionConfigState().showTurnTimer).toBe(false);
+  });
+
+  it('reads the busy send mode and falls back to queue for unknown values', () => {
+    mocks.values.set('varro.chat.busySendMode', 'steer');
+    expect(readExtensionConfigState().busySendMode).toBe('steer');
+    mocks.values.set('varro.chat.busySendMode', 'interrupt');
+    expect(readExtensionConfigState().busySendMode).toBe('queue');
   });
 
   it('reads the tabbed panels opt-out and ignores the removed key', () => {

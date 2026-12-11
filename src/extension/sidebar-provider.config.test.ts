@@ -1021,6 +1021,7 @@ describe('SidebarProvider local config routing', () => {
     ['promptCompletion.model', 'openai/fast', { promptCompletionModel: 'openai/fast' }],
     ['chat.cacheWarningTokens', 1234, { promptCacheWarningTokens: 1234 }],
     ['chat.tabbedPanels', false, { groupComposerBlocks: false }],
+    ['chat.busySendMode', 'steer', { busySendMode: 'steer' }],
     ['permissions.defaultMode', 'full', { defaultPermissionMode: 'full' }],
     ['followups.enabled', false, { followupsEnabled: false }],
     ['followups.model', 'openai/fast', { followupModel: 'openai/fast' }],

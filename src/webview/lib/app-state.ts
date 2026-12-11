@@ -37,6 +37,7 @@ import type {
   AutoApproveActivity,
   SchedulesSummary,
   QuotaContinuation,
+  BusySendMode,
   DesktopSessionPaneSide,
   EditorContext,
   InlineProblemAttachment,
@@ -146,6 +147,7 @@ export interface AppState {
   issuesEnabled: boolean;
   autoAttachProblems: boolean;
   autoAttachActiveFile: boolean;
+  busySendMode: BusySendMode;
   promptCompletionModel: string;
   followupsEnabled: boolean;
   followupModel: string;
@@ -476,6 +478,7 @@ export function createAppState(): AppStateInstance {
         : [],
     autoAttachProblems: initialWebviewState.autoAttachProblems ?? false,
     autoAttachActiveFile: initialWebviewState.autoAttachActiveFile ?? true,
+    busySendMode: initialWebviewState.busySendMode === 'steer' ? 'steer' : 'queue',
     promptCompletionModel: initialWebviewState.promptCompletionModel ?? '',
     followupsEnabled: initialWebviewState.followupsEnabled ?? true,
     followupModel: initialWebviewState.followupModel ?? '',

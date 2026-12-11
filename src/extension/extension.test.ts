@@ -1707,6 +1707,7 @@ describe('extension manifest', () => {
       Chat: [
         'varro.chat.autoAttachActiveFile',
         'varro.chat.autoAttachProblems',
+        'varro.chat.busySendMode',
         'varro.chat.showFileDiffs',
         'varro.chat.expandThinking',
         'varro.chat.groupActiveEdits',
@@ -1802,6 +1803,16 @@ describe('extension manifest', () => {
     expect(properties['varro.chat.showTurnTimer']).toMatchObject({
       type: 'boolean',
       default: true,
+    });
+  });
+
+  it('contributes the queue-by-default busy send mode setting', () => {
+    const properties = configurationProperties();
+
+    expect(properties['varro.chat.busySendMode']).toMatchObject({
+      type: 'string',
+      enum: ['queue', 'steer'],
+      default: 'queue',
     });
   });
 

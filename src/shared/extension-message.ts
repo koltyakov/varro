@@ -387,6 +387,8 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
       if (isBoolean(payload.groupActiveEdits)) config.groupActiveEdits = payload.groupActiveEdits;
       if (isBoolean(payload.showChangedFiles)) config.showChangedFiles = payload.showChangedFiles;
       if (isBoolean(payload.showTurnTimer)) config.showTurnTimer = payload.showTurnTimer;
+      if (payload.busySendMode === 'queue' || payload.busySendMode === 'steer')
+        config.busySendMode = payload.busySendMode;
       if (isBoolean(payload.groupComposerBlocks))
         config.groupComposerBlocks = payload.groupComposerBlocks;
       if (

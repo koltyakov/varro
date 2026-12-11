@@ -136,6 +136,9 @@ export function createMountBridgeOperations(deps: {
           if (payload.showTurnTimer !== undefined) {
             uiStore.setShowTurnTimer(payload.showTurnTimer);
           }
+          if (payload.busySendMode !== undefined) {
+            appStore.setState(storePath('busySendMode', payload.busySendMode));
+          }
           if (payload.groupComposerBlocks !== undefined) {
             uiStore.setGroupComposerBlocks(payload.groupComposerBlocks);
           }

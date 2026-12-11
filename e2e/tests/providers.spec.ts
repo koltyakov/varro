@@ -12,7 +12,8 @@ for (const ending of ['activity', 'prompt'] as const) {
     const sessionId = 'session-quota-reset';
     const directory = '/workspace/varro';
     const model = { providerID: 'copilot', modelID: 'gpt-5-mini' };
-    const now = Date.now();
+    // Local noon keeps the one-hour reset on the same day, so the copy has no date prefix.
+    const now = new Date(2026, 0, 15, 12).getTime();
     const assistant = {
       parentID: 'prompt',
       sessionID: sessionId,

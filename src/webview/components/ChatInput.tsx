@@ -3222,17 +3222,7 @@ export function ChatInput(
         reportBlockedSend();
         return;
       }
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        isComposerBusy() &&
-        !isSideQuestionDraft() &&
-        !hasPendingApproval() &&
-        !composerEditingMessage()
-      ) {
-        sendFromUi('steer');
-      } else {
-        sendFromUi();
-      }
+      sendWithBusyDefault(e.ctrlKey || e.metaKey);
     }
   }
 
@@ -3669,6 +3659,25 @@ export function ChatInput(
 
   function sendFromUi(mode?: 'queue' | 'queue-paused' | 'steer') {
     void handleSend(mode).catch((err) => logError('Failed to send message', err));
+  }
+
+  /** Plain Enter and the send button use `varro.chat.busySendMode`; Cmd/Ctrl+Enter inverts it. */
+  function sendWithBusyDefault(invert = false) {
+    // An unsteered busy send queues; handleSend also queues steers for a queue-only selection.
+    if ((state.busySendMode === 'steer') !== invert && canSteerFromComposer()) {
+      sendFromUi('steer');
+    } else {
+      sendFromUi();
+    }
+  }
+
+  function canSteerFromComposer() {
+    return (
+      isComposerBusy() &&
+      !isSideQuestionDraft() &&
+      !hasPendingApproval() &&
+      !composerEditingMessage()
+    );
   }
 
   async function handleSend(mode?: 'queue' | 'queue-paused' | 'steer' | 'after-stop') {
@@ -6809,6 +6818,9 @@ export function ChatInput(
         : null
     );
   });
+  const enterSteers = createMemo(
+    () => state.busySendMode === 'steer' && canSteerFromComposer() && !queueOnlySelection()
+  );
 
   const toolbarFitDependencies = createMemo(() => ({
     agents: state.agents.length,
@@ -7278,7 +7290,7 @@ export function ChatInput(
     busyToggleRef: (el) => {
       busyToggleRef = el;
     },
-    onSend: () => sendFromUi(),
+    onSend: () => sendWithBusyDefault(),
     onToggleBusyMenu: () => void togglePopup('busy', showBusyMenu, setShowBusyMenu),
     busyMenuRef: (el) => {
       busyMenuRef = el;
@@ -8097,6 +8109,8 @@ export function ChatInput(
             showBusySendOptions={showBusySendOptions()}
             canSend={canSend()}
             showBusyMenu={showBusyMenu()}
+            steerByDefault={state.busySendMode === 'steer'}
+            enterSteers={enterSteers()}
             onSideQuestion={canAskSideQuestion() ? askSideQuestionFromDraft : undefined}
             sideQuestionDisabledReason={sideQuestionSendUnavailableReason() ?? undefined}
           />

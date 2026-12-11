@@ -17,11 +17,13 @@ export function SendControls(props: {
   showBusyControls: boolean;
   showBusyOptions: boolean;
   busyMenuOpen: boolean;
+  enterSteers?: boolean;
   canSend: boolean;
   busyToggleRef?: HTMLButtonElement | ((el: HTMLButtonElement) => void);
   onSend: () => void;
   onToggleBusyMenu: () => void;
 }) {
+  const busySendLabel = () => (props.enterSteers ? 'Steer (Enter)' : 'Add to queue (Enter)');
   return (
     <Show
       when={props.showBusyControls}
@@ -53,11 +55,11 @@ export function SendControls(props: {
         }
       >
         <div class="send-button-group">
-          <Tooltip content="Add to queue (Enter)">
+          <Tooltip content={busySendLabel()}>
             <button
               class="chat-send-button enabled send-main"
               onClick={props.onSend}
-              aria-label="Add to queue (Enter)"
+              aria-label={busySendLabel()}
             >
               <SendIcon size={15} />
             </button>

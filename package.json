@@ -575,26 +575,40 @@
             "default": false,
             "description": "Attach errors and warnings from the VS Code Problems panel to your chat messages."
           },
-          "varro.chat.showFileDiffs": {
+          "varro.chat.busySendMode": {
             "order": 3,
+            "type": "string",
+            "enum": [
+              "queue",
+              "steer"
+            ],
+            "enumDescriptions": [
+              "Enter queues the message until the current turn finishes. Cmd/Ctrl+Enter steers.",
+              "Enter steers the running turn with the message. Cmd/Ctrl+Enter queues."
+            ],
+            "default": "queue",
+            "markdownDescription": "What Enter does while the agent is working. `Cmd+Enter` (`Ctrl+Enter` on Windows and Linux) does the other. Messages are still queued when you pick a different agent or model than the running turn, or when an approval is pending."
+          },
+          "varro.chat.showFileDiffs": {
+            "order": 4,
             "type": "boolean",
             "default": false,
             "description": "Show line-by-line edits in file change cards."
           },
           "varro.chat.expandThinking": {
-            "order": 4,
+            "order": 5,
             "type": "boolean",
             "default": false,
             "description": "Expand the model's thinking while it reasons and keep it open until you reopen the chat."
           },
           "varro.chat.groupActiveEdits": {
-            "order": 5,
+            "order": 6,
             "type": "boolean",
             "default": false,
             "description": "Move file edits in the running turn into Explored groups as soon as they finish, instead of keeping them in place until you reopen the chat."
           },
           "varro.chat.remoteImages": {
-            "order": 6,
+            "order": 7,
             "type": "string",
             "scope": "application",
             "enum": [
@@ -611,25 +625,25 @@
             "markdownDescription": "How to show web images in chat responses. Images are downloaded without your cookies or credentials, but the image server can see your IP address."
           },
           "varro.chat.showChangedFiles": {
-            "order": 7,
+            "order": 8,
             "type": "boolean",
             "default": false,
             "description": "Show the changed files panel above the chat input."
           },
           "varro.chat.tabbedPanels": {
-            "order": 8,
+            "order": 9,
             "type": "boolean",
             "default": true,
             "description": "When three or more panels are open above the chat input (queue, goal, todos, background services, changed files), show them as tabs. Turn off to stack them instead."
           },
           "varro.chat.showTurnTimer": {
-            "order": 9,
+            "order": 10,
             "type": "boolean",
             "default": true,
             "description": "Show how long the current turn has been running next to the chat input."
           },
           "varro.chat.sessionsPaneSide": {
-            "order": 10,
+            "order": 11,
             "type": "string",
             "enum": [
               "left",
@@ -639,7 +653,7 @@
             "markdownDescription": "Which side of the Varro chat view shows the sessions pane on wide screens."
           },
           "varro.chat.fontSize": {
-            "order": 11,
+            "order": 12,
             "type": [
               "number",
               "null"

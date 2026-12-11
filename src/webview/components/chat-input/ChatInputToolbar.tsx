@@ -146,6 +146,10 @@ export type ToolbarSharedProps = {
   canSend: boolean;
   busyToggleRef?: HTMLButtonElement | ((el: HTMLButtonElement) => void);
   showBusyMenu: boolean;
+  /** `varro.chat.busySendMode` is `steer`, so Enter steers and Cmd/Ctrl+Enter queues. */
+  steerByDefault?: boolean;
+  /** Enter steers right now; false while the selection or a pending approval forces queueing. */
+  enterSteers?: boolean;
   onSend: () => void;
   onToggleBusyMenu: () => void;
   busyMenuRef?: HTMLDivElement | ((el: HTMLDivElement) => void);
@@ -374,6 +378,7 @@ export function ChatInputMainToolbar(props: ChatInputMainToolbarProps) {
               showBusyControls={props.showBusySendControls}
               showBusyOptions={props.showBusySendOptions}
               busyMenuOpen={props.showBusyMenu}
+              enterSteers={props.enterSteers}
               canSend={props.canSend}
               busyToggleRef={props.busyToggleRef}
               onSend={props.onSend}
@@ -391,6 +396,7 @@ export function ChatInputMainToolbar(props: ChatInputMainToolbarProps) {
                 sideQuestionDisabledReason={props.sideQuestionDisabledReason}
                 onStopAndSend={props.onStopAndSend}
                 queueOnly={props.queueOnly}
+                steerByDefault={props.steerByDefault}
               />
             </Show>
           </div>

@@ -802,6 +802,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         event.affectsConfiguration('varro.chat.fontSize') ||
         event.affectsConfiguration('varro.chat.showChangedFiles') ||
         event.affectsConfiguration('varro.chat.showTurnTimer') ||
+        event.affectsConfiguration('varro.chat.busySendMode') ||
         event.affectsConfiguration('varro.chat.tabbedPanels') ||
         event.affectsConfiguration('varro.chat.cacheWarningTokens') ||
         event.affectsConfiguration('varro.chat.remoteImages') ||

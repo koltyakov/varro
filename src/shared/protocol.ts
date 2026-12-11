@@ -980,6 +980,8 @@ export type WindowChatTheme = {
 };
 
 export type DesktopSessionPaneSide = 'left' | 'right';
+/** How plain Enter delivers a message while the session is busy; Cmd/Ctrl+Enter uses the other. */
+export type BusySendMode = 'queue' | 'steer';
 export type SessionHistoryScope = 'directory' | 'descendants' | 'project';
 
 export type WebviewRoute =
@@ -1091,6 +1093,7 @@ export type InitialWebviewState = {
   groupActiveEdits?: boolean;
   showChangedFiles?: boolean;
   showTurnTimer?: boolean;
+  busySendMode?: BusySendMode;
   groupComposerBlocks?: boolean;
   remoteImages?: RemoteImageMode;
   promptCompletionModel?: string;

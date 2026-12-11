@@ -590,6 +590,7 @@ export class WebviewSession {
       groupActiveEdits: config.groupActiveEdits,
       showChangedFiles: config.showChangedFiles,
       showTurnTimer: config.showTurnTimer,
+      busySendMode: config.busySendMode,
       groupComposerBlocks: config.groupComposerBlocks,
       remoteImages: config.remoteImages,
       promptCompletionModel: config.promptCompletionModel,

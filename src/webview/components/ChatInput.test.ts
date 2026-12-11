@@ -391,6 +391,7 @@ afterEach(() => {
   flushSolid();
   setShowTurnTimer(false);
   flushSolid();
+  setStateAndFlush('busySendMode', 'queue');
   setShowModelPicker(false);
   flushSolid();
   setManualWorkspaceSelection(false);
@@ -10668,6 +10669,130 @@ describe('ChatInput', () => {
 
     expect(sendMessageMock).toHaveBeenCalledWith('Change direction', { delivery: 'steer' });
     expect(state.queuedMessages).toEqual([]);
+  });
+
+  it.each([
+    ['queue', 'plain', 'queue'],
+    ['queue', 'meta', 'steer'],
+    ['queue', 'ctrl', 'steer'],
+    ['steer', 'plain', 'steer'],
+    ['steer', 'meta', 'queue'],
+    ['steer', 'ctrl', 'queue'],
+  ] as const)(
+    'with busySendMode=%s, %s Enter while busy delivers as %s',
+    async (busySendMode, modifier, expected) => {
+      setStateAndFlush('busySendMode', busySendMode);
+      setupLoadingActiveTurn();
+      setInputTextAndFlush('Busy follow up');
+      renderChatInput();
+
+      pressKey(container?.querySelector<HTMLDivElement>('.rich-composer'), {
+        key: 'Enter',
+        metaKey: modifier === 'meta',
+        ctrlKey: modifier === 'ctrl',
+      });
+      await settle();
+
+      if (expected === 'steer') {
+        expect(sendMessageMock).toHaveBeenCalledWith('Busy follow up', { delivery: 'steer' });
+        expect(state.queuedMessages).toEqual([]);
+      } else {
+        expect(sendMessageMock).not.toHaveBeenCalled();
+        expect(state.queuedMessages).toEqual([
+          expect.objectContaining({ sessionId: 'session-1', text: 'Busy follow up' }),
+        ]);
+      }
+    }
+  );
+
+  it('steers from the main send button and swaps menu hints when busySendMode is steer', async () => {
+    setStateAndFlush('busySendMode', 'steer');
+    setupLoadingActiveTurn();
+    setInputTextAndFlush('Button steer');
+    renderChatInput();
+
+    expect(container?.querySelector('[aria-label="Add to queue (Enter)"]')).toBeNull();
+    container?.querySelector<HTMLButtonElement>('[aria-label="More send options"]')?.click();
+    flushSolid();
+    const hint = (label: string) =>
+      [...container!.querySelectorAll<HTMLButtonElement>('.busy-menu button')]
+        .find((button) => button.textContent?.includes(label))
+        ?.querySelector('.busy-menu-hint')?.textContent;
+    expect(hint('Queue')).toBe('⌃Enter');
+    expect(hint('Steer')).toBe('Enter');
+
+    container?.querySelector<HTMLButtonElement>('[aria-label="Steer (Enter)"]')?.click();
+    await settle();
+
+    expect(sendMessageMock).toHaveBeenCalledWith('Button steer', { delivery: 'steer' });
+    expect(state.queuedMessages).toEqual([]);
+  });
+
+  it.each(['Queue', 'Steer'] as const)(
+    'keeps the explicit %s menu choice when busySendMode is steer',
+    async (choice) => {
+      setStateAndFlush('busySendMode', 'steer');
+      setupLoadingActiveTurn();
+      setInputTextAndFlush('Menu choice');
+      renderChatInput();
+
+      container?.querySelector<HTMLButtonElement>('[aria-label="More send options"]')?.click();
+      flushSolid();
+      [...container!.querySelectorAll<HTMLButtonElement>('.busy-menu button')]
+        .find((button) => button.textContent?.includes(choice))
+        ?.click();
+      await settle();
+
+      if (choice === 'Steer') {
+        expect(sendMessageMock).toHaveBeenCalledWith('Menu choice', { delivery: 'steer' });
+      } else {
+        expect(sendMessageMock).not.toHaveBeenCalled();
+        expect(state.queuedMessages).toEqual([
+          expect.objectContaining({ sessionId: 'session-1', text: 'Menu choice' }),
+        ]);
+      }
+    }
+  );
+
+  it('queues plain Enter in steer mode while a permission is pending', async () => {
+    setStateAndFlush('busySendMode', 'steer');
+    setupLoadingActiveTurn();
+    setStateAndFlush('permissions', [pendingBashPermission()]);
+    setInputTextAndFlush('Wait for permission');
+    renderChatInput();
+
+    expect(container?.querySelector('[aria-label="Add to queue (Enter)"]')).not.toBeNull();
+    pressComposerEnter();
+    await settle();
+
+    expect(sendMessageMock).not.toHaveBeenCalled();
+    expect(state.queuedMessages).toEqual([
+      expect.objectContaining({ sessionId: 'session-1', text: 'Wait for permission' }),
+    ]);
+  });
+
+  it('queues plain Enter in steer mode after changing the model during a turn', async () => {
+    setStateAndFlush('busySendMode', 'steer');
+    setupLoadingActiveTurn();
+    setState(storePath('sessionStatus', 'session-1', { type: 'busy' }));
+    flushSolid();
+    addOtherOpenAiModel();
+    setSelectedModel(
+      { providerID: 'openai', modelID: 'other' },
+      { sessionId: 'session-1', persistGlobal: false }
+    );
+    flushSolid();
+    setInputTextAndFlush('Different model');
+    renderChatInput();
+
+    expect(container?.querySelector('[aria-label="Add to queue (Enter)"]')).not.toBeNull();
+    pressComposerEnter();
+    await settle();
+
+    expect(sendMessageMock).not.toHaveBeenCalled();
+    expect(state.queuedMessages).toEqual([
+      expect.objectContaining({ sessionId: 'session-1', text: 'Different model' }),
+    ]);
   });
 
   it('stops the active response before sending from the busy send menu', async () => {
