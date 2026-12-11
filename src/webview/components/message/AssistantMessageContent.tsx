@@ -13,6 +13,7 @@ import {
 import { Portal } from '@solidjs/web';
 import type { ProviderErrorDetailRow } from '../../../shared/error-classification';
 import {
+  formatAssistantActivityLabel,
   getAssistantActivityCountItems,
   getAssistantActivityPartKey,
   getAssistantActivityStatus,
@@ -1453,10 +1454,7 @@ function AssistantActivityGroup(props: {
           onMouseDown={activateButtonOnPrimaryMouseDown}
           onClick={handleClick}
         >
-          <AssistantActivitySummaryText
-            items={activityItems()}
-            aborted={activityStatus().aborted}
-          />
+          <AssistantActivitySummaryText items={activityItems()} status={activityStatus()} />
           <UiIcon
             source={navArrowRightIcon}
             class={`assistant-activity-chevron${expanded() ? ' expanded' : ''}`}
@@ -1555,19 +1553,13 @@ function observeActivitySummaryResize(
 
 function AssistantActivitySummaryText(props: {
   items: AssistantActivityCountItem[];
-  aborted: number;
+  status: ReturnType<typeof getAssistantActivityStatus>;
 }) {
   const [compactCount, setCompactCount] = createSignal(0);
   let textElement: HTMLSpanElement | undefined;
   let measurementElement: HTMLSpanElement | undefined;
 
-  const fullLabel = createMemo(() => {
-    const statusLabels =
-      props.aborted > 0
-        ? [`${props.aborted} ${props.aborted === 1 ? 'tool aborted' : 'tools aborted'}`]
-        : [];
-    return `Explored: ${[...props.items.map((item) => item.label), ...statusLabels].join(', ')}`;
-  });
+  const fullLabel = createMemo(() => formatAssistantActivityLabel(props.items, props.status));
 
   const measure: AssistantActivityResizeMeasurement = () => {
     const button = textElement?.closest('button');
@@ -1637,7 +1629,7 @@ function AssistantActivitySummaryText(props: {
         <AssistantActivitySummaryCandidate
           items={props.items}
           compactCount={compactCount()}
-          aborted={props.aborted}
+          status={props.status}
         />
       </span>
       <Portal mount={document.body}>
@@ -1649,7 +1641,7 @@ function AssistantActivitySummaryText(props: {
           <AssistantActivitySummaryCandidate
             items={props.items}
             compactCount={0}
-            aborted={props.aborted}
+            status={props.status}
             measureIcons
           />
         </span>
@@ -1661,7 +1653,7 @@ function AssistantActivitySummaryText(props: {
 function AssistantActivitySummaryCandidate(props: {
   items: AssistantActivityCountItem[];
   compactCount: number;
-  aborted: number;
+  status: ReturnType<typeof getAssistantActivityStatus>;
   measureIcons?: boolean;
 }) {
   const compactFrom = () => props.items.length - props.compactCount;
@@ -1692,12 +1684,20 @@ function AssistantActivitySummaryCandidate(props: {
               </>
             )}
           </For>
-          <Show when={props.aborted > 0}>
+          <Show when={props.status.aborted > 0}>
             <Show when={props.items.length > 0}>, </Show>
-            {props.aborted} {props.aborted === 1 ? 'tool aborted' : 'tools aborted'}
+            {props.status.aborted} {props.status.aborted === 1 ? 'tool aborted' : 'tools aborted'}
+          </Show>
+          <Show
+            when={props.status.failed > 0 && (props.items.length > 0 || props.status.aborted > 0)}
+          >
+            {', '}
           </Show>
         </span>
       </span>
+      <Show when={props.status.failed > 0}>
+        <span class="assistant-activity-summary-failed">{props.status.failed} failed</span>
+      </Show>
     </>
   );
 }

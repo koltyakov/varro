@@ -541,7 +541,7 @@ describe('AssistantMessageContent', () => {
     expect(container?.querySelector('[data-part-id="edit-compact"]')).toBeNull();
   });
 
-  it('omits failed tools from the activity summary', () => {
+  it('shows a single failure count in the visible, measured and accessible summary', () => {
     const failed = toolPart('read-failed', 'read', { filePath: 'src/failing.ts' });
     failed.state = {
       status: 'error',
@@ -550,18 +550,16 @@ describe('AssistantMessageContent', () => {
       time: { start: 0, end: 1 },
     };
 
-    renderAssistantMessageContent({ parts: [toolPart('read-1', 'read'), failed] });
+    const command = toolPart('bash-failed', 'bash');
+    command.state = { ...failed.state, input: { command: 'npm test' }, error: 'Exit code 1' };
+    renderAssistantMessageContent({ parts: [toolPart('read-1', 'read'), failed, command] });
     flushSolid();
 
-    expect(container?.querySelector('.assistant-activity-summary-main')?.textContent).toBe(
-      'Explored: 2 files'
-    );
-    expect(container?.querySelector('.assistant-activity-summary')?.textContent).not.toContain(
-      'failed'
-    );
-    expect(container?.querySelector('.assistant-activity-group')?.classList).not.toContain(
-      'has-failure'
-    );
+    const summary = container?.querySelector('.assistant-activity-summary-text');
+    const label = 'Explored: 1 file, 2 failed';
+    expect(summary?.textContent).toBe(label);
+    expect(summary?.getAttribute('aria-label')).toBe(label);
+    expect(document.querySelector('.assistant-activity-summary-measure')?.textContent).toBe(label);
   });
 
   it('hides aborted apply_patch calls without parseable file changes', () => {

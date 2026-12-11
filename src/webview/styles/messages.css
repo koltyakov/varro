@@ -646,6 +646,13 @@
 .assistant-activity-summary:not(.assistant-activity-summary-placeholder)
   .assistant-activity-summary-main {
   color: color-mix(in srgb, var(--color-vscode-fg) 68%, transparent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.assistant-activity-summary-failed {
+  flex: none;
+  margin-left: 0.28em;
 }
 
 .assistant-activity-summary-counts {
@@ -808,6 +815,11 @@
   display: block;
   align-self: center;
   word-spacing: -0.2em;
+}
+
+.assistant-activity-detail :is(.file-read-error-label, .file-edit-error-label) {
+  align-self: center;
+  margin-left: auto;
 }
 
 .assistant-activity-detail

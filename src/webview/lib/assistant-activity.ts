@@ -311,7 +311,8 @@ export function preserveAssistantActivityGroupKeys(
 export function getAssistantActivityCountItems(parts: readonly AssistantActivityPart[]) {
   const counts = new Map<AssistantActivityKind, number>();
   for (const part of parts) {
-    if (part.type === 'tool' && isAbortedToolError(part.state)) continue;
+    // Failed and aborted calls each count once by outcome, regardless of tool kind or file count.
+    if (part.type === 'tool' && part.state.status === 'error') continue;
     const kind = getActivityKind(part);
     const count =
       kind === 'edits' && part.type === 'tool'
@@ -333,11 +334,20 @@ export function getAssistantActivityCountItems(parts: readonly AssistantActivity
 }
 
 export function formatAssistantActivitySummary(parts: readonly AssistantActivityPart[]) {
-  const status = getAssistantActivityStatus(parts);
-  const countLabels = getAssistantActivityCountItems(parts).map((item) => item.label);
-  const statusLabels =
-    status.aborted > 0 ? [formatCount(status.aborted, 'tool aborted', 'tools aborted')] : [];
-  return `Explored: ${[...countLabels, ...statusLabels].join(', ')}`;
+  return formatAssistantActivityLabel(
+    getAssistantActivityCountItems(parts),
+    getAssistantActivityStatus(parts)
+  );
+}
+
+export function formatAssistantActivityLabel(
+  items: readonly { label: string }[],
+  { failed, aborted }: { failed: number; aborted: number }
+) {
+  const labels = items.map((item) => item.label);
+  if (aborted) labels.push(formatCount(aborted, 'tool aborted', 'tools aborted'));
+  if (failed) labels.push(`${failed} failed`);
+  return `Explored: ${labels.join(', ')}`;
 }
 
 export function getAssistantActivityStatus(parts: readonly AssistantActivityPart[]) {

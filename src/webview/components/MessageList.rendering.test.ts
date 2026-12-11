@@ -160,9 +160,8 @@ describe.each(['history', 'live'] as const)('subagent result notifications (%s)'
       expect(container!.querySelector('.tool-invocation-task')).toBe(originalCard);
       expect(container!.querySelectorAll('.chat-tool-invocation-part')).toHaveLength(1);
       const summary = container!.querySelector<HTMLButtonElement>('.assistant-activity-summary');
-      expect(summary?.textContent).toContain(
-        resultState === 'cancelled' ? 'Explored: 1 tool aborted' : 'Explored: 1 action'
-      );
+      const resultLabel = { completed: '1 action', error: '1 failed', cancelled: '1 tool aborted' };
+      expect(summary?.textContent).toContain(`Explored: ${resultLabel[resultState]}`);
       summary!.click();
       flushSolid();
       const notification = container!.querySelector('[data-msg-id="native-result"]');

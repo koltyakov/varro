@@ -146,7 +146,7 @@ describe('assistant activity summaries', () => {
     expect(formatAssistantActivitySummary([pending])).toBe('Explored: 1 search');
   });
 
-  it('omits failed tools from the collapsed summary', () => {
+  it('counts failed calls across tool kinds once, separately from aborted calls', () => {
     const failed: ToolPart = {
       ...completedTool('bash-1', 'bash'),
       state: {
@@ -158,7 +158,19 @@ describe('assistant activity summaries', () => {
     };
 
     expect(getAssistantActivityStatus([failed])).toEqual({ running: false, failed: 1, aborted: 0 });
-    expect(formatAssistantActivitySummary([failed])).toBe('Explored: 1 command');
+    expect(formatAssistantActivitySummary([failed])).toBe('Explored: 1 failed');
+    expect(
+      formatAssistantActivitySummary([
+        completedTool('read-1', 'read'),
+        failed,
+        { ...completedTool('read-2', 'read'), state: failed.state },
+        { ...completedTool('custom-1', 'mcp.custom'), state: failed.state },
+        {
+          ...completedTool('grep-1', 'grep'),
+          state: { status: 'error', input: {}, error: 'aborted', time: { start: 1, end: 2 } },
+        },
+      ])
+    ).toBe('Explored: 1 file, 1 tool aborted, 3 failed');
   });
 
   it('includes aborted tools as another activity count', () => {

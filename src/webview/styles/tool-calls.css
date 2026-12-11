@@ -1390,8 +1390,15 @@ kbd {
   color: var(--color-vscode-orange);
 }
 
-.chat-tool-invocation-part .tool-call-icon.tool-status-error {
-  color: color-mix(in srgb, var(--color-vscode-error) 72%, transparent);
+.assistant-activity-summary-failed,
+.chat-tool-invocation-part .tool-call-icon.tool-status-error,
+.chat-tool-invocation-part .code-mode-tool-call[data-status='error'] .code-mode-tool-call-name,
+:is(.tool-invocation-error-label, .file-read-error-label, .file-edit-error-label):not(
+  .is-aborted,
+  .is-rejected
+) {
+  color: color-mix(in srgb, var(--color-vscode-error) 60%, var(--color-vscode-muted));
+  opacity: 0.8;
 }
 
 .chat-tool-invocation-part .tool-call-spinner.tool-status-running {
@@ -1570,7 +1577,6 @@ kbd {
   align-self: stretch;
   align-items: center;
   font-size: 11px;
-  color: var(--color-vscode-error);
 }
 
 .chat-tool-invocation-part .tool-invocation-error-label.is-aborted {
@@ -1901,10 +1907,6 @@ kbd {
 .chat-tool-invocation-part .code-mode-tool-call-args,
 .chat-tool-invocation-part .code-mode-tool-call-more .code-mode-tool-call-signature {
   color: var(--color-vscode-fg-muted);
-}
-
-.chat-tool-invocation-part .code-mode-tool-call[data-status='error'] .code-mode-tool-call-name {
-  color: var(--color-vscode-error);
 }
 
 .chat-tool-invocation-part .code-mode-tool-call-more {
@@ -2429,7 +2431,6 @@ kbd {
   display: inline-flex;
   align-items: center;
   font-size: 11px;
-  color: var(--color-vscode-error);
   flex-shrink: 0;
   line-height: 1.2;
 }
@@ -2508,10 +2509,6 @@ kbd {
 
 .file-read-duration {
   margin-left: auto;
-}
-
-.file-read-error-label {
-  color: var(--color-vscode-error);
 }
 
 .file-read-error-label.is-aborted,
