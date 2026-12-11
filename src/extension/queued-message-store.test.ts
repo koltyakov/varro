@@ -419,6 +419,29 @@ describe('QueuedMessageStore', () => {
     ).not.toBeNull();
   });
 
+  it('keeps a paused manual steer through claims in other sessions without allowing automatic dispatch', async () => {
+    const { persistence } = createPersistence();
+    const store = new QueuedMessageStore(persistence);
+    await store.update([
+      { ...queuedMessage('queue-1', 'first', 'editor-a'), paused: true },
+      { ...queuedMessage('queue-2', 'second', 'editor-b'), sessionId: 'session-2' },
+    ]);
+    const claim = store.claimDispatch(
+      'editor-a',
+      'session-1',
+      'queue-1',
+      isTestViewEligible,
+      'steer'
+    )!;
+    expect(
+      store.claimDispatch('editor-b', 'session-2', 'queue-2', isTestViewEligible)
+    ).not.toBeNull();
+    expect(store.claimDispatch('editor-a', 'session-1', 'queue-1', isTestViewEligible)).toBeNull();
+    await expect(
+      store.beginDispatchAdmission('editor-a', 'session-1', 'queue-1', claim.lease, 1, 'message-1')
+    ).resolves.toBe(true);
+  });
+
   it('preserves the admitted message ID across a stale owner snapshot', async () => {
     const { persistence } = createPersistence();
     const store = new QueuedMessageStore(persistence);

@@ -111,6 +111,7 @@ describe('About page', () => {
       ...data,
       otherServers: 'OpenCode 2.4.6 · PID 30965 · outdated (installed 2.5.1)',
       outdatedServerNotice: 'OpenCode 2.4.6 (PID 30965) <b>uses</b> this database.',
+      outdatedServerKey: 'service-id',
     });
     expect(notice.hidden).toBe(false);
     expect(field('otherServers')).toBe('OpenCode 2.4.6 · PID 30965 · outdated (installed 2.5.1)');
@@ -120,7 +121,10 @@ describe('About page', () => {
     expect(notice.querySelector('b')).toBeNull();
 
     view.page.querySelector<HTMLButtonElement>('#stop-outdated-server')!.click();
-    expect(view.postMessage).toHaveBeenLastCalledWith({ action: 'stopOutdatedServer' });
+    expect(view.postMessage).toHaveBeenLastCalledWith({
+      action: 'stopOutdatedServer',
+      key: 'service-id',
+    });
 
     update(data);
     expect(notice.hidden).toBe(true);

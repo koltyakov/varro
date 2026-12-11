@@ -74,6 +74,28 @@ describe('scheduled quota continuation', () => {
     expect(cancelled.list()).toEqual([]);
   });
 
+  it('backs off only the failed storage claim, even across wakeups and other sends', async () => {
+    const { restore, entry, deps, send, persistence } = setup();
+    const host = restore();
+    await host.update(entry);
+    const other = { ...entry, sessionId: 'session-2', resetAt: entry.resetAt + 2_000 };
+    await host.update(other);
+    vi.spyOn(persistence, 'set').mockRejectedValueOnce(new Error('write failed'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(deps.report).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    host.wake();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(host.list()).toEqual([entry]);
+    expect(send).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(27_999);
+    expect(deps.prepare).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(host.list()).toEqual([]);
+    await host.dispose();
+  });
+
   it('honors cancellation while awaiting the final durable claim', async () => {
     const { restore, entry, send, persistence } = setup();
     const host = restore();

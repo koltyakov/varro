@@ -3,7 +3,7 @@ import { chmod, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Info, StopOptions } from '@opencode/client/service';
+import type { Info } from '@opencode/client/service';
 
 vi.mock('./logger', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -182,7 +182,7 @@ function monitorDeps(overrides: Partial<OutdatedServiceMonitorDependencies> = {}
     ),
     openDetails: vi.fn(async () => undefined),
     disableWarnings: vi.fn(async () => undefined),
-    stopService: vi.fn(async (_options?: StopOptions) => {
+    requestStop: vi.fn((_pid: number) => {
       alive = false;
     }),
   };
@@ -193,6 +193,8 @@ function monitorDeps(overrides: Partial<OutdatedServiceMonitorDependencies> = {}
     usesDefaultDatabase: true,
     fetch: serverFetch(),
     isProcessAlive: () => alive,
+    inspectAccount: async () => ({ kind: 'same-user', pid: STALE.pid, birthIdentity: 'original' }),
+    readBirth: async () => 'original',
     onServerRunning: () => () => undefined,
     isServerRunning: () => false,
     warningsEnabled: () => true,
@@ -203,6 +205,12 @@ function monitorDeps(overrides: Partial<OutdatedServiceMonitorDependencies> = {}
     ...overrides,
   };
   return { deps, ...mocks };
+}
+
+async function displayedService(monitor: OutdatedServiceMonitor) {
+  const observed = await monitor.refresh();
+  if (observed.state !== 'outdated') throw new Error('Expected an outdated test service');
+  return observed.service;
 }
 
 describe('OutdatedServiceMonitor', () => {
@@ -244,15 +252,15 @@ describe('OutdatedServiceMonitor', () => {
     view.showWarning.mockResolvedValue(choice);
     await new OutdatedServiceMonitor(view.deps).checkAndAnnounce();
     await vi.waitFor(() => expect(view[handler]).toHaveBeenCalledOnce());
-    expect(view.stopService).not.toHaveBeenCalled();
+    expect(view.requestStop).not.toHaveBeenCalled();
   });
 
-  it('stops an idle outdated server through the registration it was found in', async () => {
+  it('targets the verified idle process directly', async () => {
     const view = monitorDeps();
     const monitor = new OutdatedServiceMonitor(view.deps);
-    await monitor.refresh();
-    await expect(monitor.stopFromUser()).resolves.toMatchObject({ kind: 'stopped' });
-    expect(view.stopService).toHaveBeenCalledExactlyOnceWith({ file: registryFile });
+    const service = await displayedService(monitor);
+    await expect(monitor.stopFromUser(service)).resolves.toMatchObject({ kind: 'stopped' });
+    expect(view.requestStop).toHaveBeenCalledExactlyOnceWith(STALE.pid);
     expect(view.showInformation).toHaveBeenCalledWith(
       expect.stringContaining('Stopped OpenCode server 2.4.6 (PID 30965)')
     );
@@ -262,11 +270,12 @@ describe('OutdatedServiceMonitor', () => {
   it('refuses to stop a server with active sessions and explains why', async () => {
     const view = monitorDeps({ fetch: serverFetch({ active: { ses_one: {}, ses_two: {} } }) });
     view.showWarning.mockResolvedValue('Open About');
-    await expect(new OutdatedServiceMonitor(view.deps).stopFromUser()).resolves.toMatchObject({
+    const monitor = new OutdatedServiceMonitor(view.deps);
+    await expect(monitor.stopFromUser(await displayedService(monitor))).resolves.toMatchObject({
       kind: 'busy',
       activeSessions: 2,
     });
-    expect(view.stopService).not.toHaveBeenCalled();
+    expect(view.requestStop).not.toHaveBeenCalled();
     expect(view.showWarning).toHaveBeenCalledWith(
       expect.stringContaining('was not stopped because it still has 2 active sessions'),
       'Open About'
@@ -283,11 +292,12 @@ describe('OutdatedServiceMonitor', () => {
           : base(input, init)
       ),
     });
-    await expect(new OutdatedServiceMonitor(view.deps).stopFromUser()).resolves.toMatchObject({
+    const monitor = new OutdatedServiceMonitor(view.deps);
+    await expect(monitor.stopFromUser(await displayedService(monitor))).resolves.toMatchObject({
       kind: 'busy',
       activeSessions: null,
     });
-    expect(view.stopService).not.toHaveBeenCalled();
+    expect(view.requestStop).not.toHaveBeenCalled();
     expect(view.showWarning).toHaveBeenCalledWith(
       expect.stringContaining('could not confirm it is idle'),
       'Open About'
@@ -297,11 +307,67 @@ describe('OutdatedServiceMonitor', () => {
   it('does nothing when the detected server was replaced before the stop', async () => {
     const view = monitorDeps();
     const monitor = new OutdatedServiceMonitor(view.deps);
-    await monitor.refresh();
+    const service = await displayedService(monitor);
     await writeRegistry({ ...STALE, id: 'replacement-service', pid: 40000 });
     view.deps.fetch = serverFetch({ pid: 40000 });
-    await expect(monitor.stopFromUser()).resolves.toEqual({ kind: 'changed' });
-    expect(view.stopService).not.toHaveBeenCalled();
+    await expect(monitor.stopFromUser(service)).resolves.toEqual({ kind: 'changed' });
+    expect(view.requestStop).not.toHaveBeenCalled();
+  });
+
+  it('does not retarget an open notification after a background check sees a replacement', async () => {
+    const view = monitorDeps();
+    let choose!: (value: string) => void;
+    view.showWarning.mockReturnValueOnce(new Promise((resolve) => (choose = resolve)));
+    const monitor = new OutdatedServiceMonitor(view.deps);
+    await monitor.checkAndAnnounce();
+    await writeRegistry({ ...STALE, id: 'replacement', pid: 40000 });
+    view.deps.fetch = serverFetch({ pid: 40000 });
+    view.deps.inspectAccount = async () => ({
+      kind: 'same-user',
+      pid: 40000,
+      birthIdentity: 'replacement',
+    });
+    view.deps.readBirth = async () => 'replacement';
+    await monitor.checkAndAnnounce();
+    choose('Stop Server');
+    await vi.waitFor(() =>
+      expect(view.showInformation).toHaveBeenCalledWith(
+        expect.stringContaining('Nothing was stopped')
+      )
+    );
+    expect(view.requestStop).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the registration after waiting for the idle response', async () => {
+    const fetchMock = serverFetch();
+    const view = monitorDeps({
+      fetch: async (input, init) => {
+        if (new URL(String(input)).pathname === '/api/session/active')
+          await writeRegistry({ ...STALE, id: 'replacement' });
+        return fetchMock(input, init);
+      },
+    });
+    const monitor = new OutdatedServiceMonitor(view.deps);
+    await expect(monitor.stopFromUser(await displayedService(monitor))).resolves.toEqual({
+      kind: 'changed',
+    });
+    expect(view.requestStop).not.toHaveBeenCalled();
+  });
+
+  it('refuses a reused PID even when the registry has not changed', async () => {
+    const view = monitorDeps({ readBirth: async () => 'replacement' });
+    const monitor = new OutdatedServiceMonitor(view.deps);
+    await expect(monitor.stopFromUser(await displayedService(monitor))).resolves.toEqual({
+      kind: 'changed',
+    });
+    expect(view.requestStop).not.toHaveBeenCalled();
+  });
+
+  it('refuses to signal a listener without same-user evidence', async () => {
+    const view = monitorDeps({ inspectAccount: async () => ({ kind: 'unknown' }) });
+    const monitor = new OutdatedServiceMonitor(view.deps);
+    await expect(monitor.stopFromUser(await displayedService(monitor))).resolves.toBeNull();
+    expect(view.requestStop).not.toHaveBeenCalled();
   });
 
   it('checks in the background after the server starts running', async () => {

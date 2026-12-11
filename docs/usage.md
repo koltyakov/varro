@@ -96,7 +96,7 @@ Varro runs its own OpenCode server. Terminal and desktop clients such as `openco
 
 After its server starts, Varro checks the shared service registration in the background. It checks again every 30 minutes and whenever the registration changes. When the registered service is older than the installed OpenCode CLI, Varro shows one notification for that process across all windows:
 
-- **Stop Server** stops it, the same way a newer `opencode` client replaces an old service. Varro first checks that it is still the same process and refuses while it has active sessions, so no running work is interrupted. The next `opencode` launch starts the installed version.
+- **Stop Server** requests a graceful stop of the displayed server. Varro checks that it is still the same process and refuses while it has active sessions. The next `opencode` launch starts the installed version.
 - **Show Details** opens `Varro: About`.
 - **Don't Show Again** turns off `varro.server.warnAboutOutdatedServices`.
 
@@ -301,9 +301,9 @@ The `vision` agent must be visible, have subagent or all mode, and have an expli
 
 - `Enter` sends the message.
 - `Shift+Enter` inserts a newline.
-- While a session is running, plain `Enter` queues a follow-up message, including any attached files, images, or terminal selection.
-- While a session is running, `Ctrl+Enter` or `Cmd+Enter` sends a steering message with `noReply` enabled.
-- While a session is running, the send menu also exposes `Add to Queue`, `Steer with Message`, and `Stop and Send`.
+- While a session is running, `Enter` and the send button queue a follow-up by default. `Ctrl+Enter` steers the current turn. On macOS, the menu shows `⌃Enter`, and `Cmd+Enter` also works. Set `varro.chat.busySendMode` to `steer` to reverse these actions.
+- Both shortcuts queue when an approval is pending or your selected agent, model, or reasoning level differs from the running turn.
+- The send menu offers `Queue`, `Steer`, and `Stop and Send` while a turn is running.
 - `ArrowUp` and `ArrowDown` can step through previous user prompts when the composer is empty.
 - `Cmd+Z` / `Ctrl+Z` undoes the last composer edit, including pasted text and file, image, or PDF attachment changes. `Cmd+Shift+Z`, `Ctrl+Shift+Z`, or `Ctrl+Y` redoes it.
 - `Escape` closes any open composer popup or cancels message editing; otherwise, it returns to the session list without stopping a running session.

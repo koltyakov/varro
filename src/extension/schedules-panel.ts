@@ -154,6 +154,7 @@ export class SchedulesPanel {
       case 'delete': {
         const { id } = record;
         if (!isString(id)) return;
+        const connection = this.deps.service.connectionId;
         const schedule = this.deps.service.state.schedules.find((item) => item.id === id);
         // Refuse before asking, so the dialog never offers a deletion the service rejects.
         this.settle(
@@ -163,7 +164,9 @@ export class SchedulesPanel {
             : !canDelete(schedule)
               ? Promise.reject(new Error(DELETE_ACTIVE_REASON))
               : this.confirmDelete(schedule.name).then((confirmed) =>
-                  confirmed ? this.deps.service.delete(id) : undefined
+                  confirmed && connection === this.deps.service.connectionId
+                    ? this.deps.service.delete(id)
+                    : undefined
                 )
         );
         return;

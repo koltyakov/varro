@@ -8109,7 +8109,6 @@ export function ChatInput(
             showBusySendOptions={showBusySendOptions()}
             canSend={canSend()}
             showBusyMenu={showBusyMenu()}
-            steerByDefault={state.busySendMode === 'steer'}
             enterSteers={enterSteers()}
             onSideQuestion={canAskSideQuestion() ? askSideQuestionFromDraft : undefined}
             sideQuestionDisabledReason={sideQuestionSendUnavailableReason() ?? undefined}

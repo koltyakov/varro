@@ -1,6 +1,6 @@
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type -- These tests build raw OpenCode payload fixtures and deliver untyped webview messages. */
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { parseSchedules, type ScheduleInfo, type SchedulesSnapshot } from './schedules-service';
 import {
   buildSchedulesViewState,
@@ -188,8 +188,7 @@ describe('buildSchedulesViewState', () => {
   });
 });
 
-function openPage() {
-  const page = document.implementation.createHTMLDocument();
+function openPage(page = document.implementation.createHTMLDocument()) {
   page.documentElement.innerHTML = renderSchedulesHtml('vscode-webview-resource:');
   const events = new window.EventTarget();
   const postMessage = vi.fn();
@@ -290,6 +289,32 @@ describe('Schedules page', () => {
     view.receive({ type: 'control-result', id: 'aut_1', error: 'Run now needs OpenCode 2.4.5' });
     expect(view.page.querySelector('.row-error')?.textContent).toBe('Run now needs OpenCode 2.4.5');
     expect(view.page.querySelector<HTMLButtonElement>('.actions button')?.disabled).toBe(false);
+  });
+
+  it('keeps focus on the same schedule control through polling and row changes', () => {
+    // A detached HTMLDocument has no focusable browsing context.
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    onTestFinished(() => frame.remove());
+    const view = openPage(frame.contentDocument!);
+    const first = schedule({ id: 'first' });
+    const show = (rows: ScheduleInfo[]) => view.show(buildSchedulesViewState(snapshot(rows), []));
+    const button = (selector: string) =>
+      view.page.querySelector<HTMLButtonElement>(`[data-id="aut_1"] ${selector}`)!;
+    show([first, schedule()]);
+    button('.pause').focus();
+    show([first, schedule()]);
+    expect(view.page.activeElement).toBe(button('.pause'));
+    show([schedule({ status: 'paused' })]);
+    expect(view.page.activeElement).toBe(button('.expand'));
+    button('.expand').click();
+    button('[data-focus="creator"]').focus();
+    show([schedule()]);
+    expect(view.page.activeElement).toBe(button('[data-focus="creator"]'));
+    const refresh = view.page.querySelector<HTMLButtonElement>('#refresh')!;
+    refresh.focus();
+    show([schedule()]);
+    expect(view.page.activeElement).toBe(refresh);
   });
 
   it('expands details with the action, last output, and session links', () => {

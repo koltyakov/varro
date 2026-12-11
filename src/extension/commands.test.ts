@@ -384,13 +384,19 @@ describe('About command', () => {
   });
 
   it('shows an outdated shared server and stops it only through the monitor', async () => {
+    const service = {
+      key: 'service-id',
+      version: '2.4.6',
+      pid: 30965,
+      url: 'http://127.0.0.1:49374',
+    };
     const outdatedServices = {
       refresh: vi.fn(async () => ({
         state: 'outdated',
         installedVersion: '2.5.1',
-        service: { key: 'service-id', version: '2.4.6', pid: 30965, url: 'http://127.0.0.1:49374' },
+        service,
       })),
-      snapshot: vi.fn(() => ({ state: 'none' })),
+      snapshot: vi.fn(() => ({ state: 'outdated', service })),
       stopFromUser: vi.fn(async () => ({ kind: 'busy' })),
     };
     register(
@@ -405,6 +411,7 @@ describe('About command', () => {
       type: 'about-update',
       data: expect.objectContaining({
         otherServers: 'OpenCode 2.4.6 · PID 30965 · outdated (installed 2.5.1)',
+        outdatedServerKey: service.key,
         outdatedServerNotice: expect.stringContaining(
           'OpenCode 2.4.6 (PID 30965) uses this database while the installed OpenCode is 2.5.1'
         ),
@@ -417,10 +424,13 @@ describe('About command', () => {
       )
     );
 
-    await receive({ action: 'stopOutdatedServer' });
-    expect(outdatedServices.stopFromUser).toHaveBeenCalledOnce();
+    await receive({ action: 'stopOutdatedServer', key: 'previous-service' });
+    expect(outdatedServices.stopFromUser).not.toHaveBeenCalled();
+    await receive({ action: 'stopOutdatedServer', key: service.key });
+    expect(outdatedServices.stopFromUser).toHaveBeenCalledExactlyOnceWith(service);
 
     outdatedServices.refresh.mockRejectedValueOnce(new Error('registry unreadable'));
+    outdatedServices.snapshot.mockReturnValueOnce({ state: 'none', service });
     await receive({ action: 'refresh' });
     expect(panel.webview.postMessage).toHaveBeenLastCalledWith({
       type: 'about-update',

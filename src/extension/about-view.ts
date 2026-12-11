@@ -24,6 +24,7 @@ export type AboutViewData = {
   otherServers: string;
   /** Present when that service is older than the installed OpenCode CLI. */
   outdatedServerNotice?: string;
+  outdatedServerKey?: string;
   databaseLocation: string;
   databaseSize: string;
   databaseReusable: string;
@@ -253,7 +254,10 @@ export function renderAboutHtml(data: AboutViewData, cspSource: string): string 
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     document.getElementById('compact-database').addEventListener('click', () => vscode.postMessage({ action: 'compactDatabase' }));
-    document.getElementById('stop-outdated-server').addEventListener('click', () => vscode.postMessage({ action: 'stopOutdatedServer' }));
+    let outdatedServerKey;
+    document.getElementById('stop-outdated-server').addEventListener('click', () => {
+      if (outdatedServerKey) vscode.postMessage({ action: 'stopOutdatedServer', key: outdatedServerKey });
+    });
     const refresh = () => {
       if (!document.hidden) vscode.postMessage({ action: 'refresh' });
     };
@@ -290,6 +294,7 @@ export function renderAboutHtml(data: AboutViewData, cspSource: string): string 
         status.classList.toggle('healthy', !data.loading && data.healthy);
         status.classList.toggle('unhealthy', !data.loading && !data.healthy);
         document.getElementById('update-notice').hidden = !data.updateNotice;
+        outdatedServerKey = data.outdatedServerKey;
         document.getElementById('outdated-server-notice').hidden = !data.outdatedServerNotice;
         document.querySelectorAll('[data-other-clients]').forEach((element) => {
           element.hidden = !(Number(data.otherClients) > 0);

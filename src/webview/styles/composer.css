@@ -2145,6 +2145,7 @@
   font-size: 11px;
   color: var(--color-vscode-muted);
   margin-left: auto;
+  padding-left: 8px;
 }
 
 .chat-send-button {

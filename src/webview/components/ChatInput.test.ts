@@ -10705,20 +10705,28 @@ describe('ChatInput', () => {
     }
   );
 
-  it('steers from the main send button and swaps menu hints when busySendMode is steer', async () => {
-    setStateAndFlush('busySendMode', 'steer');
+  it.each([
+    ['⌃Enter', 'Macintosh; Intel Mac OS X 10_15_7'],
+    ['Ctrl+Enter', 'Windows NT 10.0'],
+  ])('swaps Enter and %s hints when the busy default changes', async (shortcut, userAgent) => {
+    const userAgentSpy = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
+    onTestFinished(() => userAgentSpy.mockRestore());
     setupLoadingActiveTurn();
     setInputTextAndFlush('Button steer');
     renderChatInput();
 
-    expect(container?.querySelector('[aria-label="Add to queue (Enter)"]')).toBeNull();
+    expect(container?.querySelector('[aria-label="Add to queue (Enter)"]')).not.toBeNull();
     container?.querySelector<HTMLButtonElement>('[aria-label="More send options"]')?.click();
     flushSolid();
     const hint = (label: string) =>
       [...container!.querySelectorAll<HTMLButtonElement>('.busy-menu button')]
         .find((button) => button.textContent?.includes(label))
         ?.querySelector('.busy-menu-hint')?.textContent;
-    expect(hint('Queue')).toBe('⌃Enter');
+    expect(hint('Queue')).toBe('Enter');
+    expect(hint('Steer')).toBe(shortcut);
+
+    setStateAndFlush('busySendMode', 'steer');
+    expect(hint('Queue')).toBe(shortcut);
     expect(hint('Steer')).toBe('Enter');
 
     container?.querySelector<HTMLButtonElement>('[aria-label="Steer (Enter)"]')?.click();
@@ -10786,6 +10794,17 @@ describe('ChatInput', () => {
     renderChatInput();
 
     expect(container?.querySelector('[aria-label="Add to queue (Enter)"]')).not.toBeNull();
+    const options = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="More send options"]'
+    )!;
+    options.click();
+    flushSolid();
+    const hints = container!.querySelectorAll('.busy-menu-hint');
+    expect(hints).toHaveLength(1);
+    expect(hints[0]?.textContent).toBe('Enter');
+    expect(hints[0]?.closest('button')?.textContent).toContain('Queue');
+    options.click();
+    flushSolid();
     pressComposerEnter();
     await settle();
 

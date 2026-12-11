@@ -217,6 +217,49 @@ describe('SchedulesService', () => {
     expect(service.state.schedules.map((item) => item.id)).toEqual(['aut_new']);
   });
 
+  it.each(['run', 'pause', 'resume', 'delete'] as const)(
+    'ignores a late %s result after replacing the server, even for the same schedule ID',
+    async (action) => {
+      const { service, server, emitStatus } = setup();
+      const status = action === 'resume' || action === 'delete' ? 'paused' : 'active';
+      server.request.mockResolvedValueOnce({ data: [automation({ status })] });
+      await service.refresh();
+      let finish!: () => void;
+      server.request.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            finish = () => {
+              if (action === 'run') reject(new Error('404 Not Found'));
+              else resolve({ data: automation({ name: 'Old server' }) });
+            };
+          })
+      );
+      const pending =
+        action === 'delete' ? service.delete('aut_1') : service.control('aut_1', action);
+      emitStatus({ state: 'stopped' });
+      emitStatus({ state: 'running', url: 'http://127.0.0.1:4097', apiVersion: 2 });
+      await service.refresh();
+      const changed = vi.fn();
+      service.onDidChange(changed);
+      finish();
+      await pending;
+      expect(changed).not.toHaveBeenCalled();
+      expect(server.request).toHaveBeenCalledTimes(3);
+      expect(service.state.runNow).toBe(true);
+      expect(service.state.schedules[0]?.name).toBe('Morning summary');
+    }
+  );
+
+  it('keeps control responses valid when only event stream health changes', async () => {
+    const { service, server, emitStatus } = setup();
+    await service.refresh();
+    server.request.mockRejectedValueOnce(new Error('404 Not Found'));
+    const run = service.control('aut_1', 'run');
+    emitStatus({ state: 'running', url: 'http://127.0.0.1:4096', eventStream: 'healthy' });
+    await expect(run).rejects.toThrow('2.4.5');
+    expect(service.state.runNow).toBe(false);
+  });
+
   it('pauses a schedule, shows the returned status at once, and refreshes', async () => {
     const { service, server } = setup();
     await service.refresh();

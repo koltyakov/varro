@@ -104,7 +104,9 @@ export class SchedulesService {
   private readonly listeners = new Set<(snapshot: SchedulesSnapshot) => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private inflight: Promise<void> | null = null;
-  private generation = 0;
+  private readGeneration = 0;
+  private connectionGeneration = 0;
+  private previousStatus: ServerStatus;
   private routeMissing = false;
   private runNowMissing = false;
   private panelVisible = false;
@@ -120,11 +122,17 @@ export class SchedulesService {
     this.setTimer = options.setTimer ?? ((callback, delay) => setTimeout(callback, delay));
     this.clearTimer = options.clearTimer ?? ((timer) => clearTimeout(timer));
     this.now = options.now ?? Date.now;
+    this.previousStatus = server.status;
     server.on('status', this.handleServerStatus);
   }
 
   get state(): SchedulesSnapshot {
     return this.snapshot;
+  }
+
+  /** Bind a pending confirmation to the server that supplied its row. */
+  get connectionId(): number {
+    return this.connectionGeneration;
   }
 
   onDidChange(listener: (snapshot: SchedulesSnapshot) => void): () => void {
@@ -165,7 +173,7 @@ export class SchedulesService {
       });
       return Promise.resolve();
     }
-    const generation = this.generation;
+    const generation = this.readGeneration;
     this.update({ loading: true });
     // Start asynchronously so the cleanup below always sees this request assigned.
     const request: Promise<void> = Promise.resolve()
@@ -186,7 +194,7 @@ export class SchedulesService {
         unscoped: true,
         maxResponseBytes: MAX_LIST_BYTES,
       });
-      if (generation !== this.generation || this.disposed) return;
+      if (generation !== this.readGeneration || this.disposed) return;
       const schedules = parseSchedules(asRecord(response)?.data);
       if (!schedules) throw new Error('OpenCode returned an invalid automation list');
       this.update({
@@ -200,7 +208,7 @@ export class SchedulesService {
         updatedAt: this.now(),
       });
     } catch (error: unknown) {
-      if (generation !== this.generation || this.disposed) return;
+      if (generation !== this.readGeneration || this.disposed) return;
       if (isHttpStatus(error, 404)) {
         // The experimental route first shipped in OpenCode 2.3.1.
         this.routeMissing = true;
@@ -239,6 +247,7 @@ export class SchedulesService {
     } else if (control === 'pause' ? schedule.status !== 'active' : schedule.status !== 'paused') {
       throw new Error(`This schedule is ${schedule.status} and cannot be ${control}d.`);
     }
+    const connection = this.connectionGeneration;
     try {
       const response = await this.server.request(
         'POST',
@@ -246,13 +255,15 @@ export class SchedulesService {
         {},
         { unscoped: true, maxResponseBytes: MAX_LIST_BYTES }
       );
+      if (connection !== this.connectionGeneration) return;
       const updated = parseSchedules([asRecord(response)?.data])?.[0];
-      if (updated?.id === id && !this.disposed) {
+      if (updated?.id === id) {
         this.update({
           schedules: this.snapshot.schedules.map((item) => (item.id === id ? updated : item)),
         });
       }
     } catch (error: unknown) {
+      if (connection !== this.connectionGeneration) return;
       if (isHttpStatus(error, 404)) {
         if (/automation not found/i.test(errorMessage(error)))
           throw new Error('This schedule no longer exists.', { cause: error });
@@ -265,12 +276,7 @@ export class SchedulesService {
       }
       throw new Error(stripStatus(errorMessage(error)), { cause: error });
     } finally {
-      if (!this.disposed) {
-        // A read that started before this change could restore the old status. Replace it.
-        this.generation += 1;
-        this.inflight = null;
-        void this.refresh();
-      }
+      this.refreshAfterMutation(connection);
     }
   }
 
@@ -280,6 +286,7 @@ export class SchedulesService {
     const schedule = this.snapshot.schedules.find((item) => item.id === id);
     if (!schedule) throw new Error('This schedule no longer exists.');
     if (!canDelete(schedule)) throw new Error(DELETE_ACTIVE_REASON);
+    const connection = this.connectionGeneration;
     try {
       await this.server.request(
         'DELETE',
@@ -291,19 +298,23 @@ export class SchedulesService {
         }
       );
     } catch (error: unknown) {
+      if (connection !== this.connectionGeneration) return;
       // Already deleted elsewhere is the requested end state.
       if (!(isHttpStatus(error, 404) && /automation not found/i.test(errorMessage(error))))
         throw new Error(stripStatus(errorMessage(error)), { cause: error });
     } finally {
-      if (!this.disposed) {
-        // A read that started before the deletion could bring the row back. Replace it.
-        this.generation += 1;
-        this.inflight = null;
-        void this.refresh();
-      }
+      this.refreshAfterMutation(connection);
     }
-    if (!this.disposed)
+    if (connection === this.connectionGeneration)
       this.update({ schedules: this.snapshot.schedules.filter((item) => item.id !== id) });
+  }
+
+  private refreshAfterMutation(connection: number): void {
+    if (connection !== this.connectionGeneration || this.disposed) return;
+    // Supersede older reads, but keep other actions on this connection valid.
+    this.readGeneration += 1;
+    this.inflight = null;
+    void this.refresh();
   }
 
   /** Counts unfinished schedules in the given folders, or null when the count must stay hidden. */
@@ -322,7 +333,8 @@ export class SchedulesService {
 
   dispose(): void {
     this.disposed = true;
-    this.generation += 1;
+    this.connectionGeneration += 1;
+    this.readGeneration += 1;
     this.cancelTimer();
     this.listeners.clear();
     this.server.off('status', this.handleServerStatus);
@@ -330,7 +342,19 @@ export class SchedulesService {
 
   private readonly handleServerStatus = (status: ServerStatus) => {
     if (this.disposed) return;
-    this.generation += 1;
+    const previous = this.previousStatus;
+    this.previousStatus = status;
+    // SSE health changes also emit running status. They do not replace the REST server.
+    if (
+      previous.state === 'running' &&
+      status.state === 'running' &&
+      previous.url === status.url &&
+      previous.apiVersion === status.apiVersion &&
+      previous.eventStream !== status.eventStream
+    )
+      return;
+    this.connectionGeneration += 1;
+    this.readGeneration += 1;
     this.inflight = null;
     if (status.state === 'running') {
       // A restart or upgrade can add the routes; probe again.
@@ -351,7 +375,7 @@ export class SchedulesService {
   };
 
   private unavailableReason(): string | undefined {
-    if (this.server.status.state !== 'running') return STOPPED_REASON;
+    if (this.disposed || this.server.status.state !== 'running') return STOPPED_REASON;
     if (this.server.apiVersion !== 2) return V1_REASON;
     if (this.routeMissing) return MISSING_ROUTE_REASON;
     return undefined;

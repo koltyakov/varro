@@ -26,7 +26,13 @@ export class QueuedMessageStore {
   private persistenceDraining = false;
   private readonly dispatchClaims = new Map<
     string,
-    { activeRequestId?: number; itemId: string; lease: number; viewId: string }
+    {
+      activeRequestId?: number;
+      itemId: string;
+      lease: number;
+      viewId: string;
+      mode: 'next' | 'steer';
+    }
   >();
   private readonly completedDispatches = new Set<string>();
   private nextDispatchLease = 0;
@@ -137,7 +143,7 @@ export class QueuedMessageStore {
     this.reconcileDispatchClaims(isViewEligible);
     const existing = this.dispatchClaims.get(sessionId);
     if (existing) {
-      return existing.viewId === viewId && existing.itemId === itemId
+      return existing.viewId === viewId && existing.itemId === itemId && existing.mode === mode
         ? { lease: existing.lease }
         : null;
     }
@@ -159,7 +165,7 @@ export class QueuedMessageStore {
       return null;
     }
 
-    const claim = { itemId, lease: ++this.nextDispatchLease, viewId };
+    const claim = { itemId, lease: ++this.nextDispatchLease, viewId, mode };
     this.dispatchClaims.set(sessionId, claim);
     return { lease: claim.lease };
   }
@@ -276,7 +282,7 @@ export class QueuedMessageStore {
       if (
         !message ||
         message.sessionId !== sessionId ||
-        message.paused ||
+        (message.paused && claim.mode === 'next') ||
         ownerViewId(message) !== claim.viewId ||
         (isViewEligible && !isViewEligible(claim.viewId))
       ) {

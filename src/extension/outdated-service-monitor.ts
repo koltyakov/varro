@@ -1,11 +1,17 @@
 /* oxlint-disable anti-slop/no-unknown-parameters -- Registry files, server replies, and caught errors are decoded at this I/O boundary before use. */
 import { lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fallback, headers, stop as stopRegisteredService } from '@opencode/client/service';
+import { fallback, headers } from '@opencode/client/service';
 import type { Info } from '@opencode/client/service';
 import { asRecord, isNumber, isString } from '../shared/type-utils';
 import { logger } from './logger';
-import { compareVersions, extractVersion } from './server-utils';
+import {
+  inspectLocalServerAccount,
+  isProcessAlive,
+  PROCESS_STOP_TIMEOUT_MS,
+  readProcessBirthIdentity,
+} from './process-inspection';
+import { compareVersions, delay, extractVersion } from './server-utils';
 
 /** A live OpenCode service registered in the shared (non-Varro) service registry. */
 export type ObservedService = {
@@ -225,14 +231,14 @@ function serviceKey(info: Info): string {
   return `pid-${info.pid}-port-${port}`;
 }
 
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // EPERM means the process exists but belongs to someone else.
-    return errorCode(error) === 'EPERM';
-  }
+function sameRegistration(left: Info, right: Info): boolean {
+  return (
+    left.id === right.id &&
+    left.pid === right.pid &&
+    left.url === right.url &&
+    left.password === right.password &&
+    left.version === right.version
+  );
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -253,7 +259,9 @@ export type OutdatedServiceMonitorDependencies = InspectOptions & {
   watchRegistry: (file: string, onChange: () => void) => { dispose(): void };
   /** Directory of cross-window markers recording which processes were already announced. */
   noticeDirectory: string;
-  stopService?: typeof stopRegisteredService;
+  inspectAccount?: typeof inspectLocalServerAccount;
+  readBirth?: typeof readProcessBirthIdentity;
+  requestStop?: (pid: number) => void;
   now?: () => number;
 };
 
@@ -329,9 +337,9 @@ export class OutdatedServiceMonitor {
   }
 
   /** User-requested stop. Re-verifies the process and refuses while it has active work. */
-  stopOutdatedService(): Promise<StopOutcome> {
+  private stopOutdatedService(expected: ObservedService): Promise<StopOutcome> {
     if (this.stopping) return this.stopping;
-    const operation = this.stopNow().finally(() => {
+    const operation = this.stopNow(expected).finally(() => {
       if (this.stopping === operation) this.stopping = null;
     });
     this.stopping = operation;
@@ -339,9 +347,9 @@ export class OutdatedServiceMonitor {
   }
 
   /** Runs the stop flow and reports its outcome to the user. */
-  async stopFromUser(): Promise<StopOutcome | null> {
+  async stopFromUser(expected: ObservedService): Promise<StopOutcome | null> {
     try {
-      const outcome = await this.stopOutdatedService();
+      const outcome = await this.stopOutdatedService(expected);
       await this.reportStopOutcome(outcome);
       return outcome;
     } catch (error) {
@@ -418,7 +426,7 @@ export class OutdatedServiceMonitor {
         DONT_SHOW_AGAIN
       )
       .then(async (choice) => {
-        if (choice === STOP_SERVER) await this.stopFromUser();
+        if (choice === STOP_SERVER) await this.stopFromUser(service);
         else if (choice === SHOW_DETAILS) await this.deps.openDetails();
         else if (choice === DONT_SHOW_AGAIN) await this.deps.disableWarnings();
       })
@@ -458,16 +466,22 @@ export class OutdatedServiceMonitor {
     }
   }
 
-  private async stopNow(): Promise<StopOutcome> {
-    const expected = this.observation;
-    const current = await this.check();
+  private async stopNow(expected: ObservedService): Promise<StopOutcome> {
+    if (this.disposed) return { kind: 'changed' };
+    const current = await inspectSharedService(this.deps);
     if (
       current.state !== 'outdated' ||
-      (expected.state === 'outdated' && expected.service.key !== current.service.key)
+      current.service.version !== expected.version ||
+      !sameRegistration(expected.info, current.service.info)
     ) {
       return { kind: 'changed' };
     }
     const { service } = current;
+    const port = Number(new URL(service.url).port || 80);
+    const account = await (this.deps.inspectAccount ?? inspectLocalServerAccount)(port);
+    if (account.kind !== 'same-user' || !account.birthIdentity)
+      throw new Error('Could not verify the OpenCode server process and account.');
+    if (account.pid !== service.pid) return { kind: 'changed' };
     let activeSessions: number;
     try {
       activeSessions = await readActiveSessionCount(service, this.deps.fetch ?? fetch);
@@ -476,14 +490,36 @@ export class OutdatedServiceMonitor {
     }
     if (activeSessions > 0) return { kind: 'busy', service, activeSessions };
 
-    // OpenCode's own service stop rechecks that this registration still names the same
-    // process, then signals it and removes the registration, as a newer client would.
-    await (this.deps.stopService ?? stopRegisteredService)({ file: service.registryFile });
-    if ((this.deps.isProcessAlive ?? isProcessAlive)(service.pid)) {
+    // Service.stop({file}) selects its own target from the mutable registry. Never let a
+    // replacement inherit this click, or remove a registration belonging to a new process.
+    const registration = await readRegistration(service.registryFile);
+    if (registration.state !== 'found' || !sameRegistration(service.info, registration.info))
+      return { kind: 'changed' };
+    const birth = await (this.deps.readBirth ?? readProcessBirthIdentity)(service.pid);
+    const connected = this.deps.connectedServer();
+    if (
+      this.disposed ||
+      birth !== account.birthIdentity ||
+      connected.attachOnly ||
+      connected.pid === service.pid ||
+      connected.url === service.url
+    )
+      return { kind: 'changed' };
+    if (this.deps.requestStop) this.deps.requestStop(service.pid);
+    else process.kill(service.pid, 'SIGTERM');
+    const alive = this.deps.isProcessAlive ?? isProcessAlive;
+    const deadline = Date.now() + PROCESS_STOP_TIMEOUT_MS;
+    while (alive(service.pid) && Date.now() < deadline) await delay(100);
+    if (alive(service.pid)) {
       throw new Error(`OpenCode server ${service.pid} is still running`);
     }
-    this.observation = { state: 'none' };
-    this.checkedAt = this.now();
+    if (
+      this.observation.state === 'outdated' &&
+      sameRegistration(this.observation.service.info, service.info)
+    ) {
+      this.observation = { state: 'none' };
+      this.checkedAt = this.now();
+    }
     return { kind: 'stopped', service };
   }
 

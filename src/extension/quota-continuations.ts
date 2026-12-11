@@ -4,12 +4,14 @@ import { parseQuotaContinuation } from '../shared/quota-continuation';
 
 const KEY = 'varro.quotaContinuations';
 const MAX_TIMER_DELAY = 2_147_483_647;
+const STORAGE_RETRY_MS = 30_000;
 
 export class QuotaContinuations {
   private entries: QuotaContinuation[];
   private timer?: ReturnType<typeof setTimeout>;
   private readonly checking = new Map<QuotaContinuation, AbortController>();
   private readonly cancelled = new WeakSet<QuotaContinuation>();
+  private readonly retryAt = new WeakMap<QuotaContinuation, number>();
   private writes = Promise.resolve();
   private disposed = false;
 
@@ -76,12 +78,14 @@ export class QuotaContinuations {
       (entry) => !this.checking.has(entry) && !this.cancelled.has(entry)
     );
     if (!waiting.length) return;
-    const at = Math.min(...waiting.map((entry) => entry.resetAt));
+    const dueAt = (entry: QuotaContinuation) =>
+      Math.max(entry.resetAt, this.retryAt.get(entry) ?? 0);
+    const at = Math.min(...waiting.map(dueAt));
     this.timer = setTimeout(
       () => {
         for (const entry of waiting) {
           if (
-            entry.resetAt <= Date.now() &&
+            dueAt(entry) <= Date.now() &&
             this.entries.includes(entry) &&
             !this.cancelled.has(entry)
           )
@@ -96,7 +100,6 @@ export class QuotaContinuations {
   private async run(entry: QuotaContinuation) {
     const controller = new AbortController();
     this.checking.set(entry, controller);
-    let retryStorage = false;
     try {
       let send: (() => Promise<void>) | null = null;
       try {
@@ -118,13 +121,11 @@ export class QuotaContinuations {
       }
     } catch (error) {
       this.deps.report(String(error));
-      retryStorage = this.entries.includes(entry);
+      // Only an unconsumed entry can be retried. Never replay an ambiguous send.
+      if (this.entries.includes(entry)) this.retryAt.set(entry, Date.now() + STORAGE_RETRY_MS);
     } finally {
       this.checking.delete(entry);
-      if (retryStorage && !this.disposed) {
-        clearTimeout(this.timer);
-        this.timer = setTimeout(this.wake, 30_000);
-      } else this.wake();
+      this.wake();
     }
   }
 

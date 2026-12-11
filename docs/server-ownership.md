@@ -293,9 +293,11 @@ treated as no service. Inspection never adopts, restarts, or grants lifecycle ri
 
 One notification is shown per service process across windows, coordinated by an
 exclusive marker under `servers/outdated-service-notices/`. Stopping requires an
-explicit user action. It re-inspects the same registration, refuses unless
-`/api/session/active` confirms the service is idle, and then uses OpenCode's own
-`Service.stop`, which rechecks the registration before signaling and removes it.
+explicit user action bound to the displayed service. Varro rechecks the registration,
+requires a sole same-user listener and an idle `/api/session/active` response, then
+checks the registration and process birth identity before sending `SIGTERM` to that PID.
+It leaves registry cleanup to OpenCode. `Service.stop` would select its target again
+from the registry and could stop a replacement.
 
 ## Connection admission
 

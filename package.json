@@ -1,7 +1,7 @@
 {
   "name": "varro",
   "displayName": "Varro: OpenCode Workbench",
-  "version": "0.39.12",
+  "version": "0.40.0",
   "description": "OpenCode agent workbench with project-aware chat, parallel sessions, plan and change review, model and permission controls, commit messages, and usage insights.",
   "categories": [
     "AI",
@@ -601,11 +601,11 @@
               "steer"
             ],
             "enumDescriptions": [
-              "Enter queues the message until the current turn finishes. Cmd/Ctrl+Enter steers.",
-              "Enter steers the running turn with the message. Cmd/Ctrl+Enter queues."
+              "Enter queues the message until the current turn finishes. Ctrl+Enter steers.",
+              "Enter steers the running turn with the message. Ctrl+Enter queues."
             ],
             "default": "queue",
-            "markdownDescription": "What Enter does while the agent is working. `Cmd+Enter` (`Ctrl+Enter` on Windows and Linux) does the other. Messages are still queued when you pick a different agent or model than the running turn, or when an approval is pending."
+            "markdownDescription": "While the agent is working, `Enter` uses the selected action and `Ctrl+Enter` uses the other. On macOS, use `⌃Enter` or `Cmd+Enter`. Both shortcuts queue when an approval is pending or your agent, model, or reasoning level differs from the running turn."
           },
           "varro.chat.showFileDiffs": {
             "order": 4,

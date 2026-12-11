@@ -517,8 +517,9 @@ export function renderSchedulesHtml(cspSource: string): string {
           : { action: 'control', id: row.id, control: action });
       };
 
-      const sessionLink = (label, sessionId, directory) => {
-        const button = el('button', 'link', label);
+      const sessionLink = (role, sessionId, directory) => {
+        const button = el('button', 'link', 'Open session');
+        button.dataset.focus = role;
         button.type = 'button';
         button.addEventListener('click', () => send({ action: 'openSession', sessionId, directory }));
         return button;
@@ -540,8 +541,8 @@ export function renderSchedulesHtml(cspSource: string): string {
         add('Folder', row.directory);
         add('Action', row.actionLabel);
         add('Target', row.target);
-        if (row.targetSessionID) add('Target session', sessionLink('Open session', row.targetSessionID, row.directory));
-        if (row.creatorSessionID) add('Created by', sessionLink('Open session', row.creatorSessionID, row.directory));
+        if (row.targetSessionID) add('Target session', sessionLink('target', row.targetSessionID, row.directory));
+        if (row.creatorSessionID) add('Created by', sessionLink('creator', row.creatorSessionID, row.directory));
         add('Runs', String(row.runCount));
         if (row.expires) add('Expires', absolute(row.expires, row.timeZone));
         details.append(list);
@@ -567,6 +568,7 @@ export function renderSchedulesHtml(cspSource: string): string {
       const SVG_NS = 'http://www.w3.org/2000/svg';
       const actionButton = (row, action, label, busy) => {
         const button = el('button', 'icon ' + (action === 'delete' ? 'danger' : action));
+        button.dataset.focus = action;
         button.type = 'button';
         button.disabled = busy;
         button.title = label;
@@ -589,6 +591,7 @@ export function renderSchedulesHtml(cspSource: string): string {
         item.dataset.id = row.id;
         const head = el('div', 'row');
         const expand = el('button', 'expand');
+        expand.dataset.focus = 'expand';
         expand.type = 'button';
         expand.setAttribute('aria-expanded', String(expanded.has(row.id)));
         expand.setAttribute('aria-controls', 'details-' + row.id);
@@ -662,10 +665,19 @@ export function renderSchedulesHtml(cspSource: string): string {
               : 'No schedules yet. Ask the agent to run something on a timer, such as "every weekday at 9, summarize new issues".'));
           return;
         }
+        const focused = document.activeElement;
+        const focusedId = focused?.closest('.schedule')?.dataset.id;
         const list = el('ul');
         list.setAttribute('aria-label', 'Schedules');
         list.append(...rows.map(renderRow));
         content.replaceChildren(list);
+        if (focusedId !== undefined) {
+          const item = [...list.children].find((node) => node.dataset.id === focusedId);
+          const control = item && [...item.querySelectorAll('button')].find(
+            (button) => !button.disabled && button.dataset.focus === focused.dataset.focus
+          );
+          (control || item?.querySelector('.expand'))?.focus({ preventScroll: true });
+        }
       }
 
       projectInput.addEventListener('change', () => {

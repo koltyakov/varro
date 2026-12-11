@@ -403,7 +403,17 @@ export function registerCommands(
                 return;
               }
               if (action === 'stopOutdatedServer') {
-                await outdatedServices?.stopFromUser();
+                if (aboutPanel !== panel || !panel.visible || !outdatedServices) return;
+                const observed = outdatedServices.snapshot();
+                if (
+                  observed.state === 'outdated' &&
+                  observed.service.key === asRecord(message)?.key
+                )
+                  await outdatedServices.stopFromUser(observed.service);
+                else
+                  void vscode.window.showInformationMessage(
+                    'The shared OpenCode server has changed. Nothing was stopped.'
+                  );
                 return;
               }
               if (action !== 'copyDiagnostics' && action !== 'saveDiagnostics') return;
@@ -1078,6 +1088,7 @@ function createAboutViewData(
     otherClients: String(serverInfo.connections?.otherClients ?? 'Unknown'),
     otherServers: describeSharedService(sharedService),
     outdatedServerNotice: describeOutdatedService(sharedService),
+    outdatedServerKey: sharedService?.state === 'outdated' ? sharedService.service.key : undefined,
     updateTitle: update?.title,
     updateNotice: update
       ? [

@@ -238,6 +238,31 @@ describe('SchedulesPanel', () => {
     expect(deletes()[0]?.[1]).toBe('/api/experimental/automation/aut_1');
   });
 
+  it('does not apply a delete confirmation to a replacement server', async () => {
+    const { panel, server, service } = setup('paused');
+    panel.open();
+    const tab = mocks.panels[0]!;
+    await service.refresh();
+    let choose!: (value: string) => void;
+    mocks.showWarningMessage.mockReturnValueOnce(new Promise((resolve) => (choose = resolve)));
+    tab.webview.receive({ action: 'delete', id: 'aut_1' });
+    const [, status] = vi.mocked(server.on).mock.calls[0]!;
+    status({ state: 'stopped' });
+    status({ state: 'running', url: 'http://127.0.0.1:4097' });
+    await service.refresh();
+    choose('Delete');
+    await waitFor(() =>
+      expect(tab.webview.postMessage).toHaveBeenCalledWith({
+        type: 'control-result',
+        id: 'aut_1',
+        error: undefined,
+      })
+    );
+    expect(vi.mocked(server.request).mock.calls.some(([method]) => method === 'DELETE')).toBe(
+      false
+    );
+  });
+
   it('refuses to delete an active schedule without asking', async () => {
     const { panel, server, service } = setup();
     const deleteSchedule = vi.spyOn(service, 'delete');
