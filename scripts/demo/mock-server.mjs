@@ -8,6 +8,9 @@ import edition from './edition.json' with { type: 'json' };
 // disposable extension copy. No listener, CLI, provider credentials or session DB.
 export class RestartBlockedError extends Error {}
 
+// The recorder resolves the newest published release before launching VS Code.
+const opencodeVersion = process.env.VARRO_DEMO_OPENCODE_VERSION;
+if (!opencodeVersion) throw new Error('Missing demo OpenCode version');
 const rootID = 'ses_browser_picker';
 const childID = 'ses_browser_review';
 const mcpServers = { atlassian: false, 'browser-bridge': true, control: true, lightpanda: false };
@@ -42,32 +45,39 @@ export class ProviderLimitService {
   }
   clearCache() {}
   dispose() {}
+  // Matches the shape of a Claude Code subscription quota: percent-used
+  // windows, the plan name, and available usage-limit resets.
   async get(providerID, modelID) {
     const checkedAt = Date.now();
+    const hour = 3_600_000;
+    const window = (id, label, percent, resetAt) => ({
+      id,
+      label,
+      unit: 'unknown',
+      remaining: 100 - percent,
+      limit: 100,
+      percent,
+      resetAt,
+    });
     return {
       providerID,
       modelID,
       checkedAt,
       source: 'provider',
       status: 'available',
+      planName: 'Max 5x',
       windows: [
-        {
-          id: 'session',
-          label: 'Session',
-          unit: 'percent',
-          remaining: 82,
-          limit: 100,
-          resetAt: checkedAt + 7200000,
-        },
-        {
-          id: 'week',
-          label: 'Weekly',
-          unit: 'percent',
-          remaining: 94,
-          limit: 100,
-          resetAt: checkedAt + 345600000,
-        },
+        window('five_hour', '5-Hour Limit', 15, checkedAt + 50 * 60_000),
+        window('seven_day', 'Weekly All-Model', 33, checkedAt + 96 * hour),
+        window('seven_day_fable', 'Weekly Fable', 10, checkedAt + 96 * hour),
       ],
+      usageLimitResets: {
+        availableCount: 2,
+        credits: [
+          { title: 'Full reset', expiresAt: checkedAt + 20 * 24 * hour },
+          { title: 'Fable reset', expiresAt: checkedAt + 27 * 24 * hour },
+        ],
+      },
     };
   }
 }
@@ -107,6 +117,9 @@ export class OpenCodeServer extends EventEmitter {
       'I’ll check the worker list before choosing where to open a browser.'
     );
     this.statuses.ses_catalog = { type: 'busy' };
+    // Rich Markdown for the side panel once the main chat moves to an editor.
+    this.session('ses_routing', edition.richTitle);
+    this.seedExchange('ses_routing', edition.richQuestion, edition.richAnswer);
   }
 
   seedExchange(sessionID, prompt, text) {
@@ -127,7 +140,7 @@ export class OpenCodeServer extends EventEmitter {
         mode: agent,
         ...model,
         path: { cwd: this.directory, root: this.directory },
-        tokens: { input: 880, output: 44, reasoning: 0, cache: { read: 0, write: 0 } },
+        tokens: { input: 20, output: 44, reasoning: 0, cache: { read: 860, write: 0 } },
         cost: 0,
       },
       [{ type: 'text', text }]
@@ -151,12 +164,12 @@ export class OpenCodeServer extends EventEmitter {
     return item;
   }
   start() {
-    this.status = { state: 'running', url: this.url, version: '2.4.5', apiVersion: 2 };
+    this.status = { state: 'running', url: this.url, version: opencodeVersion, apiVersion: 2 };
     this.emit('status', this.status);
     return this.url;
   }
   async readServerInfo() {
-    return { health: { healthy: true, version: '2.4.5' } };
+    return { health: { healthy: true, version: opencodeVersion } };
   }
   disconnect() {
     this.removeAllListeners();
@@ -164,6 +177,8 @@ export class OpenCodeServer extends EventEmitter {
   getWorkspaceCwd() {
     return this.directory;
   }
+  // The scripted replay has no background processes to judge.
+  setBackgroundJudgeModelResolver() {}
   rescopeEventStream() {
     return { state: 'active' };
   }
@@ -265,10 +280,25 @@ export class OpenCodeServer extends EventEmitter {
       ...model,
       path: { cwd: this.directory, root: this.directory },
       cost: 0,
-      tokens: { input: 13800, output: 540, reasoning: 220, cache: { read: 12400, write: 0 } },
+      // Most of each prompt is a cached prefix, so the usage report shows a
+      // realistic cache rate near 98%.
+      tokens: { input: 260, output: 540, reasoning: 220, cache: { read: 13540, write: 0 } },
     };
     let answer = this.message(sessionID, assistantInfo);
     if (first) {
+      await this.stream(
+        answer,
+        'I’ll clone both repositories into `tmp/`, compare their browser guides, and check which tool can reach your open tab.'
+      );
+      const clone =
+        'git clone --depth 1 https://github.com/koltyakov/control tmp/control && git clone --depth 1 https://github.com/koltyakov/browser-bridge tmp/browser-bridge';
+      await this.tool(
+        answer,
+        'bash',
+        { command: clone, description: 'Clone both repositories into tmp/' },
+        'Cloned control and browser-bridge into tmp/.',
+        { title: 'Clone both repositories into tmp/', metadata: { exit: 0 } }
+      );
       const child = this.session(childID, 'Compare the two browser guides', sessionID);
       this.event('session.created', { info: child });
       this.statusEvent(childID, 'busy');
@@ -298,7 +328,7 @@ export class OpenCodeServer extends EventEmitter {
         this.message(childID, { ...assistantInfo, parentID: request.info.id, agent: 'review' }, [
           {
             type: 'text',
-            text: 'Browser Bridge uses the enabled Chrome window. Control runs agent-browser on a worker.',
+            text: 'Browser Bridge uses the enabled Chrome window. Control runs a separate browser on a worker.',
           },
         ])
       );
@@ -310,6 +340,18 @@ export class OpenCodeServer extends EventEmitter {
       };
       this.event('message.part.updated', { part: task });
       this.statusEvent(childID, 'idle');
+      const guide = path.join(this.directory, 'docs/browser.md');
+      await this.tool(
+        answer,
+        'read',
+        { filePath: guide },
+        readFileSync(guide, 'utf8').split('\n').slice(0, 12).join('\n'),
+        { title: 'docs/browser.md' }
+      );
+      await this.stream(
+        answer,
+        'Both guides cover setup, but neither says when to pick which browser. Checking the live connections next.'
+      );
       for (const [tool, parameters, output] of [
         ['control_control_nodes', { compact: true }, 'Worker discovery returned an online worker.'],
         [
@@ -390,12 +432,18 @@ export class OpenCodeServer extends EventEmitter {
       text = edition.savedReply;
     }
     if (this.turn === 5) text = edition.queuedReply;
+    await this.stream(answer, text);
+    this.completed(answer);
+    this.statusEvent(sessionID, 'idle');
+    this.event('session.idle', { sessionID });
+  }
+  async stream(answer, text) {
     const part = this.part(answer, { type: 'text', text: '' });
     for (const chunk of text.match(/[\s\S]{1,6}/gu)) {
       await delay(edition.chunkMs);
       part.text += chunk;
       this.event('message.part.delta', {
-        sessionID,
+        sessionID: answer.info.sessionID,
         messageID: answer.info.id,
         partID: part.id,
         field: 'text',
@@ -403,9 +451,26 @@ export class OpenCodeServer extends EventEmitter {
       });
     }
     this.event('message.part.updated', { part });
-    this.completed(answer);
-    this.statusEvent(sessionID, 'idle');
-    this.event('session.idle', { sessionID });
+  }
+  // Shows a tool as running, then completes it after a short pause.
+  async tool(answer, tool, input, output, extra = {}) {
+    const start = Date.now();
+    const call = this.part(answer, {
+      type: 'tool',
+      tool,
+      callID: `${tool}_${++this.sequence}`,
+      state: { status: 'running', input, title: extra.title, time: { start } },
+    });
+    await delay(700);
+    call.state = {
+      status: 'completed',
+      input,
+      output,
+      title: extra.title,
+      metadata: extra.metadata ?? {},
+      time: { start, end: Date.now() },
+    };
+    this.event('message.part.updated', { part: call });
   }
   updateTodos(answer, saved) {
     this.todos = [
@@ -445,7 +510,7 @@ export class OpenCodeServer extends EventEmitter {
         return `data: ${JSON.stringify({ type: 'log.synced', aggregateID: log[1] })}\n\n`;
       switch (route) {
         case '/global/health':
-          return { healthy: true, version: '2.4.5' };
+          return { healthy: true, version: opencodeVersion };
         case '/config/providers':
           return {
             providers,

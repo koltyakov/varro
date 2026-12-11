@@ -1,5 +1,5 @@
 {
-  "edition": "which-browser-3",
+  "edition": "which-browser-4",
   "repositories": {
     "control": "f94bc8b4e3a9b8f3827c0185f71e4b9cf38595cf",
     "browser-bridge": "6991c2f90df8b407c161f8ca6839904a02aa3886"
@@ -171,7 +171,7 @@
     "title": "openai/gpt-6.1-terra-fast",
     "approve": "openai/gpt-6-luna-fast"
   },
-  "openingModel": { "providerID": "openai", "modelID": "gpt-6.2-sol" },
+  "openingModel": { "providerID": "claude-agent", "modelID": "opus" },
   "selected": { "providerID": "claude-agent", "modelID": "opus" },
   "title": "Which browser sees my tab?",
   "openingQuestion": "Where does Control run the browser?",
@@ -181,8 +181,9 @@
   "followup": { "title": "What about sign-in?", "prompt": "Which browser keeps my sign-in?" },
   "followupReply": "Your sign-in stays in your Chrome profile. Browser Bridge works with that tab once you enable access. A Control worker has its own browser session; signing in on your laptop does not sign in the worker.",
   "chunkMs": 42,
-  "readPauseMs": 1800,
-  "selectionPauseMs": 2200,
+  "readPauseMs": 1300,
+  "cursorMs": 350,
+  "selectionPauseMs": 400,
   "releasePrompt": "Draft a release note for the new browser picker.",
   "releaseReply": "Choose your browser before you start: use Browser Bridge for your open tab, or Control for a browser on a worker.",
   "savePrompt": "Save that note as RELEASE-NOTE.md.",
@@ -190,6 +191,10 @@
   "savedReply": "Saved `RELEASE-NOTE.md` with the heading **Browser choice**.",
   "queuedPrompt": "List the changed files.",
   "queuedReply": "Two files changed: `docs/browser.md` has the picker, and `RELEASE-NOTE.md` has the announcement.",
-  "commitSubject": "Explain when to use Browser Bridge in the Control browser guide",
-  "sidebarMaxWidthPx": 500
+  "richTitle": "Model the browser handoff",
+  "richQuestion": "Show how a browser request is routed and which KPI to track.",
+  "richAnswer": "Requests pick a browser first:\n\n```mermaid\nflowchart LR\n  A[Request] --> B{Open tab?}\n  B -- Yes --> C[Bridge]\n  B -- No --> D[Worker]\n```\n\nTrack the sign-in reuse rate:\n\n$$\nR = \\frac{n_{\\text{bridge}}}{n_{\\text{bridge}} + n_{\\text{worker}}} \\times 100\\%\n$$\n\nwhere $n$ counts browser tasks per route. A higher $R$ means fewer repeated sign-ins.",
+  "commitSubject": "docs(browser): explain when to use Browser Bridge",
+  "sidebarMaxWidthPx": 500,
+  "window": { "width": 1010, "height": 780 }
 }

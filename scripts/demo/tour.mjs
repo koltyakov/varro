@@ -1,8 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { setTimeout as hold } from 'node:timers/promises';
+import { setTimeout as wait } from 'node:timers/promises';
 import { expect } from '@playwright/test';
 import edition from './edition.json' with { type: 'json' };
+
+// The pointer overlay spends `cursorMs` travelling before every input action.
+// Overlap that travel with the preceding pause so transitions start early.
+const hold = (ms) => wait(Math.max(0, ms - edition.cursorMs));
 
 async function surface(page, name) {
   let result;
@@ -80,6 +84,8 @@ async function verifyModelCatalog(panel) {
 
 export async function playTour({ page, workspace, shot, checkNarrowWidth, runCommand }) {
   let view = await surface(page, 'sidebar');
+  // The side panel stays available after the main chat moves to an editor.
+  const sidebarView = view;
   const composer = () => view.getByRole('textbox', { name: 'Message composer' }).first();
   const followup = () => view.getByRole('button', { name: edition.followup.title, exact: true });
   const model = edition.providers
@@ -88,6 +94,64 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
   const picker = view.locator('.model-picker-btn');
   const panel = view.locator('.models-panel');
   const session = view.locator('.session-item').filter({ hasText: edition.title });
+  // Widen or restore the sidebar with its own title button, so the viewer sees
+  // what changes the layout.
+  async function setWide(wide) {
+    // VS Code renders this toggle action as a checkbox, so match its label.
+    const label = wide ? 'Maximize Secondary Side Bar' : 'Restore Secondary Side Bar';
+    await page.locator(`.part.auxiliarybar [aria-label^="${label}"]`).first().click();
+    const width = expect.poll(() => view.evaluate(() => innerWidth));
+    if (wide) await width.toBeGreaterThan(edition.sidebarMaxWidthPx + 300);
+    else {
+      await width.toBeLessThanOrEqual(edition.sidebarMaxWidthPx);
+      await checkNarrowWidth();
+    }
+  }
+  // Click the composer's last line just past its inline chips: clear of popups
+  // anchored on the right, and of chips, which open their source when clicked.
+  async function clickComposerInput() {
+    const box = await composer().boundingBox();
+    const x = await composer().evaluate((editor) => {
+      const left = editor.getBoundingClientRect().left;
+      const ends = [...editor.querySelectorAll('[contenteditable="false"]')].map(
+        (chip) => chip.getBoundingClientRect().right - left
+      );
+      return Math.max(8, ...ends) + 16;
+    });
+    await composer().click({ position: { x, y: box.height - 10 } });
+  }
+  // Caption meaningful key presses such as Enter and Esc. Plain typing is
+  // self-explanatory and stays uncaptioned.
+  async function pressKey(target, key, label) {
+    // VS Code enforces Trusted Types, which rejects Playwright's HTML overlays,
+    // so build the keycap with DOM calls. It shows during the pointer delay
+    // before the key acts and fades shortly after.
+    await page.evaluate(
+      ({ text, right }) => {
+        const keycap = document.createElement('div');
+        keycap.textContent = text;
+        Object.assign(keycap.style, {
+          position: 'fixed',
+          right: `${right}px`,
+          bottom: '150px',
+          transform: 'translateX(50%)',
+          zIndex: '2147483647',
+          padding: '6px 14px',
+          border: '1px solid rgba(255, 255, 255, 0.45)',
+          borderRadius: '8px',
+          background: 'rgba(24, 24, 24, 0.92)',
+          color: '#fff',
+          font: '600 16px -apple-system, BlinkMacSystemFont, sans-serif',
+          boxShadow: '0 6px 18px rgba(0, 0, 0, 0.45)',
+          pointerEvents: 'none',
+        });
+        document.body.append(keycap);
+        setTimeout(() => keycap.remove(), 1200);
+      },
+      { text: label, right: edition.sidebarMaxWidthPx / 2 }
+    );
+    await target.press(key);
+  }
   // A fresh profile may open the new-session composer rather than Recent.
   if (!(await session.isVisible())) {
     const back = view.getByLabel('Back to sessions');
@@ -98,11 +162,12 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
   await expect(view.locator('.chat-header-title-text').first()).toHaveText(edition.title);
   await expect(view.locator('.chat-turn-user').first()).toContainText(edition.openingQuestion);
   await expect(view.locator('.chat-turn-assistant').first().locator('p').first()).toBeInViewport();
-  const initialMode = view.locator('.permission-mode-button');
-  await initialMode.click();
-  await view.locator('[data-permission-mode-option="auto"]').click();
-  await expect(initialMode).toHaveAttribute('data-permission-mode', 'auto');
-  await shot('configure-models', true, async () => {
+  // Start in the asking mode so the release turn shows a permission request.
+  await expect(view.locator('.permission-mode-button')).toHaveAttribute(
+    'data-permission-mode',
+    'default'
+  );
+  await shot('configure-models', 2.4, async () => {
     await picker.click();
     const manage = view.getByRole('button', { name: 'Manage models' });
     await manage.hover();
@@ -111,41 +176,35 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
     await expect(panel.getByRole('checkbox', { name: /Auto-approve decisions/ })).toBeChecked();
     await expect(panel.getByRole('button', { name: 'TypeSafe Jev' })).toBeInViewport();
     await verifyModelCatalog(panel);
-    await hold(3400);
-    const lastProvider = panel.locator('.models-provider-header').last();
-    await lastProvider.scrollIntoViewIfNeeded();
-    await expect(lastProvider).toBeInViewport({ ratio: 1 });
-    await hold(edition.readPauseMs);
-    await panel.getByRole('button', { name: 'Back', exact: true }).click();
-  });
-  await shot('01-pick-a-model', true, async () => {
-    await hold(600);
-    await picker.click();
-    await view.getByLabel('Search models').waitFor();
-    for (const provider of edition.providers) {
-      const items = view.locator(`.model-picker-item[data-provider-id="${provider.id}"]`);
-      const ids = await items.evaluateAll((buttons) => buttons.map((b) => b.dataset.modelId));
-      const visible = provider.models.filter((entry) => !provider.hidden && !entry.hidden);
-      expect(new Set(ids)).toEqual(new Set(visible.map((entry) => entry.id)));
+    // Show the per-model routing menu rather than resting on a badge tooltip.
+    await hold(800);
+    await panel.locator('.models-model-row').filter({ hasText: model.name }).first().click({
+      button: 'right',
+    });
+    const menu = view.locator('.models-context-menu').first();
+    await expect(menu).toBeVisible();
+    await hold(edition.readPauseMs + 600);
+    await pressKey(page.keyboard, 'Escape', 'Esc');
+    await expect(menu).toBeHidden();
+    // The Escape that closes the menu currently also leaves the panel. Press
+    // again only if it stayed, so a second Escape never leaves the chat too.
+    await wait(400);
+    if (await panel.isVisible()) {
+      await hold(500);
+      await pressKey(page.keyboard, 'Escape', 'Esc');
     }
-    await hold(edition.readPauseMs);
-    await view
-      .locator(
-        `.model-picker-item[data-provider-id="${edition.selected.providerID}"][data-model-id="${model.id}"]`
-      )
-      .first()
-      .click();
-    await expect(picker).toContainText(model.name);
-    await hold(edition.readPauseMs);
+    await expect(panel).toBeHidden();
   });
-  await shot('02-ask-about-the-tab', true, async () => {
+  // The session opens on the demo model, so nothing is picked on camera.
+  await expect(picker).toContainText(model.name);
+  await shot('02-ask-about-the-tab', 2.4, async () => {
     const activeFile = view
       .locator('.chat-attachment-chip')
       .filter({ hasText: 'browser.md' })
       .first();
     await activeFile.hover();
     await hold(edition.readPauseMs);
-    await composer().pressSequentially(edition.prompt, { delay: 23 });
+    await composer().pressSequentially(edition.prompt, { delay: 0 });
     const bytes = await readFile(
       path.resolve(workspace, '../browser-bridge/packages/extension/assets/icon-128.png')
     );
@@ -168,43 +227,29 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
     ).toBeVisible();
     await hold(edition.readPauseMs);
   });
-  await shot('connected-mcps', true, async () => {
-    const count = view.getByRole('button', { name: '2 of 4 MCPs enabled' });
-    await count.click();
-    for (const name of ['browser-bridge', 'control']) {
-      const row = view.locator('.mcp-picker-server-line').filter({ hasText: name });
-      await expect(row.getByRole('button')).toHaveAttribute('aria-pressed', 'true');
-      await expect(row.locator('.status-connected .mcp-status-dot')).toBeInViewport();
-    }
-    await expect(view.locator('.mcp-status-tag.status-disabled')).toHaveCount(2);
-    await hold(3000);
-    await count.click();
-    await hold(700);
-  });
-  await shot('03-watch-the-fix', true, async () => {
-    await view.getByLabel('Send (Enter)').click();
+  await shot('03-watch-the-fix', 2.2, async () => {
+    await pressKey(composer(), 'Enter', '⏎ Enter');
     await expect(view.locator('.tool-invocation-task').first()).toBeVisible();
     const badge = view.locator('.tool-invocation-task .tool-invocation-agent').first();
     await expect(badge).toBeInViewport();
     const offsets = await badge.evaluate((element) => {
       const center = (box) => box.top + box.height / 2;
-      const textCenter = (container) => {
-        const node = [...container.childNodes].find(
-          (child) => child.nodeType === Node.TEXT_NODE && child.textContent.trim()
-        );
+      const textCenter = (selector, container) => {
         const range = document.createRange();
-        range.selectNodeContents(node);
+        range.selectNodeContents(container.querySelector(selector));
         return center(range.getBoundingClientRect());
       };
       const row = center(element.closest('button').getBoundingClientRect());
-      const title = textCenter(element.parentElement);
-      const name = textCenter(element);
+      const title = textCenter('.tool-invocation-title-text', element.parentElement);
+      const name = textCenter('.tool-invocation-agent-name', element);
       const icon = center(
         element.querySelector('.tool-invocation-agent-icon').getBoundingClientRect()
       );
       return [title - name, row - name, row - icon];
     });
     for (const offset of offsets) expect(Math.abs(offset)).toBeLessThanOrEqual(1);
+    // Watch the rest of the turn stream in the full window, then go back.
+    await setWide(true);
     await expect(view.getByRole('cell', { name: 'My open tab', exact: true })).toBeVisible({
       timeout: 12000,
     });
@@ -212,34 +257,56 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
     await followup().waitFor({ timeout: 12000 });
     await expect(view.locator('.latest-user-message-sticky-overlay').first()).toBeInViewport();
     await hold(edition.readPauseMs);
+    await setWide(false);
   });
-  await shot('04-one-click-follow-up', true, async () => {
+  await shot('04-one-click-follow-up', 2, async () => {
+    // Turn off the auto-attached guide so later turns go without it.
+    const guide = view
+      .locator('.chat-attachment-chip')
+      .filter({ has: view.getByRole('button', { name: 'Keep browser.md attached' }) });
+    await guide.click();
+    await expect(guide).toHaveAttribute('aria-pressed', 'false');
+    await hold(edition.readPauseMs);
     await followup().hover();
     await hold(1200);
     await followup().click();
     await view.getByText(edition.followupReply, { exact: true }).last().waitFor();
     await hold(edition.readPauseMs);
   });
-  await shot('compose-with-context', false, async () => {
-    await composer().pressSequentially('Ask @review to draft a $[release-note] ', { delay: 45 });
-    await expect(composer().locator('[data-chip-type="mention-agent"]')).toBeVisible();
-    await expect(composer().locator('[data-chip-type="mention-skill"]')).toBeVisible();
-    for (const [query, title, chip] of [
-      ['@docs/browser', 'docs/browser.md', 'mention-file'],
-      ['&Browser', 'Browser quickstart notes', 'mention-session'],
+  await shot('06-provider-limits', 1.6, async () => {
+    await view.locator('.toolbar-limit-chip').click();
+    const popup = view.locator('.provider-limit-popup');
+    await popup.waitFor();
+    await hold(1600);
+    // Dismiss by clicking into the composer, where the pointer goes next.
+    await clickComposerInput();
+    await expect(popup).toBeHidden();
+  });
+  await shot('compose-with-context', 2.4, async () => {
+    await composer().click();
+    // Type a short prefix like a user would, let the lookup list show its
+    // matches, then accept the highlighted match or click the right one.
+    for (const [before, query, title, chip] of [
+      ['Ask ', '@rev', 'review', 'mention-agent'],
+      [' to draft a ', '$rel', 'release-note', 'mention-skill'],
+      [' ', '@brow', 'docs/browser.md', 'mention-file'],
+      [' ', '&Brow', 'Browser quickstart notes', 'mention-session'],
     ]) {
       await composer().press('End');
-      await page.keyboard.type(` ${query}`, { delay: 45 });
+      await page.keyboard.type(`${before}${query}`, { delay: 45 });
       const option = view.locator('.composer-completion-item').filter({ hasText: title }).first();
       await option.waitFor();
-      await hold(1200);
-      await option.click();
+      await hold(900);
+      if ((await option.getAttribute('class')).split(' ').includes('selected'))
+        await pressKey(composer(), 'Enter', '⏎ Enter');
+      else await option.click();
       await expect(composer().locator(`[data-chip-type="${chip}"]`)).toBeVisible();
     }
     await hold(edition.readPauseMs);
-    await composer().fill('');
   });
-  await shot('annotate-an-answer', false, async () => {
+  // Clear drafts between shots so nothing the viewer just saw vanishes on camera.
+  await composer().fill('');
+  await shot('annotate-an-answer', 2.2, async () => {
     const paragraph = view
       .locator('.chat-turn-assistant p')
       .filter({ hasText: edition.followupReply })
@@ -264,43 +331,53 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
     const box = await paragraph.boundingBox();
     await page.mouse.move(box.x + points.x1, box.y + points.y1);
     await page.mouse.down();
-    for (let step = 1; step <= 20; step++) {
-      await page.mouse.move(
-        box.x + points.x1 + ((points.x2 - points.x1) * step) / 20,
-        box.y + points.y1 + ((points.y2 - points.y1) * step) / 20
-      );
-      await hold(35);
-    }
+    // One stepped move: the pointer overlay waits before every input action.
+    await page.mouse.move(box.x + points.x2, box.y + points.y2, { steps: 8 });
     await page.mouse.up();
     expect(await view.evaluate(() => getSelection().toString())).toBe(sentence);
     await hold(edition.selectionPauseMs);
-    await paragraph.click({ button: 'right', position: { x: points.x1 + 6, y: points.y1 } });
+    // Open the menu where the drag ended, so the pointer does not travel back.
+    await paragraph.click({ button: 'right', position: { x: points.x2 - 6, y: points.y2 } });
     const annotate = view.getByRole('menuitem', { name: 'Annotate', exact: true });
     await annotate.hover();
-    await hold(1300);
+    await hold(400);
     await annotate.click();
     const dialog = view.getByRole('dialog', { name: 'Annotate selected text' });
     await dialog
       .getByLabel('Annotation', { exact: true })
-      .pressSequentially('Keep this example in the docs.', { delay: 38 });
+      .pressSequentially('Keep this example in the docs.', { delay: 18 });
     await hold(edition.readPauseMs);
     await dialog.getByRole('button', { name: 'Save' }).click();
     await expect(composer()).toContainText('Keep this example in the docs.');
     await hold(edition.readPauseMs);
-    await composer().fill('');
   });
-  await shot('05-context-window', false, async () => {
+  await shot('05-context-window', 1.6, async () => {
     await view.getByLabel(/Context usage/).click();
-    await view.getByText('Context Window', { exact: true }).waitFor();
+    const popup = view.getByText('Context Window', { exact: true });
+    await popup.waitFor();
     await hold(1600);
-    await view.getByLabel(/Context usage/).click();
+    // Dismiss by clicking into the composer, where the pointer goes next.
+    await clickComposerInput();
+    await expect(popup).toBeHidden();
   });
-  await shot('approvals-and-survey', false, async () => {
-    await view.locator('.permission-mode-button').click();
-    await hold(1200);
-    await view.locator('[data-permission-mode-option="auto"]').click();
-    await composer().fill(edition.releasePrompt);
-    await composer().press('Enter');
+  await shot('approvals-and-survey', 2.4, async () => {
+    // Send the release request with the saved annotation, so it never vanishes.
+    await composer().evaluate((editor) => {
+      editor.focus();
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      range.collapse(false);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    });
+    await page.keyboard.type(edition.releasePrompt);
+    await expect(composer()).toContainText('Keep this example in the docs.');
+    await pressKey(composer(), 'Enter', '⏎ Enter');
+    await expect(view.locator('.chat-turn-user').last()).toContainText(edition.releasePrompt);
+    const allow = view.getByRole('button', { name: 'Allow once', exact: true });
+    await allow.waitFor();
+    await hold(edition.readPauseMs);
+    await allow.click();
     await view
       .getByText(/Read the updated browser guide/)
       .last()
@@ -314,19 +391,19 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
     await view.getByText(edition.releaseReply, { exact: true }).last().waitFor();
     await hold(edition.readPauseMs);
   });
-  await shot('full-access', false, async () => {
+  await shot('auto-approve', 2.4, async () => {
     const mode = view.locator('.permission-mode-button');
     await mode.click();
-    const full = view.getByText('Full access', { exact: true }).last();
-    await full.hover();
+    const auto = view.locator('[data-permission-mode-option="auto"]');
+    await auto.hover();
     await hold(edition.readPauseMs);
-    await full.click();
-    await expect(mode).toHaveAccessibleName('Full access permissions');
-    await composer().pressSequentially(edition.savePrompt, { delay: 38 });
+    await auto.click();
+    await expect(mode).toHaveAttribute('data-permission-mode', 'auto');
+    await composer().pressSequentially(edition.savePrompt, { delay: 18 });
     await hold(1200);
-    await composer().press('Enter');
+    await pressKey(composer(), 'Enter', '⏎ Enter');
   });
-  await shot('collapse-the-todos', false, async () => {
+  await shot('collapse-the-todos', 1.8, async () => {
     const toggle = view.locator('.todo-block-header');
     await toggle.waitFor();
     if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
@@ -337,11 +414,21 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
     await expect(toggle).toContainText('Save the release note');
     await hold(edition.readPauseMs);
   });
-  await shot('queue-and-steer', false, async () => {
+  await shot('queue-and-steer', 2.4, async () => {
     const queue = view.getByRole('list', { name: 'Queued messages' });
     for (const text of [edition.queuedPrompt, edition.steerPrompt]) {
-      await composer().pressSequentially(text, { delay: 36 });
-      await view.getByLabel('Add to queue (Enter)').click();
+      await composer().pressSequentially(text, { delay: 18 });
+      if (text === edition.queuedPrompt) {
+        // Show the busy send options once, then pick the same Queue default.
+        await view.getByRole('button', { name: 'More send options' }).click();
+        const queueOption = view.locator('.busy-menu').getByRole('button', { name: /^Queue/ });
+        await queueOption.hover();
+        await hold(edition.readPauseMs);
+        await queueOption.click();
+      } else {
+        await expect(view.getByLabel('Add to queue (Enter)')).toBeVisible();
+        await pressKey(composer(), 'Enter', '⏎ Enter');
+      }
       await expect(queue).toContainText(text);
       await hold(1000);
     }
@@ -359,29 +446,20 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
     expect(note).toBe(`# Browser choice\n\n${edition.releaseReply}\n`);
     await hold(edition.readPauseMs);
   });
-  await shot('06-provider-limits', false, async () => {
-    await view.locator('.toolbar-limit-chip').click();
-    await view.locator('.provider-limit-popup').waitFor();
-    await hold(1600);
-    await view.locator('.toolbar-limit-chip').click();
-  });
-  await shot('07-room-to-review', false, async () => {
-    await page.keyboard.press('F6');
-    await expect.poll(() => view.evaluate(() => innerWidth)).toBeGreaterThan(1000);
-    await page.keyboard.press('F7');
-    // The guide edit belongs to the first prompt after the seeded exchange.
-    await view.locator('.turn-navigation-marker').nth(1).click();
+  await shot('07-room-to-review', 1.4, async () => {
+    // Stay narrow: the wide layout is shown once, on the first answer. F7 only
+    // turns file diffs on, so repeat it if a key press is dropped.
     const diff = view.locator('.diff-view-file').first();
+    await expect(async () => {
+      await page.keyboard.press('F7');
+      await expect(diff).toBeAttached({ timeout: 1000 });
+    }).toPass();
+    // The guide edit belongs to the first prompt after the seeded exchange.
     await diff.scrollIntoViewIfNeeded();
     await expect(diff).toBeInViewport();
     await hold(1200);
-    await page.keyboard.press('F6');
-    await expect
-      .poll(() => view.evaluate(() => innerWidth))
-      .toBeLessThanOrEqual(edition.sidebarMaxWidthPx);
-    await checkNarrowWidth();
   });
-  await shot('08-sessions', false, async () => {
+  await shot('08-sessions', 2, async () => {
     await view.getByLabel('Back to sessions').click();
     await view.locator('.session-item').filter({ hasText: 'Check worker capabilities' }).waitFor();
     await hold(1700);
@@ -392,7 +470,21 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
     await expect(view.locator('.chat-turn-assistant').last()).toContainText('Two files changed');
     await hold(edition.readPauseMs);
   });
-  await shot('09-usage-report', false, async () => {
+  await shot('rich-answers', 1.6, async () => {
+    // With the main chat in an editor, the side panel opens another session
+    // whose answer renders a Mermaid diagram and math.
+    await sidebarView.locator('.session-item').filter({ hasText: edition.richTitle }).click();
+    await expect(sidebarView.locator('.mermaid-diagram svg').first()).toBeVisible({
+      timeout: 12000,
+    });
+    await expect(sidebarView.locator('.katex-display').first()).toBeVisible();
+    await hold(edition.readPauseMs + 1200);
+  });
+  // Give the report table the full window. The commit shot does not need the sidebar.
+  const sidebar = page.locator('.part.auxiliarybar');
+  await page.keyboard.press('F8');
+  await expect(sidebar).toBeHidden();
+  await shot('09-usage-report', 1.4, async () => {
     await runCommand('Varro: Usage Stats');
     await expect
       .poll(
@@ -413,7 +505,7 @@ export async function playTour({ page, workspace, shot, checkNarrowWidth, runCom
       .toBe(true);
     await hold(2000);
   });
-  await shot('10-draft-the-commit', false, async () => {
+  await shot('10-draft-the-commit', 1.4, async () => {
     await page.keyboard.press('F10');
     const wand = page.getByRole('button', { name: /Varro: Generate Commit Message/i });
     await wand.waitFor();

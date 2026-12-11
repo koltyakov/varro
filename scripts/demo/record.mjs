@@ -24,6 +24,7 @@ let viewport;
 const executable = await resolveVscodeExecutable('the VS Code GUI executable');
 await run('ffmpeg', ['-version']);
 await run('ffprobe', ['-version']);
+const opencodeVersion = await latestOpenCodeVersion();
 const artifacts = path.join(root, 'artifacts/demo');
 await mkdir(artifacts, { recursive: true });
 const output = await mkdtemp(path.join(artifacts, `${edition.edition}-`));
@@ -32,22 +33,112 @@ const profile = path.join(scratch, 'u');
 const extension = path.join(scratch, 'extension');
 const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
 const shots = [];
+// The status bar shows the newest published OpenCode v2 release. Offline runs
+// fall back to the client version Varro was last tested with.
+async function latestOpenCodeVersion() {
+  try {
+    const { stdout } = await run('npm', ['view', '@opencode/cli', 'version'], { timeout: 20000 });
+    const version = stdout.trim();
+    if (/^\d+\.\d+\.\d+$/.test(version)) return version;
+    throw new Error(`Unexpected version: ${version}`);
+  } catch (error) {
+    const client = path.join(root, 'node_modules/@opencode/client/package.json');
+    const { version } = JSON.parse(await readFile(client, 'utf8'));
+    const reason = error instanceof Error ? error.message : String(error);
+    process.stderr.write(
+      `Could not read the latest OpenCode release (${reason}); using ${version}\n`
+    );
+    return version;
+  }
+}
+
 const encoder = (args) =>
   run('ffmpeg', ['-nostdin', '-loglevel', 'error', '-n', ...args], { cwd: output });
 
-async function exportCut(name, scenes) {
-  const list = `${name}.list`;
-  await writeFile(path.join(output, list), scenes.map(({ id }) => `file '${id}.webm'`).join('\n'));
+// Stores screencast frames losslessly at a constant 30 fps, repeating the last
+// frame until the next one arrives. Playwright's own recorder re-encodes with
+// real-time VP9, whose noise repaints static pixels and bloats the GIF; the
+// browser's JPEG frames are identical whenever the screen is.
+function captureShot(file) {
+  const fps = 30;
+  const ffmpeg = spawn(
+    'ffmpeg',
+    [
+      '-nostdin',
+      '-loglevel',
+      'error',
+      '-n',
+      '-f',
+      'image2pipe',
+      '-c:v',
+      'mjpeg',
+      '-framerate',
+      String(fps),
+      '-i',
+      'pipe:0',
+      '-c:v',
+      'libx264',
+      '-qp',
+      '0',
+      '-preset',
+      'ultrafast',
+      '-pix_fmt',
+      'yuv444p',
+      file,
+    ],
+    { stdio: ['pipe', 'ignore', 'inherit'] }
+  );
+  const exit = new Promise((resolve, reject) => {
+    ffmpeg.once('error', reject);
+    ffmpeg.once('exit', (code) =>
+      code === 0 ? resolve() : reject(new Error(`ffmpeg exited with ${code} for ${file}`))
+    );
+  });
+  // A failed write also fails the exit status, which stop() reports.
+  ffmpeg.stdin.on('error', () => {});
+  let start, last;
+  let written = 0;
+  // Queues the latest frame into every slot before `time`. A frame replaced
+  // within one slot is skipped, so bursts cannot stretch the timeline.
+  function fill(time) {
+    for (const until = Math.round(((time - start) * fps) / 1000); written < until; written++)
+      ffmpeg.stdin.write(last);
+  }
+  return {
+    // Stay synchronous: Playwright holds the next frame until this returns, so
+    // waiting on ffmpeg here would make the capture lag behind the screen.
+    frame({ data, timestamp }) {
+      start ??= timestamp;
+      if (last) fill(timestamp);
+      last = data;
+    },
+    async stop() {
+      if (!last) throw new Error(`No frames captured for ${file}`);
+      fill(Math.max(Date.now(), start + 1000 / fps));
+      ffmpeg.stdin.end();
+      await exit;
+    },
+  };
+}
+
+// Joins shots, each played at its own speed, into one 30 fps stream.
+function joinShots(scenes, speedOf) {
+  return {
+    inputs: scenes.flatMap(({ id }) => ['-i', `${id}.mkv`]),
+    graph:
+      scenes
+        .map((scene, i) => `[${i}:v]setpts=PTS/${speedOf(scene)},fps=30,setsar=1[v${i}];`)
+        .join('') + `${scenes.map((_, i) => `[v${i}]`).join('')}concat=n=${scenes.length}:v=1:a=0`,
+  };
+}
+
+async function exportCut(name, scenes, speedOf) {
+  const { inputs, graph } = joinShots(scenes, speedOf);
   await encoder([
-    '-f',
-    'concat',
-    '-safe',
-    '1',
-    '-i',
-    list,
+    ...inputs,
     '-an',
-    '-vf',
-    'fps=30,pad=ceil(iw/2)*2:ceil(ih/2)*2',
+    '-filter_complex',
+    `${graph},pad=ceil(iw/2)*2:ceil(ih/2)*2`,
     '-c:v',
     'libx264',
     '-crf',
@@ -92,14 +183,14 @@ try {
   const workspace = await prepareWorkspace(scratch, root);
   await mkdir(path.join(profile, 'User/globalStorage'), { recursive: true });
   // VS Code restores these bounds for the extension development host. Smaller
-  // displays can clamp them; the catalog shot scrolls to its final row there.
+  // displays can clamp them.
   await writeFile(
     path.join(profile, 'User/globalStorage/storage.json'),
     JSON.stringify({
       windowsState: {
         lastPluginDevelopmentHostWindow: {
           folder: pathToFileURL(workspace).href,
-          uiState: { mode: 1, x: 40, y: 40, width: 1440, height: 1024 },
+          uiState: { mode: 1, x: 40, y: 40, ...edition.window },
         },
         openedWindows: [],
       },
@@ -155,6 +246,8 @@ try {
     'window.title': 'control',
     'workbench.startupEditor': 'none',
     'workbench.tips.enabled': false,
+    // Workbench tooltips linger over later shots once the pointer moves into a webview.
+    'workbench.hover.delay': 600000,
     'workbench.secondarySideBar.defaultVisibility': 'visible',
     'workbench.activityBar.location': 'hidden',
     'workbench.navigationControl.enabled': false,
@@ -173,7 +266,7 @@ try {
     'security.workspace.trust.enabled': false,
     'varro.server.autoStart': false,
     'varro.server.autoUpdate': false,
-    'varro.permissions.defaultMode': 'auto',
+    'varro.permissions.defaultMode': 'default',
     'varro.followups.model': edition.routes.followup,
     'varro.commitMessage.model': edition.routes.commit,
     'varro.permissions.approveModel': edition.routes.approve,
@@ -183,8 +276,8 @@ try {
   await writeFile(
     path.join(profile, 'User/keybindings.json'),
     JSON.stringify([
-      { key: 'f6', command: 'workbench.action.toggleMaximizedAuxiliaryBar' },
       { key: 'f7', command: 'varro.chat.showFileDiffs' },
+      { key: 'f8', command: 'workbench.action.toggleAuxiliaryBar' },
       { key: 'f9', command: 'workbench.action.toggleSidebarVisibility' },
       { key: 'f10', command: 'workbench.view.scm' },
     ])
@@ -206,6 +299,7 @@ try {
   await isolateVarroTestState(env, scratch);
   Object.assign(env, {
     VARRO_DEMO_WORKSPACE: workspace,
+    VARRO_DEMO_OPENCODE_VERSION: opencodeVersion,
     XDG_DATA_HOME: path.join(scratch, 'data'),
     XDG_CONFIG_HOME: path.join(scratch, 'config'),
     XDG_CACHE_HOME: path.join(scratch, 'cache'),
@@ -279,18 +373,30 @@ try {
   }
   const sidebarWidthPx = await checkNarrowWidth();
 
+  // `hero` is the playback speed in the short cut, or false to leave the shot out.
   async function shot(id, hero, action) {
     process.stdout.write(`  ${id}\n`);
-    await page.screencast.start({
-      path: path.join(output, `${id}.webm`),
-      size: viewport,
-      fps: 30,
-      quality: 92,
+    const capture = captureShot(path.join(output, `${id}.mkv`));
+    await page.screencast.start({ onFrame: capture.frame, size: viewport, fps: 30, quality: 100 });
+    // Show the pointer travelling to each target and a ring on each click, so
+    // panels never appear to open or collapse on their own. Playwright waits
+    // this long before every input action while the pointer moves.
+    await page.screencast.showActions({
+      cursor: 'pointer',
+      duration: edition.cursorMs,
+      style: {
+        point:
+          'width: 28px; height: 28px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.9); background: rgba(0, 122, 204, 0.35)',
+        title: 'display: none',
+      },
     });
     try {
       await action();
+      // Let the last change reach the capture before it stops.
+      await delay(300);
     } finally {
       await page.screencast.stop();
+      await capture.stop();
     }
     shots.push({ id, hero });
   }
@@ -301,16 +407,18 @@ try {
     checkNarrowWidth,
     runCommand: (label) => executeVscodeCommand(port, label),
   });
-  const heroSeconds = await exportCut(
-    'hero',
-    shots.filter((s) => s.hero)
-  );
-  const tourSeconds = await exportCut('tour', shots);
+  const heroShots = shots.filter((s) => s.hero);
+  const heroSeconds = await exportCut('hero', heroShots, (s) => s.hero);
+  const tourSeconds = await exportCut('tour', shots, () => 1);
+  // Encode the GIF from the lossless shots at workbench resolution. Undithered
+  // colors let unchanged regions stay transparent between frames.
+  const hero = joinShots(heroShots, (s) => s.hero);
   await encoder([
-    '-i',
-    'hero.mp4',
+    ...hero.inputs,
     '-filter_complex',
-    'fps=15,scale=960:-2:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer:bayer_scale=3',
+    `${hero.graph},fps=8,mpdecimate=max=4,split[a][b];` +
+      '[a]palettegen=max_colors=64:stats_mode=diff[p];' +
+      '[b][p]paletteuse=dither=none:diff_mode=rectangle',
     '-loop',
     '0',
     'hero.gif',
@@ -326,6 +434,7 @@ try {
         theme: settings['workbench.colorTheme'],
         modernUI: settings['workbench.experimental.modernUI'],
         varroVersion: manifest.version,
+        opencodeVersion,
         revision: revision.trim(),
         webviewBuild: (
           await readFile(path.join(extension, 'dist/webview/webview.version'), 'utf8')

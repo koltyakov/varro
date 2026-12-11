@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { appendFile, mkdir, readFile, stat } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { chromium } from '@playwright/test';
@@ -19,6 +19,31 @@ export async function prepareWorkspace(scratch, root) {
     await run('git', ['switch', '--quiet', '--detach', revision], { cwd: clone });
   }
   const workspace = path.join(scratch, 'control');
+  // The demo names the worker browser generically. Neutralize the guide's
+  // working copy before VS Code opens it; nothing is committed.
+  const guide = path.join(workspace, 'docs/browser.md');
+  let text = await readFile(guide, 'utf8');
+  for (const [from, to] of [
+    [
+      'an installed [agent-browser](https://github.com/vercel-labs/agent-browser) CLI',
+      'a browser CLI',
+    ],
+    ["agent-browser's bundled dashboard", "the browser CLI's bundled dashboard"],
+    ['Install agent-browser and its companions', 'Install the browser CLI and its companions'],
+    ['stable **agent-browser 0.41.2 or newer**', 'a **supported stable release**'],
+    ['/absolute/path/to/agent-browser', '/absolute/path/to/browser-cli'],
+    ['Use `agent-browser.exe` on Windows', 'Use the `.exe` build on Windows'],
+    [
+      'automatically install agent-browser, Chrome',
+      'automatically install the browser CLI, Chrome',
+    ],
+    ['Actual agent-browser/Chrome launch', 'Actual browser CLI/Chrome launch'],
+  ]) {
+    if (!text.includes(from)) throw new Error(`Browser guide no longer contains: ${from}`);
+    text = text.replaceAll(from, to);
+  }
+  if (text.includes('agent-browser')) throw new Error('Browser guide still names agent-browser');
+  await writeFile(guide, text);
   const images = path.join(workspace, '.demo');
   await mkdir(images);
   await appendFile(path.join(workspace, '.git/info/exclude'), '\n.demo/\n');
