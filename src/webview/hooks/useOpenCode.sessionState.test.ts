@@ -212,6 +212,25 @@ describe('useOpenCode session state flows', () => {
     expect(stateModule.state.activeSessionId).toBe('moved');
     expect(stateModule.state.messages[0]?.info.id).toBe('old-prompt');
   });
+
+  it('does not open a replacement chat when deleting the active session in the sessions list', async () => {
+    const { stateModule, hookModule } = await loadModules();
+    const remaining = session('session-2');
+    stateModule.setState(storePath('sessions', [session(), remaining]));
+    stateModule.setState(storePath('activeSessionId', 'session-1'));
+    stateModule.setPersistentShowSessionPicker(true);
+    flushSolid();
+
+    await hookModule.deleteSession('session-1');
+    flushSolid();
+
+    expect(stateModule.state.sessions.map((item) => item.id)).toEqual([remaining.id]);
+    expect(stateModule.state.activeSessionId).toBeNull();
+    expect(stateModule.showSessionPicker()).toBe(true);
+    expect(clientMocks.sessionActivate).not.toHaveBeenCalled();
+    expect(clientMocks.sessionMessages).not.toHaveBeenCalled();
+  });
+
   it('closes the session picker when the host opens a session', async () => {
     const bridge = captureBridgeHandler();
     mockRuntimeBootstrap();

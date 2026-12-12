@@ -2535,6 +2535,7 @@ describe('RestProxy handleRequest', () => {
 
   it('injects different system context for workspace and folder sessions', async () => {
     const { proxy, callbacks } = createProxy({
+      server: callbackPart('server', { apiVersion: 2 }),
       contextProvider: callbackPart('contextProvider', {
         context: workspaceContext({
           workspacePath: '/repo-a',
@@ -2584,6 +2585,7 @@ describe('RestProxy handleRequest', () => {
         'That alternative still goes through its own permission check',
         'continue any independent permitted work',
         'explain what is blocked and ask the user how to proceed',
+        'do not investigate, restart, or replace the process unless the user asks',
         'use complete paths relative to the session working directory',
         'Do not use a basename unless the file is directly in that directory',
         'For locations outside that directory, use absolute paths',

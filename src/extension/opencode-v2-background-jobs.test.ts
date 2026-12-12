@@ -501,6 +501,67 @@ describe('native v2 background job cancellation', () => {
     wire.mock.calls.slice(from).map(([method, path]) => [method, path]);
   const stop = (adapter: OpenCodeV2Adapter) =>
     adapter.request('POST', '/session/ses_root/abort', {}, { directory: '/repo' });
+  const stopProcess = (adapter: OpenCodeV2Adapter) =>
+    adapter.request('DELETE', '/session/ses_root/background-process/sh_one', undefined, {
+      directory: '/repo',
+    });
+  const shellPath = '/api/shell/sh_one?location%5Bdirectory%5D=%2Frepo';
+  const shellJobsPath = '/api/experimental/job?sessionID=ses_root&kind=shell&status=running';
+
+  it.each([false, true])(
+    'stops only the selected shell job without interrupting its session (service: %s)',
+    async (service) => {
+      const { wire, adapter } = fixture([
+        { ...shellJob, id: 'job_other', shellID: 'sh_other' },
+        { ...shellJob, id: 'job_child_shell', sessionID: 'ses_child' },
+        { ...shellJob, id: 'job_done', status: 'completed' },
+        subagentJob,
+        shellJob,
+      ]);
+      adapter.setServerVersion('2.4.0');
+      await markService(adapter, service);
+      const from = wire.mock.calls.length;
+      await expect(stopProcess(adapter)).resolves.toBe(true);
+      expect(stopCalls(wire, from)).toEqual([
+        ['GET', shellPath],
+        ['GET', shellJobsPath],
+        ['POST', '/api/experimental/job/job_shell/cancel'],
+      ]);
+      expect(adapter.eventContext('ses_root')?.backgroundServices).toBe(0);
+    }
+  );
+
+  it.each(['no job', 'missing list', 'missing cancel'])(
+    'falls back to deleting the selected shell with %s',
+    async (reason) => {
+      const { state, wire, adapter } = fixture(reason === 'no job' ? [subagentJob] : [shellJob]);
+      adapter.setServerVersion('2.5.1');
+      if (reason === 'missing list') state.jobError = new Error('404 Not Found');
+      if (reason === 'missing cancel') state.cancelError = new Error('404 Not Found');
+      await expect(stopProcess(adapter)).resolves.toBe(true);
+      expect(stopCalls(wire, 0)).toEqual([
+        ['GET', shellPath],
+        ['GET', shellJobsPath],
+        ...(reason === 'missing cancel'
+          ? [['POST', '/api/experimental/job/job_shell/cancel']]
+          : []),
+        ['DELETE', shellPath],
+      ]);
+    }
+  );
+
+  it.each(['jobError', 'cancelError'] as const)(
+    'keeps the service tracked without deleting the shell on %s',
+    async (failure) => {
+      const { state, wire, adapter } = fixture([shellJob]);
+      adapter.setServerVersion('2.4.0');
+      await markService(adapter, true);
+      state[failure] = new Error('500 Storage is read-only');
+      await expect(stopProcess(adapter)).rejects.toThrow('500 Storage is read-only');
+      expect(wire.mock.calls.some(([method]) => method === 'DELETE')).toBe(false);
+      expect(adapter.eventContext('ses_root')?.backgroundServices).toBe(1);
+    }
+  );
 
   it('cancels running jobs, including descendants, instead of deleting their shells on 2.4', async () => {
     const { wire, adapter, status } = fixture([

@@ -1205,12 +1205,12 @@ export class OpenCodeV2Adapter {
         const shellID = decodeURIComponent(backgroundProcess[1]!);
         const shellEndpoint = query(`/api/shell/${encodeURIComponent(shellID)}`, true);
         const shell = await data<ShellInfo>('GET', shellEndpoint);
-        if (shell.metadata.sessionID !== sessionID)
+        if (shell.id !== shellID || shell.metadata.sessionID !== sessionID)
           throw new Error('404 Background process not found');
         if (method === 'DELETE') {
-          // Released v2 APIs have no cancellation-reason parameter. Deletion can still
-          // notify the owning session; do not imply that it silently cancels its job.
-          await raw('DELETE', shellEndpoint);
+          // Deleting a shell out from under its job reports a failure to the agent.
+          const cancelled = await this.cancelBackgroundJobs(sessionID, raw, shellID);
+          if (!cancelled.has(shellID)) await raw('DELETE', shellEndpoint);
           this.forgetBackgroundProcess(shellID);
           this.backgroundWork.observe('shell.deleted', { id: shellID }, directory);
           this.notifyBackgroundChange(sessionID, directory);
@@ -2143,10 +2143,11 @@ export class OpenCodeV2Adapter {
     return grouped;
   }
 
-  /** Cancels running native jobs for a waiting session and returns the shells they owned. */
+  /** Stop one selected process, or all non-service jobs in a waiting session's tree. */
   private async cancelBackgroundJobs(
     sessionID: string,
-    raw: (verb: string, path: string, payload?: unknown) => Promise<unknown>
+    raw: (verb: string, path: string, payload?: unknown) => Promise<unknown>,
+    shellID?: string
   ): Promise<ReadonlySet<string>> {
     // Native cancellation first shipped in 2.4.0. Older servers keep shell-only Stop.
     if (
@@ -2157,7 +2158,8 @@ export class OpenCodeV2Adapter {
       return new Set();
     const target = new URL('/api/experimental/job', 'http://localhost');
     target.searchParams.set('sessionID', sessionID);
-    target.searchParams.set('descendants', 'true');
+    if (shellID === undefined) target.searchParams.set('descendants', 'true');
+    else target.searchParams.set('kind', 'shell');
     target.searchParams.set('status', 'running');
     let jobs: JobInfo[];
     try {
@@ -2168,27 +2170,26 @@ export class OpenCodeV2Adapter {
       if (isNotFoundError(error)) return new Set();
       throw error;
     }
-    const choices = new Map<string, Promise<UnknownRecord>>();
-    const isService = (job: JobInfo) => {
-      if (job.kind !== 'shell') return Promise.resolve(false);
-      let saved = choices.get(job.sessionID);
-      if (!saved) {
-        saved = this.backgroundServices.read(job.sessionID);
-        choices.set(job.sessionID, saved);
-      }
-      return saved.then((value) => value[job.shellID] === true);
-    };
-    const services = await Promise.all(jobs.map(isService));
+    if (shellID !== undefined) {
+      // An explicit process stop includes services but never other jobs or descendants.
+      jobs = jobs.filter(
+        (job) => job.kind === 'shell' && job.sessionID === sessionID && job.shellID === shellID
+      );
+    } else {
+      const services = await this.readBackgroundServiceChoices(
+        [],
+        jobs.filter((job) => job.kind === 'shell').map((job) => job.sessionID)
+      );
+      jobs = jobs.filter(
+        (job) => job.kind !== 'shell' || services.get(job.sessionID)?.[job.shellID] !== true
+      );
+    }
     const cancelled = new Set<string>();
-    // Cancelled jobs settle without a completion notice, so Stop does not wake the
-    // session again. Services keep running, as they do with shell-only Stop.
     const results = await Promise.allSettled(
-      jobs
-        .filter((_, index) => !services[index])
-        .map(async (job) => {
-          await raw('POST', `/api/experimental/job/${encodeURIComponent(job.id)}/cancel`, {});
-          if (job.kind === 'shell') cancelled.add(job.shellID);
-        })
+      jobs.map(async (job) => {
+        await raw('POST', `/api/experimental/job/${encodeURIComponent(job.id)}/cancel`, {});
+        if (job.kind === 'shell') cancelled.add(job.shellID);
+      })
     );
     const failure = results.find(
       (result): result is PromiseRejectedResult =>

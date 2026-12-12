@@ -921,7 +921,7 @@ describe('ActiveChatHeader', () => {
     expect(toggle()).toBeNull();
   });
 
-  it('returns to the sessions list after deleting from the header menu', async () => {
+  it('shows the sessions list immediately when deleting from the header menu', () => {
     renderHeader();
     flushSolid();
     container
@@ -934,11 +934,8 @@ describe('ActiveChatHeader', () => {
       .click();
     flushSolid();
 
-    await vi.waitFor(() => {
-      expect(deleteSessionMock).toHaveBeenCalledWith('session-1');
-      expect(showSessionPicker()).toBe(true);
-    });
-    flushSolid();
+    expect(deleteSessionMock).toHaveBeenCalledWith('session-1');
+    expect(showSessionPicker()).toBe(true);
   });
 
   it('shows the pinned marker and toggles pinning from the context menu', async () => {

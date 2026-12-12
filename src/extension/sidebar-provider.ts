@@ -98,6 +98,7 @@ const UNSEQUENCED_TRANSCRIPT_DELTA_EVENT_TYPES = new Set<ServerEvent['type']>([
 import { AutoApproveJudge } from './auto-approve-judge';
 import { AttentionNotifications } from './attention-notifications';
 import { NativeNotifications } from './native-notifications';
+import { NotificationClickRelay } from './notification-click-relay';
 import { MacOSTray, projectTraySessions } from './macos-tray';
 import type { TrayProject, TraySession } from './macos-tray';
 import { DecisionProviders } from './decision-providers';
@@ -273,6 +274,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly attentionNotifications: AttentionNotifications;
   private readonly macOSTray: MacOSTray | undefined;
   private readonly notificationUriHandler: vscode.Disposable;
+  private readonly notificationClickRelay?: NotificationClickRelay;
   private readonly notificationOrigin = randomUUID();
   private nativeNotificationErrorShown = false;
   private readonly sessionTrash: SessionTrashManager;
@@ -605,6 +607,16 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         (sessionID) => this.notificationWindowUrl(sessionID)
       )
     );
+    // Desktop VS Code can expose the same local storage used by the helper as vscode-userdata.
+    if (
+      globalStorageUri &&
+      (globalStorageUri.scheme === 'file' || globalStorageUri.scheme === 'vscode-userdata') &&
+      !vscode.env.remoteName
+    ) {
+      this.notificationClickRelay = new NotificationClickRelay(globalStorageUri.fsPath, (uri) =>
+        this.openNotificationUri(uri, true)
+      );
+    }
     this.notificationUriHandler = vscode.window.registerUriHandler({
       handleUri: (uri) => this.openNotificationUri(uri),
     });
@@ -1695,7 +1707,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       query: query.toString(),
     });
     try {
-      return (await vscode.env.asExternalUri(uri)).toString();
+      const url = (await vscode.env.asExternalUri(uri)).toString();
+      const key = await this.notificationClickRelay?.remember(uri);
+      // The macOS helper can contact the sender before VS Code's URL router gets involved.
+      return key && process.platform === 'darwin' && !url.includes('#') ? `${url}#${key}` : url;
     } catch (error) {
       // Without a window callback, retain the old project-only link. Never open scratch as a folder.
       if (!project) throw error;
@@ -1779,7 +1794,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     }).toString();
   }
 
-  private async openNotificationUri(uri: vscode.Uri): Promise<void> {
+  private async openNotificationUri(uri: vscode.Uri, forwarded = false): Promise<void> {
     if (this.disposing || uri.authority !== this.extensionId || uri.path !== '/notification')
       return;
     const query = new URLSearchParams(uri.query);
@@ -1798,7 +1813,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     try {
       const origin = query.get('origin');
       if (origin && origin !== this.notificationOrigin) {
-        // VS Code can deliver a stale window callback to the active window. Never navigate its chat.
+        // VS Code can route a callback to the active window even while the sender is open.
+        if ((await this.notificationClickRelay?.forward(query)) || this.disposing) return;
         const project = query.get('project');
         if (
           vscode.env.remoteName ||
@@ -1826,6 +1842,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         }
         return;
       }
+      if (forwarded) await vscode.commands.executeCommand('workbench.action.focusWindow');
       if (origin && directory && !this.contextProvider.getOpenWorkspaceRoot(directory)) {
         // Worktrees and nested session directories can belong to an open root through its catalog.
         if (await this.restProxy.authorizeSessionDirectory(sessionID, directory)) {
@@ -3954,6 +3971,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     await this.commitMessageService.cancel();
     this.macOSTray?.dispose();
     this.notificationUriHandler.dispose();
+    this.notificationClickRelay?.dispose();
     this.attentionNotifications.dispose();
     this.providerLimitStatusBar.dispose();
     this.providerLimitService.dispose();

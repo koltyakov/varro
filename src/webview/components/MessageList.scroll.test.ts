@@ -18,7 +18,11 @@ import {
 import { MessageList } from './MessageList';
 import { setSessionHistoryCursor } from '../lib/message-window';
 import { setExpandedDiffOverlay } from '../lib/diff-overlay-state';
-import { prepareForComposerCollapse, trackInlineDiffLoad } from '../lib/message-list-layout';
+import {
+  notifyInlineDiffMount,
+  prepareForComposerCollapse,
+  trackInlineDiffLoad,
+} from '../lib/message-list-layout';
 import { onBeforeShowThinkingPreferenceChange } from '../lib/state-ui-preferences';
 import {
   assistantMessage,
@@ -649,6 +653,47 @@ describe('MessageList auto-scroll', () => {
       flushSolid();
     }
   );
+
+  it('pins each sibling preview before the next frame even when a settle frame is pending', async () => {
+    const animationFrames = installQueuedAnimationFrameMocks();
+    onTestFinished(() => animationFrames.restore());
+    let height = 1200;
+    mockTrackRects(() => height);
+    setShowFileDiffs(false);
+    flushSolid();
+    const messages = promptAndResponse('Prompt', 'Response');
+    openSession(messages);
+    const list = mountList();
+    defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => height });
+    for (let frame = 0; frame < 4; frame++) {
+      await Promise.resolve();
+      flushFrame(animationFrames);
+    }
+    const messageId = messages.at(-1)!.info.id;
+    const row = list.querySelector<HTMLElement>(`[data-msg-id="${messageId}"]`)!;
+    setShowFileDiffs(true);
+    flushSolid();
+    const siblings = [
+      trackInlineDiffLoad('session-1', messageId),
+      trackInlineDiffLoad('session-1', messageId),
+    ];
+    for (let frame = 0; frame < 4; frame++) {
+      await Promise.resolve();
+      flushFrame(animationFrames);
+    }
+    // Both replies arrive between paints, in separate tasks. The first schedules a
+    // settling frame that would run after an already queued frame observer.
+    for (const finish of siblings) {
+      const preview = document.createElement('div');
+      row.append(preview);
+      height += 31;
+      notifyInlineDiffMount(preview, messageId);
+      finish?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(list.scrollTop).toBe(height - 400);
+    }
+  });
 
   it('yields diff-toggle settling to paint when range changes release loading previews', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();

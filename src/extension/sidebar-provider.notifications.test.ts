@@ -1,4 +1,7 @@
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/require-safety-comment-for-type-assertion -- Tests feed server events into the real provider-owned state manager without starting a server. */
+import type * as FsPromises from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MacOSNotificationHelper } from './macos-notification-helper';
 import type { SessionStateManager } from './session-state-manager';
@@ -562,6 +565,107 @@ describe('SidebarProvider desktop notifications', () => {
       );
     } finally {
       await test.provider.dispose();
+    }
+  });
+
+  it.skipIf(process.platform !== 'darwin')(
+    'accepts a native macOS click before VS Code can route window 1 to window 14',
+    async () => {
+      const fs = await vi.importActual<typeof FsPromises>('node:fs/promises');
+      const storage = await fs.mkdtemp(join(tmpdir(), 'varro-native-click-'));
+      const { provider } = await createSidebarProviderInstance({
+        globalStorageUri: { fsPath: storage, scheme: 'vscode-userdata', authority: '' },
+      });
+      try {
+        const vscode = getVscodeMock();
+        vscode.env.asExternalUri.mockImplementationOnce(async (uri) => ({
+          toString: () => `${uri.toString()}&windowId=1`,
+        }));
+        const sender = provider as unknown as {
+          notificationWindowUrl(id: string): Promise<string>;
+        };
+        const url = new URL(await sender.notificationWindowUrl('requested'));
+        const key = url.hash.slice(1);
+        expect(key).toMatch(/^[a-f0-9]{64}$/);
+        const open = vi.spyOn(provider, 'openSessionInSidebar').mockResolvedValue();
+        vscode.commands.executeCommand.mockClear();
+        await fs.mkdir(join(storage, 'notification-clicks', key));
+        await vi.waitFor(() =>
+          expect(open).toHaveBeenCalledExactlyOnceWith('requested', '/repo', '/repo')
+        );
+        expect(vscode.commands.executeCommand).toHaveBeenCalledExactlyOnceWith(
+          'workbench.action.focusWindow'
+        );
+        expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+        expect(await fs.readdir(join(storage, 'notification-clicks'))).toEqual([]);
+      } finally {
+        await provider.dispose();
+        await fs.rm(storage, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it('hands a misrouted notification back to the live sender without reopening its project', async () => {
+    const fs = await vi.importActual<typeof FsPromises>('node:fs/promises');
+    const storage = await fs.mkdtemp(join(tmpdir(), 'varro-click-'));
+    const globalStorageUri = { fsPath: storage, scheme: 'file', authority: '' };
+    const vscode = getVscodeMock();
+    const { provider: sender } = await createSidebarProviderInstance({ globalStorageUri });
+    const { provider: other, contextProvider } = await createSidebarProviderInstance({
+      globalStorageUri,
+    });
+    try {
+      const directory = '/repo';
+      const state = (sender as unknown as { sessionState: SessionStateManager }).sessionState;
+      state.handleServerEvent({
+        type: 'session.updated',
+        properties: { info: { id: 'child', parentID: 'root', directory } },
+      });
+      const url = new URL(
+        await (
+          sender as unknown as {
+            notificationWindowUrl(id: string): Promise<string>;
+          }
+        ).notificationWindowUrl('child')
+      );
+      contextProvider.context.workspacePath = '/other';
+      vscode.workspace.workspaceFolders = [{ name: 'other', uri: { fsPath: '/other' }, index: 0 }];
+      const open = vi.spyOn(sender, 'openSessionInSidebar').mockResolvedValue();
+      const wrongWindow = vi.spyOn(other, 'openSessionInSidebar');
+      const handler = vscode.window.registerUriHandler.mock.calls.at(-1)![0];
+      vscode.commands.executeCommand.mockClear();
+      await handler.handleUri({
+        authority: url.hostname,
+        path: url.pathname,
+        query: url.search.slice(1),
+      } as never);
+      expect(open).toHaveBeenCalledExactlyOnceWith('child', directory, directory);
+      expect(wrongWindow).not.toHaveBeenCalled();
+      expect(vscode.commands.executeCommand).toHaveBeenCalledExactlyOnceWith(
+        'workbench.action.focusWindow'
+      );
+      expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+      expect(await fs.readdir(join(storage, 'notification-clicks'))).toEqual([]);
+
+      // Even a valid origin cannot be used to forward a different chat.
+      url.searchParams.set('session', 'different');
+      await handler.handleUri({
+        authority: url.hostname,
+        path: url.pathname,
+        query: url.search.slice(1),
+      } as never);
+      expect(open).toHaveBeenCalledOnce();
+      expect(wrongWindow).not.toHaveBeenCalled();
+      expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+        expect.any(String),
+        { modal: true, detail: directory },
+        'Open Project in New Window'
+      );
+      expect(await fs.readdir(join(storage, 'notification-clicks'))).toEqual([]);
+    } finally {
+      await other.dispose();
+      await sender.dispose();
+      await fs.rm(storage, { recursive: true, force: true });
     }
   });
 

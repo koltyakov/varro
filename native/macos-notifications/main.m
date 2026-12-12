@@ -2,6 +2,8 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <UserNotifications/UserNotifications.h>
 #import <os/log.h>
+#import <sys/stat.h>
+#import <unistd.h>
 
 static void fail(NSString *message, int code) {
   fprintf(stderr, "%s\n", message.UTF8String);
@@ -107,6 +109,30 @@ static void editorWindows(const char *argument) {
 
 @implementation VarroNotifications
 
+// The installed app lives at <storage>/notifications/<checksum>/Varro.app.
+// Only the opaque key comes from the banner, never a directory or project path.
+- (NSURL *)clickDirectory {
+  NSURL *cache = NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+  if (![cache.lastPathComponent isEqualToString:@"notifications"]) return nil;
+  return [cache.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"notification-clicks" isDirectory:YES];
+}
+
+- (BOOL)signalSender:(NSURL *)url {
+  NSString *key = url.fragment;
+  if (![url.host isEqualToString:@"koltyakov.varro"] || key.length != 64 ||
+      [key rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet].location != NSNotFound) return NO;
+  NSURL *marker = [[self clickDirectory] URLByAppendingPathComponent:key isDirectory:YES];
+  if (!marker || mkdir(marker.fileSystemRepresentation, 0700) != 0) return NO;
+
+  // The sender claims the click by removing the directory. Retract an unclaimed signal
+  // atomically before using the URL, so a late watcher cannot open a second chat.
+  for (int attempt = 0; attempt < 40; attempt++) {
+    usleep(25000);
+    if (access(marker.fileSystemRepresentation, F_OK) != 0 && errno == ENOENT) return YES;
+  }
+  return rmdir(marker.fileSystemRepresentation) != 0 && errno == ENOENT;
+}
+
 - (void)applicationWillFinishLaunching:(NSNotification *)notification {
   (void)notification;
   [UNUserNotificationCenter currentNotificationCenter].delegate = self;
@@ -118,7 +144,7 @@ static void editorWindows(const char *argument) {
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
   (void)notification;
   NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
-  os_log(OS_LOG_DEFAULT, "Varro helper launch: version=6 argumentCount=%{public}lu", (unsigned long)args.count);
+  os_log(OS_LOG_DEFAULT, "Varro helper launch: version=7 argumentCount=%{public}lu", (unsigned long)args.count);
   if (args.count == 1) {
     // Notification Center may relaunch the app after its banner is clicked.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ exit(0); });
@@ -126,7 +152,7 @@ static void editorWindows(const char *argument) {
   }
   UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
   if (args.count == 2 && [args[1] isEqualToString:@"--version"]) {
-    output(@{ @"name": @"Varro", @"version": @"6", @"bundleId": NSBundle.mainBundle.bundleIdentifier }, 0);
+    output(@{ @"name": @"Varro", @"version": @"7", @"bundleId": NSBundle.mainBundle.bundleIdentifier }, 0);
   } else if (args.count == 2 && [args[1] isEqualToString:@"--diagnose"]) {
     [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
       output(@{
@@ -220,12 +246,15 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
   NSURL *url = notificationURL(response.notification.request.content.userInfo[@"url"]);
   BOOL openWindow = [response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier] && url != nil;
   os_log(OS_LOG_DEFAULT, "Varro notification response: action=%{public}@ hasURL=%{public}d validURL=%{public}d", response.actionIdentifier, response.notification.request.content.userInfo[@"url"] != nil, url != nil);
-  dispatch_async(dispatch_get_main_queue(), ^{
-    BOOL opened = openWindow && [NSWorkspace.sharedWorkspace openURL:url];
-    os_log(OS_LOG_DEFAULT, "Varro notification handoff: requested=%{public}d opened=%{public}d", openWindow, opened);
-    completionHandler();
-    if (openWindow && !opened) fail(@"Could not open the project window in VS Code.", 6);
-    exit(0);
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    BOOL claimed = openWindow && [self signalSender:url];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      BOOL opened = claimed || (openWindow && [NSWorkspace.sharedWorkspace openURL:url]);
+      os_log(OS_LOG_DEFAULT, "Varro notification handoff: requested=%{public}d claimed=%{public}d opened=%{public}d", openWindow, claimed, opened);
+      completionHandler();
+      if (openWindow && !opened) fail(@"Could not open the project window in VS Code.", 6);
+      exit(0);
+    });
   });
 }
 @end

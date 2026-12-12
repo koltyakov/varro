@@ -137,21 +137,24 @@ function createAdapterFixture() {
         const messages = Array.isArray(payload.messages) ? payload.messages.map(asRecord) : [];
         providerPrompts.push(messages);
         const lastUser = messages.findLastIndex((message) => message?.role === 'user');
+        const userContent = JSON.stringify(messages[lastUser]?.content ?? '');
         const tools = Array.isArray(payload.tools) ? payload.tools.map(asRecord) : [];
-        const read = tools
+        const shell = userContent.includes('RUN_BACKGROUND_FIXTURE');
+        const toolName = shell ? 'shell' : 'read';
+        const fixtureTool = tools
           .map((tool) => asRecord(tool?.function))
-          .find((tool) => tool?.name === 'read');
+          .find((tool) => tool?.name === toolName);
         if (
-          read &&
-          JSON.stringify(messages[lastUser]?.content).includes('RUN_READ_FIXTURE') &&
+          fixtureTool &&
+          (shell || userContent.includes('RUN_READ_FIXTURE')) &&
           !messages.slice(lastUser + 1).some((message) => message?.role === 'tool')
         ) {
-          const fields = asRecord(asRecord(read.parameters)?.properties) ?? {};
-          const args = {
-            [fields.filePath ? 'filePath' : 'path']: join(root, 'workspace/probe.txt'),
-          };
+          const fields = asRecord(asRecord(fixtureTool.parameters)?.properties) ?? {};
+          const args = shell
+            ? { command: 'node -e "setTimeout(() => {}, 30000)"', background: true }
+            : { [fields.filePath ? 'filePath' : 'path']: join(root, 'workspace/probe.txt') };
           response.write(
-            `data: ${JSON.stringify({ id: 'chatcmpl-tool', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_fixture_read', type: 'function', function: { name: 'read', arguments: JSON.stringify(args) } }] }, finish_reason: null }] })}\n\n`
+            `data: ${JSON.stringify({ id: 'chatcmpl-tool', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_fixture_${toolName}`, type: 'function', function: { name: toolName, arguments: JSON.stringify(args) } }] }, finish_reason: null }] })}\n\n`
           );
           response.end(
             `data: ${JSON.stringify({ id: 'chatcmpl-tool', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } })}\n\ndata: [DONE]\n\n`
@@ -159,11 +162,7 @@ function createAdapterFixture() {
           return;
         }
         // The reconnect case needs a measurable generation interval, not a buffered burst.
-        const chunkDelay = JSON.stringify(messages[lastUser]?.content).includes(
-          'MEASURE_SPEED_FIXTURE'
-        )
-          ? 100
-          : 20;
+        const chunkDelay = userContent.includes('MEASURE_SPEED_FIXTURE') ? 100 : 20;
         for (const text of ['Adapter ', 'stream ', 'verified.']) {
           if (response.destroyed) return;
           response.write(
@@ -2973,6 +2972,51 @@ describe.skipIf(!binary)('released OpenCode adapter contract with isolated turn 
       { timeout: 30000, interval: 100 }
     );
   }, 45000);
+
+  it('reports Stop process to the model as a cancellation instead of a shell failure', async (context) => {
+    const health = await adapter.transport.readHealthInfo();
+    if (adapter.transport.version !== 2 || compareVersions(health.version ?? '0', '2.4.0') < 0)
+      return context.skip();
+    const id = await turn.createSession('Background process fixture');
+    await turn.request('PATCH', `/session/${id}`, {
+      metadata: { varro: { permissionMode: 'full' } },
+      permission: [{ permission: '*', pattern: '*', action: 'allow' }],
+    });
+    await turn.request('POST', `/session/${id}/prompt_async`, {
+      model: { providerID: 'fixture', modelID: 'fixture' },
+      parts: [{ type: 'text', text: 'RUN_BACKGROUND_FIXTURE' }],
+    });
+    const path = `/session/${id}/background-process`;
+    const shellID = await vi.waitFor(
+      async () => {
+        const status = asRecord(await turn.request('GET', '/session/status'));
+        expect(status?.[id]).toMatchObject({ background: true });
+        const shells = await turn.request('GET', path);
+        const shell = Array.isArray(shells) ? asRecord(shells[0]) : undefined;
+        if (!isString(shell?.id) || shell.status !== 'running') throw new Error('No running shell');
+        return shell.id;
+      },
+      { timeout: 15000, interval: 100 }
+    );
+    await turn.request('DELETE', `${path}/${encodeURIComponent(shellID)}`);
+    await vi.waitFor(
+      async () => {
+        const messages = adapter.providerPrompts
+          .flat()
+          .map((message) => asRecord(message)?.content);
+        const result = messages.find(
+          (text) => isString(text) && text.includes('<background-result kind="shell"')
+        );
+        expect(result).toContain('state="cancelled"');
+        expect(result).toContain('Cancelled');
+        expect(result).not.toContain('Shell.NotFoundError');
+        expect(await turn.request('GET', path)).not.toContainEqual(
+          expect.objectContaining({ id: shellID, status: 'running' })
+        );
+      },
+      { timeout: 10000 }
+    );
+  }, 35000);
 
   it('runs helper generation through the common message API', async () => {
     const id = await turn.createSession('Helper generation fixture');

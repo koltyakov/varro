@@ -41,29 +41,20 @@ The editor profile is disposable, and its OpenCode database is isolated under `a
 
 The released v2 API has no session-sharing route or arbitrary single-message deletion. OpenCode has discontinued sharing across both families; Varro offers only local cleanup of existing v1 links. Varro implements inline-edit tail deletion through file-preserving staged revert and commit. V2 also has no LSP service. Metadata annotations are local to Varro; they are not synchronized to other OpenCode clients. Switching CLI families does not perform a data migration.
 
-Stopping a background process directly uses `DELETE /api/shell/{id}`. The served v2.2.0
-OpenAPI contract and published client expose no cancellation-reason or silent-stop option;
-`reason=user` is not supported. The process stops, but a background shell job can emit a
-synthetic `Shell.NotFoundError` completion notice and resume its owning agent. Varro does
-not inject a steering prompt or interrupt unrelated session work to suppress that backend
-continuation. Silent cancellation requires an upstream API and job-notification change.
+### Stopping background processes
 
-The upstream removal path fails pending shell waiters with `Shell.NotFoundError`; the
-background tool converts that failed job into a synthetic session input. Filtering that
-input in Varro would only hide it, not prevent backend execution. An upstream fix must
-carry an explicit user-cancellation outcome through shell/job removal and suppress its
-background notification. Interrupting the entire session or racing to cancel the new
-inbox item is not a safe substitute for cancelling one process.
+On OpenCode 2.4.0 and later, **Stop process** checks shell ownership, finds the running
+job with the same session and shell IDs, and calls `POST /api/experimental/job/{id}/cancel`.
+This works for services too. It leaves other jobs and the session itself running.
+OpenCode 2.5.1 can wake the agent with a `cancelled` shell result. Varro's session
+instructions tell the agent to leave the process stopped unless the user asks otherwise.
 
-OpenCode 2.4.0 adds `POST /api/experimental/job/{id}/cancel`. A cancelled job settles
-without a completion notice. When Stop is used on a session that is waiting for background
-work, Varro lists its running jobs, including descendant sessions' jobs, with
-`GET /api/experimental/job?sessionID={id}&descendants=true&status=running`, cancels each
-one, and then interrupts the session. Shell, subagent, image, video, and Code Mode jobs
-all stop without waking the session again. Shells marked as services keep running. Older
-servers, and servers that answer the new routes with 404, keep the `DELETE /api/shell/{id}`
-path described above. The per-process Stop action in the background-process dialog still
-uses shell deletion, matching the upstream app's shell rows.
+Older servers, missing job routes (404), and shells without a running job use
+`DELETE /api/shell/{id}`. This can produce a `Shell.NotFoundError` notice, which the
+instructions also cover. Other job lookup or cancellation errors surface in the dialog.
+
+**Stop** on a session waiting for background work includes descendant jobs, skips
+services, and interrupts the session after cancelling its work.
 
 ### Background-job reconciliation
 

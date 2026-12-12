@@ -425,9 +425,9 @@ async function toggleSessionPinned(sessionId: string) {
   }
 }
 
-async function deleteSessionFromHeader(sessionId: string) {
-  await deleteSession(sessionId);
+function deleteSessionFromHeader(sessionId: string) {
   setShowSessionPicker(true);
+  return deleteSession(sessionId);
 }
 
 export function SessionPickerHeader(props: {

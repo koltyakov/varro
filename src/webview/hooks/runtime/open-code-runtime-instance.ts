@@ -3360,7 +3360,8 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     setError: uiStore.setError,
     getSessions: () => appStore.state.sessions,
     getDeletedSessionTreeIds,
-    getNextSessionIdAfterDeletion,
+    getNextSessionIdAfterDeletion: (sessions) =>
+      uiStore.sessionListOwnsComposer() ? null : getNextSessionIdAfterDeletion(sessions),
     deleteRemoteSession: (sessionId) =>
       client.session.delete(sessionId, { directory: getSessionDirectory(sessionId) }),
     hideDeletedSessionTree,

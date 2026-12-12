@@ -42,8 +42,8 @@ describe('ProviderLimitPopup', () => {
     vi.useRealTimers();
   });
 
-  it.each([62_500, 0.5, 0, undefined])(
-    'shows only nonzero credit balances separately from quotas, balance=%s',
+  it.each([62_500, 62_484.933, 62_484.1, 0.5, 0, undefined])(
+    'shows nonzero credit balances rounded to whole credits separately from quotas, balance=%s',
     (balance) => {
       const limit: ProviderLimitStatus = {
         providerID: 'openai',
@@ -71,7 +71,7 @@ describe('ProviderLimitPopup', () => {
       } else {
         expect(credits?.querySelector('.provider-limit-row-label')?.textContent).toBe('Credits');
         expect(credits?.querySelector('.provider-limit-row-pct')?.textContent).toBe(
-          balance.toLocaleString()
+          Math.round(balance).toLocaleString()
         );
         expect(credits?.querySelector('.provider-limit-row-bar')).toBeNull();
       }

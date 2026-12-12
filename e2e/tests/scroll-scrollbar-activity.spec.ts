@@ -6,6 +6,7 @@ import {
   getListDistanceFromBottom,
   getScrollMetrics,
   getVisibleMessageAnchor,
+  postWebviewMessage,
   sampleMessageTopAcrossFrames,
   scrollToBottom,
   waitForAnimationFrames,
@@ -156,6 +157,129 @@ test('reveals new streamed parts once without replaying entrances when reopening
 
 // Headless Chromium hides native scrollbars by default, making thumb drags inert.
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
+
+test('hiding diff previews under a held thumb never leaves an empty viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 486, height: 794 });
+  await page.goto(
+    '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1&diffPreviewCompleted=1'
+  );
+  const list = page.locator('.interactive-list');
+  const previews = list.locator('.file-change-inline-diffs');
+  await expect(previews.first()).toBeAttached();
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await waitForAnimationFrames(page, 15);
+  const thumb = await getThumb(list);
+  await page.mouse.move(thumb.x, thumb.y);
+  await page.mouse.down();
+  try {
+    await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+    const samples = await list.evaluateHandle((element) => {
+      const visible: boolean[] = [];
+      function sample() {
+        if (!element.hasAttribute('data-pointer-scroll-owned')) return;
+        const view = element.getBoundingClientRect();
+        visible.push(
+          [...element.querySelectorAll('[data-msg-id] p')].some((row) => {
+            const rect = row.getBoundingClientRect();
+            return rect.height > 0 && rect.bottom > view.top && rect.top < view.bottom;
+          })
+        );
+        requestAnimationFrame(sample);
+      }
+      sample();
+      return visible;
+    });
+    const toggle = (showFileDiffs: boolean) =>
+      postWebviewMessage(page, {
+        type: 'config/update',
+        payload: {
+          desktopSessionPaneSide: 'left',
+          defaultPermissionMode: 'default',
+          chatFontSize: 13,
+          chatEditorFontSize: 12,
+          chatFontFamily: 'default',
+          showFileDiffs,
+        },
+      });
+    await toggle(false);
+    await expect(previews).toHaveCount(0);
+    await waitForAnimationFrames(page, 6);
+    await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+    expect(await list.evaluate((element) => element.scrollTop)).toBe(thumb.top);
+    await toggle(true);
+    await expect(previews.first()).toBeAttached();
+    await expect(list.locator('[data-msg-id][style*="min-height"]')).toHaveCount(0);
+    await toggle(false);
+    await expect(previews).toHaveCount(0);
+    const bounds = await list.boundingBox();
+    if (!bounds) throw new Error('Missing transcript viewport');
+    await page.mouse.move(thumb.x, bounds.y, { steps: 30 });
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(0);
+    await waitForAnimationFrames(page, 6);
+    expect(await samples.jsonValue()).not.toContain(false);
+  } finally {
+    await page.mouse.up();
+  }
+});
+
+test('dragging down through a cold height correction never reverses painted content', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 486, height: 794 });
+  await page.goto('/e2e/harness/index.html?scenario=tool-cards&activeTray=1&activeTrayPrefix=1');
+  const list = page.locator('.interactive-list');
+  await appendAssistantText(page, 'cold-tail', 100);
+  const tail = list.getByText('Hidden growth paragraph 99.', { exact: true });
+  await expect(tail).toBeVisible();
+  await waitForAnimationFrames(page, 40);
+  await list.hover();
+  await page.mouse.wheel(0, -100_000);
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(0);
+  const thumb = await getThumb(list);
+  const bounds = await list.boundingBox();
+  if (!bounds) throw new Error('Missing transcript viewport');
+  await page.mouse.move(thumb.x, thumb.y);
+  await page.mouse.down();
+  try {
+    await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+    // Model a cold prefix that was overestimated by more than a viewport. Leave the
+    // last paragraphs intact so the same painted line can be tracked across the clamp.
+    await tail.evaluate((element) => {
+      const block = element.closest('[data-assistant-render-key]');
+      if (!block) throw new Error('Missing measured text block');
+      for (const paragraph of Array.from(block.querySelectorAll('p')).slice(0, 35)) {
+        paragraph.style.display = 'none';
+      }
+    });
+    await waitForAnimationFrames(page, 3);
+    expect(await list.evaluate((element) => element.scrollHeight)).toBe(thumb.scrollHeight);
+    const samples = await tail.evaluateHandle((element) => {
+      const viewport = element.closest('.interactive-list');
+      const offsets: number[] = [];
+      const sample = () => {
+        offsets.push(element.getBoundingClientRect().top);
+        if (viewport?.hasAttribute('data-pointer-scroll-owned')) requestAnimationFrame(sample);
+      };
+      sample();
+      return offsets;
+    });
+    await page.mouse.move(thumb.x, thumb.y + thumb.remainingTravel, { steps: 45 });
+    await waitForAnimationFrames(page, 5);
+    const offsets = await samples.jsonValue();
+    const bottom = bounds.y + bounds.height;
+    expect(offsets[0]).toBeGreaterThan(bottom);
+    expect(offsets.at(-1)).toBeLessThan(bottom);
+    expect(offsets.at(-1)).toBeGreaterThan(bounds.y);
+    let previous = Infinity;
+    for (const top of offsets) {
+      expect(top - previous).toBeLessThanOrEqual(2);
+      previous = top;
+    }
+  } finally {
+    await page.mouse.up();
+  }
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+});
 
 for (const destination of ['top', 'bottom'] as const) {
   test(`releasing a thumb at the ${destination} drops obsolete range reserve before the next drag`, async ({

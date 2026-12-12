@@ -132,7 +132,9 @@ export function ProviderLimitPopup(props: {
         <Show when={creditBalance() !== undefined}>
           <div class="provider-limit-credit-section provider-limit-row-head">
             <span class="provider-limit-row-label">Credits</span>
-            <span class="provider-limit-row-pct">{creditBalance()?.toLocaleString()}</span>
+            <span class="provider-limit-row-pct">
+              {creditBalance()?.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+            </span>
           </div>
         </Show>
       </Show>

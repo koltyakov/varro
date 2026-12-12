@@ -297,8 +297,9 @@ the shared invariants below remain true.
   Establish that reservation before mount measurement, and publish hydrated heights before the
   next virtual-range reconciliation. Waiting for ResizeObserver can repeatedly evict and remount
   a boundary row, replacing its cached diff height with its shorter summary on each pass.
-  Coalesce completion/unmount wakeups with an executing settle pass or its scheduled animation frame.
-  Replacing that frame with another microtask can starve paint indefinitely during range churn.
+  Coalesce reentrant wakeups with the executing settle pass. A new sibling preview can mount before
+  the previous preview's scheduled frame. Promote that frame to a pre-paint microtask for the new
+  mount, but keep unmounts on the scheduled frame to avoid starving paint during range churn.
 - Before releasing a deferred diff row's temporary `min-height`, reserve the actual scroll-range
   shortfall against its natural in-flow child geometry. A successful streamed patch can remove its
   status card while the hold still supplies that height; consuming its first removal reserve before
@@ -549,9 +550,14 @@ the shared invariants below remain true.
   removing it, then discard reserve wholly below the viewport even if no further scroll or resize
   event arrives. Otherwise a later drag can inherit that obsolete range and land below every
   message. Preserve reserve intersecting the viewport and do not write a scroll position.
-  If a measurement correction leaves the entire held viewport below every message, shrink the held
-  height to the content and let the browser clamp. There is no painted anchor to preserve there;
-  range protection must not maintain a wholly blank viewport during or after the gesture.
+  If a correction leaves at least a viewport of empty range, shrink the held height to the content
+  when the downward thumb first crosses the real bottom. Waiting until the last visible line disappears
+  lets the user drag past it, then moves that same line backward when the browser clamps. Preserve
+  partial reserve under a stationary thumb. If the whole viewport is already empty, let the browser
+  clamp immediately. When hiding inline previews under a grabbed thumb, keep their space on
+  the mounted rows until release, unmount, or re-enabling previews. Holding only the track
+  can leave all the summaries above a stationary viewport, with no scroll or resize to recover.
+  `scroll-scrollbar-activity.spec.ts` covers both the drag and the stationary toggle.
   When a bottom-pinned gesture releases ownership, refresh the follow target from its actual
   destination. A pre-drag target can describe a longer cold range and must not become append reserve.
   Finish activity-entry height animations immediately while the pointer owns scrolling. Their

@@ -1,7 +1,8 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { watch } from 'node:fs';
+import { mkdir, mkdtemp, readdir, rm, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -39,7 +40,17 @@ function compile(source, output) {
 before(async () => {
   if (process.platform !== 'darwin') return;
   directory = await mkdtemp(join(tmpdir(), 'varro-notification-response-'));
-  executable = join(directory, 'response-test');
+  executable = join(
+    directory,
+    'notifications',
+    'checksum',
+    'Varro.app',
+    'Contents',
+    'MacOS',
+    'response-test'
+  );
+  await mkdir(dirname(executable), { recursive: true });
+  await mkdir(join(directory, 'notification-clicks'));
   dismissalExecutable = join(directory, 'dismissal-test');
   // The helpers are independent, so compile them in parallel.
   await Promise.all([
@@ -68,7 +79,48 @@ test(
 
 const url = 'vscode://file/Users/test/Project%20%231/Project.code-workspace';
 const safeUrl = `${url}?windowId=_blank`;
+const key = '0123456789abcdef'.repeat(4);
+const callback = `vscode://koltyakov.varro/notification?session%3Dchild%26windowId%3D1#${key}`;
+
+test(
+  'a live sender takes the click without opening a VS Code URL',
+  {
+    skip: process.platform !== 'darwin',
+  },
+  async () => {
+    const clicks = join(directory, 'notification-clicks');
+    const watcher = watch(clicks, (_, name) => {
+      if (name !== key) return;
+      watcher.close();
+      void rmdir(join(clicks, name));
+    });
+    try {
+      const { stdout } = await run(executable, ['default', callback, 'success'], { timeout: 5000 });
+      assert.deepEqual(JSON.parse(stdout), { events: ['complete'], url: '', exitCode: 0 });
+      assert.deepEqual(await readdir(clicks), []);
+    } finally {
+      watcher.close();
+    }
+  }
+);
+
 for (const scenario of [
+  {
+    name: 'retracts an unclaimed click and hands the original callback to VS Code',
+    action: 'default',
+    url: callback,
+    result: 'success',
+    events: ['open', 'complete'],
+    code: 0,
+  },
+  {
+    name: 'does not signal a sender on dismissal',
+    action: 'dismiss',
+    url: callback,
+    result: 'success',
+    events: ['complete'],
+    code: 0,
+  },
   {
     name: 'protects other windows when opening an already-delivered encoded project URI',
     action: 'default',
@@ -200,5 +252,6 @@ for (const scenario of [
       url: scenario.events.includes('open') ? (scenario.openedUrl ?? scenario.url) : '',
       exitCode: scenario.code,
     });
+    assert.deepEqual(await readdir(join(directory, 'notification-clicks')), []);
   });
 }
