@@ -220,44 +220,50 @@ describe('local database reads', () => {
     temporaryDirectories.push(directory);
     const path = join(directory, 'opencode.db');
     const database = new DatabaseSync(path);
-    database.exec(
-      apiVersion === 2
-        ? `CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, project_id TEXT, directory TEXT,
+    try {
+      // Commit the fixture once. Flushing every insert can exhaust the test timeout on Windows.
+      database.exec('BEGIN');
+      database.exec(
+        apiVersion === 2
+          ? `CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, project_id TEXT, directory TEXT,
              path TEXT, fork_session_id TEXT, time_created INTEGER, revert TEXT);
            CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, data TEXT);`
-        : `CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, time_created INTEGER, revert TEXT);
+          : `CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, time_created INTEGER, revert TEXT);
            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
            CREATE TABLE part (message_id TEXT, session_id TEXT, data TEXT);`
-    );
-    const id = (index: number) => `msg_${String(sizes.length - index).padStart(4, '0')}`;
-    const revert =
-      revertIndex === undefined ? null : JSON.stringify({ messageID: id(revertIndex) });
-    const insert = (table: string, ...values: Array<string | number | null>) =>
-      database
-        .prepare(`INSERT INTO ${table} VALUES (${values.map(() => '?').join(', ')})`)
-        .run(...values);
-    if (apiVersion === 2) {
-      insert('session_v2', 'root', null, 'project', '/repo', '', null, 1, revert);
-    } else {
-      insert('session', 'root', null, 1, revert);
-    }
-    for (const [index, size] of sizes.entries()) {
-      const at = sizes.length - index;
-      const time = { created: at, completed: at + 0.5 };
-      const files = Array.from({ length: size }, (_, file) => `/repo/${file}.ts`);
+      );
+      const id = (index: number) => `msg_${String(sizes.length - index).padStart(4, '0')}`;
+      const revert =
+        revertIndex === undefined ? null : JSON.stringify({ messageID: id(revertIndex) });
+      const insert = (table: string, ...values: Array<string | number | null>) =>
+        database
+          .prepare(`INSERT INTO ${table} VALUES (${values.map(() => '?').join(', ')})`)
+          .run(...values);
       if (apiVersion === 2) {
-        const data = JSON.stringify({
-          time,
-          content: [],
-          snapshot: { start: 's', end: 'e', files },
-        });
-        insert('session_message', id(index), 'root', 'assistant', at, data);
+        insert('session_v2', 'root', null, 'project', '/repo', '', null, 1, revert);
       } else {
-        insert('message', id(index), 'root', at, JSON.stringify({ role: 'assistant', time }));
-        insert('part', id(index), 'root', JSON.stringify({ type: 'patch', files }));
+        insert('session', 'root', null, 1, revert);
       }
+      for (const [index, size] of sizes.entries()) {
+        const at = sizes.length - index;
+        const time = { created: at, completed: at + 0.5 };
+        const files = Array.from({ length: size }, (_, file) => `/repo/${file}.ts`);
+        if (apiVersion === 2) {
+          const data = JSON.stringify({
+            time,
+            content: [],
+            snapshot: { start: 's', end: 'e', files },
+          });
+          insert('session_message', id(index), 'root', 'assistant', at, data);
+        } else {
+          insert('message', id(index), 'root', at, JSON.stringify({ role: 'assistant', time }));
+          insert('part', id(index), 'root', JSON.stringify({ type: 'patch', files }));
+        }
+      }
+      database.exec('COMMIT');
+    } finally {
+      database.close();
     }
-    database.close();
     return path;
   }
 
