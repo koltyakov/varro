@@ -36,20 +36,6 @@ function getPopupBottomBound(el: HTMLElement, margin: number): number {
 }
 
 /**
- * The topmost banner stacked above the composer input, such as the edit banner, a usage limit
- * notice, or a quota warning. Composer dropdowns open above it so they never cover it.
- */
-export function getComposerBannerAbove(el: HTMLElement): HTMLElement | null {
-  return (
-    el
-      .closest('.interactive-input-part')
-      ?.querySelector<HTMLElement>(
-        '.composer-edit-banner, .chat-usage-limit-banner, .chat-quota-warning'
-      ) ?? null
-  );
-}
-
-/**
  * Position a dropdown around a trigger inside a larger positioned host.
  * Upward placement can clear an element stacked above the host, such as the
  * inline edit banner. If that placement is clipped, prefer the trigger's

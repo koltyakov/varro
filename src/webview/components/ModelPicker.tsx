@@ -23,7 +23,6 @@ import {
 import { isProviderLimitWindowInline } from '../../shared/provider-limit-summary';
 import { refreshProviderLimit } from '../hooks/useOpenCode';
 import {
-  getComposerBannerAbove,
   observePopupViewport,
   PICKER_DETAILS_HOVER_DELAY_MS,
   placeTriggerDropdownAnchor,
@@ -358,13 +357,16 @@ export function ModelPicker(props: {
       anchorRef.style.left = `${Math.round(viewportLeft - hostBox.left)}px`;
       anchorRef.style.right = 'auto';
       anchorRef.style.paddingBottom = '0px';
+      const editBanner = anchorRef
+        .closest('.interactive-input-part')
+        ?.querySelector<HTMLElement>('.composer-edit-banner');
       const availableHeight = placeTriggerDropdownAnchor(
         anchorRef,
         menuRef,
         button,
         gap,
         viewportMargin,
-        getComposerBannerAbove(anchorRef)
+        editBanner
       );
       const detailsHeight = detailsPlacement() === 'top' ? (detailsRef?.offsetHeight ?? 0) + 7 : 0;
       const menuHeight = Math.min(396, Math.max(0, availableHeight - detailsHeight));

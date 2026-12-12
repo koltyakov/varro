@@ -447,7 +447,7 @@ for (const width of [390, 1050]) {
   });
 }
 
-test('MCP popup anchors to its toolbar count and the model picker clears the quota warning', async ({
+test('toolbar pickers stay anchored to their triggers with a quota warning', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 465, height: 850 });
@@ -512,21 +512,27 @@ test('MCP popup anchors to its toolbar count and the model picker clears the quo
   await page.keyboard.press('Escape');
   await expect(mcpMenu).toHaveCount(0);
 
+  await page.setViewportSize({ width: 500, height: 300 });
   for (const [name, trigger, menu] of [
+    ['agent', page.getByLabel('Select agent'), page.locator('.agent-popover')],
+    ['reasoning', page.getByLabel('Thinking level'), page.locator('.variant-popover')],
     ['model', page.getByLabel('GitHub Copilot / GPT-5 mini'), page.locator('.model-picker-menu')],
   ] as const) {
     await trigger.click();
     await expect(menu).toBeVisible();
+    await expect(warning).toBeVisible();
     await expect
       .poll(async () => {
-        const [menuBox, warningBox] = await Promise.all([
+        const [menuBox, triggerBox] = await Promise.all([
           menu.boundingBox(),
-          warning.boundingBox(),
+          trigger.boundingBox(),
         ]);
-        return menuBox && warningBox ? menuBox.y + menuBox.height <= warningBox.y : false;
+        if (!menuBox || !triggerBox) return null;
+        return Math.round(triggerBox.y - (menuBox.y + menuBox.height));
       })
-      .toBe(true);
-    await page.screenshot({ path: testInfo.outputPath(`${name}-picker-above-quota-warning.png`) });
+      .toBe(6);
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: testInfo.outputPath(`${name}-picker-above-trigger.png`) });
     await page.keyboard.press('Escape');
     await expect(menu).toHaveCount(0);
   }
