@@ -3128,7 +3128,9 @@ describe.skipIf(!binary)('released OpenCode adapter contract with isolated turn 
         }
         return undefined;
       })();
-      await vi.waitFor(() => expect(adapter.modelResponses.size).toBe(1));
+      // A cold Windows backend can take over a second to reach the fixture provider.
+      // Start the cancellation test only once the gated response is in flight.
+      await vi.waitFor(() => expect(adapter.modelResponses.size).toBe(1), { timeout: 10000 });
       deadline.abort(new DOMException('Fixture request deadline exceeded', 'TimeoutError'));
       expect(await responseError).toMatchObject({ name: 'TimeoutError' });
 

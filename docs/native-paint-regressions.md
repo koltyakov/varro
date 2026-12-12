@@ -4,11 +4,17 @@ Run these checks in an isolated VS Code host, with no model or production databa
 
 ```sh
 npm run build && node scripts/ai-native-paint.mjs
+node scripts/ai-native-paint.mjs --fixture retained
 ```
 
 The default capture is generated, contains paginated history and multi-file edit metadata,
-and never executes its recorded tools. The command builds the current worktree. To replay
-an existing capture read-only against an already-built extension:
+and never executes its recorded tools. The first run prepends 70 messages. When the held
+thumb stays at zero, that page can replace every visible paragraph and leave the retained
+text check `BLOCKED`. The second run keeps the same initial 200 messages and prepends
+one turn. This gives the pixel check a shared paragraph before and after pagination.
+Keep both results: the short prepend cannot clear a cold failure on the larger page.
+
+To replay an existing capture read-only against an already-built extension:
 
 ```sh
 node scripts/ai-native-paint.mjs --capture <capture.json> --checkpoint <event-count>
@@ -123,12 +129,18 @@ events and summed missing-tile counts. A tile missing on two draws counts twice.
 markers, unverified movement, or a lossy trace leave the comparison incomplete. The
 unchanged plain HTML control remains available via `npm run test:e2e:raster`.
 
-As of November 28, 2026 this check fails in VS Code 1.148 on macOS. The recorded runs showed
+On November 28, 2026 this check failed in VS Code 1.148 on macOS. The recorded runs showed
 mounted-but-unpainted single frames: with diffs hidden, on the first downward 800 px step
 after the upward run; with diffs shown, on several steps in both directions. Larger single
 deltas beyond the 1,440 px overscan also land outside the mounted range. Four paired
 runs on November 30 found 28 missing-tile reports at steps 7 through 10 both with
 and without `will-change: scroll-position`. The hint stays in the diagnostic only.
+
+Virtualized transcripts on macOS now mix local and scroll background attachments to
+make Chromium repaint with native scroll updates. When evaluating removal, compare
+the full drag, short prepend and wheel traces with the same generated inputs. Check
+the actual scroll deltas, missing tiles and pictures in both diff settings. The static
+HTML diagnostic is a separate browser control and does not use Varro's styles.
 
 ## Compositor attribution
 

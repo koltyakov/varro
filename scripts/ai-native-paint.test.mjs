@@ -686,6 +686,16 @@ test('generated paginated multi-file fixture is accepted by the read-only server
   }
 });
 
+test('retained text fixture keeps the full cold start and prepends one complete turn', () => {
+  const full = nativePaintFixture();
+  const retained = nativePaintFixture({ shortPrepend: true });
+  assert.deepEqual(retained.initialMessages.slice(2), full.initialMessages.slice(-200));
+  const [user, assistant] = retained.initialMessages;
+  assert.equal(user.info.role, 'user');
+  assert.equal(assistant.info.parentID, user.info.id);
+  assert.deepEqual(retained.finalMessages, retained.initialMessages);
+});
+
 test('observes ordered page IDs before the bootstrap proxy streams the body', async () => {
   const capture = nativePaintFixture();
   const pages = [];

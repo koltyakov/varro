@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
-import { mkdir, rmdir } from 'node:fs/promises';
+import { mkdir, readdir, rmdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Uri } from 'vscode';
@@ -33,13 +33,20 @@ export class NotificationClickRelay {
       try {
         await mkdir(this.directory, { recursive: true, mode: 0o700 });
         if (this.disposed) return;
-        this.watcher ??= watch(this.directory, { persistent: false }, (_, name) => {
-          if (name && this.sent.has(name)) void this.claim(name);
-        }).on('error', (error) => {
-          this.watcher?.close();
-          this.watcher = undefined;
-          logger.warn('Could not watch for notification clicks', error);
-        });
+        if (!this.watcher) {
+          this.watcher = watch(this.directory, { persistent: false }, (_, name) => {
+            if (name && this.sent.has(name)) void this.claim(name);
+          }).on('error', (error) => {
+            this.watcher?.close();
+            this.watcher = undefined;
+            logger.warn('Could not watch for notification clicks', error);
+          });
+          // FSEvents can miss a marker created just after watch() returns. Check once
+          // during the helper's one-second handoff. The same atomic claim handles races.
+          if (process.platform === 'darwin') {
+            setTimeout(() => void this.claimPending(), 250).unref();
+          }
+        }
       } catch (error) {
         logger.warn('Could not enable notification click forwarding', error);
         return;
@@ -69,6 +76,17 @@ export class NotificationClickRelay {
       return false;
     } catch (error) {
       return asRecord(error)?.code === 'ENOENT';
+    }
+  }
+
+  private async claimPending(): Promise<void> {
+    if (this.disposed) return;
+    try {
+      for (const name of await readdir(this.directory)) {
+        if (this.sent.has(name)) void this.claim(name);
+      }
+    } catch (error) {
+      if (!this.disposed) logger.warn('Could not check for pending notification clicks', error);
     }
   }
 

@@ -1,4 +1,5 @@
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/require-safety-comment-for-type-assertion -- Tests feed server events into the real provider-owned state manager without starting a server. */
+import type { FSWatcher } from 'node:fs';
 import type * as FsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -568,9 +569,9 @@ describe('SidebarProvider desktop notifications', () => {
     }
   });
 
-  it.skipIf(process.platform !== 'darwin')(
-    'accepts a native macOS click before VS Code can route window 1 to window 14',
-    async () => {
+  it.skipIf(process.platform !== 'darwin').each(['normal', 'missed'] as const)(
+    'accepts a native macOS click before VS Code can route window 1 to window 14 (%s watch event)',
+    async (delivery) => {
       const fs = await vi.importActual<typeof FsPromises>('node:fs/promises');
       const storage = await fs.mkdtemp(join(tmpdir(), 'varro-native-click-'));
       const { provider } = await createSidebarProviderInstance({
@@ -583,12 +584,17 @@ describe('SidebarProvider desktop notifications', () => {
         }));
         const sender = provider as unknown as {
           notificationWindowUrl(id: string): Promise<string>;
+          notificationClickRelay: { watcher: FSWatcher };
         };
         const url = new URL(await sender.notificationWindowUrl('requested'));
         const key = url.hash.slice(1);
         expect(key).toMatch(/^[a-f0-9]{64}$/);
         const open = vi.spyOn(provider, 'openSessionInSidebar').mockResolvedValue();
         vscode.commands.executeCommand.mockClear();
+        if (delivery === 'missed') {
+          // Simulate FSEvents losing the first mkdir without changing the marker or deadline.
+          sender.notificationClickRelay.watcher.removeAllListeners('change');
+        }
         await fs.mkdir(join(storage, 'notification-clicks', key));
         await vi.waitFor(() =>
           expect(open).toHaveBeenCalledExactlyOnceWith('requested', '/repo', '/repo')

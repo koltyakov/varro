@@ -187,6 +187,14 @@ input:focus-visible {
   --scrollbar-thumb-color: var(--color-vscode-chat-scrollbar-thumb-desktop);
 }
 
+/* On macOS, Chromium can scroll past rasterized tiles even when the destination
+   rows are mounted. Mixed background attachments require a repaint on native
+   scroll without changing the visible background or taking over input. */
+.interactive-list[data-mac-virtual-scroll] {
+  background-image: linear-gradient(transparent, transparent), none;
+  background-attachment: local, scroll;
+}
+
 .interactive-list.is-session-hydrating {
   visibility: hidden;
 }

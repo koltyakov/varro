@@ -3391,7 +3391,9 @@ async function runMultiWebviewScenario({
       throw new Error('AI-18 could not open the root sub-agent list');
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
-    if (!(await sidebar.clickSession(child.id))) {
+    // This click routes the existing editor. Waiting for a sidebar route here
+    // would steal focus back from the child and activate the row a second time.
+    if (!(await sidebar.clickSessionControl(child.id, '.session-item-main'))) {
       throw new Error('AI-18 could not reveal the child session in the editor');
     }
     editor.close();

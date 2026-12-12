@@ -32,14 +32,19 @@ const options = {};
 for (let index = 0; index < args.length; index += 2) {
   const key = args[index];
   if (
-    !['--capture', '--checkpoint', '--output', '--extension-root'].includes(key) ||
+    !['--capture', '--checkpoint', '--output', '--extension-root', '--fixture'].includes(key) ||
     !args[index + 1]
   ) {
     throw new Error(
-      'Usage: ai-native-paint.mjs [--capture file --checkpoint count] [--output directory] [--extension-root built-worktree]'
+      'Usage: ai-native-paint.mjs [--capture file --checkpoint count | --fixture retained] [--output directory] [--extension-root built-worktree]'
     );
   }
   options[key.slice(2)] = args[index + 1];
+}
+if (options.fixture && (options.fixture !== 'retained' || options.capture || options.checkpoint)) {
+  throw new Error(
+    '--fixture retained requires generated history and cannot use a capture or checkpoint'
+  );
 }
 // Run the same native driver and pixel oracles against either built worktree.
 // Its own launcher retains the existing endpoint/profile isolation checks.
@@ -64,7 +69,9 @@ const save = (name, value) =>
 const capturePath = options.capture
   ? path.resolve(options.capture)
   : path.join(output, 'capture.json');
-if (!options.capture) await save('capture.json', nativePaintFixture());
+if (!options.capture) {
+  await save('capture.json', nativePaintFixture({ shortPrepend: options.fixture === 'retained' }));
+}
 const captureBytes = await readFile(capturePath);
 const capture = JSON.parse(captureBytes);
 const checkpoint = Number(options.checkpoint ?? 0);

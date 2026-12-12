@@ -159,7 +159,7 @@ export function nativeWheelFixture() {
   };
 }
 
-export function nativePaintFixture() {
+export function nativePaintFixture({ shortPrepend = false } = {}) {
   const sessionID = 'ses_native_paint_generated';
   const now = 1_790_000_000_000;
   const initialMessages = [];
@@ -266,6 +266,9 @@ export function nativePaintFixture() {
       });
     }
   }
+  // The held thumb stays at zero during prepend. Keep the same 200-message
+  // viewport history, but prepend just one turn so painted paragraphs overlap.
+  const messages = shortPrepend ? initialMessages.slice(-202) : initialMessages;
   return {
     scenario: 'NATIVE-PAINT',
     session: {
@@ -276,8 +279,8 @@ export function nativePaintFixture() {
       version: '1',
       time: { created: now, updated: now },
     },
-    initialMessages,
-    finalMessages: structuredClone(initialMessages),
+    initialMessages: messages,
+    finalMessages: structuredClone(messages),
     events: [{ offsetMs: 0, event: { type: 'session.idle', properties: { sessionID } } }],
   };
 }

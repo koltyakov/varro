@@ -48,6 +48,9 @@ test(
     const gates = new Map();
     const requests = [];
     const pendingResponses = new Map();
+    // Keep the marker and the wait in the service's own shell. Its isolated
+    // PowerShell environment may not resolve Python or wait for an external Node.
+    const windows = process.platform === 'win32';
     const respond = (response, content, tool) => {
       if (response.destroyed) return;
       const chunk = (delta, finish_reason = null) =>
@@ -123,7 +126,9 @@ test(
           respond(response, '', {
             name: tool.function.name,
             arguments: {
-              command: `python3 -c 'from pathlib import Path; Path("child-effect.txt").write_text("idempotent-child-effect"); print("CHILD-EFFECT")'`,
+              command: windows
+                ? "Set-Content child-effect.txt 'idempotent-child-effect' -NoNewline -Encoding Ascii; Write-Output 'CHILD-EFFECT'"
+                : "printf %s 'idempotent-child-effect' > child-effect.txt; echo CHILD-EFFECT",
               workdir: workspace,
             },
           });
@@ -137,7 +142,9 @@ test(
           respond(response, '', {
             name: tool.function.name,
             arguments: {
-              command: `python3 -c 'from pathlib import Path; import time; Path("recovery-effect.txt").write_text("idempotent-effect"); time.sleep(5)'`,
+              command: windows
+                ? "Set-Content recovery-effect.txt 'idempotent-effect' -NoNewline -Encoding Ascii; Start-Sleep -Seconds 5"
+                : "printf %s 'idempotent-effect' > recovery-effect.txt; sleep 5",
               workdir: workspace,
               background: true,
             },
@@ -362,8 +369,8 @@ test(
       }
       return snapshot;
     };
-    const run = async (name, operation) =>
-      t.test(name, async () => {
+    const run = async (name, operation, options = {}) =>
+      t.test(name, options, async () => {
         const result = {
           name,
           status: 'RUNNING',
@@ -760,7 +767,7 @@ test(
       }
     );
 
-    await run('native recovery exhausts its unchanged durable retry budget', async (result) => {
+    const exhaustRecovery = async (result) => {
       const marker = 'RECOVERY-EXHAUST';
       const session = await createSession(marker);
       result.sessionID = session.id;
@@ -816,6 +823,10 @@ test(
         );
         await capture('exhausted-visible', session.id);
       }
+    };
+    // Eleven verified process replacements can exceed the runner's 60s per-test limit.
+    await run('native recovery exhausts its unchanged durable retry budget', exhaustRecovery, {
+      timeout: 150_000,
     });
   }
 );
