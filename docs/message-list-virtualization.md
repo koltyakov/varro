@@ -71,6 +71,12 @@ the shared invariants below remain true.
 - `start/end` define the mounted overscan range. `coreStart/coreEnd` define the rows near the painted
   viewport. Off-core overscan rows remain real message rows; lightweight mode may suppress expensive
   presentation and animation but must not remove assistant parts or change identity.
+- A native thumb step larger than two viewports can cross the entire mounted range. Use a smaller
+  buffer only for an interior destination when the full buffer has exact measurements or known
+  zero heights and no anchor needs pinning. Keep the full range at either end and for cold history.
+  A one-pixel rounding event can follow the jump. Restore ordinary overscan on slower movement or
+  release without moving the painted anchor. `scroll-scrollbar-activity.spec.ts` checks the mount
+  count and the anchor across release.
 - Lightweight Markdown preserves compact file-link labels. Replacing them with full paths changes
   wrapping and can repeatedly move a row into and out of the core. The September 12 replay exposed
   alternating 1,320 px height changes from this cycle. `scroll-streaming-markdown.spec.ts` preserves

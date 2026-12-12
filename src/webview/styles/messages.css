@@ -2966,6 +2966,9 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .remote-markdown-ima
   border: 1px solid var(--color-vscode-request-border);
   border-top: none;
   border-left: none;
+  /* Paint both dividers in one color. On Windows, rasterizing the individual
+     border joins can stall the first scroll past a large table. */
+  border-image: linear-gradient(var(--color-vscode-request-border) 0 0) 1;
   padding: 7px 9px;
   vertical-align: top;
 }

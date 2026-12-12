@@ -950,6 +950,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   const USER_SCROLL_IDLE_MS = 240;
 
   const [scrollTop, setScrollTop] = createSignal(0);
+  const [fastThumbJump, setFastThumbJump] = createSignal(false);
   const [viewportHeight, setViewportHeight] = createSignal(0);
   // Removed blocks reserve scroll range from cleanup, before layout clamps it.
   const [appendBottomReserve, setAppendBottomReserve] = createSignal(0, { ownedWrite: true });
@@ -3536,13 +3537,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       // exact; selecting against scrollTop=0 would mount the head before immediately discarding it.
       const positioningAtBottom =
         !!sessionId && initialPositioningSessionId() === sessionId && autoScroll();
-      const range = calculateVirtualRangeFromMetrics({
+      const viewport = {
         metrics,
         scrollTop: positioningAtBottom
           ? Math.max(0, metrics.totalHeight - viewportHeight())
           : getVirtualScrollTop(scrollTop()),
         viewportHeight: viewportHeight(),
-      });
+      };
+      const range = calculateVirtualRangeFromMetrics(viewport);
       const structuralAnchor =
         pendingStructuralScrollAnchor?.sessionId === sessionId &&
         pendingStructuralScrollAnchor.ownershipEpoch === userScrollOwnershipEpoch
@@ -3562,7 +3564,21 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
               : layoutAnchorMessageId
                 ? messageIndexById().get(layoutAnchorMessageId)
                 : undefined;
-      if (anchorIndex === undefined) return range;
+      if (anchorIndex === undefined) {
+        // During a fast thumb sweep, each step can replace the entire mounted range.
+        // Only trim warm interior overscan: cold rows and both ends must still be
+        // measured against the full range to keep the native thumb mapping stable.
+        if (fastThumbJump() && range.start > 0 && range.end < msgs.length) {
+          const ids = messageIds();
+          const zeroHeightIds = knownZeroHeightMessageIds();
+          for (let i = range.start; i < range.end; i++) {
+            const id = ids[i]!;
+            if (!measuredHeights.has(id) && !zeroHeightIds.has(id)) return range;
+          }
+          return calculateVirtualRangeFromMetrics({ ...viewport, overscan: 2 });
+        }
+        return range;
+      }
 
       // A prepend can temporarily place the old viewport thousands of provisional pixels away.
       // Keep its real anchor mounted so exact DOM geometry is available before the next paint.
@@ -7776,6 +7792,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         actualScrollMovement && userScrollInputActive ? containerRef.scrollTop : undefined;
       batchingScrollMounts = true;
       try {
+        // Chromium can follow a thumb jump with a one-pixel rounding adjustment.
+        if (nativeScrollbarActive && Math.abs(scrollDelta) > 1) {
+          setFastThumbJump(Math.abs(scrollDelta) > 2 * currentViewportHeight);
+        }
         setScrollTop(top);
         setViewportHeight(currentViewportHeight);
         // Solid 2 defers these writes. Flush inside this window so the newly visible range mounts
@@ -8529,6 +8549,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     releaseScrollFloor();
     pointerScrollOwnershipActive = false;
     nativeScrollbarActive = false;
+    setFastThumbJump(false);
     pointerScrollRange = 0;
     containerRef?.style.removeProperty('overflow-anchor');
     if (containerRef) delete containerRef.dataset.pointerScrollOwned;

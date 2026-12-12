@@ -82,6 +82,36 @@ test('cold virtual measurements yield scroll writes to the held native thumb', a
   );
 });
 
+test('fast thumb jumps through measured history limit mounts and restore overscan without drift', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 486, height: 794 });
+  await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+  const list = page.locator('.interactive-list');
+  await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  const thumb = await getThumb(list);
+  await page.mouse.move(thumb.x, thumb.y);
+  await page.mouse.down();
+  await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+  // Measure the route in small steps, then cross several viewports in one native move.
+  await page.mouse.move(thumb.x, thumb.y - 160, { steps: 40 });
+  await waitForAnimationFrames(page, 4);
+  const start = await getThumb(list);
+  await page.mouse.move(thumb.x, thumb.y - 80);
+  await waitForAnimationFrames(page, 4);
+  const held = await getThumb(list);
+  expect(held.top).toBeGreaterThan(start.top + 3000);
+  const rows = list.locator('[data-msg-id]');
+  const mounted = await rows.count();
+  const anchor = await getVisibleMessageAnchor(list);
+  await page.mouse.up();
+  const samples = await sampleMessageTopAcrossFrames(list, anchor.id, 12);
+  expect(samples.every((top) => top !== null && Math.abs(top - anchor.top) <= 1)).toBe(true);
+  expect((await getThumb(list)).top).toBe(held.top);
+  expect(mounted).toBeLessThan(await rows.count());
+});
+
 test('reveals new streamed parts once without replaying entrances when reopening busy sessions', async ({
   page,
 }) => {

@@ -221,7 +221,9 @@ metadata.varroTestStateRoot = environment.VARRO_TEST_STATE_ROOT;
 metadata.isolation = isolation ?? { kind: 'read-only-replay' };
 if (managedServer) metadata.managedServerRoot = managedServer.root;
 await writeFile(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`, { mode: 0o600 });
-const focusDeadline = Date.now() + 30_000;
+// On a fresh Linux desktop, portal startup can consume 25 seconds before the
+// workbench registers commands. Replay has a separate 90-second setup budget.
+const focusDeadline = Date.now() + (replayUrl && process.platform === 'linux' ? 60_000 : 30_000);
 let sidebarWidth;
 while (true) {
   try {
