@@ -913,6 +913,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   let nativeScrollbarActive = false;
   let scrollTouch: { identifier: number; x: number; y: number } | null = null;
   let pointerScrollRange = 0;
+  let coldPrefixReserve = 0;
+  let trackStartPadding = 0;
   let heldScrollFloor = 0;
   let wheelListenerPassive = true;
   let diffFocusPauseActive = false;
@@ -4074,7 +4076,18 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     // Chromium keeps its own thumb destination until release. Prefix compensation writes
     // fight that destination and the next native move reverses them. Touch and wheel
     // scrolling still need compensation for newly measured content above their destination.
+    const thumbTop = nativeScrollbarActive ? options?.scrollDestination : undefined;
     if (
+      metricsBefore &&
+      thumbTop !== undefined &&
+      thumbTop < lastObservedScrollTop - 0.5 &&
+      !historyOwnsAnchor
+    ) {
+      firstVisibleIndex = getFirstVisibleMessageIndexFromVirtualMetrics({
+        metrics: metricsBefore,
+        scrollTop: getVirtualScrollTop(thumbTop),
+      });
+    } else if (
       metricsBefore &&
       containerRef &&
       !autoScroll() &&
@@ -4149,15 +4162,20 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       changed = true;
     }
 
-    const resolvedScrollAdjustment = mountedDetachedAnchorAlreadyPreserved ? 0 : scrollAdjustment;
-    if (containerRef && Math.abs(resolvedScrollAdjustment) > 0.5) {
-      setPreservedScrollTop(measurementScrollTop + resolvedScrollAdjustment);
+    const scrollAdjusted =
+      thumbTop === undefined &&
+      !mountedDetachedAnchorAlreadyPreserved &&
+      Math.abs(scrollAdjustment) > 0.5;
+    if (thumbTop !== undefined) {
+      updateColdPrefixReserve(thumbTop, scrollAdjustment);
+    } else if (scrollAdjusted) {
+      setPreservedScrollTop(measurementScrollTop + scrollAdjustment);
     }
     if (widthResizeActive && widthResizeAnchor && widthResizeCanOwnScroll()) {
       restoreVisibleScrollAnchor(widthResizeAnchor);
     }
 
-    return { changed, scrollAdjusted: !!containerRef && Math.abs(resolvedScrollAdjustment) > 0.5 };
+    return { changed, scrollAdjusted };
   }
 
   function setMeasuredHeightsFor(entries: ResizeObserverEntry[]) {
@@ -5135,7 +5153,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         : []
     );
     pendingMountedRowMeasurements.clear();
-    if (rows.length === 0) return;
+    if (rows.length === 0) {
+      if (nativeScrollbarActive && coldPrefixReserve && scrollDestination !== undefined) {
+        updateColdPrefixReserve(scrollDestination, 0);
+      }
+      return;
+    }
     if (
       checkStickyPreview &&
       rows.some(({ element }) => element.classList.contains('interactive-request'))
@@ -7521,8 +7544,46 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     return lastObservedScrollTop > physicalBottom + 1 && top >= physicalBottom - 1;
   }
 
+  function setColdPrefixReserve(height: number) {
+    if (!trackRef || height === coldPrefixReserve) return;
+    if (!coldPrefixReserve)
+      trackStartPadding = Number.parseFloat(getComputedStyle(trackRef).paddingTop) || 0;
+    coldPrefixReserve = height;
+    if (height) trackRef.style.paddingTop = `${trackStartPadding + height}px`;
+    else trackRef.style.removeProperty('padding-top');
+  }
+
+  function updateColdPrefixReserve(top: number, adjustment: number) {
+    if (!containerRef || (!coldPrefixReserve && adjustment >= 0)) return;
+    // A cold overscan row can shrink more than the thumb moved. Keep the excess
+    // in the track padding, already included in getVirtualContentOrigin. Leave
+    // at least a quarter of each step for visible progress. Bound the space to
+    // one viewport and taper it to zero before it can enter the viewport.
+    const step = Math.abs(top - lastObservedScrollTop);
+    const remaining = coldPrefixReserve - adjustment - Math.floor(step * 0.75);
+    setColdPrefixReserve(
+      Math.max(0, Math.min(remaining, Math.floor(top / 2), containerRef.clientHeight))
+    );
+  }
+
+  // Leave the painted destination alone at pointerup. Convert any remaining
+  // space back to normal list coordinates before the next independent input.
+  function releaseColdPrefixReserve() {
+    if (!coldPrefixReserve || pointerScrollOwnershipActive || !containerRef) return;
+    const top = containerRef.scrollTop - coldPrefixReserve;
+    setColdPrefixReserve(0);
+    setPreservedScrollTop(top);
+  }
+
   function onScroll() {
     if (!containerRef) return;
+    if (
+      coldPrefixReserve &&
+      !pointerScrollOwnershipActive &&
+      containerRef.scrollTop <= coldPrefixReserve
+    ) {
+      releaseColdPrefixReserve();
+    }
     releaseEmptyPointerScrollRange();
     const autoScrollEnabled = autoScroll();
     const now = performance.now();
@@ -7958,6 +8019,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     // A purely horizontal gesture cannot move the transcript's vertical scroll position.
     if (event.deltaY === 0) return;
     if (nestedScrollerWillConsumeWheel(event)) return;
+    releaseColdPrefixReserve();
     if (widthResizeActive) {
       publishPendingWidthMeasurements({ preserveVisibleAnchor: false });
       widthResizeAnchor = null;
@@ -8235,6 +8297,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
 
   function handleKeyDownCapture(event: KeyboardEvent) {
     if (!isTranscriptScrollKey(event)) return;
+    releaseColdPrefixReserve();
     if (window.innerWidth !== lastHostViewportWidth || widthResizeActive) {
       // Host reflow can precede its resize notification. Align mounted rows before
       // the key establishes a destination, not in a later frame that reverses it.
@@ -8381,6 +8444,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           ? event.clientX >= rect.left && event.clientX <= rect.left + gutterWidth
           : event.clientX >= rect.right - gutterWidth && event.clientX <= rect.right;
       if (!inScrollbarGutter) return;
+    } else {
+      releaseColdPrefixReserve();
     }
     if (widthResizeActive) {
       publishPendingWidthMeasurements({ preserveVisibleAnchor: false });
@@ -9542,6 +9607,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       clearActivityExitReserve();
       appendBottomReserveTarget = 0;
       newTurnReserveSessionId = null;
+      setColdPrefixReserve(0);
       lastVirtualContentOrigin = 0;
       rememberDetachedVisibleAnchor(null);
       deferredLayoutInputAnchor = null;

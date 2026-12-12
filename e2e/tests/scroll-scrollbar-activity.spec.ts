@@ -158,6 +158,74 @@ test('reveals new streamed parts once without replaying entrances when reopening
 // Headless Chromium hides native scrollbars by default, making thumb drags inert.
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
 
+test('a slow upward thumb drag never reverses a paragraph as cold rows mount', async ({ page }) => {
+  await page.setViewportSize({ width: 486, height: 794 });
+  await page.goto(
+    '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1&diffPreviewCompleted=1'
+  );
+  const list = page.locator('.interactive-list');
+  await expect(list.locator('.file-change-inline-diffs').first()).toBeAttached();
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await waitForAnimationFrames(page, 15);
+  const thumb = await getThumb(list);
+  let destination: Awaited<ReturnType<typeof getVisibleMessageAnchor>>;
+  await page.mouse.move(thumb.x, thumb.y);
+  await page.mouse.down();
+  try {
+    await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+    const samples = await list.evaluateHandle((element) => {
+      const result = { checks: 0, backward: 0, empty: 0, maxRows: 0 };
+      let previous = new Map<Element, number>();
+      function sample() {
+        if (!element.hasAttribute('data-pointer-scroll-owned')) return;
+        const { top, bottom } = element.getBoundingClientRect();
+        const current = new Map<Element, number>();
+        const rows = element.querySelectorAll('[data-msg-id]');
+        result.maxRows = Math.max(result.maxRows, rows.length);
+        for (const row of rows) {
+          for (const p of row.querySelectorAll('p')) {
+            const rect = p.getBoundingClientRect();
+            if (!rect.height || rect.bottom <= top || rect.top >= bottom) continue;
+            current.set(p, rect.top);
+            const old = previous.get(p);
+            if (old === undefined || old === rect.top) continue;
+            result.checks++;
+            result.backward = Math.max(result.backward, old - rect.top);
+          }
+        }
+        if (!current.size) result.empty++;
+        previous = current;
+        requestAnimationFrame(sample);
+      }
+      sample();
+      return result;
+    });
+    for (let step = 1; step <= 45; step++) {
+      await page.mouse.move(thumb.x, thumb.y - step);
+      await waitForAnimationFrames(page, 1);
+    }
+    await waitForAnimationFrames(page, 5);
+    const result = await samples.jsonValue();
+    expect(result.checks).toBeGreaterThan(20);
+    expect(result.maxRows).toBeLessThan(60);
+    expect(result.empty).toBe(0);
+    expect(result.backward).toBeLessThanOrEqual(2);
+    destination = await getVisibleMessageAnchor(list);
+    expect(destination.scrollTop).toBeLessThan(thumb.top - 600);
+  } finally {
+    await page.mouse.up();
+  }
+  await waitForAnimationFrames(page, 5);
+  const released = await getVisibleMessageAnchor(list, destination.id);
+  expect(released.scrollTop).toBe(destination.scrollTop);
+  expect(released.top).toBeCloseTo(destination.top, 0);
+  await list.hover();
+  await page.mouse.wheel(0, -60);
+  await expect
+    .poll(async () => (await getVisibleMessageAnchor(list, destination.id)).top)
+    .toBeCloseTo(destination.top + 60, 0);
+});
+
 test('hiding diff previews under a held thumb never leaves an empty viewport', async ({ page }) => {
   await page.setViewportSize({ width: 486, height: 794 });
   await page.goto(

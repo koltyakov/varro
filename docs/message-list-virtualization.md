@@ -177,6 +177,11 @@ the shared invariants below remain true.
   input-intent timeout. Chromium reconciles the thumb on its next move and reverses competing writes.
   Continue measuring and publishing the bounded mounted range. Wheel and touch retain above-viewport
   compensation. `scroll-scrollbar-activity.spec.ts` covers cold remounts, a long hold, and release.
+  During a slow upward drag a cold overscan row can shrink by more than a native step. Keep the
+  excess in the track's top padding, which is part of the virtual content origin, not a row height.
+  Spend at most three quarters of a step on that correction, bounded by one viewport and half
+  the distance to the top. Keep any remainder through release so neither the paragraph nor the
+  thumb snaps back. Convert it to ordinary coordinates before wheel, key or touch scrolling.
 - Content below the anchor may change `scrollHeight`, but it must not move the anchor.
 - Completing a short new turn must retain any bottom reserve needed by the current viewport.
   Clearing the new-turn reserve outright can shrink the scroll range and clamp already-painted
