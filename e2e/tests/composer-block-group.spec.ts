@@ -24,24 +24,34 @@ test('left-aligns icon tabs and highlights the selected composer block', async (
     'Files 4',
   ]);
   await expect(tabs.locator('[role="tab"] > .ui-icon[aria-hidden="true"]')).toHaveCount(5);
-  const selectedTab = tabs.getByRole('tab', { name: /Queue/ });
+  const queueTab = tabs.getByRole('tab', { name: /Queue/ });
   const todosTab = tabs.getByRole('tab', { name: /Todos/ });
-  await expect(selectedTab).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-  await expect(todosTab).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  const transparent = 'rgba(0, 0, 0, 0)';
+  const card = page.locator('.chat-queue-container').first();
+  const colors = await card.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { background: style.backgroundColor, border: style.borderColor };
+  });
+  await expect(queueTab).toHaveCSS('background-color', colors.background);
+  await expect(queueTab).toHaveCSS('border-color', colors.border);
+  await expect(todosTab).toHaveCSS('border-color', transparent);
   const listBox = (await tabs.boundingBox())!;
-  const cardBox = (await page.locator('.chat-queue-container').first().boundingBox())!;
-  expect((await selectedTab.boundingBox())!.x).toBeCloseTo(cardBox.x, 0);
+  const cardBox = (await card.boundingBox())!;
+  expect((await queueTab.boundingBox())!.x).toBeCloseTo(cardBox.x, 0);
   expect(cardBox.y).toBeGreaterThan(listBox.y + listBox.height);
 
   // The first tab is selected and only its block is shown.
-  await expect(tabs.getByRole('tab', { name: /Queue/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(queueTab).toHaveAttribute('aria-selected', 'true');
   const panel = page.getByRole('tabpanel');
   await expect(panel.getByRole('list', { name: 'Queued messages' })).toBeVisible();
   await expect(page.getByRole('group', { name: 'Session goal' })).toBeHidden();
   await expect(page.locator('.todo-block:not(.changed-files-block)')).toBeHidden();
 
   await todosTab.click();
-  await expect(selectedTab).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(queueTab).toHaveCSS('border-color', transparent);
+  await expect(queueTab).toHaveCSS('background-color', transparent);
+  await expect(todosTab).toHaveCSS('border-color', colors.border);
+  await expect(todosTab).toHaveCSS('background-color', colors.background);
   await expect(page.locator(TODO_ITEMS)).toHaveCount(5);
   await expect(panel.getByRole('list', { name: 'Queued messages' })).toBeHidden();
   // The block keeps its own header and collapses from it exactly as without tabs.

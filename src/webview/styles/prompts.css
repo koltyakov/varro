@@ -546,7 +546,8 @@ body.vscode-light .question-custom-input {
   text-align: center;
 }
 
-.server-status-action-button > span {
+.server-status-action-button > span,
+.server-status-secondary-button > span {
   /* Center the visible label, not platform-specific space above/below the font. */
   text-box: trim-both cap alphabetic;
 }
@@ -559,13 +560,19 @@ body.vscode-light .question-custom-input {
   transform: translateY(1px);
 }
 
+.server-status-recovery-actions .server-status-action-button,
+.server-status-secondary-button {
+  min-height: 28px;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  font-weight: normal;
+}
+
 .server-status-secondary-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 28px;
-  padding: 5px 12px;
-  border: 1px solid var(--color-vscode-border);
+  border-color: var(--color-vscode-border);
   border-radius: var(--radius-chip);
   color: var(--color-vscode-fg);
   font-size: 12px;

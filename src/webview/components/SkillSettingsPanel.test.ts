@@ -196,7 +196,7 @@ describe('SkillSettingsPanel', () => {
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(dialog.textContent).toContain('Add skill');
-    expect(dialog.textContent).toContain('Installs in This project');
+    expect(dialog.textContent).toContain('Scope: This project');
     const prompt = dialog.querySelector<HTMLTextAreaElement>('textarea.mcp-settings-prompt')!;
     prompt.value = 'Release notes writer';
     prompt.dispatchEvent(new Event('input', { bubbles: true }));

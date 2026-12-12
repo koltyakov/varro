@@ -3,6 +3,7 @@ import type { SessionSetupGuide } from '../../shared/session-setup';
 import { startSetupSession } from '../lib/session-setup';
 import { state } from '../lib/state';
 import { getModelRouteNames } from '../lib/state-model-selection';
+import { IntegrationFormActions } from './AddIntegrationDialog';
 
 const COPY: Record<SessionSetupGuide['kind'], { label: string; placeholder: string }> = {
   mcp: {
@@ -24,7 +25,6 @@ export function SetupPromptForm(props: {
   const [request, setRequest] = createSignal('');
   const [starting, setStarting] = createSignal(false);
 
-  const scopeLabel = () => (props.guide.scope === 'global' ? 'Global' : 'This project');
   const modelName = () => {
     const model = state.selectedModel;
     return model ? getModelRouteNames(model).modelName : '';
@@ -67,22 +67,18 @@ export function SetupPromptForm(props: {
         />
       </label>
       <p class="mcp-settings-note">
-        Starts a new chat
+        A new chat
         <Show when={modelName()}>
           {' '}
           with <strong>{modelName()}</strong>
         </Show>{' '}
-        that walks you through installing it in {scopeLabel()}. It asks questions when it needs more
-        details.
+        will guide you through setup.
       </p>
-      <div class="mcp-settings-form-actions">
-        <button type="submit" class="mcp-settings-primary" disabled={starting() || props.disabled}>
-          Start setup chat
-        </button>
-        <button type="button" onClick={() => props.onCancel()}>
-          Cancel
-        </button>
-      </div>
+      <IntegrationFormActions
+        submitLabel="Start setup chat"
+        disabled={starting() || props.disabled}
+        onCancel={props.onCancel}
+      />
     </form>
   );
 }

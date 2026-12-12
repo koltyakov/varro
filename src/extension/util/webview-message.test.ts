@@ -1732,20 +1732,24 @@ describe('webview message validation', () => {
     ).toBeNull();
   });
 
-  it('preserves a Markdown heading separately from the file path', () => {
-    const message = {
-      type: 'vscode/open',
-      payload: { path: '/repo/report #1.md', fragment: 'example-project', exact: true },
-    };
-    expect(parseWebviewMessage(message)).toEqual(message);
-  });
+  it.each(['/repo/report #1.md', '/repo/tmp/bump/index.html', '/repo/report.HTM'])(
+    'preserves the fragment separately from the file path %s',
+    (path) => {
+      const message = {
+        type: 'vscode/open',
+        payload: { path, fragment: 'example-project', exact: true },
+      };
+      expect(parseWebviewMessage(message)).toEqual(message);
+    }
+  );
 
   it.each([
     { path: 'report.pdf', fragment: 'example' },
+    { path: 'report.html', fragment: 'invalid\u0000heading' },
     { path: 'report.md', fragment: 123 },
     { path: 'report.md', fragment: 'a'.repeat(4097) },
     { path: 'report.md', fragment: 'example', line: 10 },
-  ])('rejects invalid file heading requests: %#', (payload) => {
+  ])('rejects invalid file fragment requests: %#', (payload) => {
     expect(parseWebviewMessage({ type: 'vscode/open', payload })).toBeNull();
   });
 

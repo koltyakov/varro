@@ -1,14 +1,5 @@
 import { storePath } from '@solidjs/signals';
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  flush,
-  For,
-  onCleanup,
-  onSettled,
-  Show,
-} from 'solid-js';
+import { createEffect, createMemo, createSignal, flush, For, onCleanup, Show } from 'solid-js';
 import { ariaBoolean } from '../lib/aria';
 import { STORAGE_KEYS, readStored, writeStored } from '../lib/state-storage';
 import { refreshSessionMcps } from '../hooks/useOpenCode';
@@ -19,34 +10,18 @@ import { isBoolean } from '../lib/runtime-values';
 import {
   getAvailableMcpNames,
   getEffectiveComposerSessionId,
-  requestComposerFocus,
   setMcpDefaults,
   setShowMcpSettings,
   setState,
   state,
 } from '../lib/state';
-import { plusIcon } from '../lib/ui-icons';
-import { NavArrowLeftControlIcon } from './ControlIcons';
-import { AddIntegrationDialog } from './AddIntegrationDialog';
+import { AddIntegrationDialog, IntegrationFormActions } from './AddIntegrationDialog';
+import { INTEGRATION_SCOPES, IntegrationSettingsHeader } from './IntegrationSettingsHeader';
 import { McpErrorHint } from './McpErrorHint';
 import { SettingsListSearch } from './SettingsListSearch';
 import { SetupPromptForm } from './SetupPromptForm';
-import { UiIcon } from './UiIcon';
 
 type McpScope = McpConfigScope;
-
-const MCP_SCOPES: { scope: McpScope; label: string; description: string }[] = [
-  {
-    scope: 'global',
-    label: 'Global',
-    description: 'Settings here apply to every project that does not override them.',
-  },
-  {
-    scope: 'project',
-    label: 'This project',
-    description: 'Settings here apply only to this project and take priority over Global.',
-  },
-];
 
 type AddMode = 'prompt' | 'json';
 
@@ -73,7 +48,6 @@ export function McpSettingsPanel() {
   } | null>(null);
   let generation = 0;
   let disposed = false;
-  let backButton: HTMLButtonElement | undefined;
   let tabList: HTMLDivElement | undefined;
 
   const [hideDisabled, setHideDisabled] = createSignal(
@@ -84,7 +58,7 @@ export function McpSettingsPanel() {
   const [keptVisible, setKeptVisible] = createSignal<ReadonlySet<string>>(new Set());
 
   const hasDefaults = () => Boolean(state.mcpDefaults);
-  const scopeLabel = () => MCP_SCOPES.find((item) => item.scope === scope())?.label ?? '';
+  const currentScope = () => INTEGRATION_SCOPES.find((item) => item.scope === scope());
   const activity = () => {
     if (saving()) return 'Saving...';
     return loading() && hasDefaults() ? 'Refreshing...' : '';
@@ -225,7 +199,7 @@ export function McpSettingsPanel() {
   function moveTab(event: KeyboardEvent) {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
-    const next = MCP_SCOPES.find((item) => item.scope !== scope());
+    const next = INTEGRATION_SCOPES.find((item) => item.scope !== scope());
     if (!next) return;
     selectScope(next.scope);
     tabList?.querySelector<HTMLButtonElement>(`#mcp-settings-tab-${next.scope}`)?.focus();
@@ -287,7 +261,6 @@ export function McpSettingsPanel() {
       void load();
     }
   );
-  onSettled(() => backButton?.focus());
   onCleanup(() => {
     disposed = true;
     generation += 1;
@@ -295,50 +268,19 @@ export function McpSettingsPanel() {
 
   return (
     <section class="mcp-settings-panel" aria-label="MCP settings">
-      <header class="mcp-settings-header">
-        <div class="mcp-settings-header-inner">
-          <button
-            ref={(element) => {
-              backButton = element;
-            }}
-            type="button"
-            class="chat-header-btn"
-            aria-label="Back"
-            onClick={() => {
-              setShowMcpSettings(false);
-              requestComposerFocus();
-            }}
-          >
-            <NavArrowLeftControlIcon class="chat-header-back-icon" />
-          </button>
-          <h1>MCP settings</h1>
-          <Show when={activity()}>
-            <span class="mcp-settings-saving" role="status">
-              {activity()}
-            </span>
-          </Show>
-        </div>
-      </header>
+      <IntegrationSettingsHeader
+        title="MCP settings"
+        activity={activity()}
+        showAdd={!!state.mcpDefaults?.editable}
+        saving={saving()}
+        onAdd={openAddDialog}
+        onBack={() => setShowMcpSettings(false)}
+      />
       <div class="mcp-settings-body">
         <div class="mcp-settings-content">
-          <div class="mcp-settings-intro">
-            <p class="mcp-settings-description">
-              Checked servers connect when OpenCode starts. Others stay available in the session
-              picker.
-            </p>
-            <Show when={state.mcpDefaults?.editable}>
-              <button
-                type="button"
-                class="mcp-settings-add"
-                aria-haspopup="dialog"
-                disabled={saving()}
-                onClick={openAddDialog}
-              >
-                <UiIcon source={plusIcon} width={12} height={12} aria-hidden="true" />
-                Add
-              </button>
-            </Show>
-          </div>
+          <p class="mcp-settings-description">
+            Checked servers connect at startup. You can still connect the others per session.
+          </p>
           <Show when={error()}>
             <div class="mcp-settings-error" role="alert">
               <span>
@@ -378,7 +320,7 @@ export function McpSettingsPanel() {
                 aria-label="Settings scope"
                 onKeyDown={moveTab}
               >
-                <For each={MCP_SCOPES}>
+                <For each={INTEGRATION_SCOPES}>
                   {(item) => (
                     <button
                       type="button"
@@ -405,16 +347,14 @@ export function McpSettingsPanel() {
               }
             >
               <Show when={state.mcpDefaults?.editable}>
-                <p class="mcp-settings-note">
-                  {MCP_SCOPES.find((item) => item.scope === scope())?.description}
-                </p>
+                <p class="mcp-settings-note">{currentScope()?.description}</p>
               </Show>
               <Show when={state.mcpDefaults?.editable && adding()}>
                 {(mode) => (
                   <AddIntegrationDialog
                     id="mcp-settings-add-dialog"
                     title="Add MCP server"
-                    subtitle={`Installs in ${scopeLabel()}`}
+                    subtitle={`Scope: ${currentScope()?.label}`}
                     onClose={() => setAdding(null)}
                   >
                     <div
@@ -470,8 +410,7 @@ export function McpSettingsPanel() {
                           />
                         </label>
                         <p class="mcp-settings-note">
-                          Paste a server entry, a map of named servers, or JSON containing mcp,
-                          mcp.servers, or mcpServers. Existing entries are not replaced.
+                          Paste one or more servers. Existing entries stay unchanged.
                         </p>
                         <Show when={configPreview()?.data?.requiresName}>
                           <label>
@@ -499,18 +438,11 @@ export function McpSettingsPanel() {
                             Detected servers: {importNames().join(', ')}.
                           </p>
                         </Show>
-                        <div class="mcp-settings-form-actions">
-                          <button
-                            type="submit"
-                            class="mcp-settings-primary"
-                            disabled={!canEditConfig() || importNames().length === 0}
-                          >
-                            Add MCP servers
-                          </button>
-                          <button type="button" onClick={() => setAdding(null)}>
-                            Cancel
-                          </button>
-                        </div>
+                        <IntegrationFormActions
+                          submitLabel="Add MCP servers"
+                          disabled={!canEditConfig() || importNames().length === 0}
+                          onCancel={() => setAdding(null)}
+                        />
                       </form>
                     </Show>
                   </AddIntegrationDialog>

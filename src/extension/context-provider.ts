@@ -4,6 +4,7 @@ import { realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, parse, relative, resolve as resolvePath, sep } from 'path';
 import type { EditorContext, EditorTextContext } from '../shared/protocol';
 import type { FileReference } from '../shared/file-reference';
+import { fileFragmentKind } from '../shared/file-reference';
 import { asRecord, isNumber, isString } from '../shared/type-utils';
 import { isSameWorkspacePath } from '../shared/workspace-path';
 import { toEditorDiagnostic } from './workspace-problems';
@@ -982,15 +983,17 @@ export class ContextProvider implements vscode.Disposable {
       }
 
       if (options?.fragment) {
+        const kind = fileFragmentKind(uri.fsPath, options.fragment);
+        if (!kind) return 'unavailable';
         try {
           await vscode.commands.executeCommand(
-            'markdown.showPreview',
+            kind === 'html' ? 'workbench.action.browser.openFile' : 'markdown.showPreview',
             uri.with({ fragment: options.fragment })
           );
           return 'opened';
         } catch (err) {
-          // The built-in Markdown extension may be disabled; the file itself still exists.
-          logger.warn(`Markdown preview unavailable for ${path}; opening the file instead.`, err);
+          // Older hosts lack the integrated browser, and Markdown preview can be disabled.
+          logger.warn(`Preview unavailable for ${path}; opening the file instead.`, err);
         }
       }
 

@@ -142,7 +142,7 @@ for (const scope of ['Global', 'This project'] as const) {
     await settings.getByRole('tab', { name: scope, exact: true }).click();
     await settings.getByRole('button', { name: 'Add', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Add MCP server', exact: true });
-    await expect(dialog).toContainText(`Installs in ${scope}`);
+    await expect(dialog).toContainText(`Scope: ${scope}`);
     await dialog.getByRole('button', { name: 'Paste JSON', exact: true }).click();
     await expect(dialog.getByRole('textbox', { name: 'MCP JSON', exact: true })).toHaveAttribute(
       'placeholder',

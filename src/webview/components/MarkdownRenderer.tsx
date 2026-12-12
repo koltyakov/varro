@@ -46,7 +46,7 @@ import { parseLocalImagePath } from '../../shared/local-images';
 import { getLinkContext, getQuoteContext } from '../lib/link-context';
 import { asRecord, getString } from '../lib/runtime-values';
 import { parseCitationSymbol } from '../../shared/citation-symbol';
-import { fileReferenceHref, isMarkdownHeadingTarget } from '../../shared/file-reference';
+import { fileFragmentKind, fileReferenceHref } from '../../shared/file-reference';
 import type { FileReference } from '../../shared/file-reference';
 import { checkIcon, copyIcon, expandIcon, xmarkIcon } from '../lib/ui-icons';
 import { createExternalLinkIconElement } from './ExternalLinkIcon';
@@ -877,7 +877,7 @@ function parseLocalFileHref(href: string): ParsedFileReference | null {
   }
   try {
     const fragment = decodeURIComponent(rawFragment);
-    return isMarkdownHeadingTarget(path, fragment) ? { path, fragment } : null;
+    return fileFragmentKind(path, fragment) ? { path, fragment } : null;
   } catch {
     return null;
   }

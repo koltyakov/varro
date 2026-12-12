@@ -32,7 +32,7 @@
 }
 
 .mcp-settings-header h1 {
-  margin: 0;
+  margin: 0 auto 0 0;
   font-size: 12px;
   font-weight: 600;
 }
@@ -46,10 +46,10 @@
 .mcp-settings-content {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 10px;
   width: min(100%, var(--chat-content-max-width));
   margin-inline: auto;
-  padding: 16px var(--chat-horizontal-padding) 32px;
+  padding: 10px var(--chat-horizontal-padding) 32px;
 }
 
 .mcp-settings-content p {
@@ -83,7 +83,10 @@
 }
 
 .mcp-settings-header-inner .mcp-settings-saving {
-  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--color-vscode-muted);
   font-size: 11px;
 }
@@ -123,7 +126,7 @@
 .mcp-settings-tabpanel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .mcp-settings-servers {
@@ -202,11 +205,13 @@
   text-decoration: underline;
 }
 
+.mcp-settings-add:disabled,
 :is(.mcp-settings-content, .mcp-add-dialog) button:disabled {
   cursor: default;
   opacity: 0.5;
 }
 
+.mcp-settings-add,
 :is(.mcp-settings-content, .mcp-add-dialog) button {
   flex: none;
   padding: 5px 10px;
@@ -228,34 +233,24 @@
   font-size: 11px;
 }
 
-.mcp-settings-intro {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-
-.mcp-settings-intro .mcp-settings-description {
-  flex: 1;
-  min-width: 0;
-}
-
-:is(.mcp-settings-content, .mcp-add-dialog) :is(.mcp-settings-add, .mcp-settings-primary) {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.mcp-settings-add,
+.mcp-add-dialog .mcp-settings-primary {
   color: var(--vscode-button-foreground, var(--color-vscode-fg));
   background: var(--vscode-button-background, var(--color-vscode-accent));
 }
 
-:is(.mcp-settings-content, .mcp-add-dialog)
-  :is(.mcp-settings-add, .mcp-settings-primary):hover:not(:disabled) {
+.mcp-settings-add:hover:not(:disabled),
+.mcp-add-dialog .mcp-settings-primary:hover:not(:disabled) {
   background: var(--vscode-button-hoverBackground, var(--vscode-button-background));
 }
 
 /* The plus glyph carries its own side bearing, so the icon side needs less padding. */
-:is(.mcp-settings-content, .mcp-add-dialog) .mcp-settings-add {
+.mcp-settings-add {
+  display: inline-flex;
+  min-height: 24px;
+  align-items: center;
   gap: 2px;
-  padding-inline: 5px 7px;
+  padding: 3px 7px 3px 5px;
 }
 
 .mcp-settings-segmented {
@@ -308,6 +303,11 @@
   line-height: 1.5;
 }
 
+/* Keep the footer in place when switching between Describe and Paste JSON. */
+.mcp-add-dialog .mcp-settings-import > label + .mcp-settings-note {
+  min-height: 2lh;
+}
+
 .mcp-settings-server-main {
   display: flex;
   min-width: 0;
@@ -325,7 +325,35 @@
 .mcp-settings-form-actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
+  margin: 2px -14px 0;
+  padding: 12px 14px 0;
+  border-top: 1px solid var(--color-vscode-border);
+}
+
+.mcp-settings-form-actions button {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.mcp-settings-add > span,
+.mcp-settings-form-actions button > span {
+  text-box: trim-both cap alphabetic;
+}
+
+.mcp-settings-form-actions button[type='button'] {
+  border-color: var(--color-vscode-border);
+  color: var(--color-vscode-fg);
+  background: transparent;
+}
+
+.mcp-settings-form-actions button[type='button']:hover {
+  background: var(--color-vscode-hover);
 }
 
 .mcp-settings-search {

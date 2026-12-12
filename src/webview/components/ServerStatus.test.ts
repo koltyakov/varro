@@ -495,7 +495,9 @@ describe('ServerStatus', () => {
     expect(container?.querySelector('pre')?.closest('.server-status-command')).not.toBeNull();
   });
 
-  it('distinguishes a bad configured path from a missing install', () => {
+  it('lets users copy a missing path and fix it in Settings without offering to run it', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.assign(navigator, { clipboard: { writeText } });
     setState(
       storePath('serverStatus', {
         state: 'error',
@@ -515,7 +517,7 @@ describe('ServerStatus', () => {
     expect(container?.textContent).toContain('/opt/nope/opencode');
     expect(container?.textContent).not.toContain('OpenCode CLI not found at the configured path');
     expect(container?.textContent).toContain(
-      'Update the configured path or clear it to search PATH.'
+      'Set the correct path in Settings, or clear it to let Varro search PATH.'
     );
     // Telling someone with a configured path to reinstall via npm is the wrong fix.
     expect(container?.textContent).not.toContain('OpenCode is not installed');
@@ -525,23 +527,15 @@ describe('ServerStatus', () => {
     const settingsButton = Array.from(container?.querySelectorAll('button') || []).find(
       (button) => button.textContent?.trim() === 'Open Settings'
     );
-    const actions = Array.from(
-      container?.querySelectorAll<HTMLButtonElement>('.server-status-secondary-button') || []
-    );
-    expect(actions.map((button) => button.textContent?.trim())).toEqual([
-      'Open Settings',
-      'Show Output',
-    ]);
-    expect(actions[0]?.parentElement).toBe(actions[1]?.parentElement);
-    const playButton = container?.querySelector<HTMLButtonElement>(
-      '[aria-label="Run configured path command in terminal"]'
-    );
-    expect(playButton?.closest('.server-status-command-field')).not.toBeNull();
-    playButton?.click();
-    expect(postMessageMock).toHaveBeenCalledWith({
-      type: 'terminal/run',
-      payload: { command: '/opt/nope/opencode', title: 'OpenCode Command' },
-    });
+    expect(settingsButton?.parentElement?.textContent).toContain('Show Output');
+    expect(container?.textContent).not.toContain('(run in terminal)');
+    const field = container?.querySelector('.server-status-command-field');
+    expect(field?.querySelectorAll('button')).toHaveLength(1);
+    field
+      ?.querySelector<HTMLButtonElement>('[aria-label="Copy path: /opt/nope/opencode"]')
+      ?.click();
+    await Promise.resolve();
+    expect(writeText).toHaveBeenCalledWith('/opt/nope/opencode');
     settingsButton?.click();
     expect(postMessageMock).toHaveBeenCalledWith({
       type: 'vscode/open-settings',

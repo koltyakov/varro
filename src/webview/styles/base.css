@@ -599,6 +599,7 @@ body.vscode-light
     .assistant-turn-content,
     .todo-block,
     .chat-queue-container,
+    .composer-block-tab:where([aria-selected='true']),
     .chat-tool-invocation-part,
     .chat-thinking-box
   ):not(:where(.assistant-activity-details *)) {

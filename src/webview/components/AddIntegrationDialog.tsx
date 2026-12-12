@@ -3,6 +3,23 @@ import { type JSX, Portal } from '@solidjs/web';
 import { modalFocus } from '../lib/modal-focus';
 import { DialogCloseButton } from './DialogCloseButton';
 
+export function IntegrationFormActions(props: {
+  submitLabel: string;
+  disabled?: boolean;
+  onCancel: () => void;
+}) {
+  return (
+    <div class="mcp-settings-form-actions">
+      <button type="button" onClick={() => props.onCancel()}>
+        <span>Cancel</span>
+      </button>
+      <button type="submit" class="mcp-settings-primary" disabled={props.disabled}>
+        <span>{props.submitLabel}</span>
+      </button>
+    </div>
+  );
+}
+
 /** Modal shell for adding an MCP server or skill from its settings screen. */
 export function AddIntegrationDialog(props: {
   id: string;

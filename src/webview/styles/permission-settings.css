@@ -645,7 +645,8 @@
     display: none;
   }
 
-  .permission-config-rule {
+  .permission-config-rule,
+  .permission-memory-rule {
     grid-template-columns: minmax(70px, 0.8fr) minmax(82px, 1fr) 94px;
     padding-inline: 7px;
   }
@@ -653,5 +654,39 @@
   .permission-rule-group {
     grid-template-columns: 1fr;
     gap: 4px;
+  }
+}
+
+@media (max-width: 310px) {
+  .permission-config-heading {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .permission-config-heading p {
+    margin: 0;
+  }
+
+  .permission-config-actions {
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }
+
+  .permission-config-rule,
+  .permission-memory-rule {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+    padding: 8px;
+  }
+
+  .permission-config-edit-actions,
+  .permission-memory-actions {
+    grid-column: 1 / -1;
+    gap: 6px;
+  }
+
+  .permission-config-edit-actions .permission-config-remove:not(:hover) {
+    color: var(--vscode-button-secondaryForeground, var(--color-vscode-fg));
+    background: var(--vscode-button-secondaryBackground, var(--color-vscode-widget-bg));
   }
 }

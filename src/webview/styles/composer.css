@@ -2334,30 +2334,29 @@
 }
 
 .composer-block-tab:hover {
-  background: var(--color-vscode-hover);
+  background: color-mix(in srgb, currentColor 6%, transparent);
   color: var(--color-vscode-fg);
 }
 
 .composer-block-tab[aria-selected='true'] {
-  border-color: color-mix(in srgb, var(--color-vscode-link) 35%, transparent);
-  background: color-mix(in srgb, var(--color-vscode-accent) 20%, transparent);
-  color: color-mix(in srgb, var(--color-vscode-link) 35%, var(--color-vscode-fg));
+  color: var(--color-vscode-fg);
+  background: var(--color-vscode-surface-soft);
+  border-color: var(--color-vscode-border-soft);
 }
 
-.composer-block-tab:focus {
-  outline: none;
+:where(body.vscode-high-contrast, body.vscode-high-contrast-light)
+  .composer-block-tab[aria-selected='true'] {
+  border-color: var(--color-vscode-contrast-border);
 }
 
-/* Keyboard focus only; pointer use shows no ring. */
-.composer-block-tab:focus-visible {
-  outline: 1px solid var(--color-vscode-accent);
-  outline-offset: -1px;
+.composer-block-menu .composer-block-tab:focus-visible {
+  border-color: var(--color-vscode-accent);
 }
 
 .composer-block-tab-count {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  opacity: 0.8;
+  opacity: 0.9;
 }
 
 .composer-block-tab[aria-selected='true'] .composer-block-tab-count {

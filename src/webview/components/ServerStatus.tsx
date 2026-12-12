@@ -38,7 +38,7 @@ function runInTerminal(command: string, title: string) {
   postMessage({ type: 'terminal/run', payload: { command, title } });
 }
 
-function SetupCommandCard(props: { label: string; command: string; onRun: () => void }) {
+function SetupCommandCard(props: { label: string; command: string; onRun?: () => void }) {
   const [copied, setCopied] = createSignal(false);
   let copyTimeout: ReturnType<typeof setTimeout> | undefined;
 
@@ -55,31 +55,43 @@ function SetupCommandCard(props: { label: string; command: string; onRun: () => 
     <div class="server-status-command">
       <p class="text-[10px] font-medium uppercase tracking-wide text-vscode-muted">
         {props.label}
-        <span class="ml-1 font-normal normal-case tracking-normal opacity-70">
-          (run in terminal)
-        </span>
+        <Show when={props.onRun}>
+          <span class="ml-1 font-normal normal-case tracking-normal opacity-70">
+            (run in terminal)
+          </span>
+        </Show>
       </p>
-      <div class="server-status-command-field" role="group" aria-label={`${props.label} command`}>
-        <UiIcon source={terminalIcon} class="shrink-0 text-vscode-muted" width={16} height={16} />
+      <div
+        class="server-status-command-field"
+        role="group"
+        aria-label={props.onRun ? `${props.label} command` : props.label}
+      >
+        <Show when={props.onRun}>
+          <UiIcon source={terminalIcon} class="shrink-0 text-vscode-muted" width={16} height={16} />
+        </Show>
         <pre class="server-status-command-text" title={props.command}>
           {props.command}
         </pre>
         <div class="flex shrink-0 items-center gap-1">
-          <Tooltip content="Run in terminal" delay={500}>
-            <button
-              type="button"
-              class="server-status-command-button"
-              aria-label={`Run ${props.label.toLowerCase()} command in terminal`}
-              onClick={props.onRun}
-            >
-              <UiIcon source={playIcon} width={14} height={14} />
-            </button>
-          </Tooltip>
+          <Show when={props.onRun}>
+            <Tooltip content="Run in terminal" delay={500}>
+              <button
+                type="button"
+                class="server-status-command-button"
+                aria-label={`Run ${props.label.toLowerCase()} command in terminal`}
+                onClick={props.onRun}
+              >
+                <UiIcon source={playIcon} width={14} height={14} />
+              </button>
+            </Tooltip>
+          </Show>
           <Tooltip content={copied() ? 'Copied' : `Copy: ${props.command}`} delay={500}>
             <button
               type="button"
               class="server-status-command-button"
-              aria-label={copied() ? 'Copied' : `Copy command: ${props.command}`}
+              aria-label={
+                copied() ? 'Copied' : `Copy ${props.onRun ? 'command' : 'path'}: ${props.command}`
+              }
               onClick={() => void handleCopy()}
             >
               <Show
@@ -101,10 +113,14 @@ function SetupCommandCard(props: { label: string; command: string; onRun: () => 
   );
 }
 
-function ServiceButton(props: { label: string; onClick: () => void }) {
+function ServiceButton(props: { label: string; onClick: () => void; primary?: boolean }) {
   return (
-    <button type="button" class="server-status-secondary-button" onClick={props.onClick}>
-      {props.label}
+    <button
+      type="button"
+      class={props.primary ? 'server-status-action-button' : 'server-status-secondary-button'}
+      onClick={props.onClick}
+    >
+      <span>{props.label}</span>
     </button>
   );
 }
@@ -136,7 +152,7 @@ function RecoveryActions(props: {
   checkAgain?: boolean;
 }) {
   return (
-    <div class="flex flex-wrap items-center justify-center gap-2">
+    <div class="server-status-recovery-actions flex flex-wrap items-center justify-center gap-2">
       <Show when={props.checkAgain}>
         <ServiceButton label="Check Again" onClick={restartServer} />
       </Show>
@@ -144,7 +160,11 @@ function RecoveryActions(props: {
         <ServiceButton label="Restart Server" onClick={restartServer} />
       </Show>
       <Show when={props.settingId}>
-        <ServiceButton label="Open Settings" onClick={() => openSettings(props.settingId || '')} />
+        <ServiceButton
+          label="Open Settings"
+          primary={props.allowRestart === false}
+          onClick={() => openSettings(props.settingId || '')}
+        />
       </Show>
       <Show when={props.showOutput}>
         <ServiceButton label="Show Output" onClick={showOutput} />
@@ -387,14 +407,10 @@ function InvalidPathState(props: { detail: ServerErrorDetail }) {
       <ServiceHeading
         icon={<WarningIcon />}
         title="Configured OpenCode path not found"
-        description="Update the configured path or clear it to search PATH."
+        description="Set the correct path in Settings, or clear it to let Varro search PATH."
       />
       <Show when={props.detail.configuredCommand}>
-        <SetupCommandCard
-          label="Configured path"
-          command={props.detail.configuredCommand || ''}
-          onRun={() => runInTerminal(props.detail.configuredCommand || '', 'OpenCode Command')}
-        />
+        <SetupCommandCard label="Configured path" command={props.detail.configuredCommand || ''} />
       </Show>
       <RecoveryActions
         settingId={props.detail.settingId || 'varro.server.command'}

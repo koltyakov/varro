@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { postWebviewMessage, waitForHarnessStartup } from './helpers';
 
 const SCENARIO = '/e2e/harness/index.html?scenario=mcp-pickers&manyIntegrations=1';
@@ -27,6 +27,27 @@ async function expectConcentricToggle(page: Page, selector: string) {
   expect(radii.inner).toBe(radii.expected);
 }
 
+async function expectDialogActions(dialog: Locator, submitLabel: string) {
+  const actions = dialog.locator('.mcp-settings-form-actions button');
+  await expect(actions).toHaveText(['Cancel', submitLabel]);
+  const measurements = await actions.evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const frame = button.getBoundingClientRect();
+      const label = button.querySelector('span')!.getBoundingClientRect();
+      return {
+        offset: Math.abs(label.top + label.height / 2 - frame.top - frame.height / 2),
+        labelHeight: label.height,
+        lineHeight: parseFloat(getComputedStyle(button).lineHeight),
+      };
+    })
+  );
+  for (const { offset, labelHeight, lineHeight } of measurements) {
+    // A centered line box can still leave the visible letters too high.
+    expect(labelHeight).toBeLessThan(lineHeight);
+    expect(offset).toBeLessThan(0.5);
+  }
+}
+
 async function isScrollable(page: Page, selector: string) {
   return page
     .locator(selector)
@@ -43,7 +64,9 @@ test('MCP picker keeps many servers searchable and scrollable with Manage in its
   await expect(header.getByRole('button', { name: 'Manage', exact: true })).toBeVisible();
   await expect(picker.locator('.dropdown-footer')).toHaveCount(0);
   await expect(picker.getByRole('textbox', { name: 'Search MCPs' })).toBeFocused();
-  expect((await picker.boundingBox())!.height).toBeLessThanOrEqual(396);
+  // Measure the layout height without rounding from the opening transform.
+  const height = await picker.evaluate((element) => parseFloat(getComputedStyle(element).height));
+  expect(height).toBeLessThanOrEqual(396);
   expect(await isScrollable(page, '.mcp-picker-list')).toBe(true);
   await page.screenshot({
     path: testInfo.outputPath('01-mcp-picker-many.png'),
@@ -111,7 +134,8 @@ test('MCP settings lists many servers with search and both ways to add one', asy
   await panel.getByRole('tab', { name: 'This project' }).click();
   await panel.getByRole('button', { name: 'Add', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add MCP server' });
-  await expect(dialog).toContainText('Installs in This project');
+  await expect(dialog).toContainText('Scope: This project');
+  await expectDialogActions(dialog, 'Start setup chat');
   const prompt = dialog.getByRole('textbox', { name: 'What MCP server do you want to install?' });
   await expect(prompt).toBeFocused();
   const describeHeight = (await prompt.boundingBox())!.height;
@@ -124,6 +148,7 @@ test('MCP settings lists many servers with search and both ways to add one', asy
 
   await dialog.getByRole('button', { name: 'Paste JSON' }).click();
   await expect(dialog.getByRole('textbox', { name: 'MCP JSON' })).toBeFocused();
+  await expectDialogActions(dialog, 'Add MCP servers');
   // Both modes share one field height, so switching does not resize the dialog.
   expect((await dialog.getByRole('textbox', { name: 'MCP JSON' }).boundingBox())!.height).toBe(
     describeHeight
@@ -203,7 +228,8 @@ test('Skill settings lists many skills with search, hide disabled, and Add', asy
 
   await panel.getByRole('button', { name: 'Add', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add skill' });
-  await expect(dialog).toContainText('Installs in Global');
+  await expect(dialog).toContainText('Scope: Global');
+  await expectDialogActions(dialog, 'Start setup chat');
   await dialog
     .getByRole('textbox', { name: 'What skill do you want to install?' })
     .fill('A skill that writes release notes from merged pull requests');

@@ -1314,16 +1314,22 @@ describe('ContextProvider', () => {
     }
   );
 
-  it('opens the resolved report URI at its heading in the Markdown preview', async () => {
+  it.each([
+    [
+      'reports/Expose flexibility and resource efficiency.md',
+      'let-a-preview-start-only-the-host-it-needs',
+      'markdown.showPreview',
+    ],
+    ['tmp/bump/index.html', 'invalid', 'workbench.action.browser.openFile'],
+  ])('opens the resolved %s URI at its fragment', async (path, fragment, command) => {
     const provider = new ContextProvider(noop);
-    const fsPath = '/repo/reports/Expose flexibility and resource efficiency.md';
-    const fragment = 'let-a-preview-start-only-the-host-it-needs';
+    const fsPath = `/repo/${path}`;
     const uri = { fsPath, with: (change: { fragment: string }) => ({ fsPath, ...change }) };
     vscodeMock.Uri.file.mockReturnValueOnce(uri);
     vscodeMock.workspace.fs.stat.mockResolvedValue({ type: vscodeMock.FileType.File });
     try {
       await expect(provider.openPath(fsPath, { fragment, exact: true })).resolves.toBe('opened');
-      expect(vscodeMock.commands.executeCommand).toHaveBeenCalledWith('markdown.showPreview', {
+      expect(vscodeMock.commands.executeCommand).toHaveBeenCalledWith(command, {
         fsPath,
         fragment,
       });
@@ -1332,27 +1338,30 @@ describe('ContextProvider', () => {
     }
   });
 
-  it('opens an existing report normally when its Markdown preview is unavailable', async () => {
-    const provider = new ContextProvider(noop);
-    const fsPath = '/repo/reports/plan.md';
-    const uri = { fsPath, with: (change: { fragment: string }) => ({ fsPath, ...change }) };
-    vscodeMock.Uri.file.mockReturnValueOnce(uri);
-    vscodeMock.workspace.fs.stat.mockResolvedValue({ type: vscodeMock.FileType.File });
-    vscodeMock.commands.executeCommand.mockRejectedValueOnce(
-      new Error("command 'markdown.showPreview' not found")
-    );
-    try {
-      await expect(
-        provider.openPath(fsPath, { fragment: 'next-steps', exact: true })
-      ).resolves.toBe('opened');
-      expect(vscodeMock.commands.executeCommand).toHaveBeenLastCalledWith('vscode.open', uri, {
-        preview: false,
-      });
-      expect(loggerMock.error).not.toHaveBeenCalled();
-    } finally {
-      provider.dispose();
+  it.each(['md', 'html'])(
+    'opens a .%s report normally when its preview is unavailable',
+    async (extension) => {
+      const provider = new ContextProvider(noop);
+      const fsPath = `/repo/reports/plan.${extension}`;
+      const uri = { fsPath, with: (change: { fragment: string }) => ({ fsPath, ...change }) };
+      vscodeMock.Uri.file.mockReturnValueOnce(uri);
+      vscodeMock.workspace.fs.stat.mockResolvedValue({ type: vscodeMock.FileType.File });
+      vscodeMock.commands.executeCommand.mockRejectedValueOnce(
+        new Error('Preview command not found')
+      );
+      try {
+        await expect(
+          provider.openPath(fsPath, { fragment: 'next-steps', exact: true })
+        ).resolves.toBe('opened');
+        expect(vscodeMock.commands.executeCommand).toHaveBeenLastCalledWith('vscode.open', uri, {
+          preview: false,
+        });
+        expect(loggerMock.error).not.toHaveBeenCalled();
+      } finally {
+        provider.dispose();
+      }
     }
-  });
+  );
 
   it('reports an unavailable file when its registered editor fails to open', async () => {
     const provider = new ContextProvider(noop);

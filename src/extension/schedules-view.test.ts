@@ -251,6 +251,19 @@ describe('Schedules page', () => {
     expect(view.page.querySelector('#content')?.textContent).toContain('Loading schedules');
   });
 
+  it('keeps a failed run distinct from an active schedule and clears it on recovery', () => {
+    const view = openPage();
+    const update = (lastOutcome: string) =>
+      view.show(buildSchedulesViewState(snapshot([schedule({ lastOutcome })]), []));
+    update('failed');
+    expect(view.page.querySelector('.title .badge')?.textContent).toBe('Active');
+    expect(view.page.querySelector('.title')?.textContent).toContain('Last run failed');
+    expect(view.page.querySelector('.meta')?.textContent).not.toContain('Failed');
+    update('fired');
+    expect(view.page.querySelector('.title')?.textContent).not.toContain('Last run failed');
+    expect(view.page.querySelector('.meta')?.textContent).toContain('Ran');
+  });
+
   it('shows schedules as text and sends pause and run requests', () => {
     const view = openPage();
     const name = '<img src=x onerror=alert(1)>';

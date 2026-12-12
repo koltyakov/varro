@@ -74,20 +74,19 @@ export function renderAboutHtml(data: AboutViewData, cspSource: string): string 
       font-size: var(--vscode-font-size);
       line-height: 1.5;
     }
-    main { width: min(820px, 100%); margin: 0 auto; padding: 48px 44px 40px; }
-    .hero { display: grid; grid-template-columns: 1fr auto; gap: 44px; align-items: center; padding-bottom: 34px; }
-    h1, .hero-version { font-size: clamp(26px, 3.5vw, 32px); font-weight: 650; line-height: 1.15; letter-spacing: -.025em; }
-    h1 { display: inline; margin: 0; }
-    .hero-version { color: var(--vscode-descriptionForeground); font-weight: 400; white-space: nowrap; }
-    .description { max-width: 570px; margin: 16px 0 0; color: var(--vscode-descriptionForeground); font-size: 15px; line-height: 1.6; }
-    .brand-mark { display: flex; justify-content: center; min-width: 92px; }
-    .brand-mark img { display: block; width: 82px; height: 82px; }
+    main { width: min(820px, 100%); margin: 0 auto; padding: 24px 24px 36px; }
+    .hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: center; padding-bottom: 20px; overflow-wrap: anywhere; }
+    h1 { display: inline; margin: 0; font-size: 22px; font-weight: 600; line-height: 1.15; }
+    .hero-version { color: var(--vscode-descriptionForeground); font-size: 16px; white-space: nowrap; }
+    .description { max-width: 570px; margin: 7px 0 0; color: var(--vscode-descriptionForeground); }
+    .brand-mark img { display: block; width: 54px; height: 54px; }
     .status-bar {
       display: flex;
-      gap: 20px;
+      flex-wrap: wrap;
+      gap: 8px 20px;
       align-items: center;
       justify-content: space-between;
-      padding: 16px 20px;
+      padding: 12px 16px;
       border: 1px solid var(--about-border);
       border-radius: 10px;
       background: var(--about-surface);
@@ -103,15 +102,15 @@ export function renderAboutHtml(data: AboutViewData, cspSource: string): string 
     .notice-with-action { display: flex; gap: 16px; align-items: center; justify-content: space-between; }
     .notice-with-action[hidden] { display: none; }
     .notice-with-action button { flex-shrink: 0; }
-    .cards { display: grid; gap: 16px; margin: 16px 0; }
-    .card { min-width: 0; padding: 20px; border: 1px solid var(--about-border); border-radius: 10px; background: var(--about-surface); }
-    .card-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--about-border); }
+    .cards { display: grid; gap: 12px; margin: 12px 0; }
+    .card { min-width: 0; padding: 14px 16px; border: 1px solid var(--about-border); border-radius: 10px; background: var(--about-surface); }
+    .card-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--about-border); }
     .card h2 { margin: 0; font-size: 14px; font-weight: 600; }
     .database-note { margin: 14px 0 0; color: var(--vscode-descriptionForeground); font-size: 12px; }
     #diagnostics-result { display: block; margin-top: 8px; color: var(--vscode-descriptionForeground); font-size: 12px; }
     #diagnostics-result:empty { display: none; }
     .card-version { display: inline-flex; align-items: center; justify-content: center; min-height: 24px; padding: 0 8px; border: 1px solid var(--about-border); border-radius: 6px; background: var(--about-inset); color: var(--vscode-foreground); font-family: var(--vscode-editor-font-family); font-size: 11px; font-weight: 500; line-height: 1; }
-    dl { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px 18px; margin: 0; }
+    dl { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 8px 18px; margin: 0; }
     dt { color: var(--vscode-descriptionForeground); }
     dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
     code { padding: 0; color: inherit; background: transparent; font-family: var(--vscode-editor-font-family); font-size: 12px; }
@@ -160,17 +159,13 @@ export function renderAboutHtml(data: AboutViewData, cspSource: string): string 
     button:hover { color: var(--vscode-textLink-activeForeground); text-decoration: underline; }
     button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
     @media (max-width: 660px) {
-      main { padding: 32px 20px; }
-      .hero { grid-template-columns: 1fr; gap: 28px; }
-      .brand-mark { justify-content: flex-start; }
-      .brand-mark img { width: 70px; height: 70px; }
       .runtime { grid-template-columns: 1fr; }
       .runtime-item + .runtime-item { border-left: 0; border-top: 1px solid var(--about-border); }
-      .status-bar { align-items: flex-start; flex-direction: column; gap: 8px; }
-      .status-detail { text-align: left; }
     }
     @media (max-width: 420px) {
-      main { padding: 24px 16px; }
+      main { padding: 16px; }
+      .brand-mark img { width: 36px; height: 36px; }
+      .status-detail { text-align: left; }
       dl { grid-template-columns: minmax(0, 1fr); gap: 4px; }
       dd + dt { margin-top: 10px; }
     }

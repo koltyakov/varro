@@ -12,7 +12,7 @@ import type { DroppedContentDirectory } from '../../shared/dropped-content-polic
 import { OPENCODE_TERMINAL_COMMANDS } from '../../shared/opencode-install';
 import { parseFollowupTitle } from '../../shared/followups';
 import { parseQuotaContinuation } from '../../shared/quota-continuation';
-import { isMarkdownHeadingTarget } from '../../shared/file-reference';
+import { fileFragmentKind } from '../../shared/file-reference';
 import { isInlineProblemAttachment } from '../../shared/extension-message';
 import {
   isPermissionMode,
@@ -931,7 +931,7 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
       if (
         payload?.fragment !== undefined &&
         (!fragment ||
-          !isMarkdownHeadingTarget(path, fragment) ||
+          !fileFragmentKind(path, fragment) ||
           line !== undefined ||
           view ||
           kind === 'directory')

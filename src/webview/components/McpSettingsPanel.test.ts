@@ -175,7 +175,7 @@ describe('McpSettingsPanel', () => {
     expect(dialog()?.getAttribute('aria-modal')).toBe('true');
     expect(container.contains(dialog())).toBe(false);
     expect(dialog()?.textContent).toContain('Add MCP server');
-    expect(dialog()?.textContent).toContain('Installs in This project');
+    expect(dialog()?.textContent).toContain('Scope: This project');
     expect(button('Describe').getAttribute('aria-pressed')).toBe('true');
     const prompt = document.querySelector<HTMLTextAreaElement>('textarea.mcp-settings-prompt')!;
     expect(document.activeElement).toBe(prompt);
@@ -331,7 +331,7 @@ describe('McpSettingsPanel', () => {
     const json = JSON.stringify({ mcp: { servers: { docs: { url: 'https://example.com/mcp' } } } });
     pasteJson(json);
     flushSolid();
-    expect(dialog()?.textContent).toContain('Installs in This project');
+    expect(dialog()?.textContent).toContain('Scope: This project');
     expect(dialog()?.textContent).toContain('Detected servers: docs.');
     button('Add MCP servers').click();
     flushSolid();

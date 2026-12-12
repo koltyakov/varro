@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type {
   OpenCodeGlobalPermissionConfig,
   OpenCodePermissionConfig,
@@ -10,29 +10,14 @@ import { postMessage } from '../lib/bridge';
 import { client } from '../lib/client';
 import type { SkillSummary } from '../lib/client';
 import { hasSkillRule, isSkillEnabled, setSkillRule } from '../lib/skill-permissions';
-import { requestComposerFocus, setShowSkillSettings, state } from '../lib/state';
+import { setShowSkillSettings, state } from '../lib/state';
 import { STORAGE_KEYS, readStored, writeStored } from '../lib/state-storage';
-import { plusIcon } from '../lib/ui-icons';
-import { NavArrowLeftControlIcon } from './ControlIcons';
 import { AddIntegrationDialog } from './AddIntegrationDialog';
+import { INTEGRATION_SCOPES, IntegrationSettingsHeader } from './IntegrationSettingsHeader';
 import { SettingsListSearch } from './SettingsListSearch';
 import { SetupPromptForm } from './SetupPromptForm';
-import { UiIcon } from './UiIcon';
 
 type SkillScope = McpConfigScope;
-
-const SKILL_SCOPES: { scope: SkillScope; label: string; description: string }[] = [
-  {
-    scope: 'global',
-    label: 'Global',
-    description: 'Settings here apply to every project that does not override them.',
-  },
-  {
-    scope: 'project',
-    label: 'This project',
-    description: 'Settings here apply only to this project and take priority over Global.',
-  },
-];
 
 type SkillPermissions = {
   project: OpenCodePermissionConfig;
@@ -61,7 +46,6 @@ export function SkillSettingsPanel() {
   const [keptVisible, setKeptVisible] = createSignal<ReadonlySet<string>>(new Set());
   let generation = 0;
   let disposed = false;
-  let backButton: HTMLButtonElement | undefined;
   let tabList: HTMLDivElement | undefined;
 
   const sortedSkills = createMemo(() =>
@@ -91,7 +75,7 @@ export function SkillSettingsPanel() {
     return loading() && skills() ? 'Refreshing...' : '';
   };
   const canEdit = () => !loading() && !saving() && permissions() !== null;
-  const scopeLabel = () => SKILL_SCOPES.find((item) => item.scope === scope())?.label ?? '';
+  const currentScope = () => INTEGRATION_SCOPES.find((item) => item.scope === scope());
 
   // Global files in the order OpenCode applies them, with the target's rules replaced.
   function globalChain(current: SkillPermissions, targetRules = current.global.rules) {
@@ -162,7 +146,7 @@ export function SkillSettingsPanel() {
   function moveTab(event: KeyboardEvent) {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
-    const next = SKILL_SCOPES.find((item) => item.scope !== scope());
+    const next = INTEGRATION_SCOPES.find((item) => item.scope !== scope());
     if (!next) return;
     selectScope(next.scope);
     tabList?.querySelector<HTMLButtonElement>(`#skill-settings-tab-${next.scope}`)?.focus();
@@ -236,7 +220,6 @@ export function SkillSettingsPanel() {
       void load();
     }
   );
-  onSettled(() => backButton?.focus());
   onCleanup(() => {
     disposed = true;
     generation += 1;
@@ -244,50 +227,19 @@ export function SkillSettingsPanel() {
 
   return (
     <section class="mcp-settings-panel skill-settings-panel" aria-label="Skill settings">
-      <header class="mcp-settings-header">
-        <div class="mcp-settings-header-inner">
-          <button
-            ref={(element) => {
-              backButton = element;
-            }}
-            type="button"
-            class="chat-header-btn"
-            aria-label="Back"
-            onClick={() => {
-              setShowSkillSettings(false);
-              requestComposerFocus();
-            }}
-          >
-            <NavArrowLeftControlIcon class="chat-header-back-icon" />
-          </button>
-          <h1>Skill settings</h1>
-          <Show when={activity()}>
-            <span class="mcp-settings-saving" role="status">
-              {activity()}
-            </span>
-          </Show>
-        </div>
-      </header>
+      <IntegrationSettingsHeader
+        title="Skill settings"
+        activity={activity()}
+        showAdd={!!skills()}
+        saving={saving()}
+        onAdd={() => setAdding(true)}
+        onBack={() => setShowSkillSettings(false)}
+      />
       <div class="mcp-settings-body">
         <div class="mcp-settings-content">
-          <div class="mcp-settings-intro">
-            <p class="mcp-settings-description">
-              Checked skills are available to agents. Unchecked skills are denied by a skill
-              permission rule in OpenCode config.
-            </p>
-            <Show when={skills()}>
-              <button
-                type="button"
-                class="mcp-settings-add"
-                aria-haspopup="dialog"
-                disabled={saving()}
-                onClick={() => setAdding(true)}
-              >
-                <UiIcon source={plusIcon} width={12} height={12} aria-hidden="true" />
-                Add
-              </button>
-            </Show>
-          </div>
+          <p class="mcp-settings-description">
+            Agents can use checked skills. Unchecking a skill adds a deny rule in OpenCode.
+          </p>
           <Show when={error()}>
             <div class="mcp-settings-error" role="alert">
               <span>{error()}</span>
@@ -315,7 +267,7 @@ export function SkillSettingsPanel() {
               aria-label="Settings scope"
               onKeyDown={moveTab}
             >
-              <For each={SKILL_SCOPES}>
+              <For each={INTEGRATION_SCOPES}>
                 {(item) => (
                   <button
                     type="button"
@@ -338,14 +290,12 @@ export function SkillSettingsPanel() {
               role="tabpanel"
               aria-labelledby={`skill-settings-tab-${scope()}`}
             >
-              <p class="mcp-settings-note">
-                {SKILL_SCOPES.find((item) => item.scope === scope())?.description}
-              </p>
+              <p class="mcp-settings-note">{currentScope()?.description}</p>
               <Show when={adding()}>
                 <AddIntegrationDialog
                   id="skill-settings-add-dialog"
                   title="Add skill"
-                  subtitle={`Installs in ${scopeLabel()}`}
+                  subtitle={`Scope: ${currentScope()?.label}`}
                   onClose={() => setAdding(false)}
                 >
                   <SetupPromptForm

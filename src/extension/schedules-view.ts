@@ -374,9 +374,11 @@ export function renderSchedulesHtml(cspSource: string): string {
       text-align: left;
     }
     .expand:hover:not(:disabled) { background: none; }
-    .title { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 600; }
+    .title { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; min-width: 0; font-weight: 600; }
     .title span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .meta { display: flex; flex-wrap: wrap; column-gap: 14px; color: var(--vscode-descriptionForeground); font-size: 12px; }
+    .run-error { color: var(--vscode-errorForeground); font-size: 11px; }
+    .meta { display: flex; flex-wrap: wrap; gap: 2px 10px; min-width: 0; overflow-wrap: anywhere; color: var(--vscode-descriptionForeground); font-size: 12px; }
+    .meta .folder { font-weight: 500; }
     .badge {
       flex: none;
       padding: 0 7px;
@@ -598,19 +600,20 @@ export function renderSchedulesHtml(cspSource: string): string {
         const title = el('span', 'title');
         const statusClass = row.running ? 'running' : row.lastOutcome === 'failed' && row.status === 'paused' ? 'failed' : row.status;
         title.append(el('span', '', row.name), el('span', 'badge ' + statusClass, row.statusLabel));
+        const failed = row.lastOutcome === 'failed';
+        if (failed && statusClass !== 'failed') title.append(el('span', 'run-error', 'Last run failed'));
         const meta = el('span', 'meta');
-        meta.append(el('span', '', row.trigger));
+        meta.append(el('span', 'folder', row.location), el('span', '', row.trigger));
         if (row.nextDueAt) {
           const next = el('span', '', 'Next ' + relative(row.nextDueAt));
           next.title = absolute(row.nextDueAt, row.timeZone);
           meta.append(next);
         }
         if (row.lastRunAt) {
-          const last = el('span', '', 'Last ' + relative(row.lastRunAt) + (row.lastOutcome ? ' · ' + outcome(row.lastOutcome) : ''));
+          const last = el('span', '', 'Last ' + relative(row.lastRunAt) + (row.lastOutcome && !failed ? ' · ' + outcome(row.lastOutcome) : ''));
           last.title = absolute(row.lastRunAt, row.timeZone);
           meta.append(last);
         }
-        meta.append(el('span', '', row.location));
         expand.append(title, meta);
         expand.addEventListener('click', () => {
           if (expanded.has(row.id)) expanded.delete(row.id); else expanded.add(row.id);
