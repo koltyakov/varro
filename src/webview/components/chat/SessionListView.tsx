@@ -2357,6 +2357,17 @@ function RecycleBinListItem(props: {
 }) {
   const [isConfirmingDelete, setIsConfirmingDelete] = createSignal(false);
   const title = () => normalizeSessionTitle(props.entry.root?.title || props.entry.rootID);
+  const deletedAge = () => {
+    const age = formatRelativeAge(props.entry.deletedAt, props.now());
+    return age === 'now' ? 'just now' : `${age} ago`;
+  };
+  const expiry = () => {
+    // The shared minute clock can predate a newly deleted entry.
+    const remaining = props.entry.expiresAt - Math.max(props.now(), props.entry.deletedAt);
+    if (remaining <= 0) return 'expired';
+    if (remaining < 60_000) return 'expires in <1m';
+    return `expires in ${formatDuration(Math.floor(remaining / 60_000) * 60_000)}`;
+  };
   const childCount = () => {
     const sessions = Array.isArray(props.entry.sessions) ? props.entry.sessions : [];
     return Math.max(0, sessions.length - 1);
@@ -2388,12 +2399,13 @@ function RecycleBinListItem(props: {
               </span>
               {' · '}
             </Show>
-            Deleted {formatRelativeAge(props.entry.deletedAt, props.now())} ago
+            Deleted {deletedAge()}
             <Show when={childCount() > 0}>
               {' '}
               · {childCount()} sub-agent{childCount() === 1 ? '' : 's'}
             </Show>
-            {' · '}expires in {formatDurationFromNow(props.entry.expiresAt, props.now())}
+            {' · '}
+            {expiry()}
           </span>
         </div>
       </div>
@@ -3146,10 +3158,6 @@ function formatSessionTokens(tokens: number): string {
   if (tokens < 10_000) return `${(tokens / 1_000).toFixed(1)}k`;
   if (tokens < 1_000_000) return `${Math.round(tokens / 1_000)}k`;
   return `${(tokens / 1_000_000).toFixed(1)}M`;
-}
-
-function formatDurationFromNow(timestamp: number, now: number): string {
-  return formatRelativeAge(now + Math.max(0, timestamp - now), now);
 }
 
 function rootSessionId(sessionId: string) {

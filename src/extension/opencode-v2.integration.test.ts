@@ -1044,28 +1044,7 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
     ).toContain('fixture');
     const supportsConfiguredGeneration =
       compareVersions((await transport.readHealthInfo()).version ?? '', '2.0.27') >= 0;
-    if (supportsConfiguredGeneration) {
-      // V2.4 no longer waits for plugin activation in the generation handler.
-      // Config visibility alone does not establish that the base model is ready.
-      await vi.waitFor(
-        async () => {
-          const catalog = asRecord(
-            await transport.request(
-              'GET',
-              `/api/model?types=chat&location[directory]=${encodeURIComponent(join(root, 'config/opencode'))}`,
-              undefined,
-              { unscoped: true }
-            )
-          );
-          expect(catalog?.data).toEqual(
-            expect.arrayContaining([
-              expect.objectContaining({ providerID: 'fixture', id: 'fixture' }),
-            ])
-          );
-        },
-        { timeout: 5000 }
-      );
-    }
+    // Leave the base catalog cold. V2.4+ can reject the first request before plugins settle.
     const before = await transport.request('GET', '/session');
     const requestCount = modelRequests.length;
     const result = await tryGenerateOneShot(
@@ -1074,6 +1053,10 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
         prompt: 'Return the fixture response.',
         model: { providerID: 'fixture', modelID: 'fixture' },
         directory: join(root, 'workspace'),
+        retryModelAdmission: {
+          baseDirectory: join(root, 'config/opencode'),
+          isCurrent: async () => true,
+        },
         signal: AbortSignal.timeout(20000),
       }
     );

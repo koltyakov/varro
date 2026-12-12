@@ -53,6 +53,28 @@ describe('one-shot generation dispatch', () => {
       expect(request).toHaveBeenCalledTimes(2);
     }
   );
+  it('cancels a cold-model lookup before it can resubmit the prompt', async () => {
+    const controller = new AbortController();
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(specification)
+      .mockRejectedValueOnce(new Error('400 Model unavailable: test/small'))
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        return { data: [{ providerID: 'test', id: 'small' }] };
+      });
+    await expect(
+      tryGenerateOneShot(
+        { apiVersion: 2, request },
+        {
+          ...input(),
+          signal: controller.signal,
+          retryModelAdmission: { baseDirectory: '/base', isCurrent: async () => true },
+        }
+      )
+    ).rejects.toThrow();
+    expect(request.mock.calls.map(([method]) => method)).toEqual(['GET', 'POST', 'GET']);
+  });
   it('rejects malformed output without offering another generation', async () => {
     const request = vi
       .fn()
@@ -99,7 +121,15 @@ describe('one-shot generation dispatch', () => {
       .fn()
       .mockResolvedValueOnce(specification)
       .mockRejectedValueOnce(new Error(message));
-    await expect(tryGenerateOneShot({ apiVersion: 2, request }, input())).rejects.toThrow(message);
+    await expect(
+      tryGenerateOneShot(
+        { apiVersion: 2, request },
+        {
+          ...input(),
+          retryModelAdmission: { baseDirectory: '/base', isCurrent: async () => true },
+        }
+      )
+    ).rejects.toThrow(message);
     expect(request).toHaveBeenCalledTimes(2);
   });
   it.each(['400 Model unavailable: test/small', '404 Model not found: test/small'])(

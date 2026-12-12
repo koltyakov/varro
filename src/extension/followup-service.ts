@@ -13,6 +13,7 @@ import { normalizeWorkspaceIdentity } from '../shared/workspace-path';
 import { asRecord, isNumber } from '../shared/type-utils';
 import { logger } from './logger';
 import { tryGenerateOneShot } from './one-shot-generation';
+import { getOpenCodeConfigDirectory } from './open-code-process';
 import { tracePrompt } from './prompt-trace';
 import type { OpenCodeServer } from './server';
 import { FollowupCache } from './followup-cache';
@@ -338,6 +339,7 @@ export class FollowupService {
     let completed = false;
     try {
       signal.throwIfAborted();
+      const serverUrl = this.server.url;
       logger.info('Follow-ups generation started', {
         model: `${input.model.providerID}/${input.model.modelID}`,
       });
@@ -371,6 +373,14 @@ export class FollowupService {
         directory: input.directory,
         signal,
         maxResponseBytes: 16 * 1024,
+        retryModelAdmission: {
+          baseDirectory: getOpenCodeConfigDirectory(),
+          isCurrent: async () =>
+            (await this.sourceIsCurrent(input, signal)) &&
+            this.server.apiVersion === 2 &&
+            this.server.url === serverUrl &&
+            input.isModelCurrent(),
+        },
       });
       if (!generated) {
         logger.info('Follow-ups skipped', { reason: 'stateless-generation-unavailable' });

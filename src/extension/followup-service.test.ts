@@ -915,6 +915,61 @@ describe('FollowupService', () => {
       actionCount: 0,
     });
   });
+
+  it.each(['ready', 'new answer', 'changed model', 'replaced server', 'rejected again'])(
+    'rechecks a cold base model without admitting stale or duplicate follow-ups: %s',
+    async (outcome) => {
+      vi.useFakeTimers({ fakeNodeBuiltins: true });
+      vi.stubEnv('XDG_CONFIG_HOME', directory);
+      const { server, request, input, setAnswer } = setup();
+      const connection = { ...server, url: 'http://localhost:1234' };
+      const original = request.getMockImplementation()!;
+      const model = { providerID: 'provider', id: 'small' };
+      let checks = 0;
+      let posts = 0;
+      let current = true;
+      request.mockImplementation(async (...args) => {
+        const [, path, , options] = args;
+        if (path === '/api/model?types=chat') {
+          expect(options?.directory).toBe(join(directory, 'opencode'));
+          if (++checks === 1)
+            return {
+              data: [
+                { ...model, enabled: false },
+                { ...model, providerID: 'other' },
+              ],
+            };
+          if (outcome === 'new answer') setAnswer('A different reply.');
+          if (outcome === 'changed model') current = false;
+          if (outcome === 'replaced server') connection.url = 'http://localhost:4321';
+          return { data: [model] };
+        }
+        if (
+          path === '/api/experimental/generate' &&
+          (++posts === 1 || outcome === 'rejected again')
+        )
+          throw new Error('404 Model not found: provider/small');
+        return original(...args);
+      });
+      const turn = {
+        ...input,
+        model: { ...input.model, variant: 'high' },
+        isModelCurrent: () => current,
+      };
+      const pending = new FollowupService(connection).suggest(turn);
+      await waitFor(() => expect(posts).toBe(1));
+      await vi.advanceTimersByTimeAsync(1_000);
+      const expected = outcome === 'ready' ? suggestions : EMPTY_FOLLOWUP_SUGGESTIONS;
+      expect(await pending).toEqual(expected);
+      expect(checks).toBe(2);
+      const attempts = request.mock.calls.filter(([method]) => method === 'POST');
+      expect(attempts).toHaveLength(outcome === 'ready' || outcome === 'rejected again' ? 2 : 1);
+      if (attempts.length === 2) expect(attempts[1]).toEqual(attempts[0]);
+      expect(await new FollowupService(connection).suggest(input)).toEqual(expected);
+      expect(posts).toBe(attempts.length);
+    }
+  );
+
   it('uses the assigned model through stateless generation without creating or mutating sessions', async () => {
     const { server, request, input } = setup();
     const service = new FollowupService(server);

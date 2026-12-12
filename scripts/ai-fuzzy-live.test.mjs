@@ -2572,6 +2572,31 @@ test('requires clean linked assistants and exact response markers for queued del
   assert.deepEqual(summarizeQueuedDelivery(messages, turns).assistantValid, [true, false]);
 });
 
+test('only excludes clean empty child acknowledgements from queued replies', () => {
+  const turns = [{ promptMarker: '[Q]', responseMarker: 'Q-END' }];
+  const info = { role: 'assistant', parentID: 'q', finish: 'stop', time: { completed: 1 } };
+  const notification = {
+    info: { role: 'user', id: 'result' },
+    parts: [{ type: 'text', synthetic: true, subagentResult: { sessionID: 'child' } }],
+  };
+  const acknowledgement = {
+    info: { ...info, id: 'ack' },
+    parts: [{ type: 'reasoning', text: '' }],
+  };
+  const messages = [
+    { info: { role: 'user', id: 'q' }, parts: [{ type: 'text', text: '[Q]' }] },
+    { info: { ...info, id: 'reply' }, parts: [{ type: 'text', text: 'Q-END' }] },
+  ];
+  const check = (...extra) => summarizeQueuedDelivery([...messages, ...extra], turns);
+  assert.deepEqual(check(notification, acknowledgement).assistantIds, ['reply']);
+  assert.deepEqual(check(acknowledgement).assistantValid, [false]);
+  assert.deepEqual(
+    check(notification, { ...acknowledgement, info: { ...info, error: {} } }).assistantValid,
+    [false]
+  );
+  assert.deepEqual(check(notification, messages[1]).assistantValid, [false]);
+});
+
 test('judges the AI-19 permission, queue handoff, steer, and draft lifecycle', () => {
   const passing = {
     editor: {

@@ -4372,6 +4372,34 @@ describe('header status badges', () => {
     ).toBe(true);
   });
 
+  it('counts down recycle bin retention independently of deletion age', async () => {
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1_000;
+    const entry = { ...deletedSessionEntry(now), deletedAt: now, expiresAt: now + day };
+    applyState(storePath('sessions', [session('active', now)]));
+    applyState(storePath('activeSessionId', 'active'));
+    applyState(storePath('recycleBinEntries', [entry]));
+    openSessionPicker();
+    renderChat();
+    click(sectionToggle('Recycle Bin'));
+    await Promise.resolve();
+    flushSolid();
+
+    const label = () =>
+      container?.querySelector('.recycle-bin-item .session-item-meta')?.textContent;
+    expect(label()).toContain('Deleted just now · expires in 1d');
+    vi.advanceTimersByTime(60_000);
+    flushSolid();
+    expect(label()).toContain('Deleted 1m ago · expires in 23h 59m');
+    vi.setSystemTime(now + day - 60_001);
+    vi.advanceTimersByTime(60_000);
+    flushSolid();
+    expect(label()).toContain('expires in <1m');
+    vi.advanceTimersByTime(60_000);
+    flushSolid();
+    expect(label()).toContain('Deleted 1d ago · expired');
+  });
+
   it('expands recycle bin entries that are missing snapshots', async () => {
     const now = Date.now();
     applyState(storePath('sessions', [session('active', now - 1_000)]));

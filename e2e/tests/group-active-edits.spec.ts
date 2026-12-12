@@ -719,7 +719,14 @@ test('shows a multi-file patch as one tool row with its file count', async ({ pa
       ).__varroE2E!;
       for (const event of events) harness.replayServerEvent(event);
       const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-      for (let index = 0; index < 10; index += 1) await frame();
+      // Admission uses wall time, so ten frames can finish before the running row enters the tray.
+      // Complete the patch on the first painted running row, then sample every transition frame.
+      const deadline = performance.now() + 2_000;
+      do {
+        await frame();
+        if (performance.now() > deadline)
+          throw new Error('Running patch was not admitted to the tray');
+      } while (!document.querySelector('.assistant-active-edit-summary'));
       harness.replayServerEvent(completed);
       const sample = () => ({
         header: document.querySelector('.assistant-active-edit-summary')?.textContent ?? '',

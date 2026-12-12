@@ -2768,6 +2768,28 @@ export function multiWebviewScenarioFailures(evidence) {
   return failures;
 }
 
+function isSubagentNotification(entry) {
+  return (
+    entry?.info?.role === 'user' &&
+    entry.parts?.length > 0 &&
+    entry.parts.every((part) => part.type === 'text' && part.synthetic && part.subagentResult)
+  );
+}
+
+// V2 can acknowledge a synthetic child result with an empty reasoning turn linked to
+// the previous real user. Never discard visible output, failed or unfinished turns.
+function isEmptyChildAcknowledgement(entry, index, messages) {
+  return (
+    entry?.info?.role === 'assistant' &&
+    entry.info.finish === 'stop' &&
+    Number.isFinite(entry.info.time?.completed) &&
+    !entry.info.error &&
+    entry.parts?.length > 0 &&
+    entry.parts.every((part) => part.type === 'reasoning' && !part.text) &&
+    isSubagentNotification(messages[index - 1])
+  );
+}
+
 export function summarizeQueuedDelivery(messages, turns) {
   const userEntries = turns.map(({ promptMarker }) =>
     messages.filter(
@@ -2780,7 +2802,10 @@ export function summarizeQueuedDelivery(messages, turns) {
   const assistantEntries = userEntries.map((entries) =>
     entries.length === 1
       ? messages.filter(
-          (entry) => entry?.info?.role === 'assistant' && entry.info.parentID === entries[0].info.id
+          (entry, index) =>
+            entry?.info?.role === 'assistant' &&
+            entry.info.parentID === entries[0].info.id &&
+            !isEmptyChildAcknowledgement(entry, index, messages)
         )
       : []
   );
@@ -4446,7 +4471,10 @@ async function runLive(options) {
         await writeJsonAtomic(manifestPath, manifest);
       }
       const history = await client.messages(tracked.id, 1000);
-      const latest = history.at(-1);
+      const latest = history.findLast(
+        (entry, index) =>
+          !isSubagentNotification(entry) && !isEmptyChildAcknowledgement(entry, index, history)
+      );
       if (latest) {
         await goToLatest(cdp, { sessionId: tracked.id, messageId: latest.info.id });
       }

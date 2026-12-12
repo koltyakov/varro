@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -25,19 +27,43 @@ afterAll(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-describe('cross-process thumbnail service', () => {
-  it('retries reset health connections on the same port instead of starting another service', async () => {
-    const stateDirectory = join(directory, 'reset-account');
+// These listeners must occupy the client's first deterministic port. Windows can exclude
+// entire port ranges, so choose a fresh account identity if that port cannot be bound.
+async function bindFirstPort(server: Server, account: string) {
+  const service = await readFile(servicePath);
+  const worker = await readFile(join(directory, 'thumbnail-worker.js'));
+  for (let attempt = 0; ; attempt++) {
+    const stateDirectory = join(directory, `${account}-${attempt}`);
     const identity = createHash('sha256')
       .update(stateDirectory)
       .update(servicePath)
-      .update(await readFile(servicePath))
-      .update(await readFile(join(directory, 'thumbnail-worker.js')))
+      .update(service)
+      .update(worker)
       .digest();
-    const secret = thumbnailProof(await thumbnailSecret(stateDirectory), identity.toString('hex'));
     const port = 40000 + (identity.readUInt32LE(0) % 20000);
+    try {
+      server.listen(port, '127.0.0.1');
+      await once(server, 'listening');
+      return { stateDirectory, identity, port };
+    } catch (error) {
+      if (
+        attempt >= 15 ||
+        !(error instanceof Error && 'code' in error) ||
+        (error.code !== 'EACCES' && error.code !== 'EADDRINUSE')
+      ) {
+        throw error;
+      }
+    }
+  }
+}
+
+describe('cross-process thumbnail service', () => {
+  it('retries reset health connections on the same port instead of starting another service', async () => {
+    const server = createServer();
+    const { stateDirectory, identity } = await bindFirstPort(server, 'reset-account');
+    const secret = thumbnailProof(await thumbnailSecret(stateDirectory), identity.toString('hex'));
     let probes = 0;
-    const server = createServer((request, response) => {
+    server.on('request', (request, response) => {
       probes++;
       if (probes <= 2) {
         request.socket.destroy();
@@ -54,10 +80,6 @@ describe('cross-process thumbnail service', () => {
       response.setHeader('x-thumbnail-process', String(process.pid));
       response.end(JSON.stringify({ url: null }));
     });
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(port, '127.0.0.1', resolve);
-    });
     const client = new SharedThumbnailClient({ servicePath, stateDirectory, idleMs: 1500 });
     try {
       expect(await client.convert(gif, 'gif', new AbortController().signal)).toBeNull();
@@ -72,20 +94,14 @@ describe('cross-process thumbnail service', () => {
 
   // Cold process and WASM startup need the same CI budget as the other integration cases.
   it('never uploads images to a replacement listener without a valid same-connection proof', async () => {
-    const stateDirectory = join(directory, 'identity-account');
+    const impostor = createServer();
+    const { stateDirectory, port } = await bindFirstPort(impostor, 'identity-account');
+    await new Promise<void>((resolve) => impostor.close(() => resolve()));
     const client = new SharedThumbnailClient({ servicePath, stateDirectory, idleMs: 200 });
     await client.convert(gif, 'gif', new AbortController().signal);
     await sleep(500);
-    const identity = createHash('sha256')
-      .update(stateDirectory)
-      .update(servicePath)
-      .update(await readFile(servicePath))
-      .update(await readFile(join(directory, 'thumbnail-worker.js')))
-      .digest();
-    const port = 40000 + (identity.readUInt32LE(0) % 20000);
     let uploaded = 0;
     let posts = 0;
-    const impostor = createServer();
     impostor.on('checkContinue', (request, response) => {
       posts++;
       request.on('data', (chunk: Buffer) => {
