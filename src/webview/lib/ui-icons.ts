@@ -1,3 +1,4 @@
+import activityIcon from 'iconoir/icons/activity.svg';
 import archiveIcon from 'iconoir/icons/archive.svg';
 import gymIcon from 'iconoir/icons/gym.svg';
 import appNotificationIcon from 'iconoir/icons/app-notification.svg';
@@ -46,6 +47,7 @@ import hourglassIcon from 'iconoir/icons/hourglass.svg';
 import infoCircleIcon from 'iconoir/icons/info-circle.svg';
 import languageIcon from 'iconoir/icons/language.svg';
 import lightBulbIcon from 'iconoir/icons/light-bulb.svg';
+import listIcon from 'iconoir/icons/list.svg';
 import lockIcon from 'iconoir/icons/lock.svg';
 import mediaImageIcon from 'iconoir/icons/media-image.svg';
 import mediaVideoIcon from 'iconoir/icons/media-video.svg';
@@ -97,6 +99,7 @@ import xmarkCircleIcon from 'iconoir/icons/xmark-circle.svg';
 import xmarkCircleSolidIcon from 'iconoir/icons/xmark-circle-solid.svg';
 
 export {
+  activityIcon,
   alignJustifyIcon,
   alignRightIcon,
   gymIcon,
@@ -147,6 +150,7 @@ export {
   hourglassIcon,
   languageIcon,
   lightBulbIcon,
+  listIcon,
   lockIcon,
   mediaImageIcon,
   mediaVideoIcon,

@@ -10,7 +10,16 @@ import {
 } from 'solid-js';
 import { Portal, type JSX } from '@solidjs/web';
 import { ariaBoolean } from '../../lib/aria';
-import { checkIcon, pauseIcon, runningIcon } from '../../lib/ui-icons';
+import {
+  activityIcon,
+  checkIcon,
+  checkSquareIcon,
+  folderIcon,
+  listIcon,
+  pauseIcon,
+  runningIcon,
+  triangleFlagIcon,
+} from '../../lib/ui-icons';
 import { prepareForComposerCollapse } from '../../lib/message-list-layout';
 import { observePopupViewport } from '../../lib/popup-position';
 import { UiIcon } from '../UiIcon';
@@ -43,12 +52,12 @@ const STATUS_ICONS: Record<ComposerBlockStatus, string> = {
   achieved: checkIcon,
 };
 
-const BLOCK_LABELS: Record<ComposerBlockKind, string> = {
-  queue: 'Queue',
-  goal: 'Goal',
-  todos: 'Todos',
-  background: 'Background',
-  files: 'Files',
+const BLOCK_TABS: Record<ComposerBlockKind, { label: string; icon: string }> = {
+  queue: { label: 'Queue', icon: listIcon },
+  goal: { label: 'Goal', icon: triangleFlagIcon },
+  todos: { label: 'Todos', icon: checkSquareIcon },
+  background: { label: 'Background', icon: activityIcon },
+  files: { label: 'Files', icon: folderIcon },
 };
 
 /**
@@ -193,7 +202,7 @@ export function ComposerBlockGroup(props: { blocks: readonly ComposerBlock[] }) 
 
   const tabContent = (kind: ComposerBlockKind) => (
     <TabContent
-      label={BLOCK_LABELS[kind]}
+      kind={kind}
       counter={blockFor(kind)?.countLabel?.() ?? String(blockFor(kind)?.count() ?? '')}
       status={blockFor(kind)?.status?.() ?? null}
     />
@@ -212,7 +221,7 @@ export function ComposerBlockGroup(props: { blocks: readonly ComposerBlock[] }) 
           ref={(element) => {
             menuRowRef = element;
           }}
-          class="composer-block-menu"
+          class={`composer-block-menu${present().length >= 5 ? ' is-compact' : ''}`}
         >
           <div
             class="composer-block-tabs"
@@ -349,7 +358,7 @@ function isComposerBlockKind(value: string | undefined): value is ComposerBlockK
 }
 
 function TabContent(props: {
-  label: string;
+  kind: ComposerBlockKind;
   counter: string | null;
   status: ComposerBlockStatus | null;
 }) {
@@ -358,7 +367,8 @@ function TabContent(props: {
   const text = () => (props.status ? null : props.counter);
   return (
     <>
-      <span class="composer-block-tab-label">{props.label}</span>
+      <UiIcon source={BLOCK_TABS[props.kind].icon} width={15} height={15} />
+      <span class="composer-block-tab-label">{BLOCK_TABS[props.kind].label}</span>
       <Show
         when={icon()}
         fallback={

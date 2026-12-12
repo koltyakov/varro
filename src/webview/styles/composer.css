@@ -2268,25 +2268,21 @@
   min-width: 0;
 }
 
-/* A plain centered menu on one line, separate from the block card below it. Tabs that do not
-   fit move into the "…" dropdown. */
+/* Keep the same spacing in the visible row, the measuring copy and the overflow trigger. */
 .composer-block-menu {
   position: relative;
   display: flex;
-  justify-content: center;
   align-items: center;
-  gap: 14px;
+  gap: 4px;
   min-width: 0;
-  padding: 0 8px;
   overflow: hidden;
 }
 
 .composer-block-tabs {
   display: flex;
   flex-wrap: nowrap;
-  justify-content: center;
   align-items: center;
-  gap: 14px;
+  gap: inherit;
   min-width: 0;
 }
 
@@ -2310,33 +2306,42 @@
 
 .composer-block-overflow-menu > .composer-block-overflow-item {
   display: flex;
-  align-items: baseline;
-  gap: 4px;
+  align-items: center;
+  gap: 6px;
 }
 
 .composer-block-tab {
   display: inline-flex;
   flex-shrink: 0;
-  align-items: baseline;
-  gap: 4px;
-  padding: 1px 2px;
-  border: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
   border-radius: var(--radius-control);
   background: none;
-  color: var(--color-vscode-muted);
+  color: var(--color-vscode-fg-soft);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 500;
   line-height: 16px;
   white-space: nowrap;
   cursor: pointer;
 }
 
+.composer-block-menu.is-compact .composer-block-tab {
+  gap: 4px;
+  padding-inline: 4px;
+}
+
 .composer-block-tab:hover {
-  color: var(--color-vscode-fg-soft);
+  background: var(--color-vscode-hover);
+  color: var(--color-vscode-fg);
 }
 
 .composer-block-tab[aria-selected='true'] {
-  color: var(--color-vscode-fg);
+  border-color: color-mix(in srgb, var(--color-vscode-link) 35%, transparent);
+  background: color-mix(in srgb, var(--color-vscode-accent) 20%, transparent);
+  color: color-mix(in srgb, var(--color-vscode-link) 35%, var(--color-vscode-fg));
 }
 
 .composer-block-tab:focus {
@@ -2345,21 +2350,22 @@
 
 /* Keyboard focus only; pointer use shows no ring. */
 .composer-block-tab:focus-visible {
-  outline: 1px solid var(--color-vscode-focus-border);
-  outline-offset: 1px;
+  outline: 1px solid var(--color-vscode-accent);
+  outline-offset: -1px;
 }
 
 .composer-block-tab-count {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  color: var(--color-vscode-muted);
-  opacity: 0.7;
+  opacity: 0.8;
+}
+
+.composer-block-tab[aria-selected='true'] .composer-block-tab-count {
+  opacity: 1;
 }
 
 .composer-block-tab-status {
-  align-self: center;
   flex-shrink: 0;
-  color: var(--color-vscode-muted);
   opacity: 0.7;
 }
 

@@ -7,9 +7,7 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 460, height: 720 });
 });
 
-test('groups visible composer blocks behind a centered tab menu with dimmed counters', async ({
-  page,
-}) => {
+test('left-aligns icon tabs and highlights the selected composer block', async ({ page }) => {
   await openComposerBlocks(page, {
     queue: 2,
     goal: 'active',
@@ -25,20 +23,14 @@ test('groups visible composer blocks behind a centered tab menu with dimmed coun
     'Background 1',
     'Files 4',
   ]);
-  await expect(tabs.locator('.composer-block-tab-count').first()).toHaveCSS('opacity', '0.7');
-
-  // The menu is a plain centered row of text tabs, separate from the block card below it.
+  await expect(tabs.locator('[role="tab"] > .ui-icon[aria-hidden="true"]')).toHaveCount(5);
   const selectedTab = tabs.getByRole('tab', { name: /Queue/ });
-  await expect(selectedTab).toHaveCSS('border-top-width', '0px');
-  await expect(selectedTab).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-  await expect(tabs).toHaveCSS('border-bottom-width', '0px');
+  const todosTab = tabs.getByRole('tab', { name: /Todos/ });
+  await expect(selectedTab).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(todosTab).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   const listBox = (await tabs.boundingBox())!;
-  const firstBox = (await tabs.getByRole('tab').first().boundingBox())!;
-  const lastBox = (await tabs.getByRole('tab').last().boundingBox())!;
-  const leftSpace = firstBox.x - listBox.x;
-  const rightSpace = listBox.x + listBox.width - lastBox.x - lastBox.width;
-  expect(Math.abs(leftSpace - rightSpace)).toBeLessThanOrEqual(1);
   const cardBox = (await page.locator('.chat-queue-container').first().boundingBox())!;
+  expect((await selectedTab.boundingBox())!.x).toBeCloseTo(cardBox.x, 0);
   expect(cardBox.y).toBeGreaterThan(listBox.y + listBox.height);
 
   // The first tab is selected and only its block is shown.
@@ -48,8 +40,8 @@ test('groups visible composer blocks behind a centered tab menu with dimmed coun
   await expect(page.getByRole('group', { name: 'Session goal' })).toBeHidden();
   await expect(page.locator('.todo-block:not(.changed-files-block)')).toBeHidden();
 
-  const todosTab = tabs.getByRole('tab', { name: /Todos/ });
   await todosTab.click();
+  await expect(selectedTab).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(page.locator(TODO_ITEMS)).toHaveCount(5);
   await expect(panel.getByRole('list', { name: 'Queued messages' })).toBeHidden();
   // The block keeps its own header and collapses from it exactly as without tabs.
