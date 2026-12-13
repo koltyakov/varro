@@ -1738,6 +1738,8 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
 }
 
 .assistant-file-edit-stack {
+  /* Row rounding must not invalidate every file and diff line in the stack. */
+  --interactive-item-block-correction: 0px;
   display: flex;
   flex-direction: column;
   gap: var(--assistant-bordered-block-gap, 9px);

@@ -6373,18 +6373,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   function holdScrollFloor() {
     if (!trackRef) return;
     heldScrollFloor = trackRef.getBoundingClientRect().height;
-    appendBottomReserveTarget = 0;
     // At an interior position Chromium can discard the first native thumb move
     // if pointerdown forces layout, even when the range stays exactly the same.
-    // Record the height now, but only constrain it when scrolling or a content
-    // change can actually affect the track. A reserve transfer needs it now.
+    // Leave existing spacers in place until the floor takes over their height.
     if (
       nativeScrollbarActive &&
       containerRef &&
       containerRef.scrollTop > 0 &&
-      getDistanceFromBottom(containerRef) > 0 &&
-      !untrack(appendBottomReserve) &&
-      !untrack(activityExitBottomReserve)
+      getDistanceFromBottom(containerRef) > 0
     ) {
       pendingScrollFloor = new MutationObserver(applyPendingScrollFloor);
       pendingScrollFloor.observe(trackRef, {
@@ -6395,17 +6391,21 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       });
       return;
     }
+    applyScrollFloor();
+  }
+
+  function applyScrollFloor() {
+    pendingScrollFloor?.disconnect();
+    pendingScrollFloor = null;
     setHeldTrackHeight(heldScrollFloor);
     // The floor covers any reserve the hold started with.
+    appendBottomReserveTarget = 0;
     if (untrack(appendBottomReserve) > 0.5) setAppendBottomReserve(0);
     if (untrack(activityExitBottomReserve) > 0.5) setActivityExitBottomReserve(0);
   }
 
   function applyPendingScrollFloor() {
-    if (!pendingScrollFloor) return;
-    pendingScrollFloor.disconnect();
-    pendingScrollFloor = null;
-    setHeldTrackHeight(heldScrollFloor);
+    if (pendingScrollFloor) applyScrollFloor();
   }
 
   function heldTrackContentHeight() {
@@ -6435,8 +6435,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   function releaseScrollFloor() {
-    pendingScrollFloor?.disconnect();
-    pendingScrollFloor = null;
+    if (pendingScrollFloor) {
+      // A stationary click never transferred the reserve or constrained the track.
+      pendingScrollFloor.disconnect();
+      pendingScrollFloor = null;
+      heldScrollFloor = 0;
+      return;
+    }
     if (!trackRef || heldScrollFloor <= 0) return;
     // Keep the released position reachable: hand the floor's blank space to the bottom reserve,
     // which release cleanup trims to the part that still intersects the viewport.
@@ -12650,6 +12655,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         tabindex={0}
         aria-live="polite"
         aria-label="Chat messages"
+        data-diff-overlay={hasExpandedDiffOverlay() ? 'true' : undefined}
         data-repaint-virtual-scroll={shouldVirtualize() ? virtualScrollRepaint : undefined}
         data-first-loaded-message-id={messages()[0]?.info.id}
         onClick={() => {

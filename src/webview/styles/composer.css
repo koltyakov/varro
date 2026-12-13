@@ -1050,6 +1050,9 @@
 
 .toolbar-turn-timer-icon {
   color: color-mix(in srgb, var(--color-vscode-fg-soft) 34%, transparent);
+  /* Rasterize this SVG mask separately. On a cold Windows GPU cache, painting it
+     into the composer stalled the first streaming frames for about 100 ms. */
+  will-change: transform;
 }
 
 .toolbar-turn-timer-icon.is-stale {

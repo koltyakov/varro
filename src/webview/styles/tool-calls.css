@@ -773,7 +773,8 @@
   -webkit-backdrop-filter: blur(40px) brightness(0.3);
 }
 
-.interactive-list-shell:has(.diff-view-overlay) > .interactive-list {
+/* A :has() on the shell makes Chromium restyle transcript descendants on row mounts. */
+.interactive-list[data-diff-overlay] {
   filter: blur(40px);
   opacity: 0.1;
 }

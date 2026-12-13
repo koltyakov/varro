@@ -2610,6 +2610,7 @@ test.describe('diff preview anchoring', () => {
     expect(headerGap.width).toBeGreaterThan(20);
     await page.mouse.click(headerGap.x, headerGap.y);
     await expect(overlay).toHaveCount(0);
+    await expect(page.locator('.interactive-list')).toHaveCSS('filter', 'none');
 
     await page
       .locator(`[data-msg-id="${messageId}"] .diff-view-toggle`)
@@ -2617,6 +2618,7 @@ test.describe('diff preview anchoring', () => {
     await expect(overlay).toBeVisible();
     await overlay.click({ position: { x: 2, y: 2 } });
     await expect(overlay).toHaveCount(0);
+    await expect(page.locator('.interactive-list')).toHaveCSS('opacity', '1');
   });
 
   test('keeps visible content anchored while diff previews resize asynchronously', async ({

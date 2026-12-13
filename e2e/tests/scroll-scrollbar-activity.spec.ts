@@ -221,6 +221,48 @@ test('a single thumb move just off the bottom takes effect without a second move
   }
 });
 
+test('the first thumb move works while a dismissed survey still reserves space', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 420, height: 740 });
+  await page.goto('/e2e/harness/index.html?scenario=linked-tool-question&history=1');
+  const list = page.locator('.interactive-list');
+  const prompt = list.locator('.question-prompt');
+  await expect(prompt).toBeInViewport();
+  await waitForAnimationFrames(page, 32);
+  await prompt.getByRole('button', { name: 'Skip' }).click();
+  await expect(prompt).toHaveCount(0);
+  const reserve = list.locator('.append-scroll-bottom-reserve');
+  await expect(reserve).toBeVisible();
+  await list.hover({ position: { x: 4, y: 100 } });
+  await page.mouse.wheel(0, -21);
+  await expect.poll(() => getListDistanceFromBottom(page)).toBe(21);
+  await waitForAnimationFrames(page, 10);
+  const thumb = await getThumb(list);
+  await page.mouse.move(thumb.x, thumb.y);
+  await waitForAnimationFrames(page, 3);
+  // A stationary grab must leave the full range available for an immediate re-grab.
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(reserve).toBeVisible();
+  expect(await getThumb(list)).toEqual(thumb);
+  await page.mouse.down();
+  try {
+    await page.mouse.move(thumb.x, thumb.y - 12);
+    await waitForAnimationFrames(page, 10);
+    const held = await getThumb(list);
+    expect(held.scrollHeight).toBe(thumb.scrollHeight);
+    expect(Math.abs(held.y - (thumb.y - 12))).toBeLessThanOrEqual(2);
+    await expect(reserve).toHaveCount(0);
+  } finally {
+    await page.mouse.up();
+  }
+  await waitForAnimationFrames(page, 10);
+  const released = await getThumb(list);
+  expect(released.scrollHeight).toBe(thumb.scrollHeight);
+  expect(Math.abs(released.y - (thumb.y - 12))).toBeLessThanOrEqual(2);
+});
+
 test('a slow upward thumb drag never reverses a paragraph as cold rows mount', async ({ page }) => {
   await page.setViewportSize({ width: 486, height: 794 });
   await page.goto(
