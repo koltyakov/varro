@@ -4778,11 +4778,12 @@ describe('OpenCodeProcess server ownership leases', () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     const directory = await temporaryDirectory('varro-server-lease-test-');
     const leasePath = join(directory, 'lease.json');
+    const pid = MOCK_WINDOWS_PID;
     await writeFile(
       leasePath,
       JSON.stringify({
         version: 1,
-        pid: 777,
+        pid,
         port: 4096,
         executable: 'C:\\OpenCode\\opencode.exe',
         birthIdentity: 'win32:123456',
@@ -4793,11 +4794,15 @@ describe('OpenCodeProcess server ownership leases', () => {
       }),
       'utf-8'
     );
-    let listening = true;
+    let running = true;
+    const kill = vi.spyOn(process, 'kill').mockImplementation((target) => {
+      if (target === pid && !running) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      return true;
+    });
     answerCommands((command, args) => {
       if (command === 'netstat.exe')
-        return listening ? 'TCP 127.0.0.1:4096 0.0.0.0:0 LISTENING 777\n' : undefined;
-      if (command === 'taskkill.exe') listening = false;
+        return running ? `TCP 127.0.0.1:4096 0.0.0.0:0 LISTENING ${pid}\n` : undefined;
+      if (command === 'taskkill.exe') running = false;
       return windowsCimIdentity(command, args);
     });
     const manager = new OpenCodeProcess(4096, true, 'opencode', false, leasePath);
@@ -4807,9 +4812,11 @@ describe('OpenCodeProcess server ownership leases', () => {
 
     expect(spawnMock).toHaveBeenCalledWith(
       'taskkill.exe',
-      ['/PID', '777', '/T', '/F'],
+      ['/PID', String(pid), '/T', '/F'],
       expect.anything()
     );
+    expect(kill).toHaveBeenCalledWith(pid, 0);
+    expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
     await expect(stat(leasePath)).rejects.toThrow();
   });
 
