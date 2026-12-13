@@ -177,6 +177,42 @@ test('retained text verdict needs post-prepend comparisons; earlier mismatches s
     [['8', true, true]]
   );
 });
+test('a narrow fragment cannot seed a text mask but still fails after prepend', async () => {
+  const { width, height, good } = paragraphFrames();
+  const fragment = structuredClone(good);
+  for (let y = 120; y < 130; y++) {
+    fragment.data.fill(20, (y * width + 20) * 3, (y * width + 100) * 3);
+  }
+  const rect = { x: 20, y: 120, width: 100, height: 10 };
+  assert.ok(brightPixels(fragment, rect).length > 35);
+  const samples = [0, 100, 200, 300, 400, 500].map((epoch) => ({
+    epoch,
+    label: 'first-top',
+    top: 190,
+    viewport: { x: 0, y: 0, width, height },
+    stickyOccluders: [],
+    markers: [{ node: 1, row: 'row', text: 'visible paragraph', rect, styles: [] }],
+  }));
+  const frames = samples.slice(1).map(({ epoch }) => ({
+    file: String(epoch),
+    metadata: { timestamp: (epoch - 50) / 1000, deviceWidth: width, deviceHeight: height },
+  }));
+  const { retained } = await analyzeNativePaint(
+    frames,
+    samples,
+    { x: 0, y: 0 },
+    async (file) => (file === '100' || file === '400' ? fragment : good),
+    200,
+    { decode: async (value) => value, firstMoveEpoch: 200 }
+  );
+  assert.equal(retained.references[0][1].file, '200');
+  assert.equal(retained.prependChecks, 3);
+  assert.deepEqual(
+    retained.failures.map((failure) => failure.file),
+    ['400']
+  );
+});
+
 test('several retained markers in one compositor frame do not establish continuity', async () => {
   const width = 600;
   const height = 700;

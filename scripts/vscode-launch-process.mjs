@@ -282,14 +282,16 @@ export function getVscodeSidebarGeometry(documentValue, viewportWidth) {
   }
 
   const frame = candidates[0].getBoundingClientRect();
+  const y = frame.y + frame.height / 2;
   const sash = [...documentValue.querySelectorAll('.monaco-sash.vertical:not(.disabled)')]
-    .map((element) => element.getBoundingClientRect())
-    .filter((rect) => Math.abs(rect.x - frame.x) < 12 || Math.abs(rect.x - frame.right) < 12)
-    .toSorted(
-      (left, right) =>
-        Math.min(Math.abs(left.x - frame.x), Math.abs(left.x - frame.right)) -
-        Math.min(Math.abs(right.x - frame.x), Math.abs(right.x - frame.right))
-    )[0];
+    .map((element) => {
+      const rect = element.getBoundingClientRect();
+      const x = rect.x + rect.width / 2;
+      return { element, x, distance: Math.min(Math.abs(x - frame.x), Math.abs(x - frame.right)) };
+    })
+    .filter(({ distance }) => distance < 12)
+    .toSorted((left, right) => left.distance - right.distance)
+    .find(({ element, x }) => element.contains(documentValue.elementFromPoint(x, y)));
   if (!sash) return { error: 'could not find a vertical sash beside the Varro sidebar iframe' };
   return {
     frame: [frame.x, frame.y, frame.width, frame.height],

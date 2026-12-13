@@ -33,6 +33,8 @@ const execFileAsync = promisify(execFile);
 const DEFAULT_MODEL = 'openai/gpt-6-luna-fast';
 const DEFAULT_MAX_PROMPTS = 3;
 const DEFAULT_GATE_TIMEOUT_MS = 90_000;
+// Running tool labels share the summary class but have no disclosure to activate.
+const ACTIVITY_DISCLOSURE = '.assistant-activity-summary[data-activity-summary-group-key]';
 export const DEFAULT_AI18_FIXTURE_EDIT_PATH = 'packages/util/src/bom.ts';
 
 export function modelDisplayName(value) {
@@ -862,7 +864,7 @@ export class CdpController {
           hasRange: ['auto', 'scroll'].includes(nestedStyle?.overflowY ?? '') && nested.scrollHeight > nested.clientHeight + 1,
         } : null,
         fileEdit: queryAll('.file-change-card, .file-change-inline-diffs, .diff-view-file').length > 0,
-        disclosure: queryAll('.assistant-activity-summary').length > 0,
+        disclosure: queryAll('${ACTIVITY_DISCLOSURE}').length > 0,
         diffControl: queryAll('[aria-label^="Expand changes in"], [aria-label^="Collapse changes in"]').length > 0,
         jumpToLatest: !!document.querySelector('[aria-label="Scroll to latest message"]'),
       };
@@ -1427,7 +1429,7 @@ export class CdpController {
           explored: editRows.filter((row) => !row.closest('.assistant-active-activity-tray')).length,
         },
         activeTray: scoped('.assistant-active-activity-tray').length > 0,
-        explored: scoped('.assistant-activity-summary').map((element) => {
+        explored: scoped('${ACTIVITY_DISCLOSURE}').map((element) => {
           const text = (element.textContent ?? '').replace(/\\s+/g, ' ').trim();
           const edits = /([0-9]+) edits?/.exec(text);
           return {
@@ -1512,7 +1514,7 @@ export class CdpController {
             top: element.getBoundingClientRect().top - transcript.getBoundingClientRect().top,
           })),
         } : null,
-        disclosures: scoped('.assistant-activity-summary').map((element) => ({
+        disclosures: scoped('${ACTIVITY_DISCLOSURE}').map((element) => ({
           ...identity(element),
           key: element.getAttribute('data-activity-summary-group-key'),
           expanded: element.getAttribute('aria-expanded') === 'true',
@@ -1557,11 +1559,13 @@ export class CdpController {
         travel,
         x: rect.right - Math.max(3, (list.offsetWidth - list.clientWidth) / 2),
         start: rect.top + list.scrollTop / (list.scrollHeight - list.clientHeight) * travel + thumb / 2,
-         end: ${JSON.stringify(fraction)} === 0
-           ? Math.max(1, rect.top - 40)
-           : ${JSON.stringify(fraction)} === 1
-             ? Math.min(innerHeight - 1, rect.bottom + 40)
-             : rect.top + ${JSON.stringify(fraction)} * travel + thumb / 2,
+        // The composer can shrink while the thumb is held. Aim past the track
+        // at the webview edge so the old track height cannot cap the drag.
+        end: ${JSON.stringify(fraction)} === 0
+          ? 1
+          : ${JSON.stringify(fraction)} === 1
+            ? innerHeight - 1
+            : rect.top + ${JSON.stringify(fraction)} * travel + thumb / 2,
       };
     })()`);
       if (!geometry) return { dispatched: attempts.length > 0, held: false, attempts };
@@ -1937,7 +1941,7 @@ export async function waitForLiveGate({
       // Compact tool output may be shorter than the viewport. Scrolling upward
       // moves the new prompt back into view and can expose the previous turn's
       // sticky instead. Expand this turn's output, then navigate toward its end.
-      const expanded = await cdp.click('.assistant-activity-summary[aria-expanded="false"]', {
+      const expanded = await cdp.click(`${ACTIVITY_DISCLOSURE}[aria-expanded="false"]`, {
         messageIds: snapshot.turnMessageIds,
       });
       const navigated = await cdp.key('.interactive-list', 'End');
@@ -4226,7 +4230,7 @@ export async function executeActivityScenario({
     if (!sample.busy || !sample.tools.some((tool) => tool.status === 'running'))
       throw new Error('No running tool remained for return to bottom');
     const returnAction = {
-      step: 3,
+      step: evidence.actions.length + 1,
       action: 'return while tool active',
       inputs: [],
       dispatched: false,

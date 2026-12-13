@@ -10,6 +10,30 @@ import {
 // Headless Chromium otherwise hides the native scrollbar and makes thumb input inert.
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
 
+// Check the computed paint rule here. The native compositor runs check the actual frames.
+for (const [userAgent, idle, held] of [
+  ['X11; Linux x86_64', 'scroll', 'local, scroll'],
+  ['Macintosh; Intel Mac OS X 10_15_7', 'local, scroll', 'local, scroll'],
+  ['Windows NT 10.0; Win64; x64', 'scroll', 'scroll'],
+] as const) {
+  test.describe(`native scrolling on ${userAgent}`, () => {
+    test.use({ userAgent });
+
+    test('applies the repaint policy only to virtualized history', async ({ page }) => {
+      const list = page.locator('.interactive-list');
+      await page.goto('/e2e/harness/index.html?scenario=message-rendering');
+      await expect(list).toHaveCSS('background-attachment', 'scroll');
+      await openColdHistory(page);
+      try {
+        await expect(list).toHaveCSS('background-attachment', held);
+      } finally {
+        await page.mouse.up();
+      }
+      await expect(list).toHaveCSS('background-attachment', idle);
+    });
+  });
+}
+
 type ColdPrependWork = {
   initial: string[];
   visibleIds: string[];

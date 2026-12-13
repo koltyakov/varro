@@ -1644,7 +1644,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
       }
 
       const applyPart = () => {
-        if (!isSessionInActiveTree(rawPart.sessionID)) return;
+        if (disposed || !isSessionInActiveTree(rawPart.sessionID)) return;
         recordSessionMessageSnapshotMutation(rawPart.sessionID);
         const part = applyToolExecutionTime(rawPart);
         const staleCompletedMessage = ignoreStaleProgressForCompletedMessage(

@@ -42,6 +42,9 @@ contain private text; do not commit these artifacts.
   sticky top chrome, and composer. Both solid bright and solid dark frames count as blank.
   Every blank frame stays in the result.
 - **Retained text:** learn a glyph mask only from a painted paragraph before prepend.
+  The initial mask must have ink in both outer quarters of the text range. A fragment
+  from a preceding scroll position can exceed the pixel-count minimum on its own.
+  This rule applies only when learning a mask. A later fragment is still compared.
   Compare the same message and exact paragraph text at fully visible bounds that are stable
   within each layout's DOM samples. The glyph search allows at most 2 CSS px of displacement
   around the matched bounds. Correct DOM text does not clear missing painted glyphs.
@@ -74,7 +77,10 @@ contain private text; do not commit these artifacts.
   Its result never replaces the original paint results.
 
 The generated driver pauses above the history trigger to acquire a native painted text
-reference. If prepend did not occur in the first grab, its separately labelled re-grab
+reference. In the short fixture, if the native thumb lands more than 300 px from the
+top, the driver makes one correction toward 200 px while still holding the thumb.
+`referenceArm` and `correctedReferenceArm` record both positions.
+If prepend did not occur in the first grab, its separately labelled re-grab
 can arm that reference with a native wheel movement before the grab. These generated-only
 preconditions do not alter retained-capture input cadence or erase earlier cold failures.
 
@@ -136,9 +142,12 @@ deltas beyond the 1,440 px overscan also land outside the mounted range. Four pa
 runs on November 30 found 28 missing-tile reports at steps 7 through 10 both with
 and without `will-change: scroll-position`. The hint stays in the diagnostic only.
 
-Virtualized transcripts on macOS now mix local and scroll background attachments to
-make Chromium repaint with native scroll updates. When evaluating removal, compare
-the full drag, short prepend and wheel traces with the same generated inputs. Check
+Virtualized transcripts on macOS mix local and scroll background attachments to
+make Chromium repaint with native scroll updates. Linux uses the same rule only during
+pointer ownership. The first long drag on Ubuntu could present a blank transcript on
+alternating frames even without reported missing tiles. Leaving the rule active during
+streaming stalled programmatic bottom follow. Compare both continuous playback and
+the full drag, short prepend and wheel traces with the same inputs. Check
 the actual scroll deltas, missing tiles and pictures in both diff settings. The static
 HTML diagnostic is a separate browser control and does not use Varro's styles.
 

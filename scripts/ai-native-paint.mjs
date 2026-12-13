@@ -168,6 +168,7 @@ async function drag(name) {
     const l=document.querySelector('.interactive-list'),r=l.getBoundingClientRect();
     const thumb=Math.max(20,r.height*l.clientHeight/l.scrollHeight);
     return {x:r.right-Math.max(3,(l.offsetWidth-l.clientWidth)/2),
+      pixelsPerOffset:(r.height-thumb)/(l.scrollHeight-l.clientHeight),
       start:r.top+l.scrollTop/(l.scrollHeight-l.clientHeight)*(r.height-thumb)+thumb/2,
       reference:r.top+thumb/2+200/(l.scrollHeight-l.clientHeight)*(r.height-thumb),
       end:Math.max(1,r.top-40)};
@@ -201,6 +202,22 @@ async function drag(name) {
         // cold failures remain untouched. Retained recordings keep their real input cadence.
         await sleep(500);
         action.referenceArm = await snapshot();
+        // Native minimum thumb sizes differ. An offset near 380 px instead of
+        // 200 can leave no exposed paragraph shared with the short prepend.
+        // Correct once, still held, without touching the cold traversal or oracle.
+        const arm = action.referenceArm;
+        if (options.fixture === 'retained' && arm.held && arm.banner && arm.top > 300) {
+          const y = geo.reference - (arm.top - 200) * geo.pixelsPerOffset;
+          await cdp.call('Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: geo.x,
+            y,
+            button: 'left',
+            buttons: 1,
+          });
+          await sleep(500);
+          action.correctedReferenceArm = { y, ...(await snapshot()) };
+        }
       }
       await sleep(20);
     }

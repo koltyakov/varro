@@ -39,6 +39,15 @@ function sameCropSize(left, right) {
   return left.width === right.width && left.height === right.height;
 }
 
+// The crop is the text range, not the whole row. A compositor frame can lag
+// behind a held thumb move and show only a fragment from a different row.
+function isPaintedReference(points, crop) {
+  if (points.length < 35 || points.length >= crop.width * crop.height * 0.6) return false;
+  return (
+    points.some(([x]) => x < crop.width / 4) && points.some(([x]) => x >= (3 * crop.width) / 4)
+  );
+}
+
 function uniqueMarker(sample, marker) {
   const matches = sample.markers.filter(
     (item) => item.row === marker.row && item.text === marker.text
@@ -260,7 +269,7 @@ export async function analyzeNativePaint(
       // A reference must actually be painted before the older page is applied.
       if (!reference && epoch < referenceDeadline) {
         const pixels = brightPixels(image, crop);
-        if (pixels.length >= 35 && pixels.length < crop.width * crop.height * 0.6) {
+        if (isPaintedReference(pixels, crop)) {
           references.set(key, {
             node: marker.node,
             text: marker.text,

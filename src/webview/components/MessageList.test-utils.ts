@@ -240,10 +240,10 @@ export async function measureTranscriptRows(
  */
 export async function measureTranscriptRowsUntilLastMounted(
   list: HTMLElement,
-  animationFrames: ReturnType<typeof installQueuedAnimationFrameMocks>
+  animationFrames: ReturnType<typeof installQueuedAnimationFrameMocks>,
+  step = Math.max(100, list.clientHeight)
 ) {
   list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -1 }));
-  const step = Math.max(100, list.clientHeight);
   const extent = Math.max(list.scrollHeight, state.messages.length * 160);
   const lastMessageId = untrack(() => state.messages.at(-1)?.info.id);
   const lastRowMounted = () =>

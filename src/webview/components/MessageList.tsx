@@ -476,6 +476,11 @@ function composerBlockRowGap(element: HTMLElement) {
 
 export function MessageList(props: { quotaResetSection?: QuotaResetSection | null } = {}) {
   const isMac = /Macintosh|Mac OS X/.test(navigator.userAgent);
+  const virtualScrollRepaint = isMac
+    ? 'always'
+    : /Linux/.test(navigator.userAgent)
+      ? 'pointer'
+      : undefined;
   const pasteModifier = isMac ? 'Cmd' : 'Ctrl';
   const [hintsDismissed, setHintsDismissed] = createSignal(
     readStored<unknown>(STORAGE_KEYS.starterHintsDismissed) === true
@@ -12389,7 +12394,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         tabindex={0}
         aria-live="polite"
         aria-label="Chat messages"
-        data-mac-virtual-scroll={isMac && shouldVirtualize() ? '' : undefined}
+        data-repaint-virtual-scroll={shouldVirtualize() ? virtualScrollRepaint : undefined}
         data-first-loaded-message-id={messages()[0]?.info.id}
         onClick={() => {
           if (!state.messagesLoading && shouldShowStarterLogo()) requestComposerFocus();

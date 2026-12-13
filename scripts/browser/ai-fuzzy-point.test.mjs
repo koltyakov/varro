@@ -91,24 +91,31 @@ test('native End returns a slightly detached transcript to bottom without a jump
     if (method === 'Input.dispatchKeyEvent') keys.push(params);
     return session.send(method, params);
   };
-  const atBottom = () =>
-    page.waitForFunction(() => {
-      const list = document.querySelector('.interactive-list');
-      return list.scrollHeight - list.clientHeight - list.scrollTop <= 2;
+  // A near-bottom sample can still be inside Chromium's smooth scroll. Wait for
+  // the native gesture to finish before sending a key in the opposite direction.
+  const scroll = async (input) => {
+    const list = page.locator('.interactive-list');
+    await list.evaluate((element) => {
+      element.removeAttribute('data-settled');
+      element.addEventListener('scrollend', () => element.setAttribute('data-settled', ''), {
+        once: true,
+      });
     });
-  assert.equal(await controller.key('.interactive-list', 'End'), true);
-  await atBottom();
-  assert.equal(await controller.wheel('.interactive-list', -96, 'right'), true);
-  await page.waitForFunction(() => {
-    const list = document.querySelector('.interactive-list');
-    const distance = list.scrollHeight - list.clientHeight - list.scrollTop;
-    return distance > 2 && distance < 240;
-  });
+    assert.equal(await input(), true);
+    await page.locator('.interactive-list[data-settled]').waitFor();
+    return list.evaluate((element) => ({
+      top: element.scrollTop,
+      distance: element.scrollHeight - element.clientHeight - element.scrollTop,
+    }));
+  };
+  const key = (name) => scroll(() => controller.key('.interactive-list', name));
+  assert.ok((await key('End')).distance <= 2);
+  const { distance } = await scroll(() => controller.wheel('.interactive-list', -96, 'right'));
+  assert.ok(distance > 2 && distance < 240);
   assert.equal(await page.locator('[aria-label="Scroll to latest message"]').count(), 0);
-  assert.equal(await controller.key('.interactive-list', 'End'), true);
-  await atBottom();
+  assert.ok((await key('End')).distance <= 2);
   assert.deepEqual(
-    keys.map(({ type, key }) => ({ type, key })),
+    keys.map((event) => ({ type: event.type, key: event.key })),
     [
       { type: 'keyDown', key: 'End' },
       { type: 'keyUp', key: 'End' },
@@ -116,16 +123,11 @@ test('native End returns a slightly detached transcript to bottom without a jump
       { type: 'keyUp', key: 'End' },
     ]
   );
-  assert.equal(await controller.key('.interactive-list', 'Home'), true);
-  await page.waitForFunction(() => document.querySelector('.interactive-list').scrollTop === 0);
-  assert.equal(await controller.key('.interactive-list', 'PageDown'), true);
-  await page.waitForFunction(() => document.querySelector('.interactive-list').scrollTop > 100);
-  assert.equal(await controller.key('.interactive-list', 'PageUp'), true);
-  await page.waitForFunction(() => document.querySelector('.interactive-list').scrollTop === 0);
-  assert.equal(await controller.key('.interactive-list', 'ArrowDown'), true);
-  await page.waitForFunction(() => document.querySelector('.interactive-list').scrollTop > 0);
-  assert.equal(await controller.key('.interactive-list', 'ArrowUp'), true);
-  await page.waitForFunction(() => document.querySelector('.interactive-list').scrollTop === 0);
+  assert.equal((await key('Home')).top, 0);
+  assert.ok((await key('PageDown')).top > 100);
+  assert.equal((await key('PageUp')).top, 0);
+  assert.ok((await key('ArrowDown')).top > 0);
+  assert.equal((await key('ArrowUp')).top, 0);
 });
 
 for (const nested of [false, true]) {
@@ -312,6 +314,7 @@ test('expands a painted disclosure instead of a hidden retained summary in the s
   await page.evaluate(() => {
     document.querySelector('.content').innerHTML = `
       <div data-msg-id="current">
+        <div class="assistant-activity-summary">Running tool, no disclosure</div>
         <button class="assistant-activity-summary" style="display:none" data-activity-summary-group-key="retained" aria-expanded="false">Retained</button>
         <button class="assistant-activity-summary" data-activity-summary-group-key="painted" aria-expanded="false" onclick="this.setAttribute('aria-expanded','true')">Explored</button>
       </div>`;

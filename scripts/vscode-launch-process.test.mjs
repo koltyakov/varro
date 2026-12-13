@@ -222,6 +222,9 @@ function fakeElement(rect, { src = '', title = '' } = {}) {
   return {
     src,
     title,
+    contains(node) {
+      return node === this;
+    },
     getBoundingClientRect: () => ({
       ...rect,
       right: rect.x + rect.width,
@@ -232,6 +235,12 @@ function fakeElement(rect, { src = '', title = '' } = {}) {
 
 function fakeWorkbenchDocument({ iframes, sidebars, sashes }) {
   return {
+    elementFromPoint(x, y) {
+      return sashes.find((element) => {
+        const rect = element.getBoundingClientRect();
+        return x >= rect.x && x < rect.right && y >= rect.y && y < rect.bottom;
+      });
+    },
     querySelectorAll(selector) {
       if (selector === 'iframe.webview') return iframes;
       if (selector === '.part.auxiliarybar, .part.sidebar') return sidebars;
@@ -263,6 +272,7 @@ test('locates a detached Varro webview overlay by its sidebar geometry', () => {
       ],
       sashes: [
         fakeElement({ x: 344, y: 35, width: 4, height: 833 }),
+        fakeElement({ x: 1141, y: 870, width: 4, height: 15 }),
         fakeElement({ x: 1136, y: 35, width: 4, height: 833 }),
       ],
     }),
@@ -271,7 +281,7 @@ test('locates a detached Varro webview overlay by its sidebar geometry', () => {
 
   assert.deepEqual(geometry, {
     frame: [1141, 68, 289, 790],
-    sashX: 1136,
+    sashX: 1138,
     viewportWidth: 1440,
   });
 });

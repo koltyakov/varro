@@ -217,7 +217,11 @@ async function run() {
       1447
     );
     const editor = vscode.window.activeTextEditor;
-    assert.equal(editor?.document.uri.fsPath, target, 'The unique nested file was not opened');
+    assert.equal(
+      editor?.document.uri.fsPath,
+      vscode.Uri.file(target).fsPath,
+      'The unique nested file was not opened'
+    );
     assert.equal(editor?.selection.active.line, 1446, 'The requested line was not selected');
     const missingResult = await vscode.commands.executeCommand(
       'varro.test.openPath',

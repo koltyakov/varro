@@ -316,7 +316,8 @@ test('zero-gap bursts stop at each checkpoint and invalid checkpoints fail befor
 test('real SDK bootstrap, HTTP partial snapshots, SSE remapping and canonical completion', async (t) => {
   const input = fixture();
   const original = structuredClone(input);
-  const server = await createStreamingServer(input);
+  // The SDK request can take longer than the gap between the two deltas.
+  const server = await createStreamingServer({ ...input, checkpoints: [1] });
   t.after(() => server.close());
   assert.ok(server.port > 0);
   assert.throws(() => server.start(), /subscriber/);
@@ -363,6 +364,7 @@ test('real SDK bootstrap, HTTP partial snapshots, SSE remapping and canonical co
     directory,
     payload: { ...delta('hello'), properties: { ...delta('hello').properties, sessionID: id } },
   });
+  server.resume();
   const result = await run;
   await waitFor(() => second.events.length === 2);
   assert.equal(result.state, 'completed');

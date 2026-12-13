@@ -1065,7 +1065,9 @@ describe('MessageList history pagination', () => {
       });
       flushSolid();
       Object.defineProperty(harness.list, 'scrollHeight', { configurable: true, value: 20_000 });
-      await measureTranscriptRowsUntilLastMounted(harness.list, harness.animationFrames);
+      // Warm the 200 fixed-height rows in overlapping batches inside the 1,440 px
+      // overscan. Only the subsequent 10,000 px jump is under measurement.
+      await measureTranscriptRowsUntilLastMounted(harness.list, harness.animationFrames, 1_200);
       flushSolid();
       for (let frame = 0; frame < 4; frame += 1) {
         await Promise.resolve();

@@ -385,7 +385,10 @@ test('diff toggles require a rendered visibility transition, not just command di
 test('diff toggle diagnostics separate standalone cards from compact tray and Explored edits', async () => {
   const dom = new JSDOM(`<div class="interactive-list">
     <div data-msg-id="turn">
-      <div class="assistant-active-activity-tray"><div data-tool-kind="edit"></div></div>
+      <div class="assistant-active-activity-tray">
+        <div class="assistant-activity-summary">Running: 1 edit</div>
+        <div data-tool-kind="edit"></div>
+      </div>
       <div class="assistant-activity-summary" data-activity-summary-group-key="g1" aria-expanded="false">Explored: 1 file , 2 edits</div>
       <div data-tool-kind="edit"></div>
       <div data-assistant-render-key="file-edit-stack:call-1"><div class="file-change-card"></div><div class="file-change-inline-diffs"></div></div>
@@ -668,6 +671,41 @@ test('native thumb targeting re-grabs once only after observed range growth with
   assert.equal(releases, 2);
 });
 
+test('a held bottom drag reaches the enlarged transcript when the composer shrinks', async (t) => {
+  const controller = Object.create(CdpController.prototype);
+  const list = {
+    scrollHeight: 39_747,
+    clientHeight: 517,
+    scrollTop: 0,
+    offsetWidth: 430,
+    clientWidth: 420,
+    getBoundingClientRect: () => ({
+      top: 37,
+      bottom: 37 + list.clientHeight,
+      height: list.clientHeight,
+      right: 430,
+    }),
+    hasAttribute: () => true,
+  };
+  controller.evaluate = async (expression) =>
+    vm.runInNewContext(expression, {
+      document: { querySelector: () => list },
+      innerHeight: 799,
+    });
+  controller.call = async (_method, event) => {
+    if (event.type !== 'mouseMoved') return;
+    list.clientHeight = 596;
+    const range = list.scrollHeight - list.clientHeight;
+    list.scrollTop = Math.min(range, (range * (event.y - 47)) / (list.clientHeight - 20));
+  };
+  controller.captureActionState = async () => ({
+    transcript: { ...list, visibleRows: [{ messageId: 'visible', top: 0 }] },
+  });
+  const result = await withFakeClock(t, () => controller.dragTranscriptScrollbar(1));
+  assert.equal(result.attempts.length, 1);
+  assert.equal(result.attempts[0].reached, true);
+});
+
 test('native fractional grabs use distinct thumb endpoints and verify fractional arrival', async (t) => {
   const endpoints = [];
   for (const fraction of [0.25, 0.75, 0.5]) {
@@ -900,7 +938,10 @@ test('prepares the sticky gate even without a nested activity scroller', async (
           stickyMessageId: wheelCount >= 2 ? 'message-1' : null,
         }),
         click: async (selector) => {
-          assert.equal(selector, '.assistant-activity-summary[aria-expanded="false"]');
+          assert.equal(
+            selector,
+            '.assistant-activity-summary[data-activity-summary-group-key][aria-expanded="false"]'
+          );
           return true;
         },
         key: async (selector, key) => {

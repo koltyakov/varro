@@ -1576,6 +1576,40 @@ describe('registerSessionEventHandlers', () => {
     expect(syncSessionMessages).toHaveBeenCalledWith('child-1');
   });
 
+  it('ignores a child part recovered after cleanup without restarting loading or status checks', async () => {
+    vi.useFakeTimers();
+    const handlers = installHandlers();
+    const part: Part = {
+      id: 'child-text',
+      sessionID: 'child-1',
+      messageID: 'child-assistant',
+      type: 'text',
+      text: 'Recovered child response',
+    };
+    const messages: MessageEntry[] = [];
+    const deps = createDefaultDeps({
+      getActiveSessionId: () => 'session-1',
+      isSessionInActiveTree: (id) => id === 'session-1' || id === 'child-1',
+      getMessages: () => messages,
+    });
+    const cleanups = registerSessionEventHandlers(deps);
+    upsertPart.mockClear();
+    startLoading.mockClear();
+    handlers.get('message.part.updated')?.({ properties: { part } });
+    expect(deps.syncSessionMessages).toHaveBeenCalledWith('child-1');
+    for (const cleanup of cleanups) cleanup();
+
+    // The session can still be active when the old handler's sync promise resumes.
+    messages.push({
+      ...createAssistantEntry({ id: part.messageID, sessionID: part.sessionID }),
+      parts: [part],
+    });
+    await vi.runAllTimersAsync();
+    expect(deps.recheckSessionStatus).not.toHaveBeenCalled();
+    expect(upsertPart).not.toHaveBeenCalled();
+    expect(startLoading).not.toHaveBeenCalled();
+  });
+
   it('uses tool execution event timestamps when applying completed tool parts', () => {
     const handlers = installHandlers();
     flushSolid();

@@ -187,10 +187,12 @@ input:focus-visible {
   --scrollbar-thumb-color: var(--color-vscode-chat-scrollbar-thumb-desktop);
 }
 
-/* On macOS, Chromium can scroll past rasterized tiles even when the destination
-   rows are mounted. Mixed background attachments require a repaint on native
-   scroll without changing the visible background or taking over input. */
-.interactive-list[data-mac-virtual-scroll] {
+/* On macOS and Linux, Chromium can present a blank frame during a large native
+   scroll. Mixed background attachments repaint with the virtual range without
+   changing the visible background or taking over input. On Linux, limit this
+   to held gestures: repainting on each streaming follow write can stall it. */
+.interactive-list[data-repaint-virtual-scroll='always'],
+.interactive-list[data-repaint-virtual-scroll='pointer'][data-pointer-scroll-owned] {
   background-image: linear-gradient(transparent, transparent), none;
   background-attachment: local, scroll;
 }
