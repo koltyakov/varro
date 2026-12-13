@@ -1,8 +1,18 @@
 import type { Page } from '@playwright/test';
 import type { BackgroundProcess } from '../../src/shared/background-process';
-import type { InitialWebviewState, QueuedMessageSnapshot } from '../../src/shared/protocol';
+import type {
+  InitialWebviewState,
+  QueuedMessageSnapshot,
+  ServerEvent,
+} from '../../src/shared/protocol';
 import type { SessionGoal } from '../../src/shared/session-goal';
-import type { MessageEntry, Part, Session, SessionStatus } from '../../src/webview/types';
+import type {
+  MessageEntry,
+  Part,
+  Session,
+  SessionStatus,
+  UserMessage,
+} from '../../src/webview/types';
 import { waitForHarnessStartup } from './helpers';
 
 export type ComposerBlockFixture = {
@@ -205,7 +215,22 @@ export async function openComposerBlocks(page: Page, options: ComposerBlockFixtu
   await waitForHarnessStartup(page);
 }
 
-function userMessage(id: string, text: string, created: number): MessageEntry {
+export async function addPendingSteer(page: Page, id: string, text: string) {
+  const message = userMessage(id, text, Date.now());
+  message.info.pendingDelivery = 'steer';
+  await page.evaluate(({ info, parts }) => {
+    // SAFETY: The isolated playback harness exposes the synthetic session's event stream.
+    const host = window as Window & {
+      __varroE2E?: { replayServerEvent(event: ServerEvent): void };
+    };
+    host.__varroE2E!.replayServerEvent({ type: 'message.updated', properties: { info } });
+    for (const part of parts) {
+      host.__varroE2E!.replayServerEvent({ type: 'message.part.updated', properties: { part } });
+    }
+  }, message);
+}
+
+function userMessage(id: string, text: string, created: number): MessageEntry<UserMessage> {
   return {
     info: {
       id,

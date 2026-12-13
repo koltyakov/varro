@@ -290,6 +290,7 @@ import {
 } from './chat-input/RichComposerArea';
 import { DropOverlay } from './chat-input/DropOverlay';
 import {
+  PendingSteers,
   QUEUED_MESSAGE_DRAG_TYPE,
   QueuedMessages,
   type QueuedMessageItem,
@@ -7321,10 +7322,8 @@ export function ChatInput(
   const visibleQueuedItems = createMemo(() =>
     queuedForSession().filter((item) => !steeringQueuedMessageIds().has(item.id))
   );
-  const showQueuedMessages = () =>
-    !hasExpandedDiffOverlay() &&
-    (queuedForSession().length > 0 || pendingSteersForSession().length > 0) &&
-    !composerEditingMessage();
+  const showMessagePanels = () => !hasExpandedDiffOverlay() && !composerEditingMessage();
+  const queueCount = () => (showMessagePanels() && visibleQueuedItems().length) || null;
   // Todos already present when a session is shown, including a startup restore that mounts
   // the composer with them, are existing state. Only todos that appear after this session was
   // shown settled without any are new progress that animates in.
@@ -7384,12 +7383,9 @@ export function ChatInput(
     </Show>
   );
   const queuedMessagesBlock = () => (
-    <Show when={showQueuedMessages()}>
+    <Show when={queueCount()}>
       <QueuedMessages
         items={visibleQueuedItems()}
-        pendingSteers={pendingSteersForSession()}
-        canResumeSteering={canResumeSteering()}
-        onResumeSteering={() => void resumePendingSteering()}
         dispatchingItemId={dispatchingQueuedMessageId()}
         failedDispatchItemIds={failedQueuedMessageIds()}
         steeringItemIds={steeringQueuedMessageIds()}
@@ -7423,10 +7419,7 @@ export function ChatInput(
   const composerBlocks: ComposerBlock[] = [
     {
       kind: 'queue',
-      count: () =>
-        showQueuedMessages()
-          ? visibleQueuedItems().length + pendingSteersForSession().length || null
-          : null,
+      count: queueCount,
       render: queuedMessagesBlock,
     },
     {
@@ -7594,6 +7587,13 @@ export function ChatInput(
         <SessionRewindRow
           sessionID={composerSessionId()}
           directory={composerBackgroundServiceDirectory()}
+        />
+      </Show>
+      {/* Steers have already been sent. Keep them visible above the panels until delivery. */}
+      <Show when={showMessagePanels() && pendingSteersForSession().length > 0}>
+        <PendingSteers
+          items={pendingSteersForSession()}
+          onResume={canResumeSteering() ? () => void resumePendingSteering() : undefined}
         />
       </Show>
       <Show

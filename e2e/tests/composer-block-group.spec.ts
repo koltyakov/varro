@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { openComposerBlocks } from './composer-block-fixture';
+import { addPendingSteer, openComposerBlocks } from './composer-block-fixture';
 
 const TODO_ITEMS = '.todo-block:not(.changed-files-block) .todo-block-item';
 
@@ -7,7 +7,30 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 460, height: 720 });
 });
 
-test('left-aligns icon tabs and highlights the selected composer block', async ({ page }) => {
+for (const theme of ['dark', 'light'] as const) {
+  test(`highlights the selected tab without a second card (${theme})`, async ({ page }) => {
+    await openComposerBlocks(page, {
+      theme,
+      queue: 1,
+      todos: { completed: 1, total: 3 },
+      files: 2,
+    });
+    const queue = page.getByRole('tab', { name: /Queue/ });
+    const todos = page.getByRole('tab', { name: /Todos/ });
+    await expect(queue).toHaveAttribute('aria-selected', 'true');
+    const selectedColor = await queue.evaluate((tab) => getComputedStyle(tab).color);
+    await expect(todos).not.toHaveCSS('color', selectedColor);
+
+    await todos.click();
+    await expect(todos).toHaveCSS('color', selectedColor);
+    await expect(queue).not.toHaveCSS('color', selectedColor);
+    // The pointer is still over the selected tab after the click.
+    await expect(todos).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(todos).toHaveCSS('border-color', 'rgba(0, 0, 0, 0)');
+  });
+}
+
+test('left-aligns icon tabs and shows the selected composer block', async ({ page }) => {
   await openComposerBlocks(page, {
     queue: 2,
     goal: 'active',
@@ -26,15 +49,7 @@ test('left-aligns icon tabs and highlights the selected composer block', async (
   await expect(tabs.locator('[role="tab"] > .ui-icon[aria-hidden="true"]')).toHaveCount(5);
   const queueTab = tabs.getByRole('tab', { name: /Queue/ });
   const todosTab = tabs.getByRole('tab', { name: /Todos/ });
-  const transparent = 'rgba(0, 0, 0, 0)';
   const card = page.locator('.chat-queue-container').first();
-  const colors = await card.evaluate((element) => {
-    const style = getComputedStyle(element);
-    return { background: style.backgroundColor, border: style.borderColor };
-  });
-  await expect(queueTab).toHaveCSS('background-color', colors.background);
-  await expect(queueTab).toHaveCSS('border-color', colors.border);
-  await expect(todosTab).toHaveCSS('border-color', transparent);
   const listBox = (await tabs.boundingBox())!;
   const cardBox = (await card.boundingBox())!;
   expect((await queueTab.boundingBox())!.x).toBeCloseTo(cardBox.x, 0);
@@ -48,10 +63,6 @@ test('left-aligns icon tabs and highlights the selected composer block', async (
   await expect(page.locator('.todo-block:not(.changed-files-block)')).toBeHidden();
 
   await todosTab.click();
-  await expect(queueTab).toHaveCSS('border-color', transparent);
-  await expect(queueTab).toHaveCSS('background-color', transparent);
-  await expect(todosTab).toHaveCSS('border-color', colors.border);
-  await expect(todosTab).toHaveCSS('background-color', colors.background);
   await expect(page.locator(TODO_ITEMS)).toHaveCount(5);
   await expect(panel.getByRole('list', { name: 'Queued messages' })).toBeHidden();
   // The block keeps its own header and collapses from it exactly as without tabs.
@@ -202,6 +213,32 @@ test('shows one or two blocks without tabs', async ({ page }) => {
   await expect(page.locator('.todo-block:not(.changed-files-block)')).toBeVisible();
   await expect(page.locator('.changed-files-block')).toBeVisible();
   await expect(page.getByRole('tablist')).toHaveCount(0);
+});
+
+test('keeps pending steers above the tabs without selecting or counting them in Queue', async ({
+  page,
+}) => {
+  await openComposerBlocks(page, { queue: 1, todos: { completed: 1, total: 5 }, background: 1 });
+  const tabs = page.getByRole('tablist', { name: 'Chat input panels' });
+  const todos = tabs.getByRole('tab', { name: /Todos/ });
+  await todos.click();
+  await addPendingSteer(page, 'steer-1', 'Keep the current layout.');
+  const steers = page.getByRole('list', { name: 'Steered messages' });
+  await expect(steers).toHaveText('Keep the current layout.');
+  await expect(todos).toHaveAttribute('aria-selected', 'true');
+  await expect(tabs.getByRole('tab')).toHaveText(['Queue 1', 'Todos 1/5', 'Background 1']);
+  const box = (await steers.boundingBox())!;
+  expect(box.y + box.height).toBeLessThan((await tabs.boundingBox())!.y);
+
+  await tabs.getByRole('tab', { name: 'Queue 1' }).click();
+  await expect(steers).toBeVisible();
+  const queue = page.getByRole('list', { name: 'Queued messages' });
+  await expect(queue.getByRole('listitem')).toHaveCount(1);
+  await queue.getByRole('listitem').hover();
+  await queue.getByRole('button', { name: 'Remove from queue' }).click();
+  await expect(queue).toHaveCount(0);
+  await expect(tabs).toHaveCount(0);
+  await expect(steers).toBeVisible();
 });
 
 test('omits tabs for blocks without content', async ({ page }) => {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import { createChatAnnotation, getChatAnnotationLabel } from '../../../shared/chat-annotation';
-import { QueuedMessages, type QueuedMessageItem } from './QueuedMessages';
+import { PendingSteers, QueuedMessages, type QueuedMessageItem } from './QueuedMessages';
 
 let container: HTMLDivElement;
 let dispose: (() => void) | undefined;
@@ -21,19 +21,23 @@ function mount(items: QueuedMessageItem[], pendingSteers: QueuedMessageItem[] = 
   const onEdit = vi.fn();
   dispose = render(
     () => (
-      <QueuedMessages
-        items={items}
-        pendingSteers={pendingSteers}
-        canEdit
-        canSendImmediately
-        onRetryDispatch={vi.fn()}
-        onSendAsSteer={vi.fn()}
-        onSetPaused={vi.fn()}
-        onReorder={vi.fn()}
-        onEdit={onEdit}
-        onCancelEdit={vi.fn()}
-        onRemove={vi.fn()}
-      />
+      <>
+        {pendingSteers.length > 0 && <PendingSteers items={pendingSteers} />}
+        {items.length > 0 && (
+          <QueuedMessages
+            items={items}
+            canEdit
+            canSendImmediately
+            onRetryDispatch={vi.fn()}
+            onSendAsSteer={vi.fn()}
+            onSetPaused={vi.fn()}
+            onReorder={vi.fn()}
+            onEdit={onEdit}
+            onCancelEdit={vi.fn()}
+            onRemove={vi.fn()}
+          />
+        )}
+      </>
     ),
     container
   );

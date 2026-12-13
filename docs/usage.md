@@ -400,6 +400,8 @@ Queued messages belong to the session where they were created and dispatch from 
 - Text, selected agent, files, diagnostics, terminal selections, pasted images, and native PDFs are persisted in VS Code workspace state across window and webview reloads. Binary attachment data stays in extension-host persistence instead of synchronous webview storage.
 - Successfully dispatched and explicitly removed messages leave the queue. Failed messages remain available for retry.
 
+Pending steering messages stay visible above the composer tabs until OpenCode applies them to the current turn. The **Queue** count includes only queued follow-ups.
+
 Commands offered in slash-command completion include:
 
 - `/skills` browses skill commands loaded from OpenCode

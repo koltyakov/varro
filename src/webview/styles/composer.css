@@ -2336,20 +2336,20 @@
   padding-inline: 4px;
 }
 
-.composer-block-tab:hover {
+.composer-block-tab:not([aria-selected='true']):hover {
   background: color-mix(in srgb, currentColor 6%, transparent);
   color: var(--color-vscode-fg);
 }
 
 .composer-block-tab[aria-selected='true'] {
-  color: var(--color-vscode-fg);
-  background: var(--color-vscode-surface-soft);
-  border-color: var(--color-vscode-border-soft);
+  color: var(--color-vscode-link);
 }
 
 :where(body.vscode-high-contrast, body.vscode-high-contrast-light)
-  .composer-block-tab[aria-selected='true'] {
-  border-color: var(--color-vscode-contrast-border);
+  .composer-block-tab[aria-selected='true']
+  .composer-block-tab-label {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .composer-block-menu .composer-block-tab:focus-visible {
@@ -2776,6 +2776,9 @@
   cursor: pointer;
   text-align: left;
   font-family: inherit;
+}
+.chat-queue-item.is-paused,
+.chat-background-service {
   padding-inline-end: 8px;
 }
 .chat-background-service:focus-visible {
@@ -2824,7 +2827,9 @@
 
 .chat-goal-error,
 .chat-session-row-error {
-  padding: 2px 4px;
+  /* Align with the label after the row border, 8px inset, 14px icon and 6px gap. */
+  margin-inline: 29px 9px;
+  padding-bottom: 6px;
   font-size: 11px;
   overflow-wrap: anywhere;
   color: var(--color-vscode-error);
