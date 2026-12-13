@@ -108,12 +108,20 @@ any saving described here.
   Check in-flow boxes from the tail and stop once one reaches below the viewport top. Thumb mapping
   and release still need the exact content height. Keep the mixed-background repaint workaround
   for desktop scrollbars off coarse pointers: Android also identifies itself as Linux.
+- The transparent local background used for that workaround needs only one non-repeating pixel.
+  A repeating gradient over a 35,866 px track cost up to 499 ms per raster tile in Ubuntu VS Code
+  during a held drag. Check `RasterTask` on renderer workers as well as main-thread layout counts.
+  Verify the result with both native paint fixtures so faster raster does not conceal blank frames.
 - On a 615-message history with 1,503 tool calls, wait for offscreen placeholders to hydrate
   before comparing repeated swipes. In the production Chromium harness at 448 x 998, one trip
   down and back took 23,887 rectangle reads and 136 row mounts on the app's `931c3fd4` pin,
   versus 9,624 reads and 48 mounts after the touch fixes. Collapsed automatic notices accounted
   for 60 of 91 mounted rows at the peak. Omit them only when their activity group owns the
   content elsewhere. See `scroll-touch.spec.ts` and `message-list-virtualization.perf.test.ts`.
+- For Android histories with at least 50 collapsed rows, apply the one-pixel paint layer before
+  touchstart and through momentum, except during streaming follow. A fling can outrun painting
+  even when the DOM covers the viewport. Check captured pixels as well as row bounds. Switching
+  the layer on at touchstart, touchmove or release missed blank frames on the first fling.
 
 ## CSS
 

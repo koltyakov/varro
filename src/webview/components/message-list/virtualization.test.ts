@@ -3,8 +3,10 @@ import {
   alignBlockSizeToPixel,
   buildVirtualMetrics,
   calculateVirtualRange,
+  calculateVirtualRangeFromMetrics,
   getFirstVisibleMessageIndexFromVirtualMetrics,
   pruneMeasuredHeights,
+  type VisibleRange,
 } from './virtualization';
 
 describe('alignBlockSizeToPixel', () => {
@@ -207,6 +209,33 @@ describe('buildVirtualMetrics', () => {
 });
 
 describe('calculateVirtualRange', () => {
+  it('retains overlapping touch rows within a pixel budget without widening the core', () => {
+    const itemIds = Array.from({ length: 400 }, (_, index) => String(index));
+    // Each visible tool summary is followed by three collapsed messages.
+    const metrics = buildVirtualMetrics({
+      itemIds,
+      measuredHeights: new Map(itemIds.map((id, index) => [id, index % 4 ? 0 : 100])),
+    });
+    const range = (scrollTop: number, retain?: VisibleRange) =>
+      calculateVirtualRangeFromMetrics({
+        metrics,
+        scrollTop,
+        viewportHeight: 500,
+        overscan: 2,
+        defaultItemHeight: 100,
+        retain,
+      });
+    const first = range(3000);
+    const up = range(2400, first);
+    expect(up).toEqual({ ...range(2400), end: first.end, bottomPad: first.bottomPad });
+    const reversed = range(3000, up);
+    expect(reversed).toEqual({ ...first, start: up.start, topPad: up.topPad });
+    expect(range(3400, reversed).topPad).toBe(2600);
+    expect(range(2000, up).bottomPad).toBe(6600);
+    expect(range(8000, reversed)).toEqual(range(8000));
+    expect(range(2400, { ...first, pinnedIndex: first.end - 1 })).toEqual(range(2400));
+  });
+
   it('includes overscan and returns matching spacer heights', () => {
     expect(
       calculateVirtualRange({

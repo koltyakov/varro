@@ -144,6 +144,7 @@ export function calculateVirtualRangeFromMetrics(args: {
   viewportHeight: number;
   defaultItemHeight?: number;
   overscan?: number;
+  retain?: VisibleRange;
 }) {
   const itemCount = args.metrics.itemCount;
   const defaultItemHeight = args.defaultItemHeight ?? DEFAULT_ITEM_HEIGHT;
@@ -154,8 +155,8 @@ export function calculateVirtualRangeFromMetrics(args: {
   const overscanPx = overscan * defaultItemHeight;
   const startOffset = Math.max(0, args.scrollTop - overscanPx);
   const endOffset = Math.max(startOffset, args.scrollTop + args.viewportHeight + overscanPx);
-  const start = getPhysicalRowIndexAtOffset(args.metrics, startOffset);
-  const end = Math.min(
+  let start = getPhysicalRowIndexAtOffset(args.metrics, startOffset);
+  let end = Math.min(
     itemCount,
     Math.max(start + 1, lowerBound(args.metrics.prefix, endOffset + 1))
   );
@@ -168,6 +169,27 @@ export function calculateVirtualRangeFromMetrics(args: {
       lowerBound(args.metrics.prefix, args.scrollTop + args.viewportHeight + 1)
     )
   );
+
+  // A fling can reverse before the next paint. Keep overlapping rows behind it
+  // for up to three extra overscan bands, without mounting anything ahead of it.
+  const previous = args.retain;
+  if (
+    previous &&
+    previous.start < end &&
+    previous.end > start &&
+    previous.pinnedIndex === undefined &&
+    previous.pinnedGapStart === undefined
+  ) {
+    if (previous.start < start) {
+      start = Math.max(
+        previous.start,
+        getPhysicalRowIndexAtOffset(args.metrics, startOffset - 3 * overscanPx)
+      );
+    }
+    if (previous.end > end) {
+      end = Math.min(previous.end, lowerBound(args.metrics.prefix, endOffset + 3 * overscanPx + 1));
+    }
+  }
 
   return {
     start,

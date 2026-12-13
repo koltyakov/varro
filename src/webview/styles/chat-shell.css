@@ -191,12 +191,28 @@ input:focus-visible {
    scroll. Mixed background attachments repaint with the virtual range without
    changing the visible background or taking over input. On Linux, limit this
    to held gestures: repainting on each streaming follow write can stall it.
-   Android also reports Linux. Keep touch scrolling on the compositor. */
+   Android also reports Linux. Keep ordinary touch scrolling on the compositor. */
 @media not (pointer: coarse) {
   .interactive-list[data-repaint-virtual-scroll='always'],
   .interactive-list[data-repaint-virtual-scroll='pointer'][data-pointer-scroll-owned] {
     background-image: linear-gradient(transparent, transparent), none;
     background-attachment: local, scroll;
+    /* Only the mixed attachments matter. Tiling a transcript-sized gradient
+       can stall Chromium's software raster workers on every thumb move. */
+    background-size: 1px 1px;
+    background-repeat: no-repeat;
+  }
+}
+
+/* In collapsed tool history one fling can cross hundreds of messages before
+   Chromium paints the next range. Set up the small paint layer before contact
+   and keep it through momentum. Switching at touchstart misses the first fling. */
+@media (pointer: coarse) {
+  .interactive-list[data-repaint-virtual-scroll='pointer'][data-compact-history] {
+    background-image: linear-gradient(transparent, transparent), none;
+    background-attachment: local, scroll;
+    background-size: 1px 1px;
+    background-repeat: no-repeat;
   }
 }
 

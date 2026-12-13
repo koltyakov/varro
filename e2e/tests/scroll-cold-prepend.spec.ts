@@ -26,6 +26,11 @@ for (const [userAgent, idle, held] of [
       await openColdHistory(page);
       try {
         await expect(list).toHaveCSS('background-attachment', held);
+        if (held === 'local, scroll') {
+          // The local layer must stay bounded even as the virtual track grows.
+          await expect(list).toHaveCSS('background-size', /^1px 1px(?:,|$)/);
+          await expect(list).toHaveCSS('background-repeat', /^no-repeat(?:,|$)/);
+        }
       } finally {
         await page.mouse.up();
       }

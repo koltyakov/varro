@@ -16,6 +16,47 @@ test.describe('Android virtual history', () => {
       'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Mobile Safari/537.36',
   });
 
+  test('keeps the same tool history visible when an older page arrives under a finger', async ({
+    page,
+  }) => {
+    await page.goto(
+      '/e2e/harness/index.html?scenario=tool-cards-large-transcript&windowed=1&messagePageSize=60&deferHistory=1'
+    );
+    const list = page.locator('.interactive-list');
+    await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    const cdp = await page.context().newCDPSession(page);
+    const swipe = (type: 'touchStart' | 'touchMove', y: number) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [{ x: 185, y }] });
+    await swipe('touchStart', 145);
+    await swipe('touchMove', 270);
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(40);
+    await list.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await expect(list.locator('.message-history-banner')).toHaveClass(/is-loading/);
+    await waitForAnimationFrames(page, 4);
+    const anchor = await getVisibleMessageAnchor(list);
+    await page.evaluate(() => {
+      // SAFETY: The windowed E2E fixture supplies the deferred history transport.
+      const { __varroE2E } = window as Window & {
+        __varroE2E?: { releaseNextHistoryRequest(): boolean };
+      };
+      if (!__varroE2E?.releaseNextHistoryRequest()) throw new Error('No pending tool history');
+    });
+    await expect(list.locator('.message-history-banner')).not.toHaveClass(/is-loading/);
+    await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+    const held = await sampleMessageTopAcrossFrames(list, anchor.id, 5);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    const released = await sampleMessageTopAcrossFrames(list, anchor.id, 8);
+    const samples = [...held, ...released];
+    expect(
+      samples.every((y) => y !== null && Math.abs(y - anchor.top) <= 1),
+      JSON.stringify({ anchor, samples })
+    ).toBe(true);
+    await cdp.detach();
+  });
+
   test('releases a pan when the original touch target unmounts', async ({ page }) => {
     await page.goto('/e2e/harness/index.html?scenario=large-transcript');
     const list = page.locator('.interactive-list');
@@ -45,6 +86,41 @@ test.describe('Android virtual history', () => {
     await expect(list).toHaveAttribute('data-detached-end', '');
     await expect(list).not.toHaveAttribute('data-pointer-scroll-owned', '', { timeout: 1000 });
     await expect(list.locator('.interactive-list-track')).toHaveCSS('max-height', 'none');
+    await cdp.detach();
+  });
+
+  test('reuses tool rows when a native fling reverses after release', async ({ page }) => {
+    await page.goto('/e2e/harness/index.html?scenario=tool-cards-large-transcript&compactSteps=1');
+    const list = page.locator('.interactive-list');
+    await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    const cdp = await page.context().newCDPSession(page);
+    const fling = async (direction: 1 | -1) => {
+      const start = Date.now() / 1000 - 0.09;
+      for (let i = 0; i <= 4; i++) {
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: i === 0 ? 'touchStart' : 'touchMove',
+          timestamp: start + i * 0.015,
+          touchPoints: [{ x: 185, y: 340 + direction * (i - 2) * 100 }],
+        });
+      }
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        timestamp: start + 0.075,
+        touchPoints: [],
+      });
+    };
+    await expect(list).toHaveCSS('background-attachment', 'local, scroll');
+    await expect(list).toHaveCSS('background-size', /^1px 1px/);
+    await expect(list).toHaveCSS('background-repeat', /^no-repeat/);
+    const tail = await list.locator('[data-msg-id]').last().elementHandle();
+    await fling(1);
+    await expect(list).not.toHaveAttribute('data-pointer-scroll-owned');
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(1600);
+    await expect(list).toHaveCSS('background-attachment', 'local, scroll');
+    await fling(-1);
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    expect(await tail?.evaluate((row) => row.isConnected)).toBe(true);
     await cdp.detach();
   });
 

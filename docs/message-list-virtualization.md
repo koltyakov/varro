@@ -74,6 +74,10 @@ the shared invariants below remain true.
 - `start/end` define the mounted overscan range. `coreStart/coreEnd` define the rows near the painted
   viewport. Off-core overscan rows remain real message rows; lightweight mode may suppress expensive
   presentation and animation but must not remove assistant parts or change identity.
+- During a touch pan and its momentum, retain overlapping rows from the previous range up to
+  5,760 px from each viewport edge. This lets a reversal reuse tool summaries. Fresh mounts still
+  use 1,440 px of overscan. Discard the overlap on a change of message IDs, a pinned anchor,
+  a disjoint jump or another input mode. Never extend the core to cover retained rows.
 - A native thumb step larger than two viewports can cross the entire mounted range. Use a smaller
   buffer only for an interior destination when the full buffer has exact measurements or known
   zero heights and no anchor needs pinning. Keep the full range at either end and for cold history.
@@ -639,8 +643,10 @@ Direct input acquires ownership only when it can affect the transcript:
   A tap retains follow; upward reading stays detached through momentum and later streamed output.
   Listen on the original touch target for the duration of the gesture. If a row or sticky preview
   unmounts, the remaining events still reach that element but no longer bubble to the document.
-  `scroll-touch.spec.ts` covers this release, native cancellation, a held swipe, detached streaming,
-  and return to latest.
+  Keep the minimum track height during a pan, but allow growth. The fixed maximum used for a
+  scrollbar thumb would clip a history prepend and clamp its anchor correction.
+  `scroll-touch.spec.ts` covers release, native cancellation, history arriving under a finger,
+  fling reversals, detached streaming, and return to latest.
 - Nested wheel input still cancels sticky settling because the user has interacted with the
   destination, even when it does not own the outer transcript.
 

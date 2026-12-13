@@ -3387,6 +3387,7 @@ function createScenarioState(name: ScenarioName): ScenarioState {
   if (name === 'tool-cards-large-transcript') {
     const searchParams = new URLSearchParams(window.location.search);
     const activeTray = searchParams.get('activeTray') === '1';
+    const compactSteps = searchParams.get('compactSteps') === '1';
     const activeTrayIndex = Number.parseInt(searchParams.get('activeTrayIndex') ?? '20', 10);
     const activeTrayCount = Number.parseInt(searchParams.get('activeTrayCount') ?? '1', 10);
     const session = makeSession(
@@ -3538,6 +3539,18 @@ function createScenarioState(name: ScenarioName): ScenarioState {
       }
 
       messages.push(user, assistant);
+      // Long tool runs collapse across assistant messages into a single summary.
+      const part = assistant.parts[0];
+      if (compactSteps && part?.type === 'tool' && part.tool === 'read') {
+        for (let step = 1; step <= 20; step++) {
+          const id = `${messageId}-step-${step}`;
+          const callID = `${id}-tool`;
+          messages.push({
+            info: { ...assistant.info, id },
+            parts: [{ ...part, id: callID, callID, messageID: id }],
+          });
+        }
+      }
     }
 
     state.sessions = [session];

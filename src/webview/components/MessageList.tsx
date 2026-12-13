@@ -877,6 +877,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   let lastScrollInputAt = Number.NEGATIVE_INFINITY;
   let virtualPlaceholderReleaseBlockedUntil = Number.NEGATIVE_INFINITY;
   let directScrollInputEpoch = 0;
+  let touchScrollEpoch = -1;
   let userScrollOwnershipEpoch = 0;
   let activeSessionGeneration = 0;
   let historyAnchorSettleOwner: {
@@ -3545,9 +3546,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
   const virtualMetrics = createMemo(readVirtualMetrics);
 
+  let rangeMessageIds: readonly string[] | undefined;
   const visibleRange = createMemo<VisibleRange>(
-    () => {
+    (previous) => {
       const msgs = messages();
+      const ids = messageIds();
+      const sameRows = rangeMessageIds === ids;
+      rangeMessageIds = ids;
       loadingOlderHistoryOwners();
       const sessionId = state.activeSessionId;
       const pendingAnchor = sessionId ? getCurrentPendingHistoryAnchor(sessionId) : undefined;
@@ -3588,7 +3593,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           : getVirtualScrollTop(scrollTop()),
         viewportHeight: viewportHeight(),
       };
-      const range = calculateVirtualRangeFromMetrics(viewport);
       const structuralAnchor =
         pendingStructuralScrollAnchor?.sessionId === sessionId &&
         pendingStructuralScrollAnchor.ownershipEpoch === userScrollOwnershipEpoch
@@ -3608,10 +3612,16 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
               : layoutAnchorMessageId
                 ? messageIndexById().get(layoutAnchorMessageId)
                 : undefined;
+      const range = calculateVirtualRangeFromMetrics({
+        ...viewport,
+        retain:
+          sameRows && anchorIndex === undefined && touchScrollEpoch === directScrollInputEpoch
+            ? previous
+            : undefined,
+      });
       if (anchorIndex === undefined) {
         const jump = fastThumbJump();
         if (jump && range.start > 0 && range.end < msgs.length) {
-          const ids = messageIds();
           const zeroHeightIds = knownZeroHeightMessageIds();
           let cold = false;
           // A single long answer can fill the entire provisional range. Limit the first
@@ -6467,11 +6477,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     return bottom + (Number.parseFloat(trackStyle.paddingBottom) || 0) - trackBox.top;
   }
 
-  // Growth below the held height stays clipped until release: even genuine growth changes the
-  // range, and Chromium then remaps the held thumb backward for a frame.
   function setHeldTrackHeight(height: number) {
     if (!trackRef) return;
     trackRef.style.minHeight = `${height}px`;
+    // A thumb maps through a fixed range. A pan follows content, so a prepend must
+    // be able to grow the track and restore the row under the finger before release.
+    if (!nativeScrollbarActive) return;
     trackRef.style.maxHeight = `${height}px`;
     trackRef.style.overflowY = 'clip';
   }
@@ -8760,6 +8771,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     // Touch contact alone is not vertical movement. handleTouchMove records that input.
     if (event.pointerType !== 'touch') lastScrollInputAt = performance.now();
     directScrollInputEpoch += 1;
+    // A second finger-down can stop a fling before the first reverse touchmove.
+    // Keep the previous rows available across that handoff.
+    if (event.pointerType === 'touch') touchScrollEpoch = directScrollInputEpoch;
     cancelDeferredLayoutAnchor();
     virtualPlaceholderReleaseBlockedUntil = lastScrollInputAt + USER_SCROLL_IDLE_MS;
   }
@@ -8795,6 +8809,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       return;
     lastScrollInputAt = performance.now();
     directScrollInputEpoch += 1;
+    touchScrollEpoch = directScrollInputEpoch;
     cancelDeferredLayoutAnchor();
     virtualPlaceholderReleaseBlockedUntil = lastScrollInputAt + USER_SCROLL_IDLE_MS;
     // Release follow before the browser delivers movement, including after pointercancel
@@ -9913,6 +9928,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     (sessionId) => {
       reattachedBottom = null;
       const editingAtSessionStart = untrack(editingMessage);
+      touchScrollEpoch = -1;
       resetPendingHistoryGeneration();
       cancelScheduledStickyPreviewFrame();
       cancelWidthResize();
@@ -12713,6 +12729,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         aria-label="Chat messages"
         data-diff-overlay={hasExpandedDiffOverlay() ? 'true' : undefined}
         data-repaint-virtual-scroll={shouldVirtualize() ? virtualScrollRepaint : undefined}
+        data-compact-history={
+          knownZeroHeightMessageIds().size >= VIRTUALIZE_THRESHOLD && !(autoScroll() && isLoading())
+            ? ''
+            : undefined
+        }
         data-first-loaded-message-id={messages()[0]?.info.id}
         onClick={() => {
           if (!state.messagesLoading && shouldShowStarterLogo()) requestComposerFocus();
