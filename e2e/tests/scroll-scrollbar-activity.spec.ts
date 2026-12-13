@@ -230,6 +230,9 @@ test('a slow upward thumb drag never reverses a paragraph as cold rows mount', a
       sample();
       return result;
     });
+    // Let Chromium paint the grabbed thumb before the first 1 px move. Even a fixed-height
+    // track can snap back to the grab position for a frame if both inputs share a paint.
+    await waitForAnimationFrames(page, 2);
     for (let step = 1; step <= 45; step++) {
       await page.mouse.move(thumb.x, thumb.y - step);
       await waitForAnimationFrames(page, 1);
