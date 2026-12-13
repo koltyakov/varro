@@ -1428,12 +1428,19 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
   margin-top: 6px;
 }
 
+/* An empty continuation can own just the turn summary after a rejected tool.
+   The preceding response already supplies the full 6px summary gap. */
+.interactive-item-container.interactive-response-follows-response:has(
+    > .assistant-dialog-summary:first-child
+  ),
 .interactive-item-container[data-msg-id]:has(
     > .assistant-dialog-summary.message-compaction-divider
   ) {
   padding-top: 0;
 }
 
+.interactive-item-container.interactive-response-follows-response
+  > .assistant-dialog-summary:first-child,
 .interactive-item-container[data-msg-id] > .assistant-dialog-summary.message-compaction-divider {
   margin-top: 0;
 }

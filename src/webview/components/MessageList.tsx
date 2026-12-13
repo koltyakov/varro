@@ -2140,6 +2140,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     if (changed && shouldCorrectBottomAfterResize()) performScroll({ force: true });
   }
 
+  function alignRowsBeforeScrollDestination() {
+    if (pendingRowHeightCorrections.size === 0) return;
+    if (rowHeightCorrectionFrame) cancelAnimationFrame(rowHeightCorrectionFrame);
+    flushRowHeightCorrections();
+  }
+
   function alignMeasuredRowBlockSize(
     element: HTMLElement,
     measuredBlockSize: number,
@@ -8170,6 +8176,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       reserveCollapsedActivityTraySpace(exitingActivityPartKeys(), true);
     }
     if (!autoScroll() && !widthResizeActive && !stickyNavigationOwnsScroll() && !editingMessage()) {
+      // Scroll compensation used rounded heights. Capture the destination with those same
+      // row boxes so a later patch cannot restore a fractional offset from before paint.
+      alignRowsBeforeScrollDestination();
       if (mountedDetachedAnchor) {
         rememberDetachedVisibleAnchor(
           replaceClippedRequestWidthResizeAnchor(mountedDetachedAnchor)
@@ -8538,8 +8547,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       // the key establishes a destination, not in a later frame that reverses it.
       measureVisibleItems();
     }
-    if (rowHeightCorrectionFrame) cancelAnimationFrame(rowHeightCorrectionFrame);
-    flushRowHeightCorrections();
+    alignRowsBeforeScrollDestination();
   }
 
   function handleKeyDown(event: KeyboardEvent) {

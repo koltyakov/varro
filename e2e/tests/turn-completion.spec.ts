@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test';
+import { createBurstCapture } from '../../scripts/ai-streaming-burst-fixture.mjs';
 import type { ExtensionMessage, ServerEvent } from '../../src/shared/protocol';
 import type { MessageEntry, SessionStatus } from '../../src/webview/types';
+import { installPlaybackCapture } from './helpers';
 
 type CompletionHarness = Window & {
   __varroE2E?: {
@@ -8,6 +10,60 @@ type CompletionHarness = Window & {
     replayServerEvent(event: ServerEvent): void;
   };
 };
+
+test('an empty abort after a rejected read keeps the normal turn summary gap', async ({ page }) => {
+  const { session, initialMessages } = createBurstCapture('tool-handoffs', 2);
+  const read = initialMessages[3]!;
+  if (read.info.role !== 'assistant') throw new Error('Missing read fixture');
+  const { created } = read.info.time;
+  read.info.finish = 'error';
+  read.parts = [
+    {
+      id: 'rejected',
+      callID: 'rejected',
+      messageID: read.info.id,
+      sessionID: session.id,
+      type: 'tool',
+      tool: 'read',
+      state: {
+        status: 'error',
+        input: { path: 'retry.ts' },
+        error: 'The user declined this tool call',
+        time: { start: created, end: created + 1 },
+      },
+    },
+  ];
+  // V2 can finish the turn with a separate, empty assistant message.
+  initialMessages.splice(4, 0, {
+    info: {
+      ...read.info,
+      id: 'aborted',
+      finish: undefined,
+      time: { created: created + 2, completed: created + 2 },
+      error: { name: 'MessageAbortedError', data: {} },
+    },
+    parts: [],
+  });
+  await page.setViewportSize({ width: 486, height: 900 });
+  await installPlaybackCapture(page, { session, initialMessages });
+  await page.goto('/e2e/harness/index.html?scenario=session-playback');
+  const interrupted = page.locator('[data-msg-id="aborted"] .assistant-dialog-summary');
+  await expect(interrupted).toContainText('Interrupted');
+  const card = page.locator('.file-read-card');
+  await expect(card).toContainText('rejected');
+  const first = page.locator('[data-msg-id="burst-history-assistant-0"]');
+  const gap = await first.evaluate(
+    (row) =>
+      row.querySelector('.assistant-dialog-summary')!.getBoundingClientRect().top -
+      row.querySelector('.chat-turn')!.getBoundingClientRect().bottom
+  );
+  const box = (await card.boundingBox())!;
+  const separation = (await interrupted.boundingBox())!.y - box.y - box.height;
+  expect(gap).toBe(6);
+  // The preceding measured row rounds its height up to the next CSS pixel.
+  expect(separation).toBeGreaterThanOrEqual(gap);
+  expect(separation).toBeLessThan(gap + 1);
+});
 
 for (const scenario of ['rapid-streaming-jitter', 'large-transcript']) {
   test(`Worked waits for idle and disappears on resumed execution in ${scenario}`, async ({

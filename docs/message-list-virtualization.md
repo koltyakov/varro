@@ -58,7 +58,10 @@ the shared invariants below remain true.
   After applying corrections, reconcile the active bottom-follow target as well as width-resize
   and explicit view-change anchoring. Do not add a generic detached anchor that competes with
   measurement or history compensation. Flush pending rounding before a scrolling key establishes
-  its painted destination. Reduced-motion following must not oscillate
+  its destination or a detached scroll saves a new visible anchor. Otherwise a later patch can
+  shift the reader by the sum of fractional corrections above that anchor.
+  `scroll-detached-edit-anchor.spec.ts` checks pending and completed patches after a wheel.
+  Reduced-motion following must not oscillate
   between virtual ranges while those writes settle. Cancel pending correction writes on disposal.
   Streamed entrance height updates also defer observer-triggered writes.
    Consuming a trailing reserve also resizes the observed track, so observer-triggered reserve

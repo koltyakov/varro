@@ -1,14 +1,14 @@
 import { writeFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
-import { createBurstCapture } from '../../../scripts/ai-streaming-burst-fixture.mjs';
-import type { ServerEvent } from '../../../src/shared/protocol';
-import type { AssistantMessage, MessageEntry } from '../../../src/webview/types';
+import { createBurstCapture } from '../../scripts/ai-streaming-burst-fixture.mjs';
+import type { ServerEvent } from '../../src/shared/protocol';
+import type { AssistantMessage, MessageEntry } from '../../src/webview/types';
 import {
   getListDistanceFromBottom,
   installPlaybackCapture,
   postWebviewMessage,
   waitForAnimationFrames,
-} from '../helpers';
+} from './helpers';
 
 function edit(
   lead: AssistantMessage,
