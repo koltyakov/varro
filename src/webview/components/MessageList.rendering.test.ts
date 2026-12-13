@@ -3323,6 +3323,28 @@ describe('MessageList compact activity', () => {
       container?.querySelector('.assistant-activity-summary')?.textContent ?? null;
     const inlineDiffCount = () => container?.querySelectorAll('.diff-view-file').length ?? 0;
 
+    it('keeps a settled edit grouped when busy precedes the next prompt content', async () => {
+      setShowFileDiffs(true);
+      setState(storePath('activeSessionId', 'session-1'));
+      setStateRecord('sessionStatus', { 'session-1': { type: 'idle' } });
+      replaceMessages([
+        { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Previous edit')] },
+        {
+          info: { ...assistantMessage('assistant-1', { parentID: 'user-1' }), finish: 'stop' },
+          parts: [completedEditPart('edit-history')],
+        },
+      ]);
+      flushSolid();
+      mountList();
+      await Promise.resolve();
+      flushSolid();
+      expect(summaryText()).toContain('1 edit');
+      setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
+      flushSolid();
+      expect(summaryText()).toContain('1 edit');
+      expect(inlineDiffCount()).toBe(0);
+    });
+
     it('defaults to off and keeps finished active-turn edits inline', async () => {
       expect(createAppState().groupActiveEdits()).toBe(false);
       expect(groupActiveEdits()).toBe(false);

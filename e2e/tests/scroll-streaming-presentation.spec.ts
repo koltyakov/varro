@@ -7,6 +7,89 @@ const SESSION = 'session-rapid-streaming-jitter';
 const MESSAGE = 'message-rapid-assistant-streaming';
 const ROW = `[data-msg-id="${MESSAGE}"]`;
 
+test('a tool arriving mid-append does not inherit the elapsed reveal progress', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 486, height: 800 });
+  await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+  await expect(page.locator(`${ROW} .rendered-markdown`)).toHaveText('Starting...');
+  const list = page.locator('.interactive-list');
+  await expect
+    .poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
+    .toBeLessThanOrEqual(1);
+  const frames = await list.evaluate(async (element, sessionID) => {
+    // SAFETY: The isolated browser fixture installs the production-event replay transport.
+    const harness = (
+      window as typeof window & {
+        __varroE2E: {
+          replayServerEvent(event: ServerEvent): void;
+          getSessionMessages(id: string): MessageEntry[];
+        };
+      }
+    ).__varroE2E;
+    const previous = harness.getSessionMessages(sessionID).at(-1)!;
+    const marker = element.querySelector(
+      `[data-msg-id="${previous.info.id}"] .rendered-markdown p`
+    )!;
+    const messageID = 'next-append-step';
+    const info = { ...previous.info, id: messageID, time: { created: Date.now() } };
+    harness.replayServerEvent({ type: 'message.updated', properties: { info } });
+    harness.replayServerEvent({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'next-append-text',
+          messageID,
+          sessionID,
+          type: 'text',
+          text: 'I will inspect the files and check how the new configuration is loaded before making changes.',
+        },
+      },
+    });
+    harness.replayServerEvent({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'next-append-tool',
+          messageID,
+          sessionID,
+          type: 'tool',
+          tool: 'bash',
+          callID: 'append-call',
+          state: { status: 'running', input: { command: 'pwd' }, time: { start: Date.now() } },
+        },
+      },
+    });
+    const samples = [];
+    for (let i = 0; i < 80; i++) {
+      const at = await new Promise<number>((resolve) => requestAnimationFrame(resolve));
+      samples.push({
+        at,
+        top: marker.getBoundingClientRect().top,
+        preview: !!element.querySelector('[data-activity-part-id="next-append-tool"]'),
+        gap: element.scrollHeight - element.clientHeight - element.scrollTop,
+      });
+    }
+    return samples;
+  }, SESSION);
+  const arrival = frames.findIndex((frame) => frame.preview);
+  expect(arrival).toBeGreaterThan(0);
+  expect(frames[0]!.top - frames.at(-1)!.top).toBeGreaterThan(40);
+  for (const [index, frame] of frames.entries()) {
+    if (!index) continue;
+    const previous = frames[index - 1]!;
+    const elapsed = Math.max(
+      frame.at - previous.at,
+      previous.at - (frames[index - 2]?.at ?? previous.at)
+    );
+    expect(
+      previous.top - frame.top,
+      JSON.stringify(frames.slice(index - 1, index + 1))
+    ).toBeLessThanOrEqual(1.1 * elapsed + 2);
+  }
+  expect(frames.at(-1)!.gap).toBeLessThanOrEqual(1);
+});
+
 for (const { width, toolCount } of [
   { width: 390, toolCount: 3 },
   { width: 1280, toolCount: 3 },

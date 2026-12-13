@@ -30,6 +30,26 @@ test('burst probe identifies the same painted block moving backward', () => {
   assert.equal(result.reversals[0].delta, -20);
 });
 
+test('a preview can displace a painted paragraph independently of the scroll coordinate', () => {
+  const result = analyze([frame(0, 100, 200), frame(8, 104, 241), frame(16, 118, 182)]);
+  assert.equal(result.reversals[0].marker.dy, 41);
+  assert.equal(result.excessiveSpeed[0].marker.dy, -59);
+  assert.equal(analyze([frame(0, 100, 200), frame(8, 100, 235)]).reversals.length, 1);
+});
+
+test('the paragraph must remain painted in the same message and viewport', () => {
+  const first = frame(0, 100, 200);
+  const next = frame(8, 101, 235);
+  for (const change of [{ client: 650 }, { hidden: true }, { width: 500 }]) {
+    assert.equal(analyze([first, { ...next, ...change }]).reversals.length, 0);
+  }
+  next.markers[0].painted = false;
+  assert.equal(analyze([first, next]).reversals.length, 0);
+  next.markers[0].painted = true;
+  next.markers[0].messageID = 'replacement';
+  assert.equal(analyze([first, next]).reversals.length, 0);
+});
+
 test('height compensation with a stationary marker is not a visible jump', () => {
   const result = analyze([frame(0, 100, 200), frame(16, 1100, 200)]);
   assert.equal(result.reversals.length, 0);
@@ -58,6 +78,12 @@ test('burst probe reports abrupt catch-up entry even below the speed ceiling', (
   assert.equal(result.excessiveSpeed.length, 0);
   assert.equal(result.abruptStarts.length, 1);
   assert.equal(result.abruptStarts[0].toPxPerSecond, 2000);
+});
+
+test('a tray collapsing above moving text does not look like a pause and restart', () => {
+  const result = analyze([frame(0, 100, 200), frame(16, 87, 168), frame(32, 119, 136)]);
+  assert.equal(result.reversals.length, 0);
+  assert.equal(result.abruptStarts.length, 0);
 });
 
 test('gradual acceleration and stationary-marker compensation are not abrupt entries', () => {

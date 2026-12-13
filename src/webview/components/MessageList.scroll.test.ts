@@ -4440,8 +4440,8 @@ describe('MessageList auto-scroll', () => {
     flushSolid();
   });
 
-  it.each(['downward wheel', 'held scrollbar', 'scrollbar held before append'] as const)(
-    'respects %s ownership during the measured append transition',
+  it.each(['downward wheel', 'held scrollbar', 'scrollbar held before append', 'a pause'] as const)(
+    'handles %s during the measured append transition',
     async (input) => {
       const animationFrames = installQueuedAnimationFrameMocks();
       flushSolid();
@@ -4506,10 +4506,24 @@ describe('MessageList auto-scroll', () => {
       flushSolid();
       await Promise.resolve();
       flushSolid();
-      animationFrames.flush(30);
+      const start = performance.now();
+      animationFrames.flush(input === 'a pause' ? start : 30);
       flushSolid();
 
-      if (input !== 'downward wheel') {
+      if (input === 'a pause') {
+        animationFrames.flush(start + 16);
+        flushSolid();
+        const beforePause = scrollTop.value;
+        expect(beforePause).toBeGreaterThan(4600);
+        // An 84 ms gap on the Windows host used to advance almost half the reveal at once.
+        animationFrames.flush(start + 100);
+        flushSolid();
+        expect(scrollTop.value).toBeGreaterThan(beforePause);
+        expect(scrollTop.value - beforePause).toBeLessThan(25);
+        for (let frame = 1; frame <= 12; frame++) animationFrames.flush(start + 100 + frame * 16);
+        flushSolid();
+        expect(scrollTop.value).toBe(4800);
+      } else if (input !== 'downward wheel') {
         if (input === 'held scrollbar') {
           list.dispatchEvent(
             new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 495 })

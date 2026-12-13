@@ -250,6 +250,8 @@ export class StreamingPresentation {
       awaitingTextAdmission?: (part: Part, scope: string | null) => boolean;
       beforeExit: (keys: ReadonlySet<string>) => void;
       beforeGroup: (keys: ReadonlySet<string>) => void;
+      beforeTextGrowth?: (text: ItemIdentity) => void;
+      beforeTrayChange?: (following: ItemIdentity, waiting: boolean) => void;
       beforeReplaceActivity?: (key: string) => void;
       afterExit: (key: string, complete: () => void) => void;
       afterShow?: (painted: () => void) => void;
@@ -749,6 +751,11 @@ export class StreamingPresentation {
         let blocked = false;
         let blockingBurst: Burst | null = null;
         let pending = false;
+        const lastPaintedText = this.scheduled.findLastIndex(
+          (entry) => entry.item.kind === 'text' && !!entry.currentText().trim()
+        );
+        let trayChanged = false;
+        let queuedSegment: ActivitySegment | undefined;
         for (const [index, entry] of this.scheduled.entries()) {
           const { item } = entry;
           const expired = now >= entry.arrivedAt + MAX_WAIT_MS;
@@ -756,7 +763,8 @@ export class StreamingPresentation {
             item.kind === 'activity' && entry.burst !== null && entry.burst === blockingBurst;
           const wait = !entry.admitted && blocked && !sharesBurst && !expired && !this.immediate;
           if (wait) nextAt = Math.min(nextAt, entry.arrivedAt + MAX_WAIT_MS);
-          if (!wait) entry.admitted = true;
+          // An empty placeholder hasn't taken its place in the flow yet.
+          if (!wait && (item.kind !== 'text' || item.text.trim())) entry.admitted = true;
 
           const segment = segments.get(entry);
           if (item.kind === 'activity' && segment) {
@@ -863,6 +871,12 @@ export class StreamingPresentation {
             if (blocksContent && !blocked) blockingBurst = entry.burst;
             blocked ||= blocksContent;
             pending ||= needsMoment && (!item.running || entry.phase === 'delayed');
+            if (
+              visible.has(item.key) !== this.visibleState[2]().has(item.key) ||
+              retained.has(item.key) !== this.retainedState[2]().has(item.key)
+            )
+              trayChanged = true;
+            if (item.running && hidden.has(item.key)) queuedSegment = segment;
             continue;
           }
 
@@ -873,6 +887,12 @@ export class StreamingPresentation {
           }
 
           const displayed = entry.currentText();
+          if (displayed.trim()) {
+            if (trayChanged && !this.immediate)
+              this.callbacks.beforeTrayChange?.(item, queuedSegment?.slots === 0);
+            trayChanged = false;
+            queuedSegment = undefined;
+          }
           if (displayed !== entry.target && !wait) {
             // Start the catch-up window when text can first be released. Time spent waiting for
             // a paint or preview would otherwise compress the reveal into a few large jumps.
@@ -895,7 +915,11 @@ export class StreamingPresentation {
             }
           }
           const text = entry.currentText();
-          if (text !== displayed) this.lastTextReleaseAt = now;
+          if (text !== displayed) {
+            if (index < lastPaintedText && displayed && !this.immediate)
+              this.callbacks.beforeTextGrowth?.(item);
+            this.lastTextReleaseAt = now;
+          }
           const textPending = text !== entry.target;
           entry.setPending(textPending);
           if (textPending && !wait) nextAt = Math.min(nextAt, Math.max(now + 1, entry.nextTextAt));

@@ -95,6 +95,8 @@ export function installBurstProbe() {
           top: list.scrollTop,
           height: list.scrollHeight,
           client: list.clientHeight,
+          width: list.clientWidth,
+          viewportTop: viewport.top,
           hidden: document.hidden,
           mounted: list.querySelectorAll('[data-msg-id]').length,
           textLength: text.length,
@@ -155,11 +157,21 @@ export function analyzeBurstProbe(data) {
     // adjacent frame interval avoids calling a refresh-rate transition a speed violation.
     const budgetInterval = Math.max(interval, precedingInterval, 1);
     const delta = frame.top - previous.top;
+    const sameViewport =
+      previous.client === frame.client &&
+      previous.width === frame.width &&
+      previous.viewportTop === frame.viewportTop &&
+      !previous.hidden &&
+      !frame.hidden;
     const shared = previous.markers
-      .filter((marker) => marker.painted)
+      .filter((marker) => sameViewport && marker.painted)
       .flatMap((marker) => {
         const next = frame.markers.find(
-          (candidate) => candidate.id === marker.id && candidate.signature === marker.signature
+          (candidate) =>
+            candidate.painted &&
+            candidate.id === marker.id &&
+            candidate.messageID === marker.messageID &&
+            candidate.signature === marker.signature
         );
         return next
           ? [
@@ -173,8 +185,9 @@ export function analyzeBurstProbe(data) {
             ]
           : [];
       });
-    const backward = shared.find((marker) => marker.dy > 1);
-    if (delta < -1 && backward)
+    // A sibling can push painted text down even while scrollTop advances.
+    const backward = shared.find((marker) => marker.dy > 2 || (delta < -1 && marker.dy > 1));
+    if (backward)
       reversals.push({
         at: frame.at - data.startedAt,
         delta,
@@ -184,16 +197,18 @@ export function analyzeBurstProbe(data) {
       });
     const forward = shared.find((marker) => Math.abs(marker.documentDelta) <= 2 && marker.dy < -1);
     const speed = delta > 0 ? (delta / budgetInterval) * 1000 : 0;
-    if (delta > 2.2 * budgetInterval + 2) {
+    const limit = 2.2 * budgetInterval + 2;
+    const jump = shared.find((marker) => -marker.dy > limit);
+    if (jump || delta > limit) {
       const item = {
         at: frame.at - data.startedAt,
         delta,
         interval,
         budgetInterval,
-        speedPxPerSecond: speed,
-        marker: forward ?? null,
+        speedPxPerSecond: jump ? (-jump.dy / budgetInterval) * 1000 : speed,
+        marker: jump ?? null,
       };
-      if (forward) excessiveSpeed.push(item);
+      if (jump) excessiveSpeed.push(item);
       else coordinateOnly.push(item);
     }
     if (forward && delta > 1) {
@@ -207,7 +222,11 @@ export function analyzeBurstProbe(data) {
           interval,
         });
     }
-    lastSpeed = speed;
+    // A tray above the viewport can change scrollTop while the text keeps moving
+    // at the same speed. Compare the next frame with the motion the user saw.
+    lastSpeed = shared.length
+      ? (Math.max(0, ...shared.map((marker) => -marker.dy)) / budgetInterval) * 1000
+      : speed;
     if (interval > 50) gaps.push({ at: frame.at - data.startedAt, interval });
   }
   const percentile = (values, fraction) =>

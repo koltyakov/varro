@@ -95,11 +95,23 @@ for (const width of [390, 1280]) {
         .toEqual([]);
       expect.soft(summary.finalBottomGap, 'Ten-second settlement').toBeLessThanOrEqual(2);
       const finalAssistant = capture.finalMessages.at(-1)!;
+      const row = page.locator('[data-msg-id="burst-current-assistant"]');
+      expect(
+        await row
+          .locator('.assistant-message-flow-item')
+          .evaluateAll((items) =>
+            items
+              .filter(
+                (item) =>
+                  item instanceof HTMLElement &&
+                  (item.style.maxHeight || item.style.marginTop || item.style.overflow === 'clip')
+              )
+              .map((item) => item.getAttribute('data-assistant-render-key'))
+          ),
+        'All temporary preview space and text clipping must be released'
+      ).toEqual([]);
       for (const part of finalAssistant.parts) {
-        if (part.type === 'text')
-          await expect(page.locator('[data-msg-id="burst-current-assistant"]')).toContainText(
-            part.text
-          );
+        if (part.type === 'text') await expect(row).toContainText(part.text);
       }
     });
   }

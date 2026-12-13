@@ -49,6 +49,33 @@ test.describe('auto-scroll', () => {
     await page.screenshot({ path: testInfo.outputPath('send-collapse.png') });
   });
 
+  test('keeps a pending jump clickable when the final wheel step crosses its hide threshold', async ({
+    page,
+  }) => {
+    await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+    const list = page.locator('.interactive-list');
+    const jump = page.getByRole('button', { name: 'Scroll to latest message' });
+    const gap = () =>
+      list.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop);
+    await expect.poll(gap).toBeLessThanOrEqual(1);
+    await list.hover();
+    await page.mouse.wheel(0, -600);
+    await jump.hover();
+    await page.mouse.down();
+    // The compositor can deliver an earlier wheel destination between press and release.
+    await list.evaluate((element) => {
+      element.scrollTop = element.scrollHeight - element.clientHeight - 193;
+    });
+    await waitForAnimationFrames(page, 3);
+    expect(await gap()).toBeCloseTo(193, 0);
+    await page.mouse.up();
+    await expect.poll(gap, { timeout: 1500 }).toBeLessThanOrEqual(1);
+    await expect(jump).toHaveCount(0);
+    await appendDeltaToRapidStreaming(page, '\n\nStill following after the jump.');
+    await expect(list).toContainText('Still following after the jump.');
+    await expect.poll(gap).toBeLessThanOrEqual(1);
+  });
+
   test('eases new streaming growth after a native wheel returns to the physical bottom', async ({
     page,
   }) => {
@@ -65,7 +92,11 @@ test.describe('auto-scroll', () => {
     expect(await gap()).toBeGreaterThan(200);
     await page.mouse.wheel(0, 100_000);
     await expect.poll(gap).toBeLessThanOrEqual(1);
-    await waitForAnimationFrames(page, 24);
+    // Move through real follow lag. A wheel at the physical limit has no destination.
+    await appendDeltaToRapidStreaming(page, '\n\nA line arriving during the return.');
+    await expect.poll(gap, { intervals: [10] }).toBeGreaterThan(5);
+    await page.mouse.wheel(0, 64);
+    await expect.poll(gap, { intervals: [10] }).toBeLessThanOrEqual(1);
 
     const [eased] = await Promise.all([
       list.evaluate(async (element) => {
@@ -77,16 +108,14 @@ test.describe('auto-scroll', () => {
           await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
           const top = element.scrollTop;
           const remaining = element.scrollHeight - element.clientHeight - top;
+          if (top > previous && !movedWhileBehind && remaining <= 1) return false;
           if (top > previous && remaining > 1) movedWhileBehind = true;
           if (movedWhileBehind && top > origin && remaining <= 1) return true;
           previous = top;
         }
         return false;
       }),
-      appendDeltaToRapidStreaming(
-        page,
-        '\n\nGrowth beyond the restored physical bottom. '.repeat(40)
-      ),
+      appendDeltaToRapidStreaming(page, '\n\nGrowth beyond the restored physical bottom.'),
     ]);
     expect(eased).toBe(true);
     await expect(list).toContainText('Growth beyond the restored physical bottom.');

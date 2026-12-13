@@ -11,6 +11,8 @@ export type BurstFrame = {
   top: number;
   height: number;
   client: number;
+  width?: number;
+  viewportTop?: number;
   hidden: boolean;
   mounted: number;
   textLength: number;

@@ -178,6 +178,7 @@ import {
   getDistanceFromBottom,
   performScrollToBottom,
   BottomFollowMotion,
+  GrowingTextBlocks,
   recoverScrollAnchorDescendant,
   resolveAutoScrollOnUserScroll,
   restoreExpansionScrollAnchor as restoreExpansionScrollAnchorFromState,
@@ -277,7 +278,7 @@ const WIDTH_RESIZE_SETTLE_MS = 100;
 const WIDTH_RESIZE_ANCHOR_INSET_PX = 20;
 const INITIAL_HISTORY_HYDRATION_BATCH_SIZE = 16;
 const APPEND_SCROLL_TRANSITION_MS = 180;
-const APPEND_SCROLL_FRAME_MS = 1000 / 60;
+const APPEND_SCROLL_MAX_FRAME_MS = 20;
 const EXPANSION_SCROLL_ANCHOR_WINDOW_MS = 250;
 const LOADING_ROW_REAPPEAR_DELAY_MS = 600;
 const LOADING_ROW_RESERVE_RELEASE_DELAY_MS = 600;
@@ -533,6 +534,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       else reserveCollapsedActivityTraySpace(keys, true);
     },
     beforeGroup: (keys) => reserveCollapsedActivityTraySpace(keys),
+    beforeTextGrowth: (item) => {
+      const element = followedTextBlock(item);
+      if (!element || !state.activeSessionId) return;
+      growingText.hold(element);
+      startFollowLoop(state.activeSessionId);
+    },
+    beforeTrayChange: captureTrayChange,
     beforeReplaceActivity: (key) => {
       const separator = key.lastIndexOf('\u0000');
       // Replacing an already-painted preview consumes its entrance before mounting.
@@ -2975,7 +2983,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         if (!detailsSettled) performScroll({ force: true, immediate: true, duringAppend: true });
         const height = containerRef?.scrollHeight ?? 0;
         stableFrames =
-          height === previousHeight && distanceFromBottom() <= 1 ? stableFrames + 1 : 0;
+          height === previousHeight && (detailsSettled || distanceFromBottom() <= 1)
+            ? stableFrames + 1
+            : 0;
         previousHeight = height;
         attempts += 1;
         if (pendingInlineDiffLoads.size === 0 && (stableFrames >= 2 || attempts >= 12)) {
@@ -6232,6 +6242,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       const tray = item.closest<HTMLElement>('.assistant-active-activity-tray');
       // A tray above the reader is compensated by scroll anchoring, not by space below.
       if (!tray || (detached && tray.getBoundingClientRect().bottom <= containerTop)) continue;
+      if (
+        trayChange?.element.parentElement === tray.parentElement &&
+        (trayChange.waiting || tray.getBoundingClientRect().bottom <= containerTop)
+      )
+        continue;
       trays.add(tray);
     }
     let reserve = 0;
@@ -6489,6 +6504,111 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   const bottomFollowMotion = new BottomFollowMotion();
+  const growingText = new GrowingTextBlocks();
+  const [holdingTraySpace, setHoldingTraySpace] = createSignal(false);
+  type TrayChange = {
+    element: HTMLElement;
+    top: number;
+    scrollTop: number;
+    waiting: boolean;
+    inputEpoch: number;
+  };
+  let trayChange: TrayChange | null = null;
+  let traySpace: HTMLElement | null = null;
+
+  function clearTraySpace() {
+    if (!disposed) setHoldingTraySpace(false);
+    traySpace?.style.removeProperty('margin-top');
+    traySpace = null;
+  }
+
+  function canPreserveFollowPrefix() {
+    return (
+      !disposed &&
+      followRequested &&
+      pinnedToBottom &&
+      !pointerScrollOwnershipActive &&
+      !stickyNavigationOwnsScroll() &&
+      !editingMessage() &&
+      !diffFocusPauseActive &&
+      !widthResizeActive &&
+      !appendScrollRafId &&
+      !document.hidden
+    );
+  }
+
+  function followedTextBlock({ key, partId }: Pick<PresentationItem, 'key' | 'partId'>) {
+    if (
+      !containerRef ||
+      !canPreserveFollowPrefix() ||
+      containerRef.scrollHeight <= containerRef.clientHeight
+    )
+      return;
+    const messageId = key.slice(0, key.lastIndexOf('\u0000'));
+    const row =
+      mountedMessageRows.get(messageId) ??
+      containerRef.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(messageId)}"]`);
+    return row?.querySelector<HTMLElement>(
+      `[data-assistant-render-key="${CSS.escape(`part:${partId}`)}"]`
+    );
+  }
+
+  function captureTrayChange(item: Pick<PresentationItem, 'key' | 'partId'>, waiting: boolean) {
+    const element = followedTextBlock(item);
+    if (!containerRef || !element) return;
+    const top = element.getBoundingClientRect().top;
+    if (top >= containerRef.getBoundingClientRect().bottom) return;
+    setHoldingTraySpace(waiting);
+    trayChange = {
+      element,
+      top,
+      scrollTop: containerRef.scrollTop,
+      waiting,
+      inputEpoch: directScrollInputEpoch,
+    };
+  }
+
+  createEffect(presentation.version, () => {
+    const anchor = trayChange;
+    trayChange = null;
+    if (!anchor) {
+      // A queued preview can finish without ever occupying the slot.
+      if (traySpace && !presentation.hiddenParts().size) clearTraySpace();
+      return;
+    }
+    // The tray populates its keyed children in a separate render effect.
+    queueMicrotask(() => restoreTrayChange(anchor));
+  });
+
+  function restoreTrayChange(anchor: TrayChange) {
+    traySpace?.style.removeProperty('margin-top');
+    traySpace = null;
+    if (
+      !containerRef ||
+      !anchor.element.isConnected ||
+      anchor.inputEpoch !== directScrollInputEpoch ||
+      !canPreserveFollowPrefix()
+    )
+      return clearTraySpace();
+    const top = anchor.element.getBoundingClientRect().top;
+    const delta = top - anchor.top;
+    // Keep the slot in its original place while the next preview waits for its paint deadline.
+    const lostHeight = anchor.scrollTop - containerRef.scrollTop - delta;
+    if (anchor.waiting && lostHeight > 0.5) {
+      traySpace = anchor.element;
+      traySpace.style.marginTop = `${lostHeight}px`;
+      if (containerRef.scrollTop < anchor.scrollTop) setPreservedScrollTop(anchor.scrollTop);
+      return;
+    }
+    if (anchor.waiting) setHoldingTraySpace(false);
+    // Above the viewport the whole answer moved. Layout may already have clamped
+    // part of the way, so compensate only the residual viewport displacement.
+    if (anchor.top > containerRef.getBoundingClientRect().top) return;
+    if (Math.abs(delta) > 0.5) setPreservedScrollTop(containerRef.scrollTop + delta);
+    const offset = containerRef.scrollTop - anchor.scrollTop;
+    lastAutoScrolledBottomScrollTop += offset;
+    bottomFollowMotion.translate(offset);
+  }
 
   // Imperative: reads the current list state. Callers decide when it runs, so it never subscribes
   // the effect or handler that calls it.
@@ -6541,7 +6661,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
 
     // Ease new bottom growth even when no text was paced recently. Width reflow,
     // position restoration, and browser clamp corrections synchronize immediately.
-    const currentBottom = bottomScrollTop();
+    const currentBottom = bottomScrollTop() + growingText.pending;
     if (
       reattachedBottom &&
       (reattachedBottom.sessionId !== state.activeSessionId ||
@@ -6562,7 +6682,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         inlinePreviewBottomFollow.inputEpoch === directScrollInputEpoch
       ) &&
       currentBottom > lastAutoScrolledBottomScrollTop + 1 &&
-      !userScrollRecentlyActive() &&
       autoScroll() &&
       !editingMessage() &&
       !diffFocusPauseActive &&
@@ -6596,6 +6715,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     )
       return;
     const now = performance.now();
+    if (options?.immediate || reducedMotion()) growingText.clear();
     const previousScrollTop = containerRef?.scrollTop ?? 0;
     suppressSyncScrollTop = true;
     const result = performScrollToBottom({
@@ -6604,6 +6724,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       programmaticScrollWindowMs: PROGRAMMATIC_SCROLL_WINDOW_MS,
       elapsedMs: smooth ? options?.elapsedMs : undefined,
       motion: bottomFollowMotion,
+      growingText,
       maxLagPx: presentation.canSmoothFollow() ? STREAMING_FOLLOW_MAX_LAG_PX : undefined,
     });
     suppressSyncScrollTop = false;
@@ -7020,9 +7141,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     initialScrollRafId = 0;
     activeFollowLoopSessionId = null;
 
-    let startedAt = performance.now();
-    let startTop = containerRef.scrollTop;
-    let previousTarget = bottomScrollTop();
+    let previousFrame = performance.now();
+    let elapsed = 0;
+    const startTop = containerRef.scrollTop;
+    const appendTarget = bottomScrollTop();
     appendScrollSessionId = sessionId;
     followModeLocked = true;
     pinnedToBottom = true;
@@ -7043,18 +7165,21 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       }
 
       reconcileAppendBottomReserve();
-      const target = bottomScrollTop();
-      // A step can arrive empty and get its rows later. Time spent at rest must not count toward
-      // that growth, or most of it moves in one frame.
-      if (target > previousTarget + 1 && container.scrollTop >= previousTarget - 1) {
-        startTop = container.scrollTop;
-        startedAt = now - APPEND_SCROLL_FRAME_MS;
-      }
-      previousTarget = target;
-      const progress = Math.min(1, Math.max(0, (now - startedAt) / APPEND_SCROLL_TRANSITION_MS));
+      // Only the original append has earned this frame's progress. New text and tool
+      // previews join the ordinary follower from the current painted position.
+      const bottom = bottomScrollTop();
+      const target = Math.min(appendTarget, bottom);
+      // A missed paint must not advance several frames at once. A suspended editor
+      // still catches up immediately on return, just like the ordinary follower.
+      const interval = Math.max(0, now - previousFrame);
+      previousFrame += interval;
+      elapsed += Math.min(interval, APPEND_SCROLL_MAX_FRAME_MS);
+      const progress =
+        interval >= BOTTOM_FOLLOW_RESUME_GAP_MS
+          ? 1
+          : Math.min(1, elapsed / APPEND_SCROLL_TRANSITION_MS);
       const interpolatedTop = startTop + (target - startTop) * progress;
-      const nextTop =
-        target >= startTop ? Math.max(container.scrollTop, interpolatedTop) : interpolatedTop;
+      const nextTop = Math.min(bottom, Math.max(container.scrollTop, interpolatedTop));
       const previousTop = container.scrollTop;
       suppressSyncScrollTop = true;
       container.scrollTop = nextTop;
@@ -7069,13 +7194,21 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       hideStickyPreviewAfterProgrammaticDownwardScroll(previousTop);
       scheduleStickyPreviewViewportState(container.scrollTop, container.clientHeight);
 
-      if (progress < 1) {
+      // The diff owner needs the appending row's offset to distinguish a late
+      // preview above it from new growth in the row itself.
+      if (
+        (progress < 1 && bottom <= appendTarget + 1) ||
+        (inlinePreviewBottomFollow?.settling &&
+          inlinePreviewBottomFollow.sessionId === sessionId &&
+          inlinePreviewBottomFollow.inputEpoch === directScrollInputEpoch)
+      ) {
         appendScrollRafId = requestAnimationFrame(tick);
         return;
       }
 
       appendScrollRafId = 0;
       appendScrollSessionId = null;
+      lastAutoScrolledBottomScrollTop = container.scrollTop;
       performScroll({ force: true });
       startFollowLoop(sessionId);
     };
@@ -7107,6 +7240,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   function cancelPendingScroll() {
+    growingText.clear();
+    clearTraySpace();
     stopRestoreLayoutObserver();
     lastBottomScrollFrameAt = null;
     if (stickyPreviewDebounceTimer) {
@@ -7332,10 +7467,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         performance.now() + PROGRAMMATIC_SCROLL_WINDOW_MS
       );
 
+      if (growingText.active) growingText.measure();
       const currentHeight = trackRef.getBoundingClientRect().height;
       const currentBottomScrollTop = Math.max(
         0,
-        containerRef.scrollHeight - containerRef.clientHeight
+        containerRef.scrollHeight - containerRef.clientHeight + growingText.pending
       );
       const belowBottomTarget = containerRef.scrollTop < currentBottomScrollTop - 1;
       const trackGrew = currentHeight > lastAutoScrolledTrackHeight + 1;
@@ -7375,6 +7511,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       const stable =
         Math.abs(currentHeight - lastAutoScrolledTrackHeight) <= 1 &&
         Math.abs(currentBottomScrollTop - lastAutoScrolledBottomScrollTop) <= 1 &&
+        !growingText.active &&
         (distanceFromBottom() <= 1 || preservesNearBottomOffset);
       if (
         stable &&
@@ -7942,7 +8079,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           !autoScroll()
         )
           return;
-        performScroll({ force: true });
+        performScroll({ force: true, immediate: true });
         if (sessionId) startFollowLoop(sessionId);
       });
     }
@@ -8176,7 +8313,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     cancelDeferredLayoutAnchor(true);
     virtualPlaceholderReleaseBlockedUntil = lastWheelAt + USER_SCROLL_IDLE_MS;
     if (deltaY > 0.5) lastWheelUpAt = Number.NEGATIVE_INFINITY;
-    if (initialScrollRafId) {
+    if (initialScrollRafId && !(deltaY > 0 && growingText.active)) {
       cancelAnimationFrame(initialScrollRafId);
       initialScrollRafId = 0;
       activeFollowLoopSessionId = null;
@@ -8545,6 +8682,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   function releasePointerScrollOwnership(event?: PointerEvent) {
+    // A wheel destination can arrive between pointerdown and click. Keep the
+    // pressed button mounted until the browser has dispatched (or cancelled) the click.
+    const press = jumpToLatestPress();
+    if (press && event?.pointerId === press.pointerId) {
+      requestAnimationFrame(() => {
+        if (!disposed && jumpToLatestPress() === press) setJumpToLatestPress(null);
+      });
+    }
     // Native panning cancels the pointer, not the touch. Keep the gesture's range
     // and scroll ownership until touchend/touchcancel, even during a long swipe.
     if (event?.pointerType === 'touch' && scrollTouch) return;
@@ -10211,6 +10356,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     sessionId: string | null;
     userMessageId: string | null;
     messageIds: ReadonlySet<string>;
+    settledAssistantId?: string;
   }>((previous = { sessionId: null, userMessageId: null, messageIds: new Set<string>() }) => {
     const sessionId = state.activeSessionId;
     const turn = trailingAssistantTurn();
@@ -10233,6 +10379,17 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const treeWorking = isSessionTreeStatusWorking(sessionId);
     const settledWithError = !!turn.latestAssistant?.error && !treeWorking && !awaitingInput;
     if (settledWithError) return retained;
+    // Busy can arrive before the new prompt's content. Only protect an answer we
+    // already saw idle. A session opened while working still needs its inline edits.
+    if (
+      turn.latestAssistant?.time.completed &&
+      turn.latestAssistant.finish === 'stop' &&
+      retained.userMessageId !== turn.userMessageId &&
+      ((!treeWorking && !awaitingInput) ||
+        (previous.sessionId === sessionId &&
+          previous.settledAssistantId === turn.latestAssistant.id))
+    )
+      return { ...retained, settledAssistantId: turn.latestAssistant.id };
     if (treeWorking || awaitingInput) {
       return {
         sessionId,
@@ -10925,6 +11082,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     };
   });
   createEffect(presentationSource, (input) => {
+    if (!input || input.immediate) {
+      growingText.clear();
+      clearTraySpace();
+    }
     if (input) presentation.update(input);
     else presentation.reset();
   });
@@ -11601,9 +11762,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     previousBorderedAdjacencyLayoutSignatures = new Map(current);
   });
   const hasBuildAgent = createMemo(() => state.agents.some((agent) => agent.name === 'build'));
+  const [jumpToLatestPress, setJumpToLatestPress] = createSignal<{
+    pointerId: number;
+    button: HTMLButtonElement;
+  } | null>(null);
   const showJumpToLatest = createMemo(() => {
     if (autoScroll() || messages().length === 0) return false;
     if (editingMessage()) return false;
+    if (jumpToLatestPress()?.button.isConnected) return true;
     // Reactive triggers for the DOM-based distance read below; measurement
     // version covers content growing below the viewport without scrolling.
     scrollTop();
@@ -12615,6 +12781,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
                   collapsed={
                     !!props.quotaResetSection?.messageId() ||
                     hasVisibleActivityTrayRows() ||
+                    holdingTraySpace() ||
                     transferredLoadingRowSessionId() === state.activeSessionId
                   }
                 />
@@ -12712,6 +12879,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
             type="button"
             class="jump-to-latest-button"
             aria-label="Scroll to latest message"
+            onPointerDown={(event) => {
+              if (event.button === 0)
+                setJumpToLatestPress({ pointerId: event.pointerId, button: event.currentTarget });
+            }}
             onClick={() => requestMessageListScrollToBottom()}
           >
             <Show

@@ -676,7 +676,9 @@ Direct input acquires ownership only when it can affect the transcript:
   entrance. Sent user rows and image rows mount at their final geometry immediately: a user card must
   remain continuously painted through optimistic acknowledgement and the Thinking handoff. Once
   measurement is active, append rows publish final heights immediately and any reveal transition moves
-  only the viewport. Remounting history must not replay entrance animation.
+  only the viewport. Advance this reveal by at most 20 ms per frame so a missed paint does not
+  produce a catch-up jump. A suspended editor still catches up immediately after a gap of at least
+  1,000 ms. Remounting history must not replay entrance animation.
 - Sending in an existing chat preserves the conversational context: the new user card enters from the
   bottom while the preceding response remains visible. It must never align the new card to the
   transcript top. This established behavior applies to typed prompts, generated actions such as
@@ -1100,6 +1102,13 @@ Direct input acquires ownership only when it can affect the transcript:
 - Text uses a target string and displayed prefix. Release readable chunks every 32 ms and adapt their
   size to catch up within 256 ms after admission. A shorter or divergent canonical correction discards
   the queued suffix. Keep Markdown's streaming parser active while displayed text is behind.
+  Empty placeholders do not claim admission. If an earlier text block grows after a later one is
+  painted, include the unrevealed height in the follow target and uncover the new lines in proportion
+  to each scroll step. Release temporary clipping on interruption and after Markdown commits.
+- During a gap between queued previews above painted prose, keep the vacated space in the flow
+  until the next admission. Do not also open the loading row or add a bottom reserve. When a tray
+  above the viewport finally disappears, compensate only the displacement left after browser clamping.
+  `e2e/tests/diagnostics/streaming-bursts.spec.ts` checks painted paragraphs independently of scrollTop.
 - Rendering, text visibility, hidden-part projection, and zero-height classification share the same
   presentation. Mounted row observers measure actual Markdown commits; timed releases invalidate
   offscreen height caches without starting a second structural reconciliation for canonical changes.
@@ -1191,6 +1200,8 @@ Direct input acquires ownership only when it can affect the transcript:
   Each frame starts at the current position, including newer downward user movement. Direct input,
   editing, disclosure ownership, and activity exit still take precedence. Content arriving after
   canonical completion must release the old activity-summary anchor just like a live delta.
+  An append interpolates only its original destination. Hand later growth to normal easing from
+  the current position, including growth just after a downward wheel reached the bottom.
 - An explicit return to latest positions immediately at any distance rather than scrolling through
   intermediate rows. A detached send first jumps to the existing bottom; its new card and subsequent
   growth retain normal easing. A newer direct gesture still cancels the queued return or reveal.
