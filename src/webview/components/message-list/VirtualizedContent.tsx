@@ -28,6 +28,8 @@ export function VirtualizedContent(
     pinnedGapStart: props.visibleRange?.pinnedGapStart,
     pinnedGapEnd: props.visibleRange?.pinnedGapEnd,
   }));
+  const mountedStart = createMemo(() => visibleRange().start);
+  const mountedEnd = createMemo(() => visibleRange().end);
   const coreStart = createMemo(() => visibleRange().coreStart);
   const coreEnd = createMemo(() => visibleRange().coreEnd);
   const pinnedIndex = createMemo(() => visibleRange().pinnedIndex);
@@ -82,16 +84,15 @@ export function VirtualizedContent(
   // participates in grouping and absolute geometry without mounting every member.
   const canOmitRow = (message: MessageEntry, index: number) => {
     const { info } = message;
+    if (!props.outerListVirtualized || !props.renderEmptyMessageIds?.has(info.id)) return false;
+    const groups = props.assistantActivityGroupMap?.get(info.id);
+    // Only automatic actions join activity groups from user records. They have no
+    // assistant completion timestamp, but their collapsed non-owner rows are empty too.
+    if (info.role === 'user' ? !groups?.length : info.time.completed === undefined) return false;
     return (
-      props.outerListVirtualized &&
-      props.renderEmptyMessageIds?.has(info.id) &&
-      info.role === 'assistant' &&
-      info.time.completed !== undefined &&
       index !== pinnedIndex() &&
       !props.forceVirtualContent?.(info.id) &&
-      !props.assistantActivityGroupMap
-        ?.get(info.id)
-        ?.some((group) => group.ownerMessageId === info.id)
+      !groups?.some((group) => group.ownerMessageId === info.id)
     );
   };
   const pinnedSegments = createMemo<PinnedSegment[]>(() => {
@@ -115,7 +116,6 @@ export function VirtualizedContent(
     return segments;
   });
   const renderItems = createMemo<RenderItem[]>(() => {
-    const range = visibleRange();
     const items: RenderItem[] = [];
     const appendRows = (start: number, end: number) => {
       for (let index = start; index < end; index++) {
@@ -124,7 +124,7 @@ export function VirtualizedContent(
           items.push(getMessageRenderItem(message.info.id));
       }
     };
-    appendRows(range.start, hasPinnedGap() ? pinnedGapStart()! : range.end);
+    appendRows(mountedStart(), hasPinnedGap() ? pinnedGapStart()! : mountedEnd());
     if (!hasPinnedGap()) return items;
     for (const segment of pinnedSegments()) {
       if (segment.type === 'gap') {
@@ -133,7 +133,7 @@ export function VirtualizedContent(
         items.push(getMessageRenderItem(segment.messageId));
       }
     }
-    appendRows(pinnedGapEnd()!, range.end);
+    appendRows(pinnedGapEnd()!, mountedEnd());
     return items;
   });
   const messageIndexes = createMemo(
@@ -188,7 +188,9 @@ export function VirtualizedContent(
   createEffect(
     () => ({
       messageIds: props.messages.map((message) => message.info.id),
-      segments: pinnedSegments(),
+      // A thumb measurement gap has no pinned anchor. Fill it before paint
+      // instead of retaining its placeholders until input is idle.
+      segments: pinnedIndex() === undefined ? [] : pinnedSegments(),
     }),
     ({ messageIds, segments }) => {
       const currentMessageIds = new Set(messageIds);

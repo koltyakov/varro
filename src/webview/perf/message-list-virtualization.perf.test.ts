@@ -399,6 +399,37 @@ describe('MessageList virtualization perf guards', { timeout: 60_000 }, () => {
     expect(messageRowMounts.current).toBeLessThan(6);
   });
 
+  it('omits collapsed automatic notices but remounts a notice that gains a prompt', async () => {
+    const notices = Array.from({ length: 80 }, (_, index) => {
+      const id = `notice-${index}`;
+      return entry(createUserMessage(id), [
+        { ...createTextPart(`text-${index}`, id, 'Background command completed'), synthetic: true },
+      ]);
+    });
+    const messages = [
+      entry(createUserMessage('prompt'), [createTextPart('request', 'prompt', 'Inspect')]),
+      ...notices,
+    ];
+    replaceMessages(messages);
+    setState(storePath('activeSessionId', 'session-1'));
+    cleanup = render(() => MessageList(), container!);
+    await settlePerfEffects();
+    expect(container?.querySelector('[data-msg-id="notice-0"]')).not.toBeNull();
+    expect(container?.querySelectorAll('[data-msg-id^="notice-"]')).toHaveLength(1);
+    const changed = notices[40]!;
+    setMessagesIncremental(
+      messages.map((message) =>
+        message === changed
+          ? entry(message.info, [createTextPart('text-40', message.info.id, 'New prompt')])
+          : message
+      )
+    );
+    await settlePerfEffects();
+    expect(
+      container?.querySelector('[data-msg-id="notice-40"] .user-message-card')?.textContent
+    ).toContain('New prompt');
+  });
+
   it.each([100, 200])('bounds adjacency work for %i forced empty rows', async (count) => {
     const messages = Array.from({ length: count + 2 }, (_, index) =>
       entry(createAssistantMessage(`m-${index}`), [])

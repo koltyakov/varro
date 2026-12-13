@@ -77,6 +77,12 @@ the shared invariants below remain true.
 - A native thumb step larger than two viewports can cross the entire mounted range. Use a smaller
   buffer only for an interior destination when the full buffer has exact measurements or known
   zero heights and no anchor needs pinning. Keep the full range at either end and for cold history.
+  When a cold interior jump encounters a large amount of text, measure the prefix first. A single
+  answer can occupy the entire range and make mounting the later rows wasted work. Recompute the
+  range with the measured heights and fill it in the same scroll event, before anchor capture or
+  paint. Text length limits the first batch only. Long Markdown can render as one short line.
+  Leave overlapping rows mounted across both passes. A gap used only for this measurement has
+  no pinned anchor, so it must not leave retained placeholders behind.
   A one-pixel rounding event can follow the jump. Restore ordinary overscan on slower movement or
   release without moving the painted anchor. `scroll-scrollbar-activity.spec.ts` checks the mount
   count and the anchor across release.
@@ -293,6 +299,10 @@ the shared invariants below remain true.
   settling covers virtual row hydration and yields to direct input, session replacement, editing, and
   diff focus. Detached readers keep their visible anchor instead of returning to latest.
   Stable summary heights do not complete this transition while inline diff details are still loading.
+  Apply the same rule when direct input returns to the exact bottom and remounts pending previews.
+  For example, after Home and a sidebar resize, End may land on rows measured at the old width.
+  Position the rewrapped rows at the new bottom before paint. Rounding can clamp the range while End
+  is still recent. Only a new input epoch hands scrolling back to the user during that clamp.
   Their arrival must position immediately before paint too, even while a newly appended step is
   easing in. That append keeps its own motion, so the step's later growth still eases.
   A step can arrive empty and get its rows much later. Time the append spends at rest does not count
@@ -627,7 +637,10 @@ Direct input acquires ownership only when it can affect the transcript:
   `touchend` or `touchcancel`, and use passive touch movement to release bottom-follow on upward outer
   intent before the native scroll event. Nested scrollers and horizontal swipes do not detach follow.
   A tap retains follow; upward reading stays detached through momentum and later streamed output.
-  `scroll-touch.spec.ts` covers native cancellation, a held swipe, detached streaming, and return to latest.
+  Listen on the original touch target for the duration of the gesture. If a row or sticky preview
+  unmounts, the remaining events still reach that element but no longer bubble to the document.
+  `scroll-touch.spec.ts` covers this release, native cancellation, a held swipe, detached streaming,
+  and return to latest.
 - Nested wheel input still cancels sticky settling because the user has interacted with the
   destination, even when it does not own the outer transcript.
 
@@ -1055,8 +1068,10 @@ Direct input acquires ownership only when it can affect the transcript:
   exiting previews are not group boundaries. Completed tools on both sides of an active tool share
   that summary; never render adjacent Explored/Exploring summaries for the same segment. Only real
   content boundaries such as response text, inline edits, or interaction prompts split it. Keep hidden
-  previews out of summary counts until grouped, preserve the logical owner through rotation and
-  completion, and retain the existing scroll owner when old split groups coalesce.
+  previews out of summary counts until grouped, preserve the logical key through rotation and
+  completion, and retain the existing scroll owner when old split groups coalesce. A later row
+  can hold the summary while the first part exits its preview. Release that pin when the first
+  part groups so every expanded detail follows its collapse header, including notifications.
 - Animation identity is a one-time message/render-key claim, not current DOM position. Virtual remount,
   completed-history reopening, or appending to an existing file-edit stack must not replay a claimed
   entrance.

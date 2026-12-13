@@ -196,11 +196,15 @@ for (const alreadyEnabled of [false, true]) {
   test(`file-diff setup handles an ${alreadyEnabled ? 'enabled' : 'disabled'} setting without guessing from mounted previews`, async (t) => {
     let now = 0;
     t.mock.method(Date, 'now', () => (now += 1_000));
+    const visibleCommand = alreadyEnabled ? 'Varro: Hide File Diffs' : 'Varro: Show File Diffs';
+    let search = '';
     const sent = mockWorkbench(t, (request) => {
+      if (request.method === 'Input.insertText') search = request.params.text;
       const expression = request.params.expression ?? '';
       const available =
         !expression.includes('.quick-input-list') ||
-        (expression.includes('Varro: Hide File Diffs') ? alreadyEnabled : !alreadyEnabled);
+        (search.split(' ').every((word) => visibleCommand.includes(word)) &&
+          expression.includes(visibleCommand));
       return request.method === 'Runtime.evaluate' ? { result: { value: available } } : {};
     });
     const result = await executeVscodeCommand(12345, 'Varro: Show File Diffs', {

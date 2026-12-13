@@ -377,7 +377,15 @@ export async function executeVscodeCommand(
         );
       }
     }
-    await requests.call('Input.insertText', { text: commandLabel });
+    // Searching for "Show" filters out "Hide" when file diffs are already on.
+    // Keep both possible labels in the results, then match the exact command below.
+    const search = alreadySelectedCommand
+      ? commandLabel
+          .split(' ')
+          .filter((word) => alreadySelectedCommand.split(' ').includes(word))
+          .join(' ')
+      : commandLabel;
+    await requests.call('Input.insertText', { text: search || commandLabel });
     const commandRow = `[...document.querySelectorAll('.quick-input-list .monaco-list-row')].find(row => row.querySelector('.label-name')?.textContent?.trim() === ${JSON.stringify(commandLabel)})`;
     try {
       await waitForPalette(

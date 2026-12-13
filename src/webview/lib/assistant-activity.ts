@@ -13,7 +13,6 @@ export type AssistantActivityGroupInfo = {
   key: string;
   ownerMessageId: string;
   ownerPartId: string;
-  ownerPinned?: boolean;
   parts: AssistantActivityPart[];
 };
 
@@ -280,11 +279,13 @@ export function preserveAssistantActivityGroupKeys(
         !!previousGroup &&
         (previousGroup.ownerMessageId !== group.ownerMessageId ||
           previousGroup.ownerPartId !== group.ownerPartId);
+      // A later row can host the summary while the first part is still in the tray.
+      // Once it groups, its details must open below the summary, never above it.
       const preserveOwner =
         previousGroup &&
         previousOwnerStillPresent &&
         ownerChanged &&
-        (previousGroup.ownerPinned || options?.pinPreviousOwner?.(group));
+        options?.pinPreviousOwner?.(group);
       claimedPreviousKeys.add(preservedKey);
       if (preservedKey === group.key && !preserveOwner) {
         replacements.set(group, group);
@@ -294,7 +295,6 @@ export function preserveAssistantActivityGroupKeys(
       if (preserveOwner) {
         replacement.ownerMessageId = previousGroup.ownerMessageId;
         replacement.ownerPartId = previousGroup.ownerPartId;
-        replacement.ownerPinned = true;
       }
       replacements.set(group, replacement);
     }

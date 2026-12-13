@@ -302,7 +302,7 @@ describe('MessageList auto-scroll', () => {
         list.dispatchEvent(event);
       };
       const touch = (type: string, y?: number, target: HTMLElement = list) => {
-        const event = new Event(type, { bubbles: true, cancelable: true });
+        const event = new TouchEvent(type, { bubbles: true, cancelable: true });
         Object.defineProperty(event, 'touches', {
           value: y === undefined ? [] : [{ identifier: 1, clientX: 100, clientY: y }],
         });

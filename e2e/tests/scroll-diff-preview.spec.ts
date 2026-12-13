@@ -165,10 +165,11 @@ async function installPartialDiffTail(
   stepCount: number,
   linesPerEdit = 1,
   filesPerStep = 3,
-  withFileSummaries = false
+  withFileSummaries = false,
+  stepText = 'Retained partial step'
 ) {
   await page.evaluate(
-    ({ steps, lines, files, summaries }) => {
+    ({ steps, lines, files, summaries, text }) => {
       const sessionID = 'session-diff-preview-large-transcript';
       const host = window as PartialDiffWindow & {
         __sendToExtension: (message: WebviewMessage) => void;
@@ -259,7 +260,7 @@ async function installPartialDiffTail(
             messageID,
             sessionID,
             type: 'text',
-            text: `Retained partial step ${step}.`,
+            text: `${text} ${step}.`,
           },
         ];
         for (let file = 0; file < files; file++) {
@@ -318,7 +319,13 @@ async function installPartialDiffTail(
         }
       }
     },
-    { steps: stepCount, lines: linesPerEdit, files: filesPerStep, summaries: withFileSummaries }
+    {
+      steps: stepCount,
+      lines: linesPerEdit,
+      files: filesPerStep,
+      summaries: withFileSummaries,
+      text: stepText,
+    }
   );
 }
 
@@ -383,6 +390,66 @@ test.describe('diff preview anchoring', () => {
       JSON.stringify(samples)
     ).toBe(true);
     expect(samples.every((sample) => sample.reserve === 0)).toBe(true);
+  });
+
+  test('End stays at the physical bottom as cold diff rows rewrap after a resize', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 650, height: 794 });
+    await page.goto(
+      '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1&diffPreviewCompleted=1'
+    );
+    const list = page.locator('.interactive-list');
+    await expect(list).toBeVisible();
+    await installPartialDiffTail(
+      page,
+      3,
+      6,
+      1,
+      true,
+      'This summary wraps onto additional lines in the narrow sidebar above the file diff for step'
+    );
+    const rows = list.locator('[data-msg-id^="message-partial-diff-"]');
+    await expect(rows.locator('.file-change-inline-diffs')).toHaveCount(3);
+    await waitForAnimationFrames(page, 30);
+    await list.press('Home');
+    await expect(rows).toHaveCount(0);
+    await page.setViewportSize({ width: 360, height: 794 });
+    await waitForAnimationFrames(page, 20);
+    await page.evaluate(() => {
+      (window as PartialDiffWindow).partialDiffProbe.gate = true;
+    });
+    await list.press('End');
+    await expect
+      .poll(() => page.evaluate(() => (window as PartialDiffWindow).partialDiffProbe.pending.size))
+      .toBe(3);
+    // Reproduce the one-pixel range clamp from a sibling's fractional height correction
+    // while End is still recent. Only layout changes here, not the input destination.
+    const clamp = await list.evaluate(async (element) => {
+      const top = element.scrollTop;
+      element.style.paddingBottom = `${Number.parseFloat(getComputedStyle(element).paddingBottom) - 1}px`;
+      const delta = top - element.scrollTop;
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      element.style.removeProperty('padding-bottom');
+      return delta;
+    });
+    expect(clamp).toBe(1);
+    await page.waitForTimeout(400);
+    const result = await list.evaluate(async (element) => {
+      const probe = (window as PartialDiffWindow).partialDiffProbe;
+      const before = element.scrollHeight;
+      const gaps: number[] = [];
+      for (let step = 0; step < 3; step++) probe.release(step, 0);
+      for (let frame = 0; frame < 24; frame++) {
+        await new Promise(requestAnimationFrame);
+        gaps.push(element.scrollHeight - element.clientHeight - element.scrollTop);
+      }
+      return { growth: element.scrollHeight - before, gaps };
+    });
+    await expect(rows.locator('.file-change-inline-diffs')).toHaveCount(3);
+    expect(result.growth).toBeGreaterThan(1);
+    expect(Math.max(...result.gaps), JSON.stringify(result)).toBeLessThanOrEqual(1);
   });
 
   for (const gesture of [

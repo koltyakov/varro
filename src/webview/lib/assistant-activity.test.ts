@@ -496,7 +496,7 @@ describe('assistant activity summaries', () => {
     expect(later.get('assistant-2')).toEqual(full.get('assistant-2'));
   });
 
-  it('keeps a pinned summary owner while parallel activity continues joining its group', () => {
+  it('keeps the summary pinned during a preview and moves it above settled details without changing keys', () => {
     const earlier = completedTool('command-earlier', 'bash');
     const later = { ...completedTool('command-later', 'bash'), messageID: 'assistant-2' };
     const previousGroup = {
@@ -517,22 +517,27 @@ describe('assistant activity summaries', () => {
       ['assistant-2', [currentGroup]],
     ]);
 
-    const pinned = preserveAssistantActivityGroupKeys(current, previous, {
-      pinPreviousOwner: () => true,
-    });
+    const transitioning = { pinPreviousOwner: () => true };
+    const pinned = preserveAssistantActivityGroupKeys(current, previous, transitioning);
     expect(pinned.get('assistant-1')?.[0]).toMatchObject({
       key: 'activity-later',
       ownerMessageId: 'assistant-2',
       ownerPartId: later.id,
-      ownerPinned: true,
     });
 
-    const carried = preserveAssistantActivityGroupKeys(current, pinned);
+    const carried = preserveAssistantActivityGroupKeys(current, pinned, transitioning);
     expect(carried.get('assistant-1')?.[0]).toMatchObject({
       ownerMessageId: 'assistant-2',
       ownerPartId: later.id,
-      ownerPinned: true,
     });
+
+    const settled = preserveAssistantActivityGroupKeys(current, carried);
+    expect(settled.get('assistant-1')?.[0]).toMatchObject({
+      key: 'activity-later',
+      ownerMessageId: 'assistant-1',
+      ownerPartId: earlier.id,
+    });
+    expect(settled.get('assistant-2')?.[0]).toBe(settled.get('assistant-1')?.[0]);
   });
 
   it('releases a pinned summary owner after its part leaves the group', () => {
@@ -545,7 +550,6 @@ describe('assistant activity summaries', () => {
       key: 'activity-pinned',
       ownerMessageId: 'assistant-2',
       ownerPartId: removedOwner.id,
-      ownerPinned: true,
       parts: [remaining, removedOwner],
     };
     const currentGroup = {
@@ -560,7 +564,8 @@ describe('assistant activity summaries', () => {
       new Map([
         ['assistant-1', [previousGroup]],
         ['assistant-2', [previousGroup]],
-      ])
+      ]),
+      { pinPreviousOwner: () => true }
     );
 
     expect(preserved.get('assistant-1')?.[0]).toMatchObject({

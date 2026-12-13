@@ -3637,7 +3637,11 @@ async function runMultiWebviewScenario({
     await enqueueTurn(editor, editorViewId, queueTurns[2], 'editor-close-enqueue');
     const closingTargetId = editor.targetId;
     if (!closingTargetId) throw new Error('AI-18 editor target lost its target ID before close');
-    await executeVscodeCommand(launch.remoteDebuggingPort, 'View: Close Editor');
+    // The close command isn't consistently listed in the palette after a reload.
+    // Click the tracked tab's own close button, then verify its exact target disappeared.
+    if (!(await closeVscodeSessionEditorTabs(launch.remoteDebuggingPort, [tracked.title]))) {
+      throw new Error('AI-18 could not find the tracked editor tab to close');
+    }
     const targetDisappeared = await waitForTargetDisappearance(
       launch.remoteDebuggingPort,
       closingTargetId,

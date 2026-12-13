@@ -104,6 +104,16 @@ any saving described here.
   acceptable when it is the frame's only layout; avoid write, read, write sequences that add another.
 - Do not measure every mounted row on each scroll or measurement notification. Coalesce geometry scans
   into one frame pass, following the sticky-prompt rules.
+- A touch pan needs only to detect a completely empty viewport while the track height is held.
+  Check in-flow boxes from the tail and stop once one reaches below the viewport top. Thumb mapping
+  and release still need the exact content height. Keep the mixed-background repaint workaround
+  for desktop scrollbars off coarse pointers: Android also identifies itself as Linux.
+- On a 615-message history with 1,503 tool calls, wait for offscreen placeholders to hydrate
+  before comparing repeated swipes. In the production Chromium harness at 448 x 998, one trip
+  down and back took 23,887 rectangle reads and 136 row mounts on the app's `931c3fd4` pin,
+  versus 9,624 reads and 48 mounts after the touch fixes. Collapsed automatic notices accounted
+  for 60 of 91 mounted rows at the peak. Omit them only when their activity group owns the
+  content elsewhere. See `scroll-touch.spec.ts` and `message-list-virtualization.perf.test.ts`.
 
 ## CSS
 

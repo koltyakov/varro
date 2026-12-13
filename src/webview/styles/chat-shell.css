@@ -190,11 +190,14 @@ input:focus-visible {
 /* On macOS and Linux, Chromium can present a blank frame during a large native
    scroll. Mixed background attachments repaint with the virtual range without
    changing the visible background or taking over input. On Linux, limit this
-   to held gestures: repainting on each streaming follow write can stall it. */
-.interactive-list[data-repaint-virtual-scroll='always'],
-.interactive-list[data-repaint-virtual-scroll='pointer'][data-pointer-scroll-owned] {
-  background-image: linear-gradient(transparent, transparent), none;
-  background-attachment: local, scroll;
+   to held gestures: repainting on each streaming follow write can stall it.
+   Android also reports Linux. Keep touch scrolling on the compositor. */
+@media not (pointer: coarse) {
+  .interactive-list[data-repaint-virtual-scroll='always'],
+  .interactive-list[data-repaint-virtual-scroll='pointer'][data-pointer-scroll-owned] {
+    background-image: linear-gradient(transparent, transparent), none;
+    background-attachment: local, scroll;
+  }
 }
 
 .interactive-list.is-session-hydrating {

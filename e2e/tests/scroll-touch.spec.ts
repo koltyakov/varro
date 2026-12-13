@@ -10,6 +10,104 @@ import { appendDeltaToRapidStreaming } from './scroll-helpers';
 
 test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
+test.describe('Android virtual history', () => {
+  test.use({
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Mobile Safari/537.36',
+  });
+
+  test('releases a pan when the original touch target unmounts', async ({ page }) => {
+    await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+    const list = page.locator('.interactive-list');
+    await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    // Reproduce a sticky preview leaving the DOM under the finger without depending
+    // on which prompt happens to be sticky at this width.
+    const point = await list.evaluate((element) => {
+      const target = document.createElement('span');
+      target.style.cssText = 'position:fixed;z-index:1000;inset:150px 100px auto;height:40px';
+      element.append(target);
+      target.addEventListener('pointercancel', () => target.remove(), { once: true });
+      target.addEventListener('touchend', () => {
+        if (!target.isConnected) element.dataset.detachedEnd = '';
+      });
+      const rect = target.getBoundingClientRect();
+      return { x: rect.left + 10, y: rect.top + 10 };
+    });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ ...point, y: point.y + 120 }],
+    });
+    await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(list).toHaveAttribute('data-detached-end', '');
+    await expect(list).not.toHaveAttribute('data-pointer-scroll-owned', '', { timeout: 1000 });
+    await expect(list.locator('.interactive-list-track')).toHaveCSS('max-height', 'none');
+    await cdp.detach();
+  });
+
+  test('drags in both directions without repainting the scroll background or scanning the track', async ({
+    page,
+  }) => {
+    await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+    const list = page.locator('.interactive-list');
+    await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    const bounds = await list.boundingBox();
+    if (!bounds) throw new Error('Missing transcript viewport');
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type: 'touchStart' | 'touchMove', offset: number) =>
+      cdp.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: [{ x: bounds.x + bounds.width / 2, y: bounds.y + offset }],
+      });
+    const bottom = await getVisibleMessageAnchor(list);
+    await touch('touchStart', 100);
+    await touch('touchMove', 230);
+    await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+    await expect
+      .poll(async () => (await getVisibleMessageAnchor(list, bottom.id)).top)
+      .toBeGreaterThan(bottom.top + 50);
+    await waitForAnimationFrames(page, 3);
+    const before = await list.evaluate((element) => {
+      const original = window.getComputedStyle;
+      const rows = new Set<Element>();
+      window.getComputedStyle = (node, pseudo) => {
+        if (node.hasAttribute('data-msg-id')) rows.add(node);
+        return original(node, pseudo);
+      };
+      document.addEventListener(
+        'touchend',
+        () => {
+          window.getComputedStyle = original;
+          element.dataset.styleReads = String(rows.size);
+        },
+        { capture: true, once: true }
+      );
+      return {
+        mounted: element.querySelectorAll('[data-msg-id]').length,
+        background: getComputedStyle(element).backgroundAttachment,
+      };
+    });
+    const anchor = await getVisibleMessageAnchor(list);
+    const position = async () => (await getVisibleMessageAnchor(list, anchor.id)).top;
+    await touch('touchMove', 300);
+    await expect.poll(position).toBeGreaterThan(anchor.top + 30);
+    const turn = await position();
+    await touch('touchMove', 190);
+    await expect.poll(position).toBeLessThan(turn - 40);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(list).not.toHaveAttribute('data-pointer-scroll-owned');
+    expect(before.mounted).toBeGreaterThan(5);
+    expect.soft(before.background).not.toContain('local');
+    const styleReads = await list.evaluate((element) => Number(element.dataset.styleReads));
+    expect(styleReads).toBeLessThan(before.mounted);
+    await cdp.detach();
+  });
+});
+
 for (const gesture of ['tap', 'horizontal swipe'] as const) {
   test(`${gesture} keeps streaming follow enabled`, async ({ page }) => {
     await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');

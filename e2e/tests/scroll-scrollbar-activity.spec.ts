@@ -82,6 +82,118 @@ test('cold virtual measurements yield scroll writes to the held native thumb', a
   );
 });
 
+for (const tall of [true, false]) {
+  test(`a cold thumb jump measures long text before mounting later rows, tall=${tall}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 430, height: 794 });
+    await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+    const list = page.locator('.interactive-list');
+    await expect(list.locator('[data-msg-id="message-large-assistant-239"]')).toBeInViewport();
+    const id = 'message-large-assistant-119';
+    await page.evaluate(
+      ({ messageId, wrap }) => {
+        // SAFETY: The isolated harness exposes this history and event transport.
+        const { __varroE2E: harness } = window as typeof window & {
+          __varroE2E: {
+            getSessionMessages(id: string): MessageEntry[];
+            replayServerEvent(event: ServerEvent): void;
+          };
+        };
+        const row = harness
+          .getSessionMessages('session-large-transcript')
+          .find((m) => m.info.id === messageId)!;
+        const part = row.parts.find((p) => p.type === 'text')!;
+        // Source length alone cannot establish height: Markdown can collapse most of it.
+        const text = wrap
+          ? 'A long answer that wraps in a narrow sidebar. '.repeat(720)
+          : `Short${' '.repeat(32000)}answer`;
+        harness.replayServerEvent({
+          type: 'message.part.updated',
+          properties: { part: { ...part, text } },
+        });
+      },
+      { messageId: id, wrap: tall }
+    );
+    await waitForAnimationFrames(page, 6);
+    await expect(list.locator(`[data-msg-id="${id}"]`)).toHaveCount(0);
+    const thumb = await getThumb(list);
+    // Start one fast step below the long answer. The two overscan windows overlap,
+    // but the answer itself is still cold when we drag up through it.
+    const at = (top: number) => thumb.y - (1 - top / thumb.top) * thumb.travel;
+    const destination = 239 * 160 + 950;
+    let anchor: Awaited<ReturnType<typeof getVisibleMessageAnchor>>;
+    await page.mouse.move(thumb.x, thumb.y);
+    await page.mouse.down();
+    try {
+      await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+      await waitForAnimationFrames(page, 4);
+      await page.mouse.move(thumb.x, at(destination + 1560));
+      await waitForAnimationFrames(page, 6);
+      await expect(list.locator(`[data-msg-id="${id}"]`)).toHaveCount(0);
+      const observation = await list.evaluateHandle((element) => {
+        const previous = [...element.querySelectorAll('[data-msg-id]')];
+        const mounted = new Set<string>();
+        const observer = new MutationObserver((records) => {
+          for (const record of records) {
+            for (const node of record.addedNodes) {
+              if (node instanceof HTMLElement && node.dataset.msgId)
+                mounted.add(node.dataset.msgId);
+            }
+          }
+        });
+        observer.observe(element, { childList: true, subtree: true });
+        const covered: boolean[] = [];
+        const sample = () => {
+          if (!element.hasAttribute('data-pointer-scroll-owned')) return;
+          const { top, bottom } = element.getBoundingClientRect();
+          const boxes = [...element.querySelectorAll('[data-msg-id]')].map((row) =>
+            row.getBoundingClientRect()
+          );
+          covered.push(
+            boxes.some((box) => box.top <= top && box.bottom >= top) &&
+              boxes.some((box) => box.top <= bottom && box.bottom >= bottom)
+          );
+          requestAnimationFrame(sample);
+        };
+        element.addEventListener('scroll', () => requestAnimationFrame(sample), { once: true });
+        return { mounted, observer, covered, previous };
+      });
+      await waitForAnimationFrames(page, 3);
+      await page.mouse.move(thumb.x, at(destination));
+      await waitForAnimationFrames(page, 8);
+      const result = await observation.evaluate(({ observer, mounted, covered, previous }) => {
+        observer.disconnect();
+        return {
+          mounted: [...mounted],
+          covered,
+          retained: previous.some((row) => row.isConnected),
+          first: previous[0]?.getAttribute('data-msg-id'),
+        };
+      });
+      expect(result.first).toMatch(/^message-large-(user|assistant)-12[0-8]$/);
+      expect(result.mounted).toContain(id);
+      expect(result.covered.length).toBeGreaterThan(3);
+      expect(result.covered).not.toContain(false);
+      if (tall) {
+        await expect(list.locator(`[data-msg-id="${id}"]`)).toBeInViewport();
+        expect(result.mounted).not.toContain('message-large-user-120');
+      } else {
+        expect(result.mounted).toContain('message-large-user-120');
+        await expect(list.locator(`[data-msg-id="${id}"]`)).not.toBeInViewport();
+        expect(result.retained, JSON.stringify(result)).toBe(true);
+      }
+      anchor = await getVisibleMessageAnchor(list);
+      const held = await sampleMessageTopAcrossFrames(list, anchor.id);
+      expect(held.every((top) => top !== null && Math.abs(top - anchor.top) <= 1)).toBe(true);
+    } finally {
+      await page.mouse.up();
+    }
+    const released = await sampleMessageTopAcrossFrames(list, anchor.id);
+    expect(released.every((top) => top !== null && Math.abs(top - anchor.top) <= 1)).toBe(true);
+  });
+}
+
 test('fast thumb jumps through measured history limit mounts and restore overscan without drift', async ({
   page,
 }) => {
@@ -192,11 +304,12 @@ test('a single thumb move just off the bottom takes effect without a second move
   page,
 }) => {
   await page.setViewportSize({ width: 486, height: 794 });
+  await page.clock.install();
   await page.goto(
     '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1&diffPreviewTurns=110&diffPreviewCompleted=1'
   );
   const list = page.locator('.interactive-list');
-  await expect(list).toBeVisible();
+  await expect(list.locator('.file-change-inline-diffs').first()).toBeAttached();
   await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
   await waitForAnimationFrames(page, 40);
   await list.hover({ position: { x: 3, y: 100 } });
@@ -205,13 +318,17 @@ test('a single thumb move just off the bottom takes effect without a second move
   const thumb = await getThumb(list);
   expect(thumb.remainingTravel).toBeGreaterThan(0);
   expect(thumb.remainingTravel).toBeLessThan(1);
+  // Isolate the grab from the busy indicator's periodic layout. Chromium can
+  // drop a lone thumb move even in a plain scroller when unrelated text changes.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
   await page.mouse.move(thumb.x, thumb.y);
-  await waitForAnimationFrames(page, 3);
   await page.mouse.down();
   try {
     // Move before another paint, then hold still. A layout during pointerdown can
     // swallow this first step even when it doesn't change the scroll range.
     await page.mouse.move(thumb.x, thumb.y - 12);
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeLessThan(thumb.top);
+    await page.clock.resume();
     await waitForAnimationFrames(page, 10);
     const held = await getThumb(list);
     expect(held.scrollHeight).toBe(thumb.scrollHeight);
@@ -992,6 +1109,7 @@ async function getThumb(list: Locator) {
       y: rect.top + thumbTop + thumbHeight / 2,
       top: element.scrollTop,
       scrollHeight: element.scrollHeight,
+      travel,
       remainingTravel: travel - thumbTop,
     };
   });

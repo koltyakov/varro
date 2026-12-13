@@ -27,9 +27,13 @@ for (const history of [false, true]) {
       await expect(page.locator('.interactive-list')).not.toContainText(
         'Continue if you have next steps'
       );
-      await expect(page.locator('[data-msg-id="automatic-5"]')).toHaveClass(
-        /interactive-item-render-empty/
-      );
+      const shell = page.locator('[data-msg-id="automatic-5"]');
+      const expectCollapsedNotice = async () => {
+        // Virtual history omits empty non-owner rows. Short lists keep an empty shell.
+        if (history) await expect(shell).toHaveCount(0);
+        else await expect(shell).toHaveClass(/interactive-item-render-empty/);
+      };
+      await expectCollapsedNotice();
       const compaction = page.locator('.message-compaction-divider');
       await expect(compaction).toContainText('Context compacted (auto)');
       const compactionBox = await compaction.boundingBox();
@@ -49,7 +53,6 @@ for (const history of [false, true]) {
         expect(gap).toBeGreaterThanOrEqual(0);
         expect(gap).toBeLessThanOrEqual(4);
       }
-      const shell = page.locator('[data-msg-id="automatic-5"]');
       await expect(shell).not.toHaveClass(/interactive-item-render-empty/);
       await shell.scrollIntoViewIfNeeded();
       await shell.locator('.tool-invocation-header').click();
@@ -71,7 +74,7 @@ for (const history of [false, true]) {
         await expect(shell.locator('.tool-invocation-detail')).toContainText('Long test output');
       }
       await summary.click();
-      await expect(shell).toHaveClass(/interactive-item-render-empty/);
+      await expectCollapsedNotice();
       await expect(page.locator('.interactive-list')).not.toContainText('Long test output');
       await page.screenshot({ path: testInfo.outputPath('automatic-activity.png') });
     });
