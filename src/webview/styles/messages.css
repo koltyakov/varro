@@ -1806,7 +1806,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
 /* stepped-animation-clock.ts publishes the ellipsis step; see the matching shimmer rules. */
 :root[data-ellipsis-step]
   .interactive-item-container
-  .chat-animated-ellipsis:not(.interactive-item-off-core *)::after {
+  .chat-animated-ellipsis:not(:where(.interactive-item-off-core) .chat-animated-ellipsis)::after {
   animation: none;
 }
 

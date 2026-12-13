@@ -423,7 +423,7 @@
   .shimmer-progress:not(
     .chat-tool-invocation-part *,
     .manage-models-attention *,
-    .interactive-item-off-core *
+    :where(.interactive-item-off-core) .shimmer-progress
   ) {
   animation: none;
 }
