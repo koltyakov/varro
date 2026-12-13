@@ -178,7 +178,6 @@ import {
   getDistanceFromBottom,
   performScrollToBottom,
   BottomFollowMotion,
-  GrowingTextBlocks,
   recoverScrollAnchorDescendant,
   resolveAutoScrollOnUserScroll,
   restoreExpansionScrollAnchor as restoreExpansionScrollAnchorFromState,
@@ -534,12 +533,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       else reserveCollapsedActivityTraySpace(keys, true);
     },
     beforeGroup: (keys) => reserveCollapsedActivityTraySpace(keys),
-    beforeTextGrowth: (item) => {
-      const element = followedTextBlock(item);
-      if (!element || !state.activeSessionId) return;
-      growingText.hold(element);
-      startFollowLoop(state.activeSessionId);
-    },
     beforeTrayChange: captureTrayChange,
     beforeReplaceActivity: (key) => {
       const separator = key.lastIndexOf('\u0000');
@@ -6504,7 +6497,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   const bottomFollowMotion = new BottomFollowMotion();
-  const growingText = new GrowingTextBlocks();
   const [holdingTraySpace, setHoldingTraySpace] = createSignal(false);
   type TrayChange = {
     element: HTMLElement;
@@ -6661,7 +6653,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
 
     // Ease new bottom growth even when no text was paced recently. Width reflow,
     // position restoration, and browser clamp corrections synchronize immediately.
-    const currentBottom = bottomScrollTop() + growingText.pending;
+    const currentBottom = bottomScrollTop();
     if (
       reattachedBottom &&
       (reattachedBottom.sessionId !== state.activeSessionId ||
@@ -6715,7 +6707,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     )
       return;
     const now = performance.now();
-    if (options?.immediate || reducedMotion()) growingText.clear();
     const previousScrollTop = containerRef?.scrollTop ?? 0;
     suppressSyncScrollTop = true;
     const result = performScrollToBottom({
@@ -6724,7 +6715,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       programmaticScrollWindowMs: PROGRAMMATIC_SCROLL_WINDOW_MS,
       elapsedMs: smooth ? options?.elapsedMs : undefined,
       motion: bottomFollowMotion,
-      growingText,
       maxLagPx: presentation.canSmoothFollow() ? STREAMING_FOLLOW_MAX_LAG_PX : undefined,
     });
     suppressSyncScrollTop = false;
@@ -7240,7 +7230,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   function cancelPendingScroll() {
-    growingText.clear();
     clearTraySpace();
     stopRestoreLayoutObserver();
     lastBottomScrollFrameAt = null;
@@ -7467,11 +7456,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         performance.now() + PROGRAMMATIC_SCROLL_WINDOW_MS
       );
 
-      if (growingText.active) growingText.measure();
       const currentHeight = trackRef.getBoundingClientRect().height;
       const currentBottomScrollTop = Math.max(
         0,
-        containerRef.scrollHeight - containerRef.clientHeight + growingText.pending
+        containerRef.scrollHeight - containerRef.clientHeight
       );
       const belowBottomTarget = containerRef.scrollTop < currentBottomScrollTop - 1;
       const trackGrew = currentHeight > lastAutoScrolledTrackHeight + 1;
@@ -7511,7 +7499,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       const stable =
         Math.abs(currentHeight - lastAutoScrolledTrackHeight) <= 1 &&
         Math.abs(currentBottomScrollTop - lastAutoScrolledBottomScrollTop) <= 1 &&
-        !growingText.active &&
         (distanceFromBottom() <= 1 || preservesNearBottomOffset);
       if (
         stable &&
@@ -8313,7 +8300,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     cancelDeferredLayoutAnchor(true);
     virtualPlaceholderReleaseBlockedUntil = lastWheelAt + USER_SCROLL_IDLE_MS;
     if (deltaY > 0.5) lastWheelUpAt = Number.NEGATIVE_INFINITY;
-    if (initialScrollRafId && !(deltaY > 0 && growingText.active)) {
+    if (initialScrollRafId) {
       cancelAnimationFrame(initialScrollRafId);
       initialScrollRafId = 0;
       activeFollowLoopSessionId = null;
@@ -11025,7 +11012,18 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         if (part.type === 'text') {
           const text =
             part.id === state.streamingPartId ? state.streamingText || part.text : part.text;
-          items.push({ key, partId: part.id, kind: 'text', text });
+          items.push({
+            key,
+            partId: part.id,
+            kind: 'text',
+            text,
+            streamingMessageId:
+              part.time?.end === undefined &&
+              message.info.role === 'assistant' &&
+              !message.info.time.completed
+                ? part.messageID
+                : undefined,
+          });
         } else if (isUnmatchedStepFilesPart(part)) {
           // Unexplained step changes group quietly; they never take a preview slot.
           continue;
@@ -11082,10 +11080,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     };
   });
   createEffect(presentationSource, (input) => {
-    if (!input || input.immediate) {
-      growingText.clear();
-      clearTraySpace();
-    }
+    if (!input || input.immediate) clearTraySpace();
     if (input) presentation.update(input);
     else presentation.reset();
   });

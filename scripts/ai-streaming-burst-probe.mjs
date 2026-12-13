@@ -147,6 +147,9 @@ export function analyzeBurstProbe(data) {
   const abruptStarts = [];
   const gaps = [];
   const movingSpeeds = [];
+  let spacing = new Map();
+  let maxSpacingDrift = 0;
+  let sharedPairs = 0;
   let lastSpeed = 0;
   for (let index = 1; index < data.frames.length; index++) {
     const previous = data.frames[index - 1];
@@ -185,6 +188,20 @@ export function analyzeBurstProbe(data) {
             ]
           : [];
       });
+    // Two paragraphs can both move upwards but at different speeds. Compare
+    // their separation over the full uninterrupted run, including subpixel steps.
+    const nextSpacing = new Map();
+    for (const [i, a] of shared.entries()) {
+      for (const b of shared.slice(i + 1)) {
+        if (a.before.messageID !== b.before.messageID) continue;
+        const key = `${a.id}:${b.id}`;
+        const initial = spacing.get(key) ?? b.before.top - a.before.top;
+        nextSpacing.set(key, initial);
+        sharedPairs++;
+        maxSpacingDrift = Math.max(maxSpacingDrift, Math.abs(b.after.top - a.after.top - initial));
+      }
+    }
+    spacing = nextSpacing;
     // A sibling can push painted text down even while scrollTop advances.
     const backward = shared.find((marker) => marker.dy > 2 || (delta < -1 && marker.dy > 1));
     if (backward)
@@ -258,6 +275,8 @@ export function analyzeBurstProbe(data) {
     hiddenFrames: data.frames.filter((frame) => frame.hidden).length,
     droppedSamples: data.droppedSamples,
     maxMountedRows: Math.max(0, ...data.frames.map((frame) => frame.mounted)),
+    sharedPairs,
+    maxSpacingDrift,
     reversals,
     excessiveSpeed,
     coordinateOnly,

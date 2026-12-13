@@ -1087,7 +1087,8 @@ Direct input acquires ownership only when it can affect the transcript:
 - Text and standalone parts bypass preceding activity previews and their exits. Their arrival groups
   completed activity immediately; running tools keep their actual state within the one-item limit of
   their segment.
-  Each newly queued part has a 2,000 ms maximum admission wait.
+  Each newly queued part has a 2,000 ms maximum admission wait. For overlapping open text
+  streams in one message, count from the last update of the waiting part.
   Subsequent standalone parts wait for preceding text to catch up so edits do not overtake prose.
 - Compaction-only user records paint dividers but do not replace the active prompt identity. Keep
   presentation and active-turn activity attached to the real prompt through compaction and continuation,
@@ -1102,9 +1103,9 @@ Direct input acquires ownership only when it can affect the transcript:
 - Text uses a target string and displayed prefix. Release readable chunks every 32 ms and adapt their
   size to catch up within 256 ms after admission. A shorter or divergent canonical correction discards
   the queued suffix. Keep Markdown's streaming parser active while displayed text is behind.
-  Empty placeholders do not claim admission. If an earlier text block grows after a later one is
-  painted, include the unrevealed height in the follow target and uncover the new lines in proportion
-  to each scroll step. Release temporary clipping on interruption and after Markdown commits.
+  Empty placeholders do not claim admission. When adjacent open parts stream concurrently,
+  let the first one finish or go quiet for 500 ms before revealing its sibling. Never scroll or
+  clip paragraphs independently. Unchanged painted paragraphs must keep their relative spacing.
 - During a gap between queued previews above painted prose, keep the vacated space in the flow
   until the next admission. Do not also open the loading row or add a bottom reserve. When a tray
   above the viewport finally disappears, compensate only the displacement left after browser clamping.

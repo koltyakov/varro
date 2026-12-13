@@ -51,6 +51,8 @@ export type BurstSummary = {
   hiddenFrames: number;
   droppedSamples: number;
   maxMountedRows: number;
+  sharedPairs: number;
+  maxSpacingDrift: number;
   reversals: {
     at: number;
     delta: number;

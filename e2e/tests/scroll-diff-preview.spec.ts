@@ -445,9 +445,16 @@ test.describe('diff preview anchoring', () => {
       await waitForAnimationFrames(page, 20);
       const list = page.locator('.interactive-list');
       const box = await list.boundingBox();
-      const markerBox = await marker.boundingBox();
-      if (!box || !markerBox) throw new Error('Missing partial-response marker');
+      if (!box) throw new Error('Missing partial-response list');
       await page.mouse.move(box.x + box.width - 4, box.y + box.height / 2);
+      if (deferredScroll) {
+        // With the real clock the initial diff burst can still be following. Detach
+        // before measuring so the next wheel aims at a stationary paragraph.
+        await page.mouse.wheel(0, -32);
+        await waitForAnimationFrames(page, 20);
+      }
+      const markerBox = await marker.boundingBox();
+      if (!markerBox) throw new Error('Missing partial-response marker');
       await page.mouse.wheel(0, markerBox.y - box.y - 113);
       await waitForAnimationFrames(page, 30);
       const position = () =>

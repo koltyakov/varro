@@ -57,6 +57,20 @@ test('height compensation with a stationary marker is not a visible jump', () =>
   assert.equal(result.coordinateOnly.length, 1);
 });
 
+test('paragraphs moving up at different speeds accumulate visible spacing drift', () => {
+  const frames = Array.from({ length: 10 }, (_, i) => {
+    const sample = frame(i * 16, 5 * i);
+    sample.markers.push({ ...sample.markers[0], id: 2, top: 400 - 4 * i });
+    return sample;
+  });
+  assert.equal(analyze(frames).reversals.length, 0);
+  assert.equal(analyze(frames).maxSpacingDrift, 9);
+  frames[4].markers[1].painted = false;
+  assert.equal(analyze(frames).maxSpacingDrift, 4);
+  for (const sample of frames) sample.markers[1].messageID = 'another';
+  assert.equal(analyze(frames).sharedPairs, 0);
+});
+
 test('burst probe distinguishes fast visible following from integer rounding', () => {
   assert.equal(analyze([frame(0, 0), frame(16, 50)]).excessiveSpeed.length, 1);
   assert.equal(analyze([frame(0, 0), frame(16, 36)]).excessiveSpeed.length, 0);

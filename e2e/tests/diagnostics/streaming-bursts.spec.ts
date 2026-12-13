@@ -85,6 +85,12 @@ for (const width of [390, 1280]) {
       expect.soft(summary.droppedSamples).toBe(0);
       expect.soft(summary.reversals, 'Same painted block moved backward').toEqual([]);
       expect
+        .soft(summary.sharedPairs, 'Unchanged paragraphs were visible together')
+        .toBeGreaterThan(0);
+      expect
+        .soft(summary.maxSpacingDrift, 'Visible paragraphs must scroll together')
+        .toBeLessThanOrEqual(2);
+      expect
         .soft(summary.excessiveSpeed, 'Frame movement exceeded 2200 px/s plus 2px rounding')
         .toEqual([]);
       expect

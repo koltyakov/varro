@@ -787,6 +787,44 @@ describe('StreamingPresentation', () => {
     expect(queue.exitingActivity().size).toBe(0);
   });
 
+  it('drains overlapping sibling text in document order across pauses between waves', async () => {
+    const sibling = (id: string, value: string) => ({
+      ...text(value, id),
+      streamingMessageId: 'message',
+    });
+    update([]);
+    update([sibling('a', ''), sibling('b', '')]);
+    for (let wave = 1; wave <= 8; wave++) {
+      update([sibling('a', 'First. '.repeat(wave)), sibling('b', 'Second. '.repeat(wave))]);
+      await vi.advanceTimersByTimeAsync(350);
+      flushSolid();
+      expect(queue.textForPart(part('a'))).toBe('First. '.repeat(wave));
+      expect(queue.textForPart(part('b'))).toBe('');
+    }
+    await vi.advanceTimersByTimeAsync(450);
+    flushSolid();
+    expect(queue.textForPart(part('b'))).toBe('Second. '.repeat(8));
+    expect(queue.pending()).toBe(false);
+  });
+
+  it('waits for a recently active sibling but releases immediately when it ends', async () => {
+    const first = { ...text('First.', 'a'), streamingMessageId: 'message' };
+    const second = { ...text('Second.', 'b'), streamingMessageId: 'message' };
+    update([]);
+    update([first]);
+    await vi.advanceTimersByTimeAsync(180);
+    update([first, second]);
+    await vi.advanceTimersByTimeAsync(80);
+    flushSolid();
+    expect(queue.textForPart(part('b'))).toBe('');
+
+    update([text('First.', 'a'), second]);
+    await vi.advanceTimersByTimeAsync(32);
+    flushSolid();
+    expect(queue.textForPart(part('b'))).toBe('Second.');
+    expect(queue.pending()).toBe(false);
+  });
+
   it('keeps standalone content behind preceding text until it has caught up', async () => {
     update([]);
     flushSolid();

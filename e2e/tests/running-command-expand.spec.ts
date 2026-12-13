@@ -2,8 +2,19 @@ import { expect, test, type Page } from '@playwright/test';
 import type { ServerEvent } from '../../src/shared/protocol';
 import { getListDistanceFromBottom, waitForAnimationFrames } from './helpers';
 
-function replayRunningCommand(page: Page, output?: string) {
-  return page.evaluate((runningOutput) => {
+function replayRunningTool(
+  page: Page,
+  tool: {
+    name: string;
+    input: { command: string } | { code: string };
+    title: string;
+    metadata: {
+      output?: string;
+      toolCalls?: { tool: string; status: string; input: { index: number } }[];
+    };
+  }
+) {
+  return page.evaluate((running) => {
     // SAFETY: The isolated E2E page installs the typed fixture event transport.
     const harness = (
       window as typeof window & {
@@ -23,18 +34,28 @@ function replayRunningCommand(page: Page, output?: string) {
           sessionID: 'session-large-transcript',
           messageID: 'message-large-assistant-239',
           type: 'tool',
-          tool: 'bash',
+          tool: running.name,
           state: {
             status: 'running',
-            input: { command: 'sleep 30 && echo done' },
-            title: 'sleep 30 && echo done',
-            metadata: runningOutput === undefined ? {} : { output: runningOutput },
+            input: running.input,
+            title: running.title,
+            metadata: running.metadata,
             time: { start: Date.now() },
           },
         },
       },
     });
-  }, output);
+  }, tool);
+}
+
+function replayRunningCommand(page: Page, output?: string) {
+  const command = 'sleep 30 && echo done';
+  return replayRunningTool(page, {
+    name: 'bash',
+    title: command,
+    input: { command },
+    metadata: output === undefined ? {} : { output },
+  });
 }
 
 test.beforeEach(async ({ page }) => {
@@ -121,4 +142,68 @@ test('collapsing a running command at the bottom keeps its header in place', asy
     result.tops.every((top) => Math.abs(top - result.tops[0]!) <= 1),
     JSON.stringify(result)
   ).toBe(true);
+});
+
+test('reveals a tall running Code Mode card without jumping or separating it from the prose', async ({
+  page,
+}) => {
+  await replayRunningTool(page, {
+    name: 'execute',
+    title: 'execute',
+    input: {
+      code: Array.from({ length: 16 }, (_, i) => `const entry${i} = records[${i}];`).join('\n'),
+    },
+    metadata: {
+      toolCalls: Array.from({ length: 5 }, (_, index) => ({
+        tool: 'control.control_call',
+        status: 'running',
+        input: { index },
+      })),
+    },
+  });
+  const item = page.locator('[data-activity-part-id="waiting-command"]');
+  const header = item.locator('.tool-invocation-header');
+  await expect(header).toContainText('Code Mode: control.control_call');
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  const samples = await header.evaluateHandle((element) => {
+    const list = element.closest('.interactive-list')!;
+    const prose = element
+      .closest('[data-msg-id]')!
+      .querySelector('.rendered-markdown p:last-of-type')!;
+    const read = (at: number) => ({
+      at,
+      top: element.getBoundingClientRect().top,
+      prose: prose.getBoundingClientRect().top,
+      gap: list.scrollHeight - list.clientHeight - list.scrollTop,
+    });
+    const state = { running: true, frames: [read(performance.now())] };
+    const tick = (at: number) => {
+      state.frames.push(read(at));
+      if (state.running) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    return state;
+  });
+  await header.click();
+  await expect(item.locator('.code-mode-tool-call')).toHaveCount(5);
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  const frames = await samples.evaluate((state) => {
+    state.running = false;
+    return state.frames;
+  });
+  const first = frames[0]!;
+  expect(first.top - frames.at(-1)!.top).toBeGreaterThan(300);
+  expect(frames.filter((frame) => frame.gap > 10).length).toBeGreaterThan(8);
+  for (const [i, frame] of frames.entries()) {
+    if (!i) continue;
+    const previous = frames[i - 1]!;
+    const elapsed = Math.max(
+      frame.at - previous.at,
+      previous.at - (frames[i - 2]?.at ?? previous.at)
+    );
+    const movement = previous.top - frame.top;
+    expect(movement).toBeGreaterThanOrEqual(-1);
+    expect(movement).toBeLessThanOrEqual(1.1 * elapsed + 2);
+    expect(Math.abs(frame.top - frame.prose - (first.top - first.prose))).toBeLessThanOrEqual(1);
+  }
 });

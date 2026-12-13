@@ -42,95 +42,24 @@ export function performScrollToBottom(args: {
   programmaticScrollWindowMs: number;
   elapsedMs?: number;
   motion?: BottomFollowMotion;
-  growingText?: GrowingTextBlocks;
   maxLagPx?: number;
 }) {
   const { container } = args;
   if (!container) return null;
 
-  const target = Math.max(
-    0,
-    container.scrollHeight - container.clientHeight + (args.growingText?.pending ?? 0)
-  );
+  const target = Math.max(0, container.scrollHeight - container.clientHeight);
   if (args.elapsedMs === undefined) args.motion?.reset();
   const nextScrollTop =
     args.motion && args.elapsedMs !== undefined
       ? args.motion.next(container.scrollTop, target, args.elapsedMs, args.maxLagPx)
       : target;
-  const top = container.scrollTop;
-  if (Math.abs(top - nextScrollTop) >= 1) {
-    if (args.growingText?.active && nextScrollTop > top) {
-      args.growingText.reveal(Math.min(1, (nextScrollTop - top) / (target - top)));
-    }
+  if (Math.abs(container.scrollTop - nextScrollTop) >= 1) {
     container.scrollTop = nextScrollTop;
   }
   return {
     nextScrollTop,
     nextIgnoreScrollUntil: args.now + args.programmaticScrollWindowMs,
   };
-}
-
-// Earlier text can receive new lines after a later paragraph is already painted.
-// Share each frame's scroll distance proportionally across those blocks:
-// the earlier paragraph moves up normally and the following one never moves down.
-export class GrowingTextBlocks {
-  private readonly blocks = new Map<
-    HTMLElement,
-    { content: HTMLElement; height: number; extra: number; commitFrames: number }
-  >();
-  pending = 0;
-
-  get active() {
-    return this.blocks.size > 0;
-  }
-
-  hold(element: HTMLElement) {
-    const previous = this.blocks.get(element);
-    if (previous) {
-      previous.commitFrames = 2;
-      return;
-    }
-    const content = element.querySelector<HTMLElement>(':scope > .rendered-markdown');
-    if (!content) return;
-    const height = element.getBoundingClientRect().height;
-    this.blocks.set(element, { content, height, extra: 0, commitFrames: 2 });
-    element.style.maxHeight = `${height}px`;
-    element.style.overflow = 'clip';
-  }
-
-  measure() {
-    this.pending = 0;
-    for (const [element, block] of this.blocks) {
-      // Markdown commits on its own animation frame, possibly after the follower.
-      block.commitFrames--;
-      block.extra = block.content.getBoundingClientRect().height - block.height;
-      if (!block.content.isConnected || (block.commitFrames < 0 && block.extra <= 1))
-        this.release(element);
-      else this.pending += Math.max(0, block.extra);
-    }
-  }
-
-  reveal(fraction: number) {
-    for (const [element, block] of this.blocks) {
-      const growth = fraction * block.extra;
-      if (growth <= 0) continue;
-      block.height += growth;
-      block.extra -= growth;
-      this.pending -= growth;
-      element.style.maxHeight = `${block.height}px`;
-    }
-  }
-
-  private release(element: HTMLElement) {
-    element.style.removeProperty('max-height');
-    element.style.removeProperty('overflow');
-    this.blocks.delete(element);
-  }
-
-  clear() {
-    for (const element of this.blocks.keys()) this.release(element);
-    this.pending = 0;
-  }
 }
 
 export class BottomFollowMotion {
