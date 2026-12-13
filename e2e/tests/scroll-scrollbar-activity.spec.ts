@@ -364,7 +364,15 @@ test('dragging down through a cold height correction never reverses painted cont
       sample();
       return offsets;
     });
-    await page.mouse.move(thumb.x, thumb.y + thumb.remainingTravel, { steps: 45 });
+    // The last part of the drag is still real thumb travel, even when the
+    // shortened content would already have reached its old numeric bottom.
+    const nearEnd = thumb.y + thumb.remainingTravel * 0.9;
+    await page.mouse.move(thumb.x, nearEnd, { steps: 40 });
+    await waitForAnimationFrames(page, 3);
+    const held = await getThumb(list);
+    expect.soft(held.scrollHeight).toBe(thumb.scrollHeight);
+    expect.soft(Math.abs(held.y - nearEnd)).toBeLessThanOrEqual(2);
+    await page.mouse.move(thumb.x, thumb.y + thumb.remainingTravel, { steps: 5 });
     await waitForAnimationFrames(page, 5);
     const offsets = await samples.jsonValue();
     const bottom = bounds.y + bounds.height;
@@ -379,7 +387,32 @@ test('dragging down through a cold height correction never reverses painted cont
   } finally {
     await page.mouse.up();
   }
+  await expect(list).not.toHaveAttribute('data-pointer-scroll-owned', '');
   await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await expect(tail).toBeInViewport();
+  // Re-grab immediately. A stale follow target used to recreate the entire
+  // old range as empty space after the next release and stream update.
+  const next = await getThumb(list);
+  expect(next.scrollHeight).toBeLessThan(thumb.scrollHeight - bounds.height);
+  await page.mouse.move(next.x, next.y);
+  await page.mouse.down();
+  try {
+    await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+    await page.mouse.move(next.x, next.y - 120, { steps: 8 });
+    await waitForAnimationFrames(page, 3);
+    expect(Math.abs((await getThumb(list)).y - (next.y - 120))).toBeLessThanOrEqual(2);
+    await page.mouse.move(next.x, next.y + 3, { steps: 4 });
+    await waitForAnimationFrames(page, 3);
+    await expect(tail).toBeInViewport();
+  } finally {
+    await page.mouse.up();
+  }
+  await appendAssistantText(page, 'after-correction', 6);
+  const latest = list.getByText('Hidden growth paragraph 5.', { exact: true }).last();
+  await expect(latest).toBeInViewport();
+  await waitForAnimationFrames(page, 60);
+  await expect(latest).toBeInViewport();
+  await expect(list.locator('.append-scroll-bottom-reserve')).toHaveCount(0);
 });
 
 for (const destination of ['top', 'bottom'] as const) {

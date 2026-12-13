@@ -1,5 +1,70 @@
 import { expect, test } from '@playwright/test';
-import { waitForAnimationFrames } from './helpers';
+import { getListDistanceFromBottom, postWebviewMessage, waitForAnimationFrames } from './helpers';
+
+for (const action of ['Submit', 'Skip', 'reply while reading'] as const) {
+  test(`keeps the preceding answer in place through question ${action}`, async ({ page }) => {
+    await page.setViewportSize({ width: 420, height: 740 });
+    await page.goto('/e2e/harness/index.html?scenario=linked-tool-question&history=1');
+    const list = page.locator('.interactive-list');
+    const prompt = list.locator('.question-prompt');
+    const marker = list.locator('[data-msg-id="question-history-response"] li').last();
+    await expect(prompt).toBeInViewport();
+    await waitForAnimationFrames(page, 32);
+    if (action === 'reply while reading') {
+      await marker.hover();
+      await page.mouse.wheel(0, -96);
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(64);
+      await waitForAnimationFrames(page, 8);
+    }
+    await expect(marker).toBeInViewport();
+    const samples = await marker.evaluateHandle((element) => {
+      const state = { active: true, tops: [element.getBoundingClientRect().top] };
+      function sample() {
+        state.tops.push(element.getBoundingClientRect().top);
+        if (state.active) requestAnimationFrame(sample);
+      }
+      requestAnimationFrame(sample);
+      return state;
+    });
+    const sessionID = 'session-linked-question';
+    if (action === 'reply while reading') {
+      await postWebviewMessage(page, {
+        type: 'server/event',
+        payload: {
+          type: 'question.replied',
+          properties: { sessionID, requestID: 'linked-tool-question-1', answers: [['Staging']] },
+        },
+      });
+    } else {
+      if (action === 'Submit') await page.getByRole('radio', { name: /Staging/ }).click();
+      await prompt.getByRole('button', { name: action }).click();
+    }
+    await expect(prompt).toHaveCount(0);
+    await waitForAnimationFrames(page, 12);
+    await postWebviewMessage(page, {
+      type: 'server/event',
+      payload: {
+        type: 'message.part.updated',
+        properties: {
+          part: {
+            id: 'after-question',
+            messageID: 'message-linked-question-assistant',
+            sessionID,
+            type: 'text',
+            text: 'Continuing after the question.',
+          },
+        },
+      },
+    });
+    await expect(list.getByText('Continuing after the question.')).toBeVisible();
+    await waitForAnimationFrames(page, 45);
+    const tops = await samples.evaluate((state) => {
+      state.active = false;
+      return state.tops;
+    });
+    expect(Math.max(...tops) - Math.min(...tops), JSON.stringify(tops)).toBeLessThanOrEqual(2);
+  });
+}
 
 test('reduced motion hides hydrating history without a visibility transition', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });

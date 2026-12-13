@@ -6,6 +6,7 @@ function replayRunningTool(
   page: Page,
   tool: {
     name: string;
+    deferred?: string;
     input: { command: string } | { code: string };
     title: string;
     metadata: {
@@ -35,6 +36,7 @@ function replayRunningTool(
           messageID: 'message-large-assistant-239',
           type: 'tool',
           tool: running.name,
+          deferred: running.deferred,
           state: {
             status: 'running',
             input: running.input,
@@ -147,20 +149,22 @@ test('collapsing a running command at the bottom keeps its header in place', asy
 test('reveals a tall running Code Mode card without jumping or separating it from the prose', async ({
   page,
 }) => {
-  await replayRunningTool(page, {
-    name: 'execute',
-    title: 'execute',
-    input: {
-      code: Array.from({ length: 16 }, (_, i) => `const entry${i} = records[${i}];`).join('\n'),
-    },
-    metadata: {
-      toolCalls: Array.from({ length: 5 }, (_, index) => ({
-        tool: 'control.control_call',
-        status: 'running',
-        input: { index },
-      })),
-    },
-  });
+  const updateCalls = (count: number) =>
+    replayRunningTool(page, {
+      name: 'execute',
+      title: 'execute',
+      input: {
+        code: Array.from({ length: 16 }, (_, i) => `const entry${i} = records[${i}];`).join('\n'),
+      },
+      metadata: {
+        toolCalls: Array.from({ length: count }, (_, index) => ({
+          tool: 'control.control_call',
+          status: 'running',
+          input: { index },
+        })),
+      },
+    });
+  await updateCalls(5);
   const item = page.locator('[data-activity-part-id="waiting-command"]');
   const header = item.locator('.tool-invocation-header');
   await expect(header).toContainText('Code Mode: control.control_call');
@@ -187,6 +191,12 @@ test('reveals a tall running Code Mode card without jumping or separating it fro
   await header.click();
   await expect(item.locator('.code-mode-tool-call')).toHaveCount(5);
   await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  const code = item.locator('.structured-tool-value-code').first();
+  const originalCode = await code.elementHandle();
+  await updateCalls(7);
+  await expect(item.locator('.code-mode-tool-call')).toHaveCount(7);
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  expect(await originalCode!.evaluate((element) => element.isConnected)).toBe(true);
   const frames = await samples.evaluate((state) => {
     state.running = false;
     return state.frames;
@@ -206,4 +216,47 @@ test('reveals a tall running Code Mode card without jumping or separating it fro
     expect(movement).toBeLessThanOrEqual(1.1 * elapsed + 2);
     expect(Math.abs(frame.top - frame.prose - (first.top - first.prose))).toBeLessThanOrEqual(1);
   }
+});
+
+test('keeps expanded Code Mode details painted across deferred progress refreshes', async ({
+  page,
+}) => {
+  await page.goto('/e2e/harness/index.html?scenario=large-transcript&deferParts=350');
+  const item = page.locator('[data-activity-part-id="waiting-command"]');
+  const path =
+    '/session/session-large-transcript/message/message-large-assistant-239/part/waiting-command';
+  const update = (count: number, deferred: string) =>
+    replayRunningTool(page, {
+      name: 'execute',
+      title: 'execute',
+      deferred,
+      input: {
+        code: Array.from(
+          { length: 16 },
+          (_, i) => `const entry${i} = records.slice(${i}, ${i + 4});`
+        ).join('\n'),
+      },
+      metadata: {
+        toolCalls: Array.from({ length: count }, (_, index) => ({
+          tool: 'control.control_call',
+          status: 'running',
+          input: { index },
+        })),
+      },
+    });
+  await update(5, path);
+  await item.locator('.tool-invocation-header').click();
+  const calls = item.locator('.code-mode-tool-call');
+  await expect(calls).toHaveCount(5);
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  const top = await item.evaluate((element) => element.getBoundingClientRect().top);
+  // A history projection and a live update can use different paths for the same part.
+  await update(7, `${path}?directory=%2Fworkspace%2Fvarro`);
+  await waitForAnimationFrames(page, 5);
+  expect(await calls.count()).toBeGreaterThanOrEqual(5);
+  expect(await item.evaluate((element) => element.getBoundingClientRect().top)).toBeLessThanOrEqual(
+    top + 1
+  );
+  await expect(calls).toHaveCount(7);
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
 });

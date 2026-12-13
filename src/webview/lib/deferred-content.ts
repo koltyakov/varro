@@ -60,6 +60,13 @@ export function createDeferredPart<T extends Part & { deferred?: string }>(
     const { path } = key;
     setError('');
     setLoading(false);
+    // History and live events can address the same running call with different
+    // directory queries. Keep its painted details while the replacement loads.
+    // Closing the disclosure still releases them immediately.
+    const previous = untrack(loaded);
+    if (!path || previous?.type !== 'tool' || previous.state.status !== 'running') {
+      setLoaded(undefined);
+    }
     if (!path) return undefined;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -129,7 +136,6 @@ export function createDeferredPart<T extends Part & { deferred?: string }>(
       invalidate = undefined;
       controller.abort();
       clearTimeout(timer);
-      setLoaded(undefined);
     };
   });
   createEffect(
@@ -156,6 +162,7 @@ export function createDeferredPart<T extends Part & { deferred?: string }>(
     if (
       !value ||
       !requestPath() ||
+      value.type !== current.type ||
       value.id !== current.id ||
       value.messageID !== current.messageID ||
       value.sessionID !== current.sessionID
@@ -164,7 +171,9 @@ export function createDeferredPart<T extends Part & { deferred?: string }>(
     if (
       value.type === 'tool' &&
       current.type === 'tool' &&
-      value.state.status !== current.state.status
+      (value.callID !== current.callID ||
+        value.tool !== current.tool ||
+        value.state.status !== current.state.status)
     )
       return undefined;
     return value;

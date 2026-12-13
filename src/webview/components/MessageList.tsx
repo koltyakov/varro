@@ -6351,6 +6351,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     heldScrollFloor = trackRef.getBoundingClientRect().height;
     setHeldTrackHeight(heldScrollFloor);
     // The floor covers any reserve the hold started with.
+    appendBottomReserveTarget = 0;
     if (untrack(appendBottomReserve) > 0.5) setAppendBottomReserve(0);
     if (untrack(activityExitBottomReserve) > 0.5) setActivityExitBottomReserve(0);
   }
@@ -6388,7 +6389,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const blank = heldScrollFloor - heldTrackContentHeight();
     heldScrollFloor = 0;
     if (blank > 0.5 && containerRef) {
-      appendBottomReserveTarget = Math.max(appendBottomReserveTarget, containerRef.scrollTop);
+      appendBottomReserveTarget = containerRef.scrollTop;
       setAppendBottomReserve((current) => current + blank);
       flush();
     }
@@ -7063,25 +7064,31 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     setAppendBottomReserve(0);
   }
 
-  function releaseEmptyPointerScrollRange() {
+  function releaseEmptyPointerScrollRange(scrolling = false) {
     if (!containerRef || !pointerScrollOwnershipActive) return;
     if (trackRef && heldScrollFloor > 0) {
       const content = heldTrackContentHeight();
       const contentBottom = trackRef.getBoundingClientRect().top + content;
       const viewport = containerRef.getBoundingClientRect();
-      const overshoot = viewport.bottom - contentBottom;
-      // If the stale range contains a whole blank viewport, clamp as the thumb crosses
-      // the real bottom. Waiting for the last line to disappear would paint an overshoot
-      // and move that line backwards on the next downward step. Don't move a reader
-      // already inside a partial reserve when content shrinks under a stationary thumb.
-      const crossesBottom =
-        nativeScrollbarActive &&
-        heldScrollFloor - content >= containerRef.clientHeight &&
-        overshoot > 0.5 &&
-        containerRef.scrollTop - lastObservedScrollTop >= overshoot - 0.5;
-      if (crossesBottom || contentBottom <= viewport.top + 0.5) {
-        heldScrollFloor = content;
-        setHeldTrackHeight(content);
+      const step = containerRef.scrollTop - lastObservedScrollTop;
+      const blank = heldScrollFloor - content;
+      if (nativeScrollbarActive && scrolling && step > 0 && blank > 0.5) {
+        // Cold rows shortened the flow, not the grabbed range. Distribute the
+        // shortfall over the remaining downward travel before choosing the
+        // virtual range. Shrinking the track here makes the thumb outrun the cursor.
+        const travel = step + getDistanceFromBottom(containerRef);
+        setColdPrefixReserve(
+          Math.min(containerRef.scrollTop, coldPrefixReserve + Math.round((blank * step) / travel))
+        );
+      } else if (contentBottom <= viewport.top + 0.5) {
+        // A measurement can also land after the last movement. Restore the
+        // real tail without changing the range under a stationary thumb.
+        if (nativeScrollbarActive) {
+          setColdPrefixReserve(coldPrefixReserve + Math.round(viewport.bottom - contentBottom));
+        } else {
+          heldScrollFloor = content;
+          setHeldTrackHeight(content);
+        }
       }
     }
     const reserve = untrack(appendBottomReserve);
@@ -7700,16 +7707,20 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   function updateColdPrefixReserve(top: number, adjustment: number) {
-    if (!containerRef || (!coldPrefixReserve && adjustment >= 0)) return;
+    if (!containerRef || top >= lastObservedScrollTop || (!coldPrefixReserve && adjustment >= 0))
+      return;
     // A cold overscan row can shrink more than the thumb moved. Keep the excess
     // in the track padding, already included in getVirtualContentOrigin. Leave
-    // at least a quarter of each step for visible progress. Bound the space to
-    // one viewport and taper it to zero before it can enter the viewport.
-    const step = Math.abs(top - lastObservedScrollTop);
-    const remaining = coldPrefixReserve - adjustment - Math.floor(step * 0.75);
-    setColdPrefixReserve(
-      Math.max(0, Math.min(remaining, Math.floor(top / 2), containerRef.clientHeight))
+    // at least a quarter of each upward step for visible progress. Bound new
+    // corrections to one viewport, but unwind a larger downward offset gradually.
+    const step = lastObservedScrollTop - top;
+    const remaining = coldPrefixReserve - Math.floor(step * 0.75);
+    const corrected = Math.min(
+      remaining - adjustment,
+      Math.floor(top / 2),
+      containerRef.clientHeight
     );
+    setColdPrefixReserve(Math.max(0, Math.min(top, Math.max(remaining, corrected))));
   }
 
   // Leave the painted destination alone at pointerup. Convert any remaining
@@ -7730,7 +7741,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     ) {
       releaseColdPrefixReserve();
     }
-    releaseEmptyPointerScrollRange();
+    releaseEmptyPointerScrollRange(true);
     const autoScrollEnabled = autoScroll();
     const now = performance.now();
     const top = clampEditScrollTop(containerRef.scrollTop);
@@ -8683,6 +8694,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const ownedScroll = pointerScrollOwnershipActive;
     if (heldPreviewRows.size) releaseHeldPreviewRows();
     releaseEmptyPointerScrollRange();
+    // One physical thumb pixel can span many content pixels. Include releases
+    // that already reattached follow just short of the exact endpoint.
+    const normalizeBottom =
+      nativeScrollbarActive &&
+      coldPrefixReserve &&
+      containerRef &&
+      ((autoScroll() && pinnedToBottom) || getDistanceFromBottom(containerRef) <= 1);
     releaseScrollFloor();
     pointerScrollOwnershipActive = false;
     nativeScrollbarActive = false;
@@ -8690,6 +8708,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     pointerScrollRange = 0;
     containerRef?.style.removeProperty('overflow-anchor');
     if (containerRef) delete containerRef.dataset.pointerScrollOwned;
+    // Retire the translated origin before another grab can inherit it. The
+    // same offset comes off scrollTop, including when growth was clipped.
+    if (normalizeBottom && containerRef) {
+      releaseColdPrefixReserve();
+      if (untrack(appendBottomReserve) > 0.5) appendBottomReserveTarget = containerRef.scrollTop;
+    }
     // Scroll events deliberately retain the whole range while the thumb is held. Release its
     // offscreen reserve now: pointerup need not produce another scroll or resize event, and a
     // subsequent drag would otherwise grab that stale range and land below every message.

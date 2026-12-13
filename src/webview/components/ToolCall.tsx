@@ -678,14 +678,23 @@ export function ToolCall(props: {
     return formatToolTitle(tool().tool, state());
   };
 
-  const inputEntries = createMemo(() => {
-    const input = asRecord(state().input) ?? {};
-    const normalizedTitle = normalizedComparableText(title());
-    return getVisibleInputEntries(input).filter(([key, value]) => {
-      if (key !== 'description') return true;
-      return normalizedComparableText(value) !== normalizedTitle;
-    });
-  });
+  const inputEntries = createMemo(
+    () => {
+      const input = asRecord(state().input) ?? {};
+      const normalizedTitle = normalizedComparableText(title());
+      return getVisibleInputEntries(input).filter(([key, value]) => {
+        if (key !== 'description') return true;
+        return normalizedComparableText(value) !== normalizedTitle;
+      });
+    },
+    {
+      // A progress update creates fresh entry tuples. Remounting an unchanged
+      // code block briefly collapses the expanded card and clamps the viewport.
+      equals: (a, b) =>
+        a.length === b.length &&
+        a.every(([key, value], index) => key === b[index]![0] && value === b[index]![1]),
+    }
+  );
 
   const questionSummaryItems = createMemo(() =>
     isQuestionToolName(tool().tool) ? getQuestionSummaryItems(state()) : []

@@ -3,6 +3,7 @@ import { createEffect, For, Show, createMemo, createSignal, onCleanup, untrack }
 import type { QuestionRequest } from '../types';
 import { rejectQuestion, respondQuestion } from '../hooks/useOpenCode';
 import { defaultAppState } from '../lib/state';
+import { prepareForMessageBlockRemoval } from '../lib/message-list-layout';
 import { chatBubbleQuestionIcon, checkIcon } from '../lib/ui-icons';
 import { UiIcon } from './UiIcon';
 import { NativeFormPrompt } from './NativeFormPrompt';
@@ -38,6 +39,11 @@ export function QuestionPrompt(props: { request: QuestionRequest }) {
 }
 
 function LegacyQuestionPrompt(props: { request: QuestionRequest }) {
+  let card: HTMLDivElement | undefined;
+  onCleanup(() => {
+    // Keep the preceding text in place when an acknowledged answer removes the card.
+    if (card?.isConnected) prepareForMessageBlockRemoval(card);
+  });
   const questions = () => props.request.questions || [];
   const isCustomEnabled = (questionIndex: number) => questions()[questionIndex]?.custom !== false;
   const ensureAnswerSlots = <T,>(values: T[], fallback: T) =>
@@ -171,7 +177,12 @@ function LegacyQuestionPrompt(props: { request: QuestionRequest }) {
   };
 
   return (
-    <div class="chat-tool-invocation-part question-prompt-card animate-fade-in">
+    <div
+      class="chat-tool-invocation-part question-prompt-card animate-fade-in"
+      ref={(element) => {
+        card = element;
+      }}
+    >
       <div class="question-prompt">
         <div class="question-prompt-header">
           <div class="question-prompt-header-main">
