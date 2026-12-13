@@ -41,6 +41,7 @@ import {
   getStepFileChanges,
   getToolFileChanges,
   getToolReadPath,
+  isSameChangePath,
   isToolFileRead,
 } from '../lib/tool-file-change';
 import {
@@ -529,7 +530,8 @@ export function ToolCall(props: {
         getToolFileChanges(props.part.tool, props.part.state).length > 0) ||
       // Recorded step files have no counts until their snapshots are compared.
       (isStepFilesTool(props.part.tool) &&
-        getToolFileChanges(props.part.tool, props.part.state).length > 0)
+        getToolFileChanges(props.part.tool, props.part.state).length > 0),
+    () => props.lightweight
   );
   // Overscan rows keep their diff geometry. Dropping details outside the core collapses
   // their height, which can move them back into the core and repeatedly reload the diff.
@@ -616,26 +618,29 @@ export function ToolCall(props: {
     const key = expansionKey();
     const changes = getToolFileChanges(tool().tool, state());
     const previewEnabled = !props.compactFileChanges && showFileDiffs();
-    // Completion replaces the streamed patch with a deferred summary. Keep the
-    // mounted preview until its replacement arrives, while using the latest status.
+    // A deferred completion can contain the first few lines of a patch, with
+    // workspace-relative paths instead of the running call's absolute paths.
+    // Keep the painted body until the full response arrives, not the shorter excerpt.
     const retained =
       previewEnabled && detail.loading() && previous?.key === key ? previous.changes : [];
     return {
       key: previewEnabled ? key : '',
       changes: changes.map((change) => {
-        if (
-          change.patch !== undefined ||
-          change.before !== undefined ||
-          change.after !== undefined ||
-          change.previewStatus !== undefined
-        )
+        if (!retained.length || change.isSummary || change.previewStatus !== undefined)
           return change;
+        const hasBody =
+          change.patch !== undefined || change.before !== undefined || change.after !== undefined;
+        if (hasBody && state().status !== 'completed') return change;
         const prior = retained.find(
           (item) =>
-            item.path === change.path &&
+            isSameChangePath(item.path, change.path) &&
             item.fromPath === change.fromPath &&
             item.toPath === change.toPath &&
-            item.kind === change.kind
+            item.kind === change.kind &&
+            (item.patch !== undefined ||
+              item.before !== undefined ||
+              item.after !== undefined ||
+              (!hasBody && item.previewStatus !== undefined))
         );
         return prior
           ? {

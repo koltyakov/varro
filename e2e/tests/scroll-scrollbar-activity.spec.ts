@@ -188,6 +188,39 @@ test('reveals new streamed parts once without replaying entrances when reopening
 // Headless Chromium hides native scrollbars by default, making thumb drags inert.
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
 
+test('a single thumb move just off the bottom takes effect without a second move', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 486, height: 794 });
+  await page.goto(
+    '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1&diffPreviewTurns=110&diffPreviewCompleted=1'
+  );
+  const list = page.locator('.interactive-list');
+  await expect(list).toBeVisible();
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await waitForAnimationFrames(page, 40);
+  await list.hover({ position: { x: 3, y: 100 } });
+  await page.mouse.wheel(0, -21);
+  await waitForAnimationFrames(page, 10);
+  const thumb = await getThumb(list);
+  expect(thumb.remainingTravel).toBeGreaterThan(0);
+  expect(thumb.remainingTravel).toBeLessThan(1);
+  await page.mouse.move(thumb.x, thumb.y);
+  await waitForAnimationFrames(page, 3);
+  await page.mouse.down();
+  try {
+    // Move before another paint, then hold still. A layout during pointerdown can
+    // swallow this first step even when it doesn't change the scroll range.
+    await page.mouse.move(thumb.x, thumb.y - 12);
+    await waitForAnimationFrames(page, 10);
+    const held = await getThumb(list);
+    expect(held.scrollHeight).toBe(thumb.scrollHeight);
+    expect(Math.abs(held.y - (thumb.y - 12))).toBeLessThanOrEqual(2);
+  } finally {
+    await page.mouse.up();
+  }
+});
+
 test('a slow upward thumb drag never reverses a paragraph as cold rows mount', async ({ page }) => {
   await page.setViewportSize({ width: 486, height: 794 });
   await page.goto(

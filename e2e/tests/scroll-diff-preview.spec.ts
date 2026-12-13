@@ -164,10 +164,11 @@ async function installPartialDiffTail(
   page: Page,
   stepCount: number,
   linesPerEdit = 1,
-  filesPerStep = 3
+  filesPerStep = 3,
+  withFileSummaries = false
 ) {
   await page.evaluate(
-    ({ steps, lines, files }) => {
+    ({ steps, lines, files, summaries }) => {
       const sessionID = 'session-diff-preview-large-transcript';
       const host = window as PartialDiffWindow & {
         __sendToExtension: (message: WebviewMessage) => void;
@@ -294,6 +295,17 @@ async function installPartialDiffTail(
             state: {
               ...part.state,
               input: {},
+              deferredFiles: summaries
+                ? [
+                    {
+                      path: filePath,
+                      kind: 'edited',
+                      dedupeKey: `edited:${filePath}`,
+                      additions: lines,
+                      deletions: lines,
+                    },
+                  ]
+                : undefined,
               metadata: {
                 files: [{ filePath, type: 'update', additions: lines, deletions: lines }],
               },
@@ -306,7 +318,7 @@ async function installPartialDiffTail(
         }
       }
     },
-    { steps: stepCount, lines: linesPerEdit, files: filesPerStep }
+    { steps: stepCount, lines: linesPerEdit, files: filesPerStep, summaries: withFileSummaries }
   );
 }
 
@@ -377,6 +389,7 @@ test.describe('diff preview anchoring', () => {
     'wheel',
     'wheel twice',
     'wheel before late siblings',
+    'wheel before grouped late siblings',
     'wheel after partial response',
     'PageDown',
     'PageDown with deferred scroll delivery',
@@ -435,8 +448,9 @@ test.describe('diff preview anchoring', () => {
       );
       await expect(page.locator('.interactive-list')).toBeVisible();
       const stepCount = keyboard ? 9 : 4;
-      const lateSiblings = gesture === 'wheel before late siblings';
-      await installPartialDiffTail(page, stepCount, lateSiblings ? 5 : 1);
+      const grouped = gesture === 'wheel before grouped late siblings';
+      const lateSiblings = grouped || gesture === 'wheel before late siblings';
+      await installPartialDiffTail(page, stepCount, lateSiblings ? 5 : 1, 3, grouped);
       const marker = page.locator('[data-msg-id="message-partial-diff-2"] p').first();
       const preceding = page.locator('[data-msg-id="message-partial-diff-1"]');
       await expect(
@@ -710,12 +724,30 @@ test.describe('diff preview anchoring', () => {
             ({ row, part }) => (window as PartialDiffWindow).partialDiffProbe.release(row, part),
             { row: step, part: file }
           );
-          await expect(
-            page.locator(`[data-msg-id="message-partial-diff-${step}"] .file-change-inline-diffs`)
-          ).toHaveCount(file + 1);
+          const previews = page.locator(
+            `[data-msg-id="message-partial-diff-${step}"] .file-change-inline-diffs`
+          );
+          if (grouped) {
+            // Confirm delivery while the clock is paused. The first two replies
+            // for the preceding row must appear together on the next paint.
+            await expect
+              .poll(() =>
+                page.evaluate(
+                  () =>
+                    (window as PartialDiffWindow).partialDiffProbe.events.findLast(
+                      (event) => event.type === 'response'
+                    )?.part
+                )
+              )
+              .toBe(`message-partial-diff-${step}-edit-${file}`);
+            await expect(previews).toHaveCount(step === 1 && file === 1 ? 0 : file);
+          } else await expect(previews).toHaveCount(file + 1);
           if (lateSiblings) samples.push(await position());
           // Two separate detail deliveries can precede the next follow/measurement frame.
-          if (!lateSiblings || step !== 1 || file !== 0) await page.clock.runFor(17);
+          if (!lateSiblings || step !== 1 || file !== 0) {
+            await page.clock.runFor(17);
+            if (grouped) await expect(previews).toHaveCount(file + 1);
+          }
           samples.push(await position());
         }
       }
@@ -1243,7 +1275,15 @@ test.describe('diff preview anchoring', () => {
     }
   });
 
-  test('keeps the painted running diff through deferred completion hydration', async ({ page }) => {
+  for (const summaryKind of ['file list', 'partial patch'] as const) {
+    test(`keeps the painted running diff through deferred completion hydration with a ${summaryKind}`, async ({
+      page,
+    }) => {
+      await verifyDeferredCompletion(page, summaryKind);
+    });
+  }
+
+  async function verifyDeferredCompletion(page: Page, summaryKind: 'file list' | 'partial patch') {
     await page.setViewportSize({ width: 486, height: 794 });
     await page.goto(
       '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1'
@@ -1273,128 +1313,165 @@ test.describe('diff preview anchoring', () => {
       ])
         window.postMessage({ type: 'server/event', payload }, '*');
     }, id);
-    await updateDiffPreview(page, id, 2);
+    if (summaryKind === 'file list') await updateDiffPreview(page, id, 2);
+    else
+      await updateDiffPreviewWithPatch(
+        page,
+        id,
+        [
+          '*** Begin Patch',
+          ...[0, 1].map(
+            (index) =>
+              `*** Update File: /workspace/src/async-report-${index}.ts\n@@\n-before\n+ready\n+second\n+third`
+          ),
+          '*** End Patch',
+        ].join('\n')
+      );
     const row = page.locator(`[data-msg-id="${id}"]`);
     await expect(row.locator('.file-change-inline-diffs').last()).toContainText('ready');
     await waitForAnimationFrames(page, 30);
-    const result = await page.evaluate(async (messageID) => {
-      const host = window as typeof window & {
-        __sendToExtension: (message: WebviewMessage) => void;
-        __varroE2E: { updateMessagePart: (part: unknown) => void };
-      };
-      const selector = `[data-msg-id="${messageID}"] .file-change-inline-diffs`;
-      const originalNode = [...document.querySelectorAll(selector)].at(-1)!;
-      const original = host.__sendToExtension;
-      const deferred = '/completion-diff-details';
-      let responseAt = 0;
-      const requests: string[] = [];
-      const part = {
-        id: `${messageID}-patch`,
-        messageID,
-        sessionID: 'session-diff-preview-large-transcript',
-        type: 'tool',
-        tool: 'apply_patch',
-        callID: `${messageID}-patch-call`,
-        state: {
-          status: 'completed',
-          input: {},
-          output: 'Done',
-          title: 'apply_patch',
-          metadata: {
-            files: [0, 1].map((index) => ({
-              filePath: `src/async-report-${index}.ts`,
-              type: 'update',
+    const result = await page.evaluate(
+      async ({ messageID, partial }) => {
+        const host = window as typeof window & {
+          __sendToExtension: (message: WebviewMessage) => void;
+          __varroE2E: { updateMessagePart: (part: unknown) => void };
+        };
+        const selector = `[data-msg-id="${messageID}"] .file-change-inline-diffs`;
+        const originalNode = [...document.querySelectorAll(selector)].at(-1)!;
+        const original = host.__sendToExtension;
+        const deferred = '/completion-diff-details';
+        let responseAt = 0;
+        const requests: string[] = [];
+        const part = {
+          id: `${messageID}-patch`,
+          messageID,
+          sessionID: 'session-diff-preview-large-transcript',
+          type: 'tool',
+          tool: 'apply_patch',
+          callID: `${messageID}-patch-call`,
+          state: {
+            status: 'completed',
+            input: {},
+            output: 'Done',
+            title: 'apply_patch',
+            metadata: {
+              files: [0, 1].map((index) => ({
+                filePath: `src/async-report-${index}.ts`,
+                type: 'update',
+                additions: 1,
+                deletions: 1,
+              })),
+            },
+            deferredFiles: [0, 1].map((index) => ({
+              kind: 'edited',
+              path: `src/async-report-${index}.ts`,
+              dedupeKey: `edited:src/async-report-${index}.ts`,
               additions: 1,
               deletions: 1,
             })),
+            time: { start: 1, end: 2 },
           },
-          deferredFiles: [0, 1].map((index) => ({
-            kind: 'edited',
-            path: `src/async-report-${index}.ts`,
-            dedupeKey: `edited:src/async-report-${index}.ts`,
-            additions: 1,
-            deletions: 1,
-          })),
-          time: { start: 1, end: 2 },
-        },
-      };
-      host.__sendToExtension = (rawMessage: unknown) => {
-        const message = rawMessage as WebviewMessage;
-        if (message.type !== 'api/request' || message.payload.path !== deferred)
-          return original(message);
-        requests.push(message.payload.path);
-        setTimeout(() => {
-          responseAt = performance.now();
-          window.postMessage(
-            {
-              type: 'api/response',
-              payload: {
-                id: message.payload.id,
-                data: {
-                  ...part,
-                  state: {
-                    ...part.state,
-                    deferredFiles: undefined,
-                    input: {
-                      patchText: [
-                        '*** Begin Patch',
-                        ...[0, 1].map(
-                          (index) =>
-                            `*** Update File: src/async-report-${index}.ts\n@@\n-export const value${index} = 'pending';\n+export const value${index} = 'confirmed';`
-                        ),
-                        '*** End Patch',
-                      ].join('\n'),
+        };
+        host.__sendToExtension = (rawMessage: unknown) => {
+          const message = rawMessage as WebviewMessage;
+          if (message.type !== 'api/request' || message.payload.path !== deferred)
+            return original(message);
+          requests.push(message.payload.path);
+          setTimeout(() => {
+            responseAt = performance.now();
+            window.postMessage(
+              {
+                type: 'api/response',
+                payload: {
+                  id: message.payload.id,
+                  data: {
+                    ...part,
+                    state: {
+                      ...part.state,
+                      deferredFiles: undefined,
+                      input: {
+                        patchText: [
+                          '*** Begin Patch',
+                          ...[0, 1].map(
+                            (index) =>
+                              `*** Update File: src/async-report-${index}.ts\n@@\n-export const value${index} = 'pending';\n+export const value${index} = 'confirmed';`
+                          ),
+                          '*** End Patch',
+                        ].join('\n'),
+                      },
                     },
                   },
                 },
               },
-            },
-            '*'
-          );
-        }, 450);
-      };
-      const summary = { ...part, deferred };
-      host.__varroE2E.updateMessagePart(summary);
-      const startedAt = performance.now();
-      window.postMessage(
-        {
-          type: 'server/event',
-          payload: { type: 'message.part.updated', properties: { part: summary } },
-        },
-        '*'
-      );
-      const frames: Array<{ sameNode: boolean; files: number; painted: boolean }> = [];
-      while (performance.now() - startedAt < 750) {
-        await new Promise(requestAnimationFrame);
-        const rect = originalNode.getBoundingClientRect();
-        const viewport = document.querySelector('.interactive-list')!.getBoundingClientRect();
-        frames.push({
-          sameNode:
-            originalNode.isConnected &&
-            [...document.querySelectorAll(selector)].includes(originalNode),
-          files: originalNode.querySelectorAll('.diff-view-file').length,
-          painted: rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom,
-        });
-      }
-      host.__sendToExtension = original;
-      return {
-        frames,
-        delay: responseAt - startedAt,
-        requests,
-      };
-    }, id);
+              '*'
+            );
+          }, 450);
+        };
+        const summary = {
+          ...part,
+          deferred,
+          state: partial
+            ? {
+                ...part.state,
+                deferredFiles: undefined,
+                metadata: {
+                  files: part.state.metadata.files.map((file) => ({
+                    ...file,
+                    patch: '@@ -1,1 +1,3 @@\n-before\n+rea',
+                  })),
+                },
+              }
+            : part.state,
+        };
+        host.__varroE2E.updateMessagePart(summary);
+        const startedAt = performance.now();
+        window.postMessage(
+          {
+            type: 'server/event',
+            payload: { type: 'message.part.updated', properties: { part: summary } },
+          },
+          '*'
+        );
+        const frames: Array<{ sameNode: boolean; files: number; painted: boolean }> = [];
+        const originalHeight = originalNode.getBoundingClientRect().height;
+        const pendingHeights = [];
+        while (performance.now() - startedAt < 750) {
+          await new Promise(requestAnimationFrame);
+          const rect = originalNode.getBoundingClientRect();
+          if (!responseAt) pendingHeights.push(rect.height);
+          const viewport = document.querySelector('.interactive-list')!.getBoundingClientRect();
+          frames.push({
+            sameNode:
+              originalNode.isConnected &&
+              [...document.querySelectorAll(selector)].includes(originalNode),
+            files: originalNode.querySelectorAll('.diff-view-file').length,
+            painted: rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom,
+          });
+        }
+        host.__sendToExtension = original;
+        return {
+          frames,
+          originalHeight,
+          pendingHeights,
+          delay: responseAt - startedAt,
+          requests,
+        };
+      },
+      { messageID: id, partial: summaryKind === 'partial patch' }
+    );
     await test.info().attach('completion-diff-frames', {
       body: JSON.stringify(result),
       contentType: 'application/json',
     });
     expect(result.requests).toEqual(['/completion-diff-details']);
     expect(result.delay).toBeGreaterThanOrEqual(350);
+    expect(Math.min(...result.pendingHeights)).toBe(result.originalHeight);
     expect(result.frames.length).toBeGreaterThan(10);
     expect(
       result.frames.every((frame) => frame.sameNode && frame.files === 2 && frame.painted)
     ).toBe(true);
     await expect(row.locator('.file-change-inline-diffs').last()).toContainText('confirmed');
-  });
+  }
 
   test('keeps deferred diff row heights and anchors through wheel remounts and detached toggles', async ({
     page,

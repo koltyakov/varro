@@ -554,7 +554,12 @@ the shared invariants below remain true.
   the scroll range, so any range change remaps it, sometimes backward for a frame. That includes
   genuine growth and a reserve that reaches the page a frame after a replacement row. The fixed
   height absorbs detached tool churn in the same layout, and growth below it stays clipped until
-  release. Fold any existing reserve into the held height, and do not publish held-range reserve
+  release. Capture the height on press. Between the endpoints, setting even an identical height
+  during pointerdown can swallow the first native thumb move. If no reserve needs transferring,
+  apply the constraints at the first scroll or track mutation, whichever comes first. Disconnect
+  the one-shot observer on release or teardown. `scroll-scrollbar-activity.spec.ts` checks a
+  single move followed by a stationary hold, with less than one thumb pixel of travel remaining.
+  Fold any existing reserve into the held height, and do not publish held-range reserve
   while it is in place. Measure content from in-flow children only: out-of-flow and sticky children
   paint where they are positioned, not where the content ends.
   On pointer release or cancellation, hand the held height's blank part to the bottom reserve before

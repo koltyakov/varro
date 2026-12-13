@@ -817,7 +817,7 @@ function getMergeScore(metadataEntry: MetadataFileChange, inputChange: FileChang
   return metadataEntry.fallbackKind ? 120 : 0;
 }
 
-function isSameChangePath(a: string, b: string) {
+export function isSameChangePath(a: string, b: string) {
   return isSameFileKey(normalizeChangePath(a), normalizeChangePath(b));
 }
 

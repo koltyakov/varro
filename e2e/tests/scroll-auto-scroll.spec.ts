@@ -723,6 +723,58 @@ test.describe('auto-scroll', () => {
     await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(15);
   });
 
+  test('keeps the previous answer still when a new prompt arrives before its text', async ({
+    page,
+  }) => {
+    await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+    const answer = page
+      .locator('[data-msg-id="message-large-assistant-239"] .rendered-markdown p')
+      .last();
+    await expect(answer).toBeInViewport();
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(2);
+    await waitForAnimationFrames(page, 4);
+    const sessionID = 'session-large-transcript';
+    const id = 'message-next-user';
+    const drift = await answer.evaluate(
+      async (element, info) => {
+        const top = element.getBoundingClientRect().top;
+        const { replayServerEvent } = (
+          window as typeof window & { __varroE2E: { replayServerEvent(event: unknown): void } }
+        ).__varroE2E;
+        replayServerEvent({ type: 'message.updated', properties: { info } });
+        const offsets = [];
+        for (let i = 0; i < 15; i++) {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          offsets.push(element.getBoundingClientRect().top - top);
+        }
+        replayServerEvent({
+          type: 'message.part.updated',
+          properties: {
+            part: {
+              id: 'next-text',
+              messageID: info.id,
+              sessionID: info.sessionID,
+              type: 'text',
+              text: 'Continue please',
+            },
+          },
+        });
+        return offsets;
+      },
+      {
+        id,
+        sessionID,
+        role: 'user',
+        agent: 'build',
+        model: { providerID: 'test', modelID: 'test' },
+        time: { created: Date.now() },
+      }
+    );
+    await expect(page.locator(`[data-msg-id="${id}"]`)).toContainText('Continue please');
+    expect(Math.max(...drift.map(Math.abs)), JSON.stringify(drift)).toBeLessThanOrEqual(1);
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(2);
+  });
+
   test('keeps approved waiting tools from shifting the newest transcript backward', async ({
     page,
   }) => {

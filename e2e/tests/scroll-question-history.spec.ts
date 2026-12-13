@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
+import type { MessageEntry } from '../../src/webview/types';
 import { getListDistanceFromBottom, postWebviewMessage, waitForAnimationFrames } from './helpers';
+import { appendStreamingDelta } from './scroll-helpers';
 
 for (const action of ['Submit', 'Skip', 'reply while reading'] as const) {
   test(`keeps the preceding answer in place through question ${action}`, async ({ page }) => {
@@ -9,6 +11,23 @@ for (const action of ['Submit', 'Skip', 'reply while reading'] as const) {
     const prompt = list.locator('.question-prompt');
     const marker = list.locator('[data-msg-id="question-history-response"] li').last();
     await expect(prompt).toBeInViewport();
+    const sessionID = 'session-linked-question';
+    const { info, parts } = await page.evaluate((id) => {
+      // SAFETY: The loaded E2E harness exposes the current session's typed messages.
+      const host = window as typeof window & {
+        __varroE2E: { getSessionMessages(sessionId: string): MessageEntry[] };
+      };
+      return host.__varroE2E.getSessionMessages(id).at(-1)!;
+    }, sessionID);
+    const tool = parts[0];
+    if (info.role !== 'assistant' || tool?.type !== 'tool') throw new Error('Missing survey tool');
+    await postWebviewMessage(page, {
+      type: 'server/event',
+      payload: {
+        type: 'message.updated',
+        properties: { info: { ...info, finish: undefined, time: { created: info.time.created } } },
+      },
+    });
     await waitForAnimationFrames(page, 32);
     if (action === 'reply while reading') {
       await marker.hover();
@@ -26,7 +45,6 @@ for (const action of ['Submit', 'Skip', 'reply while reading'] as const) {
       requestAnimationFrame(sample);
       return state;
     });
-    const sessionID = 'session-linked-question';
     if (action === 'reply while reading') {
       await postWebviewMessage(page, {
         type: 'server/event',
@@ -41,6 +59,23 @@ for (const action of ['Submit', 'Skip', 'reply while reading'] as const) {
     }
     await expect(prompt).toHaveCount(0);
     await waitForAnimationFrames(page, 12);
+    const time = { start: info.time.created, end: Date.now() };
+    await postWebviewMessage(page, {
+      type: 'server/event',
+      payload: {
+        type: 'message.part.updated',
+        properties: {
+          part: {
+            ...tool,
+            state:
+              action === 'Skip'
+                ? { ...tool.state, status: 'error', error: 'Question skipped', time }
+                : { ...tool.state, status: 'completed', output: 'Staging', time },
+          },
+        },
+      },
+    });
+    await waitForAnimationFrames(page, 12);
     await postWebviewMessage(page, {
       type: 'server/event',
       payload: {
@@ -48,7 +83,7 @@ for (const action of ['Submit', 'Skip', 'reply while reading'] as const) {
         properties: {
           part: {
             id: 'after-question',
-            messageID: 'message-linked-question-assistant',
+            messageID: info.id,
             sessionID,
             type: 'text',
             text: 'Continuing after the question.',
@@ -57,12 +92,31 @@ for (const action of ['Submit', 'Skip', 'reply while reading'] as const) {
       },
     });
     await expect(list.getByText('Continuing after the question.')).toBeVisible();
+    const target = { sessionID, messageID: info.id, partID: 'after-question' };
+    for (const delta of ['\n\nThe next paragraph', ' arrives in pieces.', '\n\nOne more line.']) {
+      await appendStreamingDelta(page, target, delta);
+      await waitForAnimationFrames(page, 5);
+    }
+    const lastLine = list.getByText('One more line.');
+    await expect(lastLine).toBeInViewport();
+    const remaining = await lastLine.evaluate((element) => {
+      const viewport = element.closest('.interactive-list')!;
+      return viewport.getBoundingClientRect().bottom - element.getBoundingClientRect().bottom;
+    });
+    expect(remaining).toBeGreaterThan(40);
+    await postWebviewMessage(page, {
+      type: 'server/event',
+      payload: {
+        type: 'message.updated',
+        properties: { info: { ...info, time: { ...info.time, completed: Date.now() } } },
+      },
+    });
     await waitForAnimationFrames(page, 45);
     const tops = await samples.evaluate((state) => {
       state.active = false;
       return state.tops;
     });
-    expect(Math.max(...tops) - Math.min(...tops), JSON.stringify(tops)).toBeLessThanOrEqual(2);
+    expect(Math.max(...tops) - Math.min(...tops), JSON.stringify(tops)).toBeLessThan(0.5);
   });
 }
 

@@ -43,10 +43,29 @@ export async function loadFileContent(url: string, signal?: AbortSignal): Promis
   return part.url;
 }
 
+// A view toggle can hydrate many completed edits in separate bridge messages.
+// Publish replies ready for the same paint together so each one doesn't rebuild
+// the virtual range and evict another row that's still loading.
+// A single detached toggle can return 24 multi-file edits together. Give the
+// visible rows first paint and let range reconciliation cancel obsolete overscan.
+const PREVIEWS_PER_FRAME = 4;
+const previewCommits = new Map<AbortSignal, { publish: () => void; offscreen: boolean }>();
+let previewFrame = 0;
+function publishPreviews() {
+  const ready = [...previewCommits].toSorted(
+    ([, a], [, b]) => Number(a.offscreen) - Number(b.offscreen)
+  );
+  for (const [signal, preview] of ready.slice(0, PREVIEWS_PER_FRAME)) {
+    if (previewCommits.delete(signal)) preview.publish();
+  }
+  previewFrame = previewCommits.size ? requestAnimationFrame(publishPreviews) : 0;
+}
+
 /** Detail data belongs to the mounted disclosure, not the canonical streaming store. */
 export function createDeferredPart<T extends Part & { deferred?: string }>(
   source: Accessor<T>,
-  enabled: Accessor<boolean>
+  enabled: Accessor<boolean>,
+  offscreen?: Accessor<boolean | undefined>
 ) {
   const [loaded, setLoaded] = createSignal<T>();
   const [error, setError] = createSignal('');
@@ -107,7 +126,15 @@ export function createDeferredPart<T extends Part & { deferred?: string }>(
             value.type !== part.type
           )
             throw new Error('Invalid message detail response');
-          setLoaded(() => value);
+          const publish = () => setLoaded(() => value);
+          if (
+            part.type === 'tool' &&
+            part.state.status === 'completed' &&
+            part.state.deferredFiles?.length
+          ) {
+            previewCommits.set(controller.signal, { publish, offscreen: !!offscreen?.() });
+            previewFrame ||= requestAnimationFrame(publishPreviews);
+          } else publish();
         })
         // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Promise rejection values have no typed contract.
         .catch((reason: unknown) => {
@@ -134,6 +161,10 @@ export function createDeferredPart<T extends Part & { deferred?: string }>(
     });
     return () => {
       invalidate = undefined;
+      if (previewCommits.delete(controller.signal) && !previewCommits.size) {
+        cancelAnimationFrame(previewFrame);
+        previewFrame = 0;
+      }
       controller.abort();
       clearTimeout(timer);
     };

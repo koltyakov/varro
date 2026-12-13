@@ -923,6 +923,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   let coldPrefixReserve = 0;
   let trackStartPadding = 0;
   let heldScrollFloor = 0;
+  let pendingScrollFloor: MutationObserver | null = null;
   let wheelListenerPassive = true;
   let diffFocusPauseActive = false;
   let resumeAutoScrollAfterDiffFocus = false;
@@ -1174,6 +1175,17 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           containerRef.getBoundingClientRect()
         );
         pendingMeasuredAppendScroll = 'virtualization-start';
+      } else if (
+        pureAppend &&
+        structureChanged &&
+        previousVisibleStructureSessionId === sessionId &&
+        previousIds.length >= VIRTUALIZE_THRESHOLD &&
+        followRequested &&
+        visibleMessages[previousIds.length]?.info.role === 'user'
+      ) {
+        // The trailing summary moves into the previous answer when a prompt arrives.
+        // Reading layout between its removal and remount captures a clamped viewport.
+        pendingMeasuredAppendAnchor ??= captureMountedVisibleScrollAnchor();
       }
       const canCaptureAnchor =
         nonAppendStructuralChange &&
@@ -2426,6 +2438,31 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   } | null = null;
   const pendingInlineDiffLoads = new Set<object>();
   const inlineDiffHeightHolds = new Map<string, { loads: Set<object>; height: number }>();
+  const pendingDiffReleases = new Set<string>();
+  function releaseInlineDiffHeights() {
+    const releasing = [...pendingDiffReleases];
+    pendingDiffReleases.clear();
+    if (disposed) return;
+    const rows = [];
+    for (const messageId of releasing) {
+      const hold = inlineDiffHeightHolds.get(messageId);
+      if (!hold || hold.loads.size) continue;
+      inlineDiffHeightHolds.delete(messageId);
+      const element = mountedMessageRows.get(messageId);
+      if (!element?.isConnected || heldPreviewRows.has(element)) continue;
+      if (hold.height > 0) {
+        reserveInlineDiffHeightRelease(element);
+        // Publishing reserve may admit another deferred load on this row.
+        if (inlineDiffHeightHolds.has(messageId)) continue;
+        element.style.removeProperty('min-height');
+      }
+      rows.push({ element, messageId });
+    }
+    // Publish the whole loaded batch before range reconciliation can evict a
+    // sibling and overwrite its measured height with the short summary.
+    if (rows.length) measureMountedRows(rows);
+    resumeChangedLayoutAnchor?.();
+  }
   let pendingPreviewMount: { element: HTMLElement; messageId: string } | null = null;
   function onInlineDiffMount(element: HTMLElement, messageId: string) {
     if (!inlineDiffHeightHolds.has(messageId)) return;
@@ -2487,21 +2524,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         pendingInlineDiffLoads.delete(token);
         hold.loads.delete(token);
         // Finish after the loaded diff replaces its summary, including a same-batch reload.
-        queueMicrotask(() => {
-          if (hold.loads.size || inlineDiffHeightHolds.get(messageId) !== hold) return;
-          inlineDiffHeightHolds.delete(messageId);
-          const mountedRow = mountedMessageRows.get(messageId);
-          if (mountedRow && !heldPreviewRows.has(mountedRow)) {
-            reserveInlineDiffHeightRelease(mountedRow);
-            // Publishing reserve may admit another deferred load on this row.
-            if (inlineDiffHeightHolds.has(messageId)) return;
-            mountedRow.style.removeProperty('min-height');
-            // Publish loaded geometry before range reconciliation can unmount this row.
-            // Waiting for ResizeObserver lets a remount overwrite it with the short summary.
-            measureMountedRows([{ element: mountedRow, messageId }]);
-          }
-          resumeChangedLayoutAnchor?.();
-        });
+        if (!pendingDiffReleases.size) queueMicrotask(releaseInlineDiffHeights);
+        pendingDiffReleases.add(messageId);
         inlinePreviewBottomFollow?.resume('release');
       };
     }, onInlineDiffMount)
@@ -6349,11 +6373,39 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   function holdScrollFloor() {
     if (!trackRef) return;
     heldScrollFloor = trackRef.getBoundingClientRect().height;
+    appendBottomReserveTarget = 0;
+    // At an interior position Chromium can discard the first native thumb move
+    // if pointerdown forces layout, even when the range stays exactly the same.
+    // Record the height now, but only constrain it when scrolling or a content
+    // change can actually affect the track. A reserve transfer needs it now.
+    if (
+      nativeScrollbarActive &&
+      containerRef &&
+      containerRef.scrollTop > 0 &&
+      getDistanceFromBottom(containerRef) > 0 &&
+      !untrack(appendBottomReserve) &&
+      !untrack(activityExitBottomReserve)
+    ) {
+      pendingScrollFloor = new MutationObserver(applyPendingScrollFloor);
+      pendingScrollFloor.observe(trackRef, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributeFilter: ['class', 'style'],
+      });
+      return;
+    }
     setHeldTrackHeight(heldScrollFloor);
     // The floor covers any reserve the hold started with.
-    appendBottomReserveTarget = 0;
     if (untrack(appendBottomReserve) > 0.5) setAppendBottomReserve(0);
     if (untrack(activityExitBottomReserve) > 0.5) setActivityExitBottomReserve(0);
+  }
+
+  function applyPendingScrollFloor() {
+    if (!pendingScrollFloor) return;
+    pendingScrollFloor.disconnect();
+    pendingScrollFloor = null;
+    setHeldTrackHeight(heldScrollFloor);
   }
 
   function heldTrackContentHeight() {
@@ -6383,6 +6435,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   function releaseScrollFloor() {
+    pendingScrollFloor?.disconnect();
+    pendingScrollFloor = null;
     if (!trackRef || heldScrollFloor <= 0) return;
     // Keep the released position reachable: hand the floor's blank space to the bottom reserve,
     // which release cleanup trims to the part that still intersects the viewport.
@@ -6402,6 +6456,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   // range a collapse removes: an exit target or summary anchor armed here would capture the grab
   // position and restore it against the drag, then again after release.
   function reserveHeldScrollbarRange(reserve: number) {
+    applyPendingScrollFloor();
     // The held floor already keeps the range; a reserve on top would overshoot it on regrowth.
     if (heldScrollFloor > 0) return;
     // At the top, removed flow content cannot clamp the thumb backward.
@@ -6693,6 +6748,19 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
 
     if (!releasedOnReveal && options?.reconcileReserve !== false) {
       reconcileAppendBottomReserve();
+      // While the reserve still covers growth, stay at its target. Reconciliation
+      // can also grow the spacer synchronously ahead of a pending rounding write.
+      // Following that temporary bottom would add a pixel on every measurement.
+      if (
+        !options?.immediate &&
+        containerRef &&
+        untrack(appendBottomReserve) > 0 &&
+        appendBottomReserveTarget === containerRef.scrollTop &&
+        bottomScrollTop() > appendBottomReserveTarget
+      ) {
+        bottomFollowMotion.reset();
+        return;
+      }
       // The whole jump lands in this frame, so the spacer must match the reconciled reserve first.
       if (followsGrowth && !smooth) flush();
     }
@@ -7734,6 +7802,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
 
   function onScroll() {
     if (!containerRef) return;
+    applyPendingScrollFloor();
     if (
       coldPrefixReserve &&
       !pointerScrollOwnershipActive &&
@@ -9527,6 +9596,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       if (diffFocusResumeRafId) cancelAnimationFrame(diffFocusResumeRafId);
       diffFocusResumeRafId = 0;
       containerRef?.removeEventListener('pointerdown', handlePointerDown);
+      pendingScrollFloor?.disconnect();
+      pendingScrollFloor = null;
       containerRef?.removeEventListener('touchstart', handleTouchStart);
       containerRef?.removeEventListener('touchmove', handleTouchMove);
       document.removeEventListener('touchend', handleTouchEnd);
