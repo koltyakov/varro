@@ -9,10 +9,10 @@ This document covers source setup, packaging, and debugging for the Varro VS Cod
 - [OpenCode v2 CLI](https://opencode.ai/v2/docs/) 2.0.6+ recommended, or v1 1.16.0+
 
 ```sh
-npm install -g @opencode/cli
+npm install -g --allow-scripts=@opencode/cli @opencode/cli
 ```
 
-This npm command is for macOS, Linux, or WSL. On native Windows, use the standalone CLI from the v2 install page. For v1 development, use `npm install -g opencode-ai`. Both current packages install `opencode`; use separate installation directories and `varro.server.command` paths when testing both. See [choosing and updating OpenCode](usage.md#choose-and-update-opencode).
+This npm command is for macOS, Linux, or WSL. On native Windows, use the standalone CLI from the v2 install page. For v1 development, use `npm install -g --allow-scripts=opencode-ai opencode-ai`. Both current packages install `opencode`; use separate installation directories and `varro.server.command` paths when testing both. See [choosing and updating OpenCode](usage.md#choose-and-update-opencode).
 
 ## OpenCode source checkout
 

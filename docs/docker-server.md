@@ -88,7 +88,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 ARG OPENCODE_VERSION=2.5.1
-RUN npm install --global "@opencode/cli@${OPENCODE_VERSION}"
+RUN npm install --global --allow-scripts=@opencode/cli "@opencode/cli@${OPENCODE_VERSION}"
 
 EXPOSE 4096
 CMD ["opencode", "serve", "--hostname", "0.0.0.0", "--port", "4096"]
@@ -98,7 +98,7 @@ The v1 sample replaces the package installation with:
 
 ```dockerfile
 ARG OPENCODE_VERSION=1.19.6
-RUN npm install --global "opencode-ai@${OPENCODE_VERSION}"
+RUN npm install --global --allow-scripts=opencode-ai "opencode-ai@${OPENCODE_VERSION}"
 ```
 
 The examples pin versions tested with Varro. See the [supported versions](usage.md#choose-and-update-opencode) before selecting another version with `--build-arg OPENCODE_VERSION=...`. Keep the version in the selected package's API family. Add any tools your project needs to the image.

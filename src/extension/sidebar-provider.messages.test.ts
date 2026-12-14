@@ -971,10 +971,18 @@ describe('SidebarProvider terminal commands', () => {
         const { provider } = await createSidebarProviderInstance({ server });
         attachTestView(provider);
 
-        await runInTerminal(provider, 'npm install -g opencode-ai@latest', 'OpenCode Update');
+        await runInTerminal(
+          provider,
+          'npm install -g --allow-scripts=opencode-ai opencode-ai@latest',
+          'OpenCode Update'
+        );
         expect(server.prepareForWindowsCliUpgrade).toHaveBeenCalledOnce();
 
-        await runInTerminal(provider, 'npm i -g opencode-ai', 'OpenCode Install');
+        await runInTerminal(
+          provider,
+          'npm i -g --allow-scripts=opencode-ai opencode-ai',
+          'OpenCode Install'
+        );
         expect(server.prepareForWindowsCliUpgrade).toHaveBeenCalledTimes(2);
 
         const createTerminal = getVscodeMock().window.createTerminal;
@@ -1006,10 +1014,14 @@ describe('SidebarProvider terminal commands', () => {
       const { provider } = await createSidebarProviderInstance({ server });
       attachTestView(provider);
 
-      await runInTerminal(provider, 'npm install -g opencode-ai@latest', 'OpenCode Update');
+      await runInTerminal(
+        provider,
+        'npm install -g --allow-scripts=opencode-ai opencode-ai@latest',
+        'OpenCode Update'
+      );
 
       expect(update).toHaveBeenCalledWith(
-        'npm install -g opencode-ai@latest',
+        'npm install -g --allow-scripts=opencode-ai opencode-ai@latest',
         'OpenCode Update',
         '/repo',
         expect.any(Function)
@@ -1056,7 +1068,11 @@ describe('SidebarProvider terminal commands', () => {
     attachTestView(provider);
 
     await expect(
-      runInTerminal(provider, 'npm install -g opencode-ai@latest', 'OpenCode Update')
+      runInTerminal(
+        provider,
+        'npm install -g --allow-scripts=opencode-ai opencode-ai@latest',
+        'OpenCode Update'
+      )
     ).rejects.toThrow('active sessions');
 
     expect(getVscodeMock().window.createTerminal).not.toHaveBeenCalled();

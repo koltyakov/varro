@@ -128,13 +128,13 @@
     "iconoir": "7.12.2",
     "jsdom": "31.3.0",
     "material-icon-theme": "5.41.0",
-    "oxfmt": "0.82.0",
-    "oxlint": "1.97.0",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
     "oxlint-plugin-anti-slop": "github:dmmulroy/anti-slop#63dbb09",
     "oxlint-tsgolint": "7.0.2009",
     "tailwindcss": "4.3.5",
     "typescript": "7.0.2",
-    "vite": "8.4.2",
+    "vite": "8.4.3",
     "vitest": "5.1.2",
     "ws": "8.23.2"
   },
@@ -600,7 +600,10 @@
               "queue",
               "steer"
             ],
-            "enumItemLabels": ["Queue for next turn", "Steer current turn"],
+            "enumItemLabels": [
+              "Queue for next turn",
+              "Steer current turn"
+            ],
             "enumDescriptions": [
               "Enter queues the message until the current turn finishes. Ctrl+Enter steers.",
               "Enter steers the running turn with the message. Ctrl+Enter queues."
@@ -635,7 +638,11 @@
               "ask",
               "on"
             ],
-            "enumItemLabels": ["Never load", "Ask before loading", "Load automatically"],
+            "enumItemLabels": [
+              "Never load",
+              "Ask before loading",
+              "Load automatically"
+            ],
             "enumDescriptions": [
               "Show the image description instead of the image.",
               "Show a placeholder with Load image and Load all buttons.",
@@ -657,7 +664,10 @@
               "left",
               "right"
             ],
-            "enumItemLabels": ["Left", "Right"],
+            "enumItemLabels": [
+              "Left",
+              "Right"
+            ],
             "default": "right",
             "markdownDescription": "Which side of the Varro chat view shows the sessions pane on wide screens."
           },
@@ -687,7 +697,11 @@
               "auto",
               "full"
             ],
-            "enumItemLabels": ["Default", "Auto approve", "Full access"],
+            "enumItemLabels": [
+              "Default",
+              "Auto approve",
+              "Full access"
+            ],
             "default": "auto",
             "markdownDescription": "Permission mode to use until you pick one in Varro. **Default** follows your OpenCode permission rules. **Auto approve** uses AI to review requests and approve safe ones. **Full access** allows commands and edits without asking. Workspace settings can only pick a stricter mode than your user setting."
           },
@@ -718,7 +732,11 @@
               "custom",
               "off"
             ],
-            "enumItemLabels": ["Default guidance", "Custom guidance", "Off"],
+            "enumItemLabels": [
+              "Default guidance",
+              "Custom guidance",
+              "Off"
+            ],
             "markdownEnumDescriptions": [
               "Use Varro's guidance: don't work around a rejection, but follow an alternative you suggest.",
               "Use your own text from `#varro.permissions.onRejectCustom#`.",
@@ -891,7 +909,10 @@
               "rotating",
               "all"
             ],
-            "enumItemLabels": ["Rotate every 15 seconds", "Show all at once"],
+            "enumItemLabels": [
+              "Rotate every 15 seconds",
+              "Show all at once"
+            ],
             "enumDescriptions": [
               "Show one provider at a time, switching every 15 seconds.",
               "Show all pinned providers at once."

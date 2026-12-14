@@ -28,10 +28,12 @@ requires an open project.
 Open Varro. If it can't find OpenCode, choose **Set up OpenCode** to see the install steps for this window. On Windows, download and unzip the standalone CLI, then choose `opencode.exe`. On macOS, Linux, or WSL, Varro shows the official install script if npm is unavailable. With npm, the [OpenCode v2 CLI](https://opencode.ai/v2/docs/) command is:
 
 ```sh
-npm install -g @opencode/cli
+npm install -g --allow-scripts=@opencode/cli @opencode/cli
 ```
 
-After you run the install command in Varro, it checks for OpenCode for up to two minutes while the setup screen is visible. Use **Check again** after that, or choose the executable to save its location in `varro.server.command`.
+The `--allow-scripts` flag lets OpenCode install its platform binary. npm 12 skips this step by default.
+
+After you run the command, Varro checks that OpenCode can report its version for up to two minutes while the setup screen is visible. Use **Check again** after that, or choose the executable to save its location in `varro.server.command`. In a WSL, SSH, or container window, Varro uses the chosen file in that window only and offers to open Remote Settings, where you can save it for that host.
 
 If OpenCode offers a free model, you can start without signing in. Otherwise, choose a service and follow its sign-in steps. You can also connect from the Models view or log in from a terminal:
 
@@ -78,17 +80,17 @@ For WSL, open the project in a VS Code WSL window, then install and authenticate
 
 OpenCode v2.0.5 lacks the API Varro uses to reload global configuration. If you're still using it, let active sessions finish and update OpenCode before reconnecting.
 
-To keep using v1, retain your installation or run `npm install -g opencode-ai`. Set `varro.server.command` to its executable path. Setting it to `opencode` selects v1 only if that command resolves to a v1 installation. Varro detects the API automatically.
+To keep using v1, retain your installation or run `npm install -g --allow-scripts=opencode-ai opencode-ai`. Set `varro.server.command` to its executable path. Setting it to `opencode` selects v1 only if that command resolves to a v1 installation. Varro detects the API automatically.
 
 The v1 `1.16.0` support floor has an upstream MCP limitation: tool discovery reads
 only the first page from paginated MCP servers. Upgrade to the current v1 release
 or v2 if MCP tools are missing. Varro cannot repair the server's tool catalog.
 
-Both package families now provide the same `opencode` command. When switching from a package-managed v1 installation to v2, remove the v1 package with its package manager first, then install `@opencode/cli`. For npm, use `npm uninstall -g opencode-ai`, then `npm install -g @opencode/cli`. This removes the package, not your history or configuration. If you keep both versions, use separate installation locations and explicit executable paths.
+Both package families now provide the same `opencode` command. When switching from a package-managed v1 installation to v2, remove the v1 package with its package manager first, then install `@opencode/cli`. For npm, use `npm uninstall -g opencode-ai`, then `npm install -g --allow-scripts=@opencode/cli @opencode/cli`. This removes the package, not your history or configuration. If you keep both versions, use separate installation locations and explicit executable paths.
 
 If you previously used v1, installing v2 may leave Varro connected to the running v1 server. Check that `varro.server.command` points to the v2 executable if you set it explicitly. Let active work finish, then run `Varro: Restart Server` from the Command Palette. This is also needed after changing `varro.server.command`. The command only restarts a Varro-managed server; restart a manually managed server in its own terminal using the v2 executable. Confirm that Varro's status bar shows OpenCode v2 after reconnecting.
 
-Updates stay within the installed CLI family. For an npm installation, use `npm install -g @opencode/cli@latest` for v2 or `npm install -g opencode-ai@latest` for v1. Use the original installer for other installation methods. `varro.server.autoUpdate` does not switch v1 users to v2. Native Windows v2 supports background updates using the resolved CLI's `update <latest-version>` command; Windows v1 still uses a prompt. Standalone installations should use the current download from their version's install page if the CLI cannot determine its installation method.
+Updates stay within the installed CLI family. For an npm installation, use `npm install -g --allow-scripts=@opencode/cli @opencode/cli@latest` for v2 or `npm install -g --allow-scripts=opencode-ai opencode-ai@latest` for v1. Use the original installer for other installation methods. `varro.server.autoUpdate` does not switch v1 users to v2. Native Windows v2 supports background updates using the resolved CLI's `update <latest-version>` command; Windows v1 still uses a prompt. Standalone installations should use the current download from their version's install page if the CLI cannot determine its installation method.
 
 Supported v1 configuration remains accepted by v2. Native v2 configuration uses fields such as `agents`, `permissions`, and `mcp.servers`; v1 cannot read those native-v2-only shapes. Keep compatible configuration if switching between versions. Plugins require a v2 port. See the [upstream migration guide](https://opencode.ai/v2/docs/migrate-v1/).
 
@@ -1283,11 +1285,12 @@ When a local VS Code window starts, Varro moves a value saved under this old key
 Other settings were renamed or removed without backward compatibility. Varro no longer reads these keys, so set the new key again if you used one:
 
 - Renamed: `varro.chat.autoRenameUntitledSessions` (now `varro.chat.fallbackTitle`), `varro.chat.desktopSessionPaneSide` (now `varro.chat.sessionsPaneSide`), `varro.chat.promptCacheWarningTokens` (now `varro.chat.cacheWarningTokens`), `varro.chat.defaultPermissionMode` (now `varro.permissions.defaultMode`), `varro.chat.permissionGuidance` and `varro.chat.permissionGuidanceText` (now `varro.permissions.onReject` and `varro.permissions.onRejectCustom`), `varro.chat.autoApproveDecisionModel` (now `varro.permissions.decisionModel`), `varro.chat.followupsEnabled` and `varro.chat.followupModel` (now `varro.followups.enabled` and `varro.followups.model`), `varro.chat.promptCompletionModel` (now `varro.promptCompletion.model`), `varro.chat.promptTrace` (now `varro.promptTracing.enabled`), `varro.providerLimits.statusBarDisplay` (now `varro.providerLimits.statusBar`), `varro.review.model` (now `varro.walkthrough.model`), and `varro.debug.showNativeDecisionModels` (now `varro.debug.showDecisionModels`).
-- Removed: `varro.chat.showEmptyStateHistogram`; `varro.decisions.jev.autoApprove` (turn Jev on again with the Models view toggle or by setting `varro.permissions.decisionModel` to `typesafe/jev-latest`); and `varro.chat.promptCacheWarming` and `varro.chat.promptCacheWarmingMinutes`, because Varro no longer keeps prompt caches warm.
+- Removed: `varro.chat.tabbedPanels` (formerly `varro.chat.groupComposerBlocks`), `varro.chat.showTurnTimer`, and `varro.chat.showEmptyStateHistogram`.
+- Also removed: `varro.decisions.jev.autoApprove` (turn Jev on again with the Models view toggle or by setting `varro.permissions.decisionModel` to `typesafe/jev-latest`), `varro.chat.promptCacheWarming`, and `varro.chat.promptCacheWarmingMinutes`. Varro no longer keeps prompt caches warm.
 
 ## Troubleshooting
 
-- OpenCode CLI missing: install v2 with `npm install -g @opencode/cli` on macOS, Linux, or WSL, or download the native Windows CLI from the [v2 install page](https://opencode.ai/v2/docs/). V1 remains available with `npm install -g opencode-ai`.
+- OpenCode CLI missing: follow [First Run And Connection](#first-run-and-connection) for v2 or [Choose And Update OpenCode](#choose-and-update-opencode) for v1.
 - OpenCode CLI incompatible: Varro supports the v1 API from `1.16.0` and the v2 API from `2.0.6`. This release was tested with v1 `1.19.6` and v2 `2.5.1`. Varro selects the API automatically, including when `varro.server.command` points to a custom binary such as `opencode2`. Updates use the installed CLI's package family.
 - OpenCode v2 authentication: Varro captures managed-server credentials automatically and redacts them from output. Existing local services use their registered credentials. An externally managed server can also use `OPENCODE_SERVER_PASSWORD` and `OPENCODE_SERVER_USERNAME` from the extension host's environment.
 - OpenCode v2 session settings: Varro stores mutable session annotations locally because the released v2 API cannot update session metadata. Session sharing is unavailable through this API, so its menu action is disabled. Existing v1-format configuration remains supported.

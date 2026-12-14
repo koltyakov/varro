@@ -78,7 +78,7 @@ export function SetupCommand(props: {
 
 function CheckingInstall(props: { locate: () => void }) {
   const [checking, setChecking] = createSignal(true);
-  // Bound filesystem checks to this visit. Never submit the install command again.
+  // Bound installation checks to this visit. Never submit the install command again.
   const deadline = Date.now() + 120_000;
   const timer = setInterval(() => {
     if (Date.now() >= deadline) {
@@ -225,8 +225,10 @@ export function OpenCodeSetup(props: { detail: ServerErrorDetail }) {
             <div class="setup-card">
               <strong>{location()}</strong>
               <p>
-                Select {windows() ? 'opencode.exe' : 'opencode or opencode2'} on this host. Varro
-                will save its location in Settings.
+                Select {windows() ? 'opencode.exe' : 'opencode or opencode2'} on this host.{' '}
+                {host()?.remote
+                  ? 'Varro will use it in this window and help you save it in Remote Settings.'
+                  : 'Varro will save its location in Settings.'}
               </p>
             </div>
             <button type="button" class="server-status-action-button" onClick={choose}>
@@ -264,7 +266,8 @@ export function OpenCodeSetup(props: { detail: ServerErrorDetail }) {
             <ol class="list-decimal space-y-2 pl-5">
               <li>Unzip the download into a folder you want to keep.</li>
               <li>
-                Choose <code>opencode.exe</code> below to save its location in Settings.
+                Choose <code>opencode.exe</code> below to{' '}
+                {host()?.remote ? 'use it in this window' : 'save its location in Settings'}.
               </li>
             </ol>
             <button type="button" class="setup-link" onClick={choose}>
@@ -287,7 +290,7 @@ export function OpenCodeSetup(props: { detail: ServerErrorDetail }) {
               hint={
                 host()?.hasNpm === false
                   ? 'This downloads and runs the official installer. It requires curl and bash.'
-                  : 'This adds OpenCode to your npm tools so you can use it across projects.'
+                  : 'This adds OpenCode to your npm tools. --allow-scripts lets only OpenCode run its setup step, which npm 12 skips by default.'
               }
             />
             <button type="button" class="server-status-action-button" onClick={install}>

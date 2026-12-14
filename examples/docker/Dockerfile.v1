@@ -5,7 +5,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 ARG OPENCODE_VERSION=1.19.6
-RUN npm install --global "opencode-ai@${OPENCODE_VERSION}"
+RUN npm install --global --allow-scripts=opencode-ai "opencode-ai@${OPENCODE_VERSION}"
 
 EXPOSE 4096
 CMD ["opencode", "serve", "--hostname", "0.0.0.0", "--port", "4096"]

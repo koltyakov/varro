@@ -7,7 +7,9 @@ test('shows the missing-cli error state and offers install actions', async ({ pa
 
   await expect(page.getByRole('heading', { name: 'Ask about your code' })).toBeVisible();
   await page.getByRole('button', { name: 'Set up OpenCode' }).click();
-  await expect(page.getByText('npm i -g @opencode/cli', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText('npm i -g --allow-scripts=@opencode/cli @opencode/cli', { exact: true })
+  ).toBeVisible();
   await page.getByRole('button', { name: 'Run install in terminal', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Show terminal' })).toBeVisible();
 
@@ -22,7 +24,10 @@ test('shows the missing-cli error state and offers install actions', async ({ pa
         return value?.terminalCommands?.[0] || null;
       })
     )
-    .toEqual({ command: 'npm i -g @opencode/cli', title: 'OpenCode Install' });
+    .toEqual({
+      command: 'npm i -g --allow-scripts=@opencode/cli @opencode/cli',
+      title: 'OpenCode Install',
+    });
 
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await page.getByRole('button', { name: 'Other ways to install' }).click();
@@ -49,7 +54,9 @@ test('centers install command icons across fonts and narrow layouts', async ({ p
   await page.getByRole('button', { name: 'Set up OpenCode' }).click();
   const field = page.getByRole('group', { name: 'This computer command', exact: true });
   const run = page.getByRole('button', { name: 'Run install in terminal', exact: true });
-  const copy = field.getByRole('button', { name: 'Copy command: npm i -g @opencode/cli' });
+  const copy = field.getByRole('button', {
+    name: 'Copy command: npm i -g --allow-scripts=@opencode/cli @opencode/cli',
+  });
   await expect(run).toBeVisible();
   await expect(copy).toBeVisible();
 

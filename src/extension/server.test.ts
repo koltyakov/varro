@@ -4262,12 +4262,14 @@ describe('OpenCodeServer compatibility gate', () => {
     expect(status.state).toBe('error');
     // The whole point: never re-recommend the command that just failed.
     expect(status.message).not.toContain('opencode upgrade');
-    expect(status.message).toContain('npm install -g opencode-ai@latest');
+    expect(status.message).toContain(
+      'npm install -g --allow-scripts=opencode-ai opencode-ai@latest'
+    );
     expect(status.detail).toEqual(
       expect.objectContaining({
         kind: 'update-failed',
         installMethod: 'npm',
-        suggestedCommand: 'npm install -g opencode-ai@latest',
+        suggestedCommand: 'npm install -g --allow-scripts=opencode-ai opencode-ai@latest',
         required: MINIMUM_SUPPORTED_OPENCODE_VERSION,
       })
     );
@@ -4333,7 +4335,7 @@ describe('OpenCodeServer compatibility gate', () => {
         blockedBy: 'auto-update-disabled',
         settingId: 'varro.server.autoUpdate',
         installMethod: 'npm',
-        suggestedCommand: 'npm install -g opencode-ai@latest',
+        suggestedCommand: 'npm install -g --allow-scripts=opencode-ai opencode-ai@latest',
       })
     );
     expect(status.message).toContain('Enable varro.server.autoUpdate');

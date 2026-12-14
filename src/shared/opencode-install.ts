@@ -25,10 +25,14 @@ export const OPENCODE_V1_MIGRATION_DOCS_URL = 'https://opencode.ai/docs/migrate-
 /** LSP setup lives in opencode.json; only v1 runs language servers, so link the v1 guide. */
 export const OPENCODE_LSP_DOCS_URL = 'https://opencode.ai/docs/lsp/';
 
+// Both npm packages copy the platform binary into their command in postinstall. npm 12 skips
+// install scripts that no allow-scripts entry covers, including global installs, and leaves a
+// placeholder that exits 1. Allow only the package being installed. npm 10 ignores the flag
+// and npm 11 releases before allow-scripts only warn.
 /** The command Varro offers when OpenCode is not installed at all. */
-export const OPENCODE_INSTALL_COMMAND = 'npm i -g @opencode/cli';
+export const OPENCODE_INSTALL_COMMAND = 'npm i -g --allow-scripts=@opencode/cli @opencode/cli';
 export const OPENCODE_SCRIPT_INSTALL_COMMAND = 'curl -fsSL https://opencode.ai/v2/install | bash';
-export const OPENCODE_V1_INSTALL_COMMAND = 'npm i -g opencode-ai';
+export const OPENCODE_V1_INSTALL_COMMAND = 'npm i -g --allow-scripts=opencode-ai opencode-ai';
 
 /** OpenCode's own updater, used until it has proven it cannot update this install. */
 export const OPENCODE_UPGRADE_COMMAND = 'opencode upgrade';
@@ -115,7 +119,7 @@ export function getUpgradeCommand(
         ? OPENCODE_SCRIPT_INSTALL_COMMAND
         : 'curl -fsSL https://opencode.ai/install | bash';
     case 'npm':
-      return `npm install -g ${packageName}@latest`;
+      return `npm install -g --allow-scripts=${packageName} ${packageName}@latest`;
     case 'pnpm':
       return packageName === '@opencode/cli'
         ? 'pnpm add -g --allow-build=@opencode/cli @opencode/cli@latest'

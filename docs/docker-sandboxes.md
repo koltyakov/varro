@@ -170,7 +170,7 @@ To use OpenCode V2, complete the sandbox and Remote SSH setup above, then instal
 ```sh
 node --version
 npm --version
-npm install -g --prefix "$HOME/.local/opencode-v2" @opencode/cli
+npm install -g --prefix "$HOME/.local/opencode-v2" --allow-scripts=@opencode/cli @opencode/cli
 "$HOME/.local/opencode-v2/bin/opencode" --version
 printf '%s\n' "$HOME/.local/opencode-v2/bin/opencode"
 ```

@@ -141,7 +141,10 @@ describe('ServerStatus', () => {
     click('Set up OpenCode');
     container.querySelector<HTMLButtonElement>('[aria-label^="Copy command:"]')?.click();
     await Promise.resolve();
-    expect(writeText).toHaveBeenCalledWith('npm i -g @opencode/cli');
+    expect(writeText).toHaveBeenCalledWith('npm i -g --allow-scripts=@opencode/cli @opencode/cli');
+    expect(container.textContent).toContain(
+      '--allow-scripts lets only OpenCode run its setup step'
+    );
     expect(post).not.toHaveBeenCalled();
     click('Other ways to install');
     expect(post).toHaveBeenCalledWith({
@@ -168,7 +171,10 @@ describe('ServerStatus', () => {
     click('Run install in terminal');
     expect(post).toHaveBeenCalledExactlyOnceWith({
       type: 'terminal/run',
-      payload: { command: 'npm i -g @opencode/cli', title: 'OpenCode Install' },
+      payload: {
+        command: 'npm i -g --allow-scripts=@opencode/cli @opencode/cli',
+        title: 'OpenCode Install',
+      },
     });
     vi.advanceTimersByTime(3000);
     expect(post).toHaveBeenLastCalledWith({ type: 'server/setup', payload: { action: 'detect' } });
@@ -224,6 +230,25 @@ describe('ServerStatus', () => {
     }
   );
 
+  it.each([
+    ['linux', 'I already have OpenCode', 'Varro will use it in this window'],
+    ['win32', 'Set up OpenCode', 'below to use it in this window'],
+  ])('says a %s remote file applies to this window, not saved Settings', (platform, step, text) => {
+    failure('Missing', {
+      kind: 'cli-missing',
+      installHost: {
+        platform,
+        arch: 'x64',
+        remote: 'ssh-remote',
+        hasNpm: false,
+        attachOnly: false,
+      },
+    });
+    click(step);
+    expect(container.textContent).toContain(text);
+    expect(container.textContent).not.toContain('save its location in Settings');
+  });
+
   it('uses the official script without npm', () => {
     failure('Missing', {
       kind: 'cli-missing',
@@ -249,6 +274,7 @@ describe('ServerStatus', () => {
   it('shows search locations and checks an existing install without running a command', () => {
     failure('Missing', { kind: 'cli-missing', searchedPaths: ['/usr/bin', '/opt/bin'] });
     click('I already have OpenCode');
+    expect(container.textContent).toContain('Varro will save its location in Settings.');
     expect(container.querySelector('details pre')?.textContent).toBe('/usr/bin\n/opt/bin');
     click('Check again');
     expect(post).toHaveBeenCalledExactlyOnceWith({

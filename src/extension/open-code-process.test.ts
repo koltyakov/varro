@@ -6955,6 +6955,8 @@ describe('OpenCodeProcess install resolution', () => {
     const report = manager.describeUpgradeError(new Error('ETIMEDOUT connecting to registry'));
 
     expect(report.kind).toBe('network');
-    expect(report.suggestedCommand).toBe('npm install -g opencode-ai@latest');
+    expect(report.suggestedCommand).toBe(
+      'npm install -g --allow-scripts=opencode-ai opencode-ai@latest'
+    );
   });
 });

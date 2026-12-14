@@ -5,7 +5,9 @@ import {
   detectInstallMethod,
   getRecoveryCommand,
   getUpgradeCommand,
+  OPENCODE_INSTALL_COMMAND,
   OPENCODE_TERMINAL_COMMANDS,
+  OPENCODE_V1_INSTALL_COMMAND,
 } from './opencode-install';
 
 describe('detectInstallMethod', () => {
@@ -128,7 +130,7 @@ describe('detectInstallMethod', () => {
 
 describe('getUpgradeCommand', () => {
   it.each([
-    ['npm', 'npm install -g opencode-ai@latest'],
+    ['npm', 'npm install -g --allow-scripts=opencode-ai opencode-ai@latest'],
     ['pnpm', 'pnpm add -g opencode-ai@latest'],
     ['yarn', 'yarn global add opencode-ai@latest'],
     ['bun', 'bun add -g opencode-ai@latest'],
@@ -145,7 +147,7 @@ describe('getUpgradeCommand', () => {
   });
 
   it.each([
-    ['npm', 'npm install -g @opencode/cli@latest'],
+    ['npm', 'npm install -g --allow-scripts=@opencode/cli @opencode/cli@latest'],
     ['pnpm', 'pnpm add -g --allow-build=@opencode/cli @opencode/cli@latest'],
     ['yarn', 'yarn global add @opencode/cli@latest'],
     ['bun', 'bun add -g --trust @opencode/cli@latest'],
@@ -239,7 +241,7 @@ describe('describeUpgradeFailure', () => {
   it('tells windows users to close the running binary', () => {
     const message = describeUpgradeFailure('windows-file-locked', 'npm', 'win32');
     expect(message).toContain('Close the OpenCode TUI');
-    expect(message).toContain('npm install -g opencode-ai@latest');
+    expect(message).toContain('npm install -g --allow-scripts=opencode-ai opencode-ai@latest');
   });
 
   it('falls back to reinstall guidance when no command is safe to suggest', () => {
@@ -292,8 +294,30 @@ describe('OPENCODE_TERMINAL_COMMANDS', () => {
         if (command) expect(OPENCODE_TERMINAL_COMMANDS).toContain(command);
       }
     }
-    expect(OPENCODE_TERMINAL_COMMANDS).toContain('npm i -g opencode-ai');
-    expect(OPENCODE_TERMINAL_COMMANDS).toContain('npm i -g @opencode/cli');
+    expect(OPENCODE_TERMINAL_COMMANDS).toContain(
+      'npm i -g --allow-scripts=opencode-ai opencode-ai'
+    );
+    expect(OPENCODE_TERMINAL_COMMANDS).toContain(
+      'npm i -g --allow-scripts=@opencode/cli @opencode/cli'
+    );
     expect(OPENCODE_TERMINAL_COMMANDS).toContain('opencode upgrade');
+  });
+
+  // npm 12 blocks the postinstall that installs the binary unless the package is allowed.
+  it('lets every npm command run install scripts for only the package it installs', () => {
+    const npmCommands = OPENCODE_TERMINAL_COMMANDS.filter((command) => command.startsWith('npm '));
+    expect(npmCommands).toEqual(
+      expect.arrayContaining([OPENCODE_INSTALL_COMMAND, OPENCODE_V1_INSTALL_COMMAND])
+    );
+    for (const command of npmCommands) {
+      const packageName = command
+        .split(' ')
+        .at(-1)
+        ?.replace(/@latest$/, '');
+      expect(packageName === '@opencode/cli' || packageName === 'opencode-ai', command).toBe(true);
+      expect(command.match(/--[a-z-]*scripts\S*/g), command).toEqual([
+        `--allow-scripts=${packageName}`,
+      ]);
+    }
   });
 });

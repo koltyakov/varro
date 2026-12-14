@@ -24,12 +24,16 @@ const mocks = vi.hoisted(() => {
       window: {
         showOpenDialog: vi.fn<() => Promise<{ scheme: string; fsPath: string }[] | undefined>>(),
         showWarningMessage: vi.fn<() => Promise<string | undefined>>(),
+        showInformationMessage:
+          vi.fn<(message: string, ...items: string[]) => Promise<string | undefined>>(),
         showErrorMessage: vi.fn(),
       },
       commands: {
-        executeCommand: vi.fn(() => Promise.resolve()),
+        executeCommand: vi.fn((_command: string, ..._args: unknown[]) => Promise.resolve()),
       },
       env: {
+        remoteName: undefined as string | undefined,
+        clipboard: { writeText: vi.fn(() => Promise.resolve()) },
         openExternal: vi.fn(() => Promise.resolve()),
       },
       workspace: {
@@ -660,8 +664,140 @@ describe('createSidebarProviderActions', () => {
       expect(mocks.config.update).toHaveBeenLastCalledWith('server.command', undefined, 'global');
       expect(updateLaunchSettings).toHaveBeenLastCalledWith({ command: '', autoStart: true });
       expect(mocks.vscode.commands.executeCommand).toHaveBeenCalledTimes(2);
+      expect(mocks.vscode.window.showInformationMessage).not.toHaveBeenCalled();
+      expect(mocks.vscode.env.clipboard.writeText).not.toHaveBeenCalled();
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses a remote pick only in this window and leaves saving to Remote Settings', async () => {
+    const { actions, server } = createActionFixture();
+    const updateLaunchSettings = vi.fn();
+    Object.assign(server, {
+      status: { state: 'error', detail: { kind: 'cli-missing' } },
+      updateLaunchSettings,
+    });
+    const dir = await mkdtemp(resolve(tmpdir(), 'varro-picker-'));
+    mocks.vscode.env.remoteName = 'wsl';
+    try {
+      const fsPath = resolve(dir, process.platform === 'win32' ? 'opencode.exe' : 'opencode');
+      await writeFile(fsPath, '', { mode: 0o755 });
+      const save = 'Copy Path and Open Remote Settings';
+      mocks.vscode.window.showOpenDialog
+        .mockResolvedValueOnce([{ scheme: 'vscode-remote', fsPath }])
+        .mockResolvedValueOnce([{ scheme: 'vscode-remote', fsPath }]);
+      mocks.vscode.window.showInformationMessage
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(save);
+
+      await actions.setupServer('choose');
+      await vi.waitFor(() =>
+        expect(mocks.vscode.window.showInformationMessage).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining(`using ${fsPath} in this window`),
+          save
+        )
+      );
+      expect(mocks.config.update).not.toHaveBeenCalled();
+      expect(updateLaunchSettings).toHaveBeenCalledExactlyOnceWith({
+        command: fsPath,
+        autoStart: true,
+      });
+      expect(mocks.vscode.commands.executeCommand).toHaveBeenCalledExactlyOnceWith(
+        'varro.server.restart'
+      );
+      expect(mocks.vscode.env.clipboard.writeText).not.toHaveBeenCalled();
+
+      await actions.setupServer('choose');
+      await vi.waitFor(() =>
+        expect(mocks.vscode.commands.executeCommand).toHaveBeenCalledWith(
+          'workbench.action.openRemoteSettings',
+          { query: '@id:varro.server.command' }
+        )
+      );
+      expect(mocks.vscode.env.clipboard.writeText).toHaveBeenCalledExactlyOnceWith(fsPath);
+      expect(mocks.config.update).not.toHaveBeenCalled();
+      expect(mocks.vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    } finally {
+      mocks.vscode.env.remoteName = undefined;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('searches automatically in a remote window without clearing the shared user setting', async () => {
+    const { actions, server } = createActionFixture();
+    const updateLaunchSettings = vi.fn();
+    Object.assign(server, {
+      status: { state: 'error', detail: { kind: 'cli-path-invalid' } },
+      updateLaunchSettings,
+    });
+    mocks.vscode.env.remoteName = 'ssh-remote';
+    try {
+      mocks.vscode.window.showWarningMessage
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce('Search automatically');
+      mocks.vscode.window.showInformationMessage.mockResolvedValueOnce('Open Remote Settings');
+
+      await actions.setupServer('automatic');
+      expect(mocks.vscode.window.showWarningMessage).toHaveBeenCalledWith(
+        expect.stringContaining('in this window'),
+        { modal: true },
+        'Search automatically'
+      );
+      expect(updateLaunchSettings).not.toHaveBeenCalled();
+      expect(mocks.vscode.commands.executeCommand).not.toHaveBeenCalled();
+
+      await actions.setupServer('automatic');
+      expect(mocks.config.update).not.toHaveBeenCalled();
+      expect(updateLaunchSettings).toHaveBeenCalledExactlyOnceWith({
+        command: '',
+        autoStart: true,
+      });
+      expect(mocks.vscode.commands.executeCommand).toHaveBeenCalledWith('varro.server.restart');
+      await vi.waitFor(() =>
+        expect(mocks.vscode.commands.executeCommand).toHaveBeenCalledWith(
+          'workbench.action.openRemoteSettingsFile',
+          { revealSetting: { key: 'varro.server.command', edit: true } }
+        )
+      );
+      expect(mocks.vscode.env.clipboard.writeText).not.toHaveBeenCalled();
+    } finally {
+      mocks.vscode.env.remoteName = undefined;
+    }
+  });
+
+  it('keeps the remote choice and explains what to save when Remote Settings cannot open', async () => {
+    const { actions, server } = createActionFixture();
+    const updateLaunchSettings = vi.fn();
+    Object.assign(server, {
+      status: { state: 'error', detail: { kind: 'cli-path-invalid' } },
+      updateLaunchSettings,
+    });
+    mocks.vscode.env.remoteName = 'dev-container';
+    try {
+      mocks.vscode.window.showWarningMessage.mockResolvedValueOnce('Search automatically');
+      mocks.vscode.window.showInformationMessage.mockResolvedValueOnce('Open Remote Settings');
+      mocks.vscode.commands.executeCommand.mockImplementation((command: string) =>
+        command === 'workbench.action.openRemoteSettingsFile'
+          ? Promise.reject(new Error("command 'workbench.action.openRemoteSettingsFile' not found"))
+          : Promise.resolve()
+      );
+
+      await actions.setupServer('automatic');
+      await vi.waitFor(() =>
+        expect(mocks.vscode.window.showErrorMessage).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining('Set varro.server.command there')
+        )
+      );
+      expect(updateLaunchSettings).toHaveBeenCalledExactlyOnceWith({
+        command: '',
+        autoStart: true,
+      });
+      expect(mocks.vscode.commands.executeCommand).toHaveBeenCalledWith('varro.server.restart');
+      expect(mocks.config.update).not.toHaveBeenCalled();
+    } finally {
+      mocks.vscode.env.remoteName = undefined;
+      mocks.vscode.commands.executeCommand.mockImplementation(() => Promise.resolve());
     }
   });
 
@@ -671,6 +807,7 @@ describe('createSidebarProviderActions', () => {
     Object.assign(server, {
       status: { state: 'error', detail: { kind: 'cli-missing' } },
       detectInstalledCli,
+      readInstalledCliVersion: vi.fn().mockResolvedValue('2.5.1'),
     });
     await actions.setupServer('detect');
     expect(mocks.vscode.commands.executeCommand).not.toHaveBeenCalled();
@@ -684,6 +821,41 @@ describe('createSidebarProviderActions', () => {
     await actions.setupServer('detect');
     expect(detectInstalledCli).toHaveBeenCalledTimes(2);
     expect(mocks.vscode.commands.executeCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for npm to replace the CLI placeholder before restarting', async () => {
+    const { actions, server } = createActionFixture();
+    const readInstalledCliVersion = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('postinstall script was not run'))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue('2.5.1');
+    Object.assign(server, {
+      status: { state: 'error', detail: { kind: 'cli-missing' } },
+      detectInstalledCli: () => true,
+      readInstalledCliVersion,
+    });
+    await actions.setupServer('detect');
+    await actions.setupServer('detect');
+    expect(mocks.vscode.commands.executeCommand).not.toHaveBeenCalled();
+    expect(mocks.vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    await Promise.all([actions.setupServer('detect'), actions.setupServer('detect')]);
+    expect(mocks.vscode.commands.executeCommand).toHaveBeenCalledExactlyOnceWith(
+      'varro.server.restart'
+    );
+  });
+
+  it('ignores an install check that finishes after the server starts', async () => {
+    const { actions, server } = createActionFixture();
+    Object.assign(server, {
+      status: { state: 'error', detail: { kind: 'cli-missing' } },
+      detectInstalledCli: () => true,
+      readInstalledCliVersion: vi.fn().mockResolvedValue('2.5.1'),
+    });
+    const check = actions.setupServer('detect');
+    Object.assign(server, { status: { state: 'running' } });
+    await check;
+    expect(mocks.vscode.commands.executeCommand).not.toHaveBeenCalled();
   });
 
   it('posts blocker updates while polling and restarts once the server is idle', async () => {

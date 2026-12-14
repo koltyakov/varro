@@ -2,11 +2,9 @@
 
 ## 1.0.0 - December 2026
 
-Varro 1.0 makes long-running tasks easier to follow in VS Code. You can keep your existing OpenCode v1 or v2 setup.
+Varro has reached 1.0! Thank you to everyone who has used Varro, reported issues, and helped shape how OpenCode works in VS Code.
 
-- Pick up where you left off after a reconnect without repeated text in the reply.
-- Spot failures without expanding the activity summary. Failed actions now have their own count, separate from successes and cancellations.
-- If OpenCode restarts while you're confirming a schedule change or stopping an outdated service, Varro won't apply the action to the replacement server.
+This release makes it easier to get started, keep your place in long conversations, and pick up where you left off after a reconnect. You can keep using your existing OpenCode v1 or v2 setup.
 
 ## 0.39.x - December 2026
 

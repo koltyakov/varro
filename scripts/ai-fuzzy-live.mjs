@@ -4471,14 +4471,13 @@ async function runLive(options) {
       } else {
         await openRunSession(cdp, tracked.id, tracked.title);
       }
-      // Numbered navigation can leave the host wide. Restore the live fixture width
-      // before spending a model turn on height-dependent sticky/activity gates.
-      if (scenario === 'AI-07' || scenario === 'AI-08') {
+      // Numbered navigation or a partial AI-08 plan can leave the sidebar at the
+      // next attempt's first resize target (430 px), or leave previews hidden.
+      const restoreLiveLayout = async () => {
         await resizeVscodeSidebar(launch.remoteDebuggingPort, 486);
         const width = await cdp.evaluate('innerWidth');
         if (Math.abs(width - 486) > 8) throw new Error(`Live sidebar width remained ${width}`);
-      }
-      if (scenario === 'AI-08') {
+        if (scenario !== 'AI-08') return;
         // Hidden/unmounted previews do not describe the setting. VS Code exposes the
         // opposite exclusive command when this setting is already enabled.
         await executeVscodeCommand(launch.remoteDebuggingPort, 'Varro: Show File Diffs', {
@@ -4490,7 +4489,8 @@ async function runLive(options) {
           fileDiffsEnabled: true,
         };
         await writeJsonAtomic(manifestPath, manifest);
-      }
+      };
+      if (scenario === 'AI-07' || scenario === 'AI-08') await restoreLiveLayout();
       const history = await client.messages(tracked.id, 1000);
       const latest = history.findLast(
         (entry, index) =>
@@ -4690,6 +4690,7 @@ async function runLive(options) {
           }
           await new Promise((resolve) => setTimeout(resolve, 500));
         }
+        if (scenario === 'AI-08' && attempt > 1) await restoreLiveLayout();
         const missing = best?.missing ?? [];
         const prompt = buildLivePrompt({
           seed: manifest.seed,
