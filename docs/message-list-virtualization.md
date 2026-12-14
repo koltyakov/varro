@@ -290,6 +290,12 @@ the shared invariants below remain true.
   Keep that detached anchor while deferred preview requests remain pending. Pause bounded settling
   when waiting and wake it from detail completion before paint; do not expire it after twelve idle
   frames or poll indefinitely. New direct input cancels the retained owner and pin.
+  Deferred summaries publish their details from an animation frame, after that frame's settle
+  pass. A preview mounting there, including one sibling of a row still loading others, repeats
+  the pass before paint; other wakeups keep the scheduled frame. A later layout pass, such as a
+  live edit below the reader, shares the still-settling anchor rather than capturing the first
+  visible row, whose hydration would push the reader down. `scroll-diff-detached-hydration.spec.ts`
+  samples painted frames for both orders.
   For wheel or keyboard movement, transfer its saved paragraph identity and translate the saved
   destination by the actual movement from the last observed scroll coordinate. Reconcile partial
   hydration against that destination before recapturing genuinely exposed earlier prose. A passive
@@ -572,6 +578,10 @@ the shared invariants below remain true.
 - A bottom-pinned activity exit may temporarily reserve the disappearing flow space and freeze its
   existing bottom target. The reserve is a bounded geometry owner, must not compete with bottom-follow,
   and yields immediately to direct user movement, session replacement, or transition cancellation.
+  A follower still easing through a burst, farther from the physical bottom than the removed space
+  plus pending measured entrances, cannot be clamped by that exit or tray collapse. Do not arm an
+  exit target, summary anchor, or reserve for it: freezing there reset the follower's momentum on
+  every running edit that completed in the Mac DIF-06 D1 replay.
   Restoring its summary reserves only the scroll target's actual shortfall. Growth above the summary
   already extends the scroll range; adding the same position delta as reserve double-counts it and can
   accumulate more than a viewport of empty space. Keep the target at the requested coordinate, not the
@@ -589,6 +599,9 @@ the shared invariants below remain true.
   belongs to an earlier assistant step. Release an already-retained summary owner before restoring
   it against that preview's growth, and do not recapture it on collapse. Preserve the painted scroll
   target and consume existing reserve instead.
+- While following a standalone question, keep its answer controls stationary. Apply growth above it
+  before paint, let the scroll range shrink when a tool exits, and keep the hidden Thinking slot
+  collapsed. Detached readers and held scrollbars still own their positions.
 - Reaching the physical bottom during an exit that began while detached reserves the remaining
   animated tray height. Otherwise the shrinking scroll range reverses the just-completed gesture.
 - Transcript-scrolling keys release the old activity-exit target and summary anchor while handing its
@@ -1145,7 +1158,10 @@ Direct input acquires ownership only when it can affect the transcript:
   keys while displaying the newest tool's unchanged ID and payload. Appending another edit must not
   unmount an opened diff, restart its entrance, or reset its scroll position. The streaming diff
   regression covers both a new edit arriving and an existing edit completing; completion alone does
-  not exercise deduplication's change of displayed tool.
+  not exercise deduplication's change of displayed tool. A newer edit with deferred details keeps
+  the run's painted preview, retained under that preview-state key, until its own details arrive.
+  The DIF-06 burst replay painted the summary card list for two frames on every such edit.
+  `DeferredContent.test.tsx` covers completed and running newcomers.
 - A retained activity-summary anchor owns scrolling until replacement content arrives. Replacement
   includes inline edits and other standalone response parts, not only Markdown text. Bottom-follow
   must not write a competing position during that hold, and queued restore callbacks must verify the
@@ -1275,6 +1291,10 @@ Direct input acquires ownership only when it can affect the transcript:
   threshold crossings.
   A large burst may temporarily exceed the preferred lag while velocity builds; never enforce that
   lag by snapping or bypassing acceleration. The final <=2 px settlement remains immediate.
+  The same bounded catch-up holds for the rest of a motion once new content lands while the spring
+  already trails by its whole speed-limited range (1,100 px/s x 220 ms), such as an inline edit
+  burst after paced text stops. A single tall block keeps ordinary 1,100 px/s easing.
+  `scroll-burst-follow.spec.ts` checks the Mac DIF-06 D1 burst every frame.
   Finish an active spring even when Chromium rounds the remaining gap to one pixel. Otherwise
   the loop can neither advance nor settle, and later live edits ease instead of landing immediately.
   `scroll-auto-scroll.spec.ts` covers the final fractional step.

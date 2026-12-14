@@ -43,6 +43,7 @@ export function performScrollToBottom(args: {
   elapsedMs?: number;
   motion?: BottomFollowMotion;
   maxLagPx?: number;
+  burstLagPx?: number;
 }) {
   const { container } = args;
   if (!container) return null;
@@ -51,7 +52,13 @@ export function performScrollToBottom(args: {
   if (args.elapsedMs === undefined) args.motion?.reset();
   const nextScrollTop =
     args.motion && args.elapsedMs !== undefined
-      ? args.motion.next(container.scrollTop, target, args.elapsedMs, args.maxLagPx)
+      ? args.motion.next(
+          container.scrollTop,
+          target,
+          args.elapsedMs,
+          args.maxLagPx,
+          args.burstLagPx
+        )
       : target;
   if (Math.abs(container.scrollTop - nextScrollTop) >= 1) {
     container.scrollTop = nextScrollTop;
@@ -66,6 +73,8 @@ export class BottomFollowMotion {
   private position: number | null = null;
   private velocity = 0;
   private frameSpeed = 0;
+  private target: number | null = null;
+  private burst = false;
 
   get active(): boolean {
     return this.position !== null;
@@ -75,18 +84,29 @@ export class BottomFollowMotion {
     this.position = null;
     this.velocity = 0;
     this.frameSpeed = 0;
+    this.target = null;
+    this.burst = false;
   }
 
   /** Move the spring with its painted anchor without treating reflow as direct input. */
   translate(offset: number): void {
     if (this.position !== null) this.position += offset;
+    if (this.target !== null) this.target += offset;
   }
 
   /**
    * `maxLagPx` is the preferred lag for paced text. Catch-up bounds speed and upward
    * acceleration, allowing temporary extra lag rather than snapping after a burst.
+   * `burstLagPx` applies the same catch-up for the rest of the motion once new content
+   * lands while the spring already trails by its whole speed-limited range.
    */
-  next(top: number, target: number, elapsedMs: number, maxLagPx?: number): number {
+  next(
+    top: number,
+    target: number,
+    elapsedMs: number,
+    maxLagPx?: number,
+    burstLagPx?: number
+  ): number {
     // Keep fractional progress when Chromium rounds scrollTop, but discard momentum
     // when another scroll owner moves the viewport.
     if (this.position === null || Math.abs(top - this.position) > 1.5) {
@@ -104,6 +124,18 @@ export class BottomFollowMotion {
     const smoothTimeMs = 220;
     const maxSpeedPxPerMs = 1.1;
     const maxCatchupSpeedPxPerMs = 2.2;
+    // More content landing while the spring already trails by its whole range means a burst is
+    // outpacing ordinary easing. Without catch-up, each arrival adds to the lag until it stops.
+    if (
+      burstLagPx !== undefined &&
+      this.target !== null &&
+      target > this.target + 1 &&
+      this.target - this.position > maxSpeedPxPerMs * smoothTimeMs
+    ) {
+      this.burst = true;
+    }
+    this.target = target;
+    const lagPx = maxLagPx ?? (this.burst ? burstLagPx : undefined);
     const elapsed = Math.min(32, Math.max(1, elapsedMs));
     const omega = 2 / smoothTimeMs;
     const offset = -Math.min(distance, maxSpeedPxPerMs * smoothTimeMs);
@@ -113,15 +145,15 @@ export class BottomFollowMotion {
     const start = this.position;
     this.velocity = (this.velocity - omega * change) * decay;
     this.position = Math.max(top, Math.min(target, destination + (offset + change) * decay));
-    if (maxLagPx !== undefined && target - this.position > maxLagPx) {
-      const caughtUp = Math.min(target - maxLagPx, start + maxCatchupSpeedPxPerMs * elapsed);
+    if (lagPx !== undefined && target - this.position > lagPx) {
+      const caughtUp = Math.min(target - lagPx, start + maxCatchupSpeedPxPerMs * elapsed);
       if (caughtUp > this.position) {
         // Carry the catch-up speed into the spring so leaving the bound does not stall.
         this.velocity = (caughtUp - start) / elapsed;
         this.position = caughtUp;
       }
     }
-    if (maxLagPx !== undefined) {
+    if (lagPx !== undefined) {
       // Limit the actual frame speed, not the spring's end velocity. Apply this across
       // both branches so crossing the lag threshold cannot restart at catch-up speed.
       const maxAccelerationPxPerMs2 = 0.006;

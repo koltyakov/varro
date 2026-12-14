@@ -615,7 +615,9 @@ export function ToolCall(props: {
   };
 
   const fileChangePreview = createMemo<{ key: string; changes: FileChange[] }>((previous) => {
-    const key = expansionKey();
+    // A deduplicated edit stack passes the run's preview key while it displays each newer
+    // same-file edit, so that edit keeps the painted preview until its own details arrive.
+    const key = props.diffPreviewStateKey ?? expansionKey();
     const changes = getToolFileChanges(tool().tool, state());
     const previewEnabled = !props.compactFileChanges && showFileDiffs();
     // A deferred completion can contain the first few lines of a patch, with

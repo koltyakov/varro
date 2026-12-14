@@ -213,6 +213,90 @@ describe('bottom follow motion', () => {
     const motion = new BottomFollowMotion();
     expect(motion.next(0, 1_000, 10_000)).toBeLessThan(12);
   });
+
+  // Mac DIF-06 D1: edits of 22-554 px landed every 35-70 ms after paced text had stopped.
+  function followEditBurst(burstLagPx?: number) {
+    const motion = new BottomFollowMotion();
+    const additions = [141, 22, 87, 190, 129, 284, 45, 554, 60, 90, 40, 120];
+    let top = 0;
+    let target = 0;
+    let speed = 0;
+    let lastArrival = 0;
+    const lagBeforeArrival: number[] = [];
+    let landedAt: number | null = null;
+    let maxAcceleration = 0;
+    for (let time = 0; time < 4_000 && landedAt === null; time += 8) {
+      const arrival = Math.floor(time / 70);
+      if (time % 70 < 8 && arrival < additions.length) {
+        lagBeforeArrival.push(target - top);
+        target += additions[arrival]!;
+        lastArrival = time;
+      }
+      const remaining = target - top;
+      const next = motion.next(top, target, 8, undefined, burstLagPx);
+      const nextSpeed = (next - top) / 8;
+      expect(next).toBeGreaterThanOrEqual(top);
+      expect(nextSpeed).toBeLessThanOrEqual(2.2 + 1e-9);
+      // The existing <=2px final settlement is not an acceleration sample.
+      if (remaining > 2) maxAcceleration = Math.max(maxAcceleration, (nextSpeed - speed) / 8);
+      speed = remaining <= 2 ? 0 : nextSpeed;
+      top = next;
+      if (top === target && time > lastArrival && lagBeforeArrival.length === additions.length)
+        landedAt = time;
+    }
+    return { landedAfter: landedAt! - lastArrival, lagBeforeArrival, maxAcceleration };
+  }
+
+  it('catches up a burst that outpaces ordinary easing without snapping', () => {
+    const eased = followEditBurst();
+    const burst = followEditBurst(64);
+    // Ordinary easing carries most of the burst into each later arrival.
+    expect(eased.lagBeforeArrival.at(-1)).toBeGreaterThan(900);
+    expect(burst.lagBeforeArrival.at(-1)).toBeLessThan(eased.lagBeforeArrival.at(-1)! - 300);
+    expect(burst.landedAfter).toBeLessThan(eased.landedAfter - 300);
+    // Catch-up speeds up no faster than ordinary easing starts from rest.
+    expect(burst.maxAcceleration).toBeLessThanOrEqual(eased.maxAcceleration + 1e-9);
+  });
+
+  it('keeps ordinary easing for a single tall block and for growth it keeps pace with', () => {
+    const single = [undefined, 64].map((burstLagPx) => {
+      const motion = new BottomFollowMotion();
+      const positions = [];
+      let top = 0;
+      for (let frame = 0; frame < 80; frame += 1) {
+        top = motion.next(top, 900, 16, undefined, burstLagPx);
+        positions.push(top);
+      }
+      return positions;
+    });
+    expect(single[1]).toEqual(single[0]);
+
+    const steady = [undefined, 64].map((burstLagPx) => {
+      const motion = new BottomFollowMotion();
+      const positions = [];
+      let top = 0;
+      for (let frame = 0; frame < 80; frame += 1) {
+        top = motion.next(top, frame * 12, 16, undefined, burstLagPx);
+        positions.push(top);
+      }
+      return positions;
+    });
+    expect(steady[1]).toEqual(steady[0]);
+  });
+
+  it('leaves burst catch-up when another owner moves the viewport', () => {
+    const motion = new BottomFollowMotion();
+    let top = 0;
+    let target = 300;
+    for (let frame = 0; frame < 6; frame += 1) top = motion.next(top, target, 16, undefined, 64);
+    target += 500;
+    for (let frame = 0; frame < 20; frame += 1) top = motion.next(top, target, 16, undefined, 64);
+    const userTop = top + 200;
+    const fresh = new BottomFollowMotion();
+    expect(motion.next(userTop, target + 200, 16, undefined, 64)).toBe(
+      fresh.next(userTop, target + 200, 16)
+    );
+  });
 });
 
 describe('smooth bottom follow', () => {

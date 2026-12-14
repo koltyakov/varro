@@ -597,6 +597,134 @@ it('retains loaded inline diffs across lightweight core transitions', async () =
   expect(container.querySelector('.diff-view-widget')).toBeNull();
 });
 
+// The DIF-06 D1 replay (artifacts/ai-fuzzy/f9039f75/mac/dif2) painted the two-file card list in
+// place of the preview for two frames on each later edit to the same files, then remounted it.
+it('keeps a deduplicated edit preview painted while the next same-file edit loads', async () => {
+  // Completed multi-file details publish on the shared preview frame.
+  useThrottleAndFrameClock();
+  setShowFileDiffs(true);
+  flushSolid();
+  const files = ['src/dif/burst-0.ts', 'src/dif/burst-1.ts'];
+  const partPath = (index: number) => `/session/s1/message/m1/part/p${index}`;
+  const line = (file: string, version: number) =>
+    `export const ${file.replace(/^.*\/|\.ts$/g, '').replace('-', '_')} = 'v${version}';`;
+  type EditStatus = 'running' | 'completed';
+  const editState = (
+    status: EditStatus,
+    input: UnknownRecord,
+    metadata: UnknownRecord
+  ): ToolPart['state'] =>
+    status === 'completed'
+      ? {
+          status,
+          input,
+          metadata,
+          output: 'Success',
+          title: 'apply_patch',
+          time: { start: 1, end: 2 },
+        }
+      : { status, input, metadata, time: { start: 1 } };
+  const editPart = (index: number, editStatus: ToolPart['state']): ToolPart => ({
+    id: `p${index}`,
+    sessionID: 's1',
+    messageID: 'm1',
+    type: 'tool',
+    tool: 'apply_patch',
+    callID: `call-${index}`,
+    state: editStatus,
+  });
+  // The extension's deferred summary: file identities and counts without patch bodies.
+  const summary = (index: number, status: EditStatus): ToolPart => {
+    const summaryState = editState(status, {}, {});
+    summaryState.deferredFiles = files.map((file) => ({
+      kind: 'edited',
+      path: file,
+      additions: 1,
+      deletions: 1,
+      dedupeKey: `edited:${file}`,
+    }));
+    return { ...editPart(index, summaryState), deferred: partPath(index) };
+  };
+  const details = (index: number, status: EditStatus, version: number): ToolPart => {
+    const patches = files.map((file) => ({
+      file,
+      section: `*** Update File: ${file}\n@@\n-${line(file, version - 1)}\n+${line(file, version)}`,
+      unified: `--- a/${file}\n+++ b/${file}\n@@ -1,1 +1,1 @@\n-${line(file, version - 1)}\n+${line(file, version)}\n`,
+    }));
+    const patchText = [
+      '*** Begin Patch',
+      ...patches.map((patch) => patch.section),
+      '*** End Patch',
+    ].join('\n');
+    return editPart(
+      index,
+      editState(
+        status,
+        { patchText },
+        {
+          files: patches.map((patch) => ({
+            filePath: patch.file,
+            relativePath: patch.file,
+            type: 'update',
+            patch: patch.unified,
+            additions: 1,
+            deletions: 1,
+          })),
+        }
+      )
+    );
+  };
+  const [parts, setParts] = createSignal<ToolPart[]>([summary(1, 'completed')]);
+  const info = fixture<AssistantMessage>({
+    id: 'm1',
+    sessionID: 's1',
+    role: 'assistant',
+    time: { created: 1 },
+    path: { cwd: '/workspace', root: '/workspace' },
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  });
+  dispose = render(() => <Message info={info} parts={parts()} />, container);
+  flushSolid();
+  const respondTo = async (index: number, status: EditStatus) => {
+    const request = requests.find((candidate) => candidate.path === partPath(index));
+    expect(request).toBeDefined();
+    respond(request!, details(index, status, index));
+    await vi.advanceTimersByTimeAsync(20);
+    flushSolid();
+  };
+  const preview = () => container.querySelector('.file-change-inline-diffs');
+  // Every frame between edits must keep the painted preview: no summary list, no remount.
+  const expectRetained = (element: Element | null, version: number) => {
+    expect(container.querySelector('.file-change-card-list')).toBeNull();
+    expect(preview()).toBe(element);
+    expect(preview()?.textContent).toContain(`'v${version}'`);
+  };
+
+  await settleWithoutTime();
+  await respondTo(1, 'completed');
+  const painted = preview();
+  expect(painted).not.toBeNull();
+  expect(painted?.textContent).toContain("'v1'");
+
+  // A completed edit to the same files replaces the displayed tool under the run's first key.
+  setParts((current) => [...current, summary(2, 'completed')]);
+  flushSolid();
+  expectRetained(painted, 1);
+  await settleWithoutTime();
+  expectRetained(painted, 1);
+  await respondTo(2, 'completed');
+  expectRetained(painted, 2);
+
+  // A running edit to the same files keeps the preview below its status card too.
+  setParts((current) => [...current, summary(3, 'running')]);
+  flushSolid();
+  expectRetained(painted, 2);
+  await settleWithoutTime();
+  expectRetained(painted, 2);
+  await respondTo(3, 'running');
+  expectRetained(painted, 3);
+});
+
 it('keeps streaming summaries local, coalesces open-detail reads, and releases them on collapse', async () => {
   useThrottleAndFrameClock();
   const [part, setPart] = createStore<ToolPart>({

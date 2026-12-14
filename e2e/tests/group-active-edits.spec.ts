@@ -505,11 +505,31 @@ for (const burstTool of ['apply_patch', 'edit'] as const) {
             window as Window & { __varroE2E?: { replayServerEvent(event: ServerEvent): void } }
           ).__varroE2E!;
           const marker = document.querySelector<HTMLElement>('[data-msg-id="context-39"]')!;
+          const list = document.querySelector<HTMLElement>('.interactive-list')!;
+          const blockIds = new WeakMap<Element, number>();
+          let nextBlockId = 0;
+          const blockId = (element: Element) => {
+            if (!blockIds.has(element)) blockIds.set(element, ++nextBlockId);
+            return blockIds.get(element)!;
+          };
           const sample = (time: number) => {
             const trays = [...document.querySelectorAll('.assistant-active-activity-tray')];
+            const view = list.getBoundingClientRect();
+            const painted = (rect: DOMRect) =>
+              rect.height > 0 && rect.bottom > view.top && rect.top < view.bottom;
             return {
               time: Math.round(time),
               markerTop: marker.getBoundingClientRect().top,
+              markerPainted: painted(marker.getBoundingClientRect()),
+              // Every burst card and diff the reader can see, by DOM identity.
+              blocks: [
+                ...document.querySelectorAll(
+                  '[data-msg-id^="step-"] .file-change-card, [data-msg-id^="step-"] .file-change-inline-diffs'
+                ),
+              ].flatMap((element) => {
+                const rect = element.getBoundingClientRect();
+                return painted(rect) ? [[blockId(element), rect.top] as const] : [];
+              }),
               trays: trays.length,
               trayHeight: Math.max(0, ...trays.map((tray) => tray.getBoundingClientRect().height)),
               trayItems: document.querySelectorAll(
@@ -559,9 +579,23 @@ for (const burstTool of ['apply_patch', 'edit'] as const) {
           );
         const evidence = JSON.stringify(samples);
 
+        // Nothing painted may move backward. A card removed above a bottom-pinned viewport lets
+        // Chromium clamp scrollTop, which keeps every painted row in place but moves the context
+        // marker while it is offscreen, so the marker counts only while it is painted.
         const backward = samples.flatMap((current, index) => {
-          const moved = current.markerTop - (samples[index - 1]?.markerTop ?? current.markerTop);
-          return moved > 0.5 ? [`${current.time}ms +${moved.toFixed(1)}px`] : [];
+          const previous = samples[index - 1];
+          if (!previous) return [];
+          const jumps: string[] = [];
+          const moved = current.markerTop - previous.markerTop;
+          if ((previous.markerPainted || current.markerPainted) && moved > 0.5)
+            jumps.push(`${current.time}ms +${moved.toFixed(1)}px`);
+          for (const [id, top] of current.blocks) {
+            const before = previous.blocks.find(([previousId]) => previousId === id);
+            const blockMoved = before ? top - before[1] : 0;
+            if (blockMoved > 0.5)
+              jumps.push(`${current.time}ms block ${id} +${blockMoved.toFixed(1)}px`);
+          }
+          return jumps;
         });
         expect(backward, evidence).toEqual([]);
         const final = samples.at(-1)!;

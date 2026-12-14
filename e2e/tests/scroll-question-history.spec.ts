@@ -16,6 +16,119 @@ async function replay(page: Page, event: ServerEvent) {
   }, event);
 }
 
+test('keeps a child question still while a parent command appears and finishes', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 498, height: 1100 });
+  await page.goto('/e2e/harness/index.html?scenario=subagent-sessions&childTaskState=running');
+  const list = page.locator('.interactive-list');
+  const sessionID = 'session-parent';
+  const messageID = 'child-controls-assistant';
+  await expect(list.locator(`[data-msg-id="${messageID}"]`)).toBeVisible();
+  await replay(page, {
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        sessionID,
+        messageID,
+        id: 'parent-report',
+        type: 'text',
+        text: Array.from(
+          { length: 30 },
+          (_, i) => `Check ${i + 1} passed. The next command is still pending.`
+        ).join('\n\n'),
+      },
+    },
+  });
+  await expect(list.getByText(/Check 30 passed/)).toBeVisible();
+  const child = 'session-child-a';
+  await replay(page, {
+    type: 'question.asked',
+    properties: {
+      id: 'child-choice',
+      sessionID: child,
+      kind: 'native-form',
+      questions: [],
+      form: {
+        id: 'child-choice',
+        sessionID: child,
+        title: 'Questions',
+        metadata: { kind: 'question' },
+        fields: [
+          {
+            key: 'scope',
+            type: 'string',
+            title: 'Which checks should I run?',
+            custom: true,
+            options: [
+              { value: 'focused', label: 'Focused checks' },
+              { value: 'all', label: 'All checks' },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const form = list.getByRole('form', { name: 'Questions' });
+  const submit = form.getByRole('button', { name: 'Submit' });
+  await expect(submit).toBeInViewport();
+  const choice = form.getByRole('radio').first();
+  await choice.click();
+  await waitForAnimationFrames(page, 24);
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  const probe = await submit.evaluateHandle((button) => {
+    const state = { running: true, tops: [button.getBoundingClientRect().top] };
+    // Sample after resize delivery so a correction before paint does not count as a jump.
+    const channel = new MessageChannel();
+    channel.port1.addEventListener('message', () => {
+      state.tops.push(button.getBoundingClientRect().top);
+      if (state.running) requestAnimationFrame(() => channel.port2.postMessage(null));
+      else channel.port1.close();
+    });
+    channel.port1.start();
+    requestAnimationFrame(() => channel.port2.postMessage(null));
+    return state;
+  });
+  const tool = {
+    sessionID,
+    messageID,
+    id: 'parent-command',
+    callID: 'parent-check',
+    type: 'tool' as const,
+    tool: 'bash',
+  };
+  const start = Date.now();
+  const command = { input: { command: 'npm test' }, metadata: {}, title: 'Run parent checks' };
+  const update = (state: ToolState) =>
+    replay(page, {
+      type: 'message.part.updated',
+      properties: { part: { ...tool, state } },
+    });
+  await update({ ...command, status: 'running', time: { start } });
+  const row = list.locator('[data-activity-part-id="parent-command"]');
+  await expect(row).toBeInViewport();
+  await waitForAnimationFrames(page, 40);
+  await update({
+    ...command,
+    status: 'completed',
+    time: { start, end: Date.now() },
+    output: 'All checks passed.',
+  });
+  await expect(row).toHaveCount(0);
+  await waitForAnimationFrames(page, 25);
+  const tops = await probe.evaluate((state) => {
+    state.running = false;
+    return state.tops;
+  });
+  await expect(choice).toBeChecked();
+  await expect(submit).toBeInViewport();
+  expect(tops.length).toBeGreaterThan(20);
+  expect(
+    Math.max(...tops) - Math.min(...tops),
+    JSON.stringify([...new Set(tops)])
+  ).toBeLessThanOrEqual(1);
+});
+
 // Skip uses the backend's dismissal error, which Varro recognizes as a skipped question.
 // Any other tool error after Skip takes the ordinary failed-tool path.
 const questionOutcomes = [

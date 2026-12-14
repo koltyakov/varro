@@ -2427,7 +2427,26 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   let changedLayoutAnchorInputEpoch = -1;
   let hydratedInputDestination: VisibleScrollAnchor | null = null;
   let nativeKeyScrollEpoch = -1;
-  let resumeChangedLayoutAnchor: (() => void) | null = null;
+  let resumeChangedLayoutAnchor: ((source?: 'mount') => void) | null = null;
+  // True from a detached settle pass run as a frame callback until that frame has painted.
+  let changedLayoutSettledThisFrame = false;
+  let changedLayoutFrameEnd: MessageChannel | null = null;
+  function markChangedLayoutSettledThisFrame() {
+    changedLayoutSettledThisFrame = true;
+    if (!changedLayoutFrameEnd) {
+      changedLayoutFrameEnd = new MessageChannel();
+      changedLayoutFrameEnd.port1.addEventListener('message', () => {
+        changedLayoutSettledThisFrame = false;
+      });
+      changedLayoutFrameEnd.port1.start();
+    }
+    // Tasks posted from a frame callback run only after that frame's rendering.
+    changedLayoutFrameEnd.port2.postMessage(null);
+  }
+  onCleanup(() => {
+    changedLayoutFrameEnd?.port1.close();
+    changedLayoutFrameEnd = null;
+  });
   let deferredLayoutInputAnchor: {
     anchor: VisibleScrollAnchor;
     scrollTop: number;
@@ -2551,16 +2570,22 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         !diffFocusPauseActive &&
         !pendingExpansionScrollAnchor &&
         !pendingStructuralScrollAnchor &&
+        mountedMessageRows.get(mount.messageId)?.contains(mount.element)
+      ) {
         // Partial growth before a gesture belongs to its native handoff. Once the
         // gesture has established a destination, align it on every sibling commit.
-        (anchor === hydratedInputDestination ||
-          !inlineDiffHeightHolds.get(mount.messageId)?.loads.size) &&
-        mountedMessageRows.get(mount.messageId)?.contains(mount.element)
-      )
-        restoreVisibleScrollAnchor(anchor, {
-          useMessageOffsetFallback: true,
-          reserveBottomOverflow: true,
-        });
+        if (
+          anchor === hydratedInputDestination ||
+          !inlineDiffHeightHolds.get(mount.messageId)?.loads.size
+        )
+          restoreVisibleScrollAnchor(anchor, {
+            useMessageOffsetFallback: true,
+            reserveBottomOverflow: true,
+          });
+        // Otherwise the settle pass owns it. Frame-published details can commit after that
+        // pass already ran in this frame; the pass then repeats before paint.
+        else resumeChangedLayoutAnchor('mount');
+      }
     });
   }
   onCleanup(
@@ -2722,7 +2747,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     inputEpoch: number,
     fromDirectMovement = false
   ) {
-    hydratedInputDestination = fromDirectMovement ? anchor : null;
+    // A later layout pass can share this anchor; keep a gesture destination's status.
+    hydratedInputDestination =
+      fromDirectMovement || hydratedInputDestination === anchor ? anchor : null;
     changedLayoutAnchorInputEpoch = inputEpoch;
     setChangedLayoutAnchor(anchor);
     let frameId = 0;
@@ -2733,8 +2760,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       if (resumeChangedLayoutAnchor === resume) resumeChangedLayoutAnchor = null;
       if (untrack(changedLayoutAnchor) === anchor) setChangedLayoutAnchor(null);
     };
-    const settle = () => {
+    const settle = (frameTime?: number) => {
       frameId = 0;
+      // A newer settle owner, possibly sharing this anchor, replaced or cancelled this pass.
+      if (resumeChangedLayoutAnchor !== resume) return;
+      if (frameTime !== undefined) markChangedLayoutSettledThisFrame();
       if (
         disposed ||
         state.activeSessionId !== sessionId ||
@@ -2761,8 +2791,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       // frame polling. Detail completion resumes a bounded pre-paint settle.
       else if (pendingInlineDiffLoads.size === 0) finish();
     };
-    const resume = () => {
+    const resume = (source?: 'mount') => {
       attempts = 0;
+      // A preview that mounts after this frame's pass would paint uncompensated until the
+      // scheduled frame. Unmounts from range churn still share that frame.
+      if (source === 'mount' && frameId && changedLayoutSettledThisFrame) {
+        cancelAnimationFrame(frameId);
+        frameId = 0;
+      }
       if (frameId || queued) return;
       queued = true;
       queueMicrotask(() => {
@@ -2815,11 +2851,21 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const invalidatedAnchorOwnershipEpoch = userScrollOwnershipEpoch;
     // Native scroll movement is reported after wheel/key intent, so layout settling must yield to both.
     const invalidatedAnchorInputEpoch = directScrollInputEpoch;
+    const settlingLayoutAnchor = changedLayoutAnchor();
     const preferredLayoutAnchor =
       preferredAnchor ??
       pendingThinkingLayoutAnchor ??
       (inlinePreviewLayoutAnchor?.inputEpoch === directScrollInputEpoch
         ? inlinePreviewLayoutAnchor.anchor
+        : null) ??
+      // A later change, such as a live edit below the reader, joins a view change that is still
+      // settling or waiting for deferred previews. Recapturing the first visible row would let
+      // that hydration push the reader's prose down.
+      (settlingLayoutAnchor &&
+      resumeChangedLayoutAnchor &&
+      changedLayoutAnchorInputEpoch === directScrollInputEpoch &&
+      getMountedScrollAnchorElement(settlingLayoutAnchor)
+        ? settlingLayoutAnchor
         : null);
     // Bottom-follow can move a still-mounted detached anchor before a disclosure pauses follow.
     // Reuse its saved offset only while it still describes the current scroll position.
@@ -5823,7 +5869,43 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     return Math.max(0, containerRef.scrollHeight - containerRef.clientHeight);
   }
 
+  // During a burst the follower can trail the physical bottom by more than the space a tool
+  // exit or tray collapse removes. That removal cannot clamp the viewport, so freezing the follower
+  // behind a collapse target or summary anchor would only discard its momentum on every completed
+  // tool, and each restart from rest lets the lag grow again. Settled following keeps those owners.
+  let removalOutrunInTask = 0;
+  function easingFollowerOutrunsRemoval(reserve: number) {
+    if (
+      !containerRef ||
+      !bottomFollowMotion.active ||
+      activeFollowLoopSessionId !== state.activeSessionId ||
+      !untrack(autoScroll) ||
+      pointerScrollOwnershipActive ||
+      userScrollRecentlyActive()
+    )
+      return false;
+    // Entrances mounted in this update start from zero before paint, and earlier removals in the
+    // same task may not have reached layout yet. Either shrinks the range like the removal itself.
+    const room =
+      getDistanceFromBottom(containerRef) -
+      getPendingMeasuredEntranceHeight(containerRef) -
+      removalOutrunInTask;
+    if (room <= reserve + 1) return false;
+    if (!removalOutrunInTask) queueMicrotask(() => (removalOutrunInTask = 0));
+    removalOutrunInTask += Math.max(reserve, 0.5);
+    return true;
+  }
+
+  // Standalone questions sit below the activity tray. While following, keep the
+  // answer controls at the bottom instead of preserving the departing tool's slot.
+  function followingQuestion() {
+    return (
+      followRequested && !pointerScrollOwnershipActive && untrack(standaloneQuestions).length > 0
+    );
+  }
+
   function reserveActivityExitSpace(key: string) {
+    if (followingQuestion()) return;
     if (isDetachedReader()) {
       reserveCollapsedActivityTraySpace(new Set([key]));
       return;
@@ -5864,7 +5946,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       remainingItems.length > maxVisibleItems
     ) {
       // The tray keeps its height; a held thumb must not gain a target that pulls it back.
-      if (pointerScrollOwnershipActive) return;
+      // Neither may an easing follower, which no flow change here can clamp.
+      if (pointerScrollOwnershipActive || easingFollowerOutrunsRemoval(0)) return;
       preserveCurrentBottomTarget();
       const target = activityExitBottomTarget;
       requestAnimationFrame(() => {
@@ -5940,6 +6023,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       reserveHeldScrollbarRange(reserve);
       return;
     }
+    if (easingFollowerOutrunsRemoval(reserve)) return;
 
     preserveCurrentBottomTarget();
     captureActivityExitSummaryAnchor();
@@ -6257,6 +6341,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       reserveHeldScrollbarRange(reserve);
       return;
     }
+    if (easingFollowerOutrunsRemoval(reserve)) return;
 
     const collapseTarget =
       targetScrollTop ??
@@ -6312,6 +6397,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   function reserveCollapsedActivityGroupSpace(groupKeys: ReadonlySet<string>) {
     if (
       groupKeys.size === 0 ||
+      followingQuestion() ||
       !containerRef ||
       (!pointerScrollOwnershipActive &&
         (!autoScroll() || (!pinnedToBottom && getDistanceFromBottom(containerRef) > 2))) ||
@@ -6367,6 +6453,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const detached = isDetachedReader();
     if (
       keys.size === 0 ||
+      followingQuestion() ||
       !containerRef ||
       containerRef.scrollTop <= 0 ||
       (!detached &&
@@ -6482,6 +6569,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     // Keep the reader's position reachable without arming an owner that could undo their next
     // movement. Otherwise the browser clamps them down as the tray shrinks.
     else if (detached) reserveDisclosureCollapse(Math.ceil(reserve));
+    else if (easingFollowerOutrunsRemoval(reserve)) return;
     else if (animated) {
       activityExitBottomTarget ??= containerRef.scrollTop;
       captureActivityExitSummaryAnchor();
@@ -6922,6 +7010,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       elapsedMs: smooth ? options?.elapsedMs : undefined,
       motion: bottomFollowMotion,
       maxLagPx: presentation.canSmoothFollow() ? STREAMING_FOLLOW_MAX_LAG_PX : undefined,
+      burstLagPx: STREAMING_FOLLOW_MAX_LAG_PX,
     });
     suppressSyncScrollTop = false;
     if (!result) return;
@@ -9787,7 +9876,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           if (!trackChanged || untrack(appendBottomReserve) <= 0) {
             performScroll({
               force: true,
-              immediate: localViewportShrinking,
+              immediate: localViewportShrinking || followingQuestion(),
               // The track observer already queued this layout mutation for the next frame.
               // Consuming reserve here would resize the same track during observer delivery.
               reconcileReserve: false,
@@ -13113,6 +13202,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
                   visible={!state.messagesLoading && showLoadingRow()}
                   collapsed={
                     !!props.quotaResetSection?.messageId() ||
+                    standaloneQuestions().length > 0 ||
                     hasVisibleActivityTrayRows() ||
                     holdingTraySpace() ||
                     transferredLoadingRowSessionId() === state.activeSessionId
