@@ -2,6 +2,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { WebviewMessage } from '../../src/shared/protocol';
+import { isNumber } from '../../src/shared/type-utils';
 import {
   getListDistanceFromBottom,
   getScrollMetrics,
@@ -174,13 +175,13 @@ async function updateDiffPreviewWithPatch(
 async function installPartialDiffTail(
   page: Page,
   stepCount: number,
-  linesPerEdit = 1,
+  edit: number | { filePath: string; after: string; added: string } = 1,
   filesPerStep = 3,
   withFileSummaries = false,
   stepText = 'Retained partial step'
 ) {
   await page.evaluate(
-    ({ steps, lines, files, summaries, text }) => {
+    ({ steps, change, files, summaries, text }) => {
       const sessionID = 'session-diff-preview-large-transcript';
       const host = window as PartialDiffWindow & {
         __sendToExtension: (message: WebviewMessage) => void;
@@ -271,11 +272,12 @@ async function installPartialDiffTail(
             messageID,
             sessionID,
             type: 'text',
-            text: `${text} ${step}.`,
+            text: steps === 1 ? text : `${text} ${step}.`,
           },
         ];
         for (let file = 0; file < files; file++) {
-          const filePath = `src/partial-${step}-${file}.ts`;
+          const filePath = change.filePath ?? `src/partial-${step}-${file}.ts`;
+          const { oldString, newString, additions, deletions } = change;
           const part = {
             id: `${messageID}-edit-${file}`,
             messageID,
@@ -285,15 +287,7 @@ async function installPartialDiffTail(
             callID: `${messageID}-call-${file}`,
             state: {
               status: 'completed',
-              input: {
-                filePath,
-                oldString: Array.from({ length: lines }, () => 'export const value = 0;').join(
-                  '\n'
-                ),
-                newString: Array.from({ length: lines }, () => 'export const value = 1;').join(
-                  '\n'
-                ),
-              },
+              input: { filePath, oldString, newString },
               output: 'Done',
               metadata: {},
               time: { start: 1, end: 2 },
@@ -313,13 +307,13 @@ async function installPartialDiffTail(
                       path: filePath,
                       kind: 'edited',
                       dedupeKey: `edited:${filePath}`,
-                      additions: lines,
-                      deletions: lines,
+                      additions,
+                      deletions,
                     },
                   ]
                 : undefined,
               metadata: {
-                files: [{ filePath, type: 'update', additions: lines, deletions: lines }],
+                files: [{ filePath, type: 'update', additions, deletions }],
               },
             },
           });
@@ -332,7 +326,21 @@ async function installPartialDiffTail(
     },
     {
       steps: stepCount,
-      lines: linesPerEdit,
+      change: isNumber(edit)
+        ? {
+            filePath: undefined,
+            oldString: Array.from({ length: edit }, () => 'export const value = 0;').join('\n'),
+            newString: Array.from({ length: edit }, () => 'export const value = 1;').join('\n'),
+            additions: edit,
+            deletions: edit,
+          }
+        : {
+            filePath: edit.filePath,
+            oldString: edit.after,
+            newString: `${edit.after}\n${edit.added}`,
+            additions: edit.added.split('\n').length,
+            deletions: 0,
+          },
       files: filesPerStep,
       summaries: withFileSummaries,
       text: stepText,
@@ -412,6 +420,16 @@ test.describe('diff preview anchoring', () => {
     );
     const list = page.locator('.interactive-list');
     await expect(list).toBeVisible();
+    // Prose now reflows inside the reservation. Give the loaded preview itself
+    // an extra line at the narrow width so hydration still grows the range.
+    await page.addStyleTag({
+      content: `@media (max-width: 400px) {
+        [data-msg-id^="message-partial-diff-"] .file-change-inline-diffs::after {
+          content: "Additional narrow preview line";
+          display: block;
+        }
+      }`,
+    });
     await installPartialDiffTail(
       page,
       3,
@@ -462,6 +480,121 @@ test.describe('diff preview anchoring', () => {
     expect(result.growth).toBeGreaterThan(1);
     expect(Math.max(...result.gaps), JSON.stringify(result)).toBeLessThanOrEqual(1);
   });
+
+  for (const initialWidth of [430, 720]) {
+    test(`AI-08 keeps the edit prose still on End after Home at ${initialWidth}px and return at 720px`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: initialWidth, height: 794 });
+      await page.goto(
+        '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1&diffPreviewCompleted=1'
+      );
+      const list = page.locator('.interactive-list');
+      await expect(list).toBeVisible();
+      // Seed 71bc96ef, checkpoint 65. Keep both paragraphs in the same message as the
+      // completed +16 edit. Only the first paragraph rewraps in the original replay.
+      await installPartialDiffTail(
+        page,
+        1,
+        {
+          filePath: 'packages/util/src/encode.test.ts',
+          after: '  expect(sampledChecksum(mutated)).toBe(baseline)',
+          added: Array.from(
+            { length: 16 },
+            (_, i) => `  expect(checksum("🚀${i}")).toBeDefined()`
+          ).join('\n'),
+        },
+        1,
+        true,
+        [
+          '**References confirmed:** `checksum("🚀")` = `kv4k6w` vs `gsh2dr` for equal-length replacement chars; the sampled literal shows only the 50% window (`1e3fmh9`) reacts to the astral content, and swapping rockets for `FFFD` pairs flips exactly that window (`1hjtopc`); the straddling rocket splits across the window edge (0xD83D outside, 0xDE80 first char inside) - all pinned deterministically.',
+          "**Edit 1** - distinct gap, astral code-unit semantics (13 contiguous lines, inserted after the prior turn's test which stays untouched):",
+        ].join('\n\n')
+      );
+      const row = list.locator('[data-msg-id="message-partial-diff-0"]');
+      const preview = row.locator('.file-change-inline-diffs');
+      await expect(preview).toBeVisible();
+      await waitForAnimationFrames(page, 20);
+      const initial = await row.evaluate((el) => ({
+        height: el.getBoundingClientRect().height,
+        prose: el.querySelector('p')!.getBoundingClientRect().height,
+      }));
+      await list.press('Home');
+      await expect(row).toHaveCount(0);
+      await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeLessThanOrEqual(1);
+      if (initialWidth !== 720) await page.setViewportSize({ width: 720, height: 794 });
+      await waitForAnimationFrames(page, 20);
+      await expect(row).toHaveCount(0);
+      await page.evaluate(() => {
+        (window as PartialDiffWindow).partialDiffProbe.gate = true;
+      });
+      await list.press('End');
+      await page.waitForFunction(() =>
+        (window as PartialDiffWindow).partialDiffProbe.pending.has('0/0')
+      );
+      const result = await row.evaluate(async (el) => {
+        const probe = (window as PartialDiffWindow).partialDiffProbe;
+        const transcript = el.closest('.interactive-list')!;
+        const marker = [...el.querySelectorAll('p')].find((p) => p.textContent?.includes('Edit 1'));
+        if (!marker) throw new Error('Missing edit paragraph');
+        const sample = () => {
+          const rect = marker.getBoundingClientRect();
+          const viewport = transcript.getBoundingClientRect();
+          if (
+            !el.isConnected ||
+            !marker.isConnected ||
+            !marker.contains(document.elementFromPoint(rect.left + 5, rect.top + 5)) ||
+            rect.top < viewport.top ||
+            rect.bottom > viewport.bottom ||
+            !rect.height
+          ) {
+            throw new Error('Lost the visible edit paragraph');
+          }
+          return {
+            top: rect.top - viewport.top,
+            height: el.getBoundingClientRect().height,
+            minHeight: getComputedStyle(el).minHeight,
+            gap: transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop,
+            loaded: !!el.querySelector('.file-change-inline-diffs'),
+          };
+        };
+        const started = performance.now();
+        const pending = [sample()];
+        while (performance.now() - started < 400) {
+          await new Promise(requestAnimationFrame);
+          pending.push(sample());
+        }
+        const delay = performance.now() - started;
+        probe.release(0, 0);
+        const frames = [...pending];
+        for (let frame = 0; frame < 30; frame++) {
+          await new Promise(requestAnimationFrame);
+          frames.push(sample());
+        }
+        const first = frames[0]!;
+        return {
+          first,
+          last: frames.at(-1)!,
+          delay,
+          prose: el.querySelector('p')!.getBoundingClientRect().height,
+          held: pending.every((f) => !f.loaded),
+          drift: Math.max(...frames.map((f) => Math.abs(f.top - first.top))),
+          maxGap: Math.max(...frames.map((f) => Math.abs(f.gap))),
+        };
+      });
+      const evidence = JSON.stringify({ initial, result });
+      await testInfo.attach('ai08-edit-remount', {
+        body: evidence,
+        contentType: 'application/json',
+      });
+      expect(result.delay).toBeGreaterThanOrEqual(350);
+      expect(result.held, evidence).toBe(true);
+      expect(result.last.loaded, evidence).toBe(true);
+      if (initialWidth === 430) expect(result.prose, evidence).toBeLessThan(initial.prose);
+      expect.soft(result.maxGap, evidence).toBeLessThanOrEqual(1);
+      expect(result.drift, evidence).toBeLessThanOrEqual(2);
+    });
+  }
 
   for (const gesture of [
     'wheel',

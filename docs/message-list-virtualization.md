@@ -333,9 +333,10 @@ the shared invariants below remain true.
   `scroll-diff-preview.spec.ts` covers these arrival orders.
   Mounted overscan rows retain loaded
   inline diffs when entering lightweight mode; core membership must not collapse and refetch them.
-  When an unloaded diff remounts, reserve its last measured row height until details replace the
-  summary. Unloading may save content, but must preserve exactly the same layout space; loading
-  placeholders are not new exact row measurements.
+  When an unloaded diff remounts at the same width, reserve its last measured row height until
+  details replace the summary. At a different width, combine the current prose height with the
+  loaded row's non-prose footprint, then round once. Keep this reservation separate from exact
+  row measurements. A loading summary must never replace the loaded measurement.
   A mounted running diff retains its preview when completion replaces the streamed body with a
   deferred summary. Keep the latest tool status and replace the preview when details arrive;
   a reserved row height alone does not prevent the painted diff from disappearing.

@@ -2364,7 +2364,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       captureDetachedVisibleScrollAnchor(container.scrollTop)
     );
   }
-  const heldPreviewRows = new Map<HTMLDivElement, string>();
+  const heldPreviewRows = new Map<HTMLElement, string>();
   function releaseHeldPreviewRows() {
     for (const [row, messageId] of heldPreviewRows) {
       if (!inlineDiffHeightHolds.has(messageId)) row.style.removeProperty('min-height');
@@ -2497,6 +2497,38 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     );
   }
   const pendingInlineDiffLoads = new Set<object>();
+  // A remount can rewrap the prose before the preview body is available. Retain
+  // the rest of the loaded row (including gaps) before pixel alignment.
+  const inlineDiffFootprints = new Map<string, { width: number; nonProse: number }>();
+  function inlineDiffProseHeight(row: HTMLElement) {
+    let height = 0;
+    for (const block of row.querySelectorAll('.assistant-message-flow-item > .rendered-markdown')) {
+      height += block.getBoundingClientRect().height;
+    }
+    return height;
+  }
+  function rememberInlineDiffFootprint(
+    row: HTMLElement,
+    messageId: string,
+    measuredHeight: number
+  ) {
+    if (!previousInlinePreviewLayoutSignatures.has(messageId)) return;
+    const naturalHeight = measuredHeight - (appliedRowHeightCorrections.get(row) ?? 0);
+    const width = measuredRowInlineSizes.get(row);
+    if (
+      width &&
+      naturalHeight > 0 &&
+      !heldPreviewRows.has(row) &&
+      row.querySelector('.file-change-inline-diffs')
+    ) {
+      const prose = inlineDiffProseHeight(row);
+      if (prose > 0 && prose < naturalHeight) {
+        inlineDiffFootprints.set(messageId, { width, nonProse: naturalHeight - prose });
+        return;
+      }
+    }
+    inlineDiffFootprints.delete(messageId);
+  }
   const inlineDiffHeightHolds = new Map<
     string,
     { loads: Set<object>; height: number; followEpoch: number | null; generation: number }
@@ -2725,6 +2757,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       setMeasurementVersion((version) => version + 1);
     }
     const currentMessageIdSet = new Set(currentMessageIds);
+    for (const messageId of inlineDiffFootprints.keys()) {
+      if (!currentMessageIdSet.has(messageId)) inlineDiffFootprints.delete(messageId);
+    }
     for (const messageId of zeroHeightRenderGeometrySignatures.keys()) {
       if (!currentMessageIdSet.has(messageId)) {
         zeroHeightRenderGeometrySignatures.delete(messageId);
@@ -2833,6 +2868,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       current,
       currentMessageIds
     )) {
+      inlineDiffFootprints.delete(messageId);
       const mountedRow = trackRef?.querySelector<HTMLDivElement>(
         `[data-msg-id="${CSS.escape(messageId)}"]`
       );
@@ -4188,12 +4224,33 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       .join('|');
     return `${infoProjection}|${partProjection}`;
   }
-  function shouldAcceptRowHeight(element: HTMLElement, messageId: string, height: number) {
+  function shouldAcceptRowHeight(
+    element: HTMLElement,
+    messageId: string,
+    height: number,
+    measuredHeight: number
+  ) {
     // A placeholder's block size comes from virtual metrics; recording it as a measurement would
     // promote a provisional estimate to an exact content height.
     if (element.classList.contains('interactive-item-virtual-placeholder')) return false;
     // A reloading summary is not a new exact measurement of the previously painted diff.
-    if ((inlineDiffHeightHolds.get(messageId)?.height ?? 0) > 0) return false;
+    const hold = inlineDiffHeightHolds.get(messageId);
+    if (hold && hold.height > 0) {
+      const footprint = inlineDiffFootprints.get(messageId);
+      const width = measuredRowInlineSizes.get(element);
+      if (footprint && width && !heldPreviewRows.has(element)) {
+        const reserved =
+          Math.abs(width - footprint.width) <= 0.5
+            ? measuredHeights.get(messageId)
+            : alignBlockSizeToPixel(footprint.nonProse + inlineDiffProseHeight(element));
+        if (reserved && reserved !== hold.height) {
+          hold.height = reserved;
+          element.style.minHeight = `${reserved}px`;
+        }
+      }
+      return false;
+    }
+    rememberInlineDiffFootprint(element, messageId, measuredHeight);
     if (height !== 0) {
       zeroHeightRenderGeometrySignatures.delete(messageId);
       forcedVirtualContentMessageIds.delete(messageId);
@@ -4226,7 +4283,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         ? measuredHeightsFromLayout[index]!
         : noLayoutFallbackHeight;
       const h = alignMeasuredRowBlockSize(el, measuredHeight);
-      if (!shouldAcceptRowHeight(el, id, h)) return;
+      if (!shouldAcceptRowHeight(el, id, h, measuredHeight)) return;
       if ((measuredHeights.get(id) ?? -1) !== h) {
         measuredHeights.set(id, h);
         markVirtualMetricsDirty(id);
@@ -4252,7 +4309,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       // projected zeros too; ResizeObserver may not redeliver a zero after its cache was invalidated.
       if (rect.height <= 0 && !knownZeroHeightMessageIds().has(messageId)) return [];
       const height = alignMeasuredRowBlockSize(element, rect.height);
-      if (!shouldAcceptRowHeight(element, messageId, height)) return [];
+      if (!shouldAcceptRowHeight(element, messageId, height, rect.height)) return [];
       return [{ messageId, height }];
     });
     const result = applyRowHeightMeasurements(measurements, { scrollDestination });
@@ -4406,7 +4463,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       measuredRowInlineSizes.set(element, inlineSize);
 
       const height = alignMeasuredRowBlockSize(element, measuredHeight, true);
-      if (!shouldAcceptRowHeight(element, messageId, height)) continue;
+      if (!shouldAcceptRowHeight(element, messageId, height, measuredHeight)) continue;
       const heightChanged = (measuredHeights.get(messageId) ?? -1) !== height;
       if (
         !inlineSizeChanged &&
@@ -10174,6 +10231,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       directMovementAnchor = null;
       pendingWheelResizeAnchor = null;
       measuredHeights.clear();
+      inlineDiffFootprints.clear();
       zeroHeightRenderGeometrySignatures.clear();
       forcedVirtualContentMessageIds.clear();
       viewportForcedVirtualContentMessageIds.clear();
