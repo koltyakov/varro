@@ -40,6 +40,7 @@ const KNOWN_TYPES = new Set<string>([
   'providers/status',
   'provider-limit/updated',
   'context/update',
+  'starters/update',
   'workspace/select-failed',
   'terminal-selection/update',
   'files/dropped',
@@ -252,6 +253,21 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
     case 'context/update': {
       const payload = asRecord(record.payload);
       return isEditorContext(payload) ? { type, payload } : null;
+    }
+
+    case 'starters/update': {
+      const payload = asRecord(record.payload);
+      if (!payload) return null;
+      const { path, empty, branch, defaultBranch, changed } = payload;
+      if (
+        !isString(path) ||
+        !isBoolean(empty) ||
+        !isBoolean(changed) ||
+        !(branch === null || isString(branch)) ||
+        !(defaultBranch === null || isString(defaultBranch))
+      )
+        return null;
+      return { type, payload: { path, empty, branch, defaultBranch, changed } };
     }
 
     case 'workspace/select-failed': {

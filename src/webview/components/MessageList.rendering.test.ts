@@ -3842,7 +3842,7 @@ describe('MessageList empty state', () => {
     expect(composerFocusKey()).toBe(previousFocusKey + 1);
   });
 
-  it('shows the starter logo for a blank new chat', () => {
+  it('shows contextual starters for a blank new chat and keeps shortcuts available', () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0');
     setState(storePath('emptyStateLogoUri', 'https://example.test/logo.svg'));
     flushSolid();
@@ -3858,25 +3858,12 @@ describe('MessageList empty state', () => {
     mountList();
 
     expect(container?.querySelector('.chat-empty-state')).toBeInstanceOf(HTMLDivElement);
-    const logo = container?.querySelector<HTMLImageElement>('.chat-empty-logo');
-    expect(logo).toBeInstanceOf(HTMLImageElement);
-    expect(logo?.width).toBe(256);
-    expect(logo?.height).toBe(256);
-    expect(logo?.getAttribute('decoding')).toBe('sync');
-    const hints = container?.querySelectorAll('.chat-empty-hint');
-    expect(hints).toHaveLength(6);
-    expect([...hints!].map((hint) => hint.textContent)).toEqual([
-      '@ add files / agents',
-      '/ run commands',
-      '$ select skills',
-      '& link sessions',
-      'ShiftEnter new line',
-      'CtrlV paste images',
-    ]);
-    expect(container?.querySelectorAll('.chat-empty-hint-grid > .chat-empty-hint')).toHaveLength(6);
-    expect(
-      container?.querySelector('.chat-empty-hint-grid > .chat-empty-hint:nth-child(5)')?.textContent
-    ).toBe('ShiftEnter new line');
+    expect(container?.querySelector('.chat-starter-plane')).toBeInstanceOf(HTMLImageElement);
+    expect(container?.querySelectorAll('.chat-starter-prompt')).toHaveLength(3);
+    expect(container?.querySelector('.chat-shortcut-list')).toBeNull();
+    container?.querySelector<HTMLButtonElement>('.chat-shortcuts button')?.click();
+    flushSolid();
+    expect(container?.querySelector('.chat-shortcut-list')?.textContent).toContain('CtrlV');
   });
 
   it('shows Cmd+V for pasting images on macOS', () => {
@@ -3884,37 +3871,40 @@ describe('MessageList empty state', () => {
 
     mountList();
 
-    expect(
-      container?.querySelector('.chat-empty-hint-grid > .chat-empty-hint:nth-child(6)')?.textContent
-    ).toBe('CmdV paste images');
+    container?.querySelector<HTMLButtonElement>('.chat-shortcuts button')?.click();
+    flushSolid();
+    expect(container?.querySelector('.chat-shortcut-list')?.textContent).toContain('CmdV');
   });
 
-  it('remembers dismissed starter hints without focusing the composer', () => {
+  it('remembers dismissed suggestions without focusing the composer and lets users restore them', () => {
     const previousDismissal = readStored<unknown>(STORAGE_KEYS.starterHintsDismissed);
     try {
       writeStored(STORAGE_KEYS.starterHintsDismissed, null);
       mountList();
-      const hints = container?.querySelector<HTMLElement>('.chat-empty-hints');
       const previousFocusKey = composerFocusKey();
-      expect(hints?.hidden).toBe(false);
+      expect(container?.querySelector('.chat-starters')).not.toBeNull();
 
-      container?.querySelector<HTMLButtonElement>('.chat-empty-hints-dismiss')?.click();
+      container?.querySelector<HTMLButtonElement>('.chat-starter-hide')?.click();
       flushSolid();
 
-      expect(hints?.hidden).toBe(true);
+      expect(container?.querySelector('.chat-starters')).toBeNull();
       expect(readStored<unknown>(STORAGE_KEYS.starterHintsDismissed)).toBe(true);
       expect(composerFocusKey()).toBe(previousFocusKey);
 
       cleanup!();
       flushSolid();
       mountList();
-      expect(container?.querySelector<HTMLElement>('.chat-empty-hints')?.hidden).toBe(true);
+      expect(container?.querySelector('.chat-starters')).toBeNull();
+      container?.querySelector<HTMLButtonElement>('.chat-starter-show')?.click();
+      flushSolid();
+      expect(container?.querySelector('.chat-starters')).not.toBeNull();
+      expect(readStored<unknown>(STORAGE_KEYS.starterHintsDismissed)).toBe(false);
     } finally {
       writeStored(STORAGE_KEYS.starterHintsDismissed, previousDismissal);
     }
   });
 
-  it('omits the logo image when no logo URI is available but keeps the hints', () => {
+  it('offers suggestions without a logo URI', () => {
     setState(storePath('emptyStateLogoUri', ''));
     flushSolid();
     setState(
@@ -3930,7 +3920,7 @@ describe('MessageList empty state', () => {
 
     expect(container?.querySelector('.chat-empty-state')).toBeInstanceOf(HTMLDivElement);
     expect(container?.querySelector('.chat-empty-logo')).toBeNull();
-    expect(container?.querySelectorAll('.chat-empty-hint')).toHaveLength(6);
+    expect(container?.querySelectorAll('.chat-starter-prompt')).toHaveLength(3);
   });
 
   it('does not show the starter logo while switching to an existing chat with no loaded messages yet', () => {

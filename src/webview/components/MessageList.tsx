@@ -110,9 +110,8 @@ import { loadOlderSessionHistoryPage, loadOlderSessionPrompts } from '../hooks/u
 import { getPendingMeasuredEntranceHeight } from '../lib/measured-entrance';
 import { modelSupportsReasoning } from '../lib/model-capabilities';
 import { createRecordSnapshots } from '../lib/record-snapshots';
-import { navArrowDownIcon, xmarkIcon } from '../lib/ui-icons';
+import { navArrowDownIcon } from '../lib/ui-icons';
 import { findStuckBackgroundReason } from '../lib/background-session-status';
-import { STORAGE_KEYS, readStored, writeStored } from '../lib/state-storage';
 import { formatLabelWithProvider, formatModelName, formatVariantLabel } from '../lib/format';
 import {
   collapseLeadingDuplicateFileEvents,
@@ -146,7 +145,7 @@ import {
 } from './message-list/MessageListChrome';
 import { Tooltip } from './Tooltip';
 import { UiIcon } from './UiIcon';
-import { StarterLogo } from './message-list/StarterLogo';
+import { EmptyChat } from './message-list/EmptyChat';
 import { SessionSearch } from './message-list/SessionSearch';
 import {
   getSubagentSessionIds,
@@ -481,10 +480,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     : /Linux/.test(navigator.userAgent)
       ? 'pointer'
       : undefined;
-  const pasteModifier = isMac ? 'Cmd' : 'Ctrl';
-  const [hintsDismissed, setHintsDismissed] = createSignal(
-    readStored<unknown>(STORAGE_KEYS.starterHintsDismissed) === true
-  );
   type HistoryLoadingOwner = { windowVersion: number };
   type PendingOlderHistoryAnchor = {
     anchor: VisibleScrollAnchor | null;
@@ -1235,7 +1230,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
     return null;
   });
-  const shouldShowStarterLogo = createMemo(() => {
+  const shouldShowEmptyChat = createMemo(() => {
     if (state.messagesLoading) return false;
     const sessionId = state.activeSessionId;
     if (messages().length > 0) return false;
@@ -12938,8 +12933,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
             : undefined
         }
         data-first-loaded-message-id={messages()[0]?.info.id}
-        onClick={() => {
-          if (!state.messagesLoading && shouldShowStarterLogo()) requestComposerFocus();
+        onClick={(event) => {
+          if (!shouldShowEmptyChat() || state.messagesLoading) return;
+          if (event.target instanceof Element && event.target.closest('button, .chat-shortcuts'))
+            return;
+          requestComposerFocus();
         }}
         onScroll={onScroll}
       >
@@ -13003,49 +13001,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           <Show
             when={!state.pendingSessionSelectionId && messages().length > 0}
             fallback={
-              <Show when={!state.messagesLoading && shouldShowStarterLogo()}>
-                <div class="chat-empty-state">
-                  <Show when={state.emptyStateLogoUri}>
-                    <StarterLogo />
-                  </Show>
-                  <div class="chat-empty-hints" hidden={hintsDismissed()}>
-                    <button
-                      type="button"
-                      class="chat-empty-hints-dismiss"
-                      aria-label="Hide hints"
-                      title="Hide hints"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setHintsDismissed(true);
-                        writeStored(STORAGE_KEYS.starterHintsDismissed, true);
-                      }}
-                    >
-                      <UiIcon source={xmarkIcon} width={12} height={12} />
-                    </button>
-                    <div class="chat-empty-hint-grid">
-                      <span class="chat-empty-hint">
-                        <kbd>@</kbd> add files / agents
-                      </span>
-                      <span class="chat-empty-hint">
-                        <kbd>/</kbd> run commands
-                      </span>
-                      <span class="chat-empty-hint">
-                        <kbd>$</kbd> select skills
-                      </span>
-                      <span class="chat-empty-hint">
-                        <kbd>&amp;</kbd> link sessions
-                      </span>
-                      <span class="chat-empty-hint">
-                        <kbd>Shift</kbd>
-                        <kbd>Enter</kbd> new line
-                      </span>
-                      <span class="chat-empty-hint">
-                        <kbd>{pasteModifier}</kbd>
-                        <kbd>V</kbd> paste images
-                      </span>
-                    </div>
-                  </div>
-                </div>
+              <Show when={!state.messagesLoading && shouldShowEmptyChat()}>
+                <EmptyChat />
               </Show>
             }
           >

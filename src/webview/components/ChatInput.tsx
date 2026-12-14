@@ -259,6 +259,7 @@ import { isSessionResumeMessage } from '../../shared/session-pauses';
 import { setError } from '../lib/app-state';
 import {
   detachDiscardableActiveBlankSession,
+  getComposerWorkspacePath,
   getDiscardableActiveBlankSessionId,
   getNewChatDraftGeneration,
 } from '../lib/new-chat-draft';
@@ -1010,19 +1011,7 @@ export function ChatInput(
       (!state.messagesLoading &&
         !getMessageLookup().bySessionId.get(composerSessionId() ?? '')?.length)
   );
-  const selectedWorkspacePath = createMemo(() => {
-    const session = state.sessions.find((item) => item.id === state.activeSessionId);
-    if (
-      props.newSession ||
-      !session ||
-      (getDiscardableActiveBlankSessionId() && manualWorkspaceSelection())
-    ) {
-      return manualWorkspaceSelection()
-        ? (pendingWorkspacePath() ?? state.editorContext.workspacePath)
-        : null;
-    }
-    return session?.workspaceScope === 'workspace' ? null : (session?.directory ?? null);
-  });
+  const selectedWorkspacePath = createMemo(() => getComposerWorkspacePath(props.newSession));
 
   let previousDraftNonempty = untrack(
     () =>

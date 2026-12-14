@@ -17,7 +17,7 @@ const BUSY_TARGET: StreamingPartTarget = {
 };
 
 for (const source of ['chat', 'sessions']) {
-  test(`new chat logo is ready on the first frame from ${source} even when image requests stall`, async ({
+  test(`quiet chat logo is ready on the first frame from ${source} even when image requests stall`, async ({
     page,
   }) => {
     let releaseImage: (() => void) | undefined;
@@ -36,6 +36,7 @@ for (const source of ['chat', 'sessions']) {
       await expect(
         page.getByText('Still working through the requested refactor steps.', { exact: true })
       ).toBeVisible();
+      await page.evaluate(() => localStorage.setItem('varro.starterHintsDismissed', 'true'));
       if (source === 'sessions') await page.getByLabel('Back to sessions').first().click();
 
       const newChat = page.getByRole('button', { name: 'New chat', exact: true }).first();

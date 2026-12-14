@@ -1,0 +1,173 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import * as vscode from 'vscode';
+import type { StarterContext } from '../shared/protocol';
+import { isSameWorkspacePath } from '../shared/workspace-path';
+
+interface Repository {
+  rootUri: vscode.Uri;
+  state: {
+    HEAD?: { name?: string; upstream?: { remote: string } };
+    remotes: { name: string }[];
+    indexChanges: unknown[];
+    workingTreeChanges: unknown[];
+    mergeChanges: unknown[];
+    onDidChange: vscode.Event<void>;
+  };
+}
+
+interface GitExtension {
+  getAPI(version: 1): {
+    git: { path: string };
+    getRepository(uri: vscode.Uri): Repository | null;
+    onDidOpenRepository: vscode.Event<Repository>;
+    onDidCloseRepository: vscode.Event<Repository>;
+  };
+}
+
+// The tracking branch is often the feature branch itself. Only the local
+// remote HEAD tells us the remote's default without making a network request.
+async function readDefaultBranch(
+  git: string,
+  root: string,
+  remote: string
+): Promise<string | null> {
+  const prefix = `refs/remotes/${remote}/`;
+  try {
+    const { stdout } = await promisify(execFile)(
+      git,
+      ['-C', root, 'symbolic-ref', '--quiet', `${prefix}HEAD`],
+      {
+        timeout: 2000,
+        windowsHide: true,
+        maxBuffer: 4096,
+        env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
+      }
+    );
+    return stdout.startsWith(prefix) ? stdout.slice(prefix.length).trim() || null : null;
+  } catch {
+    // Local-only repositories and some clones have no remote HEAD.
+    return null;
+  }
+}
+
+const METADATA =
+  /^(?:\.git|\.vscode|\.idea|\.DS_Store|Thumbs\.db|\.gitignore|\.gitattributes|\.editorconfig|readme(?:\..*)?|licen[cs]e(?:\..*)?)$/i;
+
+export function watchStarterContext(
+  path: string,
+  post: (context: StarterContext) => void
+): vscode.Disposable | undefined {
+  // Never inspect a path supplied by the renderer or the internal scratch directory.
+  const folder = vscode.workspace.workspaceFolders?.find((item) =>
+    isSameWorkspacePath(item.uri.fsPath, path)
+  );
+  if (!folder) return;
+  const { uri } = folder;
+  const context: StarterContext = {
+    path,
+    empty: false,
+    branch: null,
+    defaultBranch: null,
+    changed: false,
+  };
+  let disposed = false;
+  let last = '';
+  function publish() {
+    const key = JSON.stringify(context);
+    if (disposed || last === key) return;
+    last = key;
+    post({ ...context });
+  }
+
+  let scan = 0;
+  async function refreshFolder() {
+    const version = ++scan;
+    try {
+      const entries = await vscode.workspace.fs.readDirectory(uri);
+      if (disposed || version !== scan) return;
+      context.empty = entries.every(([name]) => METADATA.test(name));
+    } catch {
+      // An unreadable folder is not evidence that the project is empty.
+      if (version !== scan) return;
+      context.empty = false;
+    }
+    publish();
+  }
+  const watcher = vscode.workspace.createFileSystemWatcher(
+    new vscode.RelativePattern(folder, '*'),
+    false,
+    true,
+    false
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function scheduleScan() {
+    clearTimeout(timer);
+    timer = setTimeout(() => void refreshFolder(), 150);
+  }
+  watcher.onDidCreate(scheduleScan);
+  watcher.onDidDelete(scheduleScan);
+  void refreshFolder();
+
+  const subscriptions: vscode.Disposable[] = [watcher];
+  let repositoryListener: vscode.Disposable | undefined;
+  async function watchGit() {
+    if (!vscode.workspace.isTrusted) return;
+    const extension = vscode.extensions.getExtension<GitExtension>('vscode.git');
+    if (!extension) return;
+    const api = (await extension.activate()).getAPI(1);
+    if (disposed) return;
+    let repository: Repository | null | undefined;
+    let lookup = 0;
+    let previousRemote: string | undefined;
+    function refreshGit() {
+      const state = repository?.state;
+      const branch = state?.HEAD?.name ?? null;
+      const remotes = state?.remotes.map((item) => item.name) ?? [];
+      const remote = remotes.includes('origin')
+        ? 'origin'
+        : (state?.HEAD?.upstream?.remote ?? remotes[0]);
+      context.changed = !!(
+        state?.indexChanges.length ||
+        state?.workingTreeChanges.length ||
+        state?.mergeChanges.length
+      );
+      if (branch !== context.branch || remote !== previousRemote) {
+        const version = ++lookup;
+        context.branch = branch;
+        previousRemote = remote;
+        context.defaultBranch = null;
+        if (repository && branch && remote) {
+          void readDefaultBranch(api.git.path, repository.rootUri.fsPath, remote).then((name) => {
+            if (disposed || version !== lookup) return;
+            context.defaultBranch = name;
+            publish();
+          });
+        }
+      }
+      publish();
+    }
+    function bindRepository() {
+      const next = api.getRepository(uri);
+      if (next === repository) return;
+      repositoryListener?.dispose();
+      repository = next;
+      previousRemote = undefined;
+      repositoryListener = next?.state.onDidChange(refreshGit);
+      refreshGit();
+    }
+    subscriptions.push(
+      api.onDidOpenRepository(bindRepository),
+      api.onDidCloseRepository(bindRepository)
+    );
+    bindRepository();
+  }
+  // Git is optional, including in virtual workspaces and when disabled by the user.
+  void watchGit().catch(() => {});
+  return new vscode.Disposable(() => {
+    disposed = true;
+    clearTimeout(timer);
+    repositoryListener?.dispose();
+    for (const subscription of subscriptions) subscription.dispose();
+  });
+}

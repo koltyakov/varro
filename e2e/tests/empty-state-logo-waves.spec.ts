@@ -1,5 +1,10 @@
 import { expect, test } from '@playwright/test';
-import type { Locator } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
+
+async function openQuietChat(page: Page) {
+  await page.goto('/e2e/harness/index.html?scenario=blank');
+  await page.getByRole('button', { name: 'Hide suggestions' }).click();
+}
 
 async function wavePixels(canvas: Locator) {
   return canvas.evaluate((element: HTMLCanvasElement) => {
@@ -54,7 +59,7 @@ test('logo hover draws moving square waves masked to its graphics, with theme-sp
   page,
 }) => {
   await page.setViewportSize({ width: 515, height: 800 });
-  await page.goto('/e2e/harness/index.html?scenario=blank');
+  await openQuietChat(page);
   const logo = page.locator('.chat-empty-logo');
   const canvas = page.locator('.chat-empty-logo-waves');
   await expect(logo).toBeVisible();
@@ -124,7 +129,7 @@ test('logo hover draws moving square waves masked to its graphics, with theme-sp
 test('logo waves stop for a still cursor, resume on movement, and do no per-frame DOM writes', async ({
   page,
 }) => {
-  await page.goto('/e2e/harness/index.html?scenario=blank');
+  await openQuietChat(page);
   const canvas = page.locator('.chat-empty-logo-waves');
   await expect(page.locator('.chat-empty-logo')).toBeVisible();
   const sampler = await canvas.evaluateHandle((element: HTMLCanvasElement) => {
@@ -225,7 +230,7 @@ test('entry waves reach every visible logo tile without further cursor movement'
   page,
 }) => {
   await page.setViewportSize({ width: 515, height: 800 });
-  await page.goto('/e2e/harness/index.html?scenario=blank');
+  await openQuietChat(page);
   const logo = page.locator('.chat-empty-logo');
   const canvas = page.locator('.chat-empty-logo-waves');
   await expect(logo).toBeVisible();
@@ -294,7 +299,7 @@ test('the logo entry sweep reaches all tiles during continued slow mouse movemen
   page,
 }) => {
   await page.setViewportSize({ width: 515, height: 800 });
-  await page.goto('/e2e/harness/index.html?scenario=blank');
+  await openQuietChat(page);
   const logo = page.locator('.chat-empty-logo');
   const canvas = page.locator('.chat-empty-logo-waves');
   await expect(logo).toBeVisible();
@@ -341,7 +346,7 @@ test('the logo entry sweep reaches all tiles during continued slow mouse movemen
 test('faster cursor movement makes stronger waves without changing the logo geometry', async ({
   page,
 }) => {
-  await page.goto('/e2e/harness/index.html?scenario=blank');
+  await openQuietChat(page);
   const logo = page.locator('.chat-empty-logo');
   const canvas = page.locator('.chat-empty-logo-waves');
   await expect(logo).toBeVisible();
@@ -385,7 +390,7 @@ test('faster cursor movement makes stronger waves without changing the logo geom
 
 test('logo waves respect reduced motion, including changes during hover', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.goto('/e2e/harness/index.html?scenario=blank');
+  await openQuietChat(page);
   const logo = page.locator('.chat-empty-logo');
   const canvas = page.locator('.chat-empty-logo-waves');
   await logo.hover();

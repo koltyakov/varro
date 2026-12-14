@@ -25,6 +25,15 @@ export interface WorkspaceFolderContext {
   path: string;
 }
 
+/** Local UI hints only. Kept out of editor attachments and model requests. */
+export interface StarterContext {
+  path: string;
+  empty: boolean;
+  branch: string | null;
+  defaultBranch: string | null;
+  changed: boolean;
+}
+
 export interface EditorTextContext {
   kind: 'selection' | 'dirty-buffer';
   path: string | null;
@@ -1186,6 +1195,7 @@ export type ExtensionMessage =
   | { type: 'provider-limit/updated'; payload: ProviderLimitUpdate }
   | { type: 'providers/status'; payload: { pending: boolean } }
   | { type: 'context/update'; payload: EditorContext }
+  | { type: 'starters/update'; payload: StarterContext }
   | {
       type: 'workspace/select-failed';
       payload: { requestId: number; path: string; error: string };
@@ -1337,6 +1347,7 @@ export type WebviewMessage =
     }
   | { type: 'context/request' }
   | { type: 'workspace/select'; payload: { path: string; requestId: number } }
+  | { type: 'starters/watch'; payload: { path: string | null } }
   | {
       type: 'commands/state';
       payload: {

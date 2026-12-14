@@ -40,6 +40,7 @@ export const VALID_WEBVIEW_MESSAGES = {
   },
   ready: { type: 'ready' },
   'context/request': { type: 'context/request' },
+  'starters/watch': { type: 'starters/watch', payload: { path: '/workspace' } },
   'providers/refresh': { type: 'providers/refresh' },
   'providers/auth-changed': { type: 'providers/auth-changed' },
   'terminal-selection/clear': { type: 'terminal-selection/clear' },

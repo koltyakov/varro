@@ -206,6 +206,16 @@ VS Code WSL follows the same rule. Check the lower-left remote indicator before 
 
 These remote workspace environments support the recommended Varro-managed setup. Keep OpenCode alongside the extension host with `varro.server.autoStart` enabled. Connecting to a separately managed server uses [attach-only mode with reduced functionality](docker-server.md#feature-availability-in-attach-only-mode).
 
+## Starting a chat
+
+Choose a suggestion to put an editable draft in the composer. Nothing is sent until you send it. **Undo** clears the suggestion until you edit it. Clear the composer to see suggestions again.
+
+Suggestions follow the selected workspace folder. A new folder gets setup ideas, while a window without a folder gets general coding prompts. Select the whole workspace to explore how its folders fit together. With live document context enabled, selected lines take priority over the open file.
+
+Varro uses local templates, top-level folder names and Git metadata. It reads no source files and makes no model request to generate suggestions. When Git identifies the default branch from the local remote HEAD, Varro can suggest reviewing a feature branch against it or catching up on recent commits on the default branch.
+
+**Hide suggestions** remembers your preference. Select **Suggestions** to bring them back. **Shortcuts** lists composer shortcuts in either view.
+
 ## What Varro Sends As Context
 
 Varro can include more than the text in the composer.

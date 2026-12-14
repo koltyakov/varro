@@ -432,6 +432,7 @@ const DISPATCH_EXPECTATIONS = {
   'chat/new-editor': [{ callback: 'openNewEditor', args: [] }],
   'chat/new-window': [{ callback: 'openNewWindow', args: [] }],
   'window-chat-theme/set-reversed': [], // Consumed by the owning WebviewSession.
+  'starters/watch': [], // Bound to the owning WebviewSession's document.
   'workspace/select': [
     { callback: 'selectWorkspace', args: [{ path: '/workspace', requestId: 7 }] },
   ],

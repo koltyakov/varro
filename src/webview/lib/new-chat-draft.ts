@@ -9,6 +9,7 @@ import {
   getSelectedAgentForSession,
   readLatestDraftText,
   isSessionAwaitingInput,
+  manualWorkspaceSelection,
   persistActiveSessionId,
   requestComposerFocus,
   restoreSelectedModelForComposer,
@@ -54,6 +55,21 @@ export function getDiscardableActiveBlankSessionId(): string | false {
   if (isSessionAwaitingInput(sessionId)) return false;
   const statusType = state.sessionStatus[sessionId]?.type;
   return statusType !== 'busy' && statusType !== 'retry' ? sessionId : false;
+}
+
+/** A null selection means the whole workspace in a multi-root window. */
+export function getComposerWorkspacePath(newSession = false): string | null {
+  const session = state.sessions.find((item) => item.id === state.activeSessionId);
+  if (
+    newSession ||
+    !session ||
+    (getDiscardableActiveBlankSessionId() && manualWorkspaceSelection())
+  ) {
+    return manualWorkspaceSelection()
+      ? (state.pendingWorkspaceSelectionPath ?? state.editorContext.workspacePath)
+      : null;
+  }
+  return session.workspaceScope === 'workspace' ? null : (session.directory ?? null);
 }
 
 export function detachDiscardableActiveBlankSession(): string | false {

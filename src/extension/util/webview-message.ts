@@ -130,6 +130,7 @@ export const WEBVIEW_MESSAGE_TYPES = {
   'dictation/request': true,
   'context/request': true,
   'workspace/select': true,
+  'starters/watch': true,
   'commands/state': true,
   'session/seen': true,
   'session/open-transferred': true,
@@ -661,6 +662,12 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
       return { type, payload: parsedPayload };
     }
 
+    case 'starters/watch': {
+      const requested = asRecord(message?.payload)?.path;
+      if (requested === null) return { type, payload: { path: null } };
+      const path = getBoundedString(requested, MAX_PATH_LENGTH);
+      return path ? { type, payload: { path } } : null;
+    }
     case 'workspace/select': {
       const payload = asRecord(message?.payload);
       const path = getBoundedString(payload?.path, MAX_PATH_LENGTH);

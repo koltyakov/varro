@@ -16,6 +16,7 @@ import type { SessionTrashManager } from './session-trash-manager';
 import type { PinnedSessionManager } from './pinned-session-manager';
 import { logger } from './logger';
 import { readWindowChatTheme } from './window-chat-theme';
+import { watchStarterContext } from './starter-context';
 import { parseWebviewMessage } from './util/webview-message';
 import { renderEditorWebviewPlaceholderHtml, renderWebviewLoadingHtml } from './webview-html';
 import type {
@@ -102,6 +103,7 @@ export class WebviewSession {
   private themeDisposable?: vscode.Disposable;
   private messageDisposable?: vscode.Disposable;
   private webviewDisposables: vscode.Disposable[] = [];
+  private starterWatch?: vscode.Disposable;
 
   constructor(
     private readonly bridge: SidebarProviderBridge,
@@ -800,6 +802,16 @@ export class WebviewSession {
         return;
       }
       let requestGeneration = generation;
+      if (message.type === 'starters/watch') {
+        this.starterWatch?.dispose();
+        const path = message.payload.path;
+        this.starterWatch = path
+          ? watchStarterContext(path, (payload) =>
+              this.bridge.post({ type: 'starters/update', payload })
+            )
+          : undefined;
+        return;
+      }
       if (message.type === 'window-chat-theme/set-reversed') {
         if (!this.windowChat) return;
         this.windowChatThemeReversed = message.payload.reversed;
@@ -847,6 +859,8 @@ export class WebviewSession {
   }
 
   private disposeMessageListener() {
+    this.starterWatch?.dispose();
+    this.starterWatch = undefined;
     this.messageDisposable?.dispose();
     this.messageDisposable = undefined;
   }
