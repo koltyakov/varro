@@ -1,11 +1,11 @@
-import { createSignal, onSettled } from 'solid-js';
+import { createEffect, createSignal } from 'solid-js';
 import chatLogoUri from '../../../../assets/icon.png?inline';
 import { toCssUrl } from '../UiIcon';
 import { TileWaves } from './TileWaves';
 
 const WAVE_SIZE = 64;
 
-export function StarterLogo(props: { contained?: boolean } = {}) {
+export function StarterLogo(props: { contained?: boolean; sweepKey?: number } = {}) {
   // oxlint-disable-next-line no-unassigned-vars
   let logoRef: HTMLImageElement | undefined;
   // oxlint-disable-next-line no-unassigned-vars
@@ -13,29 +13,33 @@ export function StarterLogo(props: { contained?: boolean } = {}) {
   let waves: TileWaves | undefined;
   const [position, setPosition] = createSignal<{ top: string; left: string }>();
 
-  onSettled(() => {
-    if (!canvasRef) return;
-    waves = new TileWaves(canvasRef);
-    const area = !props.contained && logoRef?.closest<HTMLElement>('.interactive-list-shell');
-    if (!area) return () => waves?.dispose();
+  createEffect(
+    () => props.sweepKey,
+    (sweepKey) => {
+      if (!canvasRef) return;
+      waves = new TileWaves(canvasRef);
+      const area = !props.contained && logoRef?.closest<HTMLElement>('.interactive-list-shell');
+      if (!area) return () => waves?.dispose();
 
-    const updatePosition = () => {
-      waves?.stop();
-      const box = area.getBoundingClientRect();
-      setPosition({
-        top: `${box.top + box.height / 2}px`,
-        left: `${box.left + box.width / 2}px`,
-      });
-    };
+      const updatePosition = () => {
+        waves?.stop();
+        const box = area.getBoundingClientRect();
+        setPosition({
+          top: `${box.top + box.height / 2}px`,
+          left: `${box.left + box.width / 2}px`,
+        });
+      };
 
-    // Capture the initial message area, not its later composer-driven resizing.
-    updatePosition();
-    window.addEventListener('resize', updatePosition);
-    return () => {
-      waves?.dispose();
-      window.removeEventListener('resize', updatePosition);
-    };
-  });
+      // Capture the initial message area, not its later composer-driven resizing.
+      updatePosition();
+      if (sweepKey !== undefined) waves.sweep();
+      window.addEventListener('resize', updatePosition);
+      return () => {
+        waves?.dispose();
+        window.removeEventListener('resize', updatePosition);
+      };
+    }
+  );
 
   return (
     <span

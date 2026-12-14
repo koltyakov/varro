@@ -1,4 +1,5 @@
 import { storePath } from '@solidjs/signals';
+import { createSignal } from 'solid-js';
 import type { SessionSetupGuide } from '../../shared/session-setup';
 import { getDefaultPrimaryAgentName } from '../hooks/routing-state';
 import {
@@ -28,6 +29,9 @@ import { resetMessageEditState } from './message-edit-state';
 import { resetToolCallExpansionState } from './tool-call-expansion-state';
 
 let newChatDraftGeneration = 0;
+// New Chat can reuse the already mounted blank draft.
+const [newChatOpened, setNewChatOpened] = createSignal(0);
+export { newChatOpened };
 let newChatDraftSetup: { guide: SessionSetupGuide; generation: number } | null = null;
 
 export function getNewChatDraftGeneration() {
@@ -112,6 +116,7 @@ export function restoreComposerSelectionForView(
 export function startNewChatDraft() {
   newChatDraftGeneration += 1;
   const draftGeneration = newChatDraftGeneration;
+  setNewChatOpened(draftGeneration);
   const blankSessionId = getDiscardableActiveBlankSessionId();
   const deferTranscriptClear = !blankSessionId && state.messages.length > 0;
   const craftedText = readLatestDraftText();

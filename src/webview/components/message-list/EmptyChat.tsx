@@ -4,7 +4,7 @@ import type { StarterContext } from '../../../shared/protocol';
 import flight from '../../assets/empty-chat-flight.svg';
 import { ariaBoolean } from '../../lib/aria';
 import { onMessage, postMessage } from '../../lib/bridge';
-import { getComposerWorkspacePath } from '../../lib/new-chat-draft';
+import { getComposerWorkspacePath, newChatOpened } from '../../lib/new-chat-draft';
 import {
   draftSessionId,
   getCurrentDocumentEnabled,
@@ -263,12 +263,14 @@ export function EmptyChat() {
   onCleanup(onBeforeDraftSwitch(() => setInserted(undefined)));
   let root: HTMLDivElement | undefined;
   let focusFirst = false;
+  let hiddenAt: number | undefined;
   function focusRestoredSuggestions() {
     if (!focusFirst) return;
     focusFirst = false;
     root?.querySelector<HTMLButtonElement>('.chat-starter-prompt')?.focus();
   }
   function toggleQuiet(value: boolean) {
+    if (value) hiddenAt = newChatOpened();
     focusFirst = !value;
     setQuiet(value);
     writeStored(STORAGE_KEYS.starterHintsDismissed, value);
@@ -300,7 +302,9 @@ export function EmptyChat() {
           when={!quiet() && !typing()}
           fallback={
             <Show when={state.emptyStateLogoUri}>
-              <StarterLogo />
+              <StarterLogo
+                sweepKey={quiet() && newChatOpened() !== hiddenAt ? newChatOpened() : undefined}
+              />
             </Show>
           }
         >

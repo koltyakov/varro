@@ -79,6 +79,18 @@ export class TileWaves {
     document.addEventListener('visibilitychange', this.onVisibilityChange);
   }
 
+  sweep() {
+    if (this.motionQuery?.matches || document.hidden) return;
+    this.redraw();
+    if (!this.context) return;
+    // Start near a random edge without moving the actual hover cursor.
+    const angle = Math.random() * 2 * Math.PI;
+    this.emit(performance.now(), { dx: 0, dy: 0, speed: 0.1 }, true, {
+      x: this.canvas.width * (0.5 + 0.45 * Math.cos(angle)),
+      y: this.canvas.height * (0.5 + 0.45 * Math.sin(angle)),
+    });
+  }
+
   enter(clientX: number, clientY: number) {
     if (this.motionQuery?.matches || document.hidden) return;
     this.context ??= this.canvas.getContext('2d');
@@ -189,7 +201,7 @@ export class TileWaves {
     if (this.frameId === undefined) this.frameId = requestAnimationFrame(this.draw);
   }
 
-  private emit(now: number, motion: PointerMotion, fullSweep = false) {
+  private emit(now: number, motion: PointerMotion, fullSweep = false, origin = this.cursor) {
     const profile = getTileWaveProfile(motion.speed, fullSweep);
     if (
       this.waves.length >= MAX_WAVES ||
@@ -202,8 +214,8 @@ export class TileWaves {
     const directionX = length > 0 ? motion.dx / length : 1;
     const directionY = length > 0 ? motion.dy / length : 0;
     const distances = this.tiles.map((tile) => {
-      const dx = tile.x - this.cursor.x;
-      const dy = tile.y - this.cursor.y;
+      const dx = tile.x - origin.x;
+      const dy = tile.y - origin.y;
       const along = dx * directionX + dy * directionY;
       const across = dy * directionX - dx * directionY;
       return Math.hypot(along / (fullSweep ? 1 : 1 + motion.speed * 0.6), across);

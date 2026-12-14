@@ -55,6 +55,27 @@ async function sampleFrames(canvas: Locator) {
   );
 }
 
+test('opening a quiet chat plays one sweep, including when reusing a blank draft', async ({
+  page,
+}) => {
+  await openQuietChat(page);
+  const canvas = page.locator('.chat-empty-logo-waves');
+  const newChat = page.getByRole('button', { name: 'New chat', exact: true }).first();
+  await page.reload();
+  await expect.poll(async () => (await wavePixels(canvas)).coloredPixels).toBeGreaterThan(0);
+  await expect.poll(async () => (await wavePixels(canvas)).coloredPixels).toBe(0);
+  await newChat.click();
+  await expect.poll(async () => (await wavePixels(canvas)).coloredPixels).toBeGreaterThan(0);
+  await expect.poll(async () => (await wavePixels(canvas)).coloredPixels).toBe(0);
+  await page.getByRole('textbox', { name: 'Message composer' }).fill('A draft');
+  await sampleFrames(canvas);
+  expect((await wavePixels(canvas)).coloredPixels).toBe(0);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await newChat.click();
+  await sampleFrames(canvas);
+  expect((await wavePixels(canvas)).coloredPixels).toBe(0);
+});
+
 test('logo hover draws moving square waves masked to its graphics, with theme-specific colors', async ({
   page,
 }) => {
