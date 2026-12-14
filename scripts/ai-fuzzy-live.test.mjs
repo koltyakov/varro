@@ -2060,6 +2060,141 @@ test('uses painted rows instead of raw scroll coordinates for delayed reversal c
   );
 });
 
+test('AI-08 End distinguishes compensated collapse from a visible reversal', () => {
+  // Seed 71bc96ef, step 21. The live receipt had only row positions.
+  const state = (scrollTop, range, top, paragraphs) => ({
+    focusOwner: 'transcript',
+    transcript: {
+      scrollTop,
+      scrollHeight: range + 631,
+      clientHeight: 631,
+      visibleRows: [{ messageId: 'answer', top, paragraphs }],
+    },
+  });
+  const check = (before, after, settledAfter) =>
+    verifyActionEffect({ action: 'key on transcript', key: 'End' }, before, after, {
+      dispatched: true,
+      settledAfter,
+    });
+  const reversal = { verified: false, reason: 'transcript movement reversed after the input' };
+  assert.deepEqual(
+    check(state(32806, 32841, -200), state(32841, 32841, -235), state(32796, 32820, -190)),
+    reversal
+  );
+
+  // The retained replay measured these paragraph tops before and after the tray closed.
+  const markers = (delta, lastDelta = delta) => [
+    { key: 'first', top: 111.125 + delta },
+    { key: 'last', top: 410.8125 + lastDelta },
+  ];
+  const before = state(33681, 33725, -217, markers(44));
+  const after = state(33725, 33725, -261, markers(0));
+  const settled = (paragraphs) => state(33680, 33704, -216, paragraphs);
+  assert.deepEqual(check(before, after, settled(markers(0))), { verified: true });
+  assert.deepEqual(check(before, after, settled(markers(2))), { verified: true });
+  assert.deepEqual(check(before, after, settled(markers(0, 2.01))), reversal);
+  assert.deepEqual(check(before, after, settled(markers(43))), reversal);
+  assert.deepEqual(check(before, after, settled([{ key: 'other', top: 111.125 }])), reversal);
+  assert.deepEqual(check(before, after, state(33725, 33725, -261, markers(43))), reversal);
+  assert.deepEqual(check(before, state(33725, 33725, -261, markers(44)), after), {
+    verified: false,
+    reason: 'transcript focus and movement were not both verified',
+  });
+});
+
+function captureDirectionSample(document) {
+  const controller = Object.create(CdpController.prototype);
+  controller.evaluate = async (expression) =>
+    vm.runInNewContext(expression, {
+      document,
+      innerWidth: 430,
+      innerHeight: 600,
+      getComputedStyle: () => ({ opacity: 1, overflowX: 'visible', overflowY: 'visible' }),
+    });
+  return controller.captureActionState(null, true);
+}
+
+test('direction samples retain only unique, hit-tested prose in the same message', async () => {
+  const dom = new JSDOM(`<div class="interactive-list"><div data-msg-id="a">
+    <div class="rendered-markdown"><p>Repeated</p><p>Repeated</p><p>Covered</p>
+    <ul><li><p><strong>Visible</strong></p></li></ul></div></div></div>`);
+  try {
+    const { document } = dom.window;
+    const text = document.querySelector('strong');
+    const repeated = document.querySelector('p');
+    dom.window.Element.prototype.getBoundingClientRect = function () {
+      const top = this === text.parentElement ? 105.25 : this === repeated ? 40 : 20;
+      return { left: 0, right: 400, top, bottom: top + 200, height: 200 };
+    };
+    document.elementFromPoint = (_, y) => (y === 140 ? repeated : text);
+    const state = await captureDirectionSample(document);
+    const [row] = state.transcript.visibleRows;
+    assert.equal(row.paragraphs.length, 1);
+    assert.equal(row.paragraphs[0].key, 'P:Visible');
+    assert.equal(row.paragraphs[0].top, 85.25);
+  } finally {
+    dom.window.close();
+  }
+});
+
+for (const kind of ['repeated', 'changing']) {
+  test(`AI-08 End falls back to row movement for ${kind} paragraph prefixes`, async (t) => {
+    const dom = new JSDOM(`<div class="interactive-list" tabindex="0"><div data-msg-id="answer">
+      <div class="rendered-markdown"><p></p><p></p></div></div></div>`);
+    t.after(() => dom.window.close());
+    const { document } = dom.window;
+    const list = document.querySelector('.interactive-list');
+    const row = document.querySelector('[data-msg-id]');
+    const blocks = [...row.querySelectorAll('p')];
+    const box = (top, height) => ({ left: 0, right: 430, top, bottom: top + height, height });
+    list.focus();
+    list.getBoundingClientRect = () => box(0, 600);
+    Object.defineProperties(list, {
+      clientHeight: { value: 600 },
+      scrollHeight: { get: () => 1000 + row.getBoundingClientRect().height },
+    });
+    document.elementFromPoint = (_, y) =>
+      blocks.find((block) => {
+        const rect = block.getBoundingClientRect();
+        return y >= rect.top && y < rect.bottom;
+      });
+
+    const sample = (rowTop, textTop, height, phase) => {
+      row.getBoundingClientRect = () => box(rowTop, height);
+      list.scrollTop = 1000 - rowTop;
+      blocks.forEach((block, index) => {
+        // Distinct endings collide at 64 characters, or both unique prefixes change.
+        block.textContent = kind === 'repeated' ? 'a'.repeat(64) + index : `${phase} line ${index}`;
+        block.getBoundingClientRect = () => box(textTop + index * 100, 30);
+      });
+      return captureDirectionSample(document);
+    };
+    const before = await sample(-205, 145, 850, 'draft');
+    const after = await sample(-250, 100, 850, 'draft');
+    const collapse = await sample(-205, 100, 805, 'final');
+    const reversal = await sample(-207, 143, 807, 'final');
+    const textOnly = await sample(-250, 143, 850, 'final');
+    const keys = (state) => state.transcript.visibleRows[0].paragraphs.map((p) => p.key);
+    assert.equal(keys(after).length, kind === 'repeated' ? 0 : 2);
+    assert.equal(keys(collapse).length, keys(after).length);
+    assert.ok(keys(after).every((key) => !keys(collapse).includes(key)));
+
+    const check = (settledAfter) => {
+      const { scrollHeight, clientHeight, scrollTop } = settledAfter.transcript;
+      assert.ok(Math.abs(scrollHeight - clientHeight - scrollTop) <= 1);
+      return verifyActionEffect({ action: 'key on transcript', key: 'End' }, before, after, {
+        dispatched: true,
+        settledAfter,
+      });
+    };
+    const rejected = { verified: false, reason: 'transcript movement reversed after the input' };
+    assert.deepEqual(check(reversal), rejected);
+    // Characterize the ambiguity: stationary text can fail, and moving text can pass.
+    assert.deepEqual(check(collapse), rejected);
+    assert.deepEqual(check(textOnly), { verified: true });
+  });
+}
+
 test('preserves the recorded AI-08 ArrowUp failure despite concurrent height growth', () => {
   // Reduced from seed 20260908T215225Z, action 26. These are row boxes, not descendants.
   const [before, after] = [

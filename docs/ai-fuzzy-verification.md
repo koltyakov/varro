@@ -927,6 +927,12 @@ the current marked turn. Count an action only after its pre/post samples prove t
 as changed expansion state, correct focus owner, transcript movement, or measured
 width. A successfully dispatched mouse or key event is not an executed action by itself.
 
+For transcript keys and wheels, compare hit-tested Markdown blocks within the same message before
+input, after dispatch and at settle. Match unique text prefixes so repeated lines cannot substitute
+for one another. A collapsing activity tray can move the row origin while its prose stays within
+2 CSS px. Use row positions when no paragraph matches, including for older captures. Conflicting
+directions do not verify a move. Check the 1 CSS px physical bottom gap separately.
+
 Pass invariants:
 
 - The transcript-scrolling keys move the transcript only when focus is outside editable controls.

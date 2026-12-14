@@ -1445,7 +1445,7 @@ export class CdpController {
     })()`);
   }
 
-  captureActionState(scope = null) {
+  captureActionState(scope = null, measureParagraphs = false) {
     return this.evaluate(`(() => {
       const scope = ${JSON.stringify(scope)};
       const transcript = document.querySelector('.interactive-list');
@@ -1497,6 +1497,27 @@ export class CdpController {
         const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
         return !!hit && element.contains(hit);
       };
+      const visibleParagraphs = (row) => {
+        // Match across markdown remounts and appends. Reject repeated prefixes even
+        // when only one copy is currently visible.
+        const unique = new Map();
+        for (const block of row.querySelectorAll('.rendered-markdown :is(p,li,h2,h3)')) {
+          if (block.matches('li') && block.querySelector('p,li')) continue;
+          const prefix = block.textContent.trim().slice(0, 64);
+          if (!prefix) continue;
+          const key = block.tagName + ':' + prefix;
+          unique.set(key, unique.has(key) ? null : block);
+        }
+        const viewport = transcript.getBoundingClientRect();
+        const paragraphs = [];
+        for (const [key, block] of unique) {
+          if (!block) continue;
+          const rect = block.getBoundingClientRect();
+          if (rect.bottom <= viewport.top || rect.top >= viewport.bottom || !visibleControl(block)) continue;
+          paragraphs.push({ key, top: rect.top - viewport.top });
+        }
+        return paragraphs;
+      };
       return {
         width: innerWidth,
         focusOwner,
@@ -1513,6 +1534,7 @@ export class CdpController {
           visibleRows: visibleRows.map((element) => ({
             messageId: element.getAttribute('data-msg-id'),
             top: element.getBoundingClientRect().top - transcript.getBoundingClientRect().top,
+            paragraphs: ${Boolean(measureParagraphs)} ? visibleParagraphs(element) : undefined,
           })),
         } : null,
         disclosures: scoped('${ACTIVITY_DISCLOSURE}').map((element) => ({
@@ -2166,16 +2188,32 @@ function transcriptMoved(before, after) {
 function transcriptMovementDirection(before, after, messageOrder = []) {
   if (!before?.transcript || !after?.transcript) return 0;
   const afterRows = new Map(
-    (after.transcript.visibleRows ?? []).map((row) => [row.messageId, row.top])
+    (after.transcript.visibleRows ?? []).map((row) => [row.messageId, row])
   );
   let hasSharedPaintedRow = false;
+  const paintedDirections = new Set();
   for (const row of before.transcript.visibleRows ?? []) {
-    const afterTop = afterRows.get(row.messageId);
-    if (!Number.isFinite(row.top) || !Number.isFinite(afterTop)) continue;
+    const next = afterRows.get(row.messageId);
+    if (!Number.isFinite(row.top) || !Number.isFinite(next?.top)) continue;
     hasSharedPaintedRow = true;
-    const delta = row.top - afterTop;
-    if (Math.abs(delta) > 1.5) return Math.sign(delta);
+    // A reasoning tray can collapse above stationary text, moving the row's
+    // origin. Prefer shared painted prose within that row, including zero drift.
+    const tops = new Map(next.paragraphs?.map(({ key, top }) => [key, top]));
+    let sharedParagraph = false;
+    for (const { key, top } of row.paragraphs ?? []) {
+      const nextTop = tops.get(key);
+      if (!Number.isFinite(top) || !Number.isFinite(nextTop)) continue;
+      sharedParagraph = true;
+      const delta = top - nextTop;
+      if (Math.abs(delta) > 2) paintedDirections.add(Math.sign(delta));
+    }
+    if (!sharedParagraph) {
+      const delta = row.top - next.top;
+      if (Math.abs(delta) > 1.5) paintedDirections.add(Math.sign(delta));
+    }
   }
+  if (paintedDirections.size > 1) return null;
+  if (paintedDirections.size) return paintedDirections.values().next().value;
   if (hasSharedPaintedRow) return 0;
   if (before.transcript.sessionId && before.transcript.sessionId === after.transcript.sessionId) {
     const beforeId = before.transcript.visibleRows?.[0]?.messageId;
@@ -2419,7 +2457,9 @@ export async function executeActionPlan(cdp, plan, currentTitle, port, options =
       results.push({ ...action, executed: false, reason: 'model stream settled' });
       break;
     }
-    const before = await cdp.captureActionState(options.scope);
+    const directional = expectedTranscriptDirection(action) !== null;
+    const capture = () => cdp.captureActionState(options.scope, directional);
+    const before = await capture();
     let dispatched = false;
     const details = {};
     if (action.action === 'show file diffs' || action.action === 'hide file diffs') {
@@ -2601,12 +2641,12 @@ export async function executeActionPlan(cdp, plan, currentTitle, port, options =
       dispatched = await cdp.wheel('.interactive-list', action.delta, 'right');
     }
     await new Promise((resolve) => setTimeout(resolve, 34));
-    const after = details.after ?? (await cdp.captureActionState(options.scope));
+    const after = details.after ?? (await capture());
     const settleDelayMs = 100 + (action.pauseFrames ?? 0) * 17;
     let settledAfter = null;
-    if (expectedTranscriptDirection(action) !== null) {
+    if (directional) {
       await new Promise((resolve) => setTimeout(resolve, settleDelayMs));
-      settledAfter = await cdp.captureActionState(options.scope);
+      settledAfter = await capture();
     }
     let effect = verifyActionEffect(action, before, after, {
       ...details,
