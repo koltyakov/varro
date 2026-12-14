@@ -14,9 +14,8 @@ export type ExtensionConfigState = {
   expandThinking?: boolean;
   groupActiveEdits?: boolean;
   showChangedFiles?: boolean;
-  showTurnTimer?: boolean;
+  showAutoApproveDots?: boolean;
   busySendMode?: BusySendMode;
-  groupComposerBlocks?: boolean;
   remoteImages?: RemoteImageMode;
   promptCompletionModel?: string;
   followupsEnabled?: boolean;
@@ -40,9 +39,8 @@ export type WebviewConfigUpdatePayload = Pick<
   | 'expandThinking'
   | 'groupActiveEdits'
   | 'showChangedFiles'
-  | 'showTurnTimer'
+  | 'showAutoApproveDots'
   | 'busySendMode'
-  | 'groupComposerBlocks'
   | 'promptCompletionModel'
   | 'followupsEnabled'
   | 'followupModel'

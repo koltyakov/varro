@@ -1,5 +1,4 @@
 import { expect, test } from '@playwright/test';
-import type { ExtensionMessage } from '../../src/shared/protocol';
 
 test('hides the whole turn timer before it overlaps the composer footer controls', async ({
   page,
@@ -7,23 +6,6 @@ test('hides the whole turn timer before it overlaps the composer footer controls
   await page.setViewportSize({ width: 420, height: 600 });
   await page.goto('/e2e/harness/index.html?scenario=busy-stop-send');
   await expect(page.locator('.toolbar-meta')).toBeVisible();
-  await page.evaluate(() =>
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: {
-          type: 'config/update',
-          payload: {
-            showTurnTimer: true,
-            desktopSessionPaneSide: 'right',
-            defaultPermissionMode: 'default',
-            chatFontSize: 13,
-            chatEditorFontSize: 13,
-            chatFontFamily: '',
-          },
-        } satisfies ExtensionMessage,
-      })
-    )
-  );
   await expect(page.locator('.toolbar-turn-timer')).toBeVisible();
 
   const measure = () =>

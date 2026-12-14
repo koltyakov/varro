@@ -2,16 +2,17 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as vscode from 'vscode';
 import type { StarterContext } from '../shared/protocol';
-import { isSameWorkspacePath } from '../shared/workspace-path';
+import { getRelativePathWithinWorkspace, isSameWorkspacePath } from '../shared/workspace-path';
 
 interface Repository {
   rootUri: vscode.Uri;
   state: {
     HEAD?: { name?: string; upstream?: { remote: string } };
     remotes: { name: string }[];
-    indexChanges: unknown[];
-    workingTreeChanges: unknown[];
-    mergeChanges: unknown[];
+    indexChanges: { uri: vscode.Uri }[];
+    workingTreeChanges: { uri: vscode.Uri }[];
+    mergeChanges: { uri: vscode.Uri }[];
+    untrackedChanges?: { uri: vscode.Uri }[];
     onDidChange: vscode.Event<void>;
   };
 }
@@ -54,6 +55,32 @@ async function readDefaultBranch(
 const METADATA =
   /^(?:\.git|\.vscode|\.idea|\.DS_Store|Thumbs\.db|\.gitignore|\.gitattributes|\.editorconfig|readme(?:\..*)?|licen[cs]e(?:\..*)?)$/i;
 
+// Only expose recognizable build markers, never the full directory listing.
+const PROJECT_MARKERS = new Set([
+  'package.json',
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'bun.lock',
+  'bun.lockb',
+  'yarn.lock',
+  'uv.lock',
+  'pyproject.toml',
+  'requirements.txt',
+  'Cargo.toml',
+  'go.mod',
+  'Gemfile',
+  'pom.xml',
+  'build.gradle',
+  'build.gradle.kts',
+  'composer.json',
+  'Package.swift',
+  'pubspec.yaml',
+  'CMakeLists.txt',
+  'Makefile',
+  'Dockerfile',
+  'global.json',
+]);
+
 export function watchStarterContext(
   path: string,
   post: (context: StarterContext) => void
@@ -72,10 +99,15 @@ export function watchStarterContext(
     changed: false,
   };
   let disposed = false;
+  let folderReady = false;
+  let gitReady = false;
+  let lookingUpBranch = false;
   let last = '';
   function publish() {
+    // Send a complete snapshot, never a series of provisional choices.
+    if (disposed || !folderReady || !gitReady || lookingUpBranch) return;
     const key = JSON.stringify(context);
-    if (disposed || last === key) return;
+    if (last === key) return;
     last = key;
     post({ ...context });
   }
@@ -87,11 +119,18 @@ export function watchStarterContext(
       const entries = await vscode.workspace.fs.readDirectory(uri);
       if (disposed || version !== scan) return;
       context.empty = entries.every(([name]) => METADATA.test(name));
+      const manifests: string[] = [];
+      for (const [name] of entries) {
+        if (PROJECT_MARKERS.has(name)) manifests.push(name);
+      }
+      context.manifests = manifests.length ? manifests.toSorted() : undefined;
     } catch {
       // An unreadable folder is not evidence that the project is empty.
       if (version !== scan) return;
       context.empty = false;
+      context.manifests = undefined;
     }
+    folderReady = true;
     publish();
   }
   const watcher = vscode.workspace.createFileSystemWatcher(
@@ -127,19 +166,31 @@ export function watchStarterContext(
       const remote = remotes.includes('origin')
         ? 'origin'
         : (state?.HEAD?.upstream?.remote ?? remotes[0]);
-      context.changed = !!(
-        state?.indexChanges.length ||
-        state?.workingTreeChanges.length ||
-        state?.mergeChanges.length
-      );
+      const inFolder = (change: { uri: vscode.Uri }) =>
+        getRelativePathWithinWorkspace(change.uri.fsPath, path) !== null;
+      const staged = state?.indexChanges.some(inFolder);
+      const unstaged =
+        state?.workingTreeChanges.some(inFolder) || state?.untrackedChanges?.some(inFolder);
+      const conflicts = state?.mergeChanges.some(inFolder);
+      context.changed = !!(staged || unstaged || conflicts);
+      context.changeKind = conflicts
+        ? 'conflicts'
+        : staged
+          ? unstaged
+            ? 'mixed'
+            : 'staged'
+          : undefined;
       if (branch !== context.branch || remote !== previousRemote) {
         const version = ++lookup;
         context.branch = branch;
         previousRemote = remote;
         context.defaultBranch = null;
+        lookingUpBranch = false;
         if (repository && branch && remote) {
+          lookingUpBranch = true;
           void readDefaultBranch(api.git.path, repository.rootUri.fsPath, remote).then((name) => {
             if (disposed || version !== lookup) return;
+            lookingUpBranch = false;
             context.defaultBranch = name;
             publish();
           });
@@ -163,7 +214,12 @@ export function watchStarterContext(
     bindRepository();
   }
   // Git is optional, including in virtual workspaces and when disabled by the user.
-  void watchGit().catch(() => {});
+  void watchGit()
+    .catch(() => {})
+    .finally(() => {
+      gitReady = true;
+      publish();
+    });
   return new vscode.Disposable(() => {
     disposed = true;
     clearTimeout(timer);

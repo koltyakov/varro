@@ -22,7 +22,11 @@ import { UiIcon } from '../UiIcon';
 import { chatStarters } from './chat-starters';
 import { StarterLogo } from './StarterLogo';
 
-function Suggestions(props: { insert: (prompt: string) => void; hide: () => void }) {
+function Suggestions(props: {
+  insert: (prompt: string) => void;
+  hide: () => void;
+  onReady: () => void;
+}) {
   const live = createMemo(
     () =>
       state.autoAttachActiveFile &&
@@ -44,6 +48,7 @@ function Suggestions(props: { insert: (prompt: string) => void; hide: () => void
       : null;
   });
   const [project, setProject] = createSignal<StarterContext>();
+  const [fallback, setFallback] = createSignal<string>();
   const [visible, setVisible] = createSignal(!document.hidden);
   const updateVisibility = () => setVisible(!document.hidden);
   document.addEventListener('visibilitychange', updateVisibility);
@@ -52,19 +57,37 @@ function Suggestions(props: { insert: (prompt: string) => void; hide: () => void
     () => (visible() ? folder() : null),
     (path) => {
       setProject(undefined);
+      setFallback(undefined);
       if (!path) return;
+      // A slow or missing host must not block the empty chat. Once the fallback
+      // is visible, only a subsequent workspace change can replace it.
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        setFallback(path);
+      }, 350);
       const unsubscribe = onMessage((message) => {
-        if (message.type === 'starters/update' && message.payload.path === path)
-          setProject(message.payload);
+        if (message.type !== 'starters/update' || message.payload.path !== path) return;
+        clearTimeout(timer);
+        if (!timedOut) setProject(message.payload);
+        timedOut = false;
       });
-      postMessage({ type: 'starters/watch', payload: { path } });
+      if (!postMessage({ type: 'starters/watch', payload: { path } })) {
+        clearTimeout(timer);
+        setFallback(path);
+      }
       return () => {
+        clearTimeout(timer);
         unsubscribe();
         postMessage({ type: 'starters/watch', payload: { path: null } });
       };
     }
   );
-  const starters = createMemo(() => {
+  const ready = () => !folder() || project()?.path === folder() || fallback() === folder();
+  const [hovered, setHovered] = createSignal(false);
+  const [focused, setFocused] = createSignal(false);
+  const starters = createMemo<ReturnType<typeof chatStarters>>((previous) => {
+    if (ready() && (hovered() || focused()) && previous) return previous;
     const metadata = project();
     return chatStarters(
       state.editorContext,
@@ -73,36 +96,53 @@ function Suggestions(props: { insert: (prompt: string) => void; hide: () => void
       metadata?.path === folder() ? metadata : undefined
     );
   });
+  createEffect(ready, (shown) => {
+    if (shown) props.onReady();
+  });
 
   return (
-    <div class="chat-starters">
-      <img class="chat-starter-plane" src={flight} alt="" draggable="false" />
-      <h2>{starters().title}</h2>
-      <div class="chat-starter-scope" title={starters().scope}>
-        <UiIcon source={starters().icon} width={14} height={14} />
-        <span>{starters().scope}</span>
+    <Show when={ready()}>
+      <div class="chat-starters">
+        <img class="chat-starter-plane" src={flight} alt="" draggable="false" />
+        <h2>{starters().title}</h2>
+        <div class="chat-starter-scope" title={starters().scope}>
+          <UiIcon source={starters().icon} width={14} height={14} />
+          <span>{starters().scope}</span>
+        </div>
+        <div
+          class="chat-starter-prompts"
+          onPointerEnter={() => setHovered(true)}
+          onPointerLeave={() => setHovered(false)}
+          onFocusIn={() => setFocused(true)}
+          onFocusOut={(event) => {
+            if (
+              !(event.relatedTarget instanceof Node) ||
+              !event.currentTarget.contains(event.relatedTarget)
+            )
+              setFocused(false);
+          }}
+        >
+          <For each={starters().prompts} keyed={false}>
+            {(prompt) => (
+              <button
+                type="button"
+                class="chat-starter-prompt"
+                title={`Insert draft: ${prompt()[2]}`}
+                aria-label={`${prompt()[1]} Insert as a draft`}
+                onClick={() => props.insert(prompt()[2])}
+              >
+                <UiIcon source={prompt()[0]} width={17} height={17} />
+                <span>{prompt()[1]}</span>
+                <UiIcon source={arrowDownLeftIcon} width={14} height={14} />
+              </button>
+            )}
+          </For>
+        </div>
+        <button type="button" class="chat-starter-hide" onClick={props.hide}>
+          Hide suggestions
+        </button>
       </div>
-      <div class="chat-starter-prompts">
-        <For each={starters().prompts} keyed={false}>
-          {(prompt) => (
-            <button
-              type="button"
-              class="chat-starter-prompt"
-              title={`Insert draft: ${prompt()[2]}`}
-              aria-label={`${prompt()[1]} Insert as a draft`}
-              onClick={() => props.insert(prompt()[2])}
-            >
-              <UiIcon source={prompt()[0]} width={17} height={17} />
-              <span>{prompt()[1]}</span>
-              <UiIcon source={arrowDownLeftIcon} width={14} height={14} />
-            </button>
-          )}
-        </For>
-      </div>
-      <button type="button" class="chat-starter-hide" onClick={props.hide}>
-        Hide suggestions
-      </button>
-    </div>
+    </Show>
   );
 }
 
@@ -222,17 +262,22 @@ export function EmptyChat() {
   const canUndo = () => inserted() !== undefined && inserted() === inputTextMutationVersion();
   onCleanup(onBeforeDraftSwitch(() => setInserted(undefined)));
   let root: HTMLDivElement | undefined;
+  let focusFirst = false;
+  function focusRestoredSuggestions() {
+    if (!focusFirst) return;
+    focusFirst = false;
+    root?.querySelector<HTMLButtonElement>('.chat-starter-prompt')?.focus();
+  }
   function toggleQuiet(value: boolean) {
+    focusFirst = !value;
     setQuiet(value);
     writeStored(STORAGE_KEYS.starterHintsDismissed, value);
-    queueMicrotask(() =>
-      root
-        ?.querySelector<HTMLButtonElement>(value ? '.chat-starter-show' : '.chat-starter-prompt')
-        ?.focus()
-    );
+    if (value)
+      queueMicrotask(() => root?.querySelector<HTMLButtonElement>('.chat-starter-show')?.focus());
   }
   function insert(prompt: string) {
     if (readLatestDraftText()) return;
+    focusFirst = false;
     setInputText(prompt);
     setInserted(inputTextMutationVersion());
     requestComposerFocus();
@@ -259,29 +304,30 @@ export function EmptyChat() {
             </Show>
           }
         >
-          <Suggestions insert={insert} hide={() => toggleQuiet(true)} />
+          <Suggestions
+            insert={insert}
+            hide={() => toggleQuiet(true)}
+            onReady={focusRestoredSuggestions}
+          />
         </Show>
       </div>
-      <Show when={!typing()}>
-        <div class="chat-starter-actions">
-          <Show when={quiet()}>
-            <button type="button" class="chat-starter-show" onClick={() => toggleQuiet(false)}>
-              <UiIcon source={lightBulbIcon} width={15} height={15} />
-              Suggestions
-            </button>
-            <span class="chat-starter-divider" />
-          </Show>
-          <Shortcuts />
-        </div>
-      </Show>
-      <Show when={canUndo()}>
-        <div class="chat-starter-actions">
+      <div class="chat-starter-actions">
+        <Show when={quiet() && !typing()}>
+          <button type="button" class="chat-starter-show" onClick={() => toggleQuiet(false)}>
+            <UiIcon source={lightBulbIcon} width={15} height={15} />
+            Suggestions
+          </button>
+          <span class="chat-starter-divider" />
+        </Show>
+        <Show when={canUndo()}>
           <span role="status">Draft added.</span>
           <button type="button" class="chat-starter-undo" onClick={undo}>
             Undo
           </button>
-        </div>
-      </Show>
+          <span class="chat-starter-divider" />
+        </Show>
+        <Shortcuts />
+      </div>
     </div>
   );
 }

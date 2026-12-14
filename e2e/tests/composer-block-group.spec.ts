@@ -265,14 +265,6 @@ for (const [goal, status] of [
   });
 }
 
-test('keeps the ungrouped layout when the setting is off', async ({ page }) => {
-  await openComposerBlocks(page, { grouped: false, queue: 1, todos: { completed: 0, total: 2 } });
-  await expect(page.getByRole('list', { name: 'Queued messages' })).toBeVisible();
-  await expect(page.locator('.todo-block')).toBeVisible();
-  await expect(page.getByRole('tablist')).toHaveCount(0);
-  await expect(page.locator('.composer-block-group')).toHaveCount(0);
-});
-
 test('groups running subagents with background services under one Background tab', async ({
   page,
 }) => {

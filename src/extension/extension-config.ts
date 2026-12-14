@@ -33,9 +33,8 @@ export function readExtensionConfigState(
     expandThinking: config.get<boolean>('chat.expandThinking', false),
     groupActiveEdits: config.get<boolean>('chat.groupActiveEdits', false),
     showChangedFiles: config.get<boolean>('chat.showChangedFiles', false),
-    showTurnTimer: config.get<boolean>('chat.showTurnTimer', true),
+    showAutoApproveDots: config.get<boolean>('permissions.showAutoApproveDots', false),
     busySendMode: readBusySendMode(config),
-    groupComposerBlocks: config.get<boolean>('chat.tabbedPanels', true),
     // Never let a repository opt the user into network requests through workspace settings.
     remoteImages: parseRemoteImageMode(config.inspect?.('chat.remoteImages')?.globalValue),
     promptCompletionModel: readPromptCompletionModel(config),

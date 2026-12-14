@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { OpenCodeV2BackgroundWork } from '../../src/extension/opencode-v2-background-work';
 import { projectV2Event } from '../../src/extension/opencode-v2-events';
 import { parseServerEvent } from '../../src/shared/protocol';
-import type { ExtensionMessage, ServerEvent } from '../../src/shared/protocol';
+import type { ServerEvent } from '../../src/shared/protocol';
 import type { UnknownRecord } from '../../src/shared/type-utils';
 import type { AssistantMessage, MessageEntry, Session } from '../../src/webview/types';
 import { installPlaybackCapture } from './helpers';
@@ -58,23 +58,6 @@ test('shows a background process card until the resumed response finishes', asyn
   await installPlaybackCapture(page, { session, initialMessages });
   await page.goto('/e2e/harness/index.html?scenario=session-playback');
   await expect(page.locator('.user-message-card')).toContainText('Run the tests');
-  await page.evaluate(() =>
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: {
-          type: 'config/update',
-          payload: {
-            showTurnTimer: true,
-            desktopSessionPaneSide: 'right',
-            defaultPermissionMode: 'default',
-            chatFontSize: 13,
-            chatEditorFontSize: 13,
-            chatFontFamily: '',
-          },
-        } satisfies ExtensionMessage,
-      })
-    )
-  );
   const replay = (events: ServerEvent[]) =>
     page.evaluate((batch) => {
       // SAFETY: The controlled playback page exposes the mock event transport.

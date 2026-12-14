@@ -151,8 +151,6 @@ import {
   setErrorRetry,
   loadingLastActivityAt,
   loadingStartedAt,
-  showTurnTimer,
-  groupComposerBlocks,
   getModelRouteNames,
   getReviewerModelNames,
   getMessageLookup,
@@ -3056,10 +3054,6 @@ export function ChatInput(
       e.preventDefault();
       e.stopPropagation();
       if (e.isComposing || e.repeat) return;
-      if (getSendBlockedReason()) {
-        reportBlockedSend();
-        return;
-      }
       sendFromUi('queue-paused');
       return;
     }
@@ -3675,8 +3669,9 @@ export function ChatInput(
     const sendDraftKey = currentDraftKey();
     const savePaused = mode === 'queue-paused';
     if (savePaused) {
-      if (!composerSessionId()) {
-        showSessionActionFeedback('Open a conversation', 'warning');
+      if (!composerSessionId()) return;
+      if (getSendBlockedReason()) {
+        reportBlockedSend();
         return;
       }
       if (composerEditingMessage()) {
@@ -6273,7 +6268,7 @@ export function ChatInput(
     composerSessionId() ? messagesBySession().get(composerSessionId()!) || [] : []
   );
   const activeTurnStartedAt = createMemo(() => {
-    if (props.newSession || !showTurnTimer()) return null;
+    if (props.newSession) return null;
     const entries = currentSessionMessageEntries();
     let latestAssistant: ReturnType<typeof getLatestAssistantMessageInfo> = null;
     let startedAt: number | null = null;
@@ -6845,6 +6840,7 @@ export function ChatInput(
   const [resolvedAutoApproveJudgeModel, setResolvedAutoApproveJudgeModel] =
     createSignal<Awaited<ReturnType<typeof client.varro.resolveJudgeModel>>>(null);
   const autoPermissionActivity = createMemo(() => {
+    if (!state.showAutoApproveDots || activePermissionMode() !== 'auto') return undefined;
     const sessionId = composerSessionId();
     if (!sessionId) return undefined;
     const sessionIds = getSessionTreeIdsForSession(sessionId);
@@ -7585,21 +7581,7 @@ export function ChatInput(
           onResume={canResumeSteering() ? () => void resumePendingSteering() : undefined}
         />
       </Show>
-      <Show
-        when={groupComposerBlocks()}
-        fallback={
-          <>
-            {sessionGoalBlock()}
-            {backgroundServicesBlock()}
-            {subagentWaitingBlock()}
-            {queuedMessagesBlock()}
-            {todoListBlock()}
-            {changedFilesBlock()}
-          </>
-        }
-      >
-        <ComposerBlockGroup blocks={composerBlocks} />
-      </Show>
+      <ComposerBlockGroup blocks={composerBlocks} />
 
       <Show when={!hasExpandedDiffOverlay() && composerEditingMessage()}>
         <div class="composer-edit-banner" inert={editReconciliationPending()}>

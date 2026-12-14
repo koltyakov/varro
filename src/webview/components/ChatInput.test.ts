@@ -29,7 +29,6 @@ import {
   setLoadingLastActivityAt,
   setLoadingStartedAt,
   setShowChangedFiles,
-  setShowTurnTimer,
   showModelPicker,
   setShowModelPicker,
   showMcpSettings,
@@ -389,8 +388,7 @@ afterEach(() => {
   flushSolid();
   setShowChangedFiles(false);
   flushSolid();
-  setShowTurnTimer(false);
-  flushSolid();
+  setStateAndFlush('showAutoApproveDots', false);
   setStateAndFlush('busySendMode', 'queue');
   setShowModelPicker(false);
   flushSolid();
@@ -2950,8 +2948,6 @@ describe('ChatInput', () => {
     vi.useFakeTimers();
     vi.setSystemTime(70_000);
     flushSolid();
-    setShowTurnTimer(true);
-    flushSolid();
     setStateAndFlush('activeSessionId', 'session-1');
     setStateAndFlush('sessions', [session('session-1', 70_000)]);
     const userMessage = {
@@ -3044,8 +3040,6 @@ describe('ChatInput', () => {
     async (initiallyPending) => {
       vi.useFakeTimers();
       vi.setSystemTime(80_000);
-      flushSolid();
-      setShowTurnTimer(true);
       flushSolid();
       setStateAndFlush('activeSessionId', 'session-1');
       setStateAndFlush('sessions', [session('session-1', 70_000)]);
@@ -3143,8 +3137,6 @@ describe('ChatInput', () => {
   ])('keeps timing the original prompt through a %s', async (kind) => {
     vi.useFakeTimers();
     vi.setSystemTime(1_188_000);
-    flushSolid();
-    setShowTurnTimer(true);
     flushSolid();
     setStateAndFlush('activeSessionId', 'session-1');
     setStateAndFlush('sessions', [session('session-1', 100_000)]);
@@ -3269,8 +3261,6 @@ describe('ChatInput', () => {
   it('hides the active-turn timer in the new-session composer', () => {
     vi.useFakeTimers();
     vi.setSystemTime(80_000);
-    flushSolid();
-    setShowTurnTimer(true);
     flushSolid();
     setStateAndFlush('activeSessionId', 'session-1');
     setState(storePath('sessionStatus', 'session-1', { type: 'busy' }));
@@ -4407,7 +4397,7 @@ describe('ChatInput', () => {
     expect(metaRow?.querySelector('.provider-limit-anchor')).not.toBeNull();
   });
 
-  it('shows auto-approve activity across the active session tree', () => {
+  it('toggles auto-approve dots across the active session tree without changing permissions', () => {
     setupModelState();
     setStateAndFlush('activeSessionId', 'session-1');
     setStateAndFlush('sessions', [
@@ -4422,14 +4412,22 @@ describe('ChatInput', () => {
 
     renderChatInput();
 
+    expect(container?.querySelector('.permission-activity')).toBeNull();
+    setStateAndFlush('showAutoApproveDots', true);
     const dots = container?.querySelectorAll('.toolbar-meta .permission-activity-item') ?? [];
     expect(dots).toHaveLength(2);
     expect(dots[0]?.className).toContain('auto-approved');
     expect(dots[1]?.className).toContain('reviewing');
+    setStateAndFlush('showAutoApproveDots', false);
+    expect(container?.querySelector('.permission-activity')).toBeNull();
+    expect(
+      container?.querySelector('.toolbar-meta .permission-mode-button')?.textContent
+    ).toContain('Auto approve');
   });
 
   it('shows auto-approve activity only for the latest prompt', () => {
     setupModelState();
+    setStateAndFlush('showAutoApproveDots', true);
     setStateAndFlush('activeSessionId', 'session-1');
     setStateAndFlush('sessions', [
       session('session-1', 2_000),
@@ -6186,23 +6184,25 @@ describe('ChatInput', () => {
       expect(state.queuedMessages).toEqual([]);
     });
 
-    it.each([false, true])(
-      'preserves a draft without a current session, newSession=%s',
-      (newSession) => {
+    it.each([
+      [false, ''],
+      [true, ''],
+      [false, 'No session yet'],
+      [true, 'No session yet'],
+    ] as const)(
+      'silently ignores save without a current session, newSession=%s, draft=%j',
+      (newSession, draft) => {
         if (newSession) setState(storePath('activeSessionId', 'session-1'));
         flushSolid();
-        setInputTextAndFlush('No session yet');
+        setInputTextAndFlush(draft);
         renderChatInput({ newSession });
-        pressSave();
+        expect(pressSave().defaultPrevented).toBe(true);
         flushSolid();
 
-        expect(inputText()).toBe('No session yet');
+        expect(inputText()).toBe(draft);
         expect(state.queuedMessages).toEqual([]);
         expect(sendMessageMock).not.toHaveBeenCalled();
-        expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
-          'Open a conversation',
-          'warning'
-        );
+        expect(showSessionActionFeedbackMock).not.toHaveBeenCalled();
       }
     );
 

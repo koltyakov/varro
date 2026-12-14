@@ -7111,6 +7111,16 @@ function installBridge(state: ScenarioState) {
     const webviewMessage = message as WebviewMessage;
 
     switch (webviewMessage.type) {
+      case 'starters/watch': {
+        const { path } = webviewMessage.payload;
+        if (path && !new URLSearchParams(window.location.search).has('deferStarters')) {
+          dispatchToWebview({
+            type: 'starters/update',
+            payload: { path, empty: false, changed: false, branch: null, defaultBranch: null },
+          });
+        }
+        return;
+      }
       case 'dictation/request':
         dispatchToWebview({
           type: 'dictation/result',

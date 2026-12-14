@@ -1020,7 +1020,7 @@ describe('SidebarProvider local config routing', () => {
     ['chat.sessionsPaneSide', 'left', { desktopSessionPaneSide: 'left' }],
     ['promptCompletion.model', 'openai/fast', { promptCompletionModel: 'openai/fast' }],
     ['chat.cacheWarningTokens', 1234, { promptCacheWarningTokens: 1234 }],
-    ['chat.tabbedPanels', false, { groupComposerBlocks: false }],
+    ['permissions.showAutoApproveDots', true, { showAutoApproveDots: true }],
     ['chat.busySendMode', 'steer', { busySendMode: 'steer' }],
     ['permissions.defaultMode', 'full', { defaultPermissionMode: 'full' }],
     ['followups.enabled', false, { followupsEnabled: false }],
@@ -1039,21 +1039,11 @@ describe('SidebarProvider local config routing', () => {
     });
   });
 
-  it('broadcasts turn-timer configuration changes', async () => {
+  it('broadcasts quota warning configuration changes', async () => {
     const { provider } = await createSidebarProviderInstance();
     const { posted } = attachTestView(provider);
     const listener = vscodeMock.workspace.onDidChangeConfiguration.mock.calls.at(-1)?.[0];
     expect(listener).toBeTypeOf('function');
-
-    await vscodeMock.workspace.getConfiguration('varro').update('chat.showTurnTimer', true);
-    listener?.({
-      affectsConfiguration: (key: string) => key === 'varro.chat.showTurnTimer',
-    });
-
-    expect(posted).toContainEqual({
-      type: 'config/update',
-      payload: expect.objectContaining({ showTurnTimer: true }),
-    });
 
     await vscodeMock.workspace.getConfiguration('varro').update('debug.showQuotaWarning', true);
     listener?.({

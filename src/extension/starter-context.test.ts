@@ -11,9 +11,9 @@ const host = vi.hoisted(() => {
   const state = {
     HEAD: { name: 'fix/startup', upstream: { remote: 'origin' } },
     remotes: [{ name: 'origin' }],
-    workingTreeChanges: new Array<string>(),
-    indexChanges: [],
-    mergeChanges: [],
+    workingTreeChanges: new Array<{ uri: { fsPath: string } }>(),
+    indexChanges: new Array<{ uri: { fsPath: string } }>(),
+    mergeChanges: new Array<{ uri: { fsPath: string } }>(),
     onDidChange: vi.fn((_handler: () => void) => ({ dispose: vi.fn() })),
   };
   const api = {
@@ -77,14 +77,18 @@ it('watches only an open root and follows a nonstandard remote HEAD and local ch
       })
     );
     const refresh = host.state.onDidChange.mock.calls[0]![0];
-    const count = updates.length;
+    // Folder, Git status and the default branch arrive in one snapshot.
+    expect(updates).toHaveLength(1);
+    host.state.workingTreeChanges.push({ uri: { fsPath: join(path, '..', 'other', 'index.ts') } });
     refresh();
-    expect(updates).toHaveLength(count);
-    host.readDirectory.mockResolvedValue([['src']]);
+    expect(updates).toHaveLength(1);
+    host.readDirectory.mockResolvedValue([['src'], ['package.json'], ['.env'], ['private.txt']]);
     host.watcher.onDidCreate.mock.calls[0]![0]();
     await vi.waitFor(() => expect(updates.at(-1)?.empty).toBe(false));
+    expect(updates.at(-1)?.manifests).toEqual(['package.json']);
     host.state.HEAD.name = 'release/current';
-    host.state.workingTreeChanges.push('src/index.ts');
+    const change = { uri: { fsPath: join(path, 'src/index.ts') } };
+    host.state.workingTreeChanges.push(change);
     refresh();
     await vi.waitFor(() =>
       expect(updates.at(-1)).toMatchObject({
@@ -93,10 +97,19 @@ it('watches only an open root and follows a nonstandard remote HEAD and local ch
         changed: true,
       })
     );
+    host.state.indexChanges.push(change);
+    refresh();
+    expect(updates.at(-1)?.changeKind).toBe('mixed');
+    host.state.workingTreeChanges.pop();
+    refresh();
+    expect(updates.at(-1)?.changeKind).toBe('staged');
+    host.state.mergeChanges.push(change);
+    refresh();
+    expect(updates.at(-1)?.changeKind).toBe('conflicts');
     git('symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
     host.state.HEAD.name = 'unknown-base';
     refresh();
-    expect(updates.at(-1)?.defaultBranch).toBeNull();
+    await vi.waitFor(() => expect(updates.at(-1)?.defaultBranch).toBeNull());
   } finally {
     watch?.dispose();
     await rm(path, { recursive: true, force: true });

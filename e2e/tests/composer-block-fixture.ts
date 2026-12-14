@@ -16,8 +16,6 @@ import type {
 import { waitForHarnessStartup } from './helpers';
 
 export type ComposerBlockFixture = {
-  /** Use the grouped tab menu, which is the default setting. */
-  grouped?: boolean;
   queue?: number;
   goal?: SessionGoal['status'];
   todos?: { completed: number; total: number };
@@ -181,7 +179,6 @@ export async function openComposerBlocks(page: Page, options: ComposerBlockFixtu
     }));
   }
   const overrides: Partial<InitialWebviewState> = {
-    groupComposerBlocks: options.grouped ?? true,
     showChangedFiles: true,
     queuedMessages,
   };

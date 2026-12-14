@@ -1713,8 +1713,6 @@ describe('extension manifest', () => {
         'varro.chat.groupActiveEdits',
         'varro.chat.remoteImages',
         'varro.chat.showChangedFiles',
-        'varro.chat.tabbedPanels',
-        'varro.chat.showTurnTimer',
         'varro.chat.sessionsPaneSide',
         'varro.chat.fontSize',
       ],
@@ -1724,6 +1722,7 @@ describe('extension manifest', () => {
         'varro.permissions.decisionModel',
         'varro.permissions.onReject',
         'varro.permissions.onRejectCustom',
+        'varro.permissions.showAutoApproveDots',
       ],
       Utilities: [
         'varro.followups.enabled',
@@ -1797,12 +1796,12 @@ describe('extension manifest', () => {
     });
   });
 
-  it('contributes the enabled-by-default active turn timer setting', () => {
+  it('keeps auto-approve activity dots off by default', () => {
     const properties = configurationProperties();
 
-    expect(properties['varro.chat.showTurnTimer']).toMatchObject({
+    expect(properties['varro.permissions.showAutoApproveDots']).toMatchObject({
       type: 'boolean',
-      default: true,
+      default: false,
     });
   });
 

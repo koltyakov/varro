@@ -76,9 +76,8 @@ describe('readExtensionConfigState', () => {
     expect(readExtensionConfigState()).toMatchObject({
       expandThinking: false,
       groupActiveEdits: false,
-      showTurnTimer: true,
+      showAutoApproveDots: false,
       busySendMode: 'queue',
-      groupComposerBlocks: true,
       followupsEnabled: true,
       debugShowQuotaWarning: false,
       debugResetWarningDays: 5,
@@ -105,10 +104,9 @@ describe('readExtensionConfigState', () => {
     expect(readExtensionConfigState().expandThinking).toBe(true);
   });
 
-  it('reads the turn-timer setting', () => {
-    mocks.values.set('varro.chat.showTurnTimer', false);
-
-    expect(readExtensionConfigState().showTurnTimer).toBe(false);
+  it('reads the auto-approve dots setting', () => {
+    mocks.values.set('varro.permissions.showAutoApproveDots', true);
+    expect(readExtensionConfigState().showAutoApproveDots).toBe(true);
   });
 
   it('reads the busy send mode and falls back to queue for unknown values', () => {
@@ -116,13 +114,6 @@ describe('readExtensionConfigState', () => {
     expect(readExtensionConfigState().busySendMode).toBe('steer');
     mocks.values.set('varro.chat.busySendMode', 'interrupt');
     expect(readExtensionConfigState().busySendMode).toBe('queue');
-  });
-
-  it('reads the tabbed panels opt-out and ignores the removed key', () => {
-    mocks.values.set('varro.chat.groupComposerBlocks', false);
-    expect(readExtensionConfigState().groupComposerBlocks).toBe(true);
-    mocks.values.set('varro.chat.tabbedPanels', false);
-    expect(readExtensionConfigState().groupComposerBlocks).toBe(false);
   });
 
   it('no longer reads the removed empty-state histogram setting', () => {

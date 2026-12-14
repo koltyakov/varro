@@ -212,7 +212,7 @@ Choose a suggestion to put an editable draft in the composer. Nothing is sent un
 
 Suggestions follow the selected workspace folder. A new folder gets setup ideas, while a window without a folder gets general coding prompts. Select the whole workspace to explore how its folders fit together. With live document context enabled, selected lines take priority over the open file.
 
-Varro uses local templates, top-level folder names and Git metadata. It reads no source files and makes no model request to generate suggestions. When Git identifies the default branch from the local remote HEAD, Varro can suggest reviewing a feature branch against it or catching up on recent commits on the default branch.
+Varro picks suggestions locally, without a model request. It uses the editor context, top-level project file names and Git status. For example, a test file gets prompts about coverage, a merge conflict gets resolution steps, and a feature branch gets a comparison with the default branch when Git identifies it.
 
 **Hide suggestions** remembers your preference. Select **Suggestions** to bring them back. **Shortcuts** lists composer shortcuts in either view.
 
@@ -1211,10 +1211,10 @@ Chat:
 - `varro.chat.groupActiveEdits` - treat file edits in the running turn like other tool calls: a running edit or patch shows in the active tool row, then joins `Explored` when it finishes, instead of keeping its own row until you reopen the chat. Several edits from one step, whether parallel calls or one patch that changes many files, share one active tool row, the same height as any other, that says how many files are being edited and, once edits finish, the lines added and removed. Turning it on mid-turn groups finished edits immediately. Defaults to `false`
 - `varro.chat.remoteImages` - `off`, `ask`, or `on` for HTTPS Markdown image previews; user settings only; defaults to `ask`
 - `varro.chat.showChangedFiles` - show the [changed-files panel](#changed-files-panel) above the chat input; defaults to `false`
-- `varro.chat.tabbedPanels` - show the queue, goal, todos, background services, and changed-files panels above the chat input as tabs, one at a time; tabs appear only when at least three panels are shown; defaults to `true`
-- `varro.chat.showTurnTimer` - show the elapsed duration of the active turn beside the chat input status controls; defaults to `true`
 - `varro.chat.sessionsPaneSide` - on large screens, show the sessions pane on the `left` or `right`; defaults to `right`
 - `varro.chat.fontSize` - chat text size from `6` through `100`; defaults to `null`, which uses VS Code's `chat.fontSize`. Tool and diff editor content follows `chat.editor.fontSize`
+
+The chat input shows elapsed time during active turns. When three or more panels are visible above the input, Varro groups them into tabs.
 
 The session list scope is not a setting. Use the scope picker inside the session search field to choose which OpenCode sessions appear. **Folder** shows exact working-directory matches, **Nested** includes folders beneath it in the same OpenCode project, and **Project** shows the entire containing Git project. Varro remembers the choice for each project; non-Git folders offer Folder and Nested independently.
 
@@ -1225,6 +1225,7 @@ Permissions:
 - `varro.permissions.decisionModel` - decision model that reviews Auto-mode permission requests before the chat model. `typesafe/jev-latest` uses TypeSafe's Jev directly once it is connected with **Add decision model** or `TYPESAFE_API_KEY`; the Jev toggle in the Models view writes this value. Any other `provider/model` selects an OpenCode-hosted decision model (OpenCode 2.2.0 decision generation). There is no separate Jev setting. User settings only; empty by default
 - `varro.permissions.onReject` - rejected-permission guidance added to the session system prompt: `default`, `custom` (uses `varro.permissions.onRejectCustom`), or `off`. User settings only; defaults to `default`. See [authoritative resolution](permission-lifecycle.md#authoritative-resolution). The auto-approve reviewers always apply the same rule whatever this is set to: a rejection blocks retrying the denied action, while a different approach gets its own review
 - `varro.permissions.onRejectCustom` - custom guidance used when `varro.permissions.onReject` is `custom`; user settings only
+- `varro.permissions.showAutoApproveDots` - show permission activity dots beside **Auto approve**. Hover over a dot for the request and its status. Defaults to `false`.
 
 Utilities:
 
@@ -1281,7 +1282,7 @@ When a local VS Code window starts, Varro moves a value saved under this old key
 
 Other settings were renamed or removed without backward compatibility. Varro no longer reads these keys, so set the new key again if you used one:
 
-- Renamed: `varro.chat.groupComposerBlocks` (now `varro.chat.tabbedPanels`), `varro.chat.autoRenameUntitledSessions` (now `varro.chat.fallbackTitle`), `varro.chat.desktopSessionPaneSide` (now `varro.chat.sessionsPaneSide`), `varro.chat.promptCacheWarningTokens` (now `varro.chat.cacheWarningTokens`), `varro.chat.defaultPermissionMode` (now `varro.permissions.defaultMode`), `varro.chat.permissionGuidance` and `varro.chat.permissionGuidanceText` (now `varro.permissions.onReject` and `varro.permissions.onRejectCustom`), `varro.chat.autoApproveDecisionModel` (now `varro.permissions.decisionModel`), `varro.chat.followupsEnabled` and `varro.chat.followupModel` (now `varro.followups.enabled` and `varro.followups.model`), `varro.chat.promptCompletionModel` (now `varro.promptCompletion.model`), `varro.chat.promptTrace` (now `varro.promptTracing.enabled`), `varro.providerLimits.statusBarDisplay` (now `varro.providerLimits.statusBar`), `varro.review.model` (now `varro.walkthrough.model`), and `varro.debug.showNativeDecisionModels` (now `varro.debug.showDecisionModels`).
+- Renamed: `varro.chat.autoRenameUntitledSessions` (now `varro.chat.fallbackTitle`), `varro.chat.desktopSessionPaneSide` (now `varro.chat.sessionsPaneSide`), `varro.chat.promptCacheWarningTokens` (now `varro.chat.cacheWarningTokens`), `varro.chat.defaultPermissionMode` (now `varro.permissions.defaultMode`), `varro.chat.permissionGuidance` and `varro.chat.permissionGuidanceText` (now `varro.permissions.onReject` and `varro.permissions.onRejectCustom`), `varro.chat.autoApproveDecisionModel` (now `varro.permissions.decisionModel`), `varro.chat.followupsEnabled` and `varro.chat.followupModel` (now `varro.followups.enabled` and `varro.followups.model`), `varro.chat.promptCompletionModel` (now `varro.promptCompletion.model`), `varro.chat.promptTrace` (now `varro.promptTracing.enabled`), `varro.providerLimits.statusBarDisplay` (now `varro.providerLimits.statusBar`), `varro.review.model` (now `varro.walkthrough.model`), and `varro.debug.showNativeDecisionModels` (now `varro.debug.showDecisionModels`).
 - Removed: `varro.chat.showEmptyStateHistogram`; `varro.decisions.jev.autoApprove` (turn Jev on again with the Models view toggle or by setting `varro.permissions.decisionModel` to `typesafe/jev-latest`); and `varro.chat.promptCacheWarming` and `varro.chat.promptCacheWarmingMinutes`, because Varro no longer keeps prompt caches warm.
 
 ## Troubleshooting

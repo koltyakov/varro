@@ -25,13 +25,15 @@ export interface WorkspaceFolderContext {
   path: string;
 }
 
-/** Local UI hints only. Kept out of editor attachments and model requests. */
+/** Workspace metadata for empty chats. Never attach it to the user's messages. */
 export interface StarterContext {
   path: string;
   empty: boolean;
+  manifests?: string[];
   branch: string | null;
   defaultBranch: string | null;
   changed: boolean;
+  changeKind?: 'conflicts' | 'staged' | 'mixed';
 }
 
 export interface EditorTextContext {
@@ -1111,9 +1113,8 @@ export type InitialWebviewState = {
   expandThinking?: boolean;
   groupActiveEdits?: boolean;
   showChangedFiles?: boolean;
-  showTurnTimer?: boolean;
+  showAutoApproveDots?: boolean;
   busySendMode?: BusySendMode;
-  groupComposerBlocks?: boolean;
   remoteImages?: RemoteImageMode;
   promptCompletionModel?: string;
   followupsEnabled?: boolean;

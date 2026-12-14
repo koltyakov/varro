@@ -185,7 +185,7 @@ function createSession(options?: {
     readConfig: vi.fn(() => ({
       showFileDiffs: true,
       showChangedFiles: true,
-      showTurnTimer: true,
+      showAutoApproveDots: true,
       debugShowQuotaWarning: true,
       desktopSessionPaneSide: 'left' as const,
       defaultPermissionMode: 'default' as const,
@@ -719,7 +719,7 @@ describe('WebviewSession', () => {
     await flushMicrotasks();
 
     expect(bridge.renderHtml).toHaveBeenCalledWith(
-      expect.objectContaining({ showTurnTimer: true, debugShowQuotaWarning: true })
+      expect.objectContaining({ showAutoApproveDots: true, debugShowQuotaWarning: true })
     );
   });
 

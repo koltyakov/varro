@@ -24,8 +24,6 @@ const {
   setExpandThinking,
   setGroupActiveEdits,
   setShowChangedFiles,
-  setShowTurnTimer,
-  setGroupComposerBlocks,
   setDesktopSessionPaneSide,
   setDefaultPermissionModePreference,
   setWorkspaceStatusSummary,
@@ -50,8 +48,6 @@ const {
   setExpandThinking: vi.fn(),
   setGroupActiveEdits: vi.fn(),
   setShowChangedFiles: vi.fn(),
-  setShowTurnTimer: vi.fn(),
-  setGroupComposerBlocks: vi.fn(),
   setDesktopSessionPaneSide: vi.fn(),
   setDefaultPermissionModePreference: vi.fn(),
   setWorkspaceStatusSummary: vi.fn(),
@@ -83,8 +79,6 @@ vi.mock(import('../lib/state'), async (importOriginal) => {
     setExpandThinking,
     setGroupActiveEdits,
     setShowChangedFiles,
-    setShowTurnTimer,
-    setGroupComposerBlocks,
     setDesktopSessionPaneSide,
     setDefaultPermissionModePreference,
     applyModelPreferencesSnapshot,
@@ -769,9 +763,8 @@ describe('mount bridge helpers', () => {
         expandThinking: true,
         groupActiveEdits: true,
         showChangedFiles: true,
-        showTurnTimer: true,
+        showAutoApproveDots: true,
         busySendMode: 'steer',
-        groupComposerBlocks: true,
         followupsEnabled: false,
         remoteImages: 'ask',
         debugShowQuotaWarning: true,
@@ -800,8 +793,7 @@ describe('mount bridge helpers', () => {
     expect(setExpandThinking).toHaveBeenCalledWith(true);
     expect(setGroupActiveEdits).toHaveBeenCalledWith(true);
     expect(setShowChangedFiles).toHaveBeenCalledWith(true);
-    expect(setShowTurnTimer).toHaveBeenCalledWith(true);
-    expect(setGroupComposerBlocks).toHaveBeenCalledWith(true);
+    expect(state.showAutoApproveDots).toBe(true);
     expect(state.followupsEnabled).toBe(false);
     expect(state.debugShowQuotaWarning).toBe(true);
     expect(state.autoAttachProblems).toBe(false);

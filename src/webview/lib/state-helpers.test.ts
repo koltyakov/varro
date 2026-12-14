@@ -3051,7 +3051,7 @@ describe('state helpers', () => {
     expect(stateModule.messageListScrollRequestKey()).toBe(0);
     expect(stateModule.showThinking()).toBe(true);
     expect(stateModule.showChangedFiles()).toBe(false);
-    expect(stateModule.showTurnTimer()).toBe(false);
+    expect(stateModule.state.showAutoApproveDots).toBe(false);
 
     stateModule.requestComposerFocus();
     stateModule.requestOpenAttentionSessions();

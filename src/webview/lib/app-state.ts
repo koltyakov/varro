@@ -150,6 +150,7 @@ export interface AppState {
   busySendMode: BusySendMode;
   promptCompletionModel: string;
   followupsEnabled: boolean;
+  showAutoApproveDots: boolean;
   followupModel: string;
   remoteImages: RemoteImageMode;
   debugShowQuotaWarning: boolean;
@@ -285,10 +286,6 @@ export interface AppStateInstance {
   onBeforeGroupActiveEditsPreferenceChange(listener: (next: boolean) => void): () => void;
   showChangedFiles: Accessor<boolean>;
   setShowChangedFiles: Setter<boolean>;
-  showTurnTimer: Accessor<boolean>;
-  setShowTurnTimer: Setter<boolean>;
-  groupComposerBlocks: Accessor<boolean>;
-  setGroupComposerBlocks: Setter<boolean>;
   desktopSessionPaneSide: Accessor<DesktopSessionPaneSide>;
   setDesktopSessionPaneSide: Setter<DesktopSessionPaneSide>;
   inputText: Accessor<string>;
@@ -481,6 +478,7 @@ export function createAppState(): AppStateInstance {
     busySendMode: initialWebviewState.busySendMode === 'steer' ? 'steer' : 'queue',
     promptCompletionModel: initialWebviewState.promptCompletionModel ?? '',
     followupsEnabled: initialWebviewState.followupsEnabled ?? true,
+    showAutoApproveDots: initialWebviewState.showAutoApproveDots ?? false,
     followupModel: initialWebviewState.followupModel ?? '',
     remoteImages: parseRemoteImageMode(initialWebviewState.remoteImages),
     debugShowQuotaWarning: initialWebviewState.debugShowQuotaWarning ?? false,
@@ -650,12 +648,6 @@ export function createAppState(): AppStateInstance {
     });
   const [showChangedFiles, setShowChangedFiles] = createSignal(
     initialWebviewState.showChangedFiles ?? false
-  );
-  const [showTurnTimer, setShowTurnTimer] = createSignal(
-    initialWebviewState.showTurnTimer ?? false
-  );
-  const [groupComposerBlocks, setGroupComposerBlocks] = createSignal(
-    initialWebviewState.groupComposerBlocks ?? true
   );
   const [desktopSessionPaneSide, setDesktopSessionPaneSide] = createSignal<DesktopSessionPaneSide>(
     readDesktopSessionPaneSide(initialWebviewState)
@@ -890,10 +882,6 @@ export function createAppState(): AppStateInstance {
     onBeforeGroupActiveEditsPreferenceChange,
     showChangedFiles,
     setShowChangedFiles,
-    showTurnTimer,
-    setShowTurnTimer,
-    groupComposerBlocks,
-    setGroupComposerBlocks,
     desktopSessionPaneSide,
     setDesktopSessionPaneSide,
     inputText,
@@ -1039,10 +1027,6 @@ export const onBeforeGroupActiveEditsPreferenceChange =
   defaultAppState.onBeforeGroupActiveEditsPreferenceChange;
 export const showChangedFiles = defaultAppState.showChangedFiles;
 export const setShowChangedFiles = defaultAppState.setShowChangedFiles;
-export const showTurnTimer = defaultAppState.showTurnTimer;
-export const setShowTurnTimer = defaultAppState.setShowTurnTimer;
-export const groupComposerBlocks = defaultAppState.groupComposerBlocks;
-export const setGroupComposerBlocks = defaultAppState.setGroupComposerBlocks;
 export const desktopSessionPaneSide = defaultAppState.desktopSessionPaneSide;
 export const setDesktopSessionPaneSide = defaultAppState.setDesktopSessionPaneSide;
 export const inputText = defaultAppState.inputText;
@@ -1130,8 +1114,6 @@ export function resetDefaultAppState() {
   setExpandThinking(next.expandThinking());
   setGroupActiveEdits(next.groupActiveEdits());
   setShowChangedFiles(next.showChangedFiles());
-  setShowTurnTimer(next.showTurnTimer());
-  setGroupComposerBlocks(next.groupComposerBlocks());
   setDesktopSessionPaneSide(next.desktopSessionPaneSide());
   setNextPastedImageIndex(next.nextPastedImageIndex());
   setIsLoading(next.isLoading());

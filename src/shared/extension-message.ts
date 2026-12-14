@@ -258,16 +258,26 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
     case 'starters/update': {
       const payload = asRecord(record.payload);
       if (!payload) return null;
-      const { path, empty, branch, defaultBranch, changed } = payload;
+      const { path, empty, branch, defaultBranch, changed, changeKind, manifests } = payload;
       if (
         !isString(path) ||
         !isBoolean(empty) ||
         !isBoolean(changed) ||
+        !(
+          changeKind === undefined ||
+          changeKind === 'conflicts' ||
+          changeKind === 'staged' ||
+          changeKind === 'mixed'
+        ) ||
+        !(manifests === undefined || (Array.isArray(manifests) && manifests.every(isString))) ||
         !(branch === null || isString(branch)) ||
         !(defaultBranch === null || isString(defaultBranch))
       )
         return null;
-      return { type, payload: { path, empty, branch, defaultBranch, changed } };
+      return {
+        type,
+        payload: { path, empty, branch, defaultBranch, changed, changeKind, manifests },
+      };
     }
 
     case 'workspace/select-failed': {
@@ -402,11 +412,10 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
       if (isBoolean(payload.expandThinking)) config.expandThinking = payload.expandThinking;
       if (isBoolean(payload.groupActiveEdits)) config.groupActiveEdits = payload.groupActiveEdits;
       if (isBoolean(payload.showChangedFiles)) config.showChangedFiles = payload.showChangedFiles;
-      if (isBoolean(payload.showTurnTimer)) config.showTurnTimer = payload.showTurnTimer;
+      if (isBoolean(payload.showAutoApproveDots))
+        config.showAutoApproveDots = payload.showAutoApproveDots;
       if (payload.busySendMode === 'queue' || payload.busySendMode === 'steer')
         config.busySendMode = payload.busySendMode;
-      if (isBoolean(payload.groupComposerBlocks))
-        config.groupComposerBlocks = payload.groupComposerBlocks;
       if (
         payload.remoteImages === 'off' ||
         payload.remoteImages === 'ask' ||

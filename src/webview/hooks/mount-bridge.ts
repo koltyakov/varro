@@ -133,14 +133,11 @@ export function createMountBridgeOperations(deps: {
           if (payload.showChangedFiles !== undefined) {
             uiStore.setShowChangedFiles(payload.showChangedFiles);
           }
-          if (payload.showTurnTimer !== undefined) {
-            uiStore.setShowTurnTimer(payload.showTurnTimer);
+          if (payload.showAutoApproveDots !== undefined) {
+            appStore.setState(storePath('showAutoApproveDots', payload.showAutoApproveDots));
           }
           if (payload.busySendMode !== undefined) {
             appStore.setState(storePath('busySendMode', payload.busySendMode));
-          }
-          if (payload.groupComposerBlocks !== undefined) {
-            uiStore.setGroupComposerBlocks(payload.groupComposerBlocks);
           }
           if (payload.remoteImages !== undefined) {
             if (payload.remoteImages === 'off') clearRemoteImagePreviews();

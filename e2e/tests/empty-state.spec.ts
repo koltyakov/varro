@@ -39,10 +39,12 @@ test('starters focus an editable draft and Undo expires at the first edit', asyn
   const composer = page.getByRole('textbox', { name: 'Message composer' });
   const prompts = page.locator('.chat-starter-prompt');
   const undo = page.locator('.chat-starter-undo');
+  const shortcuts = page.getByRole('button', { name: 'Shortcuts', exact: true });
   await expect(prompts).toHaveCount(3);
   await prompts.first().click();
   await expect(composer).toBeFocused();
   await expect(composer).toContainText('Show me the entry point');
+  await expect(shortcuts).toBeVisible();
   await expect(prompts).toHaveCount(0);
   await undo.click();
   await expect(composer).toBeFocused();
@@ -51,6 +53,9 @@ test('starters focus an editable draft and Undo expires at the first edit', asyn
   await expect(composer).toBeFocused();
   await page.keyboard.type(' Only on macOS.');
   await expect(undo).toBeHidden();
+  await shortcuts.click();
+  await expect(page.locator('.chat-shortcut-list')).toBeVisible();
+  await page.keyboard.press('Escape');
   await editor(page, {
     activeFile: { path: `${path}/index.ts`, relativePath: 'index.ts', language: 'typescript' },
   });
@@ -95,17 +100,53 @@ test('empty folders, default branches and feature branches have distinct actions
   await expect(prompts.first()).toHaveText('Plan a first version');
   await project(page, { changed: true });
   await expect(prompts.first()).toHaveText('Review my local changes');
+  await expect(prompts.nth(1)).toHaveText('Summarize my changes');
+  await project(page, { changeKind: 'mixed', changed: true });
+  await expect(prompts.nth(1)).toHaveText('Is the staged work self-contained?');
+  await project(page, { changeKind: 'conflicts', changed: true });
+  await expect(page.getByText('Resolve merge conflicts')).toBeVisible();
+  await project(page, {});
   await expect(prompts.nth(1)).toHaveText('What changed recently?');
   await project(page, { branch: 'fix/sync', defaultBranch: null });
   await expect(prompts.first()).toHaveText('Where does this app start?');
-  await prompts.first().focus();
   await project(page, { branch: 'fix/sync' });
   await expect(prompts.first()).toHaveText('What changed since trunk?');
-  await expect(prompts.first()).toBeFocused();
+  await expect(prompts.last()).toHaveText('Would a test catch the original bug?');
   await project(page, { path: '/workspace/other', empty: true });
   await prompts.first().click();
   await expect(page.locator('.rich-composer')).toContainText('default branch (trunk)');
 });
+
+test('late initial metadata cannot replace already visible suggestions', async ({ page }) => {
+  await page.goto(`${url}&deferStarters=1`);
+  const first = page.locator('.chat-starter-prompt').first();
+  await expect(first).toBeVisible();
+  await expect(first).toHaveText('Where does this app start?');
+  await project(page, { branch: 'feature/signup' });
+  await first.click();
+  await expect(page.locator('.rich-composer')).toContainText('Show me the entry point');
+});
+
+for (const interaction of ['hover', 'focus'] as const) {
+  test(`keeps the draft stable during ${interaction} and refreshes after leaving`, async ({
+    page,
+  }) => {
+    await page.goto(url);
+    const first = page.locator('.chat-starter-prompt').first();
+    await expect(first).toBeVisible();
+    await first[interaction]();
+    await project(page, { changed: true });
+    await expect(first).toHaveText('Where does this app start?');
+    await page.mouse.move(0, 0);
+    await first.blur();
+    await expect(first).toHaveText('Review my local changes');
+    await first[interaction]();
+    await project(page, { branch: 'feature/signup' });
+    if (interaction === 'focus') await first.press('Enter');
+    else await first.click();
+    await expect(page.locator('.rich-composer')).toContainText('Review my local changes');
+  });
+}
 
 test('workspace-wide starters name the roots and do not borrow a single branch', async ({
   page,

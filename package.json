@@ -600,6 +600,7 @@
               "queue",
               "steer"
             ],
+            "enumItemLabels": ["Queue for next turn", "Steer current turn"],
             "enumDescriptions": [
               "Enter queues the message until the current turn finishes. Ctrl+Enter steers.",
               "Enter steers the running turn with the message. Ctrl+Enter queues."
@@ -634,6 +635,7 @@
               "ask",
               "on"
             ],
+            "enumItemLabels": ["Never load", "Ask before loading", "Load automatically"],
             "enumDescriptions": [
               "Show the image description instead of the image.",
               "Show a placeholder with Load image and Load all buttons.",
@@ -648,30 +650,19 @@
             "default": false,
             "description": "Show the changed files panel above the chat input."
           },
-          "varro.chat.tabbedPanels": {
-            "order": 9,
-            "type": "boolean",
-            "default": true,
-            "description": "When three or more panels are open above the chat input (queue, goal, todos, background services, changed files), show them as tabs. Turn off to stack them instead."
-          },
-          "varro.chat.showTurnTimer": {
-            "order": 10,
-            "type": "boolean",
-            "default": true,
-            "description": "Show how long the current turn has been running next to the chat input."
-          },
           "varro.chat.sessionsPaneSide": {
-            "order": 11,
+            "order": 9,
             "type": "string",
             "enum": [
               "left",
               "right"
             ],
+            "enumItemLabels": ["Left", "Right"],
             "default": "right",
             "markdownDescription": "Which side of the Varro chat view shows the sessions pane on wide screens."
           },
           "varro.chat.fontSize": {
-            "order": 12,
+            "order": 10,
             "type": [
               "number",
               "null"
@@ -696,8 +687,9 @@
               "auto",
               "full"
             ],
+            "enumItemLabels": ["Default", "Auto approve", "Full access"],
             "default": "auto",
-            "markdownDescription": "Permission mode to use until you pick one in Varro. `default` follows your OpenCode permission rules, `auto` has a model review requests and approve safe ones, and `full` allows everything without asking. Workspace settings can only pick a stricter mode than your user setting."
+            "markdownDescription": "Permission mode to use until you pick one in Varro. **Default** follows your OpenCode permission rules. **Auto approve** uses AI to review requests and approve safe ones. **Full access** allows commands and edits without asking. Workspace settings can only pick a stricter mode than your user setting."
           },
           "varro.permissions.approveModel": {
             "order": 2,
@@ -726,13 +718,14 @@
               "custom",
               "off"
             ],
+            "enumItemLabels": ["Default guidance", "Custom guidance", "Off"],
             "markdownEnumDescriptions": [
               "Use Varro's guidance: don't work around a rejection, but follow an alternative you suggest.",
               "Use your own text from `#varro.permissions.onRejectCustom#`.",
               "Add no guidance."
             ],
             "default": "default",
-            "markdownDescription": "System prompt guidance for when you reject a tool permission. With `off`, the model may try another way to reach the same result, though each attempt still asks for permission. You can also write your own policy in `AGENTS.md`. Changing this setting invalidates the prompt cache once."
+            "markdownDescription": "System prompt guidance for when you reject a tool permission. With **Off**, the model may try another way to reach the same result, though each attempt still asks for permission. You can also write your own policy in `AGENTS.md`. Changing this setting invalidates the prompt cache once."
           },
           "varro.permissions.onRejectCustom": {
             "order": 5,
@@ -742,8 +735,14 @@
             "editPresentation": "multilineText",
             "markdownDescription": "Your own guidance for rejected permissions, used when `#varro.permissions.onReject#` is `custom`. Leave empty to use Varro's built-in guidance."
           },
-          "varro.chat.autoApproveModel": {
+          "varro.permissions.showAutoApproveDots": {
             "order": 6,
+            "type": "boolean",
+            "default": false,
+            "markdownDescription": "Show colored dots next to **Auto approve** for permission reviews in the current turn. Hover over a dot to see the request and its status."
+          },
+          "varro.chat.autoApproveModel": {
+            "order": 7,
             "type": "string",
             "scope": "application",
             "pattern": "^$|^[^/\\s]+/[^\\s]+$",
@@ -892,6 +891,7 @@
               "rotating",
               "all"
             ],
+            "enumItemLabels": ["Rotate every 15 seconds", "Show all at once"],
             "enumDescriptions": [
               "Show one provider at a time, switching every 15 seconds.",
               "Show all pinned providers at once."
