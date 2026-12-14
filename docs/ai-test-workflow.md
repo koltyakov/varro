@@ -84,9 +84,10 @@ recreate a rendering boundary already available in a capture.
 4. Run independent cases even after another case fails. AI-08 establishes its own live gates. AI-18/19
    establish their own action state. None requires an AI-07 scrolling verdict. Dirty fixture reuse still
    requires exact commit, status, paths, and content hash from the latest exit evidence.
-5. Recover a missed tool window within the bounded prompt budget. AI-07 now retries a return that reached
-   bottom after the tool finished. A viewport that never reaches bottom or violates an invariant is a
-   failure to preserve and diagnose, not a reason to retry until green.
+5. Recover a missed tool window within the bounded prompt budget. AI-07 retries when no running tool
+   remains before dispatch or the return reaches bottom after the tool finishes. A viewport that never
+   reaches bottom or violates an invariant is a failure to preserve and diagnose, not a reason to retry
+   until green.
 6. Use the automatic AI-07/08 capture beside the manifest for rendering reproduction. Inspect it, replay
    continuously, then pause at exact event counts when the AI needs time to inspect a diff, position an
    anchor, or choose an additional action. Resume to observe the transition. No model or recorded tool

@@ -853,9 +853,12 @@ transcript. A dispatched input counts only after measurements confirm the bottom
 a tool was still running. The action record includes the attempted inputs even when return fails.
 
 Tool completion does not end scroll observation. Continue measuring until the viewport reaches the
-bottom or the scenario deadline expires. Record `reached-while-active`, `active-window-ended`, or
-`bottom-not-reached`, including the first sample where the running-tool window ended. Only the first
-outcome satisfies live coverage. `active-window-ended` means the timing precondition was exhausted,
+bottom or the scenario deadline expires. If no tool remains after two detached completions and the wait
+for another running tool, record `no-running-tool-before-dispatch` with no inputs. Retry this outcome
+and `active-window-ended` with a fresh turn within the prompt budget. For a dispatched return, record
+`reached-while-active`, `active-window-ended`, or `bottom-not-reached`, including the first sample where
+the running-tool window ended. Only `reached-while-active` satisfies live coverage.
+`active-window-ended` means the timing precondition was exhausted,
 not that scrolling is broken; it must not be reported as a product scrolling failure or used to
 unlock AI-08. Smooth return can legitimately outlast a short tool call.
 
@@ -875,6 +878,10 @@ Pass invariants:
   completion and response text stream around it.
 
 ### AI-08 Seeded Mixed-Ownership Fuzz
+
+After a held drag to bottom, newly revealed output can take several seconds to follow. The controller
+allows two seconds without a new best gap at least 2 CSS px closer to bottom, capped at 30 seconds
+total. Arrival still requires a held thumb, visible rows and the original bottom tolerance.
 
 Precondition: an active Luna Fast or Sol realistic repository stream in a virtualized session with at
 least one file edit and one expandable disclosure.

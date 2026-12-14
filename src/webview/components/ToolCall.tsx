@@ -638,7 +638,11 @@ export function ToolCall(props: {
             isSameChangePath(item.path, change.path) &&
             item.fromPath === change.fromPath &&
             item.toPath === change.toPath &&
-            item.kind === change.kind &&
+            // A write is only known to be a creation once the result arrives.
+            (item.kind === change.kind ||
+              (item.written &&
+                change.written?.existed === false &&
+                item.dedupeKey === change.dedupeKey)) &&
             (item.patch !== undefined ||
               item.before !== undefined ||
               item.after !== undefined ||

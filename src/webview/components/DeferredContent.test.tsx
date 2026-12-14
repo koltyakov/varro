@@ -7,6 +7,7 @@ import type { UnknownRecord } from '../../shared/type-utils';
 import type { AssistantMessage, ReasoningPart, ToolPart } from '../types';
 import { createDeferredPart } from '../lib/deferred-content';
 import { StreamingToolContent } from '../../extension/streaming-tool-content';
+import { projectDeferredPart } from '../../extension/message-content';
 import { createProjectedSessionEventHandler } from '../hooks/session/session-projected-events';
 import { cleanupBridge, initializeBridge } from '../lib/bridge';
 import {
@@ -540,6 +541,44 @@ it('acquires the selected completed edit detail while the projected stream is pa
   expect(requests).toHaveLength(3);
   expect(viewport()).toBe(overlay);
   expect(lines()).toEqual(Array.from({ length: 12 }, (_, i) => String(39 + i)));
+});
+
+it('keeps the loaded write body when a deferred completion confirms a new file', async () => {
+  setShowFileDiffs(true);
+  flushSolid();
+  const input = { path: 'new.ts', content: 'export const value = 1;\n'.repeat(45) };
+  const running: ToolPart = {
+    id: 'p1',
+    sessionID: 's1',
+    messageID: 'm1',
+    type: 'tool',
+    tool: 'write',
+    callID: 'call-1',
+    state: { status: 'running', input, metadata: {}, time: { start: 1 } },
+  };
+  const summary = projectDeferredPart(running);
+  const [part, setPart] = createSignal<ToolPart>(summary);
+  dispose = render(() => <ToolCall part={part()} />, container);
+  await settled(() => expect(requests).toHaveLength(1));
+  respond(requests[0]!, running);
+  const preview = () => container.querySelector('.file-change-inline-diffs');
+  await settled(() => expect(preview()).not.toBeNull());
+  const painted = preview();
+  setPart({
+    ...summary,
+    state: {
+      ...summary.state,
+      status: 'completed',
+      metadata: {},
+      title: 'write',
+      output: 'Created file successfully: new.ts',
+      time: { start: 1, end: 2 },
+    },
+  });
+  flushSolid();
+  expect(preview()).toBe(painted);
+  expect(preview()?.querySelector('.diff-lines-added')?.textContent).toBe('+45');
+  expect(preview()?.querySelector('.diff-view-line-addition')?.textContent).toContain('value');
 });
 
 it('retains loaded inline diffs across lightweight core transitions', async () => {

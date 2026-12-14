@@ -1219,6 +1219,26 @@ describe('tool file change helpers', () => {
       expect(change!.countsUnknown).toBeUndefined();
     });
 
+    it('classifies a deferred write on completion without changing the running summary', () => {
+      const deferredFiles = getToolFileChanges('write', {
+        status: 'running',
+        input: { path: 'new.ts', content: 'one\ntwo\n' },
+        time: { start: 1 },
+      });
+      const completed = (output: string) => completedState({}, { deferredFiles, output });
+      const createdState = completed('Created file successfully: new.ts');
+      expect(getToolFileChange('write', createdState)).toMatchObject({
+        kind: 'added',
+        additions: 2,
+        deletions: 0,
+        dedupeKey: deferredFiles[0]!.dedupeKey,
+      });
+      expect(deferredFiles[0]?.kind).toBe('edited');
+      expect(
+        collect(toolPart('write', completed('Wrote file successfully: new.ts')))
+      ).toMatchObject([{ kind: 'edited', countsUnknown: true }]);
+    });
+
     it('uses the recorded `exists` of a v1 write', () => {
       const output = 'Wrote file successfully.';
 

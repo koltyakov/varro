@@ -312,9 +312,28 @@ export function getToolFileChanges(toolName: string, toolState: ToolState): File
   const cached = toolFileChangesCache.get(toolState);
   if (cached !== undefined) return cached;
 
-  const result = computeToolFileChanges(toolName, toolState);
+  let result = computeToolFileChanges(toolName, toolState);
+  // A deferred summary may predate the write result. Resolve the kind for
+  // previews and totals, but keep the running card's dedupe key.
+  const change = result[0];
+  if (result.length === 1 && change?.written && toolState.status === 'completed') {
+    const existed = change.written.existed ?? getWriteTargetExisted(toolState);
+    if (existed === false) {
+      result = [
+        {
+          ...change,
+          kind: 'added',
+          written: { ...change.written, existed },
+          additions: change.additions ?? change.written.lines,
+          deletions: change.deletions ?? 0,
+        },
+      ];
+    } else if (existed && change.written.existed === undefined) {
+      result = [{ ...change, written: { ...change.written, existed } }];
+    }
+  }
   toolFileChangesCache.set(toolState, result);
-  toolFileChangeCache.set(toolState, result.find((change) => !change.isSummary) || null);
+  toolFileChangeCache.set(toolState, result.find((item) => !item.isSummary) || null);
   return result;
 }
 
@@ -1027,16 +1046,7 @@ export function getAppliedFileChanges(
   return getToolFileChanges(tool, state).flatMap((change) => {
     if (change.isSummary) return [];
     const applied = { ...change };
-    if (change.written) {
-      // A summary made before the tool finished does not know the result yet.
-      const existed = change.written.existed ?? getWriteTargetExisted(state);
-      if (existed === undefined) applied.kindUnknown = true;
-      if (existed === false) {
-        applied.kind = 'added';
-        applied.additions ??= change.written.lines;
-        applied.deletions ??= 0;
-      }
-    }
+    if (change.written && change.written.existed === undefined) applied.kindUnknown = true;
     if (applied.additions === undefined && applied.deletions === undefined) {
       applied.countsUnknown = true;
     }

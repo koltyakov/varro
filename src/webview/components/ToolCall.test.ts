@@ -4322,6 +4322,73 @@ describe('FileChangeCard', () => {
     expect(container?.textContent).not.toContain('Added');
   });
 
+  it.each([
+    ['Created file successfully: hash.test.ts', {}],
+    ['Wrote file successfully.', { exists: false }],
+  ] as const)('shows an expandable new-file preview for %s', (output, metadata) => {
+    setShowFileDiffs(true);
+    flushSolid();
+    const content = Array.from({ length: 45 }, (_, i) => `export const check${i} = ${i};`).join(
+      '\n'
+    );
+    renderToolCall(
+      toolPart(
+        'write',
+        completedState({ path: 'hash.test.ts', content }, 'write', output, metadata)
+      )
+    );
+
+    expect(container?.querySelector('.diff-view-preview-unavailable')).toBeNull();
+    expect(container?.querySelector('.diff-lines-added')?.textContent).toBe('+45');
+    expect(container?.querySelector('.diff-view-line-addition')?.textContent).toContain('check0');
+    expect(container?.querySelector('.diff-view-line-deletion')).toBeNull();
+    const expand = container?.querySelector<HTMLButtonElement>(
+      '[aria-label="Expand changes in hash.test.ts"]'
+    );
+    expect(expand).toBeTruthy();
+    expand!.click();
+    flushSolid();
+    expect(document.querySelector('[aria-label="All changes in hash.test.ts"]')).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('[aria-label="Close expanded diff"]')!.click();
+    flushSolid();
+    expect(container?.querySelector('[aria-label="Expand changes in hash.test.ts"]')).toBeTruthy();
+  });
+
+  it('keeps both sides of an existing-file edit in the inline preview', () => {
+    setShowFileDiffs(true);
+    flushSolid();
+    renderToolCall(
+      toolPart(
+        'edit',
+        completedState({ path: 'hash.test.ts', oldString: 'old value', newString: 'new value' })
+      )
+    );
+    expect(container?.querySelector('.diff-view-line-deletion')?.textContent).toContain(
+      'old value'
+    );
+    expect(container?.querySelector('.diff-view-line-addition')?.textContent).toContain(
+      'new value'
+    );
+  });
+
+  it.each(['Wrote file successfully: hash.test.ts', 'Wrote file successfully.'])(
+    'does not invent an empty previous file for %s',
+    (output) => {
+      setShowFileDiffs(true);
+      flushSolid();
+      renderToolCall(
+        toolPart(
+          'write',
+          completedState({ path: 'hash.test.ts', content: 'new value' }, 'write', output)
+        )
+      );
+      expect(container?.querySelector('.diff-view-preview-unavailable')?.textContent).toContain(
+        'Previous content was not provided'
+      );
+      expect(container?.querySelector('.diff-view-line-addition')).toBeNull();
+    }
+  );
+
   it('replaces the compact completed row with inline file previews', () => {
     setShowFileDiffs(true);
     flushSolid();

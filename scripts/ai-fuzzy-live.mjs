@@ -120,10 +120,11 @@ export function shouldRetryAi08WithFreshStream(actionFailure, attempt, maxPrompt
 }
 
 export function shouldRetryActivityWithFreshStream(execution, attempt, maxPrompts) {
+  const outcome = execution?.actions?.at(-1)?.outcome;
   return (
     attempt < maxPrompts &&
     execution?.executed === false &&
-    execution.actions?.at(-1)?.outcome === 'active-window-ended'
+    (outcome === 'active-window-ended' || outcome === 'no-running-tool-before-dispatch')
   );
 }
 
@@ -2452,16 +2453,31 @@ export async function executeActionPlan(cdp, plan, currentTitle, port, options =
       dispatched = drag.dispatched;
       details.held = drag.held;
       details.nativeDrag = drag;
-      if (toBottom && dispatched) {
+      if (toBottom && dispatched && drag.held) {
         // Output that streams while the thumb is held stays clipped below the held range.
-        // Release reveals it and follow eases there, so judge arrival like jump to latest.
+        // A 10k px release can take 10 s. Give follow another two seconds only
+        // when it closes the gap beyond its previous best, never for oscillation.
         details.streaming = options.isActive ? await options.isActive() : false;
-        const arrivalDeadline = Date.now() + 2_000;
+        const start = Date.now();
+        const deadline = start + 30_000;
+        let lastProgress = start;
+        let bestGap;
         do {
           await new Promise((resolve) => setTimeout(resolve, 34));
           details.after = await cdp.captureActionState(options.scope);
-          if (transcriptBottomGap(details.after) <= (details.streaming ? 64 : 1.5)) break;
-        } while (Date.now() < arrivalDeadline);
+          const gap = transcriptBottomGap(details.after);
+          if (
+            !details.after.transcript?.visibleRows?.length ||
+            gap <= (details.streaming ? 64 : 1.5)
+          )
+            break;
+          if (bestGap === undefined) bestGap = gap;
+          else if (bestGap - gap >= 2) {
+            bestGap = gap;
+            lastProgress = Date.now();
+          }
+        } while (Date.now() < Math.min(deadline, lastProgress + 2_000));
+        drag.arrivalMs = Date.now() - start;
       }
     } else if (action.action === 'switch session away and back') {
       const switched = await switchAwayAndBack(cdp, options.sessionId, currentTitle);
@@ -4242,8 +4258,6 @@ export async function executeActivityScenario({
       sample = await read();
       if (!sample.detached) throw new Error('Transcript reattached before the return action');
     }
-    if (!sample.busy || !sample.tools.some((tool) => tool.status === 'running'))
-      throw new Error('No running tool remained for return to bottom');
     const returnAction = {
       step: evidence.actions.length + 1,
       action: 'return while tool active',
@@ -4253,6 +4267,10 @@ export async function executeActivityScenario({
       before: sample,
     };
     evidence.actions.push(returnAction);
+    if (!sample.busy || !sample.tools.some((tool) => tool.status === 'running')) {
+      returnAction.outcome = 'no-running-tool-before-dispatch';
+      throw new Error('No running tool remained for return to bottom');
+    }
     let dispatched = false;
     if (sample.snapshot.jumpToLatest) {
       returnAction.inputs.push('jump-to-latest');

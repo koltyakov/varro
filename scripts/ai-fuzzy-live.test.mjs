@@ -1281,9 +1281,8 @@ test('judges a held drag to bottom after release reveals output clipped during t
     const cdp = {
       dragTranscriptScrollbar: async () => ({ dispatched: true, held: true }),
       captureActionState: async () => {
-        // The 2 s window at a 34 ms poll needs 60 captures. The bound turns a poll loop that
-        // stops yielding to the fake clock into a failure instead of a hang.
-        if (captures.length >= 75) throw new Error('too many held-drag polls');
+        // The 30 s hard cap at a 34 ms poll needs fewer than 900 captures.
+        if (captures.length >= 900) throw new Error('too many held-drag polls');
         captures.push(Date.now());
         const gap = remaining.length > 1 ? remaining.shift() : remaining[0];
         return {
@@ -1311,6 +1310,21 @@ test('judges a held drag to bottom after release reveals output clipped during t
   assert.equal(detached.result.executed, false);
   const arrivalWindow = detached.captures.at(-1) - detached.captures[0];
   assert.ok(arrivalWindow >= 2_000 && arrivalWindow < 2_034 + 34, `waited ${arrivalWindow} ms`);
+
+  // Ubuntu exposed 10,220 px after release and needed nearly ten seconds to arrive.
+  const growing = await run(Array.from({ length: 300 }, (_, i) => Math.max(0, 10_220 - 36 * i)));
+  assert.equal(growing.result.executed, true);
+  assert.ok(growing.result.nativeDrag.arrivalMs > 9_000);
+
+  const oscillating = await run(Array.from({ length: 900 }, (_, i) => 500 + (i % 2) * 10));
+  assert.equal(oscillating.result.executed, false);
+  assert.ok(oscillating.result.nativeDrag.arrivalMs < 2_100);
+
+  const slow = await run(Array.from({ length: 900 }, (_, i) => 10_220 - i * 2));
+  assert.equal(slow.result.executed, false);
+  assert.ok(
+    slow.result.nativeDrag.arrivalMs >= 30_000 && slow.result.nativeDrag.arrivalMs < 30_034
+  );
 });
 
 test('stops the AI-08 action plan when the model stream settles', async () => {

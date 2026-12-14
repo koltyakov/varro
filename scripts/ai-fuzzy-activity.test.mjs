@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { executeActivityScenario } from './ai-fuzzy-live.mjs';
+import { executeActivityScenario, shouldRetryActivityWithFreshStream } from './ai-fuzzy-live.mjs';
 
 const tool = (id, status) => ({ id, type: 'tool', state: { status } });
 
@@ -254,7 +254,7 @@ test('AI07 preserves action failure evidence and never proceeds to return', asyn
 });
 
 test('AI07 does not count busy reasoning as a running tool at return', async () => {
-  const { options } = harness();
+  const { options, calls } = harness();
   const messages = options.client.messages;
   options.client.messages = async () =>
     (await messages()).map((entry) => ({
@@ -264,6 +264,11 @@ test('AI07 does not count busy reasoning as a running tool at return', async () 
   const result = await executeActivityScenario(options);
   assert.equal(result.executed, false);
   assert.equal(result.failurePhase, 'return-while-tool-active');
+  assert.deepEqual(calls, ['expand disclosure', 'wheel transcript']);
+  assert.equal(result.actions.at(-1).dispatched, false);
+  assert.equal(result.actions.at(-1).outcome, 'no-running-tool-before-dispatch');
+  assert.equal(shouldRetryActivityWithFreshStream(result, 1, 3), true);
+  assert.equal(shouldRetryActivityWithFreshStream(result, 3, 3), false);
 });
 
 test('AI07 rejects tools completing during the native return action', async () => {
