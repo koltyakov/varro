@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { isPlaceholderSessionTitle, normalizeSessionTitle } from './session-title';
+import {
+  isPlaceholderSessionTitle,
+  isSessionTitleFallbackCandidate,
+  normalizeSessionTitle,
+} from './session-title';
 
 describe('normalizeSessionTitle', () => {
   it('collapses generated timestamped new-session titles', () => {
@@ -42,4 +46,25 @@ describe('isPlaceholderSessionTitle', () => {
     expect(isPlaceholderSessionTitle('New session - 2026-04-22T17:00:10Z')).toBe(true);
     expect(isPlaceholderSessionTitle('Fix build')).toBe(false);
   });
+});
+
+describe('image title fallback candidates', () => {
+  it.each([
+    'Check this!',
+    'Can you please review these?',
+    'Compare the attached screenshots',
+    'Check this [Image 1] [Image 2]',
+    'Image analysis',
+  ])(
+    'checks for images behind the generic title "%s" without treating it as a new chat',
+    (title) => {
+      expect(isSessionTitleFallbackCandidate(title)).toBe(true);
+      expect(isPlaceholderSessionTitle(title)).toBe(false);
+    }
+  );
+
+  it.each(['Check this deployment', 'Image analysis pipeline', 'Compare staging screenshots'])(
+    'keeps the specific title "%s"',
+    (title) => expect(isSessionTitleFallbackCandidate(title)).toBe(false)
+  );
 });

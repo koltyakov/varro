@@ -1,6 +1,6 @@
 # Stateless helper generation
 
-Title fallback and commit-message generation first check the connected v2 server's
+Text-based title fallback and commit-message generation first check the connected v2 server's
 OpenAPI document for `/api/experimental/generate/text`, then
 `/api/experimental/generate`. When available, Varro sends one prompt with the
 selected provider, model, and variant, and validates the returned JSON before
@@ -8,6 +8,14 @@ applying it. This operation does not create a session. The same
 `tryGenerateOneShot()` helper also serves follow-up suggestions, change
 walkthroughs, and background-process classification; those callers have no
 helper-session fallback.
+
+When the opening prompt includes images and the title is a placeholder or a
+generic phrase like `Empty message`, `Check this`, or `Screenshot review`, Varro
+asks the chat model to consider the images together with the caption in one request.
+V2 uses `/api/session/{sessionID}/generate` because stateless text generation cannot
+see attachments. This reads the session context and counts toward session usage
+without adding a message. V1 sends the opening inline images to a hidden helper
+using the original model. Both paths respect `varro.chat.fallbackTitle`.
 
 For title fallback and commit messages, the existing helper-session path remains
 available on v1, when the operation is absent, and when the v2 base runner rejects

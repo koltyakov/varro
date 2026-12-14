@@ -20,7 +20,7 @@ import { DEFAULT_PROVIDER_LIMIT_POLL_INTERVAL_SECONDS } from '../../../shared/pr
 import { normalizeModelVariant } from '../../../shared/model-variant';
 import { getFollowupActionTitle } from '../../../shared/followups';
 import { getResolvedAgentPermissionRules } from '../../../shared/permission-rules';
-import { isPlaceholderSessionTitle } from '../../../shared/session-title';
+import { isSessionTitleFallbackCandidate } from '../../../shared/session-title';
 import { isSameWorkspacePath } from '../../../shared/workspace-path';
 import { onMessage, postMessage } from '../../lib/bridge';
 import * as clientModule from '../../lib/client';
@@ -1482,7 +1482,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     const inFlight = sessionTitleFallbacks.get(sessionId);
     if (inFlight) return inFlight;
     const existing = appStore.state.sessions.find((session) => session.id === sessionId);
-    if (existing && !isPlaceholderSessionTitle(existing.title)) return Promise.resolve();
+    if (existing && !isSessionTitleFallbackCandidate(existing.title)) return Promise.resolve();
 
     const fallback = (async () => {
       const renamed = await client.varro.session.renameIfUntitled(sessionId, {
@@ -1491,6 +1491,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       if (!renamed) return;
       const current = appStore.state.sessions.find((session) => session.id === sessionId);
       if (current) {
+        if (!isSessionTitleFallbackCandidate(current.title)) return;
         upsertSession({ ...current, title: renamed.title });
         return;
       }

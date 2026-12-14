@@ -603,43 +603,46 @@ describe('useOpenCode session state flows', () => {
     }
   });
 
-  it('applies a fallback title when refetching the session fails', async () => {
-    const handlers = captureServerEventHandlers();
+  it.each(['New Chat', 'Empty message', 'Check this'])(
+    'applies a fallback title for "%s" on idle when refetching fails',
+    async (title) => {
+      const handlers = captureServerEventHandlers();
 
-    clientMocks.health.mockResolvedValue({ healthy: true, version: '1.0.0' });
-    clientMocks.sessionList.mockResolvedValue([]);
-    clientMocks.agentList.mockResolvedValue([]);
-    clientMocks.providerList.mockResolvedValue({ providers: [], default: {} });
-    clientMocks.questionList.mockResolvedValue([]);
-    clientMocks.sessionGet.mockRejectedValue(new Error('404 Session not found'));
-    clientMocks.varroSessionRenameIfUntitled.mockResolvedValue({
-      id: 'session-1',
-      title: 'Test Message',
-    });
-
-    const { stateModule, dispose } = await loadAndMountUseOpenCode();
-
-    try {
-      await Promise.resolve();
-      flushSolid();
-      stateModule.setState(storePath('sessions', [{ ...session('session-1'), title: 'New Chat' }]));
-      flushSolid();
-
-      handlers.get('session.idle')?.({ properties: { sessionID: 'session-1' } });
-      flushSolid();
-
-      await waitFor(() => {
-        expect(stateModule.state.sessions[0]?.title).toBe('Test Message');
+      clientMocks.health.mockResolvedValue({ healthy: true, version: '1.0.0' });
+      clientMocks.sessionList.mockResolvedValue([]);
+      clientMocks.agentList.mockResolvedValue([]);
+      clientMocks.providerList.mockResolvedValue({ providers: [], default: {} });
+      clientMocks.questionList.mockResolvedValue([]);
+      clientMocks.sessionGet.mockRejectedValue(new Error('404 Session not found'));
+      clientMocks.varroSessionRenameIfUntitled.mockResolvedValue({
+        id: 'session-1',
+        title: 'Test Message',
       });
-      flushSolid();
-      expect(clientMocks.varroSessionRenameIfUntitled).toHaveBeenCalledWith('session-1', {
-        directory: '/repo',
-      });
-    } finally {
-      dispose();
-      flushSolid();
+
+      const { stateModule, dispose } = await loadAndMountUseOpenCode();
+
+      try {
+        await Promise.resolve();
+        flushSolid();
+        stateModule.setState(storePath('sessions', [{ ...session('session-1'), title }]));
+        flushSolid();
+
+        handlers.get('session.idle')?.({ properties: { sessionID: 'session-1' } });
+        flushSolid();
+
+        await waitFor(() => {
+          expect(stateModule.state.sessions[0]?.title).toBe('Test Message');
+        });
+        flushSolid();
+        expect(clientMocks.varroSessionRenameIfUntitled).toHaveBeenCalledWith('session-1', {
+          directory: '/repo',
+        });
+      } finally {
+        dispose();
+        flushSolid();
+      }
     }
-  });
+  );
 
   it('keeps the active session marked seen when a later session update arrives', async () => {
     const handlers = captureServerEventHandlers();
