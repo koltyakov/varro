@@ -1058,6 +1058,17 @@ describe('UserMessageContent', () => {
     );
   });
 
+  it('renders bold file links in quoted user messages', () => {
+    vi.spyOn(citationPathChecks, 'peek').mockReturnValue('/repo/tmp/onboard/index.html');
+    const label = 'Onboarding review and interactive preview';
+    renderUserContent([textPart('text-1', `> Created [**${label}**](tmp/onboard/index.html).`)]);
+    flushSolid();
+
+    const quote = container?.querySelector('.user-message-markdown blockquote');
+    expect(quote?.textContent?.trim()).toBe(`Created ${label}.`);
+    expect(quote?.querySelector('a.file-path-link strong')?.textContent).toBe(label);
+  });
+
   it('renders Markdown links through the external-link bridge', () => {
     const send = installSendToExtension();
     renderUserContent([textPart('text-1', 'Read the [documentation](https://example.test/docs).')]);

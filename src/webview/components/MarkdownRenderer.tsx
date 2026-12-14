@@ -501,22 +501,12 @@ function toAbsolutePath(path: string) {
   return `${trimTrailingSlashes(normalizePath(workspacePath))}/${relativePath}`;
 }
 
-function buildFileLink(raw: string, label?: string, fromHref = false) {
+function buildFileLink(raw: string, fromHref = false) {
   const parsed = fromHref ? parseLocalFileHref(raw) : splitPathReference(raw);
   if (!parsed) return null;
 
   const absolutePath = toAbsolutePath(parsed.path);
   const canonicalPath = `${getLeafPathName(parsed.path)}${parsed.lineSuffix ?? ''}`;
-  const plainLabel = label
-    ?.trim()
-    .replace(/^<code>([\s\S]*)<\/code>$/i, '$1')
-    .replace(/^`+|`+$/g, '')
-    .trim();
-  const visibleLabel = !fromHref
-    ? raw.trim()
-    : !plainLabel || FILE_PATH_REFERENCE_RE.test(plainLabel)
-      ? canonicalPath
-      : plainLabel;
   const payload = JSON.stringify({
     path: normalizePath(parsed.path),
     line: parsed.line,
@@ -529,7 +519,7 @@ function buildFileLink(raw: string, label?: string, fromHref = false) {
   return {
     href,
     payload,
-    label: visibleLabel,
+    label: fromHref ? canonicalPath : raw.trim(),
     title,
   };
 }
@@ -689,16 +679,47 @@ renderer.codespan = function ({ text }: { text: string }) {
   return `<code>${escapeHtml(text)}</code>`;
 };
 
-renderer.link = function ({ href, text: rawText, title, tokens }) {
-  const text = this.parser.parseInline(tokens);
-  if (renderMarkdownContext?.escapeHtml && href.startsWith('mailto:')) return text;
+function isLabelEmphasis(token: Token): token is Tokens.Strong | Tokens.Em | Tokens.Del {
+  return token.type === 'strong' || token.type === 'em' || token.type === 'del';
+}
 
-  const link = buildFileLink(href, rawText, true);
-  if (link) {
-    const titleAttr = ` title="${escapeHtml(title || link.title)}"`;
-    return `<a href="${escapeHtml(link.href)}" class="file-path-link" ${TRUSTED_RENDERER_ATTRIBUTE} data-file="${escapeHtml(link.payload)}"${titleAttr}>${escapeHtml(link.label)}</a>`;
+// Preserve emphasis without letting the normal codespan renderer create a second file link.
+function renderFileLinkLabel(raw: string, tokens: Token[], canonicalPath?: string): string {
+  if (!tokens.some(isLabelEmphasis)) {
+    const label = raw
+      .trim()
+      .replace(/^<code>([\s\S]*)<\/code>$/i, '$1')
+      .replace(/^`+|`+$/g, '')
+      .trim();
+    return escapeHtml(
+      canonicalPath && (!label || FILE_PATH_REFERENCE_RE.test(label)) ? canonicalPath : label
+    );
   }
 
+  return tokens
+    .map((token) => {
+      if (!isLabelEmphasis(token))
+        return escapeHtml(token.type === 'codespan' ? token.text : token.raw);
+      const inner = renderFileLinkLabel(
+        token.text,
+        token.tokens,
+        tokens.length === 1 ? canonicalPath : undefined
+      );
+      return `<${token.type}>${inner}</${token.type}>`;
+    })
+    .join('');
+}
+
+renderer.link = function ({ href, text: rawText, title, tokens }) {
+  const link = buildFileLink(href, true);
+  if (link) {
+    const titleAttr = ` title="${escapeHtml(title || link.title)}"`;
+    const label = renderFileLinkLabel(rawText, tokens, link.label);
+    return `<a href="${escapeHtml(link.href)}" class="file-path-link" ${TRUSTED_RENDERER_ATTRIBUTE} data-file="${escapeHtml(link.payload)}"${titleAttr}>${label}</a>`;
+  }
+
+  const text = this.parser.parseInline(tokens);
+  if (renderMarkdownContext?.escapeHtml && href.startsWith('mailto:')) return text;
   const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
   return `<a href="${escapeHtml(href)}"${titleAttr}>${text}</a>`;
 };

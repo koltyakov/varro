@@ -2244,6 +2244,37 @@ $$`,
     assertInertWithSafeAnchor(sink);
   });
 
+  it('keeps emphasis inside a local file link without changing its target', () => {
+    openRepoWorkspace();
+    const label = 'Onboarding review and interactive preview';
+    mount(() => MarkdownRenderer({ content: `Created [**${label}**](tmp/onboard/index.html).` }));
+
+    const link = container?.querySelector<HTMLAnchorElement>('a.file-path-link');
+    expect(link?.textContent).toBe(label);
+    expect(link?.querySelector('strong')?.textContent).toBe(label);
+    expect(link?.getAttribute('aria-label')).toBe(label);
+    expect(link?.getAttribute('href')).toBe('/repo/tmp/onboard/index.html');
+    expect(link?.querySelectorAll('.file-path-icon')).toHaveLength(1);
+  });
+
+  it('keeps a bold code path as a single canonical file link', () => {
+    mount(() => MarkdownRenderer({ content: '[**`src/app.ts`**](src/app.ts:12)' }));
+
+    const link = container?.querySelector<HTMLAnchorElement>('a.file-path-link');
+    expect(link?.querySelector('strong')?.textContent).toBe('app.ts (line 12)');
+    expect(container?.querySelectorAll('a')).toHaveLength(1);
+    expect(link?.dataset.file).toBe(JSON.stringify({ path: 'src/app.ts', line: 12 }));
+  });
+
+  it('formats part of a file label without replacing it with the target filename', () => {
+    mount(() => MarkdownRenderer({ content: '[Read *src/app.ts* & **notes**](docs/review.md)' }));
+
+    const link = container?.querySelector('a.file-path-link');
+    expect(link?.textContent).toBe('Read src/app.ts & notes');
+    expect(link?.querySelector('em')?.textContent).toBe('src/app.ts');
+    expect(link?.querySelector('strong')?.textContent).toBe('notes');
+  });
+
   it('opens local markdown file links through VS Code', () => {
     const send = installSender();
     openRepoWorkspace();

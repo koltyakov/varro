@@ -1,9 +1,32 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import type { ToolState } from '../../src/shared/opencode-types';
+import type { ServerEvent } from '../../src/shared/protocol';
 import type { MessageEntry } from '../../src/webview/types';
-import { getListDistanceFromBottom, postWebviewMessage, waitForAnimationFrames } from './helpers';
-import { appendStreamingDelta } from './scroll-helpers';
+import { getListDistanceFromBottom, waitForAnimationFrames } from './helpers';
 
-for (const action of ['Submit', 'Skip', 'reply while reading'] as const) {
+// Completion refetches the session. Apply each event to the harness's canonical copy as well,
+// so that refetch returns what the webview was told instead of the original running question.
+async function replay(page: Page, event: ServerEvent) {
+  await page.evaluate((serverEvent) => {
+    // SAFETY: The isolated E2E page installs this fixture-only transport.
+    const harness = (
+      window as Window & { __varroE2E?: { replayServerEvent(event: ServerEvent): void } }
+    ).__varroE2E!;
+    harness.replayServerEvent(serverEvent);
+  }, event);
+}
+
+// Skip uses the backend's dismissal error, which Varro recognizes as a skipped question.
+// Any other tool error after Skip takes the ordinary failed-tool path.
+const questionOutcomes = [
+  { name: 'Submit', button: 'Submit' },
+  { name: 'Skip', button: 'Skip', error: 'The user dismissed this question' },
+  { name: 'Skip with an ordinary tool error', button: 'Skip', error: 'Question skipped' },
+  { name: 'reply while reading' },
+] as const;
+
+for (const outcome of questionOutcomes) {
+  const action = outcome.name;
   test(`keeps the preceding answer in place through question ${action}`, async ({ page }) => {
     await page.setViewportSize({ width: 420, height: 740 });
     await page.goto('/e2e/harness/index.html?scenario=linked-tool-question&history=1');
@@ -20,13 +43,17 @@ for (const action of ['Submit', 'Skip', 'reply while reading'] as const) {
       return host.__varroE2E.getSessionMessages(id).at(-1)!;
     }, sessionID);
     const tool = parts[0];
-    if (info.role !== 'assistant' || tool?.type !== 'tool') throw new Error('Missing survey tool');
-    await postWebviewMessage(page, {
-      type: 'server/event',
-      payload: {
-        type: 'message.updated',
-        properties: { info: { ...info, finish: undefined, time: { created: info.time.created } } },
-      },
+    if (info.role !== 'assistant' || tool?.type !== 'tool' || tool.state.status !== 'running')
+      throw new Error('Missing running question tool');
+    await replay(page, {
+      type: 'message.updated',
+      properties: { info: { ...info, finish: undefined, time: { created: info.time.created } } },
+    });
+    // The server reports the session busy while the question and its continuation run. An idle
+    // status read here makes Varro settle the unfinished reply locally, which a real turn never does.
+    await replay(page, {
+      type: 'session.status',
+      properties: { sessionID, status: { type: 'busy' } },
     });
     await waitForAnimationFrames(page, 32);
     if (action === 'reply while reading') {
@@ -45,56 +72,77 @@ for (const action of ['Submit', 'Skip', 'reply while reading'] as const) {
       requestAnimationFrame(sample);
       return state;
     });
-    if (action === 'reply while reading') {
-      await postWebviewMessage(page, {
-        type: 'server/event',
-        payload: {
-          type: 'question.replied',
-          properties: { sessionID, requestID: 'linked-tool-question-1', answers: [['Staging']] },
-        },
+    if (!('button' in outcome)) {
+      await replay(page, {
+        type: 'question.replied',
+        properties: { sessionID, requestID: 'linked-tool-question-1' },
       });
     } else {
-      if (action === 'Submit') await page.getByRole('radio', { name: /Staging/ }).click();
-      await prompt.getByRole('button', { name: action }).click();
+      if (outcome.button === 'Submit') await page.getByRole('radio', { name: /Staging/ }).click();
+      await prompt.getByRole('button', { name: outcome.button }).click();
     }
     await expect(prompt).toHaveCount(0);
     await waitForAnimationFrames(page, 12);
-    const time = { start: info.time.created, end: Date.now() };
-    await postWebviewMessage(page, {
-      type: 'server/event',
-      payload: {
-        type: 'message.part.updated',
-        properties: {
-          part: {
-            ...tool,
-            state:
-              action === 'Skip'
-                ? { ...tool.state, status: 'error', error: 'Question skipped', time }
-                : { ...tool.state, status: 'completed', output: 'Staging', time },
-          },
-        },
-      },
+    const { input, title, metadata, time: started } = tool.state;
+    const time = { start: started.start, end: Date.now() };
+    const toolState: ToolState =
+      'error' in outcome
+        ? { status: 'error', input, error: outcome.error, metadata, time }
+        : {
+            status: 'completed',
+            input,
+            title: title ?? 'Question',
+            output: 'Staging',
+            metadata: metadata ?? {},
+            time,
+          };
+    await replay(page, {
+      type: 'message.part.updated',
+      properties: { part: { ...tool, state: toolState } },
     });
     await waitForAnimationFrames(page, 12);
-    await postWebviewMessage(page, {
-      type: 'server/event',
-      payload: {
-        type: 'message.part.updated',
-        properties: {
-          part: {
-            id: 'after-question',
-            messageID: info.id,
-            sessionID,
-            type: 'text',
-            text: 'Continuing after the question.',
-          },
+    const requestCount = (method: string, path: string) =>
+      page.evaluate(
+        ({ method: expectedMethod, path: prefix }) =>
+          // SAFETY: The loaded E2E harness records the webview's mock API requests.
+          (
+            window as Window & {
+              __varroE2E?: { requests: Array<{ method: string; path: string }> };
+            }
+          ).__varroE2E!.requests.filter(
+            (request) => request.method === expectedMethod && request.path.startsWith(prefix)
+          ).length,
+        { method, path }
+      );
+    const statusReads = () => requestCount('GET', '/session/status');
+    const statusReadsBeforeText = await statusReads();
+    await replay(page, {
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'after-question',
+          messageID: info.id,
+          sessionID,
+          type: 'text',
+          text: 'Continuing after the question.',
         },
       },
     });
     await expect(list.getByText('Continuing after the question.')).toBeVisible();
-    const target = { sessionID, messageID: info.id, partID: 'after-question' };
+    // A quiet streamed answer makes Varro recheck the server's status. Stream the rest only after
+    // that read, so this ordering is exercised on every run rather than only under load.
+    await expect.poll(statusReads).toBeGreaterThan(statusReadsBeforeText);
     for (const delta of ['\n\nThe next paragraph', ' arrives in pieces.', '\n\nOne more line.']) {
-      await appendStreamingDelta(page, target, delta);
+      await replay(page, {
+        type: 'message.part.delta',
+        properties: {
+          sessionID,
+          messageID: info.id,
+          partID: 'after-question',
+          field: 'text',
+          delta,
+        },
+      });
       await waitForAnimationFrames(page, 5);
     }
     const lastLine = list.getByText('One more line.');
@@ -104,19 +152,27 @@ for (const action of ['Submit', 'Skip', 'reply while reading'] as const) {
       return viewport.getBoundingClientRect().bottom - element.getBoundingClientRect().bottom;
     });
     expect(remaining).toBeGreaterThan(40);
-    await postWebviewMessage(page, {
-      type: 'server/event',
-      payload: {
-        type: 'message.updated',
-        properties: { info: { ...info, time: { ...info.time, completed: Date.now() } } },
-      },
+    const messageFetches = () => requestCount('GET', `/session/${sessionID}/message?`);
+    const fetchesBeforeCompletion = await messageFetches();
+    await replay(page, {
+      type: 'message.updated',
+      properties: { info: { ...info, time: { ...info.time, completed: Date.now() } } },
+    });
+    await replay(page, {
+      type: 'session.status',
+      properties: { sessionID, status: { type: 'idle' } },
     });
     await waitForAnimationFrames(page, 45);
+    // The completed turn's refetch and its Thinking-to-summary swap must not replace streamed
+    // content or move the reader.
+    await expect.poll(messageFetches).toBeGreaterThan(fetchesBeforeCompletion);
+    await expect(list.locator('.trailing-assistant-summary-row')).toBeVisible();
     const tops = await samples.evaluate((state) => {
       state.active = false;
       return state.tops;
     });
     expect(Math.max(...tops) - Math.min(...tops), JSON.stringify(tops)).toBeLessThan(0.5);
+    await expect(lastLine).toBeVisible();
   });
 }
 

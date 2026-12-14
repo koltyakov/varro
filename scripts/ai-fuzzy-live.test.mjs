@@ -861,6 +861,41 @@ test('fractional native targeting calibrates the held drag and preserves failed 
   }
 });
 
+test('a fractional drag corrects a Linux thumb that ignores a one-pixel reversal', async (t) => {
+  const controller = Object.create(CdpController.prototype);
+  const geometry = {
+    x: 481,
+    start: 647.3426836007859,
+    end: 199.7265625,
+    top: 30007,
+    range: 30535,
+    travel: 610.90625,
+  };
+  for (const stuck of [false, true]) {
+    let top = geometry.top;
+    controller.call = async (_method, event) => {
+      if (event.type !== 'mouseMoved') return;
+      // Native travel was 614 pixels. A small correction left the thumb
+      // stationary even on a plain Chromium scroller.
+      const delta = Math.floor(event.y) - Math.floor(geometry.end);
+      if (delta < 0 && (stuck || delta === -1)) return;
+      top = Math.round(((155 + delta) * geometry.range) / 614);
+    };
+    controller.evaluate = async (expression) =>
+      expression.includes('hasAttribute')
+        ? { held: true, visible: true, top, range: geometry.range }
+        : geometry;
+    controller.captureActionState = async () => ({
+      transcript: { scrollTop: top, scrollHeight: 22957, clientHeight: 631, visibleRows: [{}] },
+    });
+    const { attempts } = await withFakeClock(t, () => controller.dragTranscriptScrollbar(0.25));
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0].samples.length, 3);
+    assert.equal(attempts[0].heldArrivalPreserved, !stuck);
+    assert.equal(attempts[0].reached, !stuck);
+  }
+});
+
 test('retries an exhausted live tool window without retrying a scrolling failure', () => {
   const execution = { executed: false, actions: [{ outcome: 'active-window-ended' }] };
   assert.equal(shouldRetryActivityWithFreshStream(execution, 1, 3), true);

@@ -1626,7 +1626,10 @@ export class CdpController {
             const dy = to.y - from.y;
             const slope = (to.top - geometry.top) / (to.y - geometry.start);
             const error = fraction * to.range - to.top;
-            const correction = error / slope;
+            // Chromium can ignore a fractional correction just over one track
+            // pixel. Move by whole pixels, rounding outwards so the remaining
+            // error stays within one native pixel without a second nudge.
+            const correction = Math.sign(error) * Math.ceil(Math.abs(error / slope));
             if (
               from.range === geometry.range &&
               to.range === geometry.range &&
