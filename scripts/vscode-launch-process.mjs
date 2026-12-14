@@ -533,11 +533,16 @@ export async function resizeVscodeSidebar(remoteDebuggingPort, targetWidth, time
         const targetX =
           value.sashX + (sidebarOnRight ? lastWidth - targetWidth : targetWidth - lastWidth);
         const y = value.frame[1] + value.frame[3] / 2;
+        // On Windows a single move between press and release can leave the sash
+        // at its original width. Hover first and give VS Code a drag in progress.
         for (const [type, x, buttons] of [
+          ['mouseMoved', value.sashX, 0],
           ['mousePressed', value.sashX, 1],
+          ['mouseMoved', (value.sashX + targetX) / 2, 1],
           ['mouseMoved', targetX, 1],
           ['mouseReleased', targetX, 0],
         ]) {
+          if (process.platform === 'win32') await new Promise((resolve) => setTimeout(resolve, 42));
           await requests.call('Input.dispatchMouseEvent', {
             type,
             x,

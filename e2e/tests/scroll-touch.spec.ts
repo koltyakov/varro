@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import type { Locator } from '@playwright/test';
 import {
   getListDistanceFromBottom,
   getScrollMetrics,
@@ -10,52 +11,101 @@ import { appendDeltaToRapidStreaming } from './scroll-helpers';
 
 test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
+function observeCompactToolMounts(list: Locator) {
+  return list.locator('.interactive-list-track').evaluateHandle((track) => {
+    // Count even rows removed in the same task, but not moves of an existing element.
+    const initial = track.querySelectorAll('[data-msg-id]');
+    const seen = new WeakSet(initial);
+    const mounted: string[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (!(node instanceof HTMLElement) || !node.dataset.msgId || seen.has(node)) continue;
+          seen.add(node);
+          mounted.push(node.dataset.msgId);
+        }
+      }
+    });
+    observer.observe(track, { childList: true });
+    return () => {
+      observer.disconnect();
+      // The original assistant owns Explored and the last step owns the turn summary.
+      const nonOwners = mounted.filter((id) => /-step-\d+$/.test(id) && !id.endsWith('-step-20'));
+      return { initial: initial.length, mounted, nonOwners };
+    };
+  });
+}
+
 test.describe('Android virtual history', () => {
   test.use({
     userAgent:
       'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Mobile Safari/537.36',
   });
 
-  test('keeps the same tool history visible when an older page arrives under a finger', async ({
-    page,
-  }) => {
-    await page.goto(
-      '/e2e/harness/index.html?scenario=tool-cards-large-transcript&windowed=1&messagePageSize=60&deferHistory=1'
-    );
-    const list = page.locator('.interactive-list');
-    await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
-    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
-    const cdp = await page.context().newCDPSession(page);
-    const swipe = (type: 'touchStart' | 'touchMove', y: number) =>
-      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [{ x: 185, y }] });
-    await swipe('touchStart', 145);
-    await swipe('touchMove', 270);
-    await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(40);
-    await list.evaluate((el) => {
-      el.scrollTop = 0;
+  for (const compact of [false, true]) {
+    test(`keeps the same ${compact ? 'compact ' : ''}tool history visible when an older page arrives under a finger`, async ({
+      page,
+    }) => {
+      await page.goto(
+        `/e2e/harness/index.html?scenario=tool-cards-large-transcript&compactSteps=${Number(compact)}&windowed=1&messagePageSize=60&deferHistory=1`
+      );
+      const list = page.locator('.interactive-list');
+      await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+      const cdp = await page.context().newCDPSession(page);
+      const swipe = (type: 'touchStart' | 'touchMove', y: number) =>
+        cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [{ x: 185, y }] });
+      await swipe('touchStart', 145);
+      await swipe('touchMove', 270);
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(40);
+      await list.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      await expect(list.locator('.message-history-banner')).toHaveClass(/is-loading/);
+      await waitForAnimationFrames(page, 4);
+      const anchor = await getVisibleMessageAnchor(list);
+      const mounts = compact ? await observeCompactToolMounts(list) : null;
+      const positions = await list.evaluateHandle((element, id) => {
+        // SAFETY: The windowed E2E fixture supplies the deferred history transport.
+        const { __varroE2E } = window as Window & {
+          __varroE2E?: { releaseNextHistoryRequest(): boolean };
+        };
+        if (!__varroE2E?.releaseNextHistoryRequest()) throw new Error('No pending tool history');
+        const samples: Array<number | null> = [];
+        let frame = 0;
+        const sample = () => {
+          const row = element.querySelector(`[data-msg-id="${id}"]`);
+          samples.push(
+            row ? row.getBoundingClientRect().top - element.getBoundingClientRect().top : null
+          );
+          frame = requestAnimationFrame(sample);
+        };
+        sample();
+        return () => {
+          cancelAnimationFrame(frame);
+          return samples;
+        };
+      }, anchor.id);
+      await expect(list.locator('.message-history-banner')).not.toHaveClass(/is-loading/);
+      await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+      await waitForAnimationFrames(page, 5);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await expect(list.locator('.interactive-item-virtual-placeholder')).toHaveCount(0);
+      await waitForAnimationFrames(page, 8);
+      const samples = await positions.evaluate((finish) => finish());
+      if (mounts) {
+        const { mounted, nonOwners } = await mounts.evaluate((finish) => finish());
+        expect(mounted).toContain('message-tool-cards-assistant-55');
+        expect(mounted).toContain('message-tool-cards-assistant-55-step-20');
+        expect(nonOwners).toEqual([]);
+      }
+      expect(
+        samples.every((y) => y !== null && Math.abs(y - anchor.top) <= 1),
+        JSON.stringify({ anchor, samples })
+      ).toBe(true);
+      await cdp.detach();
     });
-    await expect(list.locator('.message-history-banner')).toHaveClass(/is-loading/);
-    await waitForAnimationFrames(page, 4);
-    const anchor = await getVisibleMessageAnchor(list);
-    await page.evaluate(() => {
-      // SAFETY: The windowed E2E fixture supplies the deferred history transport.
-      const { __varroE2E } = window as Window & {
-        __varroE2E?: { releaseNextHistoryRequest(): boolean };
-      };
-      if (!__varroE2E?.releaseNextHistoryRequest()) throw new Error('No pending tool history');
-    });
-    await expect(list.locator('.message-history-banner')).not.toHaveClass(/is-loading/);
-    await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
-    const held = await sampleMessageTopAcrossFrames(list, anchor.id, 5);
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    const released = await sampleMessageTopAcrossFrames(list, anchor.id, 8);
-    const samples = [...held, ...released];
-    expect(
-      samples.every((y) => y !== null && Math.abs(y - anchor.top) <= 1),
-      JSON.stringify({ anchor, samples })
-    ).toBe(true);
-    await cdp.detach();
-  });
+  }
 
   test('releases a pan when the original touch target unmounts', async ({ page }) => {
     await page.goto('/e2e/harness/index.html?scenario=large-transcript');
@@ -114,6 +164,7 @@ test.describe('Android virtual history', () => {
     await expect(list).toHaveCSS('background-size', /^1px 1px/);
     await expect(list).toHaveCSS('background-repeat', /^no-repeat/);
     const tail = await list.locator('[data-msg-id]').last().elementHandle();
+    const mounts = await observeCompactToolMounts(list);
     await fling(1);
     await expect(list).not.toHaveAttribute('data-pointer-scroll-owned');
     await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(1600);
@@ -121,6 +172,12 @@ test.describe('Android virtual history', () => {
     await fling(-1);
     await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
     expect(await tail?.evaluate((row) => row.isConnected)).toBe(true);
+    const { initial, mounted, nonOwners } = await mounts.evaluate((finish) => finish());
+    expect(nonOwners).toEqual([]);
+    expect(mounted.length).toBeGreaterThan(0);
+    // Count the whole trip, including initial overscan, against the 154 visible fixture rows.
+    expect(initial + mounted.length).toBeLessThan(100);
+    expect(new Set(mounted).size).toBe(mounted.length);
     await cdp.detach();
   });
 

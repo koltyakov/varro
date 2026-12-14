@@ -67,6 +67,10 @@ export class BottomFollowMotion {
   private velocity = 0;
   private frameSpeed = 0;
 
+  get active(): boolean {
+    return this.position !== null;
+  }
+
   reset(): void {
     this.position = null;
     this.velocity = 0;

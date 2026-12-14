@@ -1130,6 +1130,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   const observedVisibleMessageBounds = new Map<string, { top: number; bottom: number }>();
   const mountedMessageRows = new Map<string, HTMLDivElement>();
   const pendingMountedRowMeasurements = new Map<string, HTMLDivElement>();
+  let pendingPlaceholderHydration = false;
   let mountedRowMeasurementScheduled = false;
   let batchingScrollMounts = false;
   let mountedStickyPreviewCheckPending = false;
@@ -2023,9 +2024,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   const measuredHeights = new Map<string, number>();
-  const [knownZeroHeightMessageIds, setKnownZeroHeightMessageIds] = createSignal<
-    ReadonlySet<string>
-  >(new Set());
   const zeroHeightRenderGeometrySignatures = new Map<string, string>();
   const forcedVirtualContentMessageIds = new Set<string>();
   const viewportForcedVirtualContentMessageIds = new Set<string>();
@@ -2038,6 +2036,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   let lastTrackHeight = 0;
   let cachedVirtualMetrics: VirtualMetrics | null = null;
   let cachedVirtualMetricsItemIds: string[] | null = null;
+  let cachedVirtualZeroIds: ReadonlySet<string> | null = null;
   let dirtyVirtualMetricsFromIndex = Number.POSITIVE_INFINITY;
   let lastVirtualContentOrigin = 0;
   let previousResizeMessageIds: readonly string[] | null = null;
@@ -2451,7 +2450,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     );
   }
   const pendingInlineDiffLoads = new Set<object>();
-  const inlineDiffHeightHolds = new Map<string, { loads: Set<object>; height: number }>();
+  const inlineDiffHeightHolds = new Map<
+    string,
+    { loads: Set<object>; height: number; followEpoch: number | null; generation: number }
+  >();
   const pendingDiffReleases = new Set<string>();
   function releaseInlineDiffHeights() {
     const releasing = [...pendingDiffReleases];
@@ -2469,6 +2471,19 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         // Publishing reserve may admit another deferred load on this row.
         if (inlineDiffHeightHolds.has(messageId)) continue;
         element.style.removeProperty('min-height');
+      }
+      // A live edit can hydrate long after its summary settled, without a setting
+      // change owning the bottom. Only replace a settled view: a moving append or
+      // a reader who took over during the request keeps their own destination.
+      if (
+        hold.followEpoch === directScrollInputEpoch &&
+        hold.generation === activeSessionGeneration &&
+        !inlinePreviewOwnsBottom() &&
+        canPreserveFollowPrefix() &&
+        !bottomFollowMotion.active &&
+        distanceFromBottom() > untrack(appendBottomReserve) + 1
+      ) {
+        startInlinePreviewBottomFollow('live-edit');
       }
       rows.push({ element, messageId });
     }
@@ -2529,6 +2544,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       const hold = inlineDiffHeightHolds.get(messageId) ?? {
         loads: new Set<object>(),
         height: measuredHeights.get(messageId) ?? 0,
+        followEpoch: followRequested && pinnedToBottom ? directScrollInputEpoch : null,
+        generation: activeSessionGeneration,
       };
       hold.loads.add(token);
       inlineDiffHeightHolds.set(messageId, hold);
@@ -2928,7 +2945,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     return startInlinePreviewBottomFollow();
   });
 
-  function startInlinePreviewBottomFollow() {
+  function startInlinePreviewBottomFollow(scope: 'view' | 'live-edit' = 'view') {
     return untrack(() => {
       const sessionId = state.activeSessionId;
       if (
@@ -3018,16 +3035,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
             : 0;
         previousHeight = height;
         attempts += 1;
-        if (pendingInlineDiffLoads.size === 0 && (stableFrames >= 2 || attempts >= 12)) {
-          inlinePreviewBottomFollow = null;
-          startFollowLoop(sessionId);
-          return;
-        }
-        // A summary can stay geometrically stable while its diff is still loading.
-        // Keep this owner until that request settles, without running idle frames.
-        // Completion/unmount wakes the bounded settle; input and session epochs still win.
-        if (pendingInlineDiffLoads.size > 0 && (stableFrames >= 2 || attempts >= 12)) {
-          owner.settling = false;
+        if (stableFrames >= 2 || attempts >= 12) {
+          // A view change waits for all pending previews without polling. A live
+          // edit only owns this batch: sibling cards still need their removal reserve.
+          if (scope === 'view' && pendingInlineDiffLoads.size > 0) owner.settling = false;
+          else {
+            inlinePreviewBottomFollow = null;
+            startFollowLoop(sessionId);
+          }
           return;
         }
         frameId = requestAnimationFrame(runSettle);
@@ -3520,12 +3535,24 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     if (!shouldVirtualize()) {
       cachedVirtualMetrics = null;
       cachedVirtualMetricsItemIds = null;
+      cachedVirtualZeroIds = null;
       dirtyVirtualMetricsFromIndex = Number.POSITIVE_INFINITY;
       return { prefix: [0], totalHeight: 0, itemCount: 0 } satisfies VirtualMetrics;
     }
 
     measurementVersion();
     const ids = messageIds();
+    const zeroIds = knownZeroHeightMessageIds();
+    // A disclosure can change heights without changing IDs. Invalidate the shared prefix
+    // before its first read, not in the later effect that clears obsolete measurements.
+    if (
+      cachedVirtualZeroIds &&
+      cachedVirtualZeroIds !== zeroIds &&
+      cachedVirtualMetricsItemIds?.[0] === ids[0]
+    ) {
+      for (const id of cachedVirtualZeroIds) if (!zeroIds.has(id)) markVirtualMetricsDirty(id);
+      for (const id of zeroIds) if (!cachedVirtualZeroIds.has(id)) markVirtualMetricsDirty(id);
+    }
     const previous =
       cachedVirtualMetrics && cachedVirtualMetricsItemIds
         ? { metrics: cachedVirtualMetrics, itemIds: cachedVirtualMetricsItemIds }
@@ -3534,17 +3561,19 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       itemIds: ids,
       measuredHeights,
       estimatedHeights: estimatedRowHeights() ?? undefined,
-      knownZeroHeightIds: knownZeroHeightMessageIds(),
+      knownZeroHeightIds: zeroIds,
       previous,
       dirtyFromIndex: previous ? Math.min(dirtyVirtualMetricsFromIndex, ids.length) : undefined,
     });
     cachedVirtualMetrics = result;
     cachedVirtualMetricsItemIds = ids;
+    cachedVirtualZeroIds = zeroIds;
     dirtyVirtualMetricsFromIndex = ids.length;
     if (sessionKey) lastVirtualSnapshot = { sessionKey, itemIds: ids, metrics: result };
     return result;
   }
-  const virtualMetrics = createMemo(readVirtualMetrics);
+  // The complete row projection is defined below. Start range selection only after it exists.
+  const virtualMetrics = createMemo(readVirtualMetrics, { lazy: true });
 
   let rangeMessageIds: readonly string[] | undefined;
   const visibleRange = createMemo<VisibleRange>(
@@ -3687,7 +3716,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         bottomPad: metrics.totalHeight - (metrics.prefix.at(end) ?? 0),
       };
     },
-    { equals: visibleRangesEqual }
+    { equals: visibleRangesEqual, lazy: true }
   );
 
   function widthResizeNeedsRangeRefresh() {
@@ -3711,25 +3740,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   const pendingPermissionSequence = createMemo<PendingPermissionSequence>((previous) =>
     reconcilePendingPermissionSequence(previous, state.permissions, state.activeSessionId)
   );
-  const renderedMessages = createMemo(() => {
-    measurementVersion();
-    const activePermissionMessageId = pendingPermissionSequence().activePermission?.messageID;
-    return getRenderedMessages(messages(), visibleRange(), shouldVirtualize(), (messageId) => {
-      return (
-        forcedVirtualContentMessageIds.has(messageId) ||
-        viewportForcedVirtualContentMessageIds.has(messageId) ||
-        displayedStickyUserMessagePreview()?.id === messageId ||
-        searchNavigationTargetId() === messageId ||
-        activePermissionMessageId === messageId ||
-        editingMessage()?.messageId === messageId
-      );
-    });
-  });
-  const renderedMessageSnapshots = createRecordSnapshots(renderedMessages);
-  const linkedToolCalls = createMemo(() => {
-    messageStructureVersion();
-    return getLinkedToolCallKeys(renderedMessageSnapshots());
-  });
   createEffect(
     () => pendingPermissionSequence().activePermission?.id ?? null,
     (permissionId, previous) => {
@@ -3746,27 +3756,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       });
     }
   );
-  const standalonePermissions = createMemo(() => {
-    if (state.messagesLoading) return [];
-    const activePermission = pendingPermissionSequence().activePermission;
-    if (!activePermission) return [];
-    return getStandalonePermissionPrompts(
-      untrack(() => state.messages),
-      [activePermission],
-      state.activeSessionId,
-      linkedToolCalls()
-    );
-  });
-  const standaloneQuestions = createMemo(() => {
-    // Without a pending question, scrolling needn't index every tool in the rendered range.
-    if (state.messagesLoading || state.questions.length === 0) return [];
-    return getStandaloneQuestionPrompts(
-      untrack(() => state.messages),
-      state.questions,
-      state.activeSessionId,
-      linkedToolCalls()
-    );
-  });
   const activeSessionRootId = createMemo(
     () => getSessionTreeRootId(state.activeSessionId) || state.activeSessionId
   );
@@ -5236,6 +5225,16 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   function flushPendingMountedRowMeasurements(scrollDestination?: number) {
+    // Replacing a group of tall placeholders can clamp scrollTop before the first
+    // measurement. Compensate from the last destination, just as for a scroll batch.
+    if (
+      pendingPlaceholderHydration &&
+      !nativeScrollbarActive &&
+      lastObservedScrollInputEpoch === directScrollInputEpoch
+    ) {
+      scrollDestination ??= lastObservedScrollTop;
+    }
+    pendingPlaceholderHydration = false;
     const checkStickyPreview = mountedStickyPreviewCheckPending;
     mountedStickyPreviewCheckPending = false;
     if (disposed || !shouldMeasureRows()) {
@@ -5285,6 +5284,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       return;
     }
 
+    // MessageRow re-registers the same element after its placeholder hydrates.
+    const hydrating = mountedMessageRows.get(messageId) === element;
     mountedMessageRows.set(messageId, element);
     const inlineDiffHeight = inlineDiffHeightHolds.get(messageId)?.height ?? 0;
     if (inlineDiffHeight > 0) element.style.minHeight = `${inlineDiffHeight}px`;
@@ -5301,7 +5302,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       historyOwner.batchNativePrependMounts === true &&
       historyOwner.invalidated;
     if (element.classList.contains('interactive-request')) {
-      if (batchingScrollMounts || batchNativePrependMounts) mountedStickyPreviewCheckPending = true;
+      if (batchingScrollMounts || batchNativePrependMounts || hydrating)
+        mountedStickyPreviewCheckPending = true;
       else reconcileMountedStickyPreview();
     }
     if (!shouldMeasureRows() && element.classList.contains('interactive-request')) {
@@ -5312,6 +5314,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     if (
       shouldVirtualize() &&
       userScrollRecentlyActive() &&
+      !hydrating &&
       !batchingScrollMounts &&
       !batchNativePrependMounts
     ) {
@@ -5328,6 +5331,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     // Solid mounts a whole range in one update. Publishing each row's measurement synchronously
     // reconciles that range again and interleaves layout reads with DOM/scroll writes for every row.
     // One microtask measures the connected batch and aligns its history owner before paint.
+    if (hydrating) pendingPlaceholderHydration = true;
     pendingMountedRowMeasurements.set(messageId, element);
     if (!mountedRowMeasurementScheduled) {
       mountedRowMeasurementScheduled = true;
@@ -7022,8 +7026,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       stickyNavigationOwnsScroll() ||
       widthResizeActive ||
       !!editingMessage() ||
-      diffFocusPauseActive ||
-      !!pendingExpansionScrollAnchor ||
+      // Opening a diff from its preview or header hides the composer panels. Keep
+      // the reader's position reachable behind the overlay without restarting follow.
+      ((diffFocusPauseActive || pendingExpansionScrollAnchor) && !hasExpandedDiffOverlay()) ||
       !!pendingStructuralScrollAnchor ||
       !!(sessionId && getCurrentPendingHistoryAnchor(sessionId))
     ) {
@@ -8912,7 +8917,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       }
 
       diffFocusPauseActive = false;
-      const shouldResume = resumeAutoScrollAfterDiffFocus && directScrollInputEpoch === inputEpoch;
+      // A preview click moves focus to the overlay's close button. Expansion
+      // disengages follow just as it does when activated from the diff header.
+      const shouldResume =
+        resumeAutoScrollAfterDiffFocus &&
+        directScrollInputEpoch === inputEpoch &&
+        !hasExpandedDiffOverlay();
       resumeAutoScrollAfterDiffFocus = false;
       if (shouldResume) requestMessageListScrollToBottom();
     });
@@ -8926,6 +8936,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       cancelStickyNavigation();
     }
     if (target.closest('.diff-view-filename')) return;
+    if (target.closest('.diff-view-item-expandable, .diff-view-lines-shell-expandable')) {
+      // End at the bottom advances the input epoch without a scroll event. Capture
+      // the actual destination before the overlay can clamp it in layout.
+      lastObservedScrollTop = containerRef.scrollTop;
+      lastObservedScrollInputEpoch = directScrollInputEpoch;
+    }
     const control = target.closest<HTMLElement>('[aria-expanded], .diff-view-item-expandable');
     if (!control || !containerRef.contains(control)) return;
     // Explored mouse presses already dispatched their activation click on mousedown.
@@ -10201,18 +10217,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         // Detached sends already jumped before the append. Ease only their new content.
         performScroll({ force: true });
         startFollowLoop(sessionId);
-      });
-    }
-  );
-
-  createEffect(
-    () => (shouldMeasureRows() ? visibleRange() : null),
-    (range) => {
-      if (!range) return;
-      queueMicrotask(() => {
-        if (!shouldMeasureRows()) return;
-        scheduleVisibleMeasurement();
-        scheduleStickyPreviewGeometryRefresh();
       });
     }
   );
@@ -11765,13 +11769,15 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       previousModelChangeOrderLayoutSignatures = current;
     }
   );
-  createEffect(
+  // The first prefix and the first render of a prepended page must agree on which
+  // rows are empty. A later signal write would mount collapsed members for one pass.
+  const knownZeroHeightMessageIds = createMemo<ReadonlySet<string>>(
     () => {
       const candidates = contentEmptyMessageIds();
       const modelChanges = modelChangeMap();
       const dialogSummaries = rowAssistantDialogSummaryMap();
       const pauses = rowSessionPauseMap();
-      const next = new Set(
+      return new Set(
         [...candidates].filter(
           (messageId) =>
             !modelChanges.has(messageId) &&
@@ -11779,34 +11785,81 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
             !pauses.has(messageId)
         )
       );
-      return next;
     },
-    (next) => {
-      const previous = untrack(knownZeroHeightMessageIds);
-      if (previous.size === next.size && [...next].every((messageId) => previous.has(messageId))) {
-        return;
+    { equals: sameKeys }
+  );
+  createEffect(knownZeroHeightMessageIds, (next, previous) => {
+    if (!previous) return;
+    untrack(() => {
+      let forcedContentChanged = false;
+      for (const messageId of previous) {
+        if (next.has(messageId) || !messageIndexById().has(messageId)) continue;
+        measuredHeights.delete(messageId);
+        estimatedRowHeights()?.delete(messageId);
+        zeroHeightRenderGeometrySignatures.delete(messageId);
+        forcedVirtualContentMessageIds.add(messageId);
+        markVirtualMetricsDirty(messageId);
+        forcedContentChanged = true;
       }
+      if (forcedContentChanged) publishMeasurementVersion();
+    });
+  });
 
-      // Imperative cache cleanup against the current rows. The compute decides when this runs.
-      untrack(() => {
-        const currentMessageIds = new Set(messages().map((message) => message.info.id));
-        let forcedContentChanged = false;
-        for (const messageId of new Set([...previous, ...next])) {
-          if (previous.has(messageId) === next.has(messageId)) continue;
-          if (previous.has(messageId) && currentMessageIds.has(messageId)) {
-            measuredHeights.delete(messageId);
-            estimatedRowHeights()?.delete(messageId);
-            zeroHeightRenderGeometrySignatures.delete(messageId);
-            forcedVirtualContentMessageIds.add(messageId);
-            forcedContentChanged = true;
-          }
-          markVirtualMetricsDirty(messageId);
-        }
-        setKnownZeroHeightMessageIds(next);
-        if (forcedContentChanged) publishMeasurementVersion();
+  createEffect(
+    () => (shouldMeasureRows() ? visibleRange() : null),
+    (range) => {
+      if (!range) return;
+      queueMicrotask(() => {
+        if (!shouldMeasureRows()) return;
+        scheduleVisibleMeasurement();
+        scheduleStickyPreviewGeometryRefresh();
       });
     }
   );
+  // A short physical range can span hundreds of collapsed records. Reuse the existing
+  // scan views and index tools only while a pending prompt needs its placement checked.
+  const linkedToolCalls = createMemo(
+    () => {
+      messageStructureVersion();
+      measurementVersion();
+      const activePermissionMessageId = pendingPermissionSequence().activePermission?.messageID;
+      const rendered = getRenderedMessages(
+        messageSnapshots(),
+        visibleRange(),
+        shouldVirtualize(),
+        (messageId) =>
+          forcedVirtualContentMessageIds.has(messageId) ||
+          viewportForcedVirtualContentMessageIds.has(messageId) ||
+          displayedStickyUserMessagePreview()?.id === messageId ||
+          searchNavigationTargetId() === messageId ||
+          activePermissionMessageId === messageId ||
+          editingMessage()?.messageId === messageId
+      );
+      return getLinkedToolCallKeys(rendered);
+    },
+    { lazy: true }
+  );
+  const standalonePermissions = createMemo(() => {
+    if (state.messagesLoading) return [];
+    const activePermission = pendingPermissionSequence().activePermission;
+    if (!activePermission) return [];
+    return getStandalonePermissionPrompts(
+      untrack(() => state.messages),
+      [activePermission],
+      state.activeSessionId,
+      linkedToolCalls()
+    );
+  });
+  const standaloneQuestions = createMemo(() => {
+    // Without a pending question, scrolling needn't index every tool in the rendered range.
+    if (state.messagesLoading || state.questions.length === 0) return [];
+    return getStandaloneQuestionPrompts(
+      untrack(() => state.messages),
+      state.questions,
+      state.activeSessionId,
+      linkedToolCalls()
+    );
+  });
   const getMessageBlockBoundarySegment = (
     activityMessages: readonly MessageEntry[],
     groups: ReadonlyMap<string, readonly AssistantActivityGroupInfo[]>,

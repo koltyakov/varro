@@ -52,6 +52,16 @@ type LateDiffStepWindow = typeof window & {
   };
 };
 
+type LiveEditDetailWindow = Omit<LateDiffStepWindow, 'lateDiffStep'> & {
+  liveEditDetail: {
+    pending: Map<string, Array<() => void>>;
+    release: (id: string) => void;
+    start: (id: string) => void;
+    run: (id: string) => void;
+    complete: (id: string) => void;
+  };
+};
+
 /** Posts the host configuration update that toggles inline file diff previews. */
 function setShowFileDiffs(page: Page, showFileDiffs: boolean) {
   return postWebviewMessage(page, {
@@ -2073,6 +2083,256 @@ test.describe('diff preview anchoring', () => {
     });
   }
 
+  // A new edit at the bottom loads its full patch without a diff-view toggle owning the bottom.
+  for (const arrival of [
+    'shrinks on completion',
+    'arrives completed',
+    'loads before a running sibling completes',
+  ] as const) {
+    test(`lands a cold live edit detail at the bottom when the edit ${arrival}`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 486, height: 794 });
+      await page.goto(
+        '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1&diffPreviewTurns=60&activeTurnCollapse=1'
+      );
+      await expect(page.locator('.interactive-list')).toBeVisible();
+      await waitForAnimationFrames(page, 60);
+      const messageId = 'message-live-edit-step';
+      const secondMessageId =
+        arrival === 'loads before a running sibling completes' ? 'message-live-edit-two' : null;
+      await page.evaluate((siblingId) => {
+        const host = window as LiveEditDetailWindow;
+        const sessionID = 'session-diff-preview-large-transcript';
+        const source = host.__varroE2E.getSessionMessages(sessionID).at(-1)!.info;
+        const event = (type: string, properties: unknown) =>
+          window.postMessage({ type: 'server/event', payload: { type, properties } }, '*');
+        const addPart = (part: unknown) => {
+          host.__varroE2E.updateMessagePart(part);
+          event('message.part.updated', { part });
+        };
+        const added = Array.from(
+          { length: 8 },
+          (_, line) =>
+            `+  test('matches one Unicode character ${line}', () => expect(match(${line})).toBe(true));`
+        );
+        const patchText = [
+          '*** Begin Patch',
+          '*** Update File: src/util/wildcard.ts',
+          '@@',
+          "-  return new RegExp(pattern, ignoreCase ? 'si' : 's').test(normalized)",
+          "+  return new RegExp(pattern, ignoreCase ? 'siu' : 'su').test(normalized)",
+          '*** Update File: test/permission.test.ts',
+          '@@',
+          "-  test('matches file rules without case', () => {",
+          ...added,
+          '*** End Patch',
+        ].join('\n');
+        // Live tool events carry a bounded patch prefix. The full patch arrives as deferred detail.
+        const patchFor = (id: string) =>
+          id === siblingId
+            ? patchText
+                .replace('wildcard.ts', 'second.ts')
+                .replace('permission.test.ts', 'second.test.ts')
+            : patchText;
+        const deferred = '/live-edit-detail/';
+        const part = (id: string, status: 'running' | 'completed') => ({
+          id: `${id}-patch`,
+          sessionID,
+          messageID: id,
+          type: 'tool',
+          callID: `${id}-patch`,
+          tool: 'apply_patch',
+          deferred: deferred + id,
+          state: {
+            status,
+            input: { patchText: patchFor(id).split(added[1]!)[0] },
+            title: 'apply_patch',
+            metadata: {},
+            time: status === 'completed' ? { start: 1, end: 2 } : { start: 1 },
+            output:
+              status === 'completed'
+                ? 'Success. Updated the following files:\nM src/util/wildcard.ts'
+                : undefined,
+          },
+        });
+        const pending = new Map<string, Array<() => void>>();
+        const original = host.__sendToExtension;
+        host.__sendToExtension = (rawMessage: unknown) => {
+          const message = rawMessage as WebviewMessage;
+          if (message.type !== 'api/request' || !message.payload.path.startsWith(deferred))
+            return original(message);
+          const id = message.payload.path.slice(deferred.length);
+          const completed = part(id, 'completed');
+          const deliveries = pending.get(id) ?? [];
+          pending.set(id, deliveries);
+          deliveries.push(() =>
+            window.postMessage(
+              {
+                type: 'api/response',
+                payload: {
+                  id: message.payload.id,
+                  data: {
+                    ...completed,
+                    deferred: undefined,
+                    state: { ...completed.state, input: { patchText: patchFor(id) } },
+                  },
+                },
+              },
+              '*'
+            )
+          );
+        };
+        host.liveEditDetail = {
+          pending,
+          release: (id) =>
+            pending
+              .get(id)!
+              .splice(0)
+              .forEach((deliver) => deliver()),
+          start: (id) => {
+            const info = { ...source, id, time: { created: Date.now() } };
+            host.__varroE2E.updateMessageInfo(info);
+            event('message.updated', { info });
+            addPart({
+              id: `${id}-text`,
+              sessionID,
+              messageID: id,
+              type: 'text',
+              text:
+                id === siblingId ? 'Preparing the second patch.' : 'Updating the wildcard matcher.',
+            });
+          },
+          run: (id) => addPart(part(id, 'running')),
+          complete: (id) => addPart(part(id, 'completed')),
+        };
+      }, secondMessageId);
+      const live = (step: 'start' | 'run' | 'complete') =>
+        page.evaluate(
+          ({ step: action, messageId: id }) =>
+            (window as LiveEditDetailWindow).liveEditDetail[action](id),
+          { step, messageId }
+        );
+      const settledAtBottom = async () => {
+        await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+        await page.waitForTimeout(350);
+        await waitForAnimationFrames(page, 4);
+      };
+      const row = page.locator(`[data-msg-id="${messageId}"]`);
+      const rowHeight = () => row.evaluate((element) => element.getBoundingClientRect().height);
+      await live('start');
+      await settledAtBottom();
+      await live(arrival === 'shrinks on completion' ? 'run' : 'complete');
+      // The new edit requests its deferred detail, which stays pending through completion.
+      await expect
+        .poll(() =>
+          page.evaluate(
+            (id) => (window as LiveEditDetailWindow).liveEditDetail.pending.get(id)?.length,
+            messageId
+          )
+        )
+        .toBe(1);
+      await expect(row.locator('.diff-view-file')).toHaveCount(2);
+      await settledAtBottom();
+      if (arrival === 'shrinks on completion') {
+        const runningHeight = await rowHeight();
+        // Completion drops the running card, so the row shrinks at the bottom of the transcript.
+        await live('complete');
+        await expect.poll(rowHeight).toBeLessThan(runningHeight - 20);
+      }
+      if (secondMessageId) {
+        await page.evaluate((id) => {
+          const edit = (window as LiveEditDetailWindow).liveEditDetail;
+          edit.start(id);
+          edit.run(id);
+        }, secondMessageId);
+        await expect(
+          page.locator(`[data-msg-id="${secondMessageId}"] .diff-view-file`)
+        ).toHaveCount(2);
+        await settledAtBottom();
+      }
+      // Outlast the completion settle, so only the delayed detail still changes the row.
+      await page.waitForTimeout(550);
+
+      const result = await page.evaluate(
+        async ({ id, siblingId }) => {
+          const { release, complete } = (window as LiveEditDetailWindow).liveEditDetail;
+          const list = document.querySelector<HTMLElement>('.interactive-list')!;
+          const sibling = siblingId && list.querySelector(`[data-msg-id="${siblingId}"]`);
+          const read = () => ({
+            top: list.scrollTop,
+            gap: list.scrollHeight - list.clientHeight - list.scrollTop,
+            row: list.querySelector(`[data-msg-id="${id}"]`)?.getBoundingClientRect().height ?? 0,
+            sibling: sibling ? sibling.getBoundingClientRect().height : 0,
+            files: [...list.querySelectorAll(`[data-msg-id="${id}"] .diff-view-file`)].map((file) =>
+              Math.round(file.getBoundingClientRect().height)
+            ),
+            reserve:
+              list.querySelector<HTMLElement>('.append-scroll-bottom-reserve')?.offsetHeight ?? 0,
+          });
+          // A late ResizeObserver reads each frame after its animation callbacks, just before paint.
+          const probe = document.body.appendChild(document.createElement('div'));
+          probe.style.cssText = 'position: fixed; width: 1px; height: 1px; visibility: hidden';
+          let painted: (frame: ReturnType<typeof read>) => void = () => {};
+          new ResizeObserver(() => painted(read())).observe(probe);
+          await new Promise((resolve) => (painted = resolve));
+          const nextPaint = () =>
+            new Promise<ReturnType<typeof read>>((resolve) => {
+              requestAnimationFrame(() => {
+                painted = resolve;
+                probe.style.width = probe.style.width === '1px' ? '2px' : '1px';
+              });
+            });
+          const before = await nextPaint();
+          release(id);
+          const frames: Array<ReturnType<typeof read>> = [];
+          for (let frame = 0; frame < 60; frame++) frames.push(await nextPaint());
+          const completion: typeof frames = [];
+          if (siblingId) {
+            complete(siblingId);
+            for (let frame = 0; frame < 40; frame++) completion.push(await nextPaint());
+            release(siblingId);
+            for (let frame = 0; frame < 40; frame++) completion.push(await nextPaint());
+          }
+          return { before, frames, completion };
+        },
+        { id: messageId, siblingId: secondMessageId }
+      );
+      await testInfo.attach('live-edit-detail', {
+        body: JSON.stringify(result),
+        contentType: 'application/json',
+      });
+
+      expect(result.before.files, JSON.stringify(result.before)).toHaveLength(2);
+      expect(result.before.gap).toBeLessThanOrEqual(1);
+      // Only the truncated second file grows when the full patch arrives.
+      const hydrated = result.frames.filter((frame) => frame.row > result.before.row + 20);
+      expect(hydrated.length, JSON.stringify(result)).toBeGreaterThan(0);
+      expect(hydrated[0]!.files[0]).toBe(result.before.files[0]);
+      expect(hydrated[0]!.files[1]).toBeGreaterThan(result.before.files[1]! + 20);
+      // DIF-01: the full patch lands at the new physical bottom in its first painted frame. Space
+      // held for a completed running card must not hide part of that growth behind an eased follow.
+      expect(
+        hydrated.every((frame) => frame.gap <= 1 && frame.reserve === 0),
+        JSON.stringify(result.frames)
+      ).toBe(true);
+      expect(result.frames.at(-1)!.gap).toBeLessThanOrEqual(1);
+      if (secondMessageId) {
+        // The other running card shrinks while its own details are still pending.
+        // The first detail must not prevent that card from reserving its lost space.
+        const pinned = result.frames.at(-1)!;
+        const completed = result.completion[39]!;
+        expect(completed.sibling).toBeLessThan(pinned.sibling - 20);
+        expect(result.completion.at(-1)!.sibling).toBeGreaterThan(completed.sibling + 20);
+        expect(
+          result.completion.every((frame) => frame.top >= pinned.top - 1 && frame.gap <= 1),
+          JSON.stringify(result.completion)
+        ).toBe(true);
+        expect(result.completion.at(-1)!.reserve).toBe(0);
+      }
+    });
+  }
+
   for (const turnCount of [1, 60]) {
     for (const enabled of [false, true]) {
       test(`positions diff view immediately when ${enabled ? 'enabled' : 'disabled'} in ${turnCount} turns without trailing reserve`, async ({
@@ -3018,6 +3278,95 @@ test.describe('diff preview anchoring', () => {
     });
     expect(Math.abs(headerTopAfterExpansion - headerTopBeforeExpansion)).toBeLessThan(2);
   });
+
+  for (const [target, distance] of [
+    ['header', 0],
+    ['header', 40],
+    ['preview', 0],
+    ['preview', 40],
+  ] as const) {
+    test(`keeps the reader ${distance}px above bottom when expanding the diff via its ${target} hides composer panels`, async ({
+      page,
+    }) => {
+      await page.goto(
+        '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1'
+      );
+      const list = page.locator('.interactive-list');
+      await expect(list).toBeVisible();
+      const messageId = 'message-diff-preview-assistant-59';
+      await updateExpandableDiffPreview(page, messageId);
+      const toggle = list.locator(`[data-msg-id="${messageId}"] .diff-view-toggle`);
+      await expect(toggle).toBeVisible();
+      await postWebviewMessage(page, {
+        type: 'server/event',
+        payload: {
+          type: 'todo.updated',
+          properties: {
+            sessionID: 'session-diff-preview-large-transcript',
+            todos: [
+              { content: 'Inspect the report', status: 'completed', priority: 'high' },
+              { content: 'Update the report', status: 'in_progress', priority: 'high' },
+              { content: 'Check the results', status: 'pending', priority: 'medium' },
+            ],
+          },
+        },
+      });
+      const todos = page.getByRole('button', { name: /Todos/i });
+      await expect(todos).toBeVisible();
+      if ((await todos.getAttribute('aria-expanded')) === 'false') await todos.click();
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(2);
+      await waitForAnimationFrames(page, 6);
+      if (distance) {
+        await list.hover();
+        await page.mouse.wheel(0, -distance);
+        await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(20);
+        await waitForAnimationFrames(page, 6);
+      } else {
+        // End at the limit changes the input epoch without firing a scroll event.
+        await list.press('End');
+      }
+      const before = await getScrollMetrics(page, '.interactive-list');
+      expect(Math.abs(before.distanceFromBottom - distance)).toBeLessThan(2);
+      const anchor = await getVisibleMessageAnchor(list);
+      const probe = await list.evaluateHandle((element, id) => {
+        const samples: number[] = [];
+        // Run after the list's resize correction, before paint. rAF sees the native clamp.
+        const observer = new ResizeObserver(() => {
+          const row = element.querySelector(`[data-msg-id="${id}"]`)!;
+          samples.push(row.getBoundingClientRect().top - element.getBoundingClientRect().top);
+        });
+        observer.observe(element);
+        observer.observe(element.querySelector('.interactive-list-track')!);
+        return { observer, samples };
+      }, anchor.id);
+      if (target === 'preview')
+        await list.locator(`[data-msg-id="${messageId}"] .diff-view-lines`).click();
+      else await toggle.click();
+      const close = page.getByRole('button', { name: 'Close expanded diff' });
+      await expect(close).toBeVisible();
+      const opened = await getScrollMetrics(page, '.interactive-list');
+      expect(opened.clientHeight).toBeGreaterThan(before.clientHeight + distance);
+      await close.click();
+      await expect(close).toBeHidden();
+      await waitForAnimationFrames(page, 6);
+      const after = await getScrollMetrics(page, '.interactive-list');
+      expect(after.clientHeight).toBe(before.clientHeight);
+      expect(Math.abs(after.distanceFromBottom - before.distanceFromBottom)).toBeLessThan(1.5);
+      // The diff deliberately disengages follow. Subsequent output must leave the reader here.
+      await updateDiffPreview(page, messageId, 12);
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(distance + 100);
+      await waitForAnimationFrames(page, 10);
+      const positions = await probe.evaluate(({ observer, samples }) => {
+        observer.disconnect();
+        return samples;
+      });
+      expect(positions.length).toBeGreaterThanOrEqual(3);
+      expect(
+        positions.every((top) => Math.abs(top - anchor.top) < 1.5),
+        JSON.stringify(positions)
+      ).toBe(true);
+    });
+  }
 
   test('stops following the bottom when an expanded diff is collapsed', async ({ page }) => {
     await page.goto(

@@ -162,6 +162,9 @@ the shared invariants below remain true.
 - `knownZeroHeightMessageIds` may override `measuredHeights` only while the complete row projection is
   known to render no message content, transition content, model-change chrome, dialog summary, or
   other row-local UI. The CSS row box and virtual prefix must agree on that zero.
+  Derive this set before the first prefix lookup and row selection after a prepend. Publishing it
+  in an effect mounts collapsed members only to discard them before paint. Keep cache cleanup in
+  the effect when a row becomes visible again.
 - Removing a semantic zero-height classification makes any cached zero provisional. Delete the stale
   measurement, dirty the prefix from that row, and force bounded hydration so newly visible content
   cannot remain trapped behind a zero-height virtual range.
@@ -322,6 +325,11 @@ the shared invariants below remain true.
   A mounted running diff retains its preview when completion replaces the streamed body with a
   deferred summary. Keep the latest tool status and replace the preview when details arrive;
   a reserved row height alone does not prevent the painted diff from disappearing.
+  When a live edit's summary has settled at the followed bottom, place its delayed patch there
+  before paint even if previews were already enabled. Leave an in-progress append, a new input
+  destination, or a different session in control. End this settle after the loaded batch.
+  Waiting for other pending rows would suppress their running-card removal reserve and let
+  Chromium clamp the transcript backward before their own details arrive.
   Establish that reservation before mount measurement, and publish hydrated heights before the
   next virtual-range reconciliation. Waiting for ResizeObserver can repeatedly evict and remount
   a boundary row, replacing its cached diff height with its shorter summary on each pass.
@@ -647,6 +655,8 @@ Direct input acquires ownership only when it can affect the transcript:
   scrollbar thumb would clip a history prepend and clamp its anchor correction.
   `scroll-touch.spec.ts` covers release, native cancellation, history arriving under a finger,
   fling reversals, detached streaming, and return to latest.
+  When retained placeholders hydrate after release, measure them together. If the shorter content
+  clamps the viewport, compensate from the pre-clamp destination for that input epoch.
 - Nested wheel input still cancels sticky settling because the user has interacted with the
   destination, even when it does not own the outer transcript.
 
@@ -966,7 +976,9 @@ Direct input acquires ownership only when it can affect the transcript:
   preceding sticky prompt must yield to it so the edit banner and Cancel control stay actionable.
 - Focused diff content owns local interaction geometry and pauses bottom follow. Resume only if follow
   was active before focus and no user movement superseded it. Expanding or collapsing a diff
-  disengages follow before capturing disclosure geometry.
+  disengages follow. Opening an overlay hides composer panels. Reserve the lost scroll range so
+  the reader keeps the same position through open and close, whether they clicked the header or
+  the preview. Moving focus to the overlay's close button must not resume follow.
 - Diff blur decides whether to resume follow after the current native event finishes propagating.
   Blur can occur during wheel capture, before the transcript receives the same upward input. Cancel
   that resume on outer upward-wheel intent even when diff focus has already disabled auto-scroll.
