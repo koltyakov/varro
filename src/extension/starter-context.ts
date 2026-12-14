@@ -83,7 +83,8 @@ const PROJECT_MARKERS = new Set([
 
 export function watchStarterContext(
   path: string,
-  post: (context: StarterContext) => void
+  post: (context: StarterContext) => void,
+  filePath?: string
 ): vscode.Disposable | undefined {
   // Never inspect a path supplied by the renderer or the internal scratch directory.
   const folder = vscode.workspace.workspaceFolders?.find((item) =>
@@ -91,6 +92,9 @@ export function watchStarterContext(
   );
   if (!folder) return;
   const { uri } = folder;
+  // Compare against Git's existing entries only. Never read a renderer-supplied file.
+  const trackedFile =
+    getRelativePathWithinWorkspace(filePath, path) !== null ? filePath : undefined;
   const context: StarterContext = {
     path,
     empty: false,
@@ -102,14 +106,19 @@ export function watchStarterContext(
   let folderReady = false;
   let gitReady = false;
   let lookingUpBranch = false;
+  let discovery = false;
   let last = '';
   function publish() {
     // Send a complete snapshot, never a series of provisional choices.
     if (disposed || !folderReady || !gitReady || lookingUpBranch) return;
     const key = JSON.stringify(context);
-    if (last === key) return;
+    if (last === key) {
+      discovery = false;
+      return;
+    }
     last = key;
-    post({ ...context });
+    post({ ...context, ...(discovery && { discovery: true }) });
+    discovery = false;
   }
 
   let scan = 0;
@@ -172,6 +181,18 @@ export function watchStarterContext(
       const unstaged =
         state?.workingTreeChanges.some(inFolder) || state?.untrackedChanges?.some(inFolder);
       const conflicts = state?.mergeChanges.some(inFolder);
+      const matchesFile = (change: { uri: vscode.Uri }) =>
+        isSameWorkspacePath(change.uri.fsPath, trackedFile);
+      context.fileStatus = undefined;
+      if (trackedFile && state) {
+        if (state.mergeChanges.some(matchesFile)) context.fileStatus = 'conflict';
+        else if (
+          state.indexChanges.some(matchesFile) ||
+          state.workingTreeChanges.some(matchesFile) ||
+          state.untrackedChanges?.some(matchesFile)
+        )
+          context.fileStatus = 'changed';
+      }
       context.changed = !!(staged || unstaged || conflicts);
       context.changeKind = conflicts
         ? 'conflicts'
@@ -181,6 +202,13 @@ export function watchStarterContext(
             : 'staged'
           : undefined;
       if (branch !== context.branch || remote !== previousRemote) {
+        // Repository open, HEAD and the remote may become available separately.
+        if (
+          last &&
+          branch &&
+          (!context.branch || (branch === context.branch && !previousRemote && remote))
+        )
+          discovery = true;
         const version = ++lookup;
         context.branch = branch;
         previousRemote = remote;
@@ -201,6 +229,7 @@ export function watchStarterContext(
     function bindRepository() {
       const next = api.getRepository(uri);
       if (next === repository) return;
+      discovery = !!next && !!last && !repository;
       repositoryListener?.dispose();
       repository = next;
       previousRemote = undefined;

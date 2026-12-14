@@ -256,6 +256,7 @@ import { recordSessionPause } from '../lib/session-pauses';
 import { isSessionResumeMessage } from '../../shared/session-pauses';
 import { setError } from '../lib/app-state';
 import {
+  beginFirstSend,
   detachDiscardableActiveBlankSession,
   getComposerWorkspacePath,
   getDiscardableActiveBlankSessionId,
@@ -3577,6 +3578,7 @@ export function ChatInput(
         : undefined;
     const serverCommandName = fallbackCommand?.serverCommand ?? skillCommand?.name;
     if (builtInCommand === null && !fallbackCommand && !serverCommandName) return false;
+    const finishFirstSend = serverCommandName ? beginFirstSend(composerSessionId()) : undefined;
     setHistoryIndex(null);
     setHistoryDraft('');
     invalidatePendingPdfAttachments();
@@ -3606,6 +3608,7 @@ export function ChatInput(
         ) {
           setInputText(raw);
         }
+        finishFirstSend?.();
         setWorkspaceSendPending(false);
       }
       // A failed recognized command must not fall through to a normal prompt send.
@@ -4042,6 +4045,7 @@ export function ChatInput(
     invalidatePendingPdfAttachments();
     animateSubmittedContent();
     hideSubmittedAttachments(sendSessionId);
+    const finishFirstSend = beginFirstSend(sendSessionId);
     writeOwnedDraft(sendDraftKey, '');
     const clearedInputVersion = inputTextMutationVersion();
     resetPastedImageIndex();
@@ -4078,6 +4082,8 @@ export function ChatInput(
       sent = await pendingSend;
     } catch {
       sent = false;
+    } finally {
+      finishFirstSend?.();
     }
     if (sent) {
       if (queuedEdit) removeQueuedMessage(queuedEdit.id);

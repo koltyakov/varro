@@ -90,6 +90,7 @@ import {
   takeCachedSessionHistoryPage,
 } from '../../lib/message-window';
 import {
+  adoptFirstSend,
   getNewChatDraftGeneration,
   startNewChatDraft,
   takeNewChatDraftSetup,
@@ -3326,7 +3327,10 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     resetToolCallExpansionState,
     setActiveSessionId: sessionStore.setActiveSessionId,
     clearDraftCurrentDocumentState: composerStore.clearDraftCurrentDocumentState,
-    adoptDraftCurrentDocumentState: composerStore.adoptDraftCurrentDocumentState,
+    adoptDraftCurrentDocumentState: (sessionId) => {
+      adoptFirstSend(sessionId);
+      composerStore.adoptDraftCurrentDocumentState(sessionId);
+    },
     setSessionStatusEntry,
     setSessionUsageLimit: sessionStore.setSessionUsageLimit,
     persistActiveSessionId: sessionStore.persistActiveSessionId,

@@ -2,7 +2,14 @@ import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { editingMessage, resetMessageEditState, startEditingMessage } from './message-edit-state';
-import { setNewChatDraftSetup, startNewChatDraft, takeNewChatDraftSetup } from './new-chat-draft';
+import {
+  adoptFirstSend,
+  beginFirstSend,
+  firstSendPending,
+  setNewChatDraftSetup,
+  startNewChatDraft,
+  takeNewChatDraftSetup,
+} from './new-chat-draft';
 import { getPersistedLastOpenedView } from './state-view-persistence';
 import {
   getPersistedSelectedAgent,
@@ -68,6 +75,31 @@ describe('startNewChatDraft', () => {
     startNewChatDraft();
     flushSolid();
     expect(takeNewChatDraftSetup()).toBeNull();
+  });
+
+  it('keeps the first send scoped to its draft and the session that adopted it', () => {
+    startNewChatDraft();
+    flushSolid();
+    const finish = beginFirstSend(null);
+    flushSolid();
+    expect(firstSendPending()).toBe(true);
+    setState(storePath('activeSessionId', 'created'));
+    adoptFirstSend('created');
+    flushSolid();
+    expect(firstSendPending()).toBe(true);
+    setState(storePath('activeSessionId', 'other'));
+    flushSolid();
+    expect(firstSendPending()).toBe(false);
+    startNewChatDraft();
+    flushSolid();
+    expect(firstSendPending()).toBe(false);
+    const finishNext = beginFirstSend(null);
+    finish?.();
+    flushSolid();
+    expect(firstSendPending()).toBe(true);
+    finishNext?.();
+    flushSolid();
+    expect(firstSendPending()).toBe(false);
   });
 
   it('remembers the new chat instead of the session it just left', () => {

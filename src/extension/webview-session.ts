@@ -803,10 +803,13 @@ export class WebviewSession {
       let requestGeneration = generation;
       if (message.type === 'starters/watch') {
         this.starterWatch?.dispose();
-        const path = message.payload.path;
+        const { path, filePath, watchId } = message.payload;
         this.starterWatch = path
-          ? watchStarterContext(path, (payload) =>
-              this.bridge.post({ type: 'starters/update', payload })
+          ? watchStarterContext(
+              path,
+              (payload) =>
+                this.bridge.post({ type: 'starters/update', payload: { ...payload, watchId } }),
+              filePath
             )
           : undefined;
         return;

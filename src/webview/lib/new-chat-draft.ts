@@ -32,6 +32,27 @@ let newChatDraftGeneration = 0;
 // New Chat can reuse the already mounted blank draft.
 const [newChatOpened, setNewChatOpened] = createSignal(0);
 export { newChatOpened };
+// Clearing a submitted draft precedes lazy session creation and the first
+// optimistic message. Keep that interval distinct from an intentional clear.
+const [firstSends, setFirstSends] = createSignal<{ id: symbol; sessionId: string | null }[]>([]);
+
+export function beginFirstSend(sessionId: string | null) {
+  if (sessionId && (sessionId !== state.activeSessionId || state.messages.length)) return;
+  const id = Symbol();
+  setFirstSends((pending) => [...pending, { id, sessionId }]);
+  return () => setFirstSends((pending) => pending.filter((send) => send.id !== id));
+}
+
+export function adoptFirstSend(sessionId: string) {
+  setFirstSends((pending) =>
+    pending.map((send) => (send.sessionId === null ? { ...send, sessionId } : send))
+  );
+}
+
+export function firstSendPending() {
+  return firstSends().some((send) => send.sessionId === state.activeSessionId);
+}
+
 let newChatDraftSetup: { guide: SessionSetupGuide; generation: number } | null = null;
 
 export function getNewChatDraftGeneration() {
@@ -114,6 +135,7 @@ export function restoreComposerSelectionForView(
  * An untouched blank active session is reused instead of being abandoned.
  */
 export function startNewChatDraft() {
+  setFirstSends([]);
   newChatDraftGeneration += 1;
   const draftGeneration = newChatDraftGeneration;
   setNewChatOpened(draftGeneration);

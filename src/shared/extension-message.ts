@@ -259,8 +259,15 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
       const payload = asRecord(record.payload);
       if (!payload) return null;
       const { path, empty, branch, defaultBranch, changed, changeKind, manifests } = payload;
+      const { watchId, fileStatus, discovery } = payload;
       if (
         !isString(path) ||
+        !(
+          watchId === undefined ||
+          (isNumber(watchId) && Number.isSafeInteger(watchId) && watchId >= 0)
+        ) ||
+        !(fileStatus === undefined || fileStatus === 'changed' || fileStatus === 'conflict') ||
+        !(discovery === undefined || isBoolean(discovery)) ||
         !isBoolean(empty) ||
         !isBoolean(changed) ||
         !(
@@ -276,7 +283,18 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
         return null;
       return {
         type,
-        payload: { path, empty, branch, defaultBranch, changed, changeKind, manifests },
+        payload: {
+          path,
+          watchId,
+          fileStatus,
+          discovery,
+          empty,
+          branch,
+          defaultBranch,
+          changed,
+          changeKind,
+          manifests,
+        },
       };
     }
 

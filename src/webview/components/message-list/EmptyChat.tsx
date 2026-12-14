@@ -1,10 +1,23 @@
 import arrowDownLeftIcon from 'iconoir/icons/arrow-down-left.svg';
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onSettled,
+  untrack,
+} from 'solid-js';
 import type { StarterContext } from '../../../shared/protocol';
 import flight from '../../assets/empty-chat-flight.svg';
 import { ariaBoolean } from '../../lib/aria';
 import { onMessage, postMessage } from '../../lib/bridge';
-import { getComposerWorkspacePath, newChatOpened } from '../../lib/new-chat-draft';
+import {
+  firstSendPending,
+  getComposerWorkspacePath,
+  newChatOpened,
+} from '../../lib/new-chat-draft';
 import {
   draftSessionId,
   getCurrentDocumentEnabled,
@@ -20,13 +33,18 @@ import { STORAGE_KEYS, readStored, writeStored } from '../../lib/state-storage';
 import { lightBulbIcon, xmarkIcon } from '../../lib/ui-icons';
 import { UiIcon } from '../UiIcon';
 import { chatStarters } from './chat-starters';
+import { bindStarterLayout } from './starter-layout';
 import { StarterLogo } from './StarterLogo';
 
-function Suggestions(props: {
+let nextWatchId = 0;
+
+interface SuggestionProps {
   insert: (prompt: string) => void;
   hide: () => void;
   onReady: () => void;
-}) {
+}
+
+function Suggestions(props: SuggestionProps) {
   const live = createMemo(
     () =>
       state.autoAttachActiveFile &&
@@ -42,106 +60,157 @@ function Suggestions(props: {
     const selected = getComposerWorkspacePath();
     if (selected) return selected;
     if (!workspaceFolders || workspaceFolders.length === 1) return workspacePath;
-    // With the whole workspace selected, only an attached file identifies a single repository.
-    return live() && (editor.activeFile || editor.editorText)
-      ? (editor.activeWorkspacePath ?? null)
-      : null;
+    return null;
   });
-  const [project, setProject] = createSignal<StarterContext>();
-  const [fallback, setFallback] = createSignal<string>();
+  // A target change unmounts the old buttons, including any pending press.
+  // Diagnostic notifications alone never start a new choice.
+  const target = createMemo(() => {
+    const editor = state.editorContext;
+    const file = live() ? (editor.editorText ?? editor.activeFile) : null;
+    return JSON.stringify([
+      newChatOpened(),
+      draftSessionId(),
+      folder(),
+      editor.workspaceFolders,
+      live(),
+      file?.path,
+      file?.relativePath,
+      file?.language,
+      file && editor.editorText?.kind,
+      file &&
+        (editor.editorText?.kind === 'selection' ? editor.editorText.range : editor.selection),
+    ]);
+  });
+  return (
+    <Show when={target()} keyed>
+      {(_target) => <StarterCycle {...props} folder={folder()} live={live()} />}
+    </Show>
+  );
+}
+
+function StarterCycle(props: SuggestionProps & { folder: string | null; live: boolean }) {
+  const [choices, setChoices] = createSignal<ReturnType<typeof chatStarters>>();
+  const [locked, setLocked] = createSignal(false);
+  const shown = createMemo<ReturnType<typeof chatStarters> | undefined>((previous) =>
+    locked() && previous ? previous : choices()
+  );
+  function publish(project?: StarterContext) {
+    const result = untrack(() =>
+      chatStarters(state.editorContext, props.folder, props.live, project)
+    );
+    setChoices((previous) =>
+      previous?.scope === result.scope &&
+      previous.title === result.title &&
+      previous.prompts.length === result.prompts.length &&
+      previous.prompts.every(
+        (item, i) => item.id === result.prompts[i]?.id && item.draft === result.prompts[i]?.draft
+      )
+        ? previous
+        : result
+    );
+  }
   const [visible, setVisible] = createSignal(!document.hidden);
+  let lastEvidence: string | undefined;
   const updateVisibility = () => setVisible(!document.hidden);
   document.addEventListener('visibilitychange', updateVisibility);
   onCleanup(() => document.removeEventListener('visibilitychange', updateVisibility));
-  createEffect(
-    () => (visible() ? folder() : null),
-    (path) => {
-      setProject(undefined);
-      setFallback(undefined);
-      if (!path) return;
-      // A slow or missing host must not block the empty chat. Once the fallback
-      // is visible, only a subsequent workspace change can replace it.
-      let timedOut = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        setFallback(path);
-      }, 350);
-      const unsubscribe = onMessage((message) => {
-        if (message.type !== 'starters/update' || message.payload.path !== path) return;
-        clearTimeout(timer);
-        if (!timedOut) setProject(message.payload);
-        timedOut = false;
-      });
-      if (!postMessage({ type: 'starters/watch', payload: { path } })) {
-        clearTimeout(timer);
-        setFallback(path);
-      }
-      return () => {
-        clearTimeout(timer);
-        unsubscribe();
-        postMessage({ type: 'starters/watch', payload: { path: null } });
-      };
+  createEffect(visible, (active) => {
+    if (!active) return;
+    const path = untrack(() => props.folder);
+    if (!path) {
+      publish();
+      return;
     }
-  );
-  const ready = () => !folder() || project()?.path === folder() || fallback() === folder();
-  const [hovered, setHovered] = createSignal(false);
-  const [focused, setFocused] = createSignal(false);
-  const starters = createMemo<ReturnType<typeof chatStarters>>((previous) => {
-    if (ready() && (hovered() || focused()) && previous) return previous;
-    const metadata = project();
-    return chatStarters(
-      state.editorContext,
-      folder(),
-      live(),
-      metadata?.path === folder() ? metadata : undefined
-    );
-  });
-  createEffect(ready, (shown) => {
-    if (shown) props.onReady();
+    const watchId = ++nextWatchId;
+    const filePath = untrack(() => {
+      const editor = state.editorContext;
+      return props.live ? ((editor.editorText ?? editor.activeFile)?.path ?? undefined) : undefined;
+    });
+    let initial = true;
+    let expired = false;
+    const timer = setTimeout(() => {
+      expired = true;
+      if (!choices()) publish();
+    }, 350);
+    const unsubscribe = onMessage((message) => {
+      if (message.type !== 'starters/update' || message.payload.path !== path) return;
+      const snapshot = message.payload;
+      if (snapshot.watchId !== watchId) return;
+      clearTimeout(timer);
+      const key = JSON.stringify([
+        snapshot.empty,
+        snapshot.manifests,
+        snapshot.branch,
+        snapshot.defaultBranch,
+        snapshot.changed,
+        snapshot.changeKind,
+        snapshot.fileStatus,
+      ]);
+      const passive = (initial ? expired : snapshot.discovery) || key === lastEvidence;
+      lastEvidence = key;
+      initial = false;
+      if (!passive) publish(snapshot);
+    });
+    if (!postMessage({ type: 'starters/watch', payload: { path, watchId, filePath } })) {
+      clearTimeout(timer);
+      publish();
+    }
+    return () => {
+      clearTimeout(timer);
+      unsubscribe();
+      postMessage({ type: 'starters/watch', payload: { path: null } });
+    };
   });
 
   return (
-    <Show when={ready()}>
-      <div class="chat-starters">
-        <img class="chat-starter-plane" src={flight} alt="" draggable="false" />
-        <h2>{starters().title}</h2>
-        <div class="chat-starter-scope" title={starters().scope}>
-          <UiIcon source={starters().icon} width={14} height={14} />
-          <span>{starters().scope}</span>
-        </div>
-        <div
-          class="chat-starter-prompts"
-          onPointerEnter={() => setHovered(true)}
-          onPointerLeave={() => setHovered(false)}
-          onFocusIn={() => setFocused(true)}
-          onFocusOut={(event) => {
-            if (
-              !(event.relatedTarget instanceof Node) ||
-              !event.currentTarget.contains(event.relatedTarget)
-            )
-              setFocused(false);
-          }}
-        >
-          <For each={starters().prompts} keyed={false}>
-            {(prompt) => (
-              <button
-                type="button"
-                class="chat-starter-prompt"
-                title={`Insert draft: ${prompt()[2]}`}
-                aria-label={`${prompt()[1]} Insert as a draft`}
-                onClick={() => props.insert(prompt()[2])}
-              >
-                <UiIcon source={prompt()[0]} width={17} height={17} />
-                <span>{prompt()[1]}</span>
-                <UiIcon source={arrowDownLeftIcon} width={14} height={14} />
-              </button>
-            )}
-          </For>
-        </div>
-        <button type="button" class="chat-starter-hide" onClick={props.hide}>
-          Hide suggestions
-        </button>
-      </div>
+    <Show when={shown()} keyed>
+      {(starters) => {
+        let root: HTMLDivElement | undefined;
+        onSettled(() => {
+          if (!root) return;
+          const dispose = bindStarterLayout(root, setLocked, requestComposerFocus);
+          props.onReady();
+          return dispose;
+        });
+        return (
+          <div
+            class="chat-starters"
+            ref={(el) => {
+              root = el;
+            }}
+          >
+            <img class="chat-starter-plane" src={flight} alt="" draggable="false" />
+            <div class="chat-starter-heading">
+              <h2>{starters.title}</h2>
+              <div class="chat-starter-scope" title={starters.scope}>
+                <UiIcon source={starters.icon} width={14} height={14} />
+                <span>{starters.scope}</span>
+              </div>
+            </div>
+            <div class="chat-starter-prompts">
+              <For each={starters.prompts}>
+                {(prompt) => (
+                  <button
+                    type="button"
+                    class="chat-starter-prompt"
+                    data-action={prompt.id}
+                    title={`Insert draft: ${prompt.draft}`}
+                    aria-label={`${prompt.label} Insert as a draft`}
+                    onClick={() => props.insert(prompt.draft)}
+                  >
+                    <UiIcon source={prompt.icon} width={17} height={17} />
+                    <span>{prompt.label}</span>
+                    <UiIcon source={arrowDownLeftIcon} width={14} height={14} />
+                  </button>
+                )}
+              </For>
+            </div>
+            <button type="button" class="chat-starter-hide" onClick={props.hide}>
+              Hide suggestions
+            </button>
+          </div>
+        );
+      }}
     </Show>
   );
 }
@@ -258,7 +327,7 @@ export function EmptyChat() {
     readStored<unknown>(STORAGE_KEYS.starterHintsDismissed) === true
   );
   const [inserted, setInserted] = createSignal<number>();
-  const typing = createMemo(() => inputText().length > 0);
+  const typing = createMemo(() => inputText().length > 0 || firstSendPending());
   const canUndo = () => inserted() !== undefined && inserted() === inputTextMutationVersion();
   onCleanup(onBeforeDraftSwitch(() => setInserted(undefined)));
   let root: HTMLDivElement | undefined;

@@ -1847,7 +1847,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
   margin-bottom: 10px;
 }
 
-/* Give height container queries a definite size only while the track is empty. */
+/* Reserve the area above the composer only while the track is empty. */
 .interactive-list-track:has(> .chat-empty-state) {
   height: 100%;
   padding-block: 0;
@@ -1888,11 +1888,12 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
 }
 
 .chat-starter-canvas {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
   width: 100%;
-  overflow: auto;
+  overflow: clip;
   overscroll-behavior: contain;
   clip-path: inset(0);
 }
@@ -1902,18 +1903,41 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
 }
 
 .chat-starters {
-  margin: auto;
-  padding: 10px 0;
+  position: absolute;
+  inset-inline: 0;
+  margin-inline: auto;
+  padding: 4px 0;
+  display: flex;
+  flex-direction: column;
   width: min(344px, calc(100% - 10px));
   text-align: center;
 }
 
+.chat-starters:not([data-ready]),
+.chat-starters [data-parked] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.chat-starters [data-parked] {
+  position: absolute;
+  top: 0;
+}
+
+.chat-starter-heading,
+.chat-starter-prompt {
+  width: 100%;
+  box-sizing: border-box;
+}
+
 .chat-starter-plane {
   display: block;
+  box-sizing: content-box;
   width: 166px;
   height: 73px;
   max-width: 100%;
-  margin: 0 auto 14px;
+  padding-bottom: 14px;
+  margin: 0 auto;
 }
 
 .chat-starters h2 {
@@ -1941,14 +1965,18 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
 }
 
 .chat-starter-scope {
-  margin: 7px auto 20px;
+  padding: 7px 0 16px;
 }
 
-.chat-starter-scope span,
-.chat-starter-prompt > span:not(.ui-icon) {
+.chat-starter-scope span {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.chat-starter-prompt > span:not(.ui-icon) {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .chat-starter-prompts {
@@ -1998,7 +2026,9 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
 }
 
 .chat-starter-hide {
-  margin-top: 12px;
+  align-self: center;
+  margin-top: 6px;
+  max-width: 100%;
 }
 
 .chat-starter-actions {
@@ -2048,58 +2078,11 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
   gap: 3px;
 }
 
-@container chat-empty-state (height > 820px) {
-  .chat-starters {
-    margin-bottom: 26cqh;
-  }
-}
-
-@container chat-empty-state (height < 460px) {
-  .chat-starter-plane {
-    width: 116px;
-    height: 46px;
-    margin-bottom: 9px;
-  }
-  .chat-starter-scope {
-    margin: 5px auto 13px;
-  }
-  .chat-starter-hide {
-    margin-top: 5px;
-  }
-}
-
-@container chat-empty-state (height < 360px) {
-  .chat-starter-plane {
-    display: none;
-  }
-  .chat-starters h2 {
-    font-size: 16px;
-  }
-  .chat-starter-scope {
-    margin-bottom: 8px;
-  }
-  .chat-starter-prompt {
-    padding: 7px 10px;
-  }
-  .chat-starters {
-    padding: 5px 0;
-  }
-}
-
-@container chat-empty-state (height < 275px) {
-  .chat-starters h2,
-  .chat-starter-scope {
-    display: none;
-  }
-  .chat-starter-prompts {
-    gap: 4px;
-  }
-}
-
 @container chat-empty-state (width < 280px) {
   .chat-starter-prompt {
     gap: 6px;
     padding-inline: 7px;
+    padding-block: 7px;
     font-size: 12px;
   }
   .chat-starter-prompt .ui-icon:last-child {

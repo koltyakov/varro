@@ -66,7 +66,7 @@ it('watches only an open root and follows a nonstandard remote HEAD and local ch
     expect(host.readDirectory).not.toHaveBeenCalled();
     git('init', '--quiet');
     git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/release/current');
-    watch = watchStarterContext(path, post);
+    watch = watchStarterContext(path, post, join(path, 'src/index.ts'));
     await vi.waitFor(() =>
       expect(updates.at(-1)).toEqual({
         path,
@@ -88,7 +88,7 @@ it('watches only an open root and follows a nonstandard remote HEAD and local ch
     expect(updates.at(-1)?.manifests).toEqual(['package.json']);
     host.state.HEAD.name = 'release/current';
     const change = { uri: { fsPath: join(path, 'src/index.ts') } };
-    host.state.workingTreeChanges.push(change);
+    host.state.workingTreeChanges.push({ uri: { fsPath: join(path, 'other/index.ts') } });
     refresh();
     await vi.waitFor(() =>
       expect(updates.at(-1)).toMatchObject({
@@ -97,15 +97,18 @@ it('watches only an open root and follows a nonstandard remote HEAD and local ch
         changed: true,
       })
     );
+    expect(updates.at(-1)?.fileStatus).toBeUndefined();
     host.state.indexChanges.push(change);
     refresh();
     expect(updates.at(-1)?.changeKind).toBe('mixed');
+    expect(updates.at(-1)?.fileStatus).toBe('changed');
     host.state.workingTreeChanges.pop();
     refresh();
     expect(updates.at(-1)?.changeKind).toBe('staged');
     host.state.mergeChanges.push(change);
     refresh();
     expect(updates.at(-1)?.changeKind).toBe('conflicts');
+    expect(updates.at(-1)?.fileStatus).toBe('conflict');
     git('symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
     host.state.HEAD.name = 'unknown-base';
     refresh();

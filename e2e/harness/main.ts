@@ -236,6 +236,7 @@ type HarnessWindow = Window & {
     childSessions?: { session: Session; status: SessionStatus; messages?: MessageEntry[] }[];
   };
   __varroE2E?: {
+    starterWatchId?: number;
     requests: RequestLog[];
     permissionResponses: PermissionResponse[];
     externalUrls: string[];
@@ -7112,11 +7113,19 @@ function installBridge(state: ScenarioState) {
 
     switch (webviewMessage.type) {
       case 'starters/watch': {
-        const { path } = webviewMessage.payload;
+        const { path, watchId } = webviewMessage.payload;
+        if (harnessWindow.__varroE2E) harnessWindow.__varroE2E.starterWatchId = watchId;
         if (path && !new URLSearchParams(window.location.search).has('deferStarters')) {
           dispatchToWebview({
             type: 'starters/update',
-            payload: { path, empty: false, changed: false, branch: null, defaultBranch: null },
+            payload: {
+              path,
+              watchId,
+              empty: false,
+              changed: false,
+              branch: null,
+              defaultBranch: null,
+            },
           });
         }
         return;

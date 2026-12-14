@@ -28,6 +28,9 @@ export interface WorkspaceFolderContext {
 /** Workspace metadata for empty chats. Never attach it to the user's messages. */
 export interface StarterContext {
   path: string;
+  watchId?: number;
+  fileStatus?: 'changed' | 'conflict';
+  discovery?: boolean;
   empty: boolean;
   manifests?: string[];
   branch: string | null;
@@ -1348,7 +1351,10 @@ export type WebviewMessage =
     }
   | { type: 'context/request' }
   | { type: 'workspace/select'; payload: { path: string; requestId: number } }
-  | { type: 'starters/watch'; payload: { path: string | null } }
+  | {
+      type: 'starters/watch';
+      payload: { path: string | null; watchId?: number; filePath?: string };
+    }
   | {
       type: 'commands/state';
       payload: {

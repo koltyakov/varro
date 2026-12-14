@@ -663,10 +663,18 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
     }
 
     case 'starters/watch': {
-      const requested = asRecord(message?.payload)?.path;
-      if (requested === null) return { type, payload: { path: null } };
-      const path = getBoundedString(requested, MAX_PATH_LENGTH);
-      return path ? { type, payload: { path } } : null;
+      const payload = asRecord(message?.payload);
+      if (payload?.path === null) return { type, payload: { path: null } };
+      const path = getBoundedString(payload?.path, MAX_PATH_LENGTH);
+      if (!path) return null;
+      const watchId = getSafeInteger(payload?.watchId);
+      const filePath = getBoundedString(payload?.filePath, MAX_PATH_LENGTH);
+      if (payload?.watchId !== undefined && watchId === null) return null;
+      if (payload?.filePath !== undefined && !filePath) return null;
+      return {
+        type,
+        payload: { path, ...(watchId !== null && { watchId }), ...(filePath && { filePath }) },
+      };
     }
     case 'workspace/select': {
       const payload = asRecord(message?.payload);
