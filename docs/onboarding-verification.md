@@ -99,9 +99,9 @@ share an assumed CLI installation.
 3. Confirm a Windows-only CLI does not satisfy the WSL host and a WSL-only CLI does not satisfy the
    native host. `varro.server.command` must also name a path that exists on the active extension host.
 
-Verify both supported CLI families. V2 is the recommended first-run choice; the missing-CLI screen
-also offers v1. Confirm that each install action uses its own package and that update recovery keeps
-the installed family. For v1 Windows setup, see the [v1 Windows guide](https://opencode.ai/docs/windows-wsl).
+Verify both supported CLI families. First-run setup installs v2. Confirm that choosing an existing
+v1 executable works and update recovery keeps the installed family. Check that a public model can
+open chat without credentials and cancelling sign-in returns to the service choices.
 
 ## Native Windows Checks
 

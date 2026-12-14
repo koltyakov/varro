@@ -137,6 +137,7 @@ export const VALID_WEBVIEW_MESSAGES = {
   'vscode/open-settings': { type: 'vscode/open-settings', payload: { query: 'varro.server' } },
   'vscode/mermaid-preview': { type: 'vscode/mermaid-preview', payload: { open: true } },
   'server/restart': { type: 'server/restart', payload: { force: true } },
+  'server/setup': { type: 'server/setup', payload: { action: 'choose' } },
   'server/restart/check': { type: 'server/restart/check', payload: { checkId: 3 } },
   'files/drop': { type: 'files/drop', payload: { paths: ['/workspace/a.ts'] } },
   'files/drop-content': {

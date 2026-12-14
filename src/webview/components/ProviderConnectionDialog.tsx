@@ -26,6 +26,8 @@ import { openProviderSetup } from '../lib/provider-setup';
 import { state } from '../lib/state';
 import { arrowLeftIcon, checkIcon, lockIcon, navArrowDownIcon } from '../lib/ui-icons';
 import { CopyIconButton } from './CopyIconButton';
+import type { ConnectionChoice } from './ConnectionSetup';
+import { SetupLink, SetupStep } from './OpenCodeSetup';
 import { DialogCloseButton } from './DialogCloseButton';
 import { UiIcon } from './UiIcon';
 
@@ -37,6 +39,9 @@ export function ProviderConnectionDialog(props: {
   initialMethodID?: string;
   lockProvider?: boolean;
   reauthentication?: boolean;
+  setup?: ConnectionChoice;
+  onConnected?: () => void;
+  onRetry?: () => void;
   onClose: () => void;
 }) {
   // Initial selection only; the user edits it from here.
@@ -50,6 +55,7 @@ export function ProviderConnectionDialog(props: {
   const [apiKey, setApiKey] = createSignal('');
   const [authorizationCode, setAuthorizationCode] = createSignal('');
   const [authorization, setAuthorization] = createSignal<ProviderAuthAuthorization | null>(null);
+  const [showSignInDetails, setShowSignInDetails] = createSignal(false);
   const [isSubmitting, setIsSubmitting] = createSignal(false);
   const [isSubmittingRedirect, setIsSubmittingRedirect] = createSignal(false);
   const [errorMessage, setErrorMessage] = createSignal('');
@@ -89,7 +95,12 @@ export function ProviderConnectionDialog(props: {
     for (const [id, methods] of Object.entries(state.providerAuthMethods)) {
       if (!byID.has(id)) byID.set(id, { id, name: providerName(id), methods });
     }
-    return [...byID.values()].toSorted((a, b) => a.name.localeCompare(b.name));
+    return [...byID.values()]
+      .filter(
+        (provider) =>
+          props.setup !== 'api' || provider.methods.some((method) => method.type === 'api')
+      )
+      .toSorted((a, b) => a.name.localeCompare(b.name));
   });
   const filteredProviders = createMemo(() => {
     const query = providerQuery().trim().toLocaleLowerCase();
@@ -113,6 +124,7 @@ export function ProviderConnectionDialog(props: {
         index,
         ...authMethodPresentation(providerID(), method),
       }))
+      .filter((entry) => props.setup !== 'api' || entry.method.type === 'api')
       .toSorted((a, b) => a.order - b.order)
   );
   const usesClaudeCodeLogin = () =>
@@ -153,6 +165,13 @@ export function ProviderConnectionDialog(props: {
     setAuthorization(null);
     setAuthorizationCode('');
     setErrorMessage('');
+    if (props.setup === 'api') {
+      const methods = providers().find((provider) => provider.id === id)?.methods ?? [];
+      const index = methods.findIndex((method) => method.type === 'api');
+      if (index >= 0 && methods.filter((method) => method.type === 'api').length === 1) {
+        chooseMethod(index, methods[index]);
+      }
+    }
   }
 
   createEffect(
@@ -218,7 +237,9 @@ export function ProviderConnectionDialog(props: {
     setErrorMessage('');
   }
 
+  const skipMethods = () => props.setup === 'api' && displayedMethods().length === 1;
   function returnToMethods() {
+    if (skipMethods()) setProviderID(null);
     cancelAuthorization();
     setAuthorization(null);
     setAuthorizationCode('');
@@ -246,6 +267,7 @@ export function ProviderConnectionDialog(props: {
     if (!id || index === null || !method || !requiredInputsArePresent()) return;
 
     setIsSubmitting(true);
+    setShowSignInDetails(false);
     setErrorMessage('');
     const controller = new AbortController();
     authController = controller;
@@ -401,6 +423,7 @@ export function ProviderConnectionDialog(props: {
     setAuthorizationCode('');
     setInputs({});
     postMessage({ type: 'providers/auth-changed' });
+    props.onConnected?.();
     props.onClose();
   }
 
@@ -422,7 +445,7 @@ export function ProviderConnectionDialog(props: {
       !isSubmitting()
   );
 
-  return (
+  const dialog = () => (
     <Portal>
       <div class="provider-connect-overlay">
         <div
@@ -435,7 +458,15 @@ export function ProviderConnectionDialog(props: {
           <div class="provider-connect-header">
             <div>
               <div id="provider-connect-title" class="provider-connect-title">
-                {props.reauthentication ? 'Re-authenticate provider' : 'Connect provider'}
+                {props.setup && authorization()?.method === 'auto'
+                  ? 'Finish in your browser'
+                  : props.setup === 'api'
+                    ? 'Use an API key'
+                    : props.setup === 'chatgpt'
+                      ? 'Sign in with ChatGPT'
+                      : props.reauthentication
+                        ? 'Re-authenticate provider'
+                        : 'Connect provider'}
               </div>
               <Show when={selectedProvider()}>
                 {(provider) => <div class="provider-connect-subtitle">{provider().name}</div>}
@@ -478,6 +509,7 @@ export function ProviderConnectionDialog(props: {
                       />
                       <ProviderOptions
                         providers={filteredProviders()}
+                        apiOnly={props.setup === 'api'}
                         activeIndex={activeProviderIndex()}
                         selectedProviderID={providerID()}
                         filtered={providerQuery().trim().length > 0}
@@ -490,6 +522,11 @@ export function ProviderConnectionDialog(props: {
                     <div class="provider-connect-error" role="alert">
                       Could not load the full provider catalog. Showing available authentication
                       plugins only. {props.providerLoadError}
+                      <Show when={props.onRetry}>
+                        <button type="button" class="setup-link" onClick={() => props.onRetry?.()}>
+                          Retry
+                        </button>
+                      </Show>
                     </div>
                   </Show>
                 </div>
@@ -571,9 +608,17 @@ export function ProviderConnectionDialog(props: {
                             : connect());
                       }}
                     >
-                      <button type="button" class="provider-connect-back" onClick={returnToMethods}>
+                      <button
+                        type="button"
+                        class="provider-connect-back"
+                        onClick={() => (props.setup === 'chatgpt' ? close() : returnToMethods())}
+                      >
                         <BackArrowIcon />
-                        Back to methods
+                        {props.setup === 'chatgpt'
+                          ? 'Choose another service'
+                          : skipMethods()
+                            ? 'Back to providers'
+                            : 'Back to methods'}
                       </button>
                       <Show when={!authorization()}>
                         <Show when={usesClaudeCodeLogin()}>
@@ -642,7 +687,11 @@ export function ProviderConnectionDialog(props: {
                         </For>
                         <Show when={method().type === 'api'}>
                           <label class="provider-connect-field">
-                            <span>API key</span>
+                            <span>
+                              {props.setup === 'api'
+                                ? `${selectedProvider()?.name} API key`
+                                : 'API key'}
+                            </span>
                             <input
                               class="provider-connect-input"
                               type="password"
@@ -659,6 +708,12 @@ export function ProviderConnectionDialog(props: {
                       <Show when={authorization()}>
                         {(auth) => (
                           <div class="provider-connect-authorization">
+                            <Show when={props.setup && auth().method === 'auto' && isSubmitting()}>
+                              <p role="status">
+                                Waiting for sign-in. Finish in your browser, then come back here.
+                                You can cancel without reinstalling OpenCode.
+                              </p>
+                            </Show>
                             <AuthorizationInstructions text={auth().instructions} />
                             <Show when={auth().url}>
                               <div class="provider-connect-field">
@@ -687,7 +742,7 @@ export function ProviderConnectionDialog(props: {
                                   })
                                 }
                               >
-                                Open authorization page
+                                {props.setup ? 'Reopen sign-in page' : 'Open authorization page'}
                               </button>
                             </Show>
                             <Show when={canPasteRedirect()}>
@@ -748,7 +803,7 @@ export function ProviderConnectionDialog(props: {
                         <button
                           type="button"
                           class="provider-connect-secondary"
-                          onClick={returnToMethods}
+                          onClick={() => (props.setup ? close() : returnToMethods())}
                         >
                           Cancel
                         </button>
@@ -797,6 +852,54 @@ export function ProviderConnectionDialog(props: {
         </div>
       </div>
     </Portal>
+  );
+
+  // Keep code entry, redirect fallback and provider-specific errors in the standard form.
+  const browserHandoff = () =>
+    props.setup === 'chatgpt' &&
+    authorization()?.method === 'auto' &&
+    authorization()?.url &&
+    isSubmitting() &&
+    !showSignInDetails();
+  return (
+    <Show when={browserHandoff()} fallback={dialog()}>
+      <Portal>
+        <div class="provider-connect-overlay setup-handoff">
+          <div
+            ref={modalFocus()}
+            class="server-status-surface"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="setup-handoff-title"
+          >
+            <div class="server-status-content">
+              <SetupStep connect back={close} />
+              <UiIcon source={lockIcon} width={24} height={24} class="text-vscode-accent" />
+              <h2 id="setup-handoff-title">Finish in your browser</h2>
+              <p>
+                Sign in with ChatGPT, then come back to Varro. We’ll check for your connection here.
+              </p>
+              <div class="setup-card" role="status">
+                <span class="flex items-center gap-2 text-vscode-success">
+                  <UiIcon source={checkIcon} /> OpenCode is running
+                </span>
+                <span class="border-t border-vscode-border-soft pt-2">Waiting for sign-in</span>
+              </div>
+              <SetupLink primary label="Reopen sign-in page" url={authorization()?.url ?? ''} />
+              <button type="button" class="setup-link" onClick={close}>
+                Choose another service
+              </button>
+              <button type="button" class="setup-link" onClick={() => setShowSignInDetails(true)}>
+                {canPasteRedirect() ? 'Paste a redirect URL' : 'Show sign-in details'}
+              </button>
+              <p class="text-vscode-muted">
+                You can cancel and come back later. You won’t need to install OpenCode again.
+              </p>
+            </div>
+          </div>
+        </div>
+      </Portal>
+    </Show>
   );
 }
 
@@ -879,6 +982,7 @@ function ProviderListSkeleton() {
 }
 
 function ProviderOptions(props: {
+  apiOnly: boolean;
   providers: Array<{ id: string; name: string; methods: ProviderAuthMethod[] }>;
   activeIndex: number;
   selectedProviderID: string | null;
@@ -954,9 +1058,11 @@ function ProviderOptions(props: {
               <Show when={provider.name.toLocaleLowerCase() !== provider.id.toLocaleLowerCase()}>
                 <span class="provider-connect-option-id">{provider.id}</span>
               </Show>
-              <span class="provider-connect-method-count">
-                {provider.methods.length} {provider.methods.length === 1 ? 'method' : 'methods'}
-              </span>
+              <Show when={!props.apiOnly}>
+                <span class="provider-connect-method-count">
+                  {provider.methods.length} {provider.methods.length === 1 ? 'method' : 'methods'}
+                </span>
+              </Show>
             </button>
           )}
         </For>

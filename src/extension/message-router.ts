@@ -1,4 +1,4 @@
-import type { WebviewMessage } from '../shared/protocol';
+import type { SetupAction, WebviewMessage } from '../shared/protocol';
 import type { DroppedContentDirectory } from '../shared/dropped-content-policy';
 import { logger } from './logger';
 
@@ -112,6 +112,7 @@ export interface MessageRouterCallbacks {
   ): Promise<void>;
   setMermaidPreviewOpen(open: boolean): void | Promise<void>;
   restartServer(force: boolean): Promise<void>;
+  setupServer(action: SetupAction): Promise<void>;
   checkServerRestart(checkId: number): Promise<void>;
   handleDroppedPaths(paths: string[]): Promise<void>;
   handleDroppedContent(
@@ -347,6 +348,9 @@ export class MessageRouter {
           break;
         case 'vscode/mermaid-preview':
           await this.callbacks.setMermaidPreviewOpen(msg.payload.open);
+          break;
+        case 'server/setup':
+          await this.callbacks.setupServer(msg.payload.action);
           break;
         case 'server/restart':
           await this.callbacks.restartServer(msg.payload?.force === true);

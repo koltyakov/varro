@@ -17,9 +17,9 @@ OpenCode remains responsible for agents, providers, models, commands, skills, MC
 ## Quick start
 
 1. [Install Varro](https://marketplace.visualstudio.com/items?itemName=koltyakov.varro).
-2. Install [OpenCode v2](https://opencode.ai/v2/docs/). On macOS, Linux, or WSL, run `npm install -g @opencode/cli`. On native Windows, download the standalone CLI.
-3. Connect a provider with `opencode auth login` or `/connect` in Varro.
-4. Open a folder, select `Varro` in the Secondary Side Bar, and start a session. You can also run `Varro: Focus Chat` from the Command Palette. Varro handles the server connection.
+2. Open a folder and select `Varro` in the Secondary Side Bar, or run `Varro: Focus Chat` from the Command Palette.
+3. If Varro can't find [OpenCode](https://opencode.ai/v2/docs/), choose **Set up OpenCode** for installation instructions or **I already have OpenCode** to locate it.
+4. Start with a free model if one is available, or connect your own account. You can use `/connect` later to add a provider.
 
 Install OpenCode where Varro runs: the Windows CLI for native Windows, or inside WSL for a WSL window. Add it to `PATH` or set `varro.server.command` to its executable path.
 

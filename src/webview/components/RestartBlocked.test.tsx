@@ -104,7 +104,7 @@ describe('RestartBlocked', () => {
 
   it('closes from the bottom action row without restarting', () => {
     const closeButton = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent?.trim() === 'Close'
+      (button) => button.textContent?.trim() === 'Stop waiting and go back'
     );
     expect(closeButton).toBeDefined();
     closeButton?.click();

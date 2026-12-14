@@ -1974,6 +1974,32 @@ describe('v2 configured model catalogs', () => {
     });
   });
 
+  it('offers only enabled, explicitly zero-priced public OpenCode chat models', async () => {
+    const template = {
+      providerID: 'opencode',
+      enabled: true,
+      time: { released: 0 },
+      variants: [],
+      capabilities: { input: ['text'], output: ['text'] },
+      cost: [{ input: 0, output: 0 }],
+    };
+    const adapter = catalogAdapter({
+      providers: [{ id: 'opencode', activation: 'enabled' }],
+      models: [
+        { ...template, id: 'public-chat' },
+        { ...template, id: 'unknown-free', cost: [] },
+        { ...template, id: 'disabled', enabled: false },
+        { ...template, id: 'embedding', type: 'embedding' },
+        { ...template, id: 'paid', cost: [...template.cost, { input: 1, output: 2 }] },
+        { ...template, id: 'cache', cost: [{ input: 0, output: 0, cache: { write: 1 } }] },
+      ],
+      config: [{ info: {} }],
+    });
+    expect(await adapter.request('GET', '/config/providers', undefined)).toMatchObject({
+      providers: [{ id: 'opencode', freeModelIDs: ['public-chat'] }],
+    });
+  });
+
   it('keeps modern native catalogs authoritative for chat models and defaults', async () => {
     const adapter = catalogAdapter({
       providers: [{ id: 'custom', name: 'Custom' }],

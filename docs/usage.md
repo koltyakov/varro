@@ -25,19 +25,21 @@ requires an open project.
 
 ## First Run And Connection
 
-Install the recommended [OpenCode v2 CLI](https://opencode.ai/v2/docs/) on macOS, Linux, or WSL:
+Open Varro. If it can't find OpenCode, choose **Set up OpenCode** to see the install steps for this window. On Windows, download and unzip the standalone CLI, then choose `opencode.exe`. On macOS, Linux, or WSL, Varro shows the official install script if npm is unavailable. With npm, the [OpenCode v2 CLI](https://opencode.ai/v2/docs/) command is:
 
 ```sh
 npm install -g @opencode/cli
 ```
 
-If OpenCode does not have any providers configured yet, either connect one from Varro's Models view or log in from a terminal:
+After you run the install command in Varro, it checks for OpenCode for up to two minutes while the setup screen is visible. Use **Check again** after that, or choose the executable to save its location in `varro.server.command`.
+
+If OpenCode offers a free model, you can start without signing in. Otherwise, choose a service and follow its sign-in steps. You can also connect from the Models view or log in from a terminal:
 
 ```sh
 opencode auth login
 ```
 
-From inside Varro, `/connect` opens the provider connection dialog. The no-provider recovery screen offers terminal setup. Use `opencode auth login` when a provider does not expose a supported embedded method. If you selected a custom executable such as `opencode2`, use that executable in terminal commands too.
+From inside Varro, `/connect` opens the provider connection dialog. Use `opencode auth login` when a provider does not expose a supported embedded method. If you selected a custom executable such as `opencode2`, use that executable in terminal commands too.
 
 Varro selects and remembers a loopback port by default, while `varro.server.port` is empty. It does not start OpenCode at extension activation time. Instead, it starts or attaches to the server the first time the chat view needs it. An update reuses verified running servers and their credentials without a migration restart. Fresh installations do not probe the old default port 4096. See [ownership and migration](server-ownership.md).
 

@@ -73,27 +73,35 @@ export function RestartBlocked() {
         />
 
         <div class="w-full">
-          <p class="text-[13px] font-medium text-vscode-fg">Waiting to restart OpenCode</p>
-          <p class="mt-1.5 text-[12px] leading-normal text-vscode-muted">
+          <h2>Waiting to restart OpenCode</h2>
+          <p class="mt-2">
             {blockers()?.totalSessionCount ?? 0}{' '}
             {(blockers()?.totalSessionCount ?? 0) === 1 ? 'session is' : 'sessions are'} still
-            running. Varro will restart automatically when they finish.
+            running. Keep this view open and visible. Varro will check again and restart OpenCode
+            when they finish.
           </p>
         </div>
 
-        <div
-          class="flex w-full flex-col gap-2 text-left"
-          aria-label="Running sessions by directory"
-        >
+        <div class="setup-card" aria-label="Running sessions by directory">
+          <span class="setup-label">Active sessions</span>
           <For each={blockers()?.directories ?? []}>
             {(row) => (
-              <div class="flex items-center gap-3 rounded-md border border-vscode-border-soft px-3 py-2.5">
-                <span
-                  class="min-w-0 flex-1 font-mono text-[11px] leading-relaxed text-vscode-fg wrap-anywhere"
-                  title={row.directory ?? undefined}
-                >
-                  <PathText path={row.directory ?? 'Unknown directory'} />
-                </span>
+              <div class="flex items-center gap-3">
+                <div class="min-w-0 flex-1">
+                  <strong>
+                    {row.directory?.split(/[/\\]/).filter(Boolean).at(-1) ||
+                      row.directory ||
+                      'Unknown directory'}
+                  </strong>
+                  <Show when={row.directory}>
+                    <span
+                      class="block font-mono text-[11px] leading-relaxed text-vscode-muted wrap-anywhere"
+                      title={row.directory ?? undefined}
+                    >
+                      <PathText path={row.directory ?? ''} />
+                    </span>
+                  </Show>
+                </div>
                 <span
                   class="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-vscode-badge-bg px-1.5 text-[11px] font-medium text-vscode-badge-fg"
                   aria-label={`${row.sessionCount} ${row.sessionCount === 1 ? 'session' : 'sessions'}`}
@@ -105,27 +113,28 @@ export function RestartBlocked() {
           </For>
         </div>
 
-        <p class="text-[11px] leading-normal text-vscode-muted">
-          Force restart stops the server immediately and may interrupt active work.
-        </p>
-        <div class="flex flex-wrap items-center justify-center gap-2">
+        <button
+          type="button"
+          class="server-status-action-button"
+          onClick={() => defaultAppState.setState(storePath('restartBlocked', null))}
+        >
+          Stop waiting and go back
+        </button>
+        <div class="flex flex-col items-center gap-1 text-center">
           <button
             type="button"
-            class="server-status-secondary-button"
+            class="text-vscode-error hover:underline"
             disabled={forcing()}
+            aria-describedby="force-restart-warning"
             onClick={forceRestart}
           >
             <Show when={!forcing()} fallback="Restarting...">
               Force Restart
             </Show>
           </button>
-          <button
-            type="button"
-            class="server-status-secondary-button"
-            onClick={() => defaultAppState.setState(storePath('restartBlocked', null))}
-          >
-            Close
-          </button>
+          <p id="force-restart-warning" class="text-[12px] leading-normal text-vscode-muted">
+            Stops OpenCode now and may interrupt active work.
+          </p>
         </div>
       </div>
     </div>

@@ -6700,13 +6700,11 @@ describe('OpenCodeProcess config ownership', () => {
 });
 
 describe('OpenCodeProcess install resolution', () => {
-  it('keeps the missing-CLI notification focused on installing OpenCode v2', () => {
+  it('directs missing-CLI notifications to host-specific setup', () => {
     const message = OpenCodeProcess.MISSING_CLI_MESSAGE;
 
-    expect(message).toBe(
-      'OpenCode CLI not found. Install OpenCode v2 with: npm i -g @opencode/cli.'
-    );
-    expect(message).not.toMatch(/\bv1\b|restart/i);
+    expect(message).toContain('choose an installed copy');
+    expect(message).not.toMatch(/npm|restart/i);
     expect(OpenCodeProcess.isMissingCliFailure(message)).toBe(true);
   });
 

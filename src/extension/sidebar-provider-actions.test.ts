@@ -1,4 +1,6 @@
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/no-module-mocking, anti-slop/require-safety-comment-for-type-assertion -- These action tests verify imported VS Code commands with partial provider and private-state fixtures. */
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as vscode from 'vscode';
@@ -6,6 +8,8 @@ import type * as vscode from 'vscode';
 const mocks = vi.hoisted(() => {
   const config = {
     update: vi.fn(() => Promise.resolve()),
+    get: vi.fn(() => true),
+    inspect: vi.fn<() => { globalValue?: string }>(),
   };
 
   return {
@@ -17,6 +21,11 @@ const mocks = vi.hoisted(() => {
       show: vi.fn(),
     },
     vscode: {
+      window: {
+        showOpenDialog: vi.fn<() => Promise<{ scheme: string; fsPath: string }[] | undefined>>(),
+        showWarningMessage: vi.fn<() => Promise<string | undefined>>(),
+        showErrorMessage: vi.fn(),
+      },
       commands: {
         executeCommand: vi.fn(() => Promise.resolve()),
       },
@@ -608,6 +617,73 @@ describe('createSidebarProviderActions', () => {
     actions.acknowledgeSessionSeen('session-1');
 
     expect(deps.acknowledgeSessionSeen).toHaveBeenCalledWith('session-1');
+  });
+
+  it('only saves a picked executable and clears it after confirmation', async () => {
+    const { actions, server } = createActionFixture();
+    const updateLaunchSettings = vi.fn();
+    Object.assign(server, {
+      status: { state: 'error', detail: { kind: 'cli-missing' } },
+      updateLaunchSettings,
+    });
+    const dir = await mkdtemp(resolve(tmpdir(), 'varro-picker-'));
+    try {
+      const fsPath = resolve(dir, process.platform === 'win32' ? 'opencode.exe' : 'opencode');
+      await writeFile(fsPath, '', { mode: 0o755 });
+      mocks.vscode.window.showOpenDialog
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce([{ scheme: 'file', fsPath: process.execPath }])
+        .mockResolvedValueOnce([{ scheme: 'file', fsPath }]);
+      await actions.setupServer('choose');
+      expect(mocks.vscode.window.showErrorMessage).not.toHaveBeenCalled();
+      await actions.setupServer('choose');
+      expect(mocks.vscode.window.showErrorMessage).toHaveBeenCalledOnce();
+      expect(mocks.config.update).not.toHaveBeenCalled();
+      mocks.config.inspect.mockReturnValueOnce({ globalValue: fsPath });
+      await actions.setupServer('choose');
+      expect(mocks.config.update).toHaveBeenCalledExactlyOnceWith(
+        'server.command',
+        fsPath,
+        'global'
+      );
+      expect(updateLaunchSettings).toHaveBeenCalledWith({ command: fsPath, autoStart: true });
+      expect(mocks.vscode.commands.executeCommand).toHaveBeenCalledExactlyOnceWith(
+        'varro.server.restart'
+      );
+      Object.assign(server, { status: { state: 'error', detail: { kind: 'cli-path-invalid' } } });
+      mocks.vscode.window.showWarningMessage
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce('Clear path');
+      await actions.setupServer('automatic');
+      expect(mocks.config.update).toHaveBeenCalledOnce();
+      await actions.setupServer('automatic');
+      expect(mocks.config.update).toHaveBeenLastCalledWith('server.command', undefined, 'global');
+      expect(updateLaunchSettings).toHaveBeenLastCalledWith({ command: '', autoStart: true });
+      expect(mocks.vscode.commands.executeCommand).toHaveBeenCalledTimes(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('only retries when a missing CLI appears, never on an attached or running server', async () => {
+    const { actions, server } = createActionFixture();
+    const detectInstalledCli = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    Object.assign(server, {
+      status: { state: 'error', detail: { kind: 'cli-missing' } },
+      detectInstalledCli,
+    });
+    await actions.setupServer('detect');
+    expect(mocks.vscode.commands.executeCommand).not.toHaveBeenCalled();
+    await actions.setupServer('detect');
+    expect(mocks.vscode.commands.executeCommand).toHaveBeenCalledExactlyOnceWith(
+      'varro.server.restart'
+    );
+    Object.assign(server, { isAttachOnly: true });
+    await actions.setupServer('check');
+    Object.assign(server, { isAttachOnly: false, status: { state: 'running' } });
+    await actions.setupServer('detect');
+    expect(detectInstalledCli).toHaveBeenCalledTimes(2);
+    expect(mocks.vscode.commands.executeCommand).toHaveBeenCalledTimes(1);
   });
 
   it('posts blocker updates while polling and restarts once the server is idle', async () => {

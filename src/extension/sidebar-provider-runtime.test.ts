@@ -55,6 +55,7 @@ function createRecycleBinEntry(rootID: string, sessionIDs: string[]): RecycleBin
 }
 
 function createRuntime(options?: {
+  isChatVisible?: () => boolean;
   serverStatus?: ServerStatus;
   cleanupExpired?: (
     callback: (session: { id: string; directory?: string }) => Promise<unknown>
@@ -80,7 +81,13 @@ function createRuntime(options?: {
   };
 
   return {
-    runtime: new SidebarProviderRuntime(server, sessionState, sessionTrash, 1_000),
+    runtime: new SidebarProviderRuntime(
+      server,
+      sessionState,
+      sessionTrash,
+      1_000,
+      options?.isChatVisible
+    ),
     server,
     sessionState,
     sessionTrash,
@@ -183,6 +190,20 @@ describe('SidebarProviderRuntime', () => {
 
     expect(mocks.errorHub.report).not.toHaveBeenCalled();
     expect(mocks.logger.error).not.toHaveBeenCalled();
+  });
+
+  it('skips the missing CLI alert while setup is visible but reports a later background failure', async () => {
+    let visible = true;
+    const error = new Error('OpenCode CLI not found.');
+    const { runtime } = createRuntime({
+      start: () => Promise.reject(error),
+      isChatVisible: () => visible,
+    });
+    await expect(runtime.ensureServerStarted()).rejects.toThrow(error);
+    expect(mocks.errorHub.reportCliMissing).not.toHaveBeenCalled();
+    visible = false;
+    await expect(runtime.ensureServerStarted()).rejects.toThrow(error);
+    expect(mocks.errorHub.reportCliMissing).toHaveBeenCalledExactlyOnceWith(error.message);
   });
 
   it('reports cli-missing failures once and logs repeated identical failures', async () => {

@@ -85,6 +85,7 @@ const SCENARIO_NAMES = [
   'slash-commands',
   'command-events',
   'no-providers',
+  'free-model-setup',
   'busy-stop-send',
   'new-session-command',
   'session-search',
@@ -2615,6 +2616,29 @@ function createScenarioState(name: ScenarioName): ScenarioState {
       },
     ];
     state.nextSequence = 130;
+    return state;
+  }
+
+  if (name === 'free-model-setup') {
+    state.readyStatus = { state: 'running', url: 'mock://opencode', apiVersion: 2 };
+    state.providers = [
+      {
+        id: 'opencode',
+        name: 'OpenCode',
+        source: 'custom',
+        freeModelIDs: ['public-chat'],
+        models: {
+          'public-chat': {
+            id: 'public-chat',
+            name: 'Public Chat',
+            enabled: true,
+            capabilities: { tools: true },
+            cost: { input: 0, output: 0 },
+          },
+        },
+      },
+    ];
+    state.providerDefaults = { opencode: 'public-chat' };
     return state;
   }
 
@@ -6192,6 +6216,30 @@ async function handleApiRequest(
     return [];
   }
 
+  if (
+    method === 'POST' &&
+    state.scenarioName === 'free-model-setup' &&
+    path === '/provider/openai/oauth/authorize'
+  ) {
+    return {
+      method: 'auto',
+      url: 'https://example.test/sign-in',
+      instructions: 'Sign in with your browser.',
+      paste: true,
+    };
+  }
+  if (method === 'GET' && state.scenarioName === 'free-model-setup') {
+    if (path === '/provider/auth')
+      return {
+        openai: [
+          { type: 'oauth', id: 'chatgpt-browser', label: 'Codex browser' },
+          { type: 'api', label: 'API key' },
+        ],
+      };
+    if (path === '/provider') return { all: providers, default: {}, connected: [] };
+    if (path === '/model/default') return { providerID: 'opencode', modelID: 'public-chat' };
+  }
+
   if (method === 'GET' && path === '/config/providers') {
     return {
       providers: state.providers,
@@ -7077,6 +7125,9 @@ function installBridge(state: ScenarioState) {
       case 'api/request': {
         const { id, method, path, body } = webviewMessage.payload;
         state.requests.push({ method, path, body });
+        // Leave the simulated browser handoff pending until the user cancels.
+        if (state.scenarioName === 'free-model-setup' && path === '/provider/openai/oauth/callback')
+          return;
         try {
           const data = await handleApiRequest(state, method, path, body);
           sendApiResponse(id, { data });

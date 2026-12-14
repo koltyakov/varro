@@ -19,6 +19,7 @@ import { cleanupBridge, postMessage } from './lib/bridge';
 import { logError } from './lib/log';
 import { asRecord, getString, isString } from './lib/runtime-values';
 import { ralphStore } from './lib/stores/ralph-store';
+import { routingStore } from './lib/stores/routing-store';
 import { observeSurfaceContrast } from './lib/theme';
 import { statusIcons } from './lib/status-icons';
 import { wifiIcon } from './lib/ui-icons';
@@ -101,6 +102,8 @@ function hasWrappedCause(err: Error): err is Error & { cause: unknown } {
 }
 
 export function App() {
+  // The startup catalog marks providers as seen before Chat mounts.
+  const firstConnection = !routingStore.hadConnectedProviders();
   useOpenCode();
 
   onSettled(() => {
@@ -124,7 +127,7 @@ export function App() {
           fallback={
             <Show when={showChat()} fallback={<ServerStatus />}>
               <div class="contents" inert={isReconnecting()}>
-                <Chat />
+                <Chat firstConnection={firstConnection} />
               </div>
             </Show>
           }

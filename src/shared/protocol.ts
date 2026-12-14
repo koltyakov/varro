@@ -550,8 +550,18 @@ export type ServerErrorBlockedBy =
   | 'foreign-owner'
   | 'verify-failed';
 
+export type SetupAction = 'choose' | 'automatic' | 'detect' | 'check' | 'show-terminal';
+
 export type ServerErrorDetail = {
   kind: ServerErrorKind;
+  installHost?: {
+    platform: string;
+    arch: string;
+    remote?: string;
+    distribution?: string;
+    hasNpm: boolean;
+    attachOnly: boolean;
+  };
   installMethod?: OpenCodeInstallMethod;
   /** Command that repairs this specific install; never `opencode upgrade` after a failure. */
   suggestedCommand?: string;
@@ -1410,6 +1420,7 @@ export type WebviewMessage =
   | { type: 'quota-continuation/update'; payload: QuotaContinuationUpdate }
   | { type: 'vscode/mermaid-preview'; payload: { open: boolean } }
   | { type: 'server/restart'; payload?: { force: true } }
+  | { type: 'server/setup'; payload: { action: SetupAction } }
   | { type: 'server/restart/check'; payload: { checkId: number } }
   | { type: 'files/drop'; payload: { paths: string[] } }
   | {

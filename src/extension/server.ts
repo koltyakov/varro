@@ -2,7 +2,9 @@
 /* oxlint-disable anti-slop/no-known-value-widening, anti-slop/require-safety-comment-for-type-assertion -- SAFETY: Server assertions follow lifecycle, process, and response validation. */
 import type { ChildProcess } from 'child_process';
 import { EventEmitter } from 'events';
+import { existsSync } from 'fs';
 import { stat } from 'fs/promises';
+import { join } from 'path';
 import * as vscode from 'vscode';
 import {
   MINIMUM_SUPPORTED_OPENCODE_VERSION,
@@ -11,7 +13,6 @@ import {
 } from '../shared/opencode-compatibility';
 import {
   getUpgradeCommand,
-  OPENCODE_INSTALL_COMMAND,
   OPENCODE_UPGRADE_COMMAND,
   type OpenCodeInstallMethod,
 } from '../shared/opencode-install';
@@ -3213,6 +3214,13 @@ export class OpenCodeServer extends EventEmitter {
     throw new Error(message);
   }
 
+  /** Only check the filesystem during setup. Normal startup still verifies the executable. */
+  detectInstalledCli(): boolean {
+    if (this.processManager.isSimulatingMissingCli) return false;
+    this.processManager.clearResolvedCommandCache();
+    return this.processManager.resolveCommandInfo().found;
+  }
+
   /**
    * "Not installed" and "installed somewhere Varro did not look" need opposite
    * instructions, and telling someone with a working CLI to reinstall it is the
@@ -3236,7 +3244,22 @@ export class OpenCodeServer extends EventEmitter {
       message: OpenCodeProcess.MISSING_CLI_MESSAGE,
       detail: {
         kind: 'cli-missing',
-        suggestedCommand: OPENCODE_INSTALL_COMMAND,
+        installHost: {
+          platform: process.platform,
+          arch:
+            process.platform === 'win32' &&
+            (
+              process.env.PROCESSOR_ARCHITEW6432 ?? process.env.PROCESSOR_ARCHITECTURE
+            )?.toLowerCase() === 'arm64'
+              ? 'arm64'
+              : process.arch,
+          remote: vscode.env?.remoteName,
+          distribution: process.env.WSL_DISTRO_NAME,
+          hasNpm:
+            process.platform !== 'win32' &&
+            install.searchedPaths.some((dir) => existsSync(join(dir, 'npm'))),
+          attachOnly: this.isAttachOnly,
+        },
         settingId: 'varro.server.command',
         searchedPaths: install.searchedPaths,
       },

@@ -173,6 +173,29 @@ type V1AuthPromptBase = {
   when?: ProviderAuthPromptCondition[];
 };
 
+function isFreeChatModel(model: ModelInfo): boolean {
+  // Check native prices: projection fills absent prices with zero.
+  return (
+    model.providerID === 'opencode' &&
+    model.enabled === true &&
+    (model.type ?? 'chat') === 'chat' &&
+    model.status !== 'deprecated' &&
+    [model.capabilities?.input, model.capabilities?.output].every(
+      (types) =>
+        Array.isArray(types) && (!types.length || types.some((type) => type.startsWith('text')))
+    ) &&
+    Array.isArray(model.cost) &&
+    model.cost.length > 0 &&
+    model.cost.every(
+      (cost) =>
+        cost.input === 0 &&
+        cost.output === 0 &&
+        (cost.cache?.read ?? 0) === 0 &&
+        (cost.cache?.write ?? 0) === 0
+    )
+  );
+}
+
 function connectionInfo(integration: IntegrationInfo | undefined) {
   const connections = integration?.connections ?? [];
   return {
@@ -2787,6 +2810,19 @@ export class OpenCodeV2Adapter {
           provider.activation === 'enabled' ||
           Object.values(provider.models).some((model) => model.enabled !== false)
       );
+      const publicProvider = activeProviders.find((provider) => provider.id === 'opencode');
+      if (
+        publicProvider?.activation === 'enabled' &&
+        !connected.includes('opencode') &&
+        !Object.hasOwn(configured, 'opencode')
+      ) {
+        const freeModelIDs = models
+          .filter(
+            (model) => isFreeChatModel(model) && publicProvider.models[model.id]?.enabled === true
+          )
+          .map((model) => model.id);
+        if (freeModelIDs.length) Object.assign(publicProvider, { freeModelIDs });
+      }
       return {
         providers: activeProviders,
         default: Object.fromEntries(

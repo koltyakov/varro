@@ -654,7 +654,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       server,
       this.sessionState,
       this.sessionTrash,
-      SidebarProvider.RECYCLE_BIN_CLEANUP_INTERVAL_MS
+      SidebarProvider.RECYCLE_BIN_CLEANUP_INTERVAL_MS,
+      () => this.isAnyChatVisible()
     );
     this.commitMessageService = new CommitMessageService(
       server,

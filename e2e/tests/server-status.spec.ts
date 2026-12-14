@@ -87,17 +87,47 @@ test('finishes startup when catalog events supersede the first routing loads', a
     .toBeGreaterThanOrEqual(2);
 });
 
-test('offers provider setup inline only after empty provider reads are confirmed', async ({
+test('offers a public model, lets users cancel account setup and opens the existing chat', async ({
   page,
 }) => {
+  await page.goto('/e2e/harness/index.html?scenario=free-model-setup');
+  await expect(page.getByRole('heading', { name: 'OpenCode is ready' })).toBeVisible();
+  await expect(page.getByText('Public Chat', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Connect my own account instead' }).click();
+  await page.getByRole('button', { name: 'Use an API key' }).click();
+  await expect(page.getByLabel('Search providers')).toBeVisible();
+  await page.getByRole('option', { name: /OpenAI/i }).click();
+  await expect(page.locator('input[type="password"]')).toHaveAccessibleName('OpenAI API key');
+  await page.getByRole('button', { name: 'Back to providers' }).click();
+  await expect(page.getByLabel('Search providers')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Sign in with ChatGPT' }).click();
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByRole('heading', { name: 'Finish in your browser' })).toBeVisible();
+  await page.getByRole('button', { name: 'Reopen sign-in page' }).click();
+  await page.getByRole('button', { name: 'Paste a redirect URL' }).click();
+  await expect(page.getByLabel('Browser redirect URL')).toBeVisible();
+  await page.getByRole('button', { name: 'Choose another service' }).click();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.getByRole('button', { name: 'Start chatting for free' }).click();
+  await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toBeVisible();
+  await expect(page.locator('.server-status-surface')).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'OpenCode is ready' })).toHaveCount(0);
+});
+
+test('offers provider setup only after empty provider reads are confirmed', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=no-providers');
   const banner = page.locator('.chat-provider-setup-banner');
 
-  await expect(page.getByLabel('Back to sessions')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Checking available models...' })).toBeVisible();
   await expect(banner).toHaveCount(0);
   await expect(page.locator('.models-panel')).toHaveCount(0);
   await expect(page.locator('.provider-connect-dialog')).toHaveCount(0);
 
+  await expect(page.getByRole('heading', { name: 'Choose an AI service' })).toBeVisible();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(banner).toBeVisible();
   await expect(banner).toContainText('No providers connected');
   expect(
@@ -113,7 +143,7 @@ test('offers provider setup inline only after empty provider reads are confirmed
   await expect(page.getByRole('button', { name: /Provider setup docs/ })).toHaveCount(0);
 
   await banner.getByRole('button', { name: 'Connect provider', exact: true }).click();
-  await expect(page.locator('.models-panel')).toBeVisible();
+  await page.getByRole('button', { name: 'Browse all providers' }).click();
   await expect(banner).toHaveCount(0);
   await expect(page.getByLabel('Search providers')).toBeVisible();
   await page
@@ -121,7 +151,7 @@ test('offers provider setup inline only after empty provider reads are confirmed
     .getByRole('button', { name: 'Close', exact: true })
     .click();
   await expect(page.locator('.provider-connect-dialog')).toHaveCount(0);
-  await expect(page.locator('.models-panel')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Choose an AI service' })).toBeVisible();
 
   await expect
     .poll(() =>
@@ -270,14 +300,10 @@ test('keeps the transcript while OpenCode recovers, then names OpenCode if it ca
       detail: { kind: 'server-crashed', retrying: true },
     },
   });
-  await expect(page.getByText('OpenCode stopped working')).toBeVisible();
-  await expect(
-    page.getByText(
-      'The problem is in the OpenCode process, not in the Varro extension. Varro keeps trying to restart it.'
-    )
-  ).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'OpenCode stopped' })).toBeVisible();
+  await expect(page.getByText('Trying to restart automatically')).toBeVisible();
   await expect(page.getByText(/Segmentation fault at address 0x0/)).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Restart Server' })).toBeInViewport();
+  await expect(page.getByRole('button', { name: 'Show Output' })).toBeInViewport();
   await page.screenshot({ path: test.info().outputPath('crashed.png') });
 
   // Waiting for another window replaces every field of the previous status.
@@ -285,8 +311,8 @@ test('keeps the transcript while OpenCode recovers, then names OpenCode if it ca
     type: 'server/status',
     payload: { state: 'starting', waitingForWindow: true },
   });
-  await expect(page.getByText('Waiting for another Varro window to start')).toBeVisible();
-  await expect(page.getByText('OpenCode stopped working')).toHaveCount(0);
+  await expect(page.getByText('Waiting for another window')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'OpenCode stopped' })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('waiting.png') });
 
   await postWebviewMessage(page, {

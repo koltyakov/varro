@@ -200,6 +200,7 @@ export const WEBVIEW_MESSAGE_TYPES = {
   'promptCache/samples': true,
   log: true,
   'server/restart': true,
+  'server/setup': true,
   'server/restart/check': true,
 } as const satisfies Record<WebviewMessage['type'], true>;
 
@@ -326,6 +327,19 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
       return typeof payload?.open === 'boolean' ? { type, payload: { open: payload.open } } : null;
     }
 
+    case 'server/setup': {
+      const action = asRecord(message?.payload)?.action;
+      switch (action) {
+        case 'choose':
+        case 'automatic':
+        case 'detect':
+        case 'check':
+        case 'show-terminal':
+          return { type, payload: { action } };
+        default:
+          return null;
+      }
+    }
     case 'server/restart': {
       const payload = asRecord(message?.payload);
       return payload?.force === true ? { type, payload: { force: true } } : { type };

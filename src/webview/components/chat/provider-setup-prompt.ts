@@ -12,6 +12,7 @@ export function createProviderSetupPrompt(deps: {
   isReady: Accessor<boolean>;
   hasProviders: Accessor<boolean>;
   refreshProviders: () => Promise<void>;
+  onFailed?: () => void;
 }): Accessor<boolean> {
   const [confirmedEmpty, setConfirmedEmpty] = createSignal(false);
   let check: { cancelled: boolean } | null = null;
@@ -35,7 +36,9 @@ export function createProviderSetupPrompt(deps: {
       if (current.cancelled) return;
     }
     if (check === current) check = null;
-    if (!deps.hasProviders() && deps.isReady()) setConfirmedEmpty(true);
+    if (deps.hasProviders()) return;
+    if (deps.isReady()) setConfirmedEmpty(true);
+    else deps.onFailed?.();
   };
 
   createEffect(

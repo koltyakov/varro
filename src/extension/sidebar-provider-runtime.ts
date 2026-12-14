@@ -19,7 +19,8 @@ export class SidebarProviderRuntime {
       SessionTrashManager,
       'cleanupExpired' | 'isHidden' | 'list'
     >,
-    private readonly recycleBinCleanupIntervalMs: number
+    private readonly recycleBinCleanupIntervalMs: number,
+    private readonly isChatVisible: () => boolean = () => false
   ) {}
 
   async ensureServerStarted() {
@@ -42,9 +43,15 @@ export class SidebarProviderRuntime {
       const rawMessage = err instanceof Error ? err.message : String(err);
       if (rawMessage === START_CANCELLED_MESSAGE) throw err;
       const message = `Failed to start OpenCode server: ${rawMessage}`;
+      const missingCli = /OpenCode CLI not found/i.test(rawMessage);
+      // The visible chat already provides host-specific setup or path recovery.
+      if (missingCli && this.isChatVisible()) {
+        logger.error(message);
+        throw err;
+      }
       if (this.serverStartErrorMessage !== message) {
         this.serverStartErrorMessage = message;
-        if (/OpenCode CLI not found/i.test(rawMessage)) {
+        if (missingCli) {
           errorHub.reportCliMissing(rawMessage);
         } else {
           errorHub.report({ code: 'server-start', message });

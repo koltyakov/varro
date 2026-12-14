@@ -10,6 +10,7 @@ import {
 import {
   connectionInitialized,
   currentDraftKey,
+  getVisibleProviders,
   desktopSessionPaneSide,
   state,
   showSessionPicker,
@@ -39,6 +40,7 @@ import {
 import { selectSession, deleteSessionImmediately, refreshRoutingState } from '../hooks/useOpenCode';
 import { normalizeSessionTitle } from '../../shared/session-title';
 import { ChatWorkspace } from './chat/ChatWorkspace';
+import { ConnectionSetup, type ConnectionChoice } from './ConnectionSetup';
 import { createProviderSetupPrompt } from './chat/provider-setup-prompt';
 import { ralphStore } from '../lib/stores/ralph-store';
 import {
@@ -148,7 +150,7 @@ function isDirectlyRunningSession(session: Session, compactingSessionIds: Readon
   );
 }
 
-export function Chat() {
+export function Chat(props: { firstConnection?: boolean } = {}) {
   const webviewContext = readWebviewInstanceContext();
   const isEditorSurface = webviewContext?.surface === 'editor';
   const [providerConnectionData, setProviderConnectionData] = createSignal<{
@@ -229,21 +231,54 @@ export function Chat() {
   const [sidebarSubagentParentId, setSidebarSubagentParentId] = createSignal<string | null>(null);
   const [isDesktopSessionLayout, setIsDesktopSessionLayout] = createSignal(false);
   const [showReconnectBanner, setShowReconnectBanner] = createSignal(false);
-  // An inline prompt instead of opening provider setup: a server that briefly
-  // reports no providers must not take over the view.
+  const hasModel = (provider: Provider) =>
+    Object.values(provider.models).some((model) => model.enabled !== false);
+  const hasModels = createMemo(() => state.providers.some(hasModel));
+  const [lookupFailed, setLookupFailed] = createSignal(false);
   const providerSetupNeeded = createProviderSetupPrompt({
     isReady: () =>
       connectionInitialized() &&
       state.serverStatus.state === 'running' &&
       !state.serverReconnecting &&
       state.providersLoaded,
-    hasProviders: () => state.providers.length > 0,
+    hasProviders: hasModels,
     refreshProviders: refreshRoutingState,
+    onFailed: () => setLookupFailed(true),
   });
   const showProviderSetupBanner = () => providerSetupNeeded() && !showModels();
-  const openProviderSetup = () => {
-    setShowModels(true);
-    requestProviderConnection();
+  const [setupRequested, setSetupRequested] = createSignal(false);
+  const [setupDone, setSetupDone] = createSignal(false);
+  const [choice, setChoice] = createSignal<ConnectionChoice>();
+  const firstSetup = () =>
+    props.firstConnection &&
+    !setupDone() &&
+    !isEditorSurface &&
+    !state.lastSelectedModel &&
+    !state.activeSessionId &&
+    !state.sessions.length &&
+    !state.serverReconnecting &&
+    !showModels();
+  const freeModel = createMemo(() => {
+    if (!firstSetup() || !state.providersLoaded) return;
+    const active = state.providers.filter(hasModel);
+    if (active.length !== 1 || active[0]?.id !== 'opencode') return;
+    const [provider] = getVisibleProviders(active);
+    if (!provider?.freeModelIDs?.length) return;
+    const id = provider.freeModelIDs.find(
+      (candidate) => provider.models[candidate]?.enabled === true
+    );
+    return id ? provider.models[id] : undefined;
+  });
+  const showSetup = () => setupRequested() || !!freeModel() || (firstSetup() && !hasModels());
+  const openProviderSetup = () => setSetupRequested(true);
+  const closeSetup = () => {
+    setSetupDone(true);
+    setSetupRequested(false);
+  };
+  const connect = (value: ConnectionChoice) => {
+    setChoice(value);
+    if (value === 'chatgpt') requestProviderConnection('openai', 'chatgpt-browser');
+    else requestProviderConnection();
   };
   // Child cleanups that abort a slow request update this list synchronously.
   const [slowApiRequests, setSlowApiRequests] = createSignal<readonly SlowApiRequest[]>([], {
@@ -1214,78 +1249,96 @@ export function Chat() {
 
   return (
     <>
-      <ChatWorkspace
-        rawSessionIndicators={rawSessionIndicators()}
-        shouldRenderWorkspace={shouldRenderWorkspace()}
-        isDesktopSessionPaneRight={isDesktopSessionPaneRight()}
-        showDesktopSessionPane={!isEditorSurface}
-        showSessionHeader={!isEditorSurface}
-        showSessionPicker={isEditorSurface ? false : showSessionPicker()}
-        showModels={showModels()}
-        showPermissionSettings={showPermissionSettings()}
-        showSkillSettings={showSkillSettings()}
-        showMcpSettings={showMcpSettings()}
-        showReconnectBanner={showReconnectBanner()}
-        showProviderSetupBanner={showProviderSetupBanner()}
-        onConnectProvider={openProviderSetup}
-        slowApiRequests={slowApiRequests()}
-        sessionFilter={sessionFilter()}
-        subagentParentId={subagentParentId()}
-        sidebarSubagentParentId={sidebarSubagentParentId()}
-        sessionListFilterLabel={sessionListFilterLabel()}
-        sessionListFilterPrefix={sessionListFilterPrefix()}
-        sessionListFilterTitle={sessionListFilterTitle()}
-        sidebarSessionListFilterLabel={sidebarSessionListFilterLabel()}
-        sidebarSessionListFilterTitle={sidebarSessionListFilterTitle()}
-        primarySessionsCount={primarySessionsCount()}
-        shouldShowFailedBadge={shouldShowHeaderBadge('failed')}
-        shouldShowAttentionBadge={shouldShowHeaderBadge('attention')}
-        shouldShowPlanReadyBadge={shouldShowHeaderBadge('plan-ready')}
-        shouldShowCompletedBadge={shouldShowHeaderBadge('completed')}
-        shouldShowRunningBadge={shouldShowHeaderBadge('running')}
-        shouldShowPendingBadge={shouldShowHeaderBadge('pending')}
-        failedSessionsCount={failedSessionsCount()}
-        attentionSessionsCount={attentionSessionsCount()}
-        planReadySessionsCount={planReadySessionsCount()}
-        completedSessionsCount={completedSessionsCount()}
-        runningSessionsCount={runningSessionsCount()}
-        pendingSessionsCount={pendingSessionCounts().running}
-        activePending={sessionIndicators().pendingIds.has(state.activeSessionId ?? '')}
-        sessionSidebarFailedCount={sessionSidebarFailedCount()}
-        sessionSidebarAttentionCount={sessionSidebarAttentionCount()}
-        sessionSidebarPlanReadyCount={sessionSidebarPlanReadyCount()}
-        sessionSidebarCompletedCount={sessionSidebarCompletedCount()}
-        sessionSidebarRunningCount={sessionSidebarRunningCount()}
-        sessionSidebarPendingCount={pendingSessionCounts().sidebarRunning}
-        activeTitle={activeTitle()}
-        activeBackTitle={activeBackTitle()}
-        showDesktopBackButton={
-          isDesktopSessionLayout() &&
-          (!!activeSession()?.parentID || !!getDirectSessionReturnId(state.activeSessionId))
+      <Show
+        when={!showSetup()}
+        fallback={
+          <ConnectionSetup
+            freeModel={freeModel()}
+            connect={connect}
+            close={closeSetup}
+            checking={!setupRequested() && !hasModels() && !providerSetupNeeded()}
+            lookupFailed={lookupFailed() && !state.providersLoaded}
+            retry={async () => {
+              setLookupFailed(false);
+              await refreshRoutingState();
+              setLookupFailed(!state.providersLoaded);
+            }}
+          />
         }
-        activeSubagentRootId={activeSubagentCount() > 0 ? activeSubagentRootId() : null}
-        activeSubagentCount={activeSubagentCount()}
-        activeSubagentLabel={activeSubagentLabel()}
-        managedSubagentParentId={activeSession()?.parentID || null}
-        managedSubagentParentTitle={managedSubagentParentTitle()}
-        onClearSessionListView={clearSessionListView}
-        onOpenAllSessions={() => {
-          void openAllSessions();
-        }}
-        onReturnToManagedSubagentParent={returnToManagedSubagentParent}
-        onOpenParentSession={openSubagentListParentSession}
-        onOpenSubagentSessions={openSubagentSessions}
-        onOpenSidebarSubagentSessions={openSidebarSubagentSessions}
-        onOpenTopLevelSidebarSessions={openTopLevelSidebarSessions}
-        onOpenFailedSessions={openFailedSessions}
-        onOpenAttentionSessions={openAttentionSessions}
-        onOpenPlanReadySessions={openPlanReadySessions}
-        onOpenCompletedSessions={openCompletedSessions}
-        onOpenRunningSessions={openRunningSessions}
-        onOpenPendingSessions={openPendingSessions}
-        onSendFromPicker={() => setShowSessionPicker(false)}
-        onCreateSession={startNewChatDraft}
-      />
+      >
+        <ChatWorkspace
+          rawSessionIndicators={rawSessionIndicators()}
+          shouldRenderWorkspace={shouldRenderWorkspace()}
+          isDesktopSessionPaneRight={isDesktopSessionPaneRight()}
+          showDesktopSessionPane={!isEditorSurface}
+          showSessionHeader={!isEditorSurface}
+          showSessionPicker={isEditorSurface ? false : showSessionPicker()}
+          showModels={showModels()}
+          showPermissionSettings={showPermissionSettings()}
+          showSkillSettings={showSkillSettings()}
+          showMcpSettings={showMcpSettings()}
+          showReconnectBanner={showReconnectBanner()}
+          showProviderSetupBanner={showProviderSetupBanner()}
+          onConnectProvider={openProviderSetup}
+          slowApiRequests={slowApiRequests()}
+          sessionFilter={sessionFilter()}
+          subagentParentId={subagentParentId()}
+          sidebarSubagentParentId={sidebarSubagentParentId()}
+          sessionListFilterLabel={sessionListFilterLabel()}
+          sessionListFilterPrefix={sessionListFilterPrefix()}
+          sessionListFilterTitle={sessionListFilterTitle()}
+          sidebarSessionListFilterLabel={sidebarSessionListFilterLabel()}
+          sidebarSessionListFilterTitle={sidebarSessionListFilterTitle()}
+          primarySessionsCount={primarySessionsCount()}
+          shouldShowFailedBadge={shouldShowHeaderBadge('failed')}
+          shouldShowAttentionBadge={shouldShowHeaderBadge('attention')}
+          shouldShowPlanReadyBadge={shouldShowHeaderBadge('plan-ready')}
+          shouldShowCompletedBadge={shouldShowHeaderBadge('completed')}
+          shouldShowRunningBadge={shouldShowHeaderBadge('running')}
+          shouldShowPendingBadge={shouldShowHeaderBadge('pending')}
+          failedSessionsCount={failedSessionsCount()}
+          attentionSessionsCount={attentionSessionsCount()}
+          planReadySessionsCount={planReadySessionsCount()}
+          completedSessionsCount={completedSessionsCount()}
+          runningSessionsCount={runningSessionsCount()}
+          pendingSessionsCount={pendingSessionCounts().running}
+          activePending={sessionIndicators().pendingIds.has(state.activeSessionId ?? '')}
+          sessionSidebarFailedCount={sessionSidebarFailedCount()}
+          sessionSidebarAttentionCount={sessionSidebarAttentionCount()}
+          sessionSidebarPlanReadyCount={sessionSidebarPlanReadyCount()}
+          sessionSidebarCompletedCount={sessionSidebarCompletedCount()}
+          sessionSidebarRunningCount={sessionSidebarRunningCount()}
+          sessionSidebarPendingCount={pendingSessionCounts().sidebarRunning}
+          activeTitle={activeTitle()}
+          activeBackTitle={activeBackTitle()}
+          showDesktopBackButton={
+            isDesktopSessionLayout() &&
+            (!!activeSession()?.parentID || !!getDirectSessionReturnId(state.activeSessionId))
+          }
+          activeSubagentRootId={activeSubagentCount() > 0 ? activeSubagentRootId() : null}
+          activeSubagentCount={activeSubagentCount()}
+          activeSubagentLabel={activeSubagentLabel()}
+          managedSubagentParentId={activeSession()?.parentID || null}
+          managedSubagentParentTitle={managedSubagentParentTitle()}
+          onClearSessionListView={clearSessionListView}
+          onOpenAllSessions={() => {
+            void openAllSessions();
+          }}
+          onReturnToManagedSubagentParent={returnToManagedSubagentParent}
+          onOpenParentSession={openSubagentListParentSession}
+          onOpenSubagentSessions={openSubagentSessions}
+          onOpenSidebarSubagentSessions={openSidebarSubagentSessions}
+          onOpenTopLevelSidebarSessions={openTopLevelSidebarSessions}
+          onOpenFailedSessions={openFailedSessions}
+          onOpenAttentionSessions={openAttentionSessions}
+          onOpenPlanReadySessions={openPlanReadySessions}
+          onOpenCompletedSessions={openCompletedSessions}
+          onOpenRunningSessions={openRunningSessions}
+          onOpenPendingSessions={openPendingSessions}
+          onSendFromPicker={() => setShowSessionPicker(false)}
+          onCreateSession={startNewChatDraft}
+        />
+      </Show>
       <Show when={backgroundProcessView()} keyed>
         {(view) => (
           <BackgroundProcessDialog
@@ -1317,8 +1370,18 @@ export function Chat() {
             initialProviderID={data().providerID}
             initialMethodID={data().methodID}
             lockProvider={Boolean(data().providerID)}
-            reauthentication={Boolean(data().providerID)}
-            onClose={() => setProviderConnectionData(null)}
+            reauthentication={Boolean(data().providerID) && !choice()}
+            setup={choice()}
+            onConnected={choice() ? closeSetup : undefined}
+            onRetry={() => {
+              const { providerID, methodID } = data();
+              setProviderConnectionData(null);
+              requestProviderConnection(providerID ?? undefined, methodID);
+            }}
+            onClose={() => {
+              setProviderConnectionData(null);
+              setChoice(undefined);
+            }}
           />
         )}
       </Show>

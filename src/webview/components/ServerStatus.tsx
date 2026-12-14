@@ -1,26 +1,13 @@
 import { Match, Show, Switch, createMemo, createSignal, onCleanup } from 'solid-js';
-import { type JSX } from '@solidjs/web';
 import { OPENCODE_UPDATE_REQUIRED_PREFIX } from '../../shared/opencode-compatibility';
-import {
-  OPENCODE_INSTALL_COMMAND,
-  OPENCODE_INSTALL_DOCS_URL,
-  OPENCODE_UPGRADE_COMMAND,
-} from '../../shared/opencode-install';
+import { describeInstallMethod, OPENCODE_UPGRADE_COMMAND } from '../../shared/opencode-install';
 import type { ServerErrorDetail } from '../../shared/protocol';
 import { postMessage } from '../lib/bridge';
-import { client } from '../lib/client';
 import { defaultAppState } from '../lib/state';
 import { statusIcons } from '../lib/status-icons';
-import { checkIcon, copyIcon, playIcon, terminalIcon } from '../lib/ui-icons';
-import { writeClipboard } from '../lib/write-clipboard';
-import type { Provider } from '../types';
-import { ProviderConnectionDialog } from './ProviderConnectionDialog';
-import { Tooltip } from './Tooltip';
+import { folderIcon, terminalIcon } from '../lib/ui-icons';
+import { OpenCodeSetup, SetupCommand, setupAction } from './OpenCodeSetup';
 import { UiIcon } from './UiIcon';
-
-function openExternal(url: string) {
-  postMessage({ type: 'vscode/open-external', payload: { url } });
-}
 
 function restartServer() {
   postMessage({ type: 'server/restart' });
@@ -34,192 +21,96 @@ function openSettings(query: string) {
   postMessage({ type: 'vscode/open-settings', payload: { query } });
 }
 
-function runInTerminal(command: string, title: string) {
-  postMessage({ type: 'terminal/run', payload: { command, title } });
-}
-
-function SetupCommandCard(props: { label: string; command: string; onRun?: () => void }) {
-  const [copied, setCopied] = createSignal(false);
-  let copyTimeout: ReturnType<typeof setTimeout> | undefined;
-
-  onCleanup(() => clearTimeout(copyTimeout));
-
-  const handleCopy = async () => {
-    if (!(await writeClipboard(props.command))) return;
-    setCopied(true);
-    clearTimeout(copyTimeout);
-    copyTimeout = setTimeout(() => setCopied(false), 1500);
-  };
-
-  return (
-    <div class="server-status-command">
-      <p class="text-[10px] font-medium uppercase tracking-wide text-vscode-muted">
-        {props.label}
-        <Show when={props.onRun}>
-          <span class="ml-1 font-normal normal-case tracking-normal opacity-70">
-            (run in terminal)
-          </span>
-        </Show>
-      </p>
-      <div
-        class="server-status-command-field"
-        role="group"
-        aria-label={props.onRun ? `${props.label} command` : props.label}
-      >
-        <Show when={props.onRun}>
-          <UiIcon source={terminalIcon} class="shrink-0 text-vscode-muted" width={16} height={16} />
-        </Show>
-        <pre class="server-status-command-text" title={props.command}>
-          {props.command}
-        </pre>
-        <div class="flex shrink-0 items-center gap-1">
-          <Show when={props.onRun}>
-            <Tooltip content="Run in terminal" delay={500}>
-              <button
-                type="button"
-                class="server-status-command-button"
-                aria-label={`Run ${props.label.toLowerCase()} command in terminal`}
-                onClick={props.onRun}
-              >
-                <UiIcon source={playIcon} width={14} height={14} />
-              </button>
-            </Tooltip>
-          </Show>
-          <Tooltip content={copied() ? 'Copied' : `Copy: ${props.command}`} delay={500}>
-            <button
-              type="button"
-              class="server-status-command-button"
-              aria-label={
-                copied() ? 'Copied' : `Copy ${props.onRun ? 'command' : 'path'}: ${props.command}`
-              }
-              onClick={() => void handleCopy()}
-            >
-              <Show
-                when={copied()}
-                fallback={<UiIcon source={copyIcon} class="h-3.5 w-3.5" width={14} height={14} />}
-              >
-                <UiIcon
-                  source={checkIcon}
-                  class="h-3.5 w-3.5 text-vscode-success"
-                  width={14}
-                  height={14}
-                />
-              </Show>
-            </button>
-          </Tooltip>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ServiceButton(props: { label: string; onClick: () => void; primary?: boolean }) {
-  return (
-    <button
-      type="button"
-      class={props.primary ? 'server-status-action-button' : 'server-status-secondary-button'}
-      onClick={props.onClick}
-    >
-      <span>{props.label}</span>
-    </button>
-  );
-}
-
-function ServiceHeading(props: { icon: JSX.Element; title: string; description?: string }) {
-  return (
-    <div class="server-status-heading">
-      {props.icon}
-      <div class="flex w-full flex-col gap-1.5">
-        <p class="text-[13px] font-medium text-vscode-fg">{props.title}</p>
-        <Show when={props.description}>
-          <p class="whitespace-pre-line text-[12px] leading-normal text-vscode-muted">
-            {props.description}
-          </p>
-        </Show>
-      </div>
-    </div>
-  );
-}
-
-/**
- * Only offer restart when the CLI is available and restarting is safe.
- * In particular, preserve the active-sessions gate that refused to stop it.
- */
-function RecoveryActions(props: {
-  settingId?: string;
-  showOutput?: boolean;
-  allowRestart?: boolean;
-  checkAgain?: boolean;
+function ServiceHeading(props: {
+  icon: string;
+  tone: 'warning' | 'error' | 'waiting';
+  title: string;
+  description: string;
 }) {
   return (
-    <div class="server-status-recovery-actions flex flex-wrap items-center justify-center gap-2">
-      <Show when={props.checkAgain}>
-        <ServiceButton label="Check Again" onClick={restartServer} />
-      </Show>
-      <Show when={props.allowRestart !== false}>
-        <ServiceButton label="Restart Server" onClick={restartServer} />
-      </Show>
-      <Show when={props.settingId}>
-        <ServiceButton
-          label="Open Settings"
-          primary={props.allowRestart === false}
-          onClick={() => openSettings(props.settingId || '')}
-        />
-      </Show>
-      <Show when={props.showOutput}>
-        <ServiceButton label="Show Output" onClick={showOutput} />
-      </Show>
+    <div class="server-status-heading">
+      <UiIcon
+        source={props.icon}
+        class={
+          props.tone === 'error'
+            ? 'text-vscode-error'
+            : props.tone === 'warning'
+              ? 'text-vscode-warning'
+              : 'text-vscode-accent'
+        }
+        width={24}
+        height={24}
+      />
+      <h2>{props.title}</h2>
+      <p class="whitespace-pre-line">{props.description}</p>
     </div>
   );
 }
 
-function WarningIcon() {
+function Details(props: { message: string }) {
   return (
-    <UiIcon
-      source={statusIcons.warningTriangle}
-      class="h-6 w-6 shrink-0 text-vscode-warning"
-      width={24}
-      height={24}
-    />
+    <details>
+      <summary>Technical details</summary>
+      <pre class="server-status-reason">{props.message}</pre>
+    </details>
   );
 }
 
-function UpdateIcon() {
+function Connecting(props: { waiting: boolean }) {
+  const [elapsed, setElapsed] = createSignal(0);
+  const start = Date.now();
+  const timer = setInterval(() => setElapsed(Math.floor((Date.now() - start) / 1000)), 1000);
+  onCleanup(() => clearInterval(timer));
   return (
-    <UiIcon
-      source={statusIcons.download}
-      class="h-6 w-6 shrink-0 text-vscode-warning"
-      width={24}
-      height={24}
-    />
-  );
-}
-
-function WaitingIcon() {
-  return (
-    <UiIcon
-      source={statusIcons.clock}
-      class="h-6 w-6 shrink-0 text-vscode-accent"
-      width={24}
-      height={24}
-    />
+    <Show
+      when={props.waiting || elapsed() >= 5}
+      fallback={
+        <>
+          <div class="flex items-center gap-2" aria-hidden="true">
+            <span class="loading-dot" />
+            <span class="loading-dot" style={{ 'animation-delay': '0.3s' }} />
+            <span class="loading-dot" style={{ 'animation-delay': '0.6s' }} />
+          </div>
+          <p role="status">Connecting to OpenCode...</p>
+        </>
+      }
+    >
+      <div class="server-status-content">
+        <ServiceHeading
+          icon={statusIcons.clock}
+          tone="waiting"
+          title={props.waiting ? 'Waiting for another window' : 'Connecting to OpenCode...'}
+          description={
+            props.waiting
+              ? 'OpenCode is starting in another VS Code window. This window will connect as soon as it’s ready.'
+              : 'You can keep working in the editor. Chat will open here when OpenCode is ready.'
+          }
+        />
+        <Show
+          when={props.waiting}
+          fallback={<p class="text-vscode-muted">Still connecting · {elapsed()} seconds</p>}
+        >
+          <div class="setup-card">
+            <strong>If startup seems stuck</strong>
+            <p>Check the other window for a prompt. Save your work there before reloading it.</p>
+          </div>
+        </Show>
+        <button type="button" class="setup-link" onClick={showOutput}>
+          Show connection log
+        </button>
+      </div>
+    </Show>
   );
 }
 
 const serverStatus = () => defaultAppState.state.serverStatus;
 
-/**
- * Older hosts (and the e2e harness scenarios that predate structured detail)
- * only send a message string, so keep classifying those the way they always
- * were rather than dropping them into the generic state.
- */
+/** Older hosts may send only the message. */
 function inferDetail(message: string): ServerErrorDetail {
   if (message.includes('not found at the configured path')) {
     return { kind: 'cli-path-invalid', settingId: 'varro.server.command' };
   }
-  if (message.includes('OpenCode CLI not found')) {
-    return { kind: 'cli-missing', suggestedCommand: OPENCODE_INSTALL_COMMAND };
-  }
+  if (message.includes('OpenCode CLI not found')) return { kind: 'cli-missing' };
   if (message.startsWith(OPENCODE_UPDATE_REQUIRED_PREFIX)) {
     return { kind: 'update-required', suggestedCommand: OPENCODE_UPGRADE_COMMAND };
   }
@@ -227,52 +118,26 @@ function inferDetail(message: string): ServerErrorDetail {
 }
 
 export function ServerStatus() {
-  const noProvidersConfigured = () =>
-    serverStatus().state === 'running' &&
-    defaultAppState.state.providersLoaded &&
-    defaultAppState.state.providers.length === 0;
-
   const waitingForWindow = () => {
-    const currentStatus = serverStatus();
-    return currentStatus.state === 'starting' && currentStatus.waitingForWindow === true;
+    const status = serverStatus();
+    return status.state === 'starting' && status.waitingForWindow === true;
   };
-
-  const errorMessage = () => {
-    const currentStatus = serverStatus();
-    return currentStatus.state === 'error' ? currentStatus.message.trim() : '';
+  const message = () => {
+    const status = serverStatus();
+    return status.state === 'error' ? status.message.trim() : '';
   };
-  // Always resolves to a detail so the branches below never need a keyed
-  // <Show> accessor, which would be read during unmount as the state changes.
-  const errorDetail = createMemo<ServerErrorDetail>(() => {
-    const currentStatus = serverStatus();
-    if (currentStatus.state !== 'error') return { kind: 'generic' };
-    return currentStatus.detail ?? inferDetail(currentStatus.message.trim());
+  const detail = createMemo<ServerErrorDetail>(() => {
+    const status = serverStatus();
+    return status.state === 'error'
+      ? (status.detail ?? inferDetail(message()))
+      : { kind: 'generic' };
   });
-  const errorKind = () => errorDetail().kind;
 
   return (
     <div class="server-status-surface">
       <Show when={serverStatus().state === 'starting'}>
-        <div class="flex items-center gap-2">
-          <span class="loading-dot" />
-          <span class="loading-dot" style={{ 'animation-delay': '0.3s' }} />
-          <span class="loading-dot" style={{ 'animation-delay': '0.6s' }} />
-        </div>
-        <div>
-          <p class="text-[13px] font-medium text-vscode-fg">
-            {waitingForWindow()
-              ? 'Waiting for another Varro window to start OpenCode...'
-              : 'Connecting to OpenCode...'}
-          </p>
-        </div>
-        <Show when={waitingForWindow()}>
-          <p class="text-[12px] leading-normal text-vscode-muted">
-            If this takes too long, close or reload the other window.
-          </p>
-          <ServiceButton label="Show Output" onClick={showOutput} />
-        </Show>
+        <Connecting waiting={waitingForWindow()} />
       </Show>
-
       <Show when={serverStatus().state === 'stopped'}>
         <div role="status" aria-label="Detecting OpenCode server">
           <Show when={defaultAppState.state.emptyStateLogoUri}>
@@ -284,243 +149,263 @@ export function ServerStatus() {
           </Show>
         </div>
       </Show>
-
       <Show when={serverStatus().state === 'error'}>
-        <Switch fallback={<GenericErrorState message={errorMessage()} />}>
-          <Match when={errorKind() === 'cli-missing'}>
-            <MissingCliState />
+        <Switch fallback={<FailureState message={message()} detail={detail()} />}>
+          <Match when={detail().kind === 'cli-missing'}>
+            <OpenCodeSetup detail={detail()} />
           </Match>
-          <Match when={errorKind() === 'cli-path-invalid'}>
-            <InvalidPathState detail={errorDetail()} />
+          <Match when={detail().kind === 'cli-path-invalid'}>
+            <div class="server-status-content">
+              <ServiceHeading
+                icon={folderIcon}
+                tone="warning"
+                title="Can’t find OpenCode"
+                description="The saved path no longer points to an OpenCode file. If you moved it, choose its new location."
+              />
+              <Show when={detail().configuredCommand}>
+                <SetupCommand label="Saved path" text={detail().configuredCommand ?? ''} path />
+              </Show>
+              <button
+                type="button"
+                class="server-status-action-button"
+                onClick={() => setupAction('choose')}
+              >
+                Choose OpenCode file <UiIcon source={folderIcon} />
+              </button>
+              <button type="button" class="setup-link" onClick={() => setupAction('automatic')}>
+                Use automatic detection
+              </button>
+              <div class="server-status-recovery-actions">
+                <button type="button" onClick={() => openSettings('varro.server.command')}>
+                  Open Settings
+                </button>
+                <button type="button" onClick={showOutput}>
+                  Show Output
+                </button>
+              </div>
+              <Details message={message()} />
+            </div>
           </Match>
           <Match
             when={
-              errorKind() === 'update-required' ||
-              errorKind() === 'update-blocked' ||
-              errorKind() === 'update-failed'
+              detail().kind === 'update-required' ||
+              detail().kind === 'update-blocked' ||
+              detail().kind === 'update-failed'
             }
           >
-            <UpdateState message={errorMessage()} detail={errorDetail()} />
-          </Match>
-          <Match
-            when={
-              errorKind() === 'server-crashed' ||
-              errorKind() === 'server-not-starting' ||
-              errorKind() === 'server-unresponsive'
-            }
-          >
-            <OpenCodeFailedState message={errorMessage()} detail={errorDetail()} />
+            <UpdateState message={message()} detail={detail()} />
           </Match>
         </Switch>
       </Show>
-
-      <Show when={noProvidersConfigured()}>
-        <NoProvidersState />
-      </Show>
-    </div>
-  );
-}
-
-function NoProvidersState() {
-  const [connectionData, setConnectionData] = createSignal<{
-    providers: Provider[];
-    error: string;
-    loading: boolean;
-  } | null>(null);
-  let disposed = false;
-  onCleanup(() => {
-    disposed = true;
-  });
-
-  async function openProviders() {
-    if (connectionData()) return;
-    const loadingState = { providers: [], error: '', loading: true };
-    setConnectionData(loadingState);
-    try {
-      const catalog = await client.config.providerCatalog();
-      if (disposed || connectionData() !== loadingState) return;
-      setConnectionData({ providers: catalog.all, error: '', loading: false });
-    } catch (error) {
-      if (disposed || connectionData() !== loadingState) return;
-      setConnectionData({
-        providers: [],
-        error: error instanceof Error ? error.message : String(error),
-        loading: false,
-      });
-    }
-  }
-
-  return (
-    <>
-      <div class="server-status-content">
-        <ServiceHeading
-          icon={
-            <UiIcon
-              source={statusIcons.brainWarning}
-              width={24}
-              height={24}
-              class="h-6 w-6 shrink-0 text-vscode-accent"
-            />
-          }
-          title="No providers configured"
-          description="OpenCode is running, but it does not have any providers configured yet. Connect a provider in Varro."
-        />
-        <ServiceButton label="Open Providers" onClick={() => void openProviders()} />
-      </div>
-      <Show when={connectionData()}>
-        {(data) => (
-          <ProviderConnectionDialog
-            catalogProviders={data().providers}
-            providerLoadError={data().error}
-            isLoadingProviders={data().loading}
-            onClose={() => setConnectionData(null)}
-          />
-        )}
-      </Show>
-    </>
-  );
-}
-
-function MissingCliState() {
-  return (
-    <div class="server-status-content">
-      <ServiceHeading icon={<WarningIcon />} title="OpenCode is not installed" />
-      <SetupCommandCard
-        label="Install"
-        command={OPENCODE_INSTALL_COMMAND}
-        onRun={() => runInTerminal(OPENCODE_INSTALL_COMMAND, 'OpenCode Install')}
-      />
-      <button
-        type="button"
-        class="text-[11px] text-vscode-link hover:text-vscode-link-active hover:underline"
-        onClick={() => openExternal(OPENCODE_INSTALL_DOCS_URL)}
-      >
-        Learn more at opencode.ai
-      </button>
-    </div>
-  );
-}
-
-function InvalidPathState(props: { detail: ServerErrorDetail }) {
-  return (
-    <div class="server-status-content">
-      <ServiceHeading
-        icon={<WarningIcon />}
-        title="Configured OpenCode path not found"
-        description="Set the correct path in Settings, or clear it to let Varro search PATH."
-      />
-      <Show when={props.detail.configuredCommand}>
-        <SetupCommandCard label="Configured path" command={props.detail.configuredCommand || ''} />
-      </Show>
-      <RecoveryActions
-        settingId={props.detail.settingId || 'varro.server.command'}
-        showOutput
-        allowRestart={false}
-      />
     </div>
   );
 }
 
 function UpdateState(props: { message: string; detail: ServerErrorDetail }) {
-  const isWaiting = () => props.detail.blockedBy === 'active-sessions';
-  const allowsUpdateCommand = () =>
-    props.detail.kind !== 'update-blocked' ||
-    props.detail.blockedBy === 'auto-update-disabled' ||
-    props.detail.blockedBy === 'auto-start-disabled';
-  const title = () =>
-    isWaiting()
-      ? 'Waiting to update OpenCode'
-      : props.detail.kind === 'update-failed'
-        ? 'OpenCode update failed'
-        : 'OpenCode update required';
+  const waiting = () => props.detail.blockedBy === 'active-sessions';
+  const locked = () =>
+    props.detail.cause === 'windows-file-locked' ||
+    props.message.includes('Windows could not replace opencode.exe');
+  const failed = () => props.detail.kind === 'update-failed';
+  const command = () => {
+    const { blockedBy, suggestedCommand, kind } = props.detail;
+    if ((kind === 'update-blocked' || blockedBy) && blockedBy !== 'auto-update-disabled') return;
+    if (failed() && suggestedCommand === OPENCODE_UPGRADE_COMMAND) return;
+    return suggestedCommand;
+  };
   const description = () => {
-    if (isWaiting()) {
-      return 'The server has active sessions and was not stopped to avoid interrupting work.';
-    }
-    if (props.detail.kind === 'update-failed') return 'The automatic update failed.';
-    const message = props.message.startsWith(OPENCODE_UPDATE_REQUIRED_PREFIX)
-      ? props.message.slice(OPENCODE_UPDATE_REQUIRED_PREFIX.length).trim()
-      : props.message;
-    return message
+    if (waiting())
+      return 'OpenCode still has active sessions. Varro left them running so they can finish.';
+    if (locked())
+      return 'Windows could not replace opencode.exe because it is still running. Let active work finish, then close other Varro windows and OpenCode terminals.';
+    const message = props.message
+      .replace(OPENCODE_UPDATE_REQUIRED_PREFIX, '')
+      .trim()
       .replace(
         /(Varro requires OpenCode \S+ or newer), but the (?:installed CLI|running server) is \S+\./,
         '$1.'
-      )
-      .replace('. Automatic updates', '.\nAutomatic updates');
+      );
+    if (props.detail.blockedBy === 'auto-update-disabled' && command()) {
+      const version =
+        props.detail.required ?? message.match(/requires OpenCode (\S+) or newer/)?.[1];
+      return `${version ? `Varro requires OpenCode ${version} or newer. ` : ''}You can update once and keep automatic updates off.`;
+    }
+    if (props.detail.blockedBy === 'auto-start-disabled')
+      return 'Update OpenCode on the server host, then restart it there and reconnect.';
+    if (failed()) {
+      return (
+        message
+          .replace(/^.*?The automatic update failed\.\s*/, '')
+          .replace(/Update it manually with: .+$/, '')
+          .trim() || 'Check the update log for the cause before trying again.'
+      );
+    }
+    return message.replace(/ Run ".*", stop any running OpenCode server.*$/, '');
   };
-
   return (
     <div class="server-status-content">
       <ServiceHeading
-        icon={
-          <Show when={isWaiting()} fallback={<UpdateIcon />}>
-            <WaitingIcon />
-          </Show>
+        icon={waiting() ? statusIcons.clock : statusIcons.download}
+        tone={waiting() ? 'waiting' : 'warning'}
+        title={
+          waiting()
+            ? 'Update on hold'
+            : locked()
+              ? 'Windows can’t update OpenCode'
+              : failed()
+                ? 'OpenCode update failed'
+                : 'OpenCode needs an update'
         }
+        description={description()}
+      />
+      <Show when={waiting()}>
+        <div class="setup-card">
+          <strong>When the sessions finish</strong>
+          <p>Choose Check again to retry the update. Varro checks for running sessions first.</p>
+        </div>
+        <button type="button" class="server-status-action-button" onClick={restartServer}>
+          Check again
+        </button>
+      </Show>
+      <Show when={command()}>
+        {(text) => (
+          <>
+            <SetupCommand
+              label={
+                props.detail.installMethod
+                  ? `Installed with ${describeInstallMethod(props.detail.installMethod)}`
+                  : 'Manual update'
+              }
+              text={text()}
+            />
+            <button
+              type="button"
+              class="server-status-action-button"
+              onClick={() =>
+                postMessage({
+                  type: 'terminal/run',
+                  payload: { command: text(), title: 'OpenCode Update' },
+                })
+              }
+            >
+              Run update in terminal <UiIcon source={terminalIcon} />
+            </button>
+            <p class="text-vscode-muted">
+              {locked()
+                ? 'Close the update terminal when it finishes so Varro can start OpenCode again.'
+                : 'When the command finishes, restart OpenCode to use the new version.'}
+            </p>
+          </>
+        )}
+      </Show>
+      <div class="server-status-recovery-actions">
+        <Show when={!waiting()}>
+          <button type="button" onClick={restartServer}>
+            Restart OpenCode
+          </button>
+        </Show>
+        <Show when={!waiting() && props.detail.settingId}>
+          <button
+            type="button"
+            onClick={() => openSettings(props.detail.settingId ?? 'varro.server')}
+          >
+            Open Settings
+          </button>
+        </Show>
+        <button type="button" onClick={showOutput}>
+          Show update log
+        </button>
+      </div>
+      <Show when={!waiting()}>
+        <Details message={props.message} />
+      </Show>
+    </div>
+  );
+}
+
+function FailureState(props: { message: string; detail: ServerErrorDetail }) {
+  const port = () => /failed to bind (?:local server )?port|EADDRINUSE/i.test(props.message);
+  const disk = () => /disk is full|no space left on device/i.test(props.message);
+  const title = () => {
+    if (port()) return 'OpenCode couldn’t start';
+    switch (props.detail.kind) {
+      case 'server-crashed':
+        return 'OpenCode stopped';
+      case 'server-unresponsive':
+        return 'OpenCode is not responding';
+      case 'server-not-starting':
+        return 'OpenCode is not starting';
+      default:
+        return 'OpenCode is unavailable';
+    }
+  };
+  const description = () => {
+    if (port())
+      return 'OpenCode couldn’t use its local port. Check the port setting, then try again.';
+    if (disk())
+      return 'OpenCode reported that the disk is full. Free some space on the computer running OpenCode.';
+    return props.message.replace('. The server', '.\nThe server');
+  };
+  return (
+    <div class="server-status-content">
+      <ServiceHeading
+        icon={statusIcons.warningCircle}
+        tone="error"
         title={title()}
         description={description()}
       />
-
-      <Show when={!isWaiting() && allowsUpdateCommand() && props.detail.suggestedCommand}>
-        <SetupCommandCard
-          label="Update"
-          command={props.detail.suggestedCommand || ''}
-          onRun={() => runInTerminal(props.detail.suggestedCommand || '', 'OpenCode Update')}
-        />
+      <Show when={port()}>
+        <div class="setup-card">
+          <strong>What to check</strong>
+          <p>
+            If you chose a port, make sure it’s available. Leave it empty to let Varro choose one.
+            Reload the window after changing it.
+          </p>
+        </div>
+        <button
+          type="button"
+          class="server-status-action-button"
+          onClick={() => openSettings('varro.server.port')}
+        >
+          Open port setting
+        </button>
       </Show>
-
-      <RecoveryActions showOutput allowRestart={!isWaiting()} checkAgain={isWaiting()} />
-    </div>
-  );
-}
-
-/** The process failed, not the extension. Say so before showing what OpenCode reported. */
-function OpenCodeFailedState(props: { message: string; detail: ServerErrorDetail }) {
-  const title = () =>
-    props.detail.kind === 'server-crashed'
-      ? 'OpenCode stopped working'
-      : props.detail.kind === 'server-unresponsive'
-        ? 'OpenCode is not responding'
-        : 'OpenCode is not starting';
-  const nextStep = () => {
-    if (!props.detail.retrying) return '';
-    return props.detail.kind === 'server-unresponsive'
-      ? ' Varro reconnects as soon as it answers.'
-      : ' Varro keeps trying to restart it.';
-  };
-  return (
-    <div class="server-status-content">
-      <ServiceHeading
-        icon={<ErrorIcon />}
-        title={title()}
-        description={`The problem is in the OpenCode process, not in the Varro extension.${nextStep()}`}
-      />
-      <pre class="server-status-reason">{props.message}</pre>
-      <RecoveryActions settingId="varro.server" showOutput />
-    </div>
-  );
-}
-
-function ErrorIcon() {
-  return (
-    <UiIcon
-      source={statusIcons.warningCircle}
-      class="h-6 w-6 shrink-0 text-vscode-error"
-      width={24}
-      height={24}
-    />
-  );
-}
-
-function GenericErrorState(props: { message: string }) {
-  return (
-    <div class="server-status-content">
-      <ServiceHeading
-        icon={<ErrorIcon />}
-        title="OpenCode is unavailable"
-        description={props.message.replace('. The server', '.\nThe server')}
-      />
-      <RecoveryActions settingId="varro.server" showOutput />
+      <Show when={props.detail.retrying}>
+        <div class="setup-card" role="status">
+          {props.detail.kind === 'server-unresponsive'
+            ? 'Waiting for OpenCode to respond. Varro will reconnect automatically.'
+            : 'Trying to restart automatically'}
+        </div>
+      </Show>
+      <Show when={!port()}>
+        <button
+          type="button"
+          class="server-status-action-button"
+          onClick={() => (props.detail.retrying ? showOutput() : restartServer())}
+        >
+          {props.detail.retrying ? 'Show Output' : 'Restart OpenCode'}
+        </button>
+      </Show>
+      <div class="server-status-recovery-actions">
+        <Show when={port() && !props.detail.retrying}>
+          <button type="button" onClick={restartServer}>
+            Retry startup
+          </button>
+        </Show>
+        <Show when={!port()}>
+          <button type="button" onClick={() => openSettings('varro.server')}>
+            Open Settings
+          </button>
+        </Show>
+        <Show when={port() || !props.detail.retrying}>
+          <button type="button" onClick={showOutput}>
+            Show Output
+          </button>
+        </Show>
+      </div>
+      <Show when={port() || disk()}>
+        <Details message={props.message} />
+      </Show>
     </div>
   );
 }

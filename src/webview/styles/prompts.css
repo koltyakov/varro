@@ -431,7 +431,7 @@ body.vscode-light .question-custom-input {
   justify-content: safe center;
   gap: 16px;
   overflow-y: auto;
-  padding: 32px clamp(16px, 4vw, 32px);
+  padding: 16px clamp(14px, 6.25vw, 32px);
   overflow-wrap: anywhere;
   text-align: center;
 }
@@ -440,12 +440,16 @@ body.vscode-light .question-custom-input {
   display: flex;
   width: 100%;
   /* Keep recovery guidance readable regardless of the editor's root font size. */
-  max-width: 480px;
+  max-width: 400px;
   min-width: 0;
   flex: 0 0 auto;
   flex-direction: column;
-  align-items: center;
-  gap: 16px;
+  align-items: stretch;
+  gap: 14px;
+  text-align: left;
+  color: color-mix(in srgb, var(--color-vscode-fg) 85%, var(--color-vscode-sidebar));
+  font-size: 13px;
+  line-height: 1.52;
 }
 
 .server-status-content > * {
@@ -458,8 +462,159 @@ body.vscode-light .question-custom-input {
   width: 100%;
   min-width: 0;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
+}
+
+.server-status-content h2 {
+  color: var(--color-vscode-fg);
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+}
+
+.server-status-content h2 + p {
+  margin-top: -4px;
+}
+
+.server-status-heading > .ui-icon,
+.server-status-content > .ui-icon {
+  margin-bottom: 5px;
+}
+
+.setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px;
+  background: color-mix(in srgb, var(--color-vscode-fg) 4%, transparent);
+  border: 1px solid var(--color-vscode-border-default);
+  border-radius: 9px;
+  font-size: 12.5px;
+}
+
+.setup-card strong,
+.server-status-content strong {
+  color: var(--color-vscode-fg);
+  font-weight: 600;
+}
+
+.setup-choice {
+  flex-direction: row;
+  text-align: left;
+  align-items: center;
+}
+
+.setup-choice:hover {
+  background: var(--color-vscode-hover);
+  border-color: var(--color-vscode-accent);
+}
+
+.provider-connect-overlay.setup-handoff {
+  align-items: stretch;
+  background: var(--color-vscode-sidebar);
+  padding: 0;
+}
+
+.setup-flight {
+  width: min(235px, 100%);
+  align-self: center;
+}
+
+.server-status-content:has(> .setup-flight) {
+  gap: 11px;
+}
+
+.setup-example {
+  align-self: flex-end;
+  background: color-mix(in srgb, var(--color-vscode-fg) 7%, transparent);
+  border-radius: 10px;
+  padding: 6px 10px;
+}
+
+.setup-card code {
+  color: var(--color-vscode-link);
+  font-family: var(--font-mono);
+}
+
+.setup-step,
+.setup-label {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  font-weight: 600;
+  color: var(--color-vscode-muted);
+  letter-spacing: 0.07em;
+}
+
+.setup-step,
+.setup-step button,
+.setup-step span,
+.setup-link,
+.server-status-recovery-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.setup-step {
+  justify-content: space-between;
+  margin-bottom: 7px;
+}
+
+.setup-step span::before {
+  content: '';
+  height: 4px;
+  width: 56px;
+  border-radius: 4px;
+  background: linear-gradient(
+    to right,
+    var(--color-vscode-accent) 45%,
+    transparent 45% 55%,
+    var(--color-vscode-border-default) 55%
+  );
+}
+
+.setup-step[data-step='connect'] span::before {
+  background: linear-gradient(
+    to right,
+    var(--color-vscode-success) 45%,
+    transparent 45% 55%,
+    var(--color-vscode-accent) 55%
+  );
+}
+
+.setup-step button {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.setup-link,
+.server-status-recovery-actions {
+  justify-content: center;
+  color: var(--color-vscode-link);
+  font-size: 12px;
+  min-height: 20px;
+  gap: 6px 14px;
+}
+
+.setup-link:hover,
+.setup-step button:hover,
+.server-status-recovery-actions button:hover {
+  text-decoration: underline;
+}
+
+.server-status-content details {
+  border-top: 1px solid var(--color-vscode-border-soft);
+  padding-top: 12px;
+  color: var(--color-vscode-muted);
+  font-size: 12px;
+}
+
+.server-status-content summary {
+  cursor: pointer;
+  margin-bottom: 6px;
 }
 
 .server-status-reason {
@@ -480,7 +635,6 @@ body.vscode-light .question-custom-input {
 
 .server-status-command {
   width: 100%;
-  max-width: 340px;
   min-width: 0;
   text-align: left;
 }
@@ -490,7 +644,6 @@ body.vscode-light .question-custom-input {
   min-width: 0;
   align-items: center;
   gap: 8px;
-  margin-top: 4px;
   padding: 6px 8px;
   border: 1px solid var(--color-vscode-border-default);
   border-radius: var(--radius-inset);
@@ -514,7 +667,10 @@ body.vscode-light .question-custom-input {
   overflow-wrap: anywhere;
 }
 
-.server-status-command-button {
+.server-status-command-field .tool-copy-button {
+  opacity: 1;
+  visibility: visible;
+  flex-shrink: 0;
   display: inline-flex;
   width: 24px;
   height: 24px;
@@ -524,7 +680,7 @@ body.vscode-light .question-custom-input {
   color: var(--color-vscode-muted);
 }
 
-.server-status-command-button:hover {
+.server-status-command-field .tool-copy-button:hover {
   background: var(--color-vscode-hover);
   color: var(--color-vscode-fg);
 }
@@ -545,12 +701,13 @@ body.vscode-light .question-custom-input {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 32px;
+  min-height: 35px;
+  gap: 8px;
   padding: 7px 14px;
   border-radius: var(--radius-chip);
   background: var(--color-vscode-button-bg);
   color: var(--color-vscode-button-fg);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1.4;
   text-align: center;
@@ -570,7 +727,6 @@ body.vscode-light .question-custom-input {
   transform: translateY(1px);
 }
 
-.server-status-recovery-actions .server-status-action-button,
 .server-status-secondary-button {
   min-height: 28px;
   padding: 5px 12px;

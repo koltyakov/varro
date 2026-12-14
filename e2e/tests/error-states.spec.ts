@@ -5,9 +5,11 @@ import { getE2EState } from './helpers';
 test('shows the missing-cli error state and offers install actions', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=server-error-missing-cli');
 
-  await expect(page.getByText('OpenCode is not installed', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Ask about your code' })).toBeVisible();
+  await page.getByRole('button', { name: 'Set up OpenCode' }).click();
   await expect(page.getByText('npm i -g @opencode/cli', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Run install command in terminal', exact: true }).click();
+  await page.getByRole('button', { name: 'Run install in terminal', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Show terminal' })).toBeVisible();
 
   await expect
     .poll(() =>
@@ -22,7 +24,8 @@ test('shows the missing-cli error state and offers install actions', async ({ pa
     )
     .toEqual({ command: 'npm i -g @opencode/cli', title: 'OpenCode Install' });
 
-  await page.getByRole('button', { name: 'Learn more at opencode.ai' }).click();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.getByRole('button', { name: 'Other ways to install' }).click();
 
   await expect
     .poll(() =>
@@ -43,8 +46,9 @@ test('shows the missing-cli error state and offers install actions', async ({ pa
 test('centers install command icons across fonts and narrow layouts', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=server-error-missing-cli');
 
-  const field = page.getByRole('group', { name: 'Install command', exact: true });
-  const run = field.getByRole('button', { name: 'Run install command in terminal', exact: true });
+  await page.getByRole('button', { name: 'Set up OpenCode' }).click();
+  const field = page.getByRole('group', { name: 'This computer command', exact: true });
+  const run = page.getByRole('button', { name: 'Run install in terminal', exact: true });
   const copy = field.getByRole('button', { name: 'Copy command: npm i -g @opencode/cli' });
   await expect(run).toBeVisible();
   await expect(copy).toBeVisible();
@@ -58,25 +62,22 @@ test('centers install command icons across fonts and narrow layouts', async ({ p
 
       const fieldBox = await field.boundingBox();
       if (!fieldBox) throw new Error('Install command field is not rendered');
-      for (const button of [run, copy]) {
-        const buttonBox = await button.boundingBox();
-        const iconBox = await button.locator('.ui-icon').boundingBox();
-        if (!buttonBox || !iconBox)
-          throw new Error('Install command button or icon is not rendered');
-        expect(buttonBox.width).toBe(24);
-        expect(buttonBox.height).toBe(24);
-        expect(
-          Math.abs(iconBox.x + iconBox.width / 2 - (buttonBox.x + buttonBox.width / 2))
-        ).toBeLessThanOrEqual(0.5);
-        expect(
-          Math.abs(iconBox.y + iconBox.height / 2 - (buttonBox.y + buttonBox.height / 2))
-        ).toBeLessThanOrEqual(0.5);
-        expect(
-          Math.abs(buttonBox.y + buttonBox.height / 2 - (fieldBox.y + fieldBox.height / 2))
-        ).toBeLessThanOrEqual(0.5);
-        expect(buttonBox.x).toBeGreaterThanOrEqual(fieldBox.x);
-        expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(fieldBox.x + fieldBox.width);
-      }
+      const buttonBox = await copy.boundingBox();
+      const iconBox = await copy.locator('.ui-icon').boundingBox();
+      if (!buttonBox || !iconBox) throw new Error('Install command button or icon is not rendered');
+      expect(buttonBox.width).toBe(24);
+      expect(buttonBox.height).toBe(24);
+      expect(
+        Math.abs(iconBox.x + iconBox.width / 2 - (buttonBox.x + buttonBox.width / 2))
+      ).toBeLessThanOrEqual(0.5);
+      expect(
+        Math.abs(iconBox.y + iconBox.height / 2 - (buttonBox.y + buttonBox.height / 2))
+      ).toBeLessThanOrEqual(0.5);
+      expect(
+        Math.abs(buttonBox.y + buttonBox.height / 2 - (fieldBox.y + fieldBox.height / 2))
+      ).toBeLessThanOrEqual(0.5);
+      expect(buttonBox.x).toBeGreaterThanOrEqual(fieldBox.x);
+      expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(fieldBox.x + fieldBox.width);
     }
   }
 
@@ -86,14 +87,15 @@ test('centers install command icons across fonts and narrow layouts', async ({ p
 test('shows a generic startup error message', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=server-error-generic');
 
-  await expect(page.getByText('OpenCode is unavailable', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open port setting' })).toBeVisible();
+  await page.getByText('Technical details').click();
   await expect(page.getByText('Failed to bind local server port', { exact: true })).toBeVisible();
 });
 
 test('restarts the server from an error state without the command palette', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=server-error-generic');
 
-  await page.getByRole('button', { name: 'Restart Server' }).click();
+  await page.getByRole('button', { name: 'Retry startup' }).click();
 
   await expect
     .poll(() =>
@@ -112,10 +114,10 @@ test('restarts the server from an error state without the command palette', asyn
 test('points at the setting when the configured CLI path is wrong', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=server-error-cli-path-invalid');
 
-  await expect(page.getByText('Configured OpenCode path not found', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Choose OpenCode file' })).toBeVisible();
   await expect(page.getByText('/opt/nope/opencode', { exact: true })).toBeVisible();
   // A configured path that does not exist is not a missing install.
-  await expect(page.getByText('OpenCode is not installed', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Set up OpenCode')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Open settings' }).click();
 
@@ -136,13 +138,15 @@ test('points at the setting when the configured CLI path is wrong', async ({ pag
 test('recommends the install-specific command after a failed update', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=server-error-update-failed-windows-lock');
 
-  await expect(page.getByText('OpenCode update failed', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Windows can’t update OpenCode' })).toBeVisible();
   await expect(page.getByText('npm install -g opencode-ai@latest', { exact: true })).toBeVisible();
-  await expect(page.getByText('The automatic update failed.', { exact: true })).toBeVisible();
+  await expect(page.locator('.server-status-heading')).toContainText(
+    'Windows could not replace opencode.exe'
+  );
   // `opencode upgrade` is the command that just failed; it must not be offered.
   await expect(page.getByText('opencode upgrade', { exact: true })).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Run update command in terminal', exact: true }).click();
+  await page.getByRole('button', { name: 'Run update in terminal', exact: true }).click();
 
   await expect
     .poll(() =>
@@ -161,17 +165,10 @@ test('recommends the install-specific command after a failed update', async ({ p
 test('presents an update deferred by active sessions as a wait', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=server-error-update-blocked-sessions');
 
-  await expect(page.getByText('Waiting to update OpenCode', { exact: true })).toBeVisible();
-  await expect(
-    page.getByText(
-      'The server has active sessions and was not stopped to avoid interrupting work.',
-      {
-        exact: true,
-      }
-    )
-  ).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Run update command in terminal' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Restart Server' })).toHaveCount(0);
+  await expect(page.getByText('Update on hold', { exact: true })).toBeVisible();
+  await expect(page.getByText('When the sessions finish')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Run update in terminal' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Restart OpenCode' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Check Again' }).click();
 
   await expect
@@ -191,11 +188,11 @@ test('presents an update deferred by active sessions as a wait', async ({ page }
 test('offers manual update when auto-update is disabled', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=server-error-update-blocked-setting');
 
-  await expect(page.getByText('OpenCode update required', { exact: true })).toBeVisible();
+  await expect(page.getByText('OpenCode needs an update', { exact: true })).toBeVisible();
   await expect(page.getByText('brew upgrade opencode', { exact: true })).toBeVisible();
-  await expect(page.getByText(/Automatic updates are disabled\./)).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Open Settings' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Run update command in terminal', exact: true }).click();
+  await expect(page.getByText(/keep automatic updates off/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open Settings' })).toBeVisible();
+  await page.getByRole('button', { name: 'Run update in terminal', exact: true }).click();
 
   await expect
     .poll(() =>

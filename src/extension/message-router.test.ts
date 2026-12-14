@@ -56,6 +56,7 @@ function createCallbacks(): MessageRouterCallbacks {
     updateQuotaContinuation: vi.fn(() => Promise.resolve()),
     setMermaidPreviewOpen: vi.fn(),
     restartServer: vi.fn(() => Promise.resolve()),
+    setupServer: vi.fn(() => Promise.resolve()),
     checkServerRestart: vi.fn(() => Promise.resolve()),
     handleDroppedPaths: vi.fn(() => Promise.resolve()),
     handleDroppedContent: vi.fn(() => Promise.resolve()),
@@ -515,6 +516,7 @@ const DISPATCH_EXPECTATIONS = {
   'vscode/open-settings': [{ callback: 'openSettings', args: ['varro.server'] }],
   'vscode/mermaid-preview': [{ callback: 'setMermaidPreviewOpen', args: [true] }],
   'server/restart': [{ callback: 'restartServer', args: [true] }],
+  'server/setup': [{ callback: 'setupServer', args: ['choose'] }],
   'server/restart/check': [{ callback: 'checkServerRestart', args: [3] }],
   'files/drop': [{ callback: 'handleDroppedPaths', args: [['/workspace/a.ts']] }],
   'files/drop-content': [

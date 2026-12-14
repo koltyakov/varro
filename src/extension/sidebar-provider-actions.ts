@@ -1,8 +1,17 @@
 /* oxlint-disable anti-slop/no-unsafe-dictionary-type -- Action dispatch carries protocol payload records that each handler validates. */
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: Action payloads are parsed by the webview decoder before dispatch. */
-import { isAbsolute, resolve } from 'node:path';
+import { access, constants, stat } from 'node:fs/promises';
+import { basename, isAbsolute, resolve } from 'node:path';
 import * as vscode from 'vscode';
+import type {
+  SetupAction,
+  ChatModelSelection,
+  ExtensionMessage,
+  TerminalSelection,
+  WebviewRoute,
+} from '../shared/protocol';
 import type { ContextProvider } from './context-provider';
+import { readServerCommand } from './extension-config';
 import { logger } from './logger';
 import type { DictationIntegration } from './dictation-integration';
 import type { CommandHistoryState, MessageRouterCallbacks } from './message-router';
@@ -15,12 +24,6 @@ import type { OpenCodeServer } from './server';
 import { assertSessionInCurrentWorkspace } from './session-workspace';
 import type { UsageReportService } from './usage-report-service';
 import { isAllowedExternalUrl } from './util/webview-message';
-import type {
-  ChatModelSelection,
-  ExtensionMessage,
-  TerminalSelection,
-  WebviewRoute,
-} from '../shared/protocol';
 
 type ConfigPayload = Extract<
   Parameters<MessageRouterCallbacks['updateConfig']>[0],
@@ -107,6 +110,79 @@ export interface SidebarProviderActionDeps {
   migrateModelPreferences: MessageRouterCallbacks['migrateModelPreferences'];
   updateDraftImages: MessageRouterCallbacks['updateDraftImages'];
   setMermaidPreviewOpen: MessageRouterCallbacks['setMermaidPreviewOpen'];
+}
+
+async function setupServer(server: OpenCodeServer, action: SetupAction) {
+  const status = server.status;
+  if (
+    server.isAttachOnly ||
+    status.state !== 'error' ||
+    (status.detail?.kind !== 'cli-missing' && status.detail?.kind !== 'cli-path-invalid')
+  )
+    return;
+  if (action === 'show-terminal') {
+    const terminal = vscode.window.terminals.findLast((item) => item.name === 'OpenCode Install');
+    if (terminal) terminal.show(false);
+    else
+      await vscode.window.showInformationMessage(
+        'The OpenCode Install terminal is closed. Check again or return to the install instructions.'
+      );
+    return;
+  }
+  if (action === 'choose' || action === 'automatic') {
+    let command = '';
+    if (action === 'choose') {
+      const [file] =
+        (await vscode.window.showOpenDialog({
+          title: 'Choose the OpenCode executable on this host',
+          openLabel: 'Use this OpenCode file',
+          canSelectMany: false,
+          canSelectFiles: true,
+          canSelectFolders: false,
+        })) ?? [];
+      if (!file) return;
+      // Only a native picker can supply the executable. Never accept a path from the webview.
+      command = file.fsPath;
+      const validName =
+        process.platform === 'win32' ? /^opencode2?\.(exe|cmd|bat)$/i : /^opencode2?$/;
+      if (
+        (file.scheme !== 'file' && !(vscode.env.remoteName && file.scheme === 'vscode-remote')) ||
+        !isAbsolute(command) ||
+        !validName.test(basename(command)) ||
+        !(await stat(command)).isFile()
+      ) {
+        throw new Error(
+          'Choose the opencode or opencode2 executable on the machine running Varro.'
+        );
+      }
+      await access(command, constants.X_OK);
+    } else {
+      if (status.detail.kind !== 'cli-path-invalid') return;
+      const choice = await vscode.window.showWarningMessage(
+        'Clear the saved OpenCode path and search for OpenCode automatically?',
+        { modal: true },
+        'Clear path'
+      );
+      if (choice !== 'Clear path') return;
+    }
+    if (server.status !== status || server.isAttachOnly) return;
+    await vscode.workspace
+      .getConfiguration('varro')
+      .update('server.command', command || undefined, vscode.ConfigurationTarget.Global);
+    const config = vscode.workspace.getConfiguration('varro');
+    if (readServerCommand(config) !== command)
+      throw new Error('Check the OpenCode path in your user or remote settings.');
+    server.updateLaunchSettings({ command, autoStart: config.get('server.autoStart', true) });
+  } else if (!server.detectInstalledCli()) {
+    if (action === 'check')
+      await vscode.window.showInformationMessage(
+        'OpenCode was not found yet. Check the terminal or choose the installed file.'
+      );
+    return;
+  }
+  if (server.status === status && !server.isAttachOnly) {
+    await vscode.commands.executeCommand('varro.server.restart');
+  }
 }
 
 export function createSidebarProviderActions(
@@ -320,6 +396,15 @@ export function createSidebarProviderActions(
       );
     },
     checkServerRestart,
+    setupServer: async (action) => {
+      try {
+        await setupServer(deps.server, action);
+      } catch (error) {
+        await vscode.window.showErrorMessage(
+          `OpenCode setup failed: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    },
     handleDroppedPaths: (paths) => deps.handleDroppedPaths(paths),
     handleDroppedContent: (files, directory) =>
       directory ? deps.handleDroppedContent(files, directory) : deps.handleDroppedContent(files),

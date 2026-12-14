@@ -7101,7 +7101,12 @@ describe('OpenCodeServer startup recovery', () => {
     const status = server.status as Extract<ServerStatus, { state: 'error' }>;
     expect(status.state).toBe('error');
     expect(status.message).toContain('OpenCode CLI not found');
-    expect(status.detail).toEqual(expect.objectContaining({ kind: 'cli-missing' }));
+    expect(status.message).not.toContain('npm');
+    expect(status.detail).toMatchObject({
+      kind: 'cli-missing',
+      installHost: { platform: 'win32', hasNpm: false },
+    });
+    expect(status.detail?.suggestedCommand).toBeUndefined();
   });
 
   it('does not blame a missing CLI when the resolved binary exists', async () => {

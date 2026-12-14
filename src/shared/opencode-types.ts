@@ -657,6 +657,8 @@ export type Agent = {
 export type Provider = {
   id: string;
   name: string;
+  /** Native OpenCode chat models available without credentials, before price normalization. */
+  freeModelIDs?: string[];
   disconnectMode?: 'disable';
   source: 'env' | 'config' | 'custom' | 'api';
   env?: string[];
@@ -665,6 +667,7 @@ export type Provider = {
   models: {
     [key: string]: {
       id: string;
+      enabled?: boolean;
       providerID?: string;
       api?: { id: string; url: string; npm: string };
       name: string;
