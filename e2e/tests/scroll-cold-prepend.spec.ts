@@ -48,10 +48,10 @@ type ColdPrependWork = {
   mounted: string[];
 };
 
-async function openColdHistory(page: Page) {
+async function openColdHistory(page: Page, messagePageSize = 60) {
   await page.setViewportSize({ width: 486, height: 794 });
   await page.goto(
-    '/e2e/harness/index.html?scenario=cold-large-history&windowed=1&messagePageSize=60&deferHistory=1'
+    `/e2e/harness/index.html?scenario=cold-large-history&windowed=1&messagePageSize=${messagePageSize}&deferHistory=1`
   );
   const list = page.locator('.interactive-list');
   await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
@@ -90,7 +90,8 @@ async function releaseHistory(page: Page) {
     ).__varroE2E;
     if (!harness?.releaseNextHistoryRequest()) throw new Error('Missing deferred history page');
   });
-  await expect(page.locator('.message-history-banner')).not.toHaveClass(/is-loading/);
+  // The banner disappears when the last page arrives.
+  await expect(page.locator('.message-history-banner.is-loading')).toHaveCount(0);
   await waitForAnimationFrames(page, 4);
 }
 
@@ -171,6 +172,60 @@ test('cold prepend does not reconstruct an obsolete viewport under the held thum
   } finally {
     await page.mouse.up();
   }
+});
+
+test('a held-thumb prepend at the top keeps its painted rows through release and resize', async ({
+  page,
+}, testInfo) => {
+  // Leave six messages on the final page so the old top row stays mounted in overscan.
+  const { list } = await openColdHistory(page, 514);
+  const before = await getVisibleMessageAnchor(list);
+  try {
+    await releaseHistory(page);
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(0);
+  } finally {
+    await page.mouse.up();
+  }
+  await expect(list).not.toHaveAttribute('data-pointer-scroll-owned', '');
+  await waitForAnimationFrames(page, 4);
+  const anchor = await getVisibleMessageAnchor(list);
+  expect(anchor.id).toBe('message-cold-large-user-0');
+  expect(before.id).not.toBe(anchor.id);
+  await expect(list.locator(`[data-msg-id="${before.id}"]`)).toBeAttached();
+
+  const probe = await list.evaluateHandle((element, id) => {
+    const width = element.clientWidth;
+    const sample = async () => {
+      const frames = [];
+      for (let i = 0; i < 40; i++) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        const row = element.querySelector(`[data-msg-id="${CSS.escape(id)}"]`);
+        frames.push({
+          top: element.scrollTop,
+          width: element.clientWidth,
+          anchor: row
+            ? row.getBoundingClientRect().top - element.getBoundingClientRect().top
+            : null,
+        });
+      }
+      return frames;
+    };
+    return { width, frames: sample() };
+  }, anchor.id);
+  await page.setViewportSize({ width: 430, height: 794 });
+  const { width, frames } = await probe.evaluate(async (state) => ({
+    width: state.width,
+    frames: await state.frames,
+  }));
+  await probe.dispose();
+  await testInfo.attach('cold-prepend-release-resize', {
+    body: JSON.stringify({ before, anchor, width, frames }),
+    contentType: 'application/json',
+  });
+  expect(frames.some((s) => s.width < width - 40)).toBe(true);
+  expect(
+    frames.filter((s) => s.top > 1 || s.anchor === null || Math.abs(s.anchor - anchor.top) > 1)
+  ).toEqual([]);
 });
 
 async function sampleHeldPosition(list: Locator, messageId: string, count: number) {

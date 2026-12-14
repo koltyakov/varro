@@ -344,6 +344,9 @@ function createAdapterFixture() {
       env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
         providers: { openai: { settings: { chunkTimeout: 300000 } } },
       });
+    } else {
+      // V1's best-effort plugin install can block the server on a cold registry fetch.
+      env.npm_config_offline = 'true';
     }
     const child = crossSpawn(binary!, ['serve', '--hostname', '127.0.0.1', '--port', '0'], {
       cwd: join(root, 'workspace'),
@@ -1037,13 +1040,55 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
     }
   }, 30000);
 
-  it('generates with a configured custom model or falls back without duplicate generation', async () => {
+  it('falls back once on a cold older server without admission retry', async (context) => {
+    if (
+      transport.version !== 2 ||
+      compareVersions((await transport.readHealthInfo()).version ?? '', '2.0.27') >= 0
+    )
+      return context.skip();
+    // The admission retry primes v2.0.6's catalog. Give the no-retry caller its own cold server.
+    const cold = createAdapterFixture();
+    context.onTestFinished(() => cold.stop());
+    await cold.start();
+    const request = cold.transport.request.bind(cold.transport);
+    const before = await request('GET', '/session');
+    const result = await tryGenerateOneShot(
+      { apiVersion: 2, request },
+      {
+        prompt: 'Return the fixture response.',
+        model: { providerID: 'fixture', modelID: 'fixture' },
+        directory: join(cold.root, 'workspace'),
+        signal: AbortSignal.timeout(20000),
+      }
+    );
+    expect(result).toBeNull();
+    expect(cold.modelRequests).toHaveLength(0);
+    expect(await request('GET', '/session')).toEqual(before);
+    const session = asRecord(
+      await request('POST', '/session', { title: 'Fixture helper fallback' })
+    );
+    const id = session?.id;
+    if (!isString(id)) throw new Error('Missing fallback fixture session');
+    try {
+      const generated = asRecord(
+        await request('POST', `/session/${id}/message`, {
+          model: { providerID: 'fixture', modelID: 'fixture' },
+          parts: [{ type: 'text', text: 'Return the fixture response.' }],
+          format: { type: 'json_schema', schema: { type: 'object' } },
+        })
+      );
+      expect(generated?.parts).toEqual([{ type: 'text', text: 'Adapter stream verified.' }]);
+      expect(cold.modelRequests).toHaveLength(1);
+    } finally {
+      await request('DELETE', `/session/${id}`);
+    }
+  }, 30000);
+
+  it('generates once with a configured custom model and admission retry', async () => {
     if (transport.version !== 2) return;
     expect(
       JSON.stringify(await transport.request('GET', '/api/config', undefined, { unscoped: true }))
     ).toContain('fixture');
-    const supportsConfiguredGeneration =
-      compareVersions((await transport.readHealthInfo()).version ?? '', '2.0.27') >= 0;
     // Leave the base catalog cold. V2.4+ can reject the first request before plugins settle.
     const before = await transport.request('GET', '/session');
     const requestCount = modelRequests.length;
@@ -1060,31 +1105,9 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
         signal: AbortSignal.timeout(20000),
       }
     );
-    // Earlier releases need the helper-session fallback without a provider call.
-    expect(result).toEqual(
-      supportsConfiguredGeneration ? { text: 'Adapter stream verified.' } : null
-    );
-    expect(modelRequests).toHaveLength(requestCount + (supportsConfiguredGeneration ? 1 : 0));
+    expect(result).toEqual({ text: 'Adapter stream verified.' });
+    expect(modelRequests).toHaveLength(requestCount + 1);
     expect(await transport.request('GET', '/session')).toEqual(before);
-    if (result) return;
-    const session = asRecord(
-      await transport.request('POST', '/session', { title: 'Fixture helper fallback' })
-    );
-    const id = session?.id;
-    if (!isString(id)) throw new Error('Missing fallback fixture session');
-    try {
-      const generated = asRecord(
-        await transport.request('POST', `/session/${id}/message`, {
-          model: { providerID: 'fixture', modelID: 'fixture' },
-          parts: [{ type: 'text', text: 'Return the fixture response.' }],
-          format: { type: 'json_schema', schema: { type: 'object' } },
-        })
-      );
-      expect(generated?.parts).toEqual([{ type: 'text', text: 'Adapter stream verified.' }]);
-      expect(modelRequests).toHaveLength(requestCount + 1);
-    } finally {
-      await transport.request('DELETE', `/session/${id}`);
-    }
   });
 
   it('identifies an unavailable base model before any provider request', async () => {

@@ -84,6 +84,16 @@ test('creates a stable 50-step mixed-ownership action plan', () => {
   );
 });
 
+test('each AI-08 resize requests a change from the preceding sidebar width', () => {
+  let width = 486;
+  for (const step of buildActionPlan('7185de9a')) {
+    if (step.action !== 'resize sidebar') continue;
+    const next = step.width ?? 430;
+    assert.notEqual(next, width, `step ${step.step} repeats ${width}px`);
+    width = next;
+  }
+});
+
 test('both planned diff toggles change the enabled AI-08 starting state', () => {
   let enabled = true;
   const transitions = [];

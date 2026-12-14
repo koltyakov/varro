@@ -37,6 +37,19 @@ vi.mock('vscode', () => ({
   },
 }));
 
+function isolateStartupEnvironment() {
+  for (const key of Object.keys(process.env)) {
+    if (
+      /^OPENCODE_|_API_KEY$|_TOKEN$|^AWS_|^AZURE_|^GOOGLE_|^ANTHROPIC_/.test(key) ||
+      /^npm_config_/i.test(key)
+    )
+      vi.stubEnv(key, undefined);
+  }
+  // V1 installs @opencode-ai/plugin on its server thread. These fixtures need
+  // neither a registry download nor the runner's npm cache and user config.
+  vi.stubEnv('npm_config_offline', 'true');
+}
+
 describe.skipIf(!process.env.VARRO_OPENCODE_TEST_BINARY)('released managed startup', () => {
   it.for([
     'configured',
@@ -86,10 +99,7 @@ describe.skipIf(!process.env.VARRO_OPENCODE_TEST_BINARY)('released managed start
       if (!address || isString(address)) throw new Error('No fixture port');
       await new Promise<void>((done) => listener.close(() => done()));
       const url = `http://127.0.0.1:${address.port}`;
-      for (const key of Object.keys(process.env)) {
-        if (/^OPENCODE_|_API_KEY$|_TOKEN$|^AWS_|^AZURE_|^GOOGLE_|^ANTHROPIC_/.test(key))
-          vi.stubEnv(key, undefined);
-      }
+      isolateStartupEnvironment();
       vi.stubEnv('HOME', join(root, 'home'));
       vi.stubEnv('XDG_DATA_HOME', join(root, 'data'));
       vi.stubEnv('XDG_CONFIG_HOME', join(root, 'config'));
@@ -713,10 +723,7 @@ describe.skipIf(!process.env.VARRO_OPENCODE_TEST_BINARY)('released multi-window 
       if (!address || isString(address)) throw new Error('No fixture port');
       await new Promise<void>((done) => listener.close(() => done()));
       const url = `http://127.0.0.1:${address.port}`;
-      for (const key of Object.keys(process.env)) {
-        if (/^OPENCODE_|_API_KEY$|_TOKEN$|^AWS_|^AZURE_|^GOOGLE_|^ANTHROPIC_/.test(key))
-          vi.stubEnv(key, undefined);
-      }
+      isolateStartupEnvironment();
       vi.stubEnv('HOME', join(root, 'home'));
       vi.stubEnv('XDG_DATA_HOME', join(root, 'data'));
       vi.stubEnv('XDG_CONFIG_HOME', join(root, 'config'));

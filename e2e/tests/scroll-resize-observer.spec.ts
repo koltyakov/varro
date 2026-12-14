@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { ServerEvent } from '../../src/shared/protocol';
 import type { MessageEntry } from '../../src/webview/types';
-import { getListDistanceFromBottom, waitForAnimationFrames } from './helpers';
+import { getListDistanceFromBottom, scrollToBottom, waitForAnimationFrames } from './helpers';
 
 test('remounted Markdown tables have their final layout at the first row measurement', async ({
   page,
@@ -195,3 +195,96 @@ for (const scenario of ['mixed-small-transcript', 'large-transcript']) {
     expect(result.backwards).toEqual([]);
   });
 }
+
+test('keeps the latest reply visible when resetting the chat font at the bottom', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 486, height: 620 });
+  await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+  const list = page.locator('.interactive-list');
+  await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await waitForAnimationFrames(page, 18);
+  const samples = await list.evaluate(async (element) => {
+    const reply = '[data-msg-id="message-large-assistant-239"] .rendered-markdown';
+    if (!element.querySelector(reply)) throw new Error('Missing last reply');
+    const frames = [];
+    for (const chatFontSize of [18, 13]) {
+      window.postMessage(
+        {
+          type: 'config/update',
+          payload: {
+            desktopSessionPaneSide: 'left',
+            defaultPermissionMode: 'default',
+            chatFontSize,
+            chatEditorFontSize: 12,
+            chatFontFamily: 'default',
+          },
+        },
+        '*'
+      );
+      for (let index = 0; index < 24; index++) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        const bounds = element.getBoundingClientRect();
+        const row = element.querySelector(reply)?.getBoundingClientRect();
+        frames.push({
+          font: getComputedStyle(element).fontSize,
+          height: element.clientHeight,
+          gap: element.scrollHeight - element.scrollTop - element.clientHeight,
+          visible: !!row && row.bottom > bounds.top && row.top < bounds.bottom,
+          reserve: element.querySelector('.append-scroll-bottom-reserve')?.clientHeight ?? 0,
+        });
+      }
+    }
+    return frames;
+  });
+  expect(samples[23]?.font).toBe('18px');
+  expect(samples.at(-1)?.font).toBe('13px');
+  expect(samples.at(-1)!.height).toBeGreaterThan(samples[23]!.height);
+  expect(
+    samples.find((frame) => !frame.visible || frame.gap > 1 || frame.reserve > 0)
+  ).toBeUndefined();
+});
+
+test('moves one page when a second overscan mount clamps the transcript after widening', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 430, height: 657 });
+  await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+  const list = page.locator('.interactive-list');
+  const tall = list.locator('[data-msg-id="message-large-assistant-225"]');
+  await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+  // The 28 rows after the tall reply put it just outside the first page-up range.
+  // Measuring their shorter wraps brings it into the next range on the same key.
+  await page.addStyleTag({
+    content: `
+      .interactive-list [data-msg-id] { box-sizing: border-box; height: 100px; overflow: hidden; }
+      .interactive-list [data-msg-id="message-large-assistant-225"] { height: 9000px; }
+      @media (min-width: 550px) {
+        .interactive-list [data-msg-id] { height: 84px; }
+        .interactive-list [data-msg-id="message-large-assistant-225"] { height: 6000px; }
+      }`,
+  });
+  await scrollToBottom(list);
+  await waitForAnimationFrames(page, 12);
+  await list.evaluate((element) => {
+    element.dispatchEvent(new WheelEvent('wheel', { deltaY: -3800, bubbles: true }));
+    element.scrollTop -= 3800;
+    element.dispatchEvent(new Event('scroll'));
+  });
+  await expect(tall).toHaveCSS('height', '9000px');
+  await waitForAnimationFrames(page, 12);
+  await scrollToBottom(list);
+  await expect(tall).toHaveCount(0);
+  await page.setViewportSize({ width: 720, height: 657 });
+  await waitForAnimationFrames(page, 30);
+  await expect(tall).toHaveCount(0);
+  expect(await getListDistanceFromBottom(page)).toBe(0);
+  const pageHeight = await list.evaluate((element) => element.clientHeight);
+  await list.press('Shift+Space');
+  await expect(tall).toHaveCSS('height', '6000px');
+  await waitForAnimationFrames(page, 8);
+  expect(await getListDistanceFromBottom(page)).toBe(pageHeight);
+  await list.press('Space');
+  await expect.poll(() => getListDistanceFromBottom(page)).toBe(0);
+});

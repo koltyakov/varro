@@ -55,6 +55,10 @@ Run the isolated managed-service fixture with an explicit V2 executable:
 VARRO_OPENCODE_TEST_BINARY=/absolute/path/to/opencode node --test scripts/restart-recovery.integration.test.mjs
 ```
 
-Build first, then add `VARRO_AI_TEST_EDITOR=1` for real VS Code verification. The fixture uses a deterministic local provider, a separate database under `artifacts/ai-test-data/`, private service registration, and the existing isolated editor launcher. It verifies the listener and database owner before signalling only its own process. Graceful termination, abrupt death, native pending input, missed terminal events, lost shells, actual native child approvals, and the unchanged native retry budget have separate checks. Provider requests and canonical histories are retained as fixture evidence. These checks do not establish live subscription-model or cross-platform parity.
+Build first, then add `VARRO_AI_TEST_EDITOR=1` for real VS Code verification. On Windows, point `VARRO_OPENCODE_TEST_BINARY` at the native executable that owns the listener. A package-manager shim that spawns a separate process fails the identity check.
+
+The fixture uses a deterministic local provider, a separate database under `artifacts/ai-test-data/`, private service registration, and the existing isolated editor launcher. It verifies the listener and database owner before signalling only its own process. Graceful termination, abrupt death, native pending input, missed terminal events, lost shells, actual native child approvals, and the unchanged native retry budget have separate checks.
+
+The editor sees an external endpoint with auto-start disabled. If it reports that exact listener closed during retry exhaustion, the fixture verifies the replacement and reloads the window once. `reattachedAfterListenerLoss` distinguishes this path from automatic reconnect. Counts use the exact user prompt so a follow-up suggestion quoting it does not count as a retry. Provider requests and canonical histories are retained as fixture evidence. These checks do not establish live subscription-model or cross-platform parity.
 
 Rollback of the Varro checks changes no native claims or pending input. No extra recovery loop or durable recovery state is introduced.

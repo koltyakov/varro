@@ -3106,6 +3106,56 @@ describe('v2 transcript and permission projection', () => {
     expect(reopened).toHaveLength(2);
   });
 
+  it.each([false, true])(
+    'keeps exhausted recovery visible after an aborted step, paginated: %s',
+    async (paginated) => {
+      const error = {
+        type: 'aborted',
+        message: 'Execution was interrupted repeatedly and will not be resumed automatically.',
+      };
+      const failure = {
+        id: 'msg_failed',
+        type: 'idle',
+        outcome: 'failed',
+        time: { created: 3 },
+        error,
+      };
+      const preceding = [
+        {
+          id: 'msg_step',
+          type: 'assistant',
+          model: { providerID: 'fixture', id: 'fixture' },
+          time: { created: 2, completed: 3 },
+          content: [],
+          error,
+        },
+        { id: 'msg_user', type: 'user', time: { created: 1 }, text: 'Run' },
+      ];
+      const adapter = new OpenCodeV2Adapter(async (_method, path) => {
+        if (path.endsWith('/inbox')) return { data: [] };
+        if (path.includes('cursor=previous')) return { data: preceding, cursor: {} };
+        return paginated
+          ? { data: [failure], cursor: { next: 'previous' } }
+          : { data: [failure, ...preceding], cursor: {} };
+      });
+      const messages = await adapter.request(
+        'GET',
+        `/session/ses_one/message?limit=${paginated ? 1 : 3}`,
+        undefined
+      );
+      expect(messages).toMatchObject([
+        ...(paginated ? [] : [{ info: { id: 'msg_user' } }, { info: { id: 'msg_step' } }]),
+        {
+          info: {
+            id: 'msg_failed',
+            parentID: 'msg_user',
+            error: { name: 'UnknownError', data: { message: error.message } },
+          },
+        },
+      ]);
+    }
+  );
+
   it('keeps a cached authentication failure attached to its original provider', async () => {
     const adapter = new OpenCodeV2Adapter(async (_method, path) => ({
       data: path.endsWith('/inbox')

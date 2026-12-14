@@ -1555,6 +1555,7 @@ export class CdpController {
       const thumb = Math.max(20, rect.height * list.clientHeight / list.scrollHeight);
       const travel = rect.height - thumb;
       return {
+        top: list.scrollTop,
         range: list.scrollHeight - list.clientHeight,
         travel,
         x: rect.right - Math.max(3, (list.offsetWidth - list.clientWidth) / 2),
@@ -1619,17 +1620,18 @@ export class CdpController {
         await new Promise((resolve) => setTimeout(resolve, 650));
         if (fractional) {
           if (samples[0].held && samples[0].visible && (await sample())) {
-            // Native thumb minima and track insets vary. Measure the last segment of
-            // this grab, then correct at most one segment without releasing the thumb.
+            // The penultimate sample can trail input by a frame. Calibrate over the
+            // whole grab, but still limit the correction to one segment.
             const [from, to] = samples;
             const dy = to.y - from.y;
-            const slope = (to.top - from.top) / dy;
+            const slope = (to.top - geometry.top) / (to.y - geometry.start);
             const error = fraction * to.range - to.top;
             const correction = error / slope;
             if (
               from.range === geometry.range &&
               to.range === geometry.range &&
               Math.abs(dy) >= 1 &&
+              (to.top - from.top) * dy > 0 &&
               slope > 0 &&
               Math.abs(error) > to.range / geometry.travel + 1.5 &&
               Math.abs(correction) <= Math.abs(dy)
@@ -2295,7 +2297,13 @@ export function verifyActionEffect(action, before, after, details = {}) {
       : { verified: false, reason: 'composer focus ownership was not verified' };
   }
   if (action.action === 'resize sidebar') {
-    return Math.abs((after?.width ?? 0) - (action.width ?? 430)) <= 1
+    if (
+      !Number.isFinite(before?.width) ||
+      !Number.isFinite(after?.width) ||
+      Math.abs(after.width - before.width) <= 1
+    )
+      return { verified: false, reason: 'webview width did not measurably change' };
+    return Math.abs(after.width - (action.width ?? 430)) <= 1
       ? { verified: true }
       : { verified: false, reason: 'requested webview width was not measured' };
   }

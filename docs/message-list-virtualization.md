@@ -108,8 +108,10 @@ the shared invariants below remain true.
   content destination and then return to the native numeric destination. Do not revive that owner on
   release. A gesture released before delivery still uses normal history anchoring. Continue measuring
   the actual numeric viewport; neither guessed prefix correction nor skipped visible rows is valid.
+  Clear the remembered detached anchor when retiring the history owner. The prepend can leave
+  `scrollTop` unchanged, so no scroll event refreshes the anchor before a later width change.
   `scroll-cold-prepend.spec.ts` checks viewport reconstruction, competing history writes, continued
-  native movement, a hold beyond the input timeout, and release.
+  native movement, a hold beyond the input timeout, release, and a resize after release.
 - Activity map membership alone must not hydrate that gap. Only groups connected to the real
   viewport/overscan or pinned row require their cross-message content; unrelated completed groups stay
   inert. Otherwise a prepend can temporarily mount thousands of historical tools while still reporting
@@ -159,6 +161,12 @@ the shared invariants below remain true.
   zero height. Layout invalidation removes both exact measurements and retained estimates.
   `session-remount.spec.ts` checks cold and warm transient mount/read counts, changed-width reopening,
   native Home/End through never-measured rows, viewport coverage, and exact integer row boxes.
+- A thought can finish after the answer has already scrolled its activity group owner out of range.
+  When invalidating that owner's height, preserve the followed answer's position across the prefix
+  change before paint. Sample immediately around prefix publication so the tray's own correction
+  is not counted twice. Compensate only the movement left after browser clamping, translate the
+  follow animation by the actual scroll offset, and yield to direct input. `reasoning-follow.spec.ts`
+  samples the same paragraph across this transition.
 - `knownZeroHeightMessageIds` may override `measuredHeights` only while the complete row projection is
   known to render no message content, transition content, model-change chrome, dialog summary, or
   other row-local UI. The CSS row box and virtual prefix must agree on that zero.
@@ -537,6 +545,9 @@ the shared invariants below remain true.
   editable controls do not own the transcript.
   Native movement may precede its scroll notification. Defer the old destination's restoration,
   and translate it before measurement compensation advances the observed scroll coordinate.
+  A corrected range can mount another overscan row after the scroll batch. If that row rewraps
+  shorter and clamps the viewport, compensate from the corrected range's pre-clamp destination.
+  Applying the entire height change to the clamped DOM position counts the clamp twice.
 - A downward user movement during an append transition is a new lower bound. A later animation frame
   must never interpolate to a smaller `scrollTop` and visibly reverse the gesture.
 - Width-resize anchoring is established before applying the first resize measurement. Wheel,
@@ -764,6 +775,10 @@ Direct input acquires ownership only when it can affect the transcript:
 - Composer growth from wrapped text, new lines, or attachments immediately reconciles bottom-follow
   before paint, without easing. Detached readers retain their position. Later transcript growth keeps
   normal follow motion.
+- A font change can shrink both the transcript and the composer. When following the bottom, use the
+  new content height before the composer resize is observed. Reserving the old position can leave an
+  entire viewport of blank space even at zero bottom gap. `scroll-resize-observer.spec.ts` checks the
+  last reply and the reserve on every frame while increasing and resetting the font.
 - Unannounced composer shrinkage, such as an active-editor chip leaving when its tab closes, is
   handled by the container observer. Layout has already clamped the bottom-followed viewport by then.
   Commit the lost-space reserve spacer before restoring the previous bottom; a scroll write against

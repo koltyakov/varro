@@ -201,7 +201,14 @@ export class V2ReplayProjection {
       if (terminal.state.status !== status) throw new Error('V2 tool outcome differs from capture');
       if (status === 'error') {
         const error = typeof p.error === 'string' ? p.error : p.error?.message;
-        if (error !== undefined && error !== terminal.state.error)
+        // Streaming failures summarize the error separately from the tool input.
+        const expectedError = p.deferred
+          ? projectDeferredPart({
+              ...terminal,
+              state: { ...terminal.state, input: {} },
+            }).state.error
+          : terminal.state.error;
+        if (error !== undefined && error !== expectedError)
           throw new Error('V2 tool error differs from capture');
       }
       if (status === 'completed' && p.output !== undefined && p.output !== terminal.state.output)

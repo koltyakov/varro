@@ -809,25 +809,34 @@ test('fractional targeting checks the held destination when release shrinks the 
 });
 
 test('fractional native targeting calibrates the held drag and preserves failed observations', async (t) => {
-  for (const failure of [null, 'blank', 'ownership']) {
+  for (const scenario of ['normal', 'late-frame', 'blank', 'ownership']) {
     const controller = Object.create(CdpController.prototype);
-    const range = 29824;
+    const range = scenario === 'late-frame' ? 30556 : 29824;
     const start = 657.90625;
     const travel = 610.90625;
     const end = start - 0.75 * travel;
+    const pixel = scenario === 'late-frame' ? Math.floor : Math.round;
     const events = [];
     let top = range;
+    let previousTop;
     controller.call = async (_method, event) => {
       events.push(event);
       if (event.type === 'mouseMoved') {
         // Different native travel from the controller's estimate; integer pointer coordinates.
-        top = Math.round(range + ((Math.round(event.y) - Math.round(start)) * range) / 614);
+        previousTop = top;
+        top = Math.round(range + ((pixel(event.y) - pixel(start)) * range) / 614);
       }
     };
     controller.evaluate = async (expression) =>
       expression.includes('hasAttribute')
-        ? { held: failure !== 'ownership', visible: failure !== 'blank', top, range }
-        : { x: 481, start, end, range, travel };
+        ? {
+            held: scenario !== 'ownership',
+            visible: scenario !== 'blank',
+            // On Linux the first sample can still show move 10 when move 11 is in flight.
+            top: scenario === 'late-frame' && events.length === 12 ? previousTop : top,
+            range,
+          }
+        : { x: 481, start, end, top: range, range, travel };
     controller.captureActionState = async () => ({
       transcript: {
         scrollTop: top,
@@ -839,12 +848,13 @@ test('fractional native targeting calibrates the held drag and preserves failed 
     const result = await withFakeClock(t, () => controller.dragTranscriptScrollbar(0.25));
     const [attempt] = result.attempts;
     assert.equal(result.attempts.length, 1);
-    assert.equal(attempt.held, failure !== 'ownership');
-    assert.equal(attempt.reached, !failure);
+    const arrived = scenario === 'normal' || scenario === 'late-frame';
+    assert.equal(attempt.held, scenario !== 'ownership');
+    assert.equal(attempt.reached, arrived, scenario);
     assert.equal(events.at(-1).type, 'mouseReleased');
     assert.equal(events.at(-1).y, events.at(-2).y);
-    assert.equal(attempt.samples.length, failure ? 1 : 3);
-    if (!failure) {
+    assert.equal(attempt.samples.length, arrived ? 3 : 1);
+    if (arrived) {
       assert.ok(Math.abs(attempt.samples[1].top - range / 4) > attempt.targetTolerance);
       assert.ok(Math.abs(top - range / 4) <= attempt.targetTolerance);
     }
@@ -1926,6 +1936,20 @@ test('records only verified action effects', () => {
       .verified,
     false
   );
+});
+
+test('a measured sidebar width must change and reach the requested destination', () => {
+  const resize = (before, after) =>
+    verifyActionEffect(
+      { action: 'resize sidebar', width: 486 },
+      { width: before },
+      { width: after },
+      { dispatched: true }
+    ).verified;
+  assert.equal(resize(486, 486), false);
+  assert.equal(resize(undefined, 486), false);
+  assert.equal(resize(430, 480), false);
+  assert.equal(resize(430, 485), true);
 });
 
 test('rejects opposite wheel movement and a delayed reversal', () => {

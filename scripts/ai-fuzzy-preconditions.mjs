@@ -114,8 +114,10 @@ export function buildPreconditionReport(summary, requiredTurns = DEFAULT_TURNS) 
     staticReady: Object.values(checks).every((value) => value !== false),
     checks,
     notes: {
-      'AI-07': 'Run scripts/ai-fuzzy-live.mjs to prepare the active stream, sticky prompt, edit, and disclosure.',
-      'AI-08': 'Run scripts/ai-fuzzy-live.mjs to prepare the live gate and execute the recorded 50-action plan.',
+      'AI-07':
+        'Run scripts/ai-fuzzy-live.mjs to prepare the active stream, sticky prompt, edit, and disclosure.',
+      'AI-08':
+        'Run scripts/ai-fuzzy-live.mjs to prepare the live gate and execute the recorded 50-action plan.',
     },
   };
 }
@@ -130,7 +132,9 @@ function seededChoice(seed, scenario, step, options) {
 export function buildActionPlan(seed) {
   const wheel = [-32, -96, -180, 96, 180, 420];
   const pause = [0, 1, 2, 4, 12];
-  const width = [360, 430, 486, 720];
+  const widths = [360, 430, 486, 720];
+  // The required resize sets 430 px before the seeded portion of the plan.
+  let previousWidth = 430;
   const keys = [
     'ArrowUp',
     'ArrowDown',
@@ -182,11 +186,18 @@ export function buildActionPlan(seed) {
         key: seededChoice(seed, 'AI-08-key', step, keys),
       };
     }
-    return {
-      step,
-      action: 'resize sidebar',
-      width: seededChoice(seed, 'AI-08-width', step, width),
-    };
+    const width = seededChoice(seed, 'AI-08-width', step, widths);
+    // Preserve existing seeded targets unless the sash would not move.
+    previousWidth =
+      width === previousWidth
+        ? seededChoice(
+            seed,
+            'AI-08-width',
+            step,
+            widths.filter((value) => value !== width)
+          )
+        : width;
+    return { step, action: 'resize sidebar', width: previousWidth };
   });
 }
 
@@ -313,9 +324,7 @@ async function writeJsonAtomic(filePath, value) {
 
 async function prepareRun(options) {
   const seed = requiredOption(options, 'seed');
-  const workspace = await requireFixtureWorkspace(
-    options.workspace ?? FIXTURE_WORKSPACE
-  );
+  const workspace = await requireFixtureWorkspace(options.workspace ?? FIXTURE_WORKSPACE);
   const turns = Number(options.turns ?? DEFAULT_TURNS);
   if (!Number.isInteger(turns) || turns < 110)
     throw new Error('--turns must be an integer of at least 110');
@@ -382,9 +391,7 @@ async function prepareRun(options) {
 
 async function inspect(options) {
   const sessionId = requiredOption(options, 'session');
-  const workspace = await requireFixtureWorkspace(
-    options.workspace ?? FIXTURE_WORKSPACE
-  );
+  const workspace = await requireFixtureWorkspace(options.workspace ?? FIXTURE_WORKSPACE);
   const isolation = await requireIsolatedTestServer(
     options.server ?? process.env.VARRO_AI_SERVER_URL,
     workspace

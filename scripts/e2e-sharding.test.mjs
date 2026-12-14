@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -17,10 +17,12 @@ import {
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL('..', import.meta.url));
 
-async function temporaryDirectory(prefix) {
+async function temporaryDirectory(t, prefix) {
   await mkdir(path.join(tmpdir(), 'opencode'), { recursive: true });
   const parent = await realpath(path.join(tmpdir(), 'opencode'));
-  return mkdtemp(path.join(parent, prefix));
+  const directory = await mkdtemp(path.join(parent, prefix));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
 }
 
 function timing(key, file = `${key}.spec.ts`) {
@@ -193,8 +195,8 @@ await test('timings sum retry attempts and exclude skipped or interrupted attemp
   assert.equal(entry.duration, 35);
 });
 
-await test('missing or malformed history falls back, while other I/O failures remain actionable', async () => {
-  const directory = await temporaryDirectory('varro-e2e-timings-');
+await test('missing or malformed history falls back, while other I/O failures remain actionable', async (t) => {
+  const directory = await temporaryDirectory(t, 'varro-e2e-timings-');
   const file = path.join(directory, 'timings.json');
   assert.equal((await readTimings(file)).size, 0);
   for (const contents of [
@@ -214,8 +216,8 @@ await test('missing or malformed history falls back, while other I/O failures re
   await assert.rejects(readTimings(directory));
 });
 
-await test('merges shard reports into reusable history and rejects overlapping shards', async () => {
-  const directory = await temporaryDirectory('varro-e2e-merge-');
+await test('merges shard reports into reusable history and rejects overlapping shards', async (t) => {
+  const directory = await temporaryDirectory(t, 'varro-e2e-merge-');
   const files = ['first', 'second'].map((name) => path.join(directory, `${name}.json`));
   const first = report('first', [{ status: 'passed', duration: 10 }], 'chromium', 'first.spec.ts');
   await writeFile(files[0], JSON.stringify(first));
@@ -254,15 +256,15 @@ await test('preserves unsharded arguments and rejects invalid shard options', as
   }
 });
 
-await test('generated lists round-trip through Playwright with exclusive spec-file ownership', async () => {
+await test('generated lists round-trip through Playwright with exclusive spec-file ownership', async (t) => {
   const cli = path.join(root, 'scripts/run-e2e.mjs');
-  const directory = await temporaryDirectory('varro-e2e-lists-');
+  const directory = await temporaryDirectory(t, 'varro-e2e-lists-');
   const env = { ...process.env, VARRO_E2E_PORT: '4184' };
   const module = new URL('../node_modules/@playwright/test/index.mjs', import.meta.url).href;
   const config = path.join(directory, 'playwright.config.mjs');
   await writeFile(
     config,
-    `export default { testDir: '.', fullyParallel: true, projects: [{ name: 'chromium' }] };`
+    `export default { testDir: '.', outputDir: './test-results', fullyParallel: true, projects: [{ name: 'chromium' }] };`
   );
   await writeFile(
     path.join(directory, 'example.spec.mjs'),

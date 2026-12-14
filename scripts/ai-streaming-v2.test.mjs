@@ -135,6 +135,30 @@ test('failed tools expose the recorded error only after the native failure event
   assert.deepEqual(state.messages[1].parts.at(-1), answer.parts.at(-1));
 });
 
+test('deferred failures validate the exact wire summary before restoring the full error', () => {
+  const { state, emit, answer } = fixture();
+  const error = 'Could not find oldString. Closest lines:\n' + 'line\n'.repeat(150);
+  const summary = error.slice(0, 512);
+  answer.parts.push({
+    id: 'call',
+    sessionID: 's',
+    messageID: 'a',
+    type: 'tool',
+    callID: 'call',
+    tool: 'edit',
+    state: { status: 'error', input: {}, error, time: { start: 4, end: 6 } },
+  });
+  emit('tool.input.started', { callID: 'call', name: 'edit' });
+  emit('tool.called', { callID: 'call', input: {}, timestamp: 4 });
+  const failed = { callID: 'call', error: summary };
+  assert.throws(() => emit('tool.failed', failed), /error differs/);
+  const deferred = { ...failed, deferred: '/part/call' };
+  assert.throws(() => emit('tool.failed', { ...deferred, error: summary.slice(0, -1) }), /differs/);
+  assert.equal(state.messages[1].parts.at(-1).state.status, 'running');
+  emit('tool.failed', deferred);
+  assert.deepEqual(state.messages[1].parts.at(-1), answer.parts.at(-1));
+});
+
 test('deferred tool inputs validate their wire summary and expose full input only at completion', () => {
   const { state, emit, answer } = fixture();
   const input = { patchText: 'x'.repeat(800), filePath: '/workspace/example.ts' };

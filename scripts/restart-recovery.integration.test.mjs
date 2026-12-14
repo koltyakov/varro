@@ -47,6 +47,10 @@ test(
     const evidence = { version, root, cases: [], requests: [], isolation: [] };
     const gates = new Map();
     const requests = [];
+    // One-shot suggestions quote the original prompt but do not execute the turn.
+    const hasPrompt = (body, marker) =>
+      body.messages.some((message) => message.role === 'user' && message.content === marker);
+    const executionCount = (marker) => requests.filter((body) => hasPrompt(body, marker)).length;
     const pendingResponses = new Map();
     // Keep the marker and the wait in the service's own shell. Its isolated
     // PowerShell environment may not resolve Python or wait for an external Node.
@@ -85,7 +89,7 @@ test(
         response.writeHead(200, { 'content-type': 'text/event-stream' });
         response.flushHeaders();
         const text = JSON.stringify(body.messages);
-        const marker = [...gates.keys()].find((key) => text.includes(key));
+        const marker = [...gates.keys()].find((key) => hasPrompt(body, key));
         if (marker && gates.get(marker)) {
           pendingResponses.set(marker, response);
           response.write(
@@ -539,10 +543,7 @@ test(
             .length,
           1
         );
-        assert.equal(
-          requests.filter((body) => JSON.stringify(body.messages).includes(marker)).length,
-          2
-        );
+        assert.equal(executionCount(marker), 2);
         assert.equal(state.inbox.length, 0);
         result.claimAfter = claim(session.id);
         assert.equal(result.claimAfter.time_suspended, null);
@@ -587,10 +588,7 @@ test(
         );
         assert.equal(canonical.filter((m) => m.info.role === 'user').length, 1);
         assert.equal(child.pid, pid);
-        assert.equal(
-          requests.filter((body) => JSON.stringify(body.messages).includes(marker)).length,
-          1
-        );
+        assert.equal(executionCount(marker), 1);
         await capture('sse-after', session.id);
       }
     );
@@ -608,9 +606,7 @@ test(
             delivery: 'queue',
           })
         ).data;
-        const before = requests.filter((body) =>
-          JSON.stringify(body.messages).includes('RECOVERY-PENDING-DO-NOT-EXECUTE')
-        ).length;
+        const before = executionCount('RECOVERY-PENDING-DO-NOT-EXECUTE');
         await stop('SIGTERM');
         await start();
         if (cdp) {
@@ -628,12 +624,7 @@ test(
           state.projected.find((m) => m.info.id === input.id).info.pendingDelivery,
           'queue'
         );
-        assert.equal(
-          requests.filter((body) =>
-            JSON.stringify(body.messages).includes('RECOVERY-PENDING-DO-NOT-EXECUTE')
-          ).length,
-          before
-        );
+        assert.equal(executionCount('RECOVERY-PENDING-DO-NOT-EXECUTE'), before);
       }
     );
 
@@ -779,18 +770,11 @@ test(
         'initial claim'
       );
       for (let attempt = 1; attempt <= 11; attempt += 1) {
-        const count = requests.filter((body) =>
-          JSON.stringify(body.messages).includes(marker)
-        ).length;
+        const count = executionCount(marker);
         await stop('SIGKILL');
         await start();
         if (attempt <= 10)
-          await wait(
-            () =>
-              requests.filter((body) => JSON.stringify(body.messages).includes(marker)).length >
-              count,
-            `native recovery attempt ${attempt}`
-          );
+          await wait(() => executionCount(marker) > count, `native recovery attempt ${attempt}`);
       }
       await wait(() => idle(session.id), 'bounded exhausted recovery');
       const state = await capture('exhausted-after', session.id);
@@ -799,14 +783,25 @@ test(
         state.projected.some((m) => m.info.error),
         'Exhaustion projects failure, never success'
       );
-      assert.equal(
-        requests.filter((body) => JSON.stringify(body.messages).includes(marker)).length,
-        11
-      );
+      assert.equal(executionCount(marker), 11);
       // Read-only evidence of claims and attempt accounting; never adjust native limits or records.
       result.claimAfter = claim(session.id);
       assert.equal(result.claimAfter.time_suspended, null);
       if (cdp) {
+        // The editor attaches to an external port with autoStart disabled. If it
+        // observed the closed listener between replacements, it cannot follow a
+        // Varro registration. Reattach once, only to the verified final service.
+        if (
+          await cdp.evaluate(
+            `document.querySelector('.server-status-content')?.innerText.includes('No OpenCode server is listening on port ${port}')`
+          )
+        ) {
+          await verify();
+          result.reattachedAfterListenerLoss = true;
+          cdp.close();
+          await reloadVscodeWindow(launch.remoteDebuggingPort);
+          cdp = await CdpController.connect(launch.remoteDebuggingPort, { viewId: 'sidebar' });
+        }
         // Rapid deaths can leave SSE at its existing 30-second maximum backoff.
         // Include admission/snapshot time without changing transport or native retry limits.
         await wait(
@@ -821,7 +816,9 @@ test(
           () => cdp.evaluate(`!document.querySelector('.stop-button')`),
           'terminal recovery stops busy state'
         );
-        await capture('exhausted-visible', session.id);
+        const visible = await capture('exhausted-visible', session.id);
+        assert.equal(visible.editor.routeSessionId, session.id);
+        assert.equal(executionCount(marker), 11);
       }
     };
     // Eleven verified process replacements can exceed the runner's 60s per-test limit.

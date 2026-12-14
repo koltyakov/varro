@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { asRecord, isBoolean, isNumber, isString, type UnknownRecord } from '../shared/type-utils';
+import { isAbortedAssistantError } from '../shared/error-classification';
 import { parseFollowupTitle } from '../shared/followups';
 import { parseSessionGoal } from '../shared/session-goal';
 import { compareVersions, extractVersion } from './server-utils';
@@ -117,6 +118,13 @@ type WireRequest = (
 
 /** Recent messages scanned for the user prompt that opens a requested reply's turn. */
 const V2_DIFF_ANCHOR_SCAN_LIMIT = 200;
+
+// An aborted step only renders "Interrupted". The failed idle record can be the
+// only visible explanation that native restart recovery has exhausted its budget.
+function hasVisibleAssistantFailure(message: SessionMessageInfo): boolean {
+  if (message.type !== 'assistant' || !message.error) return false;
+  return !isAbortedAssistantError({ name: message.error.type, data: message.error });
+}
 
 function legacyModel(value: unknown): string | undefined {
   if (isString(value)) return value;
@@ -1510,9 +1518,7 @@ export class OpenCodeV2Adapter {
               throw new OpenCodeResponseTooLargeError(options.maxResponseBytes ?? 16 * 1024 * 1024);
             const user = context.data.find(isV2UserPrompt);
             const preceding = context.data.slice(0, user ? context.data.indexOf(user) : undefined);
-            assistantFailed ||= preceding.some(
-              (message) => message.type === 'assistant' && !!message.error
-            );
+            assistantFailed ||= preceding.some(hasVisibleAssistantFailure);
             if (user) {
               parent = user.id;
               break;
@@ -1551,7 +1557,7 @@ export class OpenCodeV2Adapter {
             parent = message.id;
             assistantFailed = false;
           }
-          if (message.type === 'assistant' && message.error) assistantFailed = true;
+          assistantFailed ||= hasVisibleAssistantFailure(message);
           if (projected.info.role === 'assistant' && parent)
             this.messageParents.set(message.id, parent);
           if (options.stripMessageParts) projected.parts = [];

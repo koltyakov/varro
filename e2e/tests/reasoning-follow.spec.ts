@@ -593,6 +593,108 @@ for (const flow of ['native', 'parts', 'deltas'] as const) {
   }
 }
 
+function sampleTops(locator: Locator, frames = 150) {
+  return locator.evaluate(async (element, count) => {
+    const samples: number[] = [];
+    for (let frame = 0; frame < count; frame += 1) {
+      samples.push(Math.round(element.getBoundingClientRect().top));
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    }
+    return samples;
+  }, frames);
+}
+
+test('finishing a thought above a long streaming answer keeps its painted position', async ({
+  page,
+}) => {
+  const { session, assistant, replay, reasoning } = await startLiveReasoning(page, 120);
+  const info = assistant(2);
+  const owner = { sessionID: session.id, assistantMessageID: info.id };
+  const thought = { ...reasoning, id: 'second-thought', messageID: info.id };
+  const previous = assistant(1);
+  // The short tool row owns the next thought's group. Its measured height is smaller
+  // than the provisional height used when the group changes outside the mounted range.
+  await replay({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'answer',
+        sessionID: session.id,
+        messageID: previous.id,
+        type: 'text',
+        text: 'Checking.',
+      },
+    },
+  });
+  const tool: Part = {
+    id: 'read-source',
+    sessionID: session.id,
+    messageID: previous.id,
+    type: 'tool',
+    callID: 'read-source',
+    tool: 'bash',
+    state: {
+      status: 'completed',
+      input: { command: 'pwd' },
+      output: '/workspace',
+      title: 'Check directory',
+      metadata: {},
+      time: { start: Date.now() - 500, end: Date.now() },
+    },
+  };
+  const answer = {
+    id: 'long-answer',
+    sessionID: session.id,
+    messageID: info.id,
+    type: 'text' as const,
+    text: paragraphs(75),
+  };
+  await replay({
+    type: 'message.part.updated',
+    properties: { part: { ...reasoning, time: { ...reasoning.time, end: Date.now() } } },
+  });
+  await replay({ type: 'message.part.updated', properties: { part: tool } });
+  await replay({
+    type: 'message.updated',
+    properties: { info: { ...previous, time: { ...previous.time, completed: Date.now() } } },
+  });
+  await replay(
+    { type: 'session.next.step.started', properties: { ...owner, executionContinues: true } },
+    { info, parts: [] }
+  );
+  const native = { ...owner, reasoningID: thought.id };
+  await replay({ type: 'session.next.reasoning.started', properties: native }, { info, parts: [] });
+  await replay(
+    { type: 'session.next.reasoning.delta', properties: { ...native, delta: thought.text } },
+    { info, parts: [thought] }
+  );
+  await waitForAnimationFrames(page, 45);
+  await replay({ type: 'message.part.updated', properties: { part: answer } });
+  const marker = page.getByText('Reasoning paragraph 74 explains the next implementation step.', {
+    exact: true,
+  });
+  await expect(marker).toBeInViewport();
+  const gap = () =>
+    page
+      .locator('.interactive-list')
+      .evaluate((l) => l.scrollHeight - l.clientHeight - l.scrollTop);
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await expect(page.locator('[data-msg-id="assistant-1"]')).toHaveCount(0);
+  const samples = sampleTops(marker, 50);
+  await waitForAnimationFrames(page, 3);
+  await replay(
+    { type: 'session.next.reasoning.ended', properties: { ...native, text: thought.text } },
+    { info, parts: [{ ...thought, time: { ...thought.time, end: Date.now() } }, answer] }
+  );
+  const tops = await samples;
+  expect(
+    tops.every((top, index) => !index || Math.abs(top - tops[index - 1]!) <= 2),
+    JSON.stringify([...new Set(tops)])
+  ).toBe(true);
+  await expect(marker).toBeInViewport();
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+});
+
 // Fragments arrive in separate frames, so each prefix is painted.
 const LIVE_THOUGHTS = [
   { name: 'a title then a body', fragments: ['**Planning**', '\n\nBody text.', ' More.'], row: 1 },
@@ -807,15 +909,6 @@ for (const virtualized of [false, true]) {
     // Old thoughts stay in place, so a prompt changes nothing above it: neither for a reader at the
     // bottom nor for one still reading an old thought while the next turn runs.
     const opened = await page.locator('.thinking-content').count();
-    const sampleTops = (locator: Locator) =>
-      locator.evaluate(async (element) => {
-        const samples: number[] = [];
-        for (let frame = 0; frame < 150; frame += 1) {
-          samples.push(Math.round(element.getBoundingClientRect().top));
-          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-        }
-        return samples;
-      });
     const prompt = async (index: number) => {
       const id = `user-${index}`;
       await replay({

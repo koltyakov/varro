@@ -2789,7 +2789,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   function scheduleChangedLayoutRowMeasurementsNow(
     previous: ReadonlyMap<string, string>,
     current: ReadonlyMap<string, string>,
-    preferredAnchor?: VisibleScrollAnchor | null
+    preferredAnchor?: VisibleScrollAnchor | null,
+    layout?: 'activity-group'
   ) {
     // Only a layout signature change requests measurement; IDs filter its stale entries.
     const currentMessageIds = new Set(untrack(messageIds));
@@ -2960,7 +2961,31 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         );
         const measuredMountedHeight = measureMountedRows(connectedRows, false);
         if (!measuredMountedHeight && !invalidatedUnmountedHeight && !invalidatedAnchor) return;
+        // An offscreen activity owner reverting to an estimate moves the whole answer.
+        // Measure only across prefix publication: a tray in the answer may have just
+        // collapsed and compensated its own height in a separate microtask.
+        const canFollow = () =>
+          state.activeSessionId === activeSessionId &&
+          directScrollInputEpoch === invalidatedAnchorInputEpoch &&
+          canPreserveFollowPrefix();
+        const row =
+          layout === 'activity-group' &&
+          invalidatedUnmountedHeight &&
+          activeSessionWorking() &&
+          canFollow()
+            ? connectedRows[0]?.element
+            : undefined;
+        const anchor =
+          row && containerRef
+            ? { top: row.getBoundingClientRect().top, scrollTop: containerRef.scrollTop }
+            : null;
         publishChangedLayout();
+        if (anchor && row) {
+          queueMicrotask(() => {
+            if (row.isConnected && canFollow())
+              compensateFollowPrefix(anchor, row.getBoundingClientRect().top - anchor.top);
+          });
+        }
         scheduleStickyPreviewGeometryRefresh({ force: true });
         scheduleVisibleMeasurement({ afterResize: true });
       })()
@@ -3631,6 +3656,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         pendingAnchor.invalidated = true;
         pendingAnchor.batchNativePrependMounts = true;
         pendingAnchor.releaseAlignment?.();
+        // The prepend can change the painted rows without a scroll event. A later
+        // resize must not restore the detached row remembered before the prepend.
+        lastDetachedVisibleAnchor = null;
       }
       if (!shouldVirtualize() || msgs.length === 0) {
         return {
@@ -5365,9 +5393,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       !batchingScrollMounts &&
       !batchNativePrependMounts
     ) {
-      // A direct gesture's newly mounted overscan can correct height above its painted destination.
-      // Apply that bounded correction before the scroll event remembers the destination anchor.
-      measureMountedRows([{ element, messageId }]);
+      // A first correction can bring another overscan row into range. Its shorter
+      // layout may already have clamped the DOM to bottom. Measure from the corrected
+      // destination that selected this range, or the clamp is counted a second time.
+      const destination =
+        !nativeScrollbarActive && lastObservedScrollInputEpoch === directScrollInputEpoch
+          ? untrack(scrollTop)
+          : undefined;
+      measureMountedRows([{ element, messageId }], true, destination);
       restorePendingHistoryAnchorIfMounted();
       if (element.isConnected && mountedMessageRows.get(messageId) === element) {
         measuredRowObserver?.observe(element);
@@ -6758,9 +6791,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       return;
     }
     if (anchor.waiting) setHoldingTraySpace(false);
+    compensateFollowPrefix(anchor, delta);
+  }
+
+  function compensateFollowPrefix(anchor: Pick<TrayChange, 'top' | 'scrollTop'>, delta: number) {
     // Above the viewport the whole answer moved. Layout may already have clamped
     // part of the way, so compensate only the residual viewport displacement.
-    if (anchor.top > containerRef.getBoundingClientRect().top) return;
+    if (!containerRef || anchor.top > containerRef.getBoundingClientRect().top) return;
     if (Math.abs(delta) > 0.5) setPreservedScrollTop(containerRef.scrollTop + delta);
     const offset = containerRef.scrollTop - anchor.scrollTop;
     lastAutoScrolledBottomScrollTop += offset;
@@ -6926,6 +6963,22 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     appendScrollRafId = 0;
   }
 
+  function fontReflowOwnsBottom() {
+    return (
+      widthResizeIncludesFontChange &&
+      autoScroll() &&
+      pinnedToBottom &&
+      !editingMessage() &&
+      !diffFocusPauseActive &&
+      !pointerScrollOwnershipActive &&
+      !stickyNavigationOwnsScroll() &&
+      !appendScrollRafId &&
+      !pendingNewTurnMessageId &&
+      activityExitBottomTarget === null &&
+      !activityExitSummaryAnchor
+    );
+  }
+
   // Imperative: reads the current list state. Callers decide when it runs, so it never subscribes
   // the effect or handler that calls it.
   function reconcileAppendBottomReserve(
@@ -6935,9 +6988,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
   function reconcileAppendBottomReserveNow() {
     if (!containerRef) return;
-    // Diff-view replacement owns the new physical bottom, not the previous painted target.
-    // Its settling loop clears reserves; deferred rounding must not recreate one between frames.
-    if (inlinePreviewOwnsBottom()) return;
+    // Diff replacement and font reflow follow the new physical bottom. Deferred rounding
+    // must not recreate the old target between frames.
+    if (inlinePreviewOwnsBottom() || fontReflowOwnsBottom()) return;
     const reserve = untrack(appendBottomReserve);
     // Deferred row rounding can still remove height from an entering replacement tool, or from a
     // row whose tray just collapsed under a fixed exit target. Keep that space until the
@@ -9344,6 +9397,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const stopRestoringFontChange = onAfterChatFontConfigChange(() => {
       if (widthResizeActive && widthResizeAnchor && widthResizeCanOwnScroll()) {
         restoreVisibleScrollAnchor(widthResizeAnchor);
+      } else if (fontReflowOwnsBottom()) {
+        // The font also resizes the composer. Record the new bottom before its observer
+        // mistakes the shorter transcript for lost composer space and reserves it again.
+        releaseBottomReserveForViewportReset();
       }
     });
     cleanups.push(stopCapturingFontChange);
@@ -11529,7 +11586,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   createEffect(compactActivityDisclosureLayoutSignatures, (current) => {
     scheduleChangedLayoutRowMeasurements(
       previousCompactActivityDisclosureLayoutSignatures,
-      current
+      current,
+      undefined,
+      'activity-group'
     );
     previousCompactActivityDisclosureLayoutSignatures = new Map(current);
   });
