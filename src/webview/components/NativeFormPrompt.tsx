@@ -31,6 +31,7 @@ import { postMessage } from '../lib/bridge';
 import { prepareForMessageBlockRemoval } from '../lib/message-list-layout';
 import { nativeFormDrafts } from '../lib/native-form-drafts';
 import type { NativeMultiSelectDraftRow } from '../lib/native-form-drafts';
+import { MarkdownRenderer } from './MarkdownRenderer';
 import { NativeFormSelect } from './NativeFormSelect';
 import { NativeQuestionChoices } from './NativeQuestionChoices';
 import { NativeMultiSelect } from './NativeMultiSelect';
@@ -306,9 +307,16 @@ export function NativeFormPrompt(props: { form: NativeForm }) {
                   </Show>
                 </div>
                 <Show when={field.description}>
-                  <p id={`${fieldID}-description`} class="question-prompt-hint">
-                    {field.description}
-                  </p>
+                  <div id={`${fieldID}-description`} class="question-prompt-hint">
+                    <Show when={isQuestion()} fallback={field.description}>
+                      <MarkdownRenderer
+                        content={field.description!}
+                        sessionID={props.form.sessionID}
+                        cacheByContent
+                        escapeHtml
+                      />
+                    </Show>
+                  </div>
                 </Show>
                 <div class="native-form-answer">
                   <NativeFieldControl

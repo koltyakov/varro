@@ -3,6 +3,8 @@ import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createComponent, render } from '@solidjs/web';
 import type * as UseOpenCodeModule from '../hooks/useOpenCode';
+import * as bridge from '../lib/bridge';
+import { citationPathChecks } from '../lib/citation-path-checks';
 import { setState } from '../lib/state';
 import type { QuestionRequest } from '../types';
 import { QuestionPrompt } from './QuestionPrompt';
@@ -81,6 +83,44 @@ describe('native QuestionPrompt', () => {
     await Promise.resolve();
     await Promise.resolve();
   }
+
+  it('opens a Markdown reference in the question session without choosing an answer', () => {
+    const path = 'work/content-feeder/objective.result.md';
+    const checks = vi.spyOn(citationPathChecks, 'peek').mockReturnValue(`/repo/${path}`);
+    const open = vi.spyOn(bridge, 'openPathWithResult').mockResolvedValue('opened');
+    const active = nativeRequest(
+      [
+        {
+          key: 'review',
+          type: 'string',
+          title: 'Content Feeder',
+          description: `Accept [its evaluation](${path}) at \`3de77bd\`?`,
+          options: [{ value: 'accept', label: 'Accept' }],
+        },
+      ],
+      true
+    );
+    renderQuestionPrompt(active);
+    flushSolid();
+
+    const body = container!.querySelector('.question-prompt-hint')!;
+    expect(body.querySelector('code')?.textContent).toBe('3de77bd');
+    const radio = control<HTMLInputElement>('review');
+    expect(radio.getAttribute('aria-describedby')).toBe(body.id);
+    const link = body.querySelector<HTMLAnchorElement>('a')!;
+    expect(link.textContent).toContain('its evaluation');
+    link.click();
+    flushSolid();
+    expect(checks).toHaveBeenCalledWith(
+      path,
+      expect.objectContaining({ sessionID: active.sessionID })
+    );
+    expect(open).toHaveBeenCalledWith(
+      expect.objectContaining({ path: `/repo/${path}`, sessionID: active.sessionID, exact: true })
+    );
+    expect(radio.checked).toBe(false);
+    expect(respondQuestionMock).not.toHaveBeenCalled();
+  });
 
   it('shows native question choices and descriptions as radios without flattening duplicate labels', async () => {
     const active = nativeRequest(
@@ -943,7 +983,7 @@ afterEach(() => {
       'computations created outside a `createRoot` or `render` will never be disposed'
     );
   } finally {
-    consoleWarn.mockRestore();
+    vi.restoreAllMocks();
   }
 });
 
@@ -1194,6 +1234,20 @@ function pressKey(element: HTMLElement, key: string) {
 }
 
 describe('QuestionPrompt single-select', () => {
+  it('renders Markdown in legacy questions and keeps raw HTML out of the controls', () => {
+    const active = request();
+    active.questions[0]!.question =
+      'Read [the guide](https://example.com/guide) **first**. <button>Fake</button>';
+    renderQuestionPrompt(active);
+    flushSolid();
+
+    const body = container!.querySelector('.question-prompt-text')!;
+    expect(body.querySelector('a')?.getAttribute('href')).toBe('https://example.com/guide');
+    expect(body.querySelector('strong')?.textContent).toBe('first');
+    expect(body.querySelector('button')).toBeNull();
+    expect(body.textContent).toContain('<button>Fake</button>');
+  });
+
   it('disables the primary action until an option is chosen', () => {
     renderQuestionPrompt(request());
     flushSolid();

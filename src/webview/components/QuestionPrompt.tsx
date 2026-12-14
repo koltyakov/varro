@@ -5,6 +5,7 @@ import { rejectQuestion, respondQuestion } from '../hooks/useOpenCode';
 import { defaultAppState } from '../lib/state';
 import { prepareForMessageBlockRemoval } from '../lib/message-list-layout';
 import { chatBubbleQuestionIcon, checkIcon } from '../lib/ui-icons';
+import { MarkdownRenderer } from './MarkdownRenderer';
 import { UiIcon } from './UiIcon';
 import { NativeFormPrompt } from './NativeFormPrompt';
 
@@ -210,7 +211,14 @@ function LegacyQuestionPrompt(props: { request: QuestionRequest }) {
             const questionIndex = () => currentStep();
             return (
               <div class="question-prompt-body">
-                <div class="question-prompt-text">{question().question}</div>
+                <div class="question-prompt-text">
+                  <MarkdownRenderer
+                    content={question().question}
+                    sessionID={props.request.sessionID}
+                    cacheByContent
+                    escapeHtml
+                  />
+                </div>
                 <div class="question-prompt-hint">
                   {question().multiple ? 'Select one or more options.' : 'Select one option.'}
                   <Show when={question().custom !== false}>
