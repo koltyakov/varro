@@ -1147,6 +1147,7 @@ function FileChangeCard(props: {
 }) {
   let moreButtonRef: HTMLButtonElement | undefined;
   let moreMenuRef: HTMLDivElement | undefined;
+  let inlinePreviewRef: HTMLDivElement | undefined;
   const [moreMenuOpen, setMoreMenuOpen] = createSignal(false);
   const [moreMenuPosition, setMoreMenuPosition] = createSignal({
     left: 8,
@@ -1395,11 +1396,28 @@ function FileChangeCard(props: {
   const reservePreviewBeforeRemoval = () => {
     let element: HTMLDivElement | undefined;
     onCleanup(() => {
-      if (element?.isConnected && isCompleted() && showInlinePreview())
+      // Removing a running card above an existing preview shrinks the row. Replacing
+      // a deferred summary with its first preview grows it instead, so let the diff
+      // position the new bottom without a competing collapse reserve.
+      if (
+        element?.isConnected &&
+        inlinePreviewRef?.isConnected &&
+        isCompleted() &&
+        showInlinePreview()
+      )
         prepareForMessageBlockRemoval(element);
     });
     return (target: HTMLDivElement) => {
       element = target;
+    };
+  };
+  const trackInlinePreview = () => {
+    onCleanup(() => {
+      inlinePreviewRef = undefined;
+    });
+    return (element: HTMLDivElement) => {
+      inlinePreviewRef = element;
+      untrack(() => notifyInlineDiffMount(element, props.messageID));
     };
   };
   const fileContent = () => (
@@ -1690,7 +1708,7 @@ function FileChangeCard(props: {
       <Show when={showInlinePreview()}>
         <div
           class="file-change-inline-diffs file-change-inline-diffs-unwrapped"
-          ref={(element) => untrack(() => notifyInlineDiffMount(element, props.messageID))}
+          ref={trackInlinePreview()}
         >
           <DiffView diffs={inlineDiffs()} showChanges stateKey={props.previewStateKey} />
         </div>

@@ -1810,6 +1810,46 @@ describe('useOpenCode session state flows', () => {
     }
   });
 
+  it('keeps looking for the original prompt when a reopened turn fills from an in-flight page', async () => {
+    const step = (id: string, nextCursor: string) =>
+      Object.assign([{ info: assistantMessage(id, 'root'), parts: [] }], { nextCursor });
+    const middle = deferred<Awaited<ReturnType<typeof clientMocks.sessionMessages>>>();
+    const root: MessageEntry = {
+      info: userMessage('root'),
+      parts: [
+        { type: 'text', id: 'text', messageID: 'root', sessionID: 'session-1', text: 'Start' },
+      ],
+    };
+    clientMocks.sessionGet.mockImplementation(async (id) => session(String(id)));
+    clientMocks.sessionMessages.mockImplementation(async (id, options) => {
+      if (id === 'session-2') return [userEntry('other', 'session-2')];
+      if (!options?.before) return step('latest', 'cursor-middle');
+      if (options.before === 'cursor-middle') return middle.promise;
+      if (options.before === 'cursor-root') return [root];
+      throw new Error(`Unexpected cursor ${options.before}`);
+    });
+    clientMocks.sessionStatus.mockResolvedValue({});
+    clientMocks.questionList.mockResolvedValue([]);
+
+    const { hookModule, messageWindow, stateModule } = await loadModulesWithMessageWindow();
+    await hookModule.selectSession('session-1');
+    await hookModule.selectSession('session-2');
+    await hookModule.selectSession('session-1');
+    const fill = hookModule.loadOlderSessionHistoryPage('session-1', {
+      prefetchBoundaryPrompts: false,
+    });
+    middle.resolve(step('middle', 'cursor-root'));
+    await expect(fill).resolves.toBe(true);
+    await waitFor(() =>
+      expect(messageWindow.getSessionHistoryPrompts('session-1')).toEqual([root])
+    );
+    expect(stateModule.state.messages.map((entry) => entry.info.id)).toEqual(['middle', 'latest']);
+    expect(messageWindow.getSessionHistoryCursor('session-1')).toBe('cursor-root');
+    expect(
+      clientMocks.sessionMessages.mock.calls.flatMap(([, opts]) => opts?.before ?? [])
+    ).toEqual(['cursor-middle', 'cursor-root']);
+  });
+
   it('does not block scroll pagination on an in-flight prompt prefetch', async () => {
     // SAFETY: The test installs the typed mock implementation before this statement.
     const latest = [userEntry('user-current')] as Awaited<

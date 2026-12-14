@@ -23,6 +23,7 @@ import {
   dispatchCdpClick,
   isVscodeWorkbenchTarget,
   readWindowsProcess,
+  reloadVscodeWindow,
   vscodeLaunchCommandMatches,
   writeVscodeLaunchMetadata,
 } from './vscode-launch-process.mjs';
@@ -696,7 +697,7 @@ export async function connectFrameTarget(target, signal) {
       url: () => target.url,
       targetID: target.id,
       pendingCount: requests.pendingCount,
-      clickSession: async (sessionID) => {
+      clickSession: async (sessionID, beforeSessionClick) => {
         const deadline = Date.now() + 15_000;
         const actions = [];
         while (Date.now() < deadline) {
@@ -722,6 +723,9 @@ export async function connectFrameTarget(target, signal) {
             await sleep(100);
             continue;
           }
+          // A restored route may need a Back click first. Its outgoing rows and the
+          // empty sessions picker are not frames of the selected conversation.
+          if (point.action === 'session') await beforeSessionClick?.();
           await dispatchCdpClick(requests, { x: point.x, y: point.y });
           actions.push(point.action);
           if (point.action === 'session')
@@ -969,7 +973,7 @@ async function recoverLaunch(workspace, output) {
   });
 }
 
-export async function runCapture(options, { onMessagePage } = {}) {
+export async function runCapture(options, { onMessagePage, coldOpen } = {}) {
   const output = path.resolve(options.output);
   await mkdir(path.dirname(output), { recursive: true });
   await mkdir(output, { mode: 0o700 });
@@ -1000,7 +1004,19 @@ export async function runCapture(options, { onMessagePage } = {}) {
       .flatMap((context) => context.pages())
       .filter((page) => page.url().includes('/workbench/workbench.html'));
     if (workbenches.length !== 1) throw new Error('Expected one owned workbench screenshot target');
-    await workbenches[0].screenshot({ path: file, timeout: 5_000 });
+    // Playwright clips to the CSS viewport, which crops the sidebar when VS Code is zoomed.
+    const [page] = workbenches;
+    const session = await bounded(page.context().newCDPSession(page), 5_000, 'Attach screenshot');
+    try {
+      const { data } = await bounded(
+        session.send('Page.captureScreenshot', { format: 'png', fromSurface: true }),
+        5_000,
+        'Capture workbench'
+      );
+      await writeFile(file, Buffer.from(data, 'base64'), { mode: 0o600 });
+    } finally {
+      await bounded(session.detach(), 5_000, 'Detach screenshot');
+    }
   };
   const recordControl = (action) => {
     metadata.controlActions.push({
@@ -1033,6 +1049,7 @@ export async function runCapture(options, { onMessagePage } = {}) {
       directory: workspace,
       checkpoints: options.checkpoints,
       onMessagePage,
+      beforeMessagePage: coldOpen?.beforeMessagePage,
     });
     metadata.checkpoints = options.checkpoints ?? [];
     metadata.timingMode = metadata.checkpoints.length ? 'checkpointed' : 'continuous';
@@ -1176,7 +1193,7 @@ export async function runCapture(options, { onMessagePage } = {}) {
     });
     frame = await bounded(sidebarSearch, setupTimeout, 'Sidebar', setupSignal);
     metadata.nativeNavigation = await bounded(
-      frame.clickSession(metadata.sessionID),
+      frame.clickSession(metadata.sessionID, coldOpen && (() => coldOpen.observe(frame))),
       setupTimeout,
       'Open replay session',
       setupSignal
@@ -1188,6 +1205,26 @@ export async function runCapture(options, { onMessagePage } = {}) {
       'Selected session route',
       setupSignal
     );
+    if (coldOpen) {
+      // AI-05 must start observing before navigation and before the restored view receives
+      // its history. The regular streaming observer starts too late for either boundary.
+      await coldOpen.collect(frame, 'open', screenshot, setupSignal);
+      const previousTarget = frame.targetID;
+      frame.close();
+      frame = null;
+      await reloadVscodeWindow(launch.remoteDebuggingPort, 30_000, previousTarget);
+      frame = await findSidebar(launch.remoteDebuggingPort, setupSignal);
+      await coldOpen.observe(frame);
+      routeSearch = waitForSessionRoute(frame, metadata.sessionID, setupSignal);
+      metadata.routeAfterReload = await bounded(
+        routeSearch,
+        15_000,
+        'Restored session',
+        setupSignal
+      );
+      await coldOpen.collect(frame, 'reload', screenshot, setupSignal);
+      begin();
+    }
     metadata.observer =
       options.observer === 'off'
         ? { installed: false }

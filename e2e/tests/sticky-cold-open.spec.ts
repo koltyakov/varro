@@ -1,17 +1,17 @@
 import { expect, test } from '@playwright/test';
 import type { MessageEntry } from '../../src/webview/types';
-import { installPlaybackCapture } from './helpers';
+import { installPlaybackCapture, waitForAnimationFrames } from './helpers';
 
 const sessionId = 'sticky-cold-open';
 const created = 1_780_000_000_000;
 const originalPrompt = 'Review the test results and fix verified issues.';
 
-function history(): MessageEntry[] {
+function history(compactTurn = false): MessageEntry[] {
   let parentID = 'prompt-0';
   return Array.from({ length: 451 }, (_, index): MessageEntry => {
     const id = `message-${index}`;
     const time = created + index * 10;
-    if (index === 0 || index === 193 || index === 255) {
+    if (index === 0 || (!compactTurn && (index === 193 || index === 255))) {
       parentID = id;
       return {
         info: {
@@ -50,23 +50,100 @@ function history(): MessageEntry[] {
         providerID: 'test',
         modelID: 'test',
         time: { created: time, completed: time + 1 },
-        finish: index === 192 || index === 254 || index === 450 ? 'stop' : 'tool-calls',
+        finish:
+          !compactTurn && (index === 192 || index === 254 || index === 450) ? 'stop' : 'tool-calls',
         path: { cwd: '/workspace', root: '/workspace' },
         cost: 0,
         tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
       },
-      parts: [
-        {
-          id: `text-${id}`,
-          messageID: id,
-          sessionID: sessionId,
-          type: 'text',
-          text: `Completed verification step ${index}. The result remains visible in this long response.`,
-        },
-      ],
+      parts:
+        compactTurn && index > 50 && index !== 450 && index !== 190
+          ? [
+              {
+                type: 'tool',
+                id: `read-${id}`,
+                callID: `call-${id}`,
+                messageID: id,
+                sessionID: sessionId,
+                tool: 'read',
+                state: {
+                  status: 'completed',
+                  input: { filePath: `/workspace/file-${index}` },
+                  output: 'OK',
+                  title: 'Read file',
+                  metadata: {},
+                  time: { start: time, end: time + 1 },
+                },
+              },
+            ]
+          : [
+              {
+                id: `text-${id}`,
+                messageID: id,
+                sessionID: sessionId,
+                type: 'text',
+                text: `Completed verification step ${index}. The result remains visible in this long response.`,
+              },
+            ],
     };
   });
 }
+
+test('opens a compact active turn at the latest reply without replaying older pages', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 496, height: 900 });
+  await installPlaybackCapture(page, {
+    session: {
+      id: sessionId,
+      projectID: 'test',
+      directory: '/workspace',
+      title: 'Active turn',
+      version: '1',
+      time: { created, updated: created },
+    },
+    status: { type: 'busy' },
+    initialMessages: history(true),
+  });
+  await page.goto('/e2e/harness/index.html?scenario=session-playback&windowed=1&deferHistory=1');
+  const list = page.locator('.interactive-list');
+  await expect(list.locator('.message-history-banner')).toHaveClass(/is-loading/);
+  await waitForAnimationFrames(page, 4);
+  await expect(list).toHaveClass(/is-session-hydrating/);
+  const frames = await list.evaluate(async (element) => {
+    // SAFETY: The session-playback harness holds each older page until this test releases it.
+    const harness = (
+      window as typeof window & {
+        __varroE2E: { releaseNextHistoryRequest(): boolean };
+      }
+    ).__varroE2E;
+    // The newest two 200-message pages each collapse to just one reply and read summaries.
+    if (!harness.releaseNextHistoryRequest()) throw new Error('Missing initial history page');
+    let releasedLastPage = false;
+    const samples: { gap: number; bottom: number; range: number }[] = [];
+    for (let i = 0; i < 90 && samples.length < 40; i++) {
+      await new Promise(requestAnimationFrame);
+      if (i >= 8 && !releasedLastPage) releasedLastPage = harness.releaseNextHistoryRequest();
+      if (element.classList.contains('is-session-hydrating')) continue;
+      if (!releasedLastPage) throw new Error('Revealed an intermediate history page');
+      const range = element.scrollHeight - element.clientHeight;
+      const reply = element.querySelector('[data-msg-id="message-450"]');
+      if (!reply) throw new Error('Latest reply missing on reveal');
+      samples.push({
+        gap: range - element.scrollTop,
+        bottom: element.getBoundingClientRect().bottom - reply.getBoundingClientRect().bottom,
+        range,
+      });
+    }
+    return samples;
+  });
+  expect(frames).toHaveLength(40);
+  expect(frames[0]!.range).toBeGreaterThan(0);
+  expect(Math.max(...frames.map((frame) => frame.gap))).toBeLessThanOrEqual(1);
+  const bottoms = frames.map((frame) => frame.bottom);
+  expect(Math.min(...bottoms)).toBeGreaterThanOrEqual(0);
+  expect(Math.max(...bottoms) - Math.min(...bottoms)).toBeLessThanOrEqual(1);
+});
 
 for (const width of [480, 1280]) {
   test(`cold open finds the sticky prompt across follow-up pages without scrolling at ${width}px`, async ({

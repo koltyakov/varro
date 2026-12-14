@@ -1,7 +1,12 @@
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: These E2E callbacks install deterministic browser timing fixtures with the asserted global shape. */
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { getE2EState, scrollToBottom, waitForAnimationFrame } from './helpers';
+import {
+  getE2EState,
+  getVisibleMessageAnchor,
+  scrollToBottom,
+  waitForAnimationFrame,
+} from './helpers';
 
 async function getRenderedMessageRowCount(page: Page) {
   return getE2EState(page, () => document.querySelectorAll('[data-msg-id]').length);
@@ -468,6 +473,76 @@ for (const responseHeight of [139, 140]) {
     );
   });
 }
+
+test('widening past a tall response keeps the detached viewport filled during reflow', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 430, height: 808 });
+  await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+  await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+  // The overscanned response shrinks by more than a viewport and both overscan bands.
+  await page.addStyleTag({
+    content: `
+      .interactive-list [data-msg-id] { box-sizing: border-box; height: 100px; overflow: hidden; }
+      .interactive-list [data-msg-id="message-large-assistant-230"] { height: 13000px; }
+      .interactive-list [data-msg-id="message-large-assistant-232"] { height: 550px; }
+      @media (min-width: 550px) {
+        .interactive-list [data-msg-id="message-large-assistant-230"] { height: 8000px; }
+      }`,
+  });
+  const list = page.locator('.interactive-list');
+  await scrollToBottom(list);
+  await list.evaluate((element) => {
+    element.dispatchEvent(new WheelEvent('wheel', { deltaY: -1000, bubbles: true }));
+    element.scrollTop = element.scrollHeight - 1450;
+    element.dispatchEvent(new Event('scroll'));
+  });
+  await page.waitForTimeout(300);
+  const tall = list.locator('[data-msg-id="message-large-assistant-230"]');
+  await expect(tall).toHaveCSS('height', '13000px');
+  // Leave the prompt for the shorter response pinned above its answer.
+  await list.hover();
+  await page.mouse.wheel(0, -376);
+  const prompt = 'message-large-user-232';
+  await expect(page.locator('[data-sticky-msg-id]')).toHaveAttribute('data-sticky-msg-id', prompt);
+  const anchor = await getVisibleMessageAnchor(list);
+  expect(anchor.id).toBe('message-large-assistant-232');
+  const samples = list.evaluate(async (element, before) => {
+    const result = [];
+    for (let frame = 0; frame < 20; frame++) {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      if (element.scrollTop > before.scrollTop - 4000) continue;
+      const bounds = element.getBoundingClientRect();
+      const rows = [...element.querySelectorAll('[data-msg-id]')];
+      const covered = rows.reduce((total, row) => {
+        const rect = row.getBoundingClientRect();
+        return (
+          total + Math.max(0, Math.min(rect.bottom, bounds.bottom) - Math.max(rect.top, bounds.top))
+        );
+      }, 0);
+      result.push({
+        mounted: rows.length,
+        uncovered: bounds.height - covered,
+        top:
+          (element.querySelector(`[data-msg-id="${before.id}"]`)?.getBoundingClientRect().top ??
+            NaN) - bounds.top,
+        sticky: document.querySelector('[data-sticky-msg-id]')?.getAttribute('data-sticky-msg-id'),
+      });
+    }
+    return result;
+  }, anchor);
+  await page.setViewportSize({ width: 720, height: 808 });
+  const frames = await samples;
+  expect(frames.length).toBeGreaterThan(0);
+  expect([...new Set(frames.map((f) => f.sticky))]).toEqual([prompt]);
+  expect(
+    Math.max(...frames.map((f) => Math.abs(f.top - anchor.top))),
+    JSON.stringify(frames)
+  ).toBeLessThanOrEqual(1);
+  expect(Math.max(...frames.map((f) => f.uncovered)), JSON.stringify(frames)).toBeLessThanOrEqual(
+    1
+  );
+});
 
 test('viewport narrowing preserves the first visible row through host-shaped reflow', async ({
   page,

@@ -896,7 +896,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   let lastBottomScrollFrameAt: number | null = null;
   const activeOlderHistoryLoads = new Map<
     string,
-    { generation: number; windowVersion: number; promise: Promise<void> }
+    { generation: number; windowVersion: number; promise: Promise<void>; initialFill: boolean }
   >();
   const pendingOlderHistoryAnchors = new Map<string, PendingOlderHistoryAnchor>();
   let restoringPendingHistoryAnchor = false;
@@ -1930,9 +1930,15 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           (hostGeometryChanged && lastDetachedVisibleAnchor.element))
           ? lastDetachedVisibleAnchor
           : null;
+      // Native layout may have clamped the scroller before the host resize arrives.
+      // Pair the old prefixes with the last observed position unless newer input owns it.
       const virtualAnchor =
         containerRef && shouldVirtualize()
-          ? captureDetachedVisibleScrollAnchor(containerRef.scrollTop)
+          ? captureDetachedVisibleScrollAnchor(
+              hostGeometryChanged && lastObservedScrollInputEpoch === directScrollInputEpoch
+                ? lastObservedScrollTop
+                : containerRef.scrollTop
+            )
           : null;
       widthResizeAnchor =
         usableWheelAnchor ??
@@ -2346,7 +2352,23 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     return assistantItemRevealReady;
   }
 
-  let inlinePreviewLayoutAnchor: VisibleScrollAnchor | null = null;
+  let inlinePreviewLayoutAnchor: { anchor: VisibleScrollAnchor; inputEpoch: number } | null = null;
+  let hiddenPreviewPrompt: { anchor: VisibleScrollAnchor; inputEpoch: number } | null = null;
+  function captureInlinePreviewAnchor(container: HTMLElement): VisibleScrollAnchor | null {
+    // Hiding a diff above the first visible prompt can expose the end of the previous
+    // turn. Don't switch turns when showing it again if the prompt is still in place.
+    const saved = hiddenPreviewPrompt;
+    if (!showFileDiffs() && saved?.inputEpoch === directScrollInputEpoch) {
+      const element = getMountedScrollAnchorElement(saved.anchor);
+      if (element && Math.abs(mountedAnchorDelta(saved.anchor, element, container)) <= 1) {
+        return saved.anchor;
+      }
+    }
+    return (
+      captureExactPaintedVisibleScrollAnchor(0, false, true) ??
+      captureDetachedVisibleScrollAnchor(container.scrollTop)
+    );
+  }
   const heldPreviewRows = new Map<HTMLDivElement, string>();
   function releaseHeldPreviewRows() {
     for (const [row, messageId] of heldPreviewRows) {
@@ -2378,13 +2400,24 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       }
       // Capture at the mutation boundary, before preview removal can clamp the
       // browser's range. This must not depend on reactive effect scheduling.
-      inlinePreviewLayoutAnchor =
+      const anchor =
         containerRef?.isConnected && !autoScroll()
-          ? (captureExactPaintedVisibleScrollAnchor(0, false, true) ??
-            captureDetachedVisibleScrollAnchor(containerRef.scrollTop))
+          ? captureInlinePreviewAnchor(containerRef)
           : null;
-      if (inlinePreviewLayoutAnchor && showFileDiffs() && appendBottomReserve() === 0) {
-        inlinePreviewLayoutAnchor.diffHideDeficitEpoch = directScrollInputEpoch;
+      hiddenPreviewPrompt =
+        showFileDiffs() && anchor?.element?.classList.contains('user-message-card')
+          ? { anchor: { ...anchor, element: undefined }, inputEpoch: directScrollInputEpoch }
+          : null;
+      if (anchor && showFileDiffs() && appendBottomReserve() === 0) {
+        anchor.diffHideDeficitEpoch = directScrollInputEpoch;
+      }
+      inlinePreviewLayoutAnchor = anchor ? { anchor, inputEpoch: directScrollInputEpoch } : null;
+      // An edit flushed with the toggle can invalidate other rows after the range clamps.
+      // All passes in this batch need the same pre-toggle anchor.
+      if (anchor) {
+        requestAnimationFrame(() => {
+          if (inlinePreviewLayoutAnchor?.anchor === anchor) inlinePreviewLayoutAnchor = null;
+        });
       }
     })
   );
@@ -2786,7 +2819,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const invalidatedAnchorOwnershipEpoch = userScrollOwnershipEpoch;
     // Native scroll movement is reported after wheel/key intent, so layout settling must yield to both.
     const invalidatedAnchorInputEpoch = directScrollInputEpoch;
-    const preferredLayoutAnchor = preferredAnchor ?? pendingThinkingLayoutAnchor;
+    const preferredLayoutAnchor =
+      preferredAnchor ??
+      pendingThinkingLayoutAnchor ??
+      (inlinePreviewLayoutAnchor?.inputEpoch === directScrollInputEpoch
+        ? inlinePreviewLayoutAnchor.anchor
+        : null);
     // Bottom-follow can move a still-mounted detached anchor before a disclosure pauses follow.
     // Reuse its saved offset only while it still describes the current scroll position.
     // A held scrollbar owns ongoing movement, even when a layout change occurs after pointerdown.
@@ -2930,13 +2968,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   createEffect(inlinePreviewLayoutSignatures, (current) => {
-    scheduleChangedLayoutRowMeasurements(
-      previousInlinePreviewLayoutSignatures,
-      current,
-      inlinePreviewLayoutAnchor
-    );
-    inlinePreviewLayoutAnchor = null;
-
+    scheduleChangedLayoutRowMeasurements(previousInlinePreviewLayoutSignatures, current);
     previousInlinePreviewLayoutSignatures = new Map(current);
   });
 
@@ -3641,6 +3673,19 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
               : layoutAnchorMessageId
                 ? messageIndexById().get(layoutAnchorMessageId)
                 : undefined;
+      // Width compensation moves the DOM scroll position before the new row heights are
+      // published. Select the viewport in the same prefix snapshot as the pinned row, or
+      // a tall rewrapped answer above it can leave only the pin mounted until resize settles.
+      if (
+        widthAnchorMessageId &&
+        widthResizeAnchor?.messageId === widthAnchorMessageId &&
+        anchorIndex !== undefined &&
+        ids[anchorIndex] === widthAnchorMessageId
+      ) {
+        viewport.scrollTop =
+          (metrics.prefix.at(anchorIndex) ?? 0) -
+          (widthResizeAnchor.messageTop ?? widthResizeAnchor.top);
+      }
       const range = calculateVirtualRangeFromMetrics({
         ...viewport,
         retain:
@@ -3898,8 +3943,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
 
     const virtualized = shouldVirtualize();
+    // The pinned range already accounts for width compensation. Looking up the
+    // corrected scrollTop in the old prefixes can briefly select an earlier prompt.
     const currentVisibleRange = untrack(() =>
-      virtualized
+      virtualized && !widthResizePinnedMessageId()
         ? (() => {
             const metrics = virtualMetrics();
             return calculateVirtualRangeFromMetrics({
@@ -7592,7 +7639,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         0,
         containerRef.scrollHeight - containerRef.clientHeight
       );
-      const belowBottomTarget = containerRef.scrollTop < currentBottomScrollTop - 1;
+      // Chromium can round a fractional spring step to a one-pixel gap while the
+      // spring is still farther away. Finish it so a later live edit lands immediately.
+      const belowBottomTarget =
+        containerRef.scrollTop < currentBottomScrollTop - (bottomFollowMotion.active ? 0 : 1);
       const trackGrew = currentHeight > lastAutoScrolledTrackHeight + 1;
       // Mounted measurements can shrink the provisional tail after the last follow write.
       // The browser already clamped to the new bottom; settle against that geometry.
@@ -7624,9 +7674,25 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         !!state.streamingText.length || !!state.streamingPartId || presentation.pending();
       const isWorking = !!visibleRunningToolPart() || activeSessionWorking();
       if (isStreaming) bottomFollowObservedStreaming = true;
-      // A live turn may never settle while new output arrives. Its snapshot is already
-      // positioned; show it now and let ordinary follow own subsequent growth.
-      if (isStreaming || isWorking) setInitialPositioningSessionId(null);
+      // A prepend can restart the follower before the initial page walk has finished.
+      // Its completion positions the full snapshot and restarts the follower itself.
+      if (
+        initialPositioningSessionId() === sessionId &&
+        activeOlderHistoryLoads.get(sessionId)?.initialFill
+      ) {
+        activeFollowLoopSessionId = null;
+        return;
+      }
+      const shouldFillInitialViewport =
+        pendingInitialHistoryFillSessionId === sessionId &&
+        isSessionHistoryTruncated(sessionId) &&
+        !isSessionHistoryLoadFailed(sessionId) &&
+        containerRef.clientHeight > 1 &&
+        containerRef.scrollHeight > 1 &&
+        containerRef.scrollHeight <= containerRef.clientHeight + 1;
+      // A live turn need not settle, but a short page of compact tools isn't ready to show.
+      if ((isStreaming || isWorking) && !shouldFillInitialViewport)
+        setInitialPositioningSessionId(null);
       const stable =
         Math.abs(currentHeight - lastAutoScrolledTrackHeight) <= 1 &&
         Math.abs(currentBottomScrollTop - lastAutoScrolledBottomScrollTop) <= 1 &&
@@ -7666,13 +7732,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         }
         bottomFollowResumePending = false;
         stopRestoreLayoutObserver();
-        const shouldFillInitialViewport =
-          pendingInitialHistoryFillSessionId === sessionId &&
-          isSessionHistoryTruncated(sessionId) &&
-          !isSessionHistoryLoadFailed(sessionId) &&
-          containerRef.clientHeight > 1 &&
-          containerRef.scrollHeight > 1 &&
-          containerRef.scrollHeight <= containerRef.clientHeight + 1;
         pendingInitialHistoryFillSessionId = null;
         if (shouldFillInitialViewport) {
           const generation = activeSessionGeneration;
@@ -8058,9 +8117,16 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       lastUserOwnedScrollMovementAt = now;
       releaseOffscreenBottomReserve();
     }
-    // A remount can clamp the range while End is still inside the key input window.
-    // Another wheel, key or pointer gesture would already have advanced the input epoch.
+    // Reflow can clamp a followed destination before ResizeObserver runs. The prior
+    // PageDown is still recent, but the clamp is not a new upward gesture.
+    const clampedAtBottom =
+      autoScrollEnabled &&
+      scrollDelta < -0.5 &&
+      lastObservedScrollInputEpoch === directScrollInputEpoch &&
+      !pointerScrollOwnershipActive &&
+      top >= containerRef.scrollHeight - currentViewportHeight - 1;
     const userScrolledUp =
+      !clampedAtBottom &&
       !inlinePreviewOwnsBottom() &&
       (now - lastWheelUpAt <= 160 ||
         (scrollDelta < -0.5 &&
@@ -8624,6 +8690,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       publishPendingWidthMeasurements({ preserveVisibleAnchor: false });
       widthResizeAnchor = null;
       finishWidthResizeNow();
+    }
+    // Chromium can coalesce PageUp and PageDown into one scroll event. Measure
+    // the second key from the first destination so returning to bottom reattaches.
+    if (target === containerRef && keydownDestinationRafId) {
+      lastObservedScrollTop = containerRef.scrollTop;
+      lastObservedScrollInputEpoch = directScrollInputEpoch;
     }
     lastScrollInputAt = performance.now();
     directScrollInputEpoch += 1;
@@ -9969,6 +10041,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       pendingInitialHistoryFillSessionId = editingAtSessionStart ? null : sessionId;
       setInitialFollowupRestore(null);
       thinkingReadingAnchor = null;
+      inlinePreviewLayoutAnchor = null;
+      hiddenPreviewPrompt = null;
       setInitialPositioningSessionId(
         !editingAtSessionStart && untrack(() => state.messagesLoading || messages().length > 0)
           ? sessionId
@@ -11179,6 +11253,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const sessionId = state.activeSessionId;
     const entries = presentationMessages();
     const items: PresentationItem[] = [];
+    // A history page can extend the same live turn. Only the new prefix is a snapshot;
+    // keep the existing tail's queued text and concurrent live arrivals paced.
+    const boundary = sessionId && getCurrentPendingHistoryAnchor(sessionId)?.firstMessageId;
+    const firstLoadedIndex = boundary ? messageIndexById().get(boundary) : undefined;
+    let historyItemCount = 0;
     const expandedActivityKeys = expandedPresentationActivityKeys();
     const settledEditKeys = settledEditPartKeys();
     const accumulateEdits = groupActiveEdits();
@@ -11235,6 +11314,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           items.push({ key, partId: part.id, kind: 'instant' });
         }
       }
+      if (
+        firstLoadedIndex &&
+        (messageIndexById().get(message.info.id) ?? Infinity) < firstLoadedIndex
+      ) {
+        historyItemCount = items.length;
+      }
     }
     return {
       scope: sessionId
@@ -11242,6 +11327,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         : null,
       turn: turn.userMessageId,
       items,
+      historyItemCount,
       live: turn.hasWorked || !!state.streamingPartId,
       // Grouping is final, so a tool grouped while hidden would stay missing after the view returns.
       // Reduced motion drops pacing and rotation, not the running tool itself.
@@ -12504,7 +12590,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         options?.requireExactFill === true
       )
     );
-    const activeLoad = { generation, windowVersion, promise: load };
+    const activeLoad = {
+      generation,
+      windowVersion,
+      promise: load,
+      initialFill: options?.requireExactFill === true,
+    };
     activeOlderHistoryLoads.set(sessionId, activeLoad);
     const clearActiveLoad = () => {
       if (activeOlderHistoryLoads.get(sessionId) === activeLoad) {

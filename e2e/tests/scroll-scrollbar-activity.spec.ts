@@ -11,7 +11,7 @@ import {
   scrollToBottom,
   waitForAnimationFrames,
 } from './helpers';
-import { appendDeltaToRapidStreaming } from './scroll-helpers';
+import { appendDeltaToRapidStreaming, runDiffEditBurst } from './scroll-helpers';
 
 type ScrollSample = { top: number; height: number };
 
@@ -299,6 +299,53 @@ test('reveals new streamed parts once without replaying entrances when reopening
 
 // Headless Chromium hides native scrollbars by default, making thumb drags inert.
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
+
+test('a held thumb keeps its position when toggling diffs during an edit burst', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 486, height: 794 });
+  await page.goto(
+    '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1'
+  );
+  const list = page.locator('.interactive-list');
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await waitForAnimationFrames(page, 12);
+  const thumb = await getThumb(list);
+  await page.mouse.move(thumb.x, thumb.y);
+  await page.mouse.down();
+  try {
+    await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+    await page.mouse.move(thumb.x, thumb.y - 40, { steps: 4 });
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(90);
+    await waitForAnimationFrames(page, 12);
+    const anchor = await getVisibleMessageAnchor(list);
+    const result = await runDiffEditBurst(list, true);
+    await testInfo.attach('held-diff-edit-frames', {
+      body: JSON.stringify(result),
+      contentType: 'application/json',
+    });
+    const { updates, frames } = result;
+    expect(updates).toHaveLength(15);
+    expect(updates.at(-1)!.at - updates[0]!.at).toBeLessThan(1000);
+    const moved = frames.filter(
+      (frame) =>
+        !frame.held ||
+        frame.duplicate ||
+        Math.abs(frame.top - anchor.scrollTop) > 1 ||
+        !frame.rows.some((row) => row.id === anchor.id && Math.abs(row.top - anchor.top) <= 1.5)
+    );
+    expect(moved.slice(0, 2), JSON.stringify(anchor)).toEqual([]);
+  } finally {
+    await page.mouse.up();
+  }
+  await expect(list).not.toHaveAttribute('data-pointer-scroll-owned', '');
+  await waitForAnimationFrames(page, 30);
+  expect(await getListDistanceFromBottom(page)).toBeGreaterThan(90);
+  await scrollToBottom(list);
+  await expect(
+    list.locator('[data-msg-id="message-diff-preview-burst"] .file-change-inline-diffs')
+  ).toContainText(['burst-2', 'burst-5', 'burst-8', 'burst-11']);
+});
 
 test('a single thumb move just off the bottom takes effect without a second move', async ({
   page,

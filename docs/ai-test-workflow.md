@@ -254,6 +254,43 @@ diagnostic or regression test instead of inventing a fix. Recommendations for bl
 under follow-up verification, not product fixes. When no issues were found, say that no product fixes are
 indicated by the tested cases and note any remaining verification. Link the detailed ledger.
 
+## Clean up each run on every machine
+
+Cleanup is part of the run, including retries, failed setup, stopped runs and work delegated to
+another agent. Do it on the controller and **each** worker. Closing VS Code leaves its profile and
+the replay workspace on disk.
+
+1. Before launch, record the run ID, machine, initial worktree status, fixture revision, output
+   directories and any newly created checkout, staging path or transfer ID. Give each attempt its
+   own directory. Save `launch-intent.json`, `launch.json` and `run.json` as launches complete.
+   Collect the same inventory from helpers before they finish.
+2. Follow the [live cleanup contract](ai-fuzzy-verification.md#temporary-session-cleanup) for
+   disposable sessions and verify fixture rollback. Check the **recorded** editor, server, watcher
+   and dev-server identities and confirm exit and debugger shutdown. Stop only verified owned
+   processes. If an owner is ambiguous or still running, preserve its files and report the blocker.
+3. Save the ledger and requested deliverables locally. Retain the minimal evidence needed for review:
+   the input or seed, failing and fixed boundaries, measurements, verdicts, and cleanup receipts.
+   Verify the local copies before deleting worker copies. Keep paths in the ledger accurate. References
+   to removed raw output are historical, not links to available evidence.
+4. For each launch, match the profile's own `launch.json` against the saved launch metadata, including
+   PID, birth identity, workspace and debug port. Check `hostCleanup.hostExited` and
+   `hostCleanup.debugEndpointStopped` for replay. Remove the recorded temporary `profileRoot`
+   (`vfz-…`) and, **only for read-only replay**, its generated `workspace` (`vstream-…`). Verify
+   both are real directories immediately under that machine's temp root, not symlinks or junctions.
+   Live launches often point `workspace` at `../opencode`: never delete that checkout.
+5. Remove this run's isolated databases and settings, sandbox profiles, Playwright output, bulky
+   traces, frame dumps, extracted packages, duplicate builds and scratch trees. Remove temporary
+   worker checkouts only after verifying their recorded roots and contents. Release owned forwards,
+   grants and staged transfers; delete only run-created, unshared artifacts. Do not remove shared
+   caches, existing fixtures, production data, user files, or another run's evidence.
+6. Recheck every recorded path, process and endpoint on its original machine. Check the fixture
+   against its baseline again. Report removed counts, deliberately retained evidence and exact
+   remaining paths or IDs with reasons, including on unreachable workers. A successful cleanup
+   command alone is not verification.
+
+Use recorded ownership, never a wildcard deletion of temp directories or an age-based sweep.
+`artifacts:prune` does not clean the current run's OS temporary files or worker copies.
+
 ## Pruning old evidence
 
 Run output accumulates quickly: isolated databases under `artifacts/ai-test-data/`, streaming runs under

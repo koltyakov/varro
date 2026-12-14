@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, symlink } from 'node:fs/promises';
+import { mkdtemp, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { describe } from 'node:test';
@@ -57,6 +57,7 @@ await describe('adapter cleanup with real processes', { concurrency: true }, () 
         unrelated.kill('SIGKILL');
         await cleanup.cleanup();
       });
+      context.after(() => rm(root, { recursive: true, force: true }));
       await once(leaked.stdout, 'data');
       const exited = once(leaked, 'exit');
       assert.deepEqual(await cleanup.cleanup(), [leaked.pid]);
@@ -99,6 +100,7 @@ await describe('adapter cleanup with real processes', { concurrency: true }, () 
         await cleanup.cleanup();
         server.kill('SIGKILL');
       });
+      context.after(() => rm(root, { recursive: true, force: true }));
       const [message] = await once(server, 'message');
       assert.equal(message.type, 'tool-ready');
       const descendant = message.pid;
@@ -128,6 +130,7 @@ await describe('adapter cleanup with real processes', { concurrency: true }, () 
         await symlink(process.execPath, executable);
         const cleanup = new AdapterProcessCleanup(root);
         context.after(() => cleanup.cleanup());
+        context.after(() => rm(root, { recursive: true, force: true }));
         // Each way of reaching cleanup keeps a server that only SIGKILL stops: interrupt (abort),
         // timeout (test-spawned server), output-limit (runner-spawned, reparented server, runner
         // group killed) and success (normal exit). Failure reaches cleanup exactly like success.

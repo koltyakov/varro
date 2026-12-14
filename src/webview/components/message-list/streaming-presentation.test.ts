@@ -700,6 +700,28 @@ describe('StreamingPresentation', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('admits an older page without flushing queued or newly arriving live text', () => {
+    update([text('Started')]);
+    const live = text('Started ' + 'more output '.repeat(100));
+    update([live]);
+    flushSolid();
+    const before = queue.textForPart(part());
+    queue.update({
+      scope: 'session',
+      turn: 'turn',
+      live: true,
+      immediate: false,
+      historyItemCount: 2,
+      items: [activity('read'), text('Historical reply', 'old'), live, text('Next', 'next')],
+    });
+    flushSolid();
+    expect(queue.textForPart(part('old'))).toBe('Historical reply');
+    expect(queue.hiddenParts().has('message\u0000read')).toBe(false);
+    expect(queue.textForPart(part())).toBe(before);
+    expect(queue.textForPart(part('next'))).toBe('');
+    expect(queue.pending()).toBe(true);
+  });
+
   it('admits a large completed burst one at a time and drains the remaining previews', async () => {
     update([]);
     flushSolid();

@@ -294,6 +294,7 @@ export class StreamingPresentation {
     scope: string | null;
     turn: string | null;
     items: readonly PresentationItem[];
+    historyItemCount?: number;
     live: boolean;
     immediate: boolean;
     keepRunningVisible?: boolean;
@@ -333,16 +334,17 @@ export class StreamingPresentation {
         if (entry && entry.item.kind !== item.kind) entry = undefined;
         if (!entry) {
           const settled = item.kind === 'activity' && !item.running && !!item.settled;
-          const paced = !initial && input.live && !input.immediate && !settled;
+          const snapshot = initial || itemIndex < (input.historyItemCount ?? 0);
+          const paced = !snapshot && input.live && !input.immediate && !settled;
           const activity = item.kind === 'activity' && (paced || (item.running && item.active));
           const text = item.kind === 'text' && !paced ? item.text : '';
           const [displayed, setDisplayed, currentText] = createPresentationState(text);
           const [pending, setPending] = createPresentationState<boolean>(false);
           const burst: Burst | null = activity
             ? (previousBurst ?? {
-                showAt: now + (initial ? INITIAL_ACTIVITY_DELAY_MS : COLLECT_MS),
+                showAt: now + (snapshot ? INITIAL_ACTIVITY_DELAY_MS : COLLECT_MS),
                 visibleAt: null,
-                duration: initial ? INITIAL_PREVIEW_MS : PREVIEW_MS,
+                duration: snapshot ? INITIAL_PREVIEW_MS : PREVIEW_MS,
                 nextAdmissionAt: 0,
                 pendingPaintKey: null,
                 paintDeadline: 0,

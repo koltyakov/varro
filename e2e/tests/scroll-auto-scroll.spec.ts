@@ -122,6 +122,52 @@ test.describe('auto-scroll', () => {
     await expect.poll(gap).toBeLessThanOrEqual(1);
   });
 
+  // At the 32 ms step cap these heights leave a fractional step that rounds to a 1 px DOM gap.
+  for (const growth of [131, 138, 142]) {
+    test(`finishes a paced follow whose last step rounds onto the final pixel after ${growth}px`, async ({
+      page,
+    }) => {
+      await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+      const list = page.locator('.interactive-list');
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+      await waitForAnimationFrames(page, 20);
+      await page.evaluate(() => {
+        const request = window.requestAnimationFrame.bind(window);
+        let lastFrame: number | null = null;
+        let frameTime = 0;
+        window.requestAnimationFrame = (callback) =>
+          request((time) => {
+            if (time !== lastFrame) {
+              frameTime = lastFrame === null ? time + 40 : frameTime + 40;
+              lastFrame = time;
+            }
+            callback(frameTime);
+          });
+      });
+      // Enable the paced text lag bound without adding a line of text.
+      await appendDeltaToRapidStreaming(page, ' x');
+      await waitForAnimationFrames(page, 4);
+      const result = await list.evaluate(async (element, height) => {
+        const gap = () => element.scrollHeight - element.clientHeight - element.scrollTop;
+        const start = { top: element.scrollTop, gap: gap() };
+        const block = document.createElement('div');
+        block.style.height = `${height}px`;
+        element.querySelector('.interactive-list-track')!.appendChild(block);
+        const frames: Array<{ top: number; gap: number }> = [];
+        for (let frame = 0; frame < 40; frame++) {
+          await new Promise(requestAnimationFrame);
+          frames.push({ top: element.scrollTop, gap: gap() });
+        }
+        block.remove();
+        return { start, frames };
+      }, growth);
+      expect(result.start.gap).toBe(0);
+      expect(result.frames.filter((frame) => frame.gap > 1).length).toBeGreaterThan(3);
+      expect(result.frames[0]!.top - result.start.top).toBeLessThan(growth / 2);
+      expect(result.frames.at(-1)!.gap, JSON.stringify(result)).toBe(0);
+    });
+  }
+
   for (const scenario of ['mixed-small-transcript', 'large-transcript', 'rapid-streaming-jitter']) {
     for (const detached of [false, true]) {
       test(`restores hidden bottom-follow instantly in ${scenario}, detached=${detached}`, async ({
@@ -346,6 +392,63 @@ test.describe('auto-scroll', () => {
       });
     }
   }
+
+  test('keeps following when widening clamps a recent PageDown destination', async ({ page }) => {
+    await page.setViewportSize({ width: 720, height: 808 });
+    await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+    const list = page.locator('.interactive-list');
+    await expect(list).toBeVisible();
+    const shell = page.locator('.chat-main-column-shell');
+    await shell.evaluate((element) => {
+      element.style.width = '360px';
+    });
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(1);
+    await waitForAnimationFrames(page, 12);
+    await list.press('PageUp');
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(300);
+    await waitForAnimationFrames(page, 2);
+    await list.press('PageDown');
+    await waitForAnimationFrames(page, 2);
+    const before = await getScrollMetrics(page, '.interactive-list');
+    expect(before.distanceFromBottom).toBeLessThanOrEqual(1);
+    await shell.evaluate((element) => {
+      element.style.width = '430px';
+      // A layout read can clamp the scroller before ResizeObserver delivery.
+      element.getBoundingClientRect();
+    });
+    await waitForAnimationFrames(page, 3);
+    const after = await getScrollMetrics(page, '.interactive-list');
+    expect(after.scrollHeight).toBeLessThan(before.scrollHeight);
+    expect(after.distanceFromBottom).toBeLessThanOrEqual(1);
+    await shell.evaluate((element) => {
+      element.style.width = '360px';
+    });
+    await waitForAnimationFrames(page, 3);
+    expect(await getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  });
+
+  test('restores follow when PageUp and PageDown share a single scroll event', async ({ page }) => {
+    await page.setViewportSize({ width: 720, height: 808 });
+    await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+    const list = page.locator('.interactive-list');
+    await list.focus();
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    await waitForAnimationFrames(page, 12);
+    const gaps = await list.evaluate((element) =>
+      ['PageUp', 'PageDown'].map((key) => {
+        element.dispatchEvent(
+          new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        );
+        return element.scrollHeight - element.clientHeight - element.scrollTop;
+      })
+    );
+    expect(gaps[0]).toBeGreaterThan(300);
+    expect(gaps[1]).toBeLessThanOrEqual(1);
+    await waitForAnimationFrames(page, 3);
+    await page.setViewportSize({ width: 360, height: 808 });
+    await waitForAnimationFrames(page, 4);
+    expect(await getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  });
 
   for (const growth of ['new lines', 'wrapped text', 'attachment'] as const) {
     test(`keeps the bottom aligned immediately when the composer grows from ${growth}`, async ({

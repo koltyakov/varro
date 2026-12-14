@@ -328,9 +328,9 @@ checks the owned host's process identity before signaling, waits for exit, and v
 port is closed. `launch-intent.json` records recovery identifiers before launch handoff. If an
 interrupted launch cannot be resolved to a host, cleanup is reported as unverified, not successful.
 Control endpoints close when the run ends; inspect artifact files afterward.
-Workspaces/profiles remain on disk for diagnosis and their paths are recorded. Delete only those
-recorded temporary directories if artifact cleanup is requested. Never abort/delete a source or
-controller session, and never bulk-kill VS Code processes.
+The runner leaves workspaces and profiles on disk for diagnosis. After saving the evidence, follow
+[per-machine cleanup](ai-test-workflow.md#clean-up-each-run-on-every-machine) for every attempt.
+Never abort/delete a source or controller session, and never bulk-kill VS Code processes.
 
 Before the final report, verify every launched host stopped and every run reached a terminal state.
 Any cleanup error must be prominent, with exact remaining IDs/paths. Write watcher verdicts separately

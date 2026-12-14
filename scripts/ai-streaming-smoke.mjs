@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { controlRequest, runCapture } from './ai-streaming.mjs';
 import { CdpController } from './ai-fuzzy-live.mjs';
+import { executeVscodeCommand } from './vscode-launch-process.mjs';
 import {
   ImageMagick,
   initializeImageMagick,
@@ -128,7 +129,7 @@ const run = runCapture({
   .finally(() => {
     finished = true;
   });
-let control, editor;
+let control, editor, port, initialZoom, initialSize;
 const waitFor = async (read, accept, label, timeoutMs = 90_000) => {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -178,11 +179,22 @@ try {
     if (!editor) {
       const runInfo = JSON.parse(await readFile(path.join(runDirectory, 'run.json'), 'utf8'));
       const launch = JSON.parse(await readFile(runInfo.launchMetadataPath, 'utf8'));
-      editor = await CdpController.connect(launch.remoteDebuggingPort, {
+      port = launch.remoteDebuggingPort;
+      editor = await CdpController.connect(port, {
         surface: 'sidebar',
         viewId: 'sidebar',
         sessionId: state.sessionID,
       });
+      initialZoom = await editor.evaluate('devicePixelRatio');
+    } else {
+      const zoomIn = count === 2;
+      await executeVscodeCommand(port, zoomIn ? 'View: Zoom In' : 'View: Zoom Out');
+      await waitFor(
+        () => editor.evaluate('devicePixelRatio'),
+        (ratio) => (zoomIn ? ratio > initialZoom : ratio === initialZoom),
+        'workbench zoom change',
+        5_000
+      );
     }
     // A decoded SVG placeholder also reports complete. Wait for the asynchronous WASM conversion
     // before taking the checkpoint screenshot, then assert its dimensions and format below.
@@ -212,7 +224,16 @@ try {
       ),
       'Replay images must use real bounded WASM thumbnails, including the live base64 attachment'
     );
-    assert.ok((await readFile(snapshot.evidence.screenshot)).length > 100);
+    const png = await readFile(snapshot.evidence.screenshot);
+    assert.ok(png.length > 100);
+    // PNG IHDR dimensions are physical pixels. Zoom changes the CSS viewport, not the window.
+    const size = [png.readUInt32BE(16), png.readUInt32BE(20)];
+    initialSize ??= size;
+    assert.deepEqual(
+      size,
+      initialSize,
+      'Workbench snapshots must not crop or pad at non-default zoom'
+    );
     await controlRequest(control, 'resume');
   }
   const { result, error } = await run;

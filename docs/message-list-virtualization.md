@@ -330,6 +330,9 @@ the shared invariants below remain true.
   destination, or a different session in control. End this settle after the loaded batch.
   Waiting for other pending rows would suppress their running-card removal reserve and let
   Chromium clamp the transcript backward before their own details arrive.
+  Only reserve a departing file card when its own inline preview is already mounted. On session
+  return, replacing a summary with its first preview grows the row. A collapse reserve would mask
+  that growth and leave the latest message offscreen. `scroll-session-return.spec.ts` checks this.
   Establish that reservation before mount measurement, and publish hydrated heights before the
   next virtual-range reconciliation. Waiting for ResizeObserver can repeatedly evict and remount
   a boundary row, replacing its cached diff height with its shorter summary on each pass.
@@ -348,7 +351,9 @@ the shared invariants below remain true.
   details separately after 400 ms and checks every frame for a bottom gap of at most 1 px and no reserve.
 - Width reflow owns a stable visible message captured before the first changed-height batch is
   applied. Deferring prefix publication must not make later resize batches classify rows against an
-  already-adjusted `scrollTop` and stale prefixes.
+  already-adjusted `scrollTop` and stale prefixes. If native layout clamps the destination before
+  the host resize arrives, use the last observed position with the old prefixes unless there has
+  been new input.
 - Delayed, retained, and exiting render states are layout inputs. Their transitions must invalidate
   affected mounted and unmounted heights just like a user-controlled view setting.
 - Layout invalidation signatures describe rendered geometry, not arbitrary data changes. They must
@@ -358,7 +363,13 @@ the shared invariants below remain true.
 - A preference that synchronously removes content, such as `/thinking`, captures a visible anchor
   before mutating the preference. That explicit anchor remains available to every layout-signature
   invalidation caused by the same synchronous state change; one pass must not consume it and let a
-  second pass restore a competing generic anchor.
+  second pass restore a competing generic anchor. Hiding file diffs in the same batch as a live
+  edit follows this rule too. Retain the pre-toggle marker through that batch, yielding immediately
+  to new input. If hiding previews exposes the end of the preceding turn above an anchored prompt,
+  keep the prompt on Show while it remains in place. For reading within a response, capture the
+  topmost fully painted prose on each toggle.
+  `scroll-diff-preview.spec.ts` and `scroll-scrollbar-activity.spec.ts` exercise the
+  same edit burst while following, wheel-detached and holding the native thumb.
 - A layout invalidation that already owns an exact anchor must not queue a second generic row anchor
   while publishing measurements. Generic measurement callbacks queued around `/thinking` defer to its
   pending exact anchor. Releasing the temporary virtual pin reconciles that same marker before paint.
@@ -384,7 +395,10 @@ the shared invariants below remain true.
   that edge so it cannot flatten the gradient. The preview's own text may also fade when truncated.
 - Width measurements may be deferred only while the mounted range still brackets the viewport.
   Publish pending metrics early if stale prefixes could leave uncovered space above or below the
-  rendered range.
+  rendered range. When a detached width anchor owns the viewport, select its neighbors in the
+  same prefix snapshot as the anchor. A corrected DOM offset can already reflect thousands of
+  pixels of reflow above it. Use that pinned range for sticky prompt selection too.
+  `performance.spec.ts` checks coverage and prompt identity while widening past a tall reply.
 - Do not clear all offscreen height measurements during live resize. Keep them as provisional
   estimates while mounted rows reconcile. A structural ID change cancels the width owner before it can
   restore into a different ordered list.
@@ -393,7 +407,11 @@ the shared invariants below remain true.
   against the existing pinned bottom target.
 - While bottom-follow owns the viewport, width reflow and its final measurement publication position
   at the new bottom before paint, without easing. Full-screen-to-narrow transitions must not animate
-  through older content. Detached readers retain width anchoring; subsequent content growth resumes
+  through older content. A range shrink can clamp a recent PageDown destination before resize
+  delivery. Without new input, that clamp at the physical bottom must not detach the reader.
+  When two keys share a scroll event, measure the second movement from the first key's actual
+  destination so returning to the bottom restarts follow. Detached readers retain width anchoring;
+  subsequent content growth resumes
   normal easing. `scroll-auto-scroll.spec.ts` covers host and container narrowing in short and
   virtualized transcripts.
 - Scrollbar inset is layout geometry. Track padding, sticky chrome, and bottom overlays must use the
@@ -704,7 +722,10 @@ Direct input acquires ownership only when it can affect the transcript:
 - Keep the transcript hidden behind its loading indicator through initial positioning and any initial
   viewport-filling history fetch. Reaching the end of the first page is not a ready-to-paint state when
   compact tool rows leave that page shorter than the viewport. Reveal only after the final bottom
-  position settles; direct user ownership releases this initial visibility hold.
+  position settles; direct user ownership releases this initial visibility hold. An active turn can
+  reveal immediately when its snapshot fills the viewport, but must not reveal a short page or an
+  intermediate prepend while the initial fill is underway. `sticky-cold-open.spec.ts` checks the
+  latest reply on every visible frame.
 - User-detached follow reattaches after genuine downward movement reaches the reattachment threshold, or
   an explicit outer downward wheel at the physical bottom. That wheel resumes disclosure-paused follow
   even when the expanded transcript still fits and the browser cannot emit a scroll event. It respects
@@ -1142,6 +1163,9 @@ Direct input acquires ownership only when it can affect the transcript:
   to a notice and back when the next assistant arrives clears presentation, hides already-painted
   content, and can turn several thousand pixels of disappearing rows into blank bottom reserve.
   `MessageList.presentation.test.ts` covers complete and split notification delivery.
+- Older pages can extend the very same active turn. Admit the parts before the previous first message
+  as history, without replaying old tools or pacing old text. The existing tail and new live parts
+  keep their presentation queue throughout the prepend.
 - Text uses a target string and displayed prefix. Release readable chunks every 32 ms and adapt their
   size to catch up within 256 ms after admission. A shorter or divergent canonical correction discards
   the queued suffix. Keep Markdown's streaming parser active while displayed text is behind.
@@ -1236,6 +1260,9 @@ Direct input acquires ownership only when it can affect the transcript:
   threshold crossings.
   A large burst may temporarily exceed the preferred lag while velocity builds; never enforce that
   lag by snapping or bypassing acceleration. The final <=2 px settlement remains immediate.
+  Finish an active spring even when Chromium rounds the remaining gap to one pixel. Otherwise
+  the loop can neither advance nor settle, and later live edits ease instead of landing immediately.
+  `scroll-auto-scroll.spec.ts` covers the final fractional step.
   Preserve velocity across incoming blocks, retain fractional progress between
   painted frames, and reset momentum after interruption. Use animation-frame timestamps so rendering
   work does not turn a late callback into a sudden speed change. Do not replay an ease-out curve at
@@ -1396,6 +1423,8 @@ Direct input acquires ownership only when it can affect the transcript:
   behavior. Full-history and direct navigation are the only paths that intentionally walk all pages.
 - Prompt-boundary prefetch may share the matching in-flight cursor page with scroll pagination, but
   scroll pagination must not wait for prompt discovery to continue through later cursors.
+  Reopening the same session can reuse a page from the previous selection. The new selection must
+  own its own search for the original prompt if the old selection is no longer current.
 - A staged rewind can hide every loaded message when its prompt is on an older page. With no rows to
   scroll, load older pages automatically through the ordinary history owner until rows before the
   boundary fill the viewport or history ends. Start that walk once per session, window version, and

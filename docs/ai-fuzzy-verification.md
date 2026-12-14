@@ -64,7 +64,8 @@ For an unqualified **Run AI tests** or **Run fuzzy tests** request:
 5. Save a run ledger under `artifacts/ai-fuzzy/<timestamp>-<seed>.md`. `artifacts/` is intentionally
    ignored by Git.
 6. Roll back and verify every run-created change in `../opencode` using the fixture cleanup contract.
-7. Delete every temporary session created by the run, following the cleanup contract below.
+7. Delete every temporary session created by the run, following the cleanup contract below. Complete
+   [per-machine file cleanup](ai-test-workflow.md#clean-up-each-run-on-every-machine) after saving evidence.
 8. Report findings and coverage separately in the required summary table. Include recommended fixes
    for evidenced issues, then passes, blocked checks, model, VS Code version, viewport/layout, seed,
    and artifact paths.
@@ -174,6 +175,8 @@ Build first, then verify the deterministic contracts nearest to the fuzzy scenar
 npm run build
 npm run test -- src/webview/components/MessageList
 npm run test -- src/webview/components/message-list/virtualization.test.ts
+npm run test -- src/webview/hooks/useOpenCode.sessionState.test.ts
+npm run test:e2e -- e2e/tests/sticky-cold-open.spec.ts e2e/tests/scroll-session-return.spec.ts
 npm run test:e2e -- e2e/tests/scroll-auto-scroll.spec.ts
 npm run test:e2e -- e2e/tests/scroll-streaming.spec.ts
 npm run test:e2e -- e2e/tests/scroll-viewport-coverage.spec.ts
@@ -755,11 +758,32 @@ responsive layout hides the controls at the baseline narrow width.
 
 ### AI-05 Cold Scroll To Real Top
 
+**First reveal and window reload.** Before the wheel traversal, run this companion in its own
+disposable Extension Development Host on every target, with the current build:
+
+```sh
+node scripts/ai-fuzzy-cold-open.mjs artifacts/ai-fuzzy/<seed>/cold-open-<attempt>
+```
+
+It replays a busy 502-message turn whose newest page collapses to less than one viewport. It delays
+older pages by 390 ms, observes before opening the chat, runs **Developer: Reload Window**, and
+attaches to the recreated sidebar before releasing its history. No model call or production database
+is involved. Review both screenshots and the frame series in `open.json` and `reload.json`. Record
+the first visible frame, page sizes, maximum gap, missing replies, reply-bottom drift and final sticky
+prompt separately for each trial. Require a filled viewport at reveal, no clipped or missing latest
+reply, gap at most 1 CSS px, drift at most 2 CSS px and the original sticky prompt without input.
+A correct final position alone cannot pass. Mark a missing precondition or unobserved first frame
+`BLOCKED`. A visible intermediate jump is `FAIL` even if the view recovers. Continue the live
+traversal independently.
+
+**Cold wheel traversal.**
+
 Precondition: a prepared session with more than 200 messages. The target Extension Development Host
 has just started, and this session has not been opened in that host run.
 
-1. Open the session and wait at the latest message without scrolling upward.
-2. Begin direct observation, then use only desktop pixel-wheel events between 32 and 96 pixels upward.
+1. Begin direct observation before opening the session. Watch the latest message from the first
+   visible frame until history settles, without scrolling upward.
+2. Use only desktop pixel-wheel events between 32 and 96 pixels upward.
    OS mouse automation or CDP mouse-wheel dispatch to the exact Varro webview is valid; touch events and
    direct scroll-position mutation are not.
 3. At each history boundary, keep one marked row under observation through loading and insertion.
@@ -1110,6 +1134,7 @@ Create `artifacts/ai-fuzzy/<timestamp>-<seed>.md` from this template:
 - Zoom, theme, sidebar side, panel state:
 - Session title/ID and prepared turn count:
 - Run-created session IDs and deletion verification:
+- Per machine: temporary paths removed, shutdown checks, retained evidence, remaining paths and reasons:
 - Observed descendants and guarded cleanup verification:
 - Observation method and optional screenshots:
 - Optional playback capture ID, label, database path, and replay result:

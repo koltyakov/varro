@@ -79,6 +79,7 @@ export async function createStreamingServer({
   checkpoints = [],
   heartbeatMs = HEARTBEAT_MS,
   onMessagePage,
+  beforeMessagePage,
 }) {
   if (!isAbsolute(directory ?? '')) throw new Error('directory must be an absolute path');
   const sourceID = capture?.session?.id;
@@ -435,6 +436,15 @@ export async function createStreamingServer({
               messageIds,
             })
           );
+        }
+        if (beforeMessagePage) {
+          void beforeMessagePage(before).then(
+            () => {
+              if (!response.destroyed) send(page);
+            },
+            (cause) => response.destroy(cause)
+          );
+          return;
         }
         return send(page);
       }

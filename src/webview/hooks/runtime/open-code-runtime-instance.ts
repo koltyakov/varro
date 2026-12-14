@@ -915,7 +915,10 @@ async function fetchSessionMessages(
   return messages;
 }
 
-const promptHistoryLoads = new Map<string, { revision: number; promise: Promise<boolean> }>();
+const promptHistoryLoads = new Map<
+  string,
+  { revision: number; isCurrent: () => boolean; promise: Promise<boolean> }
+>();
 const promptHistoryPageLoads = new Map<
   string,
   { revision: number; cursor: string; promise: ReturnType<typeof client.session.messages> }
@@ -963,7 +966,9 @@ function loadOlderSessionPrompts(
 ): Promise<boolean> {
   const revision = getSessionMessageWindowRevision(sessionId);
   const existing = promptHistoryLoads.get(sessionId);
-  if (shareTraversal && existing?.revision === revision) return existing.promise;
+  if (shareTraversal && existing?.revision === revision && existing.isCurrent()) {
+    return existing.promise;
+  }
 
   const load = (async () => {
     let cursor = initialCursor ?? getSessionHistoryPromptCursor(sessionId);
@@ -1032,7 +1037,7 @@ function loadOlderSessionPrompts(
         promptHistoryLoads.delete(sessionId);
       }
     });
-  if (shareTraversal) promptHistoryLoads.set(sessionId, { revision, promise: load });
+  if (shareTraversal) promptHistoryLoads.set(sessionId, { revision, isCurrent, promise: load });
   return load;
 }
 
@@ -1046,7 +1051,9 @@ function loadSessionBoundaryPrompts(
   if (getSessionHistoryPromptCursor(sessionId) !== initialCursor) return Promise.resolve();
   const revision = getSessionMessageWindowRevision(sessionId);
   const existing = promptHistoryLoads.get(sessionId);
-  if (!existing || existing.revision !== revision) {
+  // Reopening a session can reuse the page request, but not a traversal that will
+  // stop when it sees the old selection. Initial fill may consume that page meanwhile.
+  if (!existing || existing.revision !== revision || !existing.isCurrent()) {
     return loadOlderSessionPrompts(sessionId, initialCursor, isCurrent, knownLoadedMessageIds).then(
       () => {}
     );

@@ -14,6 +14,7 @@ import {
   waitForAnimationFrame,
   waitForAnimationFrames,
 } from './helpers';
+import { runDiffEditBurst } from './scroll-helpers';
 
 type PartialDiffProbe = {
   gate: boolean;
@@ -756,18 +757,19 @@ test.describe('diff preview anchoring', () => {
         ).toHaveCount(1);
       }
       await page.mouse.wheel(0, -96);
+      // Chromium can deliver the passive wheel before or after the compositor moves.
+      // Wait for the trusted scroll in either case, while presentation is still frozen.
       await expect
-        // Hydration compensation can already have changed the live scrollTop.
-        // Check native movement at receipt, before that correction, instead.
         .poll(() =>
-          page.evaluate(
-            () =>
-              (window as PartialDiffWindow).partialDiffProbe.events.find(
-                (event) => event.type === 'wheel' && event.trusted
-              )?.top
-          )
+          page.evaluate(() => {
+            const { events } = (window as PartialDiffWindow).partialDiffProbe;
+            const wheel = events.findIndex((event) => event.type === 'wheel' && event.trusted);
+            return (
+              wheel >= 0 && events.slice(wheel + 1).some((e) => e.type === 'scroll' && e.trusted)
+            );
+          })
         )
-        .toBe(inputScrollTop - 96);
+        .toBe(true);
       await page.clock.runFor(17);
       if (gesture === 'wheel twice') {
         expect(Math.abs((await position()) - (before + 96))).toBeLessThanOrEqual(2);
@@ -850,14 +852,15 @@ test.describe('diff preview anchoring', () => {
         expect(wheels[1]!.at - wheels[0]!.at).toBeLessThan(180);
       }
       expect(wheel).toBeDefined();
-      expect(wheel!.top).toBe(inputScrollTop - 96);
+      // Later hydration can compensate scrollTop. Check the first native movement,
+      // then verify the painted paragraph after every response below.
+      const scroll = events
+        .slice(wheelIndex + 1, inputIndex)
+        .find((event) => event.type === 'scroll' && event.trusted);
+      expect(scroll).toBeDefined();
+      expect(wheel!.top === inputScrollTop ? scroll!.top : wheel!.top).toBe(inputScrollTop - 96);
       expect(wheel!.precedingHold).toBeGreaterThan(0);
       expect(wheel!.precedingPreviews).toBe(0);
-      expect(
-        events
-          .slice(wheelIndex + 1, inputIndex)
-          .some((event) => event.type === 'scroll' && event.trusted)
-      ).toBe(true);
       expect(events.slice(0, wheelIndex).filter((event) => event.type === 'response')).toEqual(
         partialOlderResponse
           ? [expect.objectContaining({ part: 'message-partial-diff-0-edit-0' })]
@@ -2456,127 +2459,70 @@ test.describe('diff preview anchoring', () => {
     );
   });
 
-  test('keeps a twelve-edit same-file and multi-file burst painted and ordered', async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 486, height: 794 });
-    await page.goto(
-      '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1'
-    );
-    const list = page.locator('.interactive-list');
-    await expect(list).toBeVisible();
-    await waitForAnimationFrames(page, 12);
-    const result = await page.evaluate(async () => {
-      const sessionID = 'session-diff-preview-large-transcript';
-      const messageID = 'message-diff-preview-burst';
-      const host = window as typeof window & {
-        __varroE2E: {
-          getSessionMessages: (id: string) => Array<{ info: Record<string, unknown> }>;
-          updateMessageInfo: (info: Record<string, unknown>) => void;
-          updateMessagePart: (part: unknown) => void;
-          updateSessionStatus: (id: string, status: { type: 'busy' }) => void;
-        };
-      };
-      const info = {
-        ...host.__varroE2E.getSessionMessages(sessionID).at(-1)!.info,
-        id: messageID,
-        finish: undefined,
-        time: { created: Date.now() },
-      };
-      const emit = (type: string, properties: Record<string, unknown>) =>
-        window.postMessage(
-          {
-            type: 'server/event',
-            payload: { type, properties },
-          },
-          '*'
-        );
-      host.__varroE2E.updateMessageInfo(info);
-      host.__varroE2E.updateSessionStatus(sessionID, { type: 'busy' });
-      emit('message.updated', { info });
-      emit('session.status', { sessionID, status: { type: 'busy' } });
-      const times: number[] = [];
-      const frames: Array<{ painted: boolean; duplicate: boolean }> = [];
-      let stopped = false;
-      const observe = () => {
-        const transcript = document.querySelector<HTMLElement>('.interactive-list')!;
-        const view = transcript.getBoundingClientRect();
-        const rows = [...transcript.querySelectorAll<HTMLElement>('[data-msg-id]')];
-        const keys = [...transcript.querySelectorAll('[data-assistant-render-key]')].map(
-          (element) => element.getAttribute('data-assistant-render-key')
-        );
-        frames.push({
-          painted: rows.some((row) => {
-            const rect = row.getBoundingClientRect();
-            return rect.height > 0 && rect.bottom > view.top && rect.top < view.bottom;
-          }),
-          duplicate: new Set(keys).size !== keys.length,
-        });
-        if (!stopped) requestAnimationFrame(observe);
-      };
-      requestAnimationFrame(observe);
-      for (let index = 0; index < 12; index++) {
-        const id = `${messageID}-edit-${index}`;
-        const fileCount = 1 + Math.floor(index / 3);
-        const patchText = [
-          '*** Begin Patch',
-          ...Array.from({ length: fileCount }, (_, file) =>
-            [
-              `*** Update File: src/burst-${file}.ts`,
-              '@@',
-              `-export const value = 'burst-${index - 1}';`,
-              `+export const value = 'burst-${index}';`,
-            ].join('\n')
-          ),
-          '*** End Patch',
-        ].join('\n');
-        const part = {
-          id,
-          sessionID,
-          messageID,
-          type: 'tool',
-          callID: `${id}-call`,
-          tool: 'apply_patch',
-          state: {
-            status: 'completed',
-            input: { patchText },
-            output: 'Done',
-            metadata: {},
-            time: { start: index * 2 + 1, end: index * 2 + 2 },
-          },
-        };
-        host.__varroE2E.updateMessagePart(part);
-        times.push(performance.now());
-        emit('message.part.updated', { part });
-        await new Promise<void>((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-        );
+  for (const mode of ['continuous', 'toggle', 'detached'] as const) {
+    const name =
+      mode === 'continuous'
+        ? 'keeps a twelve-edit same-file and multi-file burst painted and ordered'
+        : `keeps ${mode === 'detached' ? 'a wheel-detached reader anchored' : 'bottom follow'} when toggling diffs during an edit burst`;
+    test(name, async ({ page }) => {
+      await page.setViewportSize({ width: 486, height: 794 });
+      await page.goto(
+        '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1'
+      );
+      const list = page.locator('.interactive-list');
+      await expect(list).toBeVisible();
+      await waitForAnimationFrames(page, 12);
+      if (mode === 'detached') {
+        await list.hover({ position: { x: 4, y: 120 } });
+        await page.mouse.wheel(0, -180);
+        await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThanOrEqual(179);
+        await waitForAnimationFrames(page, 12);
       }
-      stopped = true;
-      return { times, frames };
+      const result = await runDiffEditBurst(list, mode !== 'continuous');
+      await test.info().attach('rapid-diff-edit-frames', {
+        body: JSON.stringify(result),
+        contentType: 'application/json',
+      });
+      const { frames, updates } = result;
+      expect(updates).toHaveLength(mode === 'continuous' ? 12 : 15);
+      expect(updates.at(-1)!.at - updates[0]!.at).toBeLessThan(1000);
+      expect(frames.every((frame) => frame.rows.length > 0 && !frame.duplicate)).toBe(true);
+      if (mode !== 'continuous') {
+        expect(frames[0]!.previews).toBeGreaterThan(0);
+        expect(frames.some((frame) => frame.previews === 0)).toBe(true);
+        expect(frames.at(-1)!.previews).toBeGreaterThan(0);
+      }
+      if (mode === 'detached') {
+        // Hiding diffs can resize the clipped row. The first fully visible prompt must stay put.
+        const prompt = frames[0]!.rows.find((row) => row.id.includes('-user-') && row.top >= 0)!;
+        const drift = frames.filter(
+          (frame) =>
+            !frame.rows.some((row) => row.id === prompt.id && Math.abs(row.top - prompt.top) <= 1.5)
+        );
+        expect(drift.slice(0, 2), JSON.stringify(prompt)).toEqual([]);
+        expect(frames.every((frame) => frame.gap > 1)).toBe(true);
+        await page.mouse.wheel(0, 100_000);
+      } else if (mode === 'toggle') {
+        const tail = frames.filter((frame) => frame.at > updates.at(-1)!.at);
+        expect(tail.at(-1)!.gap).toBeLessThanOrEqual(1);
+        expect(tail.slice(1).every((frame, i) => frame.gap <= tail[i]!.gap + 1)).toBe(true);
+      }
+      const row = page.locator('[data-msg-id="message-diff-preview-burst"]');
+      await expect(row.locator('.file-change-inline-diffs')).toHaveCount(4);
+      // Equal consecutive file sets coalesce; adding a file starts the next ordered stack.
+      await expect(row.locator('.file-change-inline-diffs')).toContainText([
+        'burst-2',
+        'burst-5',
+        'burst-8',
+        'burst-11',
+      ]);
+      await expect
+        .poll(() =>
+          getScrollMetrics(page, '.interactive-list').then((value) => value.distanceFromBottom)
+        )
+        .toBeLessThanOrEqual(1);
     });
-    await test.info().attach('rapid-diff-edit-frames', {
-      body: JSON.stringify(result),
-      contentType: 'application/json',
-    });
-    expect(result.times).toHaveLength(12);
-    expect(result.times.at(-1)! - result.times[0]!).toBeLessThan(1000);
-    expect(result.frames.every((frame) => frame.painted && !frame.duplicate)).toBe(true);
-    const row = page.locator('[data-msg-id="message-diff-preview-burst"]');
-    await expect(row.locator('.file-change-inline-diffs')).toHaveCount(4);
-    // Equal consecutive file sets coalesce; adding a file starts the next ordered stack.
-    await expect(row.locator('.file-change-inline-diffs')).toContainText([
-      'burst-2',
-      'burst-5',
-      'burst-8',
-      'burst-11',
-    ]);
-    await expect
-      .poll(() =>
-        getScrollMetrics(page, '.interactive-list').then((value) => value.distanceFromBottom)
-      )
-      .toBeLessThanOrEqual(1);
-  });
+  }
 
   for (const transition of ['completes', 'arrives'] as const) {
     test(`retains the same painted expanded diff when ${transition === 'completes' ? 'a second edit to the same file completes' : 'another edit to the same file arrives'}`, async ({
