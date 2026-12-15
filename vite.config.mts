@@ -83,6 +83,13 @@ export default defineConfig(({ mode }) => ({
               test: /node_modules[\\/](?:d3(?:-|[\\/])|mermaid[\\/]dist[\\/]chunks[\\/]mermaid\.core[\\/]chunk-)/,
               includeDependenciesRecursively: false,
             },
+            // Combine the parser's small grammar chunks without pulling the shared
+            // preload helper into this lazy bundle.
+            {
+              name: 'diagram-parser',
+              test: /node_modules[\\/]@mermaid-js[\\/]parser[\\/]/,
+              includeDependenciesRecursively: false,
+            },
             // Only the lazy agent-icon catalog query, so static status icons stay in their importer.
             ...['a-c', 'd-f', 'g-i', 'j-l', 'm-o', 'p-r', 's-u', 'v-z0-9'].map(
               (letters, index) => ({
