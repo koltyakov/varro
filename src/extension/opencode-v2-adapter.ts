@@ -1920,8 +1920,39 @@ export class OpenCodeV2Adapter {
         return this.session(await data<SessionInfo>('GET', endpoint), options);
       }
       if (action === 'unrevert') {
-        await raw('DELETE', `${endpoint}/revert`);
-        return this.session(await data<SessionInfo>('GET', endpoint), options);
+        return this.submit(sessionID, async () => {
+          const inbox = await data<SessionInboxInfo[]>('GET', `${endpoint}/inbox`);
+          if (!Array.isArray(inbox)) throw new Error('Invalid OpenCode v2 session inbox');
+          const notice = inbox.length === 1 ? inbox[0] : undefined;
+          // V2 wakes the runner on clear, even for a fork notice parked with resume:false.
+          // Wait for that wake to finish before putting the notice back.
+          if (notice?.type === 'synthetic' && notice.id === `msg_fork_notice_${sessionID}`) {
+            if (!isString(notice.payload?.text)) throw new Error('Invalid OpenCode fork notice');
+            // Once removal starts, finish restoring the notice even if the view closes.
+            options.signal?.throwIfAborted();
+            const redo: WireRequest = (verb, target, payload) =>
+              this.wire(verb, target, payload, { ...options, unscoped: true, signal: undefined });
+            await redo('DELETE', `${endpoint}/inbox/${encodeURIComponent(notice.id)}`);
+            try {
+              await redo('DELETE', `${endpoint}/revert`);
+              await redo(
+                'POST',
+                `/api/experimental/session/${encodeURIComponent(sessionID)}/wait`,
+                {}
+              );
+            } finally {
+              await redo('POST', `${endpoint}/synthetic`, {
+                ...notice.payload,
+                id: notice.id,
+                delivery: notice.delivery,
+                resume: false,
+              });
+            }
+          } else {
+            await raw('DELETE', `${endpoint}/revert`);
+          }
+          return this.session(await data<SessionInfo>('GET', endpoint), options);
+        });
       }
       if (action === 'revert-commit') {
         await raw('POST', `${endpoint}/revert/commit`, {});

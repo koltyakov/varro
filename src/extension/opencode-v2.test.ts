@@ -3299,6 +3299,63 @@ describe('v2 transcript and permission projection', () => {
     ).toBe(true);
   });
 
+  it('restores the parked fork notice without waking the model when redo fails', async () => {
+    const notice = {
+      id: 'msg_fork_notice_ses_one',
+      type: 'synthetic',
+      delivery: 'steer',
+      payload: { text: 'Fork context', description: 'Fork', metadata: { source: 'parent' } },
+    };
+    const wire = vi.fn(async (method: string, path: string) => {
+      if (method === 'GET' && path.endsWith('/inbox')) return { data: [notice] };
+      if (method === 'DELETE' && path.endsWith('/revert')) throw new Error('Restore failed');
+      return undefined;
+    });
+    const adapter = new OpenCodeV2Adapter(wire);
+    await expect(adapter.request('POST', '/session/ses_one/unrevert', {})).rejects.toThrow(
+      'Restore failed'
+    );
+    expect(wire).toHaveBeenCalledWith(
+      'DELETE',
+      `/api/session/ses_one/inbox/${notice.id}`,
+      undefined,
+      expect.anything()
+    );
+    expect(wire).toHaveBeenLastCalledWith(
+      'POST',
+      '/api/session/ses_one/synthetic',
+      { ...notice.payload, id: notice.id, delivery: 'steer', resume: false },
+      expect.anything()
+    );
+  });
+
+  it('lets redo resume a real prompt alongside the fork notice in original order', async () => {
+    const writes: string[] = [];
+    const adapter = new OpenCodeV2Adapter(async (method, path) => {
+      if (method !== 'GET') {
+        writes.push(`${method} ${path}`);
+        return undefined;
+      }
+      if (path.endsWith('/inbox'))
+        return {
+          data: [
+            { type: 'synthetic', id: 'msg_fork_notice_ses_one', payload: { text: 'Fork context' } },
+            { type: 'user', id: 'msg_user', delivery: 'steer' },
+          ],
+        };
+      return {
+        data: {
+          id: 'ses_one',
+          location: { directory: '/repo' },
+          title: 'Fork',
+          time: { created: 1, updated: 2 },
+        },
+      };
+    });
+    await adapter.request('POST', '/session/ses_one/unrevert', {});
+    expect(writes).toEqual(['DELETE /api/session/ses_one/revert']);
+  });
+
   it('commits a staged rewind and returns the refreshed session', async () => {
     const calls: string[] = [];
     const adapter = new OpenCodeV2Adapter(async (method, path) => {

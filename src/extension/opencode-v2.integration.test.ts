@@ -2794,6 +2794,56 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
     }
   });
 
+  it('keeps a fork notice pending through redo until the next real prompt', async (context) => {
+    const health = await transport.readHealthInfo();
+    if (transport.version !== 2 || compareVersions(health.version ?? '0', '2.4.1') < 0)
+      return context.skip();
+    const source = asRecord(await transport.request('POST', '/session', { title: 'Fork redo' }));
+    if (!isString(source?.id)) throw new Error('Missing source ID');
+    const prompt = (id: string, text: string) =>
+      transport.request('POST', `/session/${id}/message`, {
+        model: { providerID: 'fixture', modelID: 'fixture' },
+        parts: [{ type: 'text', text }],
+      });
+    let forkID: string | undefined;
+    try {
+      await prompt(source.id, 'Before fork');
+      const fork = asRecord(await transport.request('POST', `/session/${source.id}/fork`, {}));
+      if (!isString(fork?.id)) throw new Error('Missing fork ID');
+      forkID = fork.id;
+      const route = `/session/${forkID}`;
+      const inbox = async () =>
+        asRecord(await transport.request('GET', `/api${route}/inbox`))?.data;
+      const messages = async () =>
+        (await transport.request('GET', `${route}/message`)) as Array<{ info: UnknownRecord }>;
+      const history = await messages();
+      const user = history.find((message) => message.info.role === 'user')!;
+      const notice = { type: 'synthetic', id: `msg_fork_notice_${forkID}` };
+      expect(await inbox()).toMatchObject([notice]);
+      const before = providerPrompts.length;
+      await transport.request('POST', `${route}/revert`, { messageID: user.info.id });
+      const restored = asRecord(await transport.request('POST', `${route}/unrevert`, {}));
+      expect(restored?.revert).toBeUndefined();
+      await transport.request('POST', `/api/experimental${route}/wait`, {});
+
+      expect(providerPrompts).toHaveLength(before);
+      expect((await messages()).map(({ info }) => info.id)).toEqual(
+        history.map(({ info }) => info.id)
+      );
+      expect(await inbox()).toMatchObject([notice]);
+
+      await prompt(forkID, 'After redo');
+      expect(providerPrompts).toHaveLength(before + 1);
+      const input = JSON.stringify(providerPrompts.at(-1));
+      expect(input).toContain('<fork-notice>');
+      expect(input).toContain('After redo');
+      expect(await inbox()).toEqual([]);
+    } finally {
+      if (forkID) await transport.request('DELETE', `/session/${forkID}`);
+      await transport.request('DELETE', `/session/${source.id}`);
+    }
+  }, 30000);
+
   it('forks, stages and clears a revert, then deletes test sessions', async () => {
     const messages = (await transport.request('GET', `/session/${sessionID}/message`)) as Array<{
       info: UnknownRecord;
