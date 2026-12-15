@@ -359,6 +359,7 @@ export function VirtualizedContent(
         observeMeasuredRow={props.observeMeasuredRow}
         questionRequestForTool={props.questionRequestForTool}
         permissionMatchForTool={props.permissionMatchForTool}
+        awaitingRejection={props.awaitingRejection}
         onWorkedSummaryHoverChange={props.onWorkedSummaryHoverChange}
         onUserMessageHoverChange={props.onUserMessageHoverChange}
       />

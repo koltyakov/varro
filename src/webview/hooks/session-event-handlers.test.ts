@@ -782,7 +782,7 @@ describe('registerSessionEventHandlers', () => {
         callID: 'call-1',
       })
     );
-    expect(removePermission).toHaveBeenCalledWith('perm-v2');
+    expect(removePermission).toHaveBeenCalledWith('perm-v2', { rejected: false });
   });
 
   it('handles v2 question ask and completion events', () => {

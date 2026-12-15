@@ -275,7 +275,10 @@ export function setPermissionAutoApprovePresentation(
   );
 }
 
-export function removePermission(permissionId: string, options?: { removeGroup?: boolean }) {
+export function removePermission(
+  permissionId: string,
+  options?: { removeGroup?: boolean; rejected?: boolean }
+) {
   const matchedPermission = state.permissions.find(
     (item) =>
       item.id === permissionId ||
@@ -288,7 +291,7 @@ export function removePermission(permissionId: string, options?: { removeGroup?:
       ? getPermissionGroupMembers(matchedPermission).map((member) => member.id)
       : [permissionId]
   );
-  if (matchedPermission) prepareForPermissionRemoval(permissionId, removeGroup);
+  if (matchedPermission) prepareForPermissionRemoval(permissionId, removeGroup, options?.rejected);
   setState(
     storePath('permissions', (perms) => {
       const idx = perms.findIndex(

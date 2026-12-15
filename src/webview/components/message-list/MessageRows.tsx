@@ -119,6 +119,7 @@ export type MessageRowSharedProps = {
   observeMeasuredRow?: (element: HTMLDivElement, messageId: string, active: boolean) => void;
   questionRequestForTool: (part: ToolPart) => QuestionRequest | null;
   permissionMatchForTool: (part: ToolPart) => ToolCallPermissionMatch | null;
+  awaitingRejection?: (part: ToolPart) => boolean;
   onWorkedSummaryHoverChange?: (promptMessageId: string, hovering: boolean) => void;
   onUserMessageHoverChange?: (messageId: string, hovering: boolean) => void;
 };
@@ -350,6 +351,7 @@ export function MessageRow(
             claimAssistantItemReveal={props.claimAssistantItemReveal}
             questionRequestForTool={props.questionRequestForTool}
             permissionMatchForTool={props.permissionMatchForTool}
+            awaitingRejection={props.awaitingRejection}
             compactActivityGroups={assistantActivityGroups()}
             retainedActivityPartKeys={props.retainedActivityPartKeys}
             exitingActivityPartKeys={props.exitingActivityPartKeys}

@@ -61,23 +61,23 @@ describe('permission removal layout intent', () => {
   it('prepares every grouped removal while an always response is in flight', () => {
     const handler = vi.fn();
     cleanupHandler = registerPermissionRemovalHandler(handler);
-    cleanupIntent = registerPermissionRemovalIntent(['permission-1', 'permission-2'], true);
+    cleanupIntent = registerPermissionRemovalIntent(['permission-1', 'permission-2'], 'always');
 
     prepareForPermissionRemoval('permission-2', false);
 
-    expect(handler).toHaveBeenCalledWith('permission-2', true);
+    expect(handler).toHaveBeenCalledWith('permission-2', true, false);
     expect(shouldRemovePermissionGroup('permission-2', false)).toBe(true);
   });
 
   it('stops broadening removal after the response finishes', () => {
     const handler = vi.fn();
     cleanupHandler = registerPermissionRemovalHandler(handler);
-    cleanupIntent = registerPermissionRemovalIntent(['permission-1'], true);
+    cleanupIntent = registerPermissionRemovalIntent(['permission-1'], 'always');
     cleanupIntent();
     cleanupIntent = undefined;
 
     prepareForPermissionRemoval('permission-1', false);
 
-    expect(handler).toHaveBeenCalledWith('permission-1', false);
+    expect(handler).toHaveBeenCalledWith('permission-1', false, false);
   });
 });

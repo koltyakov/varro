@@ -85,7 +85,7 @@ import { isSessionResumeMessage, readSessionPauses } from '../../shared/session-
 import { normalizeSessionTitle } from '../../shared/session-title';
 import { collectSteeringMessages } from '../lib/message-steering';
 import type { SteeringMessages } from '../lib/message-steering';
-import type { AssistantMessage, MessageEntry, Part } from '../types';
+import type { AssistantMessage, MessageEntry, Part, ToolPart } from '../types';
 import {
   hasUserMessageContent,
   parseUserMessageContent,
@@ -4112,6 +4112,46 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     return key ? (permissionRequestsByToolCall().get(key) ?? null) : null;
   }
 
+  // Acknowledgement removes the prompt, but the tool can still be projected as running.
+  // Keep just that call inline until its terminal update, even if its part object is replaced.
+  const [rejectedCalls, setRejectedCalls] = createSignal<
+    Pick<ToolPart, 'sessionID' | 'messageID' | 'callID'>[]
+  >([]);
+  function awaitingRejection(part: ToolPart) {
+    return (
+      isAssistantActivityPartRunning(part) &&
+      rejectedCalls().some(
+        (call) =>
+          call.sessionID === part.sessionID &&
+          call.messageID === part.messageID &&
+          call.callID === part.callID
+      )
+    );
+  }
+  createEffect(
+    () => {
+      const calls = rejectedCalls();
+      if (!calls.length) return null;
+      const pending = calls.filter((call) => {
+        const index = messageIndexById().get(call.messageID);
+        const entry = index === undefined ? undefined : messages()[index];
+        return (
+          entry?.info.sessionID === call.sessionID &&
+          entry.parts.some(
+            (part) =>
+              part.type === 'tool' &&
+              part.callID === call.callID &&
+              isAssistantActivityPartRunning(part)
+          )
+        );
+      });
+      return pending.length === calls.length ? null : pending;
+    },
+    (pending) => {
+      if (pending) setRejectedCalls(pending);
+    }
+  );
+
   const getCompactActivityLayoutSegment = (
     entries: readonly MessageEntry[],
     visibleActive: Accessor<ReadonlySet<string>>,
@@ -4137,6 +4177,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         if (permission) {
           return `permission:${permission.permission.id}:${permission.isActive ? 'active' : 'queued'}`;
         }
+        if (awaitingRejection(part)) return 'rejecting';
       }
       if (active.has(key)) return 'active';
       if (retainedKeys.has(key)) return 'retained';
@@ -9535,7 +9576,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     setAppendBottomReserve((reserve) => reserve + collapseHeight);
   }
 
-  function prepareForPermissionRemoval(permissionId: string, removeGroup: boolean) {
+  function prepareForPermissionRemoval(
+    permissionId: string,
+    removeGroup: boolean,
+    rejected: boolean
+  ) {
     if (!containerRef) return;
     const permission = state.permissions.find((candidate) =>
       getPermissionGroupMembers(candidate).some((member) => member.id === permissionId)
@@ -9571,6 +9616,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           candidate.type === 'tool' && candidate.callID === member.callID
       );
       if (!part) continue;
+      if (rejected) {
+        if (isAssistantActivityPartRunning(part)) {
+          const { sessionID, messageID, callID } = part;
+          setRejectedCalls((calls) => [...calls, { sessionID, messageID, callID }]);
+        }
+        // Only the prompt disappears. The card retains its height and never takes a tray slot.
+        continue;
+      }
       removedParts.push(part);
       const element = containerRef.querySelector<HTMLElement>(
         `[data-msg-id="${CSS.escape(part.messageID)}"] [data-assistant-render-key="${CSS.escape(`part:${part.id}`)}"]`
@@ -11407,6 +11460,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       const checkRequests = !state.messagesLoading && (questions.size > 0 || permissions.size > 0);
       return (part: AssistantActivityPart) => {
         if (!shouldShowAssistantPartInline(part)) return false;
+        if (part.type === 'tool' && awaitingRejection(part)) return false;
         if (checkRequests && part.type === 'tool') {
           const key = getToolCallLookupKey(rootId, part.messageID, part.callID);
           if (key && (questions.has(key) || permissions.has(key))) return false;
@@ -13502,6 +13556,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
               observeMeasuredRow={observeMeasuredRow}
               questionRequestForTool={getQuestionRequestForTool}
               permissionMatchForTool={getPermissionMatchForTool}
+              awaitingRejection={awaitingRejection}
               onWorkedSummaryHoverChange={handleWorkedSummaryHoverChange}
               onUserMessageHoverChange={handleWorkedSummaryHoverChange}
             />

@@ -139,7 +139,8 @@ function createAdapterFixture() {
         const lastUser = messages.findLastIndex((message) => message?.role === 'user');
         const userContent = JSON.stringify(messages[lastUser]?.content ?? '');
         const tools = Array.isArray(payload.tools) ? payload.tools.map(asRecord) : [];
-        const shell = userContent.includes('RUN_BACKGROUND_FIXTURE');
+        const marker = userContent.includes('RUN_PERMISSION_MARKER');
+        const shell = marker || userContent.includes('RUN_BACKGROUND_FIXTURE');
         const toolName = shell ? 'shell' : 'read';
         const fixtureTool = tools
           .map((tool) => asRecord(tool?.function))
@@ -150,9 +151,11 @@ function createAdapterFixture() {
           !messages.slice(lastUser + 1).some((message) => message?.role === 'tool')
         ) {
           const fields = asRecord(asRecord(fixtureTool.parameters)?.properties) ?? {};
-          const args = shell
-            ? { command: 'node -e "setTimeout(() => {}, 30000)"', background: true }
-            : { [fields.filePath ? 'filePath' : 'path']: join(root, 'workspace/probe.txt') };
+          const args = marker
+            ? { command: 'echo executed > permission-marker.txt' }
+            : shell
+              ? { command: 'node -e "setTimeout(() => {}, 30000)"', background: true }
+              : { [fields.filePath ? 'filePath' : 'path']: join(root, 'workspace/probe.txt') };
           response.write(
             `data: ${JSON.stringify({ id: 'chatcmpl-tool', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_fixture_${toolName}`, type: 'function', function: { name: toolName, arguments: JSON.stringify(args) } }] }, finish_reason: null }] })}\n\n`
           );
@@ -3028,6 +3031,53 @@ describe.skipIf(!binary)('released OpenCode adapter contract with isolated turn 
       { timeout: 30000, interval: 100 }
     );
   }, 45000);
+
+  for (const reply of ['reject', 'once']) {
+    it(`executes the permission marker only when approved: ${reply}`, async (context) => {
+      if (adapter.transport.version !== 2) return context.skip();
+      const id = await turn.createSession('Permission marker fixture');
+      const marker = join(adapter.root, 'workspace/permission-marker.txt');
+      await turn.request('PATCH', `/session/${id}`, {
+        permission: [{ permission: 'bash', pattern: '*', action: 'ask' }],
+      });
+      await turn.request('POST', `/session/${id}/prompt_async`, {
+        model: { providerID: 'fixture', modelID: 'fixture' },
+        parts: [{ type: 'text', text: 'RUN_PERMISSION_MARKER' }],
+      });
+      const request = await vi.waitFor(
+        async () => {
+          const pending = (await turn.request('GET', '/permission')) as UnknownRecord[];
+          const permission = pending.find((item) => item.sessionID === id);
+          expect(permission?.permission).toBe('bash');
+          return permission!;
+        },
+        { timeout: 10000 }
+      );
+      await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+      await turn.request('POST', `/permission/${request.id}/reply`, { reply });
+      await vi.waitFor(
+        async () => {
+          const messages = (await turn.request('GET', `/session/${id}/message`)) as MessageEntry[];
+          const tools = messages
+            .flatMap((message) => message.parts)
+            .filter((part) => part.type === 'tool');
+          expect(tools).toHaveLength(1);
+          expect(tools[0]?.state).toMatchObject(
+            reply === 'reject'
+              ? { status: 'error', error: 'The user declined this tool call' }
+              : { status: 'completed' }
+          );
+          const status = asRecord(await turn.request('GET', '/session/status'))?.[id];
+          expect(status === undefined || asRecord(status)?.type === 'idle').toBe(true);
+        },
+        { timeout: 15000 }
+      );
+      // A terminal error alone would not catch a command that ran before rejection.
+      if (reply === 'reject')
+        await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+      else expect((await readFile(marker, 'utf8')).trim()).toBe('executed');
+    }, 35000);
+  }
 
   it('reports Stop process to the model as a cancellation instead of a shell failure', async (context) => {
     const health = await adapter.transport.readHealthInfo();

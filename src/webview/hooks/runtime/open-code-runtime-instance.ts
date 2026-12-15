@@ -3818,7 +3818,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     const decisionTurnMessageId = getPermissionDecisionTurnMessageId(sessionId);
     const releaseRemovalIntent = registerPermissionRemovalIntent(
       groupMembers.length > 0 ? groupMembers.map((member) => member.id) : [permissionId],
-      response === 'always'
+      response
     );
     try {
       for (const member of groupMembers) {

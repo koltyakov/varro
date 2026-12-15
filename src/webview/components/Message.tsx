@@ -155,6 +155,7 @@ export function Message(props: {
   claimAssistantItemReveal?: (messageId: string, renderKey: string) => boolean;
   questionRequestForTool?: (part: ToolPart) => QuestionRequest | null;
   permissionMatchForTool?: (part: ToolPart) => ToolCallPermissionMatch | null;
+  awaitingRejection?: (part: ToolPart) => boolean;
   compactActivityGroups?: readonly AssistantActivityGroupInfo[] | null;
   retainedActivityPartKeys?: ReadonlySet<string>;
   exitingActivityPartKeys?: ReadonlySet<string>;
@@ -489,7 +490,9 @@ export function Message(props: {
             groupActiveEdits: groupActiveEdits(),
           })) ||
         (part.type === 'tool' &&
-          (props.questionRequestForTool?.(part) || props.permissionMatchForTool?.(part)))
+          (props.questionRequestForTool?.(part) ||
+            props.permissionMatchForTool?.(part) ||
+            props.awaitingRejection?.(part)))
       ) {
         return true;
       }
@@ -822,6 +825,7 @@ export function Message(props: {
                   claimItemReveal={props.claimAssistantItemReveal}
                   questionRequestForTool={props.questionRequestForTool}
                   permissionMatchForTool={props.permissionMatchForTool}
+                  awaitingRejection={props.awaitingRejection}
                   compactActivityGroups={props.compactActivityGroups}
                   retainedActivityPartKeys={props.retainedActivityPartKeys}
                   exitingActivityPartKeys={props.exitingActivityPartKeys}

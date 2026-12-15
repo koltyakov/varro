@@ -1,5 +1,9 @@
 type QueuedMessageRemovalHandler = (queuedMessageId: string) => void;
-type PermissionRemovalHandler = (permissionId: string, removeGroup: boolean) => void;
+type PermissionRemovalHandler = (
+  permissionId: string,
+  removeGroup: boolean,
+  rejected: boolean
+) => void;
 
 let queuedMessageRemovalHandler: QueuedMessageRemovalHandler | null = null;
 let permissionRemovalHandler: PermissionRemovalHandler | null = null;
@@ -11,7 +15,8 @@ let inlineDiffLoadHandler:
   | ((sessionId: string, messageId: string) => (() => void) | undefined)
   | null = null;
 let inlineDiffMountHandler: ((element: HTMLElement, messageId: string) => void) | undefined;
-const permissionRemovalIntents = new Map<string, { removeGroup: boolean; token: object }>();
+type PermissionReply = 'once' | 'always' | 'reject';
+const permissionRemovalIntents = new Map<string, { reply: PermissionReply; token: object }>();
 
 export function registerTodoCollapseHandler(handler: (element: HTMLElement) => void) {
   todoCollapseHandler = handler;
@@ -99,21 +104,30 @@ export function registerPermissionRemovalHandler(handler: PermissionRemovalHandl
   };
 }
 
-export function prepareForPermissionRemoval(permissionId: string, removeGroup: boolean) {
-  permissionRemovalHandler?.(permissionId, shouldRemovePermissionGroup(permissionId, removeGroup));
+export function prepareForPermissionRemoval(
+  permissionId: string,
+  removeGroup: boolean,
+  rejected?: boolean
+) {
+  // A reply event can win the race with the HTTP acknowledgement, or omit the decision.
+  permissionRemovalHandler?.(
+    permissionId,
+    shouldRemovePermissionGroup(permissionId, removeGroup),
+    rejected ?? permissionRemovalIntents.get(permissionId)?.reply === 'reject'
+  );
 }
 
 export function shouldRemovePermissionGroup(permissionId: string, removeGroup: boolean) {
-  return removeGroup || permissionRemovalIntents.get(permissionId)?.removeGroup === true;
+  return removeGroup || permissionRemovalIntents.get(permissionId)?.reply === 'always';
 }
 
 export function registerPermissionRemovalIntent(
   permissionIds: readonly string[],
-  removeGroup: boolean
+  reply: PermissionReply
 ) {
   const token = {};
   for (const permissionId of permissionIds) {
-    permissionRemovalIntents.set(permissionId, { removeGroup, token });
+    permissionRemovalIntents.set(permissionId, { reply, token });
   }
   return () => {
     for (const permissionId of permissionIds) {
