@@ -231,8 +231,12 @@ import {
   hasVisibleProjectedText,
 } from './message-list/row-layout';
 import {
+  deriveHistoryActivity,
+  deriveHistoryBoundaries,
   getFrozenSegmentBoundary,
   getHistorySegmentEnd,
+  type HistoryActivity,
+  type HistoryBoundaries,
   mergeSegmentMaps,
   sameFrozenSegmentBoundary,
   type FrozenSegmentBoundary,
@@ -11414,20 +11418,64 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         });
       };
     });
-    return (part: AssistantActivityPart) => predicate()(part);
+    return predicate;
   };
-  const canCompactActivityPart = createCanCompactActivityPart(
+  const tailCompaction = createCanCompactActivityPart(
     inlineEditMessageIds,
     inlineThinkingMessageIds
   );
-  const historySegmentActivity = mapHistorySegments((segment, index) => ({
-    ...historySegmentPresentation[index]!,
-    activeMessageIds: segment.restrictMessages(activeActivityMessageIds),
-    canCompact: createCanCompactActivityPart(
+  const canCompactActivityPart = (part: AssistantActivityPart) => tailCompaction()(part);
+  const historySegmentActivity = mapHistorySegments((segment, index) => {
+    const compaction = createCanCompactActivityPart(
       segment.restrictMessages(inlineEditMessageIds),
       segment.restrictMessages(inlineThinkingMessageIds)
-    ),
-  }));
+    );
+    const activity = {
+      ...historySegmentPresentation[index]!,
+      activeMessageIds: segment.restrictMessages(activeActivityMessageIds),
+      canCompact: (part: AssistantActivityPart) => compaction()(part),
+    };
+    // Compaction can leave completed steps of the active turn in history. Only a running
+    // part in that turn needs the presentation queue's per-part membership lookup.
+    const hasRunningActivity = createMemo(() => {
+      const active = activity.activeMessageIds();
+      return (
+        active.size > 0 &&
+        segment
+          .entries()
+          .some(
+            (entry) =>
+              active.has(entry.info.id) &&
+              entry.parts.some(
+                (part) => isAssistantActivityPart(part) && isAssistantActivityPartRunning(part)
+              )
+          )
+      );
+    });
+    // Only settled history can skip per-part reads. Keep their reactive inputs subscribed
+    // even when the new prefix has no tools, reasoning, or expanded groups.
+    const settledPresentation = createMemo(() => {
+      trackMessageBlockExpansionState();
+      showThinking();
+      compaction();
+      activity.activeMessageIds();
+      const streaming = activity.streaming();
+      if (
+        hasRunningActivity() ||
+        activity.hiddenParts().size ||
+        activity.visibleActive().size ||
+        activity.retained().size ||
+        activity.exiting().size ||
+        streaming.partId !== null ||
+        streaming.hiddenPartKeys?.size ||
+        permissionRequestsByToolCall().size ||
+        questionRequestsByToolCall().size
+      )
+        return null;
+      return Symbol();
+    });
+    return { ...activity, settledPresentation };
+  });
   const historyMessageRenderGeometrySignatures = mergeHistorySegmentMaps(
     mapHistorySegments((segment, index) => {
       return createMemo(() => {
@@ -11823,32 +11871,57 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       { pinPreviousOwner: ownerIsTransitioning, claimedKeys }
     );
   };
+  const getRenderEmptySegment = (
+    activityMessages: readonly MessageEntry[],
+    groups: ReadonlyMap<string, readonly AssistantActivityGroupInfo[]>,
+    segment: ActivitySegmentState
+  ) =>
+    getRenderEmptyMessageIds(
+      activityMessages,
+      groups,
+      (key) => getMessageBlockExpanded(key) ?? false,
+      {
+        delayed: segment.hiddenParts(),
+        visibleActive: segment.visibleActive(),
+        retained: segment.retained(),
+        exiting: segment.exiting(),
+      },
+      segment.streaming()
+    );
   // Each segment treats keys claimed by earlier groups as taken, as one full pass would.
-  const historyAssistantActivityGroupSegments: Accessor<
-    Map<string, AssistantActivityGroupInfo[]>
-  >[] = [];
+  const historyActivity: Accessor<HistoryActivity>[] = [];
   let historyActivityGroupKeys: Accessor<ReadonlySet<string>> = () => new Set<string>();
   for (const index of historySegments.keys()) {
     const claimedKeys = historyActivityGroupKeys;
-    const groups = createMemo(() =>
-      getAssistantActivityGroupSegment(
+    const segment = historySegmentActivity[index]!;
+    const activity = createMemo<HistoryActivity>((previous) => {
+      trackMessageBlockExpansionState();
+      const claimed = claimedKeys();
+      return deriveHistoryActivity(
+        previous,
+        historySegments[index]!.entries(),
         historyCompactActivityMessages[index]!(),
-        historySegmentActivity[index]!,
-        claimedKeys()
-      )
-    );
-    historyAssistantActivityGroupSegments.push(groups);
+        segment.settledPresentation(),
+        claimed,
+        previousAssistantActivityGroupMap,
+        (entries) => getAssistantActivityGroupSegment(entries, segment, claimed),
+        (entries, groups) => getRenderEmptySegment(entries, groups, segment)
+      );
+    });
+    historyActivity.push(activity);
     historyActivityGroupKeys = createMemo<ReadonlySet<string>>(
       () =>
         new Set([
           ...claimedKeys(),
-          ...[...groups().values()].flatMap((segmentGroups) => segmentGroups.map(({ key }) => key)),
+          ...[...activity().groups.values()].flatMap((segmentGroups) =>
+            segmentGroups.map(({ key }) => key)
+          ),
         ]),
       { equals: sameKeys }
     );
   }
   const historyAssistantActivityGroupMap = mergeHistorySegmentMaps(
-    historyAssistantActivityGroupSegments
+    historyActivity.map((activity) => () => activity().groups)
   );
   const tailAssistantActivityGroupMap = createMemo(() =>
     getAssistantActivityGroupSegment(
@@ -11926,7 +11999,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     mapHistorySegments((_segment, index) =>
       createMemo(() =>
         getCompactActivityDisclosureLayoutSegment(
-          historyAssistantActivityGroupSegments[index]!(),
+          historyActivity[index]!().groups,
           historySegmentActivity[index]!
         )
       )
@@ -12116,35 +12189,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   const assistantDialogSummaryMap = createMemo(() =>
     mergeSegmentMaps(historyDialogSummaries(), tailAssistantDialogSummaryMap())
   );
-  const getRenderEmptySegment = (
-    activityMessages: readonly MessageEntry[],
-    groups: ReadonlyMap<string, readonly AssistantActivityGroupInfo[]>,
-    segment: ActivitySegmentState
-  ) =>
-    getRenderEmptyMessageIds(
-      activityMessages,
-      groups,
-      (key) => getMessageBlockExpanded(key) ?? false,
-      {
-        delayed: segment.hiddenParts(),
-        visibleActive: segment.visibleActive(),
-        retained: segment.retained(),
-        exiting: segment.exiting(),
-      },
-      segment.streaming()
-    );
-  const historyRenderEmptyMessageIdSegments = mapHistorySegments((_segment, index) =>
-    createMemo(() => {
-      trackMessageBlockExpansionState();
-      return getRenderEmptySegment(
-        historyCompactActivityMessages[index]!(),
-        historyAssistantActivityGroupSegments[index]!(),
-        historySegmentActivity[index]!
-      );
-    })
-  );
   const historyRenderEmptyMessageIds = () =>
-    historyRenderEmptyMessageIdSegments.flatMap((ids) => [...ids()]);
+    historyActivity.flatMap((activity) => [...activity().empty]);
   // Rows whose message content paints nothing, before row-local chrome is considered.
   const contentEmptyMessageIds = createMemo(
     () => {
@@ -12412,21 +12458,27 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const renderEmpty = segment.restrictMessages(knownZeroHeightMessageIds);
     const modelChanges = segment.restrictMessages(() => modelChangeMap().keys());
     const dialogSummaries = segment.restrictMessages(() => rowAssistantDialogSummaryMap().keys());
-    return {
-      renderEmpty,
-      boundaries: createMemo(() =>
-        getMessageBlockBoundarySegment(
-          historyCompactActivityMessages[index]!(),
-          historyAssistantActivityGroupSegments[index]!(),
-          historySegmentActivity[index]!,
-          {
-            renderEmpty: renderEmpty(),
-            modelChanges: modelChanges(),
-            dialogSummaries: dialogSummaries(),
-          }
-        )
-      ),
-    };
+    const layout = createMemo<HistoryBoundaries>((previous) => {
+      const activity = historyActivity[index]!();
+      return deriveHistoryBoundaries(
+        previous,
+        activity,
+        historyCompactActivityMessages[index]!(),
+        {
+          renderEmpty: renderEmpty(),
+          modelChanges: modelChanges(),
+          dialogSummaries: dialogSummaries(),
+        },
+        (entries, rows) =>
+          getMessageBlockBoundarySegment(
+            entries,
+            activity.groups,
+            historySegmentActivity[index]!,
+            rows
+          )
+      );
+    });
+    return { renderEmpty, boundaries: () => layout().boundaries };
   });
   const historyMessageBlockBoundaryMap = mergeHistorySegmentMaps(
     historyMessageBlockBoundarySegments.map(({ boundaries }) => boundaries)

@@ -179,15 +179,12 @@ any saving described here.
   cap must accommodate a 200-message history page: the old 100-entry cap evicted a large rendered
   response during native scrolling even with most of the byte budget free, adding a parse/sanitize
   pass to its remount. Keep the history-page reuse and shared-byte-budget regressions together.
-- History-cache size accounting runs synchronously on every message sync, including each older-page
-  prepend, and walks the whole retained session. Size the rows actually cached, not the incoming
-  response: reconciliation can materialize queued streaming text and keep optimistic rows or extra
-  parts. Read each store record through its plain `snapshot()` rather than proxy traps, deduplicate
-  input proxies before snapshotting, and avoid per-field pair arrays. On the retained cold-prepend
-  capture this cut the in-task estimate from 4.4/4.1 ms to 1.3/1.6 ms with identical byte totals,
-  while later streaming syncs cost about 0.2 ms more each; evidence is under
-  `artifacts/ai-fuzzy/cold-cache-20261121/`. Keep the walk current: streamed text grows retained
-  records in place, so earlier recorded bytes plus the new page can undercount.
+- History-cache sizing runs synchronously after reconciliation, which can materialize queued
+  streaming text and keep optimistic rows or extra parts. Check each retained store row against its
+  current `snapshot()` inside the transaction. Proxy identity alone misses nested writes. An
+  unchanged ordered suffix can reuse its byte count and weak set of visited objects. Walk only the
+  new prefix, newest first, and charge the current array keys separately. Shared objects count once
+  per cache entry. Changed snapshots, plain data and cursor-bearing pages require a fresh count.
 - Streaming completion can cache its sanitized stable/tail HTML when the append validator proves
   the boundary independent. Never assemble a full-result cache entry across contextual HTML,
   reference definitions, or an unfinished code fence. Core/overscan changes only need a Markdown

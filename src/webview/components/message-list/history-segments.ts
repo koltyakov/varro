@@ -1,7 +1,8 @@
 import { createMemo, type Accessor } from 'solid-js';
+import type { AssistantActivityGroupInfo } from '../../lib/assistant-activity';
 import type { MessageEntry } from '../../types';
 import { projectAutomaticActionMessage } from '../message/UserMessageContent';
-import type { StreamingLayoutProjection } from './row-layout';
+import type { MessageBlockBoundary, StreamingLayoutProjection } from './row-layout';
 
 // Activity grouping, row boundaries, and empty-row classification never cross a user message.
 // Splitting at the last one lets settled history be derived once while the trailing turn streams.
@@ -18,6 +19,124 @@ export function getHistorySegmentEnd(messages: readonly MessageEntry[]) {
     if (startsSegment(messages[index]!)) return index;
   }
   return 0;
+}
+
+type ActivityGroups = Map<string, AssistantActivityGroupInfo[]>;
+
+export type HistoryActivity = {
+  snapshots: readonly MessageEntry[];
+  presentation: symbol | null;
+  groups: ActivityGroups;
+  empty: Set<string>;
+  // Identify the exact derivation extended by this pass without retaining a chain of old maps.
+  version: symbol;
+  reused?: { version: symbol; end: number };
+};
+
+// Compare immutable scan views, not the store proxies or the newly projected assistant wrappers.
+// A prepend can extend an incomplete turn, including synthetic actions. Only a projected user
+// resets both grouping and the preceding file-edit signature.
+export function deriveHistoryActivity(
+  previous: HistoryActivity | undefined,
+  snapshots: readonly MessageEntry[],
+  projected: readonly MessageEntry[],
+  presentation: symbol | null,
+  claimed: ReadonlySet<string>,
+  published: ReadonlyMap<string, readonly AssistantActivityGroupInfo[]>,
+  group: (entries: readonly MessageEntry[]) => ActivityGroups,
+  classify: (entries: readonly MessageEntry[], groups: ActivityGroups) => Set<string>
+): HistoryActivity {
+  const version = Symbol();
+  const full = () => {
+    const groups = group(projected);
+    return { snapshots, presentation, groups, empty: classify(projected, groups), version };
+  };
+  if (!previous || !presentation || presentation !== previous.presentation) return full();
+  const added = snapshots.length - previous.snapshots.length;
+  // An unchanged recent segment may still be notified by the new frozen segment's key claims.
+  if (added < 0 || (added === 0 && snapshots !== previous.snapshots)) return full();
+  let end = projected.length;
+  for (let i = added; i < snapshots.length; i++) {
+    if (snapshots[i] !== previous.snapshots[i - added]) return full();
+    if (end === projected.length && projected[i]!.info.role === 'user') end = i;
+  }
+  if (end === projected.length) return full();
+
+  const prefix = projected.slice(0, end);
+  const groups = group(prefix);
+  const taken = new Set(claimed);
+  for (const list of groups.values()) for (const item of list) taken.add(item.key);
+  const empty = classify(prefix, groups);
+  for (let i = end; i < projected.length; i++) {
+    const id = projected[i]!.info.id;
+    const list = previous.groups.get(id);
+    if (published.get(id) !== list) return full();
+    if (list) {
+      for (const item of list) {
+        if (item.ownerMessageId !== id) continue;
+        // A pinned owner must be reconsidered, and earlier groups get first choice of keys.
+        const first = item.parts[0]!;
+        if (first.messageID !== id || first.id !== item.ownerPartId || taken.has(item.key)) {
+          return full();
+        }
+        taken.add(item.key);
+      }
+      groups.set(id, list);
+    }
+    if (previous.empty.has(id)) empty.add(id);
+  }
+  return {
+    snapshots,
+    presentation,
+    groups,
+    empty,
+    version,
+    reused: { version: previous.version, end },
+  };
+}
+
+type BoundaryRows = {
+  renderEmpty: ReadonlySet<string>;
+  modelChanges: ReadonlySet<string>;
+  dialogSummaries: ReadonlySet<string>;
+};
+
+export type HistoryBoundaries = {
+  version: symbol;
+  rows: BoundaryRows;
+  boundaries: Map<string, MessageBlockBoundary>;
+};
+
+export function deriveHistoryBoundaries(
+  previous: HistoryBoundaries | undefined,
+  activity: HistoryActivity,
+  projected: readonly MessageEntry[],
+  rows: BoundaryRows,
+  derive: (
+    entries: readonly MessageEntry[],
+    rows: BoundaryRows
+  ) => Map<string, MessageBlockBoundary>
+): HistoryBoundaries {
+  const { version, reused } = activity;
+  if (previous && reused?.version === previous.version) {
+    const before = previous.rows;
+    const boundaries = derive(projected.slice(0, reused.end), rows);
+    for (let i = reused.end; i < projected.length; i++) {
+      const id = projected[i]!.info.id;
+      const boundary = previous.boundaries.get(id);
+      if (
+        !boundary ||
+        before.renderEmpty.has(id) !== rows.renderEmpty.has(id) ||
+        before.modelChanges.has(id) !== rows.modelChanges.has(id) ||
+        before.dialogSummaries.has(id) !== rows.dialogSummaries.has(id)
+      ) {
+        return { version, rows, boundaries: derive(projected, rows) };
+      }
+      boundaries.set(id, boundary);
+    }
+    return { version, rows, boundaries };
+  }
+  return { version, rows, boundaries: derive(projected, rows) };
 }
 
 export type FrozenSegmentBoundary = { entry: MessageEntry | null; index: number };

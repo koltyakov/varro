@@ -43,6 +43,65 @@ function textEntry(text: string): MessageEntry {
 }
 
 describe('HistoryCacheBudget', () => {
+  it('extends the charge across prepends without enumerating unchanged row fields again', () => {
+    let reads = 0;
+    const retained = textEntry('retained');
+    Object.defineProperty(retained.parts[0], 'text', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        reads++;
+        return 'retained';
+      },
+    });
+    const [store] = createStore({ messages: [textEntry('oldest'), textEntry('older'), retained] });
+    const budget = new HistoryCacheBudget();
+    const evict = vi.fn();
+    budget.retain('session', store.messages.slice(2), evict);
+    const initialReads = reads;
+    expect(initialReads).toBeGreaterThan(0);
+    budget.retain('session', store.messages.slice(1), evict);
+    budget.retain('session', [...store.messages], evict);
+    expect(reads).toBe(initialReads);
+    expect(evict).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 2])(
+    'counts shared parts and changed array index widths at budget + %i bytes',
+    (extra) => {
+      const entries = Array.from({ length: 11 }, () => textEntry(''));
+      entries[0]!.parts = entries[10]!.parts;
+      const shared = entries[10]!.parts[0]!;
+      if (shared.type !== 'text') throw new Error('Expected text fixture');
+      shared.text = 'x'.repeat((MAX_BYTES + extra - referenceBytes(entries)) / 2);
+      const [store] = createStore({ messages: entries });
+      const budget = new HistoryCacheBudget();
+      const evict = vi.fn();
+      budget.retain('session', store.messages.slice(1), evict);
+      expect(evict).not.toHaveBeenCalled();
+      budget.retain('session', [...store.messages], evict);
+      expect(evict).toHaveBeenCalledTimes(extra ? 1 : 0);
+    }
+  );
+
+  it('charges a retained part that grows in the same draft as the prepend', () => {
+    const [store, setStore] = createStore({ messages: [textEntry('small')] });
+    const budget = new HistoryCacheBudget();
+    const evict = vi.fn();
+    budget.retain('session', [...store.messages], evict);
+    setStore((draft) => {
+      const part = draft.messages[0]!.parts[0]!;
+      if (part.type !== 'text') throw new Error('Expected text fixture');
+      part.text += 'x'.repeat(MAX_BYTES / 2);
+      draft.messages.unshift(textEntry('older'));
+      budget.retain('session', [...draft.messages], evict);
+    });
+    flushSolid();
+    expect(evict).toHaveBeenCalledOnce();
+    budget.retain('other', [textEntry('small')], evict);
+    expect(evict).toHaveBeenCalledOnce();
+  });
+
   it('charges a repeated record reference like the plain estimate, including mutated store records', () => {
     const empty = textEntry('');
     // Every charge is even, so the 24 MiB boundary is reachable exactly.

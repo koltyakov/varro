@@ -1211,6 +1211,8 @@ describe('useOpenCode session state flows', () => {
       flushSolid();
       stateModule.setState(storePath('messages', [{ info, parts: [] }, optimistic]));
       flushSolid();
+      // Start from a warm cache that predates the optimistic send.
+      messageWindow.setCachedSessionMessages('session-1', [stateModule.state.messages[0]!]);
 
       await hookModule.recheckSessionStatus('session-1');
       flushSolid();
@@ -1324,6 +1326,7 @@ describe('useOpenCode session state flows', () => {
       flushSolid();
       // The queued delta is flushed and materialized into the retained part inside the prepend's
       // store transaction, so only the stored rows carry its 26 MiB estimate.
+      messageWindow.setCachedSessionMessages('session-1', [...stateModule.state.messages]);
       const delta = 'x'.repeat(13 * 1024 * 1024);
       stateModule.applyMessagePartDelta(currentInfo.id, currentPart.id, delta, 'session-1');
       flushSolid();

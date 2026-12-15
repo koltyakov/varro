@@ -14,7 +14,7 @@ const {
   stickyPreviewSelectionPasses,
   selectedStickyPrompt,
 } = vi.hoisted(() => ({
-  activityGroupingPasses: { value: 0 },
+  activityGroupingPasses: { value: 0, entries: 0 },
   assistantDialogSummaryPasses: { value: 0 },
   messageRowMounts: { current: 0, peak: 0 },
   stickyPreviewMessageReads: { value: 0 },
@@ -49,6 +49,7 @@ vi.mock('../lib/assistant-activity', async (importOriginal) => {
       ...args: Parameters<typeof actual.getAssistantActivityGroupMap>
     ) => {
       activityGroupingPasses.value += 1;
+      activityGroupingPasses.entries += args[0].length;
       return actual.getAssistantActivityGroupMap(...args);
     },
   };
@@ -105,8 +106,10 @@ import {
   resetDefaultAppState,
   setMessagesIncremental,
   setState,
+  state,
   upsertMessageInfo,
 } from '../lib/state';
+import { setMessageBlockExpanded } from '../lib/tool-call-expansion-state';
 import {
   settlePerfEffects as settleMicrotasks,
   createAssistantMessage,
@@ -552,6 +555,57 @@ describe('MessageList virtualization perf guards', { timeout: 60_000 }, () => {
       expect(container?.querySelectorAll('.virtual-pinned-gap')).toHaveLength(3);
     }
   );
+
+  it('skips settled turns on prepend but observes expansion even when the prefix has no activity', async () => {
+    const prompt = (id: string) =>
+      entry(createUserMessage(id), [createTextPart(`${id}-text`, id, id)]);
+    const steps = Array.from({ length: 120 }, (_, i) => {
+      const id = `step-${i}`;
+      const info = createAssistantMessage(id);
+      info.parentID = 'prompt';
+      return entry(info, [
+        {
+          id: `tool-${i}`,
+          sessionID: 'session-1',
+          messageID: id,
+          callID: `call-${i}`,
+          type: 'tool',
+          tool: 'read',
+          state: {
+            status: 'completed',
+            input: {},
+            output: 'ok',
+            title: 'read',
+            metadata: {},
+            time: { start: 1, end: 2 },
+          },
+        },
+      ]);
+    });
+    replaceMessages([prompt('prompt'), ...steps, prompt('tail')]);
+    setState(storePath('activeSessionId', 'session-1'));
+    cleanup = render(() => MessageList(), container!);
+    await settlePerfEffects();
+
+    activityGroupingPasses.entries = 0;
+    setMessagesIncremental([prompt('older'), ...state.messages]);
+    await settlePerfEffects();
+    expect(state.messages[0]?.info.id).toBe('older');
+    expect(activityGroupingPasses.entries).toBeLessThan(10);
+    // The last step also hosts the dialog summary, even when collapsed.
+    const member = '[data-msg-id="step-118"]';
+    expect(container?.querySelector(member)).toBeNull();
+
+    const key = 'activity-segment\u0000session-1\u0000prompt\u0000tool-0';
+    try {
+      setMessageBlockExpanded(key, true);
+      await settlePerfEffects();
+      expect(activityGroupingPasses.entries).toBeGreaterThanOrEqual(steps.length);
+      expect(container?.querySelector(member)).not.toBeNull();
+    } finally {
+      setMessageBlockExpanded(key, false);
+    }
+  });
 
   it('does not regroup the transcript as visible streaming text grows', async () => {
     const messageId = 'message-1';
