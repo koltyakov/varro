@@ -22,6 +22,10 @@ import type {
 } from '../types';
 import { ChatInput, sendDroppedContent, type QuotaResetSection } from './ChatInput';
 import {
+  reconcileStuckSessionsWithDependencies,
+  type StuckSessionTimers,
+} from '../hooks/session/session-watchdog';
+import {
   state,
   inputText,
   setConnectionInitialized,
@@ -69,7 +73,12 @@ import {
   resetMessageEditState,
   startEditingMessage,
 } from '../lib/message-edit-state';
-import { setCachedSessionMessages, setSessionHistoryPrompts } from '../lib/message-window';
+import {
+  getSessionMessageSnapshotMutationRevision,
+  recordSessionMessageSnapshotMutation,
+  setCachedSessionMessages,
+  setSessionHistoryPrompts,
+} from '../lib/message-window';
 import { hasExpandedDiffOverlay, setExpandedDiffOverlay } from '../lib/diff-overlay-state';
 import {
   providerConnectionRequest,
@@ -6242,6 +6251,106 @@ describe('ChatInput', () => {
       expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('[STRICT_READ_UNTRACKED]'));
     });
   });
+
+  it.each([
+    { host: 'Ubuntu', progress: 1997, poll: 2031, enters: [2128, 2306, 2490] },
+    { host: 'Beelink', progress: 2015, poll: 2039, enters: [2398, 2576, 2760] },
+  ])(
+    'keeps all three follow-ups controllable across the $host watchdog poll',
+    async ({ progress, poll, enters }) => {
+      vi.useFakeTimers();
+      setupModelState();
+      showLoadingSession1();
+      const id = 'session-1';
+      const reply = assistantMessageEntry({ input: 1, output: 0 });
+      const claims: string[] = [];
+      fixture<{ __sendToExtension: (message: WebviewMessage) => void }>(window).__sendToExtension =
+        (message) => {
+          if (message.type === 'queued-messages/claim') claims.push(message.payload.itemId);
+          defaultBridgeSend?.(message);
+        };
+      sessionStore.setSessionStatusEntry(id, { type: 'busy' });
+      renderChatInput();
+      const start = Date.now();
+      const advanceTo = (ms: number) => vi.advanceTimersByTimeAsync(start + ms - Date.now());
+      const timers: StuckSessionTimers = new Map();
+      const tick = () =>
+        reconcileStuckSessionsWithDependencies(
+          {
+            loadSessionStatuses: async () => ({}),
+            getLocalSessionStatuses: () => state.sessionStatus,
+            getActiveSessionId: () => id,
+            isLoading: () => true,
+            isAwaitingInput: () => false,
+            hasPendingAbort: () => false,
+            getMessages: () => state.messages,
+            getProgressRevision: getSessionMessageSnapshotMutationRevision,
+            forceReconcileIdleSession: async () => {
+              sessionStore.setSessionStatusEntry(id, { type: 'idle' });
+              setIsLoadingAndFlush(false);
+            },
+            logError: vi.fn(),
+          },
+          timers
+        );
+
+      await tick();
+      await advanceTo(progress);
+      setStateAndFlush('messages', [reply]);
+      recordSessionMessageSnapshotMutation(id);
+      sessionStore.applyMessagePartDelta(
+        reply.info.id,
+        'reasoning',
+        'Still working',
+        id,
+        'text',
+        'reasoning'
+      );
+      sessionStore.setSessionStatusEntry(id, { type: 'busy' });
+      await advanceTo(poll);
+      await settle();
+      expect(state.streamingText).toBe('Still working');
+      await tick();
+      const ids: string[] = [];
+      for (const [index, time] of enters.entries()) {
+        await advanceTo(time);
+        setInputTextAndFlush(`QA${index + 1}`);
+        pressComposerEnter();
+        await settle();
+        expect(sendMessageMock).not.toHaveBeenCalled();
+        expect(state.queuedMessages).toHaveLength(index + 1);
+        ids.push(state.queuedMessages[index]!.id);
+      }
+      await vi.advanceTimersByTimeAsync(300);
+      await settle();
+      expect(sentTexts()).toEqual([]);
+      expect(claims).toEqual([]);
+      expect(state.queuedMessages.map((item) => item.id)).toEqual(ids);
+      const rows = container!.querySelectorAll('.chat-queue-item');
+      expect(rows).toHaveLength(3);
+      for (const row of rows) {
+        for (const label of ['Pause queued message', 'Edit queued message', 'Remove from queue']) {
+          expect(row.querySelector(`[aria-label="${label}"]`)).toMatchObject({
+            hidden: false,
+            disabled: false,
+          });
+        }
+      }
+
+      sessionStore.finishMessageStreaming(reply.info.id);
+      setStateAndFlush('messages', [
+        { ...reply, info: { ...reply.info, time: { created: start, completed: Date.now() } } },
+      ]);
+      await tick();
+      for (const itemId of ids) {
+        await vi.advanceTimersByTimeAsync(300);
+        await settle();
+        expect(sendMessageMock.mock.calls.at(-1)?.[1]?.queuedMessageDispatch?.itemId).toBe(itemId);
+      }
+      expect(sentTexts()).toEqual(['QA1', 'QA2', 'QA3']);
+      expect(claims).toEqual(ids);
+    }
+  );
 
   it('queues busy composer attachments and clears them from the input', async () => {
     setupModelState();

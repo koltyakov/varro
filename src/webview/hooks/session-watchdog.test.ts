@@ -13,6 +13,7 @@ import {
   STUCK_SESSION_WATCHDOG_INTERVAL_MS,
   type ForceReconcileIdleSessionDeps,
   type StuckSessionReconcileDeps,
+  type StuckSessionTimers,
 } from './session/session-watchdog';
 
 function assistant(
@@ -71,7 +72,7 @@ function baseReconcileDeps(
     forceReconcileIdleSession: vi.fn(async () => {}),
     logError: vi.fn(),
     getMessages: vi.fn(() => []),
-    getStreamingText: vi.fn(() => ({ partId: null, text: '' })),
+    getProgressRevision: () => 0,
     ...overrides,
   };
 }
@@ -81,7 +82,7 @@ describe('reconcileStuckSessionsWithDependencies', () => {
     const deps = baseReconcileDeps({
       getLocalSessionStatuses: () => ({ s1: { type: 'idle' } }),
     });
-    const timers = new Map<string, number>();
+    const timers: StuckSessionTimers = new Map();
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000);
     flushSolid();
     expect(deps.loadSessionStatuses).not.toHaveBeenCalled();
@@ -93,13 +94,13 @@ describe('reconcileStuckSessionsWithDependencies', () => {
       getLocalSessionStatuses: () => ({ s1: { type: 'busy' } }),
       loadSessionStatuses: async () => ({}),
     });
-    const timers = new Map<string, number>();
+    const timers: StuckSessionTimers = new Map();
 
     // First observation: server idle but UI busy -> start grace timer, no action.
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000);
     flushSolid();
     expect(deps.forceReconcileIdleSession).not.toHaveBeenCalled();
-    expect(timers.get('s1')).toBe(1000);
+    expect(timers.get('s1')?.since).toBe(1000);
 
     // Still within grace.
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000 + STUCK_SESSION_GRACE_MS - 1);
@@ -109,7 +110,7 @@ describe('reconcileStuckSessionsWithDependencies', () => {
     // Grace elapsed -> reconcile and clear the timer.
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000 + STUCK_SESSION_GRACE_MS);
     flushSolid();
-    expect(deps.forceReconcileIdleSession).toHaveBeenCalledWith('s1');
+    expect(deps.forceReconcileIdleSession).toHaveBeenCalledWith('s1', expect.any(Function));
     expect(timers.has('s1')).toBe(false);
   });
 
@@ -118,7 +119,7 @@ describe('reconcileStuckSessionsWithDependencies', () => {
       getLocalSessionStatuses: () => ({ s1: { type: 'busy' } }),
       loadSessionStatuses: async () => ({ s1: { type: 'busy' } }),
     });
-    const timers = new Map<string, number>([['s1', 1]]);
+    const timers: StuckSessionTimers = new Map([['s1', { since: 1, revision: 0 }]]);
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000 + STUCK_SESSION_GRACE_MS);
     flushSolid();
     expect(deps.forceReconcileIdleSession).not.toHaveBeenCalled();
@@ -132,9 +133,9 @@ describe('reconcileStuckSessionsWithDependencies', () => {
       isAwaitingInput: (id: string) => id === 's1',
       hasPendingAbort: (id: string) => id === 's2',
     });
-    const timers = new Map<string, number>([
-      ['s1', 1],
-      ['s2', 1],
+    const timers: StuckSessionTimers = new Map([
+      ['s1', { since: 1, revision: 0 }],
+      ['s2', { since: 1, revision: 0 }],
     ]);
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000 + STUCK_SESSION_GRACE_MS);
     flushSolid();
@@ -149,10 +150,10 @@ describe('reconcileStuckSessionsWithDependencies', () => {
       }),
       loadSessionStatuses: async () => ({}),
     });
-    const timers = new Map<string, number>([['s1', 1]]);
+    const timers: StuckSessionTimers = new Map([['s1', { since: 1, revision: 0 }]]);
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000 + STUCK_SESSION_GRACE_MS);
     flushSolid();
-    expect(deps.forceReconcileIdleSession).toHaveBeenCalledWith('s1');
+    expect(deps.forceReconcileIdleSession).toHaveBeenCalledWith('s1', expect.any(Function));
   });
 
   it('keeps the grace timer when the status poll throws', async () => {
@@ -162,12 +163,12 @@ describe('reconcileStuckSessionsWithDependencies', () => {
         throw new Error('network down');
       },
     });
-    const timers = new Map<string, number>([['s1', 1]]);
+    const timers: StuckSessionTimers = new Map([['s1', { since: 1, revision: 0 }]]);
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000 + STUCK_SESSION_GRACE_MS);
     flushSolid();
     expect(deps.forceReconcileIdleSession).not.toHaveBeenCalled();
     expect(deps.logError).toHaveBeenCalledWith('stuckSessionWatchdog', expect.any(Error));
-    expect(timers.get('s1')).toBe(1);
+    expect(timers.get('s1')?.since).toBe(1);
   });
 
   it('recovers an orphaned loading flag for the active session even with no busy status', async () => {
@@ -179,16 +180,16 @@ describe('reconcileStuckSessionsWithDependencies', () => {
       isLoading: () => true,
       loadSessionStatuses: async () => ({}),
     });
-    const timers = new Map<string, number>();
+    const timers: StuckSessionTimers = new Map();
 
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000);
     flushSolid();
     expect(deps.forceReconcileIdleSession).not.toHaveBeenCalled();
-    expect(timers.get('s1')).toBe(1000);
+    expect(timers.get('s1')?.since).toBe(1000);
 
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000 + STUCK_SESSION_GRACE_MS);
     flushSolid();
-    expect(deps.forceReconcileIdleSession).toHaveBeenCalledWith('s1');
+    expect(deps.forceReconcileIdleSession).toHaveBeenCalledWith('s1', expect.any(Function));
   });
 
   it('does not treat the active session as stuck when the loading flag clears', async () => {
@@ -199,7 +200,7 @@ describe('reconcileStuckSessionsWithDependencies', () => {
       isLoading: () => false,
       loadSessionStatuses,
     });
-    const timers = new Map<string, number>([['s1', 1]]);
+    const timers: StuckSessionTimers = new Map([['s1', { since: 1, revision: 0 }]]);
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000 + STUCK_SESSION_GRACE_MS);
     flushSolid();
     expect(loadSessionStatuses).not.toHaveBeenCalled();
@@ -207,24 +208,31 @@ describe('reconcileStuckSessionsWithDependencies', () => {
     expect(timers.size).toBe(0);
   });
 
-  it('reconciles on the first server-idle poll when the final response streamed', async () => {
+  it('restarts grace on partial text even if the server keeps reporting idle', async () => {
     const streamed = assistant('a1', 's1');
-    streamed.parts = [textPart('t1', 's1', 'The full final answer.')];
+    streamed.parts = [textPart('t1', 's1', 'So far')];
+    let revision = 1;
     const deps = baseReconcileDeps({
       getLocalSessionStatuses: () => ({ s1: { type: 'busy' } }),
       getMessages: () => [streamed],
-      loadSessionStatuses: async () => ({}),
+      getProgressRevision: () => revision,
+      loadSessionStatuses: async () => ({ s1: { type: 'idle' } }),
     });
-    const timers = new Map<string, number>();
-    // First poll: server idle + streamed evidence -> reconcile at once, no grace wait.
-    await reconcileStuckSessionsWithDependencies(deps, timers, 1000);
-    flushSolid();
-    expect(deps.forceReconcileIdleSession).toHaveBeenCalledWith('s1');
+    const timers: StuckSessionTimers = new Map();
+    await reconcileStuckSessionsWithDependencies(deps, timers, 0);
+    expect(deps.forceReconcileIdleSession).not.toHaveBeenCalled();
+    revision++;
+    await reconcileStuckSessionsWithDependencies(deps, timers, 2031);
+    await reconcileStuckSessionsWithDependencies(deps, timers, 2031 + STUCK_SESSION_GRACE_MS - 1);
+    expect(deps.forceReconcileIdleSession).not.toHaveBeenCalled();
+    // A genuinely missed finish still recovers after a full quiet window.
+    await reconcileStuckSessionsWithDependencies(deps, timers, 2031 + STUCK_SESSION_GRACE_MS);
+    expect(deps.forceReconcileIdleSession).toHaveBeenCalledTimes(1);
     expect(timers.has('s1')).toBe(false);
   });
 
   it('does not settle a newer local turn from a server snapshot requested before it', async () => {
-    const streamed = assistant('a1', 's1');
+    const streamed = assistant('a1', 's1', { time: { created: 1, completed: 2 } });
     streamed.parts = [textPart('t1', 's1', 'The full final answer.')];
     const staleSnapshot = {};
     let stale = true;
@@ -235,7 +243,7 @@ describe('reconcileStuckSessionsWithDependencies', () => {
       isStaleServerStatus: (sessionId, statuses) =>
         sessionId === 's1' && statuses === staleSnapshot,
     });
-    const timers = new Map<string, number>();
+    const timers: StuckSessionTimers = new Map();
 
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000);
     flushSolid();
@@ -246,7 +254,7 @@ describe('reconcileStuckSessionsWithDependencies', () => {
     stale = false;
     await reconcileStuckSessionsWithDependencies(deps, timers, 1100);
     flushSolid();
-    expect(deps.forceReconcileIdleSession).toHaveBeenCalledWith('s1');
+    expect(deps.forceReconcileIdleSession).toHaveBeenCalledWith('s1', expect.any(Function));
   });
 
   it('still waits for the grace window when only a busy status is stuck (no streamed text)', async () => {
@@ -255,14 +263,14 @@ describe('reconcileStuckSessionsWithDependencies', () => {
       getMessages: () => [],
       loadSessionStatuses: async () => ({}),
     });
-    const timers = new Map<string, number>();
+    const timers: StuckSessionTimers = new Map();
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000);
     flushSolid();
     expect(deps.forceReconcileIdleSession).not.toHaveBeenCalled();
-    expect(timers.get('s1')).toBe(1000);
+    expect(timers.get('s1')?.since).toBe(1000);
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000 + STUCK_SESSION_GRACE_MS);
     flushSolid();
-    expect(deps.forceReconcileIdleSession).toHaveBeenCalledWith('s1');
+    expect(deps.forceReconcileIdleSession).toHaveBeenCalledWith('s1', expect.any(Function));
   });
 
   it('does not fast-path when the streamed assistant turn still has a running tool', async () => {
@@ -273,31 +281,41 @@ describe('reconcileStuckSessionsWithDependencies', () => {
       getMessages: () => [streamed],
       loadSessionStatuses: async () => ({}),
     });
-    const timers = new Map<string, number>();
+    const timers: StuckSessionTimers = new Map();
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000);
     flushSolid();
     expect(deps.forceReconcileIdleSession).not.toHaveBeenCalled();
-    expect(timers.get('s1')).toBe(1000);
+    expect(timers.get('s1')?.since).toBe(1000);
   });
 
-  it('fast-paths when text is buffered in streamingText but not yet committed', async () => {
-    // The completion event was missed, so the text part is still empty - the
-    // streamed text lives in the streaming buffer. This is strong evidence the
-    // turn finished and should collapse the grace.
-    const streamed = assistant('a1', 's1');
-    streamed.parts = [textPart('t1', 's1', '')];
-    const deps = baseReconcileDeps({
-      getLocalSessionStatuses: () => ({ s1: { type: 'busy' } }),
-      getMessages: () => [streamed],
-      getStreamingText: () => ({ partId: 't1', text: 'The full final answer.' }),
-      loadSessionStatuses: async () => ({}),
-    });
-    const timers = new Map<string, number>();
-    await reconcileStuckSessionsWithDependencies(deps, timers, 1000);
-    flushSolid();
-    expect(deps.forceReconcileIdleSession).toHaveBeenCalledWith('s1');
-    expect(timers.has('s1')).toBe(false);
-  });
+  it.each(['progress', 'stop', 'stale'])(
+    'abandons idle if %s intervenes during sync',
+    async (event) => {
+      let resumed = false;
+      const force = baseForceDeps({
+        syncSessionMessages: async () => {
+          resumed = true;
+        },
+      });
+      const deps = baseReconcileDeps({
+        getLocalSessionStatuses: () => ({ s1: { type: 'busy' } }),
+        getProgressRevision: () => (resumed && event === 'progress' ? 1 : 0),
+        hasPendingAbort: () => resumed && event === 'stop',
+        isStaleServerStatus: () => resumed && event === 'stale',
+        forceReconcileIdleSession: (id, isCurrent) =>
+          forceReconcileIdleSessionWithDependencies(force, id, isCurrent),
+      });
+      const timers: StuckSessionTimers = new Map();
+      await reconcileStuckSessionsWithDependencies(deps, timers, 0);
+      await reconcileStuckSessionsWithDependencies(deps, timers, STUCK_SESSION_GRACE_MS);
+      expect(resumed).toBe(true);
+      expect(force.clearPendingAbort).not.toHaveBeenCalled();
+      expect(force.setSessionStatusEntry).not.toHaveBeenCalled();
+      expect(force.updateUsageLimitState).not.toHaveBeenCalled();
+      expect(force.settleLatestAssistantMessage).not.toHaveBeenCalled();
+      expect(force.stopLoading).not.toHaveBeenCalled();
+    }
+  );
 
   it('fast-paths when the latest assistant message is already completed (missed idle)', async () => {
     // The ping case: message.updated completion arrived and settled the
@@ -312,10 +330,10 @@ describe('reconcileStuckSessionsWithDependencies', () => {
       getMessages: () => [completed],
       loadSessionStatuses: async () => ({}),
     });
-    const timers = new Map<string, number>();
+    const timers: StuckSessionTimers = new Map();
     await reconcileStuckSessionsWithDependencies(deps, timers, 1000);
     flushSolid();
-    expect(deps.forceReconcileIdleSession).toHaveBeenCalledWith('s1');
+    expect(deps.forceReconcileIdleSession).toHaveBeenCalledWith('s1', expect.any(Function));
     expect(timers.has('s1')).toBe(false);
   });
 });
@@ -358,9 +376,9 @@ function baseForceDeps(
 }
 
 describe('forceReconcileIdleSessionWithDependencies', () => {
-  it('flips to idle, resyncs, settles, and stops loading', async () => {
+  it('resyncs, flips to idle, settles, and stops loading', async () => {
     const deps = baseForceDeps();
-    await forceReconcileIdleSessionWithDependencies(deps, 's1');
+    await forceReconcileIdleSessionWithDependencies(deps, 's1', () => true);
     flushSolid();
     expect(deps.clearPendingAbort).toHaveBeenCalledWith('s1');
     expect(deps.setSessionStatusEntry).toHaveBeenCalledWith('s1', { type: 'idle' });
@@ -375,7 +393,7 @@ describe('forceReconcileIdleSessionWithDependencies', () => {
         throw new Error('boom');
       },
     });
-    await forceReconcileIdleSessionWithDependencies(deps, 's1');
+    await forceReconcileIdleSessionWithDependencies(deps, 's1', () => true);
     flushSolid();
     expect(deps.setSessionStatusEntry).toHaveBeenCalledWith('s1', { type: 'idle' });
     expect(deps.settleLatestAssistantMessage).toHaveBeenCalledWith('s1');
@@ -385,14 +403,14 @@ describe('forceReconcileIdleSessionWithDependencies', () => {
 
   it('does not stop loading when another tree member is still working', async () => {
     const deps = baseForceDeps({ isTreeWorking: () => true });
-    await forceReconcileIdleSessionWithDependencies(deps, 's1');
+    await forceReconcileIdleSessionWithDependencies(deps, 's1', () => true);
     flushSolid();
     expect(deps.stopLoading).not.toHaveBeenCalled();
   });
 
   it('does not stop loading for a non-active session', async () => {
     const deps = baseForceDeps({ isActiveSession: () => false });
-    await forceReconcileIdleSessionWithDependencies(deps, 's1');
+    await forceReconcileIdleSessionWithDependencies(deps, 's1', () => true);
     flushSolid();
     expect(deps.stopLoading).not.toHaveBeenCalled();
   });
@@ -460,6 +478,12 @@ describe('hasStreamedFinalResponse', () => {
     );
   });
 
+  it('does not count buffered reasoning as answer text', () => {
+    const msg = assistant('a1', 's1');
+    msg.parts = [{ ...textPart('r1', 's1', ''), type: 'reasoning', time: { start: 1 } }];
+    expect(hasStreamedFinalResponse([msg], 's1', { partId: 'r1', text: 'Thinking' })).toBe(false);
+  });
+
   it('is false when buffered text belongs to a different part', () => {
     const msg = assistant('a1', 's1');
     msg.parts = [textPart('t1', 's1', '')];
@@ -488,10 +512,10 @@ describe('hasLocalEvidenceTurnDone', () => {
     expect(hasLocalEvidenceTurnDone([msg], 's1')).toBe(true);
   });
 
-  it('is true when the latest assistant streamed final text but is not yet settled', () => {
+  it('is false when the latest assistant has text but is not yet settled', () => {
     const msg = assistant('a1', 's1');
     msg.parts = [textPart('t1', 's1', 'Streaming done.')];
-    expect(hasLocalEvidenceTurnDone([msg], 's1')).toBe(true);
+    expect(hasLocalEvidenceTurnDone([msg], 's1')).toBe(false);
   });
 
   it('is false when the latest assistant has a tool still running', () => {

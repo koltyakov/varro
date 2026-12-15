@@ -693,9 +693,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
     clearTimeout(timer);
     streamedCompletionTimers.delete(sessionId);
   };
-  // Strong local evidence the latest assistant turn has streamed its final text
-  // with no tools in flight: the same signal the stuck-session watchdog uses,
-  // evaluated here against committed parts and the live streaming buffer.
+  // Check both committed answer parts and the live text buffer.
   const isStreamedFinalResponse = (sessionId: string) =>
     hasStreamedFinalResponse(deps.getMessages(), sessionId, currentStreamingSnapshot());
   // When final text has streamed and a brief quiet window passes with no further

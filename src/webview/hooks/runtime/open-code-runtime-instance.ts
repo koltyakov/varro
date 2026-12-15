@@ -142,6 +142,7 @@ import {
   registerStuckSessionWatchdogEffect,
   selectUnsettledLatestAssistant,
   shouldRunStuckSessionWatchdog,
+  type StuckSessionTimers,
 } from '../session/session-watchdog';
 import { SessionEventHandlerOperations } from '../session/session-event-handlers';
 import {
@@ -1847,9 +1848,9 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     return { client };
   }
 
-  const stuckSessionTimers = new Map<string, number>();
+  const stuckSessionTimers: StuckSessionTimers = new Map();
 
-  async function forceReconcileIdleSession(sessionId: string) {
+  async function forceReconcileIdleSession(sessionId: string, isCurrent: () => boolean) {
     await forceReconcileIdleSessionWithDependencies(
       {
         setSessionStatusEntry,
@@ -1862,7 +1863,8 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         stopLoading: uiStore.stopLoading,
         logError,
       },
-      sessionId
+      sessionId,
+      isCurrent
     );
   }
 
@@ -1885,10 +1887,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         forceReconcileIdleSession,
         logError,
         getMessages: () => appStore.state.messages,
-        getStreamingText: () => ({
-          partId: appStore.state.streamingPartId,
-          text: appStore.state.streamingText,
-        }),
+        getProgressRevision: getSessionMessageSnapshotMutationRevision,
       },
       stuckSessionTimers
     );

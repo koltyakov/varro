@@ -3,27 +3,13 @@ import { hasUnsettledToolPart } from '../../lib/message-metrics';
 import { isRunningSessionStatus } from '../../lib/session-event-reducer';
 import type { AssistantMessage, MessageEntry, SessionStatus } from '../../types';
 
-// How often the watchdog polls server-authoritative status while at least one
-// session looks busy locally. Tuned short so a missed finish (e.g. a fast ping
-// whose idle/step.ended events never arrived) recovers within ~one poll; this
-// mirrors opencode's stream-transport, which polls `/session/status` while a
-// turn is armed rather than relying on the SSE event alone.
+// A settled turn can recover a missed idle event on the next poll.
 export const STUCK_SESSION_WATCHDOG_INTERVAL_MS = 1_000;
-// How long the server must *continuously* report a session idle (while the UI
-// still shows it busy) before we force a reconcile, when there is NO local
-// evidence the turn finished (no loaded assistant message, no streamed text).
-// Requiring it to persist protects against momentary races. A false reconcile
-// is self-correcting (the next progress event re-marks the session busy),
-// whereas a missed completion is permanent, so this is tuned for prompt
-// recovery with a small safety margin.
+// An unfinished turn needs both continuous server idle and no local progress.
+// Even a brief false idle lets the composer send a follow-up outside the queue.
 export const STUCK_SESSION_GRACE_MS = 2_000;
-// Reduced grace (zero) used when local evidence says the turn is already done
-// - the latest assistant message is settled (completed/errored) or it streamed
-// its final text with no tools in flight - even though the closing status
-// event was missed. The server-idle confirmation is still required, but we no
-// longer demand it persist, so recovery happens on the first poll instead of
-// after the full grace window.
-export const STUCK_SESSION_STREAMED_GRACE_MS = 0;
+
+export type StuckSessionTimers = Map<string, { since: number; revision: number }>;
 
 export type StuckSessionReconcileDeps = {
   /** Server-authoritative statuses (REST `/session/status`), independent of the SSE stream. */
@@ -50,32 +36,18 @@ export type StuckSessionReconcileDeps = {
   isAwaitingInput(sessionId: string): boolean;
   /** The abort flow owns its own busy->idle transition; don't fight it. */
   hasPendingAbort(sessionId: string): boolean;
-  forceReconcileIdleSession(sessionId: string): Promise<void>;
+  forceReconcileIdleSession(sessionId: string, isCurrent: () => boolean): Promise<void>;
   logError(context: string, cause: unknown): void;
-  /** Loaded messages for the active tree; used to detect streamed completion. */
   getMessages(): MessageEntry[];
-  /**
-   * The active streaming buffer (partId + accumulated text). Text is kept here
-   * until the completion event commits it to the message part, so when that
-   * event is missed the watchdog must look here for evidence the turn streamed.
-   */
-  getStreamingText(): { partId: string | null; text: string };
+  /** Advances on transcript events, including buffered reasoning and text deltas. */
+  getProgressRevision(sessionId: string): number;
 };
 
-/**
- * Compares the webview's busy sessions against server-authoritative status. Any
- * session the server has reported idle/absent for at least `graceMs` while the
- * UI still shows it busy is declared stuck and force-reconciled. `stuckSince`
- * persists across calls so the grace window spans multiple polls. When a session
- * shows local evidence its final response already streamed (`streamedGraceMs`),
- * that grace collapses so recovery happens on the first server-idle poll.
- */
 export async function reconcileStuckSessionsWithDependencies(
   deps: StuckSessionReconcileDeps,
-  stuckSince: Map<string, number>,
+  timers: StuckSessionTimers,
   now: number = Date.now(),
-  graceMs: number = STUCK_SESSION_GRACE_MS,
-  streamedGraceMs: number = STUCK_SESSION_STREAMED_GRACE_MS
+  graceMs: number = STUCK_SESSION_GRACE_MS
 ): Promise<void> {
   const local = deps.getLocalSessionStatuses();
   const candidates = new Set<string>(
@@ -90,7 +62,7 @@ export async function reconcileStuckSessionsWithDependencies(
     if (activeSessionId) candidates.add(activeSessionId);
   }
   if (candidates.size === 0) {
-    stuckSince.clear();
+    timers.clear();
     return;
   }
 
@@ -102,44 +74,36 @@ export async function reconcileStuckSessionsWithDependencies(
     return;
   }
 
-  const messages = deps.getMessages();
   const stillTracked = new Set<string>();
   for (const sessionId of candidates) {
-    if (deps.hasPendingAbort(sessionId) || deps.isAwaitingInput(sessionId)) continue;
     if (isRunningSessionStatus(serverStatuses[sessionId])) continue;
-    // Newer local evidence restarts the grace window instead of settling the new turn.
-    if (deps.isStaleServerStatus?.(sessionId, serverStatuses)) continue;
+    const revision = deps.getProgressRevision(sessionId);
+    const isCurrent = () =>
+      !deps.hasPendingAbort(sessionId) &&
+      !deps.isAwaitingInput(sessionId) &&
+      !deps.isStaleServerStatus?.(sessionId, serverStatuses) &&
+      deps.getProgressRevision(sessionId) === revision;
+    if (!isCurrent()) continue;
 
-    // When local evidence says the turn is already done (settled assistant, or
-    // streamed final text with no tools in flight), collapse the grace so we
-    // reconcile on the first server-idle confirmation instead of waiting out
-    // the full window tuned for the no-evidence case. This is the fast path for
-    // missed finishes on short turns (ping-style) whose idle/step.ended events
-    // never arrived.
-    const effectiveGrace = hasLocalEvidenceTurnDone(messages, sessionId, deps.getStreamingText())
-      ? streamedGraceMs
-      : graceMs;
-    const since = stuckSince.get(sessionId);
-    if (since === undefined) {
-      if (effectiveGrace > 0) {
-        stuckSince.set(sessionId, now);
-        stillTracked.add(sessionId);
-        continue;
-      }
-    } else if (now - since < effectiveGrace) {
+    // Even a fresh idle poll can follow a delta by only a few milliseconds.
+    // A timer from before that delta cannot establish a quiet turn.
+    const timer = timers.get(sessionId);
+    const since = timer?.revision === revision ? timer.since : now;
+    if (now - since < graceMs && !hasLocalEvidenceTurnDone(deps.getMessages(), sessionId)) {
+      timers.set(sessionId, { since, revision });
       stillTracked.add(sessionId);
       continue;
     }
-    stuckSince.delete(sessionId);
+    timers.delete(sessionId);
     try {
-      await deps.forceReconcileIdleSession(sessionId);
+      await deps.forceReconcileIdleSession(sessionId, isCurrent);
     } catch (err) {
       deps.logError('forceReconcileIdleSession', err);
     }
   }
 
-  for (const sessionId of Array.from(stuckSince.keys())) {
-    if (!stillTracked.has(sessionId)) stuckSince.delete(sessionId);
+  for (const sessionId of timers.keys()) {
+    if (!stillTracked.has(sessionId)) timers.delete(sessionId);
   }
 }
 
@@ -157,25 +121,22 @@ export type ForceReconcileIdleSessionDeps = {
   logError(context: string, cause: unknown): void;
 };
 
-/**
- * Recovers a session the server has confirmed idle. Flips the local status to
- * idle, resyncs messages from the server (authoritative completion + tool
- * results), then - as a last resort for servers that never stamp completion -
- * settles the latest assistant message locally so all message-gated UI
- * converges. Finally stops the chat spinner when nothing in the tree is working.
- */
 export async function forceReconcileIdleSessionWithDependencies(
   deps: ForceReconcileIdleSessionDeps,
-  sessionId: string
+  sessionId: string,
+  isCurrent: () => boolean
 ): Promise<void> {
-  deps.clearPendingAbort(sessionId);
-  deps.setSessionStatusEntry(sessionId, { type: 'idle' });
-  deps.updateUsageLimitState(sessionId, { type: 'idle' });
   try {
     await deps.syncSessionMessages(sessionId);
   } catch (err) {
     deps.logError('forceReconcileIdleSync', err);
   }
+  // Keep queue ownership throughout the read. Progress or Stop during sync
+  // invalidates both the idle write and the fallback completion stamp.
+  if (!isCurrent()) return;
+  deps.clearPendingAbort(sessionId);
+  deps.setSessionStatusEntry(sessionId, { type: 'idle' });
+  deps.updateUsageLimitState(sessionId, { type: 'idle' });
   deps.settleLatestAssistantMessage(sessionId);
   if (deps.isActiveSession(sessionId) && !deps.isTreeWorking(sessionId)) {
     deps.stopLoading();
@@ -203,12 +164,7 @@ export function selectUnsettledLatestAssistant(
   return null;
 }
 
-/**
- * Strong local evidence that the latest assistant turn for `sessionId` finished
- * streaming even though its completion was never stamped: the latest message is
- * an unsettled assistant turn that produced a non-empty text part and has no
- * tool part still pending or running. Used to shorten the watchdog grace.
- */
+/** Answer text warrants a status recheck after a quiet period, not immediate settlement. */
 export function hasStreamedFinalResponse(
   messages: MessageEntry[],
   sessionId: string,
@@ -224,47 +180,27 @@ export function hasStreamedFinalResponse(
     const hasCommittedText = entry.parts.some(
       (part) => part.type === 'text' && part.text.trim().length > 0
     );
-    // Text may still be buffered in the streaming state if the completion
-    // event that would commit it (session.next.text.ended) was missed. Treat
-    // non-empty buffered text for a part of this message as equivalent
-    // evidence - it collapses the watchdog grace for prompt recovery.
+    // Reasoning shares the buffer but is not answer text.
     const hasBufferedText =
       !!streaming &&
       !!streaming.partId &&
       streaming.text.trim().length > 0 &&
-      entry.parts.some((part) => part.id === streaming.partId);
+      entry.parts.some((part) => part.type === 'text' && part.id === streaming.partId);
     if (!hasCommittedText && !hasBufferedText) return false;
     return !hasUnsettledToolPart(entry.parts);
   }
   return false;
 }
 
-/**
- * Strong local evidence the latest turn for `sessionId` has finished, even when
- * its closing status event was missed: the latest assistant message is already
- * settled (completed or errored), or - if still unsettled - it streamed its
- * final text with no tools in flight. The watchdog uses this to collapse its
- * grace window so a missed finish on a short turn (e.g. a ping whose idle /
- * step.ended events never arrived) recovers on the first server-idle poll.
- *
- * `hasStreamedFinalResponse` alone returns false once the assistant message is
- * settled, which would wrongly push a completed-but-still-busy session back
- * onto the long no-evidence grace; this wrapper treats a settled latest
- * assistant as the strongest possible "done" signal.
- */
-export function hasLocalEvidenceTurnDone(
-  messages: MessageEntry[],
-  sessionId: string,
-  streaming?: { partId: string | null; text: string } | null
-): boolean {
+/** Only a settled assistant can recover a missed idle on the first poll. */
+export function hasLocalEvidenceTurnDone(messages: MessageEntry[], sessionId: string): boolean {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const entry = messages[index];
     if (!entry || entry.info.sessionID !== sessionId) continue;
     if (entry.info.role !== 'assistant') return false;
     // SAFETY: The surrounding shape or discriminator check establishes the AssistantMessage contract used below.
     const info = entry.info as AssistantMessage;
-    if (info.error || info.time.completed) return true;
-    return hasStreamedFinalResponse(messages, sessionId, streaming);
+    return !!info.error || !!info.time.completed;
   }
   return false;
 }
