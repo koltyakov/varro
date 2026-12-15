@@ -5,6 +5,7 @@ type RemountWork = {
   rowReads: number;
   mountedIds: string[];
   firstOffCore: number | null;
+  firstFrameOffCore: number | null;
 };
 declare global {
   interface Window {
@@ -17,6 +18,9 @@ function observeMountWork() {
   const mountedIds = new Set<string>();
   let peakRows = 0;
   let firstOffCore: number | null = null;
+  let firstFrameOffCore: number | null = null;
+  const offCoreCount = () =>
+    [...mounted].filter((row) => row.classList.contains('interactive-item-off-core')).length;
   let rowReads = 0;
   const rect = HTMLElement.prototype.getBoundingClientRect;
   HTMLElement.prototype.getBoundingClientRect = function () {
@@ -42,9 +46,10 @@ function observeMountWork() {
       peakRows = Math.max(peakRows, mounted.size);
     }
     if (firstOffCore === null && mounted.size) {
-      firstOffCore = [...mounted].filter((row) =>
-        row.classList.contains('interactive-item-off-core')
-      ).length;
+      firstOffCore = offCoreCount();
+      requestAnimationFrame(() => {
+        firstFrameOffCore = offCoreCount();
+      });
     }
   });
   observer.observe(document, { childList: true, subtree: true });
@@ -52,7 +57,7 @@ function observeMountWork() {
     observer.disconnect();
     HTMLElement.prototype.getBoundingClientRect = rect;
     delete window.finishRemountWork;
-    return { peakRows, rowReads, mountedIds: [...mountedIds], firstOffCore };
+    return { peakRows, rowReads, mountedIds: [...mountedIds], firstOffCore, firstFrameOffCore };
   };
 }
 
@@ -80,6 +85,7 @@ for (const width of [486, 360]) {
     expect(work.rowReads, JSON.stringify(work)).toBeLessThan(500);
     expect(work.mountedIds).not.toContain('message-large-user-0');
     expect(work.firstOffCore, JSON.stringify(work)).toBeLessThanOrEqual(2);
+    expect(work.firstFrameOffCore, JSON.stringify(work)).toBe(0);
     const measuredTailHeight = await latest.evaluate(
       (element) => element.getBoundingClientRect().height
     );
@@ -138,6 +144,7 @@ for (const width of [486, 360]) {
       contentType: 'application/json',
     });
     expect(work.firstOffCore, JSON.stringify(work)).toBeLessThanOrEqual(2);
+    expect(work.firstFrameOffCore, JSON.stringify(work)).toBe(0);
     expect(work.peakRows, JSON.stringify(work)).toBeLessThan(90);
     expect(work.rowReads, JSON.stringify(work)).toBeLessThan(500);
 

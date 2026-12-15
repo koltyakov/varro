@@ -3854,7 +3854,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         // Measure the opening viewport before building the normal history
         // buffer. A tall tail can displace that entire buffer on first layout.
         overscan:
-          positioningAtBottom && !initialBufferReady() && anchorIndex === undefined ? 1 : undefined,
+          positioningAtBottom && !initialBufferReady() && anchorIndex === undefined ? 0 : undefined,
         retain:
           sameRows && anchorIndex === undefined && touchScrollEpoch === directScrollInputEpoch
             ? previous
@@ -7881,6 +7881,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     lastBottomScrollFrameAt ??= performance.now();
     bottomFollowObservedStreaming = currentlyStreaming || !!options?.observedStreaming;
     bottomFollowPreservesNearBottomOffset = !!options?.preserveNearBottomOffset;
+    let openingViewportMeasured = false;
 
     if (options?.immediate) {
       tick();
@@ -7978,7 +7979,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         shouldVirtualize() &&
         !initialBufferReady()
       ) {
-        setInitialBufferReady(true);
+        // The first callback can be part of the same rendering update as
+        // mounting the viewport. Let the loader paint between the two batches.
+        if (openingViewportMeasured) setInitialBufferReady(true);
+        openingViewportMeasured = true;
         initialScrollRafId = requestAnimationFrame(tick);
         return;
       }

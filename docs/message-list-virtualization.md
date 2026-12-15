@@ -42,8 +42,8 @@ the shared invariants below remain true.
   measurements; mounted content receives exact, pixel-aligned measurements before paint. Complete
   render-empty projections supply an exact zero without waiting for observer delivery. Appends and
   prepends retain virtualization and use the same provisional-height and anchor-compensation rules.
-- On session open, measure the tail with 160 px of overscan first. Expand to the ordinary buffer
-  on the next frame while initial positioning still owns the bottom. Finish measuring and aligning
+- On session open, measure only the tail viewport first. Give the loader a paint before expanding
+  to the ordinary buffer while initial positioning still owns the bottom. Finish measuring and aligning
   that buffer before revealing the transcript, including restored follow-ups. Expanding on reveal
   makes a completed response scroll into place as if it had just streamed.
 - When a followed append first crosses the threshold, capture the visible message and its offset

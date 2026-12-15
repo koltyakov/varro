@@ -1535,7 +1535,7 @@ describe('MessageList auto-scroll', () => {
 
   it('settles row corrections when editor zoom rounds either side of the target height', async () => {
     const { animationFrames, observers, list, rowHeights } = mountResizableAssistantRows();
-    for (let frame = 0; frame < 4; frame++) {
+    for (let frame = 0; frame < 5; frame++) {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
@@ -1600,7 +1600,7 @@ describe('MessageList auto-scroll', () => {
     defineLayoutMetrics(list, { clientHeight: 400, scrollHeight: 50 * rowHeight });
     backScrollTop(list, scrollTop);
 
-    for (let frame = 0; frame < 4; frame += 1) {
+    for (let frame = 0; frame < 5; frame += 1) {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
@@ -1730,7 +1730,7 @@ describe('MessageList auto-scroll', () => {
       { clientWidth: 500, offsetWidth: 500 }
     );
 
-    for (let frame = 0; frame < 4; frame += 1) {
+    for (let frame = 0; frame < 5; frame += 1) {
       await Promise.resolve();
       flushFrame(animationFrames);
     }
@@ -4546,7 +4546,7 @@ describe('MessageList auto-scroll', () => {
         { scrollHeight: () => scrollHeightValue }
       );
       backScrollTop(list, scrollTop);
-      for (let frame = 0; frame < 4; frame += 1) {
+      for (let frame = 0; frame < 5; frame += 1) {
         await Promise.resolve();
         flushFrame(animationFrames);
       }
