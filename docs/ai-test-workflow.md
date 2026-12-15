@@ -172,6 +172,13 @@ updates within one second, including same-file replacement and multi-file growth
 timing tests separate from editor playback/live evidence. Do not alter a retained capture's short
 gaps or inject synthetic state into a live editor to claim the real-editor case passed.
 
+For the isolated DIF-06 followed burst, pass the segment's `{ frames, events, dropped }` to
+`scoreBurstFollow` in `scripts/ai-burst-follow.mjs`. Record its status alongside edit and hydration
+checks. Sample through at least 700 ms after the last tool update. Check forward movement above
+64 px of lag, reversals, arrival within 1 px in strictly under 700 ms and continued settlement.
+Per-update peak gaps are diagnostics only. Report a window with no paint as `null` with zero
+samples. Two updates can share a frame, and one height change can span several update windows.
+
 Observe consecutive frames around each boundary, not just the final position. Pair screenshots with
 clipping-aware geometry of the same painted marker. A `scrollTop` correction accompanied by equal
 growth above a stationary marker is valid compensation, not input reversal. Height reservations must

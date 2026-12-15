@@ -3726,11 +3726,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   const virtualMetrics = createMemo(readVirtualMetrics, { lazy: true });
 
   let rangeMessageIds: readonly string[] | undefined;
+  let heldPrependHeadId: string | undefined;
   const visibleRange = createMemo<VisibleRange>(
     (previous) => {
       const msgs = messages();
       const ids = messageIds();
       const sameRows = rangeMessageIds === ids;
+      if (heldPrependHeadId !== ids[0]) heldPrependHeadId = undefined;
+      const retainCoveredHead = heldPrependHeadId !== undefined;
       rangeMessageIds = ids;
       loadingOlderHistoryOwners();
       const sessionId = state.activeSessionId;
@@ -3748,6 +3751,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         // owner so a release in the same update cannot replay its correction afterward.
         pendingAnchor.invalidated = true;
         pendingAnchor.batchNativePrependMounts = true;
+        heldPrependHeadId = ids[0];
         pendingAnchor.releaseAlignment?.();
         // The prepend can change the painted rows without a scroll event. A later
         // resize must not restore the detached row remembered before the prepend.
@@ -3820,8 +3824,22 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           const compact = calculateVirtualRangeFromMetrics({ ...viewport, overscan: 1 });
           // Keep the head mounted through a cached prepend. The old head may be
           // replaced on the next task, so do not materialize a full page below it.
-          if (range.start === 0)
+          if (range.start === 0) {
+            // Short prepended rows consume the lower buffer. Once the new head
+            // covers the viewport, don't mount another row just to refill it.
+            // The track origin can put physical zero at a negative virtual top.
+            if (
+              retainCoveredHead &&
+              viewport.scrollTop <= 0 &&
+              previous?.start === 0 &&
+              previous.end >= compact.coreEnd &&
+              previous.end < compact.end
+            ) {
+              const end = previous.end;
+              return { ...range, end, bottomPad: metrics.totalHeight - metrics.prefix.at(end)! };
+            }
             return { ...range, end: compact.end, bottomPad: compact.bottomPad };
+          }
           // Fill a probe gap through any retained overlap. A disjoint probe only
           // needs the corrected viewport, not every row after a tall answer.
           if (jump === 'held')
@@ -8359,6 +8377,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         actualScrollMovement && userScrollInputActive ? containerRef.scrollTop : undefined;
       // Chromium can follow a thumb jump with a one-pixel rounding adjustment.
       if (nativeScrollbarActive && Math.abs(scrollDelta) > 1) {
+        heldPrependHeadId = undefined;
         // The last step to the history boundary can be shorter than a viewport.
         // Keep the compact buffer through the prepend while this thumb owns it.
         const finishingAscent =
@@ -9159,6 +9178,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     releaseScrollFloor();
     pointerScrollOwnershipActive = false;
     nativeScrollbarActive = false;
+    heldPrependHeadId = undefined;
     const restoreOverscan = fastThumbJump() !== null;
     const thumbAnchor =
       restoreOverscan && !autoScroll() ? captureMountedVisibleScrollAnchor() : null;
@@ -12794,6 +12814,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
 
   function resetPendingHistoryGeneration() {
     activeSessionGeneration += 1;
+    heldPrependHeadId = undefined;
     pendingTurnNavigationAnimationMessageId = null;
     setActiveTurnNavigationTargetId(null);
     historyAnchorSettleOwner = null;

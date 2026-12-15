@@ -48,13 +48,19 @@ type ColdPrependWork = {
   mounted: string[];
 };
 
-async function openColdHistory(page: Page, messagePageSize = 60) {
+async function openColdHistory(page: Page, messagePageSize = 60, listHeight?: number) {
   await page.setViewportSize({ width: 486, height: 794 });
   await page.goto(
     `/e2e/harness/index.html?scenario=cold-large-history&windowed=1&messagePageSize=${messagePageSize}&deferHistory=1`
   );
   const list = page.locator('.interactive-list');
   await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+  if (listHeight) {
+    const height = await list.evaluate((element) => element.clientHeight);
+    await page.setViewportSize({ width: 486, height: 794 + listHeight - height });
+    await expect.poll(() => list.evaluate((element) => element.clientHeight)).toBe(listHeight);
+    await waitForAnimationFrames(page, 8);
+  }
   await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
   const thumb = await list.evaluate((element) => {
     const rect = element.getBoundingClientRect();
@@ -78,6 +84,92 @@ async function openColdHistory(page: Page, messagePageSize = 60) {
   await expect(page.locator('.message-history-banner')).toHaveClass(/is-loading/);
   await waitForAnimationFrames(page, 4);
   return { list, thumb };
+}
+
+for (const short of [false, true]) {
+  test(`fast held prepend stops adding rows at coverage, short=${short}`, async ({ page }) => {
+    // Leave 37 cold rows on the last page. Seven 82/95 px rows cover this
+    // viewport; shorter rows must keep expanding past the same first batches.
+    const { list, thumb } = await openColdHistory(page, 483, 605);
+    const head = 'message-cold-large-user-0';
+    const styles = Array.from({ length: 37 }, (_, i) => {
+      const role = i % 2 ? 'assistant' : 'user';
+      const id = `message-cold-large-${role}-${Math.floor(i / 2)}`;
+      const height = short ? 48 : i % 2 ? 95 : 82;
+      return `[data-msg-id="${id}"] { block-size: ${height}px !important; overflow: hidden; }`;
+    });
+    await page.addStyleTag({ content: styles.join('\n') });
+    const probe = await list.evaluateHandle((element, id) => {
+      const added = new Set<Node>();
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node instanceof HTMLElement && node.dataset.msgId) added.add(node);
+          }
+        }
+      });
+      observer.observe(element, { childList: true, subtree: true });
+      const samples: number[] = [];
+      let raf = 0;
+      function check() {
+        if (element.querySelector(`[data-msg-id="${id}"]`)) {
+          const rows = element.querySelectorAll(
+            '[data-msg-id]:not(.interactive-item-virtual-placeholder)'
+          );
+          const view = element.getBoundingClientRect();
+          let edge = rows[0]!.getBoundingClientRect().top;
+          for (const row of rows) {
+            const box = row.getBoundingClientRect();
+            if (box.top <= edge + 1) edge = Math.max(edge, box.bottom);
+          }
+          samples.push(view.bottom - edge);
+        }
+        raf = requestAnimationFrame(check);
+      }
+      check();
+      return () => {
+        cancelAnimationFrame(raf);
+        observer.disconnect();
+        return { samples, mounts: added.size, top: element.scrollTop };
+      };
+    }, head);
+    try {
+      await releaseHistory(page);
+      await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+      const { samples, mounts, top } = await probe.evaluate((stop) => stop());
+      expect(top).toBe(0);
+      expect(samples.length).toBeGreaterThan(1);
+      expect(Math.max(...samples)).toBeLessThanOrEqual(1);
+      if (short) {
+        expect(mounts).toBeGreaterThan(7);
+        expect(mounts).toBeLessThanOrEqual(14);
+        await page.mouse.move(thumb.x, thumb.top + 90, { steps: 4 });
+        await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(100);
+        await waitForAnimationFrames(page, 4);
+      } else {
+        expect(mounts).toBe(7);
+      }
+      const anchor = await getVisibleMessageAnchor(list);
+      if (!short) expect(anchor.id).toBe(head);
+      await page.mouse.up();
+      await expect(list).not.toHaveAttribute('data-pointer-scroll-owned', '');
+      await waitForAnimationFrames(page, 5);
+      const released = await getVisibleMessageAnchor(list);
+      expect(released.id).toBe(anchor.id);
+      expect(Math.abs(released.top - anchor.top)).toBeLessThanOrEqual(1);
+      if (!short) {
+        await expect.poll(() => list.locator('[data-msg-id]').count()).toBeGreaterThan(mounts);
+        await page.setViewportSize({ ...page.viewportSize()!, width: 430 });
+        const resized = await sampleHeldPosition(list, head, 24);
+        expect(resized.every((s) => s.top === 0 && s.covered && s.anchor === anchor.top)).toBe(
+          true
+        );
+      }
+    } finally {
+      await probe.dispose();
+      await page.mouse.up();
+    }
+  });
 }
 
 async function releaseHistory(page: Page) {

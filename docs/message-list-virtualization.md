@@ -84,7 +84,9 @@ the shared invariants below remain true.
   pinned anchor, probe with 160 px of overscan on both cold and warm jumps. Recompute from
   measured heights and batch any newly exposed core rows before paint. Keep the full range
   at the tail. Near the head, keep the first row mounted and limit the lower buffer through
-  the final short step and any held-thumb prepend. Claim newly mounted history without
+  the final short step and any held-thumb prepend. After the first batch for a new head,
+  expand only if the measured range no longer covers the core. A negative virtual top can
+  mean physical zero. Resume normal range selection on movement or release. Claim history without
   replaying streamed entrances. Already mounted rows can still reveal new parts.
   When a cold interior jump encounters a large amount of text, measure the prefix first. A single
   answer can occupy the entire range and make mounting the later rows wasted work. Recompute the
