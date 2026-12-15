@@ -1079,18 +1079,45 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
   line-height: inherit;
 }
 
-.permission-command-expanded .permission-meta-value {
+.permission-command {
+  grid-template-columns: minmax(0, 1fr);
+  padding: 7px 8px;
+}
+
+.permission-command:has(> .permission-command-toggle) {
+  padding-bottom: 2px;
+}
+
+.permission-command .permission-meta-value-shell {
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.permission-command .permission-meta-value {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-size: 12px;
+  line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  overflow: visible;
-  text-overflow: clip;
-  max-height: none;
+}
+
+.permission-command-prefix {
+  white-space: pre;
+}
+
+.permission-command-expanded .permission-meta-value {
+  display: block;
+  max-height: 250px;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
   -webkit-line-clamp: unset;
 }
 
 .permission-command-toggle {
-  grid-column: 2;
   justify-self: start;
+  margin-top: 3px;
   border: 0;
   background: transparent;
   color: var(--vscode-textLink-foreground);
@@ -1171,11 +1198,16 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
   z-index: var(--z-chrome);
   pointer-events: none;
   transform: translateY(-50%);
-}
-
-.permission-meta-value-shell > .tool-copy-button {
   padding: 2px 0 2px 6px;
   background: var(--permission-meta-surface);
+}
+
+.permission-command .permission-meta-value-shell > .tool-copy-button {
+  position: static;
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+  padding: 2px;
 }
 
 .permission-prompt-auto-reason {

@@ -1,6 +1,119 @@
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: These E2E callbacks inspect and mutate controlled permission fixtures exposed by the harness browser global. */
 import { expect, test } from '@playwright/test';
-import { getE2EState } from './helpers';
+import type { Page } from '@playwright/test';
+import { getE2EState, getListDistanceFromBottom, postWebviewMessage } from './helpers';
+
+async function showCommandPermission(page: Page, command: string) {
+  await page.goto('/e2e/harness/index.html?scenario=restored-session');
+  await expect(page.getByText('Review the refactor status', { exact: true })).toBeVisible();
+  await postWebviewMessage(page, {
+    type: 'server/event',
+    payload: {
+      type: 'permission.asked',
+      properties: {
+        id: 'permission-preview',
+        sessionID: 'session-restored',
+        permission: 'bash',
+        title: 'Run tests',
+        metadata: { command },
+        patterns: [command],
+        time: { created: Date.now() },
+      },
+    },
+  });
+  const preview = page.locator('.permission-command .permission-meta-value');
+  const lines = () =>
+    preview.evaluate((el) =>
+      Math.round(el.clientHeight / Number.parseFloat(getComputedStyle(el).lineHeight))
+    );
+  const toggle = page.locator('.permission-command-toggle');
+  await expect(toggle).toHaveText('Expand command');
+  expect(await lines()).toBe(3);
+  return { preview, lines, toggle };
+}
+
+test('only offers command expansion beyond three rendered lines and rechecks after resizing', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  const command =
+    'npm run test:e2e -- e2e/tests/permissions.spec.ts --project=chromium --workers=1 --reporter=list';
+  const { preview, lines, toggle } = await showCommandPermission(page, command);
+  await expect(preview).toHaveText(command);
+  await toggle.click();
+  await expect(toggle).toHaveText('Collapse command');
+  expect(await lines()).toBeGreaterThan(3);
+  await toggle.click();
+  await expect(toggle).toHaveText('Expand command');
+  await page.setViewportSize({ width: 740, height: 740 });
+  await expect(toggle).toHaveCount(0);
+  expect(await lines()).toBeLessThanOrEqual(3);
+  await page.setViewportSize({ width: 320, height: 740 });
+  await expect(toggle).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Allow once' })).toBeEnabled();
+});
+
+const longCommands = {
+  'long file list': `npm run test:e2e -- --project=chromium ${Array.from(
+    { length: 172 },
+    (_, i) => `e2e/tests/permission-request-${i}.spec.ts`
+  ).join(' ')}`,
+  'unbroken argument': `printf '%s\\n' '${'0123456789abcdef'.repeat(512)}'`,
+  'multiline script': [
+    "node <<'NODE'",
+    ...Array.from({ length: 175 }, (_, i) => `console.log(${i});`),
+    'NODE',
+  ].join('\n'),
+};
+
+for (const width of [320, 380]) {
+  for (const [kind, command] of Object.entries(longCommands)) {
+    test(`keeps permission actions in view at ${width}px: ${kind}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 680 });
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+      const { preview, lines, toggle } = await showCommandPermission(page, command);
+      const actions = page.locator('.permission-prompt-actions');
+      const copy = page.locator('.permission-command .tool-copy-button');
+      await expect(preview).toHaveCSS('-webkit-line-clamp', '3');
+      await expect(preview).toHaveCSS('text-overflow', 'ellipsis');
+      await toggle.click();
+      await expect(toggle).toHaveText('Collapse command');
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+      await expect(actions).toBeInViewport({ ratio: 1 });
+      await expect(preview).toBeInViewport({ ratio: 1 });
+      const size = await preview.evaluate((el) => ({
+        height: el.clientHeight,
+        fullHeight: el.scrollHeight,
+        horizontalOverflow: el.scrollWidth - el.clientWidth,
+        top: el.scrollTop,
+      }));
+      expect(size.height).toBe(250);
+      expect(size.fullHeight).toBeGreaterThan(size.height);
+      expect(size.horizontalOverflow).toBe(0);
+      expect(size.top).toBe(0);
+      // A locator hover can scroll the transcript to reposition the target.
+      const box = (await preview.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.wheel(0, size.fullHeight);
+      await expect
+        .poll(() => preview.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
+        .toBeLessThanOrEqual(1);
+      expect(await getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+      await expect(actions).toBeInViewport({ ratio: 1 });
+      await expect(toggle).toBeInViewport({ ratio: 1 });
+      await expect(copy).toBeInViewport({ ratio: 1 });
+      await toggle.click();
+      await expect(toggle).toHaveText('Expand command');
+      expect(await lines()).toBe(3);
+      expect(await preview.evaluate((el) => el.scrollTop)).toBe(0);
+      await copy.click();
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(command);
+      await toggle.click();
+      await expect(toggle).toHaveText('Collapse command');
+      expect(await preview.evaluate((el) => el.scrollTop)).toBe(0);
+    });
+  }
+}
 
 test('renders a child permission in its active parent and completes child work after manual approval', async ({
   page,

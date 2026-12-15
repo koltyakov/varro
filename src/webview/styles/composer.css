@@ -3491,6 +3491,55 @@
   color: var(--color-vscode-fg-soft);
 }
 
+.chat-usage-limit-banner[data-state='retrying'] .chat-usage-limit-copy {
+  flex: 1 1 auto;
+  align-self: stretch;
+  gap: 4px;
+}
+
+.chat-retry-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chat-usage-limit-banner[data-state='retrying'] .chat-usage-limit-title {
+  color: var(--color-vscode-fg);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.chat-retry-details {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  padding: 2px 0;
+  color: var(--color-vscode-fg-soft);
+  font-size: 11px;
+}
+
+.chat-retry-details:hover {
+  text-decoration: underline;
+}
+
+.chat-retry-details[aria-expanded='true'] .ui-icon {
+  transform: rotate(90deg);
+}
+
+.chat-usage-limit-banner[data-state='retrying'] .chat-usage-limit-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-usage-limit-meta :is(.ui-icon, [role='timer']) {
+  color: var(--color-vscode-warning);
+}
+
 .chat-retry-notice.usage-limit {
   color: var(--color-vscode-error);
   background: color-mix(in srgb, var(--color-vscode-error) 10%, transparent);

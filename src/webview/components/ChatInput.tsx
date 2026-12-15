@@ -7483,7 +7483,8 @@ export function ChatInput(
       inactive={!!scheduledContinuation()}
       kind={activeUsageLimitPresentation()!.kind}
       title={activeUsageLimitPresentation()!.title}
-      message={visibleUsageLimit()!.action?.message.trim() || visibleUsageLimit()!.message}
+      message={visibleUsageLimit()!.message}
+      actionMessage={visibleUsageLimit()!.action?.message.trim()}
       summary={activeUsageLimitPresentation()!.summary}
       modelLabel={activeUsageLimitModelLabel()}
       retrying={visibleUsageLimit()!.source === 'status'}

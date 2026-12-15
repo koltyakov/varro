@@ -14781,7 +14781,7 @@ describe('ChatInput', () => {
 
     expect(container?.textContent).toContain('Add credits to continue');
     expect(container?.textContent).toContain('Your OpenAI balance is empty.');
-    expect(container?.textContent).toMatch(/retrying in 0:(29|30) · attempt 4/);
+    expect(container?.textContent).toMatch(/Retrying in 0:(29|30) · Attempt 4/);
     // A turn OpenCode is still retrying offers no Continue; sending would race the retry.
     expect(
       Array.from(container!.querySelectorAll<HTMLButtonElement>('button')).some(

@@ -25,6 +25,60 @@ function formatMetadataValue<T>(value: T): string {
   return JSON.stringify(value);
 }
 
+function PermissionCommand(props: { text: string; expanded: boolean; onToggle: () => void }) {
+  const id = createUniqueId();
+  const [overflow, setOverflow] = createSignal(globalThis.ResizeObserver === undefined);
+  let value: HTMLSpanElement | undefined;
+
+  createEffect(
+    () => [props.text, props.expanded] as const,
+    ([, expanded]) => {
+      const element = value;
+      if (expanded || !element || globalThis.ResizeObserver === undefined) return;
+      const measure = () => setOverflow(element.scrollHeight > element.clientHeight + 1);
+      measure();
+      const observer = new ResizeObserver(measure);
+      observer.observe(element);
+      return () => observer.disconnect();
+    }
+  );
+
+  return (
+    <div
+      class={[
+        'permission-meta-entry permission-command',
+        { 'permission-command-expanded': props.expanded },
+      ]}
+    >
+      <div class="permission-meta-value-shell">
+        <span id={id} class="permission-meta-value" ref={(el) => (value = el)}>
+          {/* Prevent Chromium from wrapping between the dashes of a flag or just after them. */}
+          {props.text
+            .split(/(--?\w?)/)
+            .map((part, index) =>
+              index % 2 === 1 ? <span class="permission-command-prefix">{part}</span> : part
+            )}
+        </span>
+        <CopyIconButton text={props.text} label="command" />
+      </div>
+      <Show when={props.expanded || overflow()}>
+        <button
+          type="button"
+          class="permission-command-toggle"
+          aria-controls={id}
+          aria-expanded={ariaBoolean(props.expanded)}
+          onClick={() => {
+            if (props.expanded && value) value.scrollTop = 0;
+            props.onToggle();
+          }}
+        >
+          {props.expanded ? 'Collapse command' : 'Expand command'}
+        </button>
+      </Show>
+    </div>
+  );
+}
+
 export function PermissionPrompt(props: {
   permission: Permission;
   queuePosition?: number;
@@ -308,30 +362,22 @@ export function PermissionPrompt(props: {
               <div class="permission-prompt-meta">
                 {metadataEntries().map(([key, value]) => {
                   const text = formatMetadataValue(value);
+                  if (key === 'command') {
+                    return (
+                      <PermissionCommand
+                        text={text}
+                        expanded={commandExpanded()}
+                        onToggle={() => setCommandExpanded((expanded) => !expanded)}
+                      />
+                    );
+                  }
                   return (
-                    <div
-                      class={[
-                        'permission-meta-entry',
-                        {
-                          'permission-command-expanded': key === 'command' && commandExpanded(),
-                        },
-                      ]}
-                    >
+                    <div class="permission-meta-entry">
                       <span class="permission-meta-key">{key}</span>
                       <div class="permission-meta-value-shell">
                         <span class="permission-meta-value">{text}</span>
                         <CopyIconButton text={text} label={key} />
                       </div>
-                      <Show when={key === 'command'}>
-                        <button
-                          type="button"
-                          class="permission-command-toggle"
-                          aria-expanded={ariaBoolean(commandExpanded())}
-                          onClick={() => setCommandExpanded((expanded) => !expanded)}
-                        >
-                          {commandExpanded() ? 'Collapse command' : 'Expand command'}
-                        </button>
-                      </Show>
                     </div>
                   );
                 })}

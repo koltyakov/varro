@@ -1,8 +1,11 @@
-import { Show } from 'solid-js';
+import { createSignal, createUniqueId, Show } from 'solid-js';
 import { getQuotaLimitLabel } from '../../../shared/quota-continuation';
+import { ariaBoolean } from '../../lib/aria';
 import { useSecondClock } from '../../lib/clock';
 import { formatDuration } from '../../lib/time-format';
+import { clockIcon, navArrowRightIcon } from '../../lib/ui-icons';
 import type { UsageLimitKind } from '../../lib/usage-limit';
+import { UiIcon } from '../UiIcon';
 
 export function UsageLimitBanner(props: {
   /** Keep the action layout in flow while its scheduled confirmation is visible. */
@@ -11,6 +14,8 @@ export function UsageLimitBanner(props: {
   title: string;
   /** Provider text; omitted when it only repeats the title. */
   message: string;
+  /** Structured instructions stay visible even when the raw response is folded. */
+  actionMessage?: string;
   summary: string;
   modelLabel: string | null;
   /** OpenCode is retrying the request on its own. */
@@ -30,23 +35,22 @@ export function UsageLimitBanner(props: {
   const countdownTarget = () => (props.retrying ? props.retryAt : props.resetAt);
   const clock = useSecondClock(() => !props.inactive && countdownTarget() !== null);
   const now = () => (props.inactive ? Date.now() : clock());
-  const tone = () => (props.kind === 'quota' ? 'error' : 'warning');
+  const tone = () => (!props.retrying && props.kind === 'quota' ? 'error' : 'warning');
+  const detailsId = createUniqueId();
+  const [expandedMessage, setExpandedMessage] = createSignal<string>();
+  const showDetails = () => expandedMessage() === props.message;
+  const retryTime = () => {
+    const retryAt = props.retryAt;
+    return retryAt !== null && retryAt > now()
+      ? `Retrying in ${formatCountdown(retryAt - now())}`
+      : 'Retrying now';
+  };
   const waitingForReset = () => {
     const resetAt = props.resetAt;
     return !props.retrying && resetAt !== null && resetAt > now();
   };
   const meta = () => {
     const parts = props.modelLabel ? [props.modelLabel] : [];
-    if (props.retrying) {
-      const retryAt = props.retryAt;
-      if (retryAt !== null && retryAt > now()) {
-        parts.push(`retrying in ${formatCountdown(retryAt - now())}`);
-      } else {
-        parts.push('retrying now');
-      }
-      if (props.attempt) parts.push(`attempt ${props.attempt}`);
-      return parts.join(' · ');
-    }
     const resetAt = props.resetAt;
     if (resetAt !== null && resetAt > now()) {
       parts.push(
@@ -61,7 +65,9 @@ export function UsageLimitBanner(props: {
   };
   const message = () => {
     const text = props.message.trim();
-    return text && text.toLowerCase() !== props.title.trim().toLowerCase() ? text : '';
+    return text !== props.actionMessage && text.toLowerCase() !== props.title.trim().toLowerCase()
+      ? text
+      : '';
   };
   const quotaWindow = () => props.kind === 'quota' && !props.retrying && props.resetAt !== null;
 
@@ -79,10 +85,52 @@ export function UsageLimitBanner(props: {
           when={quotaWindow()}
           fallback={
             <>
-              <span class="chat-usage-limit-title">{props.title}</span>
-              <span class="chat-usage-limit-meta">{meta()}</span>
-              <Show when={message()}>
+              <Show
+                when={props.retrying}
+                fallback={
+                  <>
+                    <span class="chat-usage-limit-title">{props.title}</span>
+                    <span class="chat-usage-limit-meta">{meta()}</span>
+                  </>
+                }
+              >
+                <div class="chat-retry-heading">
+                  <span class="chat-usage-limit-title">
+                    <Show when={props.modelLabel}>{props.modelLabel} · </Show>
+                    {props.title}
+                  </span>
+                  <Show when={message()}>
+                    <button
+                      type="button"
+                      class="chat-retry-details"
+                      aria-controls={detailsId}
+                      aria-expanded={ariaBoolean(showDetails())}
+                      onClick={() => setExpandedMessage(showDetails() ? undefined : props.message)}
+                    >
+                      {/\b429\b/.test(props.message) ? '429 details' : 'Details'}
+                      <UiIcon source={navArrowRightIcon} width={12} height={12} />
+                    </button>
+                  </Show>
+                </div>
+                <div class="chat-usage-limit-meta">
+                  <UiIcon source={clockIcon} width={14} height={14} />
+                  <span role="timer" aria-live="off">
+                    {retryTime()}
+                  </span>
+                  <Show when={props.attempt}>{` · Attempt ${props.attempt}`}</Show>
+                </div>
+              </Show>
+              <Show when={props.actionMessage}>
                 {(text) => <span class="chat-usage-limit-message">{text()}</span>}
+              </Show>
+              <Show when={message() && (props.retrying || !props.actionMessage)}>
+                <span
+                  id={detailsId}
+                  class="chat-usage-limit-message"
+                  hidden={props.retrying && !showDetails()}
+                >
+                  {message()}
+                </span>
               </Show>
             </>
           }
@@ -151,7 +199,7 @@ export function UsageLimitBanner(props: {
         <Show when={props.showStopRetrying}>
           <button
             type="button"
-            class="chat-usage-limit-action danger"
+            class={['chat-usage-limit-action', { danger: !props.retrying }]}
             onClick={props.onStopRetrying}
           >
             Stop retrying

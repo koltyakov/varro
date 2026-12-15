@@ -7,7 +7,15 @@ test('exhausted provider limit shows retry context and a descriptive toolbar chi
 }) => {
   await page.goto('/e2e/harness/index.html?scenario=usage-limit');
 
-  await expect(page.locator('.chat-usage-limit-message')).toBeVisible();
+  await expect(page.getByRole('timer')).toBeVisible();
+  const details = page.getByRole('button', { name: '429 details' });
+  const response = page.locator('.chat-usage-limit-message');
+  await expect(response).toBeHidden();
+  await details.click();
+  await expect(response).toBeVisible();
+  await expect(response).toContainText('retry in 45s');
+  await details.click();
+  await expect(response).toBeHidden();
   const chip = page.locator('.toolbar-limit-chip');
   const badge = chip.locator('.toolbar-limit-chip-badge');
   await expect(chip).toBeVisible();

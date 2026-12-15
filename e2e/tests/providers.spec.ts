@@ -297,9 +297,9 @@ test('scheduling and canceling a quota reset keep a long transcript in place', a
 test('shows usage-limit retry state and lets the user switch providers', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=usage-limit');
 
-  await expect(page.getByText('Usage limit reached', { exact: true })).toBeVisible();
+  await expect(page.locator('.chat-usage-limit-title')).toHaveText('GPT-4.1 · Usage limit reached');
   await expect(page.locator('.chat-usage-limit-meta')).toContainText(
-    /retrying (in \d+:\d{2}|now) · attempt 2/
+    /Retrying (in \d+:\d{2}|now) · Attempt 2/
   );
   await expect(page.getByRole('button', { name: 'Continue', exact: true })).toHaveCount(0);
   await expect(page.locator('.chat-usage-limit-message')).toContainText('429 usage limit reached');
