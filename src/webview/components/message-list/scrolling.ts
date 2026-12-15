@@ -98,7 +98,7 @@ export class BottomFollowMotion {
    * `maxLagPx` is the preferred lag for paced text. Catch-up bounds speed and upward
    * acceleration, allowing temporary extra lag rather than snapping after a burst.
    * `burstLagPx` applies the same catch-up for the rest of the motion once new content
-   * lands while the spring already trails by its whole speed-limited range.
+   * pushes an already lagging spring beyond its speed-limited range.
    */
   next(
     top: number,
@@ -124,13 +124,15 @@ export class BottomFollowMotion {
     const smoothTimeMs = 220;
     const maxSpeedPxPerMs = 1.1;
     const maxCatchupSpeedPxPerMs = 2.2;
-    // More content landing while the spring already trails by its whole range means a burst is
-    // outpacing ordinary easing. Without catch-up, each arrival adds to the lag until it stops.
+    // Count the incoming growth too: several edits can share one layout, with no later
+    // increase to trigger catch-up when text pacing expires. Requiring existing lag
+    // keeps a single tall block (or one following nearly settled text) on the spring.
     if (
       burstLagPx !== undefined &&
       this.target !== null &&
       target > this.target + 1 &&
-      this.target - this.position > maxSpeedPxPerMs * smoothTimeMs
+      this.target - this.position > burstLagPx &&
+      distance > maxSpeedPxPerMs * smoothTimeMs
     ) {
       this.burst = true;
     }

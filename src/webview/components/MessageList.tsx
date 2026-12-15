@@ -275,6 +275,7 @@ const STREAMING_FOLLOW_MAX_LAG_PX = 64;
 const WIDTH_RESIZE_SETTLE_MS = 100;
 const WIDTH_RESIZE_ANCHOR_INSET_PX = 20;
 const INITIAL_HISTORY_HYDRATION_BATCH_SIZE = 16;
+const HISTORY_LOAD_THRESHOLD_PX = 24;
 const APPEND_SCROLL_TRANSITION_MS = 180;
 const APPEND_SCROLL_MAX_FRAME_MS = 20;
 const EXPANSION_SCROLL_ANCHOR_WINDOW_MS = 250;
@@ -2356,7 +2357,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
     if (keys.has(renderKey)) return false;
     keys.add(renderKey);
-    return assistantItemRevealReady;
+    // Claim history mounted by the thumb without playing a streamed entrance.
+    return (
+      assistantItemRevealReady && (!nativeScrollbarActive || mountedMessageRows.has(messageId))
+    );
   }
 
   let inlinePreviewLayoutAnchor: { anchor: VisibleScrollAnchor; inputEpoch: number } | null = null;
@@ -3812,24 +3816,32 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       });
       if (anchorIndex === undefined) {
         const jump = fastThumbJump();
-        if (jump && range.start > 0 && range.end < msgs.length) {
+        if (jump && range.end < msgs.length) {
+          const compact = calculateVirtualRangeFromMetrics({ ...viewport, overscan: 1 });
+          // Keep the head mounted through a cached prepend. The old head may be
+          // replaced on the next task, so do not materialize a full page below it.
+          if (range.start === 0)
+            return { ...range, end: compact.end, bottomPad: compact.bottomPad };
+          // Fill a probe gap through any retained overlap. A disjoint probe only
+          // needs the corrected viewport, not every row after a tall answer.
+          if (jump === 'held')
+            return previous?.pinnedGapEnd !== undefined && previous.pinnedGapEnd < previous.end
+              ? range
+              : compact;
           const zeroHeightIds = knownZeroHeightMessageIds();
-          let cold = false;
           // A single long answer can fill the entire provisional range. Limit the first
           // batch to roughly two characters per pixel of top overscan and viewport. This
           // only orders measurement; source length never enters the height cache.
           let budget = 2 * (viewport.scrollTop + viewport.viewportHeight - range.topPad);
           const snapshots = untrack(messageSnapshots);
-          for (let i = range.start; i < range.end; i++) {
+          for (let i = range.start; i < compact.end; i++) {
             const id = ids[i]!;
             if (measuredHeights.has(id) || zeroHeightIds.has(id)) continue;
-            if (jump === 'held') return range;
-            cold = true;
             for (const part of snapshots[i]!.parts) {
               if (part.type === 'text') budget -= part.text.length;
             }
             const end = i + 1;
-            if (budget > 0 || end === range.end) continue;
+            if (budget > 0 || end === compact.end) continue;
             // Keep any overlap with the previous viewport mounted. Only skip the
             // unmounted gap between the probe and those rows until the second pass.
             let gapEnd = end;
@@ -3843,9 +3855,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
               pinnedGapEnd: gapEnd,
             };
           }
-          // Only warm interior jumps can keep the smaller buffer while held.
-          if (cold) return range;
-          return calculateVirtualRangeFromMetrics({ ...viewport, overscan: 2 });
+          // Probe the same small window on the first traversal as on repeat jumps.
+          return compact;
         }
         return range;
       }
@@ -8348,7 +8359,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         actualScrollMovement && userScrollInputActive ? containerRef.scrollTop : undefined;
       // Chromium can follow a thumb jump with a one-pixel rounding adjustment.
       if (nativeScrollbarActive && Math.abs(scrollDelta) > 1) {
-        setFastThumbJump(Math.abs(scrollDelta) > 2 * currentViewportHeight ? 'measure' : null);
+        // The last step to the history boundary can be shorter than a viewport.
+        // Keep the compact buffer through the prepend while this thumb owns it.
+        const finishingAscent =
+          fastThumbJump() && scrollDelta < 0 && top <= HISTORY_LOAD_THRESHOLD_PX;
+        setFastThumbJump(
+          finishingAscent || Math.abs(scrollDelta) > 2 * currentViewportHeight ? 'measure' : null
+        );
       }
       setScrollTop(top);
       setViewportHeight(currentViewportHeight);
@@ -8358,6 +8375,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         // Even a very long Markdown source may render as a single short line.
         setFastThumbJump('held');
         flushScrollMounts();
+        // A batch of short rows can expose another provisional suffix. Measure
+        // those rows together instead of letting each mount force its own layout.
+        const lastCoreId = messageIds()[visibleRange().coreEnd - 1];
+        if (lastCoreId && !mountedMessageRows.has(lastCoreId)) flushScrollMounts();
       }
     }
     scheduleStickyPreviewViewportState(top, currentViewportHeight);
@@ -8580,7 +8601,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       }
     }
     if (
-      top <= 24 &&
+      top <= HISTORY_LOAD_THRESHOLD_PX &&
       showTruncatedHistoryBanner() &&
       !stickyNavigationOwnsScroll() &&
       (!autoScrollEnabled || decision.nextAutoScroll === false)
@@ -8753,7 +8774,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       }
       if (
         containerRef &&
-        containerRef.scrollTop <= 24 &&
+        containerRef.scrollTop <= HISTORY_LOAD_THRESHOLD_PX &&
         showTruncatedHistoryBanner() &&
         !stickyNavigationOwnsScroll()
       ) {
@@ -9138,10 +9159,22 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     releaseScrollFloor();
     pointerScrollOwnershipActive = false;
     nativeScrollbarActive = false;
+    const restoreOverscan = fastThumbJump() !== null;
+    const thumbAnchor =
+      restoreOverscan && !autoScroll() ? captureMountedVisibleScrollAnchor() : null;
     setFastThumbJump(null);
     pointerScrollRange = 0;
     containerRef?.style.removeProperty('overflow-anchor');
     if (containerRef) delete containerRef.dataset.pointerScrollOwned;
+    // Restoring cold overscan can change the prefix above the painted row. Apply
+    // one correction after the thumb releases, rather than one per newly mounted row.
+    if (restoreOverscan) {
+      flushScrollMounts(containerRef?.scrollTop);
+      if (thumbAnchor) {
+        alignRowsBeforeScrollDestination();
+        restoreVisibleScrollAnchor(thumbAnchor, { useMessageOffsetFallback: true });
+      }
+    }
     // Retire the translated origin before another grab can inherit it. The
     // same offset comes off scrollTop, including when growth was clipped.
     if (normalizeBottom && containerRef) {

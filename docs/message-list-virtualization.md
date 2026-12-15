@@ -80,9 +80,12 @@ the shared invariants below remain true.
   5,760 px from each viewport edge. This lets a reversal reuse tool summaries. Fresh mounts still
   use 1,440 px of overscan. Discard the overlap on a change of message IDs, a pinned anchor,
   a disjoint jump or another input mode. Never extend the core to cover retained rows.
-- A native thumb step larger than two viewports can cross the entire mounted range. Use a smaller
-  buffer only for an interior destination when the full buffer has exact measurements or known
-  zero heights and no anchor needs pinning. Keep the full range at either end and for cold history.
+- A native thumb step larger than two viewports can cross the entire mounted range. Without a
+  pinned anchor, probe with 160 px of overscan on both cold and warm jumps. Recompute from
+  measured heights and batch any newly exposed core rows before paint. Keep the full range
+  at the tail. Near the head, keep the first row mounted and limit the lower buffer through
+  the final short step and any held-thumb prepend. Claim newly mounted history without
+  replaying streamed entrances. Already mounted rows can still reveal new parts.
   When a cold interior jump encounters a large amount of text, measure the prefix first. A single
   answer can occupy the entire range and make mounting the later rows wasted work. Recompute the
   range with the measured heights and fill it in the same scroll event, before anchor capture or
@@ -90,7 +93,8 @@ the shared invariants below remain true.
   Leave overlapping rows mounted across both passes. A gap used only for this measurement has
   no pinned anchor, so it must not leave retained placeholders behind.
   A one-pixel rounding event can follow the jump. Restore ordinary overscan on slower movement or
-  release without moving the painted anchor. `scroll-scrollbar-activity.spec.ts` checks the mount
+  release without moving the painted anchor. Batch the returning rows on release and check the
+  painted row after prefix compensation. `scroll-scrollbar-activity.spec.ts` checks the mount
   count and the anchor across release.
 - Lightweight Markdown preserves compact file-link labels. Replacing them with full paths changes
   wrapping and can repeatedly move a row into and out of the core. The September 12 replay exposed
@@ -1299,9 +1303,10 @@ Direct input acquires ownership only when it can affect the transcript:
   threshold crossings.
   A large burst may temporarily exceed the preferred lag while velocity builds; never enforce that
   lag by snapping or bypassing acceleration. The final <=2 px settlement remains immediate.
-  The same bounded catch-up holds for the rest of a motion once new content lands while the spring
-  already trails by its whole speed-limited range (1,100 px/s x 220 ms), such as an inline edit
-  burst after paced text stops. A single tall block keeps ordinary 1,100 px/s easing.
+  When the spring already trails by more than 64 px and growth over 1 px takes the total gap
+  beyond the speed-limited range (1,100 px/s x 220 ms), keep bounded catch-up for the rest of
+  the motion. Count growth grouped into one layout even if text pacing expires before the next
+  frame. A single tall block keeps ordinary 1,100 px/s easing.
   `scroll-burst-follow.spec.ts` checks the Mac DIF-06 D1 burst every frame.
   Finish an active spring even when Chromium rounds the remaining gap to one pixel. Otherwise
   the loop can neither advance nor settle, and later live edits ease instead of landing immediately.

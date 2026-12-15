@@ -258,6 +258,57 @@ describe('bottom follow motion', () => {
     expect(burst.maxAcceleration).toBeLessThanOrEqual(eased.maxAcceleration + 1e-9);
   });
 
+  it.each([194, 241, 243])(
+    'keeps grouped and split edits moving after pacing expires with %i px prior lag',
+    (lag) => {
+      // Ubuntu DIF-06: 621 px arrived together or as 572 + 49. Four frames later
+      // the text pacing window closed, with no more growth to restart catch-up.
+      const arrivals = [0, 2].map((delay) => {
+        const motion = new BottomFollowMotion();
+        const elapsed = 16;
+        let top = motion.next(0, lag + 0.006 * elapsed ** 2, elapsed, 64, 64);
+        const target = top + lag + 621;
+        let speed = top / elapsed;
+        for (let frame = 0; frame < 60; frame++) {
+          const next = motion.next(
+            top,
+            frame < delay ? target - 49 : target,
+            elapsed,
+            frame < 4 ? 64 : undefined,
+            64
+          );
+          const nextSpeed = (next - top) / elapsed;
+          expect(nextSpeed).toBeGreaterThanOrEqual(0);
+          expect(nextSpeed).toBeLessThanOrEqual(2.2 + 1e-9);
+          if (target - top > 2)
+            expect(nextSpeed - speed).toBeLessThanOrEqual(0.006 * elapsed + 1e-9);
+          if (next === target) return (frame + 1) * elapsed;
+          speed = nextSpeed;
+          top = next;
+        }
+        throw new Error('Edit burst did not settle');
+      });
+      expect(arrivals[0]).toBeLessThan(700);
+      expect(arrivals[1]).toBe(arrivals[0]);
+    }
+  );
+
+  it.each([
+    [60, 900],
+    [150, 242],
+    [300, 301],
+  ])('keeps ordinary easing for a target change from %i to %i', (initial, target) => {
+    const positions = [undefined, 64].map((limit) => {
+      const motion = new BottomFollowMotion();
+      let top = motion.next(0, initial, 16, undefined, limit);
+      return Array.from({ length: 30 }, () => {
+        top = motion.next(top, target, 16, undefined, limit);
+        return top;
+      });
+    });
+    expect(positions[1]).toEqual(positions[0]);
+  });
+
   it('keeps ordinary easing for a single tall block and for growth it keeps pace with', () => {
     const single = [undefined, 64].map((burstLagPx) => {
       const motion = new BottomFollowMotion();

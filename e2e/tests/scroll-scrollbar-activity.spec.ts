@@ -82,6 +82,64 @@ test('cold virtual measurements yield scroll writes to the held native thumb', a
   );
 });
 
+test('fast cold thumb jumps bound off-core mounts and keep the painted anchor on release', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 430, height: 794 });
+  await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+  const list = page.locator('.interactive-list');
+  await expect(list.locator('[data-msg-id="message-large-assistant-239"]')).toBeInViewport();
+  await waitForAnimationFrames(page, 6);
+  const thumb = await getThumb(list);
+  await page.mouse.move(thumb.x, thumb.y);
+  await page.mouse.down();
+  await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+  const sample = await list.evaluateHandle((element) => {
+    const offCore = new Set<Node>();
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof HTMLElement && node.classList.contains('interactive-item-off-core'))
+            offCore.add(node);
+        }
+      }
+    });
+    observer.observe(element, { childList: true, subtree: true });
+    const gaps: number[] = [];
+    const check = () => {
+      if (!element.hasAttribute('data-pointer-scroll-owned')) return;
+      const { top, bottom } = element.getBoundingClientRect();
+      let edge = top;
+      for (const row of element.querySelectorAll('[data-msg-id]')) {
+        const box = row.getBoundingClientRect();
+        if (box.top <= edge + 1) edge = Math.max(edge, box.bottom);
+      }
+      if (edge < bottom - 1) gaps.push(bottom - edge);
+      requestAnimationFrame(check);
+    };
+    element.addEventListener('scroll', () => requestAnimationFrame(check), { once: true });
+    return { observer, offCore, gaps };
+  });
+  let previous = thumb.top;
+  for (const fraction of [0.75, 0.5, 0.25]) {
+    await page.mouse.move(thumb.x, thumb.y - (1 - fraction) * thumb.travel);
+    await waitForAnimationFrames(page, 6);
+    const { top } = await getThumb(list);
+    expect(top).toBeLessThan(previous - 3_000);
+    previous = top;
+  }
+  const anchor = await getVisibleMessageAnchor(list);
+  const result = await sample.evaluate(({ observer, offCore, gaps }) => {
+    observer.disconnect();
+    return { mounts: offCore.size, gaps };
+  });
+  await page.mouse.up();
+  const released = await sampleMessageTopAcrossFrames(list, anchor.id, 12);
+  expect(released.every((top) => top !== null && Math.abs(top - anchor.top) <= 1)).toBe(true);
+  expect(result.gaps).toEqual([]);
+  expect(result.mounts).toBeLessThanOrEqual(30);
+});
+
 for (const tall of [true, false]) {
   test(`a cold thumb jump measures long text before mounting later rows, tall=${tall}`, async ({
     page,
