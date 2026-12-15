@@ -60,16 +60,32 @@ const TITLE_SESSION_PREFIX = 'Varro session title fallback';
 const MAX_PROMPT_CHARS = 8_000;
 // Five 5 MiB images expand to over 33 MiB in base64, before the rest of the turn.
 const TITLE_HISTORY_MAX_BYTES = 40 * 1024 * 1024;
+const MAX_PENDING_TITLE_CHECKS = 128;
 
 export class SessionTitleFallback {
   private readonly inFlight = new Map<string, RenameAttempt>();
   private readonly generationAttempts = new Map<string, number>();
+  private readonly untitledCreations = new Set<string>();
 
   constructor(
     private readonly server: OpenCodeRequest,
     private readonly hiddenSessions: HiddenSessionManager,
     private readonly isEnabled: () => boolean
   ) {}
+
+  trackUntitledCreation(sessionID: string) {
+    // Specific titles skip fallback altogether, so their entries may never be consumed.
+    if (this.untitledCreations.size >= MAX_PENDING_TITLE_CHECKS) {
+      const oldest = this.untitledCreations.values().next().value;
+      if (oldest) this.untitledCreations.delete(oldest);
+    }
+    this.untitledCreations.add(sessionID);
+  }
+
+  onExplicitRename(sessionID: string) {
+    this.untitledCreations.delete(sessionID);
+    this.inFlight.get(sessionID)?.controller.abort();
+  }
 
   async renameIfUntitled(
     sessionID: string,
@@ -112,7 +128,11 @@ export class SessionTitleFallback {
       await this.request('GET', sessionPath(sessionID), undefined, attempt.workspaceDirectory)
     );
     if (!this.isCurrentAttempt(sessionID, attempt)) return null;
+    // A generic title like "Screenshots" may be the user's choice. Only inspect
+    // it on the first fallback for a chat we saw created without a title.
+    const opening = this.untitledCreations.delete(sessionID);
     if (!session || !isSessionTitleFallbackCandidate(session.title)) return null;
+    if (!opening && !isPlaceholderSessionTitle(session.title)) return null;
 
     const source = readTitleSource(
       await this.server.request('GET', `${sessionPath(sessionID)}/message?limit=20`, undefined, {
@@ -143,7 +163,11 @@ export class SessionTitleFallback {
     );
     if (!this.isCurrentAttempt(sessionID, attempt) || !this.isEnabled()) return null;
     if (!latest || !needsTitle(latest.title)) return null;
-    if (latest.title !== session.title && !isPlaceholderSessionTitle(session.title)) return null;
+    if (
+      latest.title !== session.title &&
+      !(isPlaceholderSessionTitle(session.title) && isPlaceholderSessionTitle(latest.title))
+    )
+      return null;
 
     const renamed = normalizeSession(
       await this.request('PATCH', sessionPath(sessionID), { title }, attempt.workspaceDirectory)

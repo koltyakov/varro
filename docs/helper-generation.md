@@ -12,6 +12,8 @@ helper-session fallback.
 When the opening prompt includes images and the title is a placeholder or a
 generic phrase like `Empty message`, `Check this`, or `Screenshot review`, Varro
 asks the chat model to consider the images together with the caption in one request.
+For a generic title, Varro checks only once and only if it saw the chat created
+without a title. An explicit rename in Varro cancels that check.
 V2 uses `/api/session/{sessionID}/generate` because stateless text generation cannot
 see attachments. This reads the session context and counts toward session usage
 without adding a message. V1 sends the opening inline images to a hidden helper

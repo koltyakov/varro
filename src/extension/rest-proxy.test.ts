@@ -223,6 +223,8 @@ function createCallbacks(overrides: Partial<RestProxyCallbacks> = {}): RestProxy
       resolveModel: vi.fn(() => Promise.resolve(null)),
     },
     sessionTitleFallback: {
+      trackUntitledCreation: vi.fn(),
+      onExplicitRename: vi.fn(),
       renameIfUntitled: vi.fn(() => Promise.resolve(null)),
     },
     simulateNoProviders: false,
@@ -5515,11 +5517,32 @@ describe('RestProxy handleRequest', () => {
     expectApiResponse(callbacks, { id: 82, data: model });
   });
 
+  it('tracks untitled creations and protects explicit titles from image fallback', async () => {
+    const { proxy, callbacks } = createProxy();
+    const session = { id: 'session-1', directory: '/repo', title: 'New session' };
+    vi.mocked(callbacks.server.request).mockResolvedValue(session);
+    await proxy.handleRequest(makePayload(1, 'POST', '/session', {}));
+    await proxy.handleRequest(makePayload(2, 'POST', '/session', { title: 'Screenshots' }));
+    await proxy.handleRequest(makePayload(3, 'PATCH', '/session/session-1', { metadata: {} }));
+    expect(callbacks.sessionTitleFallback.trackUntitledCreation).toHaveBeenCalledExactlyOnceWith(
+      'session-1'
+    );
+    expect(callbacks.sessionTitleFallback.onExplicitRename).not.toHaveBeenCalled();
+    await proxy.handleRequest(
+      makePayload(4, 'PATCH', '/session/session-1?directory=%2Frepo', { title: 'Check this' })
+    );
+    expect(callbacks.sessionTitleFallback.onExplicitRename).toHaveBeenCalledExactlyOnceWith(
+      'session-1'
+    );
+  });
+
   it.each(['', '?directory=%2Frepo'])(
     'routes session title fallback requests after server startup with query %s',
     async (query) => {
       const { proxy, callbacks } = createProxy({
         sessionTitleFallback: {
+          trackUntitledCreation: vi.fn(),
+          onExplicitRename: vi.fn(),
           renameIfUntitled: vi.fn(() => Promise.resolve({ id: 'session-1', title: 'Fix build' })),
         },
       });

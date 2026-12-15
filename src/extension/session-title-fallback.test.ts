@@ -107,6 +107,7 @@ describe('SessionTitleFallback', () => {
         createHiddenSessions(),
         () => true
       );
+      fallback.trackUntitledCreation('session-1');
       await expect(fallback.renameIfUntitled('session-1', '/repo')).resolves.toEqual(named);
       expect(request.mock.calls.filter(([method]) => method === 'POST')).toEqual([
         [
@@ -154,6 +155,7 @@ describe('SessionTitleFallback', () => {
       createHiddenSessions(),
       () => true
     );
+    fallback.trackUntitledCreation('session-1');
     await expect(fallback.renameIfUntitled('session-1')).resolves.toMatchObject({
       title: 'Compare staging and production logs',
     });
@@ -206,6 +208,7 @@ describe('SessionTitleFallback', () => {
       createHiddenSessions(),
       () => true
     );
+    fallback.trackUntitledCreation('session-1');
     await expect(fallback.renameIfUntitled('session-1')).resolves.toMatchObject({
       title: 'Compare server usage',
     });
@@ -237,19 +240,59 @@ describe('SessionTitleFallback', () => {
       createHiddenSessions(),
       () => true
     );
+    fallback.trackUntitledCreation('session-1');
     await expect(fallback.renameIfUntitled('session-1')).resolves.toBeNull();
     expect(request.mock.calls.filter(([method]) => method !== 'GET')).toEqual([]);
   });
 
-  it('keeps a manual rename made while the image title is generating', async () => {
-    let title = 'Empty message';
+  it.each(['existing', 'renamed'])('preserves a generic title for %s image chats', async (kind) => {
+    const request = serveTitleFlow('', {
+      'GET /session/session-1': () => ({ id: 'session-1', title: 'Screenshots' }),
+      'GET /session/session-1/message?limit=20': () => [
+        { info: { role: 'user' }, parts: [screenshot] },
+      ],
+      'POST /api/session/session-1/generate': () => ({
+        data: { text: '{"title":"Server usage"}' },
+      }),
+    });
+    const fallback = new SessionTitleFallback(
+      { request, apiVersion: 2 },
+      createHiddenSessions(),
+      () => true
+    );
+    if (kind === 'renamed') {
+      fallback.trackUntitledCreation('session-1');
+      fallback.onExplicitRename('session-1');
+    }
+    await fallback.renameIfUntitled('session-1');
+    expect(request.mock.calls.map(([method, path]) => `${method} ${path}`)).toEqual([
+      'GET /session/session-1',
+    ]);
+  });
+
+  it('does not repeatedly fetch text history for a generic title on idle', async () => {
+    const request = serveTitleFlow('Check this', {
+      'GET /session/session-1': () => ({ id: 'session-1', title: 'Check this' }),
+    });
+    const fallback = new SessionTitleFallback({ request }, createHiddenSessions(), () => true);
+    fallback.trackUntitledCreation('session-1');
+    await fallback.renameIfUntitled('session-1');
+    await fallback.renameIfUntitled('session-1');
+    expect(request.mock.calls.filter(([, path]) => path.includes('/message'))).toHaveLength(1);
+  });
+
+  it.each([
+    ['Empty message', 'My custom title'],
+    ['New session', 'Check this'],
+  ])('keeps a rename from "%s" to "%s" during image title generation', async (original, chosen) => {
+    let title = original;
     const request = serveTitleFlow('', {
       'GET /session/session-1': () => ({ id: 'session-1', title }),
       'GET /session/session-1/message?limit=20': () => [
         { info: { role: 'user' }, parts: [screenshot] },
       ],
       'POST /api/session/session-1/generate': () => {
-        title = 'My custom title';
+        title = chosen;
         return { data: { text: '{"title":"Server usage"}' } };
       },
     });
@@ -258,8 +301,9 @@ describe('SessionTitleFallback', () => {
       createHiddenSessions(),
       () => true
     );
+    fallback.trackUntitledCreation('session-1');
     await expect(fallback.renameIfUntitled('session-1')).resolves.toBeNull();
-    expect(title).toBe('My custom title');
+    expect(title).toBe(chosen);
     expect(request.mock.calls.some(([method]) => method === 'PATCH')).toBe(false);
   });
 

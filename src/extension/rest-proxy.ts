@@ -431,7 +431,10 @@ export interface RestProxyCallbacks {
   >;
   autoApproveJudge: Pick<AutoApproveJudge, 'judge' | 'resolveModel'>;
   decisionProviders?: Pick<DecisionProviders, 'status' | 'handle'>;
-  sessionTitleFallback: Pick<SessionTitleFallback, 'renameIfUntitled'>;
+  sessionTitleFallback: Pick<
+    SessionTitleFallback,
+    'renameIfUntitled' | 'trackUntitledCreation' | 'onExplicitRename'
+  >;
   readLocalSessionSummary?(sessionID: string): Promise<LocalSessionSummaryData | null>;
   readLocalSessionStepRecords?(sessionID: string): Promise<SessionStepRecord[] | null>;
   simulateNoProviders: boolean;
@@ -2707,6 +2710,14 @@ export class RestProxy {
         payload.body,
         explicitWorkspaceDirectory ?? this.getCurrentWorkspaceResolutionRoot()
       );
+      if (
+        method === 'PATCH' &&
+        directSessionID &&
+        requestPathname === `/session/${encodeURIComponent(directSessionID)}` &&
+        typeof asRecord(payload.body)?.title === 'string'
+      ) {
+        this.callbacks.sessionTitleFallback.onExplicitRename(directSessionID);
+      }
       let responsePromise: Promise<unknown>;
       try {
         if (defaultModelRequest) {
@@ -2863,6 +2874,9 @@ export class RestProxy {
         const session = asRecord(response);
         if (!isSafePersistedSessionId(session?.id)) {
           throw new Error('Malformed session creation response');
+        }
+        if (!asRecord(payload.body)?.title && !session.parentID) {
+          this.callbacks.sessionTitleFallback.trackUntitledCreation(session.id);
         }
         response = this.withSessionWorkspaceScope(session, sessionCreationScope);
       }

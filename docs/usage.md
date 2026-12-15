@@ -1271,7 +1271,7 @@ OpenCode CLI and Server:
 These settings are tagged as advanced, so the Settings editor hides them unless you search for the exact setting ID or turn on **Advanced** in the Settings filter:
 
 - `varro.promptCompletion.model` (Utilities) - optional provider/model for inline prompt suggestions; empty turns them off. Choose an eligible model with **Use for prompt completion** in Varro's Models view
-- `varro.chat.fallbackTitle` (Utilities) - enabled by default. If a chat goes idle and still has a placeholder title, Varro asks the model to name it. If the opening prompt includes images, the chat model uses the images and caption together. This also works for generic titles like `Empty message` and `Check this`. Set this to `false` to rely on OpenCode alone.
+- `varro.chat.fallbackTitle` (Utilities) - enabled by default. If a chat goes idle and still has a placeholder title, Varro asks the model to name it. If the opening prompt includes images, the chat model uses the images and caption together. For new chats created without a title, Varro also checks generic titles like `Empty message` and `Check this` once. Renaming the chat in Varro cancels that check. Set this to `false` to rely on OpenCode alone.
 - `varro.debug.simulateMissingCli`, `varro.debug.simulateNoProviders`, `varro.debug.simulateUpgradeFailure`, `varro.debug.showQuotaWarning`, `varro.debug.resetWarningDays`, and `varro.debug.showDecisionModels` (Debug) - development and recovery testing only
 
 ### Renamed settings

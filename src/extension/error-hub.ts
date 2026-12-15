@@ -87,14 +87,20 @@ export class ErrorHub {
   }
 
   /**
-   * Pre-built report for the common "CLI missing" case, with an action
-   * that opens the OpenCode site.
+   * Pre-built report for the common "CLI missing" case. The message directs users to
+   * Varro's host-specific setup, so the first action reveals the chat that shows it.
    */
   reportCliMissing(message: string): void {
     this.report({
       code: 'server-cli-missing',
       message,
       actions: [
+        {
+          title: 'Set up OpenCode',
+          run: async () => {
+            await vscode.commands.executeCommand('varro.chat.focusInput');
+          },
+        },
         {
           title: 'Install instructions',
           run: () => vscode.env.openExternal(vscode.Uri.parse(OPENCODE_INSTALL_DOCS_URL)),
