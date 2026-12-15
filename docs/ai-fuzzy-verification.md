@@ -842,6 +842,13 @@ stress. The deterministic layout suite always verifies native-style nested-to-ou
 5. Return to the bottom before the final tool completes and observe the transition into Explored or
    Worked.
 
+AI-07 uses the existing binary utility tests. After the focused edit and diff review, the model checks
+search, lower-bound insertion and their composition in separate shell calls. Each check covers the
+same bounded set of sorted inputs, including duplicates and out-of-range keys. Keep these checks
+inline and out of the fixture's regular suite. A completed shell part with a nonzero exit does
+not count as a successful detached operation. Short diff and test commands can complete between
+samples. Do not pad commands with sleeps, repeated work or artificial delays.
+
 Retain edit-heavy output for DIF-01 through DIF-07. Verify rapid edit arrivals, delayed detail hydration,
 and wheel/held-scrollbar ownership through that playback even when the live model does not produce a
 long enough burst. A settled replay or synthetic burst cannot establish a live active-stream action.
@@ -853,7 +860,10 @@ transcript. A dispatched input counts only after measurements confirm the bottom
 a tool was still running. The action record includes the attempted inputs even when return fails.
 
 Tool completion does not end scroll observation. Continue measuring until the viewport reaches the
-bottom or the scenario deadline expires. If no tool remains after two detached completions and the wait
+bottom or the scenario deadline expires. After two detached completions, require the same tool part
+to remain running across at least 100 ms of consecutive samples before dispatch. Reset the window
+on a gap or part change. If the deadline catches a still-running but unconfirmed candidate, record
+`no-stable-tool-before-dispatch` and retry within budget. If no tool remains after the wait
 for another running tool, record `no-running-tool-before-dispatch` with no inputs. If the stream ends
 with fewer than two completions while still detached, record `settledWhileDetached`. Retry either
 outcome or `active-window-ended` with a fresh turn within the prompt budget. For a dispatched return, record

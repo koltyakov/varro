@@ -429,8 +429,9 @@ session ID, title, metadata, and standing approval patterns.
 
 ## Automatic Judging
 
-Auto mode applies configured V2 shell, MCP, and custom-tool rules first, then local rules, the one decision reviewer
-selected by `varro.permissions.decisionModel`, and the chat-model judge.
+Auto mode applies configured V2 shell, MCP, and custom-tool rules first, confirmed against the
+requesting agent's rules, then local rules, the one decision reviewer selected by
+`varro.permissions.decisionModel`, and the chat-model judge.
 
 On V2, every concrete resource in the request must resolve to an explicit configured `allow` to
 bypass the judge. MCP tools use `*` as their actual resource, so a named tool or server pattern
@@ -443,6 +444,34 @@ or rejection respectively. An unconfigured resource or an ordinary ask-by-defaul
 through normal Auto review. Configuration reads use the permission-owning workspace,
 have a bounded timeout, and are not verdict-cached. Failed reads reveal the request.
 JSONC comments are preserved as documentation, not interpreted as permission instructions.
+
+A configured `allow` is only a candidate. OpenCode evaluates the requesting agent's resolved rules,
+which end with that agent's own rules, and then the session rules. Auto's `* -> ask` session rule
+turns an agent-specific `deny` into an ask, so the judge sees requests that the agent forbids. Before
+approving, Varro reads `GET /api/agent` for the owning workspace and, when the request names a
+source message, `GET /api/session/{sessionID}/message/{messageID}` for that assistant message's
+`agent`. The reads run in parallel, each with the 2-second bound, an abort signal, and a response
+limit (1 MiB for agents, 4 MiB for the message). They happen only for a configured `allow`;
+configured `deny`, `ask`, and unconfigured outcomes skip them.
+
+- The requesting agent's last-match result decides: `allow` keeps the grant, `deny` rejects, and
+  `ask` or an unmatched resource asks.
+- An unlisted agent, an unreadable agent rule, or a failed, malformed, empty, or late agent list
+  asks.
+- Without a readable message agent (no message ID, a failed message read, or a non-assistant
+  message), the grant holds only when every listed agent allows every resource. Otherwise Varro asks
+  rather than guessing. Varro's injected Ask agent ends with `* -> deny`, so on managed servers this
+  fallback usually asks.
+- The agent check only narrows a configured grant. Agent-only allowances never bypass review, and a
+  configured `deny` or `ask` still applies when the agent would allow the request.
+- A subagent child request names the child's own assistant message, so its agent is the subagent,
+  not the parent's agent.
+
+The message ID comes from the webview's permission record, and the lookup is scoped to the
+permission-owning session. Resolving the wrong agent can at most restore the configured grant,
+never exceed it. Both endpoints and the assistant `agent` field exist at the V2 support floor
+(2.0.6). Outside this check, Auto's session rules still take precedence over agent rules; local
+rules and reviewers do not apply agent restrictions.
 
 Native project and global standing approvals skip exact or provably narrower patterns already allowed
 in the target file, including covered parts of compound requests. A later potentially overlapping ask
@@ -821,6 +850,7 @@ Also run `npm run lint:check` and `npm run typecheck` when implementation or typ
 | Multi-webview owner election and lease validation | `src/extension/sidebar-provider.ts`, `src/extension/rest-proxy.ts` |
 | Prompt grouping and snapshot mutation guards | `src/webview/lib/permission-grouping.ts`, `src/webview/lib/state-permissions.ts` |
 | Local and model judge policy | `src/extension/auto-approve-judge.ts` |
+| Configured and agent rule matching for Auto | `src/extension/native-permission-rules.ts` |
 | Judge model fallback order | `src/extension/helper-model-selection.ts` |
 | Decision gate, direct Jev route, credentials, and decision-model selection | `src/extension/jev-decisions.ts`, `src/extension/decision-providers.ts` |
 | Shared prior-rejection policy for every reviewer | `src/extension/permission-review-policy.ts` |

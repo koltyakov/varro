@@ -71,17 +71,26 @@ test('creates a stable 50-step mixed-ownership action plan', () => {
     first.some(({ action }) => action.includes('inline editor')),
     false
   );
-  assert.deepEqual(
-    first.slice(13, 19).map(({ action }) => action),
-    [
-      'hide file diffs',
-      'held scrollbar to top',
-      'held scrollbar to bottom',
-      'show file diffs',
-      'held scrollbar to top',
-      'held scrollbar to bottom',
-    ]
-  );
+  for (const toggle of ['hide file diffs', 'show file diffs']) {
+    const index = first.findIndex(({ action }) => action === toggle);
+    const drags = first
+      .slice(index + 1)
+      .filter(({ action }) => action.startsWith('held scrollbar'));
+    assert.deepEqual(
+      drags.slice(0, 2).map(({ action }) => action),
+      ['held scrollbar to top', 'held scrollbar to bottom']
+    );
+  }
+});
+
+test('AI-08 leaves the bottom before showing diffs and exercises both wheel directions', () => {
+  const plan = buildActionPlan('ae5725ef');
+  const hide = plan.findIndex(({ action }) => action === 'hide file diffs');
+  const show = plan.findIndex(({ action }) => action === 'show file diffs');
+  assert.equal(plan[hide - 1].key, 'End');
+  assert.equal(plan[show - 1].action, 'wheel transcript');
+  assert.ok(plan[show - 1].delta < 0);
+  assert.ok(plan.some(({ action, delta }) => action === 'wheel transcript' && delta > 0));
 });
 
 test('each AI-08 resize requests a change from the preceding sidebar width', () => {

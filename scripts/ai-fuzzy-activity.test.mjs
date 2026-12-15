@@ -55,8 +55,8 @@ function harness({ stale = false, settledEarly = false, attached = false } = {})
       sessionId: 'session',
       marker: '[marked]',
       scope: { messageIds: ['assistant'] },
-      timeoutMs: 30,
-      pollIntervalMs: 0,
+      timeoutMs: 1_500,
+      pollIntervalMs: 50,
       now: () => time,
       wait: async (ms) => {
         time += Math.max(1, ms);
@@ -81,6 +81,63 @@ test('AI07 executes disclosure, outer wheel, two detached completions, and live 
   assert.deepEqual(result.completedWhileDetached, ['one', 'two']);
   assert.deepEqual(result.runningAtReturn, ['final']);
   assert.equal(result.visualVerification, 'NEEDS_AI_REVIEW');
+});
+
+test('AI07 stays detached across short checks until one continuous tool window is available', async () => {
+  const { options } = harness();
+  const messages = options.client.messages;
+  let clickedAt;
+  const click = options.cdp.click;
+  options.cdp.click = async (selector) => {
+    clickedAt = options.now();
+    return click(selector);
+  };
+  options.client.messages = async () => {
+    const entries = await messages();
+    const parts = entries.at(-1).parts;
+    parts.pop();
+    const elapsed = options.now();
+    if (elapsed < 150) parts.push(tool(`short-${elapsed}`, 'running'));
+    else if (elapsed >= 250) parts.push(tool('verification', 'running'));
+    return entries;
+  };
+  const result = await executeActivityScenario(options);
+  assert.equal(result.executed, true, result.reason);
+  assert.ok(clickedAt >= 350);
+  assert.deepEqual(result.completedWhileDetached, ['one', 'two']);
+  assert.deepEqual(result.runningAtReturn, ['verification']);
+});
+
+test('AI07 never dispatches on a series of unrelated short tools', async () => {
+  const { options, calls } = harness();
+  const messages = options.client.messages;
+  options.client.messages = async () => {
+    const entries = await messages();
+    entries.at(-1).parts.at(-1).id = `tool-${options.now()}`;
+    return entries;
+  };
+  options.client.isBusy = async () => options.now() < 300;
+  const result = await executeActivityScenario(options);
+  assert.equal(result.executed, false);
+  assert.equal(result.actions.at(-1).dispatched, false);
+  assert.equal(result.actions.at(-1).outcome, 'no-running-tool-before-dispatch');
+  assert.deepEqual(calls, ['expand disclosure', 'wheel transcript']);
+});
+
+test('AI07 excludes completed shell calls with unsuccessful exits from detached progress', async () => {
+  const { options } = harness();
+  const messages = options.client.messages;
+  options.client.messages = async () => {
+    const entries = await messages();
+    const [one, two] = entries.at(-1).parts;
+    one.state.metadata = { exit: 0 };
+    two.state.metadata = { exit: 127 };
+    return entries;
+  };
+  const result = await executeActivityScenario(options);
+  assert.equal(result.executed, false);
+  assert.deepEqual(result.completedWhileDetached, ['one']);
+  assert.equal(result.failurePhase, 'detached-completions');
 });
 
 test('AI07 collapses an already-open disclosure before verifying native expansion', async () => {

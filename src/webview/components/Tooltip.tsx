@@ -117,9 +117,10 @@ export function Tooltip(props: {
     );
 
     setPosition({
-      left: Math.round(left),
+      left,
       top: Math.round(top),
-      arrowLeft: Math.round(arrowLeft),
+      // The arrow is positioned inside the border, while the measured box includes it.
+      arrowLeft: arrowLeft - tooltip.clientLeft,
       placement,
     });
   };

@@ -2169,7 +2169,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     if (pendingCorrection !== undefined && Math.abs(pendingCorrection - correction) < 0.001) {
       return alignedBlockSize;
     }
-    if (pendingCorrection === undefined && Math.abs(appliedCorrection - correction) < 0.001) {
+    // At fractional editor zoom an integer CSS height can fall between two
+    // representable sizes. Chasing ResizeObserver's last 1/64 px then flips
+    // the spacer back and forth every frame. Still align new rows exactly.
+    const tolerance = deferCorrection && appliedCorrection > 0 && correction > 0 ? 1 / 64 : 0.001;
+    if (pendingCorrection === undefined && Math.abs(appliedCorrection - correction) <= tolerance) {
       return alignedBlockSize;
     }
     pendingRowHeightCorrections.set(element, correction);
@@ -3773,7 +3777,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           ? pendingStructuralScrollAnchor.anchor
           : null;
       const widthAnchorMessageId = widthResizePinnedMessageId();
-      const layoutAnchorMessageId = changedLayoutAnchor()?.messageId;
+      const layoutAnchor = changedLayoutAnchor();
+      const layoutAnchorMessageId = layoutAnchor?.messageId;
       const editedMessageId = editingMessage()?.messageId;
       const anchorIndex = editedMessageId
         ? messageIndexById().get(editedMessageId)
@@ -3786,18 +3791,17 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
               : layoutAnchorMessageId
                 ? messageIndexById().get(layoutAnchorMessageId)
                 : undefined;
-      // Width compensation moves the DOM scroll position before the new row heights are
-      // published. Select the viewport in the same prefix snapshot as the pinned row, or
-      // a tall rewrapped answer above it can leave only the pin mounted until resize settles.
-      if (
-        widthAnchorMessageId &&
-        widthResizeAnchor?.messageId === widthAnchorMessageId &&
-        anchorIndex !== undefined &&
-        ids[anchorIndex] === widthAnchorMessageId
-      ) {
+      // Width reflow and partially loaded diffs can move scrollTop before their new
+      // heights reach the prefix. Selecting against that newer scrollTop can evict
+      // the growing row and replace it with its shorter spacer for one paint.
+      const rangeAnchor = widthAnchorMessageId
+        ? widthResizeAnchor
+        : pendingInlineDiffLoads.size > 0
+          ? layoutAnchor
+          : null;
+      if (rangeAnchor && anchorIndex !== undefined && ids[anchorIndex] === rangeAnchor.messageId) {
         viewport.scrollTop =
-          (metrics.prefix.at(anchorIndex) ?? 0) -
-          (widthResizeAnchor.messageTop ?? widthResizeAnchor.top);
+          (metrics.prefix.at(anchorIndex) ?? 0) - (rangeAnchor.messageTop ?? rangeAnchor.top);
       }
       const range = calculateVirtualRangeFromMetrics({
         ...viewport,

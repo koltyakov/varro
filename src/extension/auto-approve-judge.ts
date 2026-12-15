@@ -24,7 +24,11 @@ import type { JevDecisions } from './jev-decisions';
 import type { NativeDecisions } from './native-decisions';
 import { logger } from './logger';
 import { tracePrompt } from './prompt-trace';
-import { resolveAutoPermissionEffect } from './native-permission-rules';
+import type { OpenCodeRequestOptions } from './open-code-transport';
+import {
+  resolveAgentPermissionEffect,
+  resolveAutoPermissionEffect,
+} from './native-permission-rules';
 import {
   PRIOR_DECISIONS_EVIDENCE,
   PRIOR_REJECTION_ALTERNATIVE_RULE,
@@ -58,7 +62,10 @@ const VERDICT_CACHE_LIMIT = 200;
 const SAFE_GIT_BRANCH_FLAGS = new Set(['--show-current', '--list', '-a', '-r', '-v', '-vv']);
 const GIT_PROBE_TIMEOUT_MS = 2_000;
 const CONFIG_PERMISSION_TIMEOUT_MS = 2_000;
-// V2 also has built-ins and aliases outside Varro's shared mode rules.
+const AGENT_PERMISSIONS_MAX_BYTES = 1024 * 1024;
+const PERMISSION_MESSAGE_MAX_BYTES = 4 * 1024 * 1024;
+// V2 also has built-ins and aliases outside Varro's shared mode rules. An unlisted built-in
+// counts as a custom tool, so a configured grant would bypass review: add new V2 actions here.
 const BUILT_IN_ACTIONS = new Set<string>([
   ...KNOWN_PERMISSION_NAMES,
   'apply_patch',
@@ -68,8 +75,14 @@ const BUILT_IN_ACTIONS = new Set<string>([
   'execute',
   'generate_image',
   'generate_video',
+  'artifact_publish',
+  'browser',
+  'machine_forward',
+  'request_secret',
+  'opencode_list_mcp_events',
   'opencode_list_mcp_resources',
   'opencode_read_mcp_resource',
+  'opencode_watch_mcp_event',
 ]);
 
 export class AutoApproveJudge {
@@ -364,10 +377,15 @@ export class AutoApproveJudge {
     });
   }
 
-  private request(method: string, path: string, body: unknown, workspacePath?: string) {
-    if (workspacePath) {
-      return this.server.request(method, path, body, { directory: workspacePath });
-    }
+  private request(
+    method: string,
+    path: string,
+    body: unknown,
+    workspacePath?: string,
+    options?: OpenCodeRequestOptions
+  ) {
+    const scoped = workspacePath ? { ...options, directory: workspacePath } : options;
+    if (scoped) return this.server.request(method, path, body, scoped);
     return body === undefined
       ? this.server.request(method, path)
       : this.server.request(method, path, body);
@@ -460,7 +478,13 @@ export class AutoApproveJudge {
         return { decision: 'ask', reason: `Configured ${scope} permissions require confirmation.` };
       }
       if (effects.every((effect) => effect === 'allow')) {
-        return { decision: 'allow', reason: `Allowed by configured ${scope} permissions.` };
+        return await this.confirmAgentPermission(
+          permission,
+          action,
+          resources,
+          scope,
+          workspacePath
+        );
       }
       return null;
     } catch (error) {
@@ -469,6 +493,110 @@ export class AutoApproveJudge {
       );
       return { decision: 'ask', reason: `Cannot verify configured ${scope} permissions.` };
     }
+  }
+
+  /**
+   * OpenCode applies an agent's own rules after configured ones, and Auto's session `* -> ask`
+   * rule turns their denials into asks. A configured grant holds only for the agent that asked.
+   */
+  private async confirmAgentPermission(
+    permission: NormalizedJudgePermission,
+    action: string,
+    resources: readonly string[],
+    scope: 'shell' | 'tool',
+    workspacePath: string | undefined
+  ): Promise<AutoApproveJudgeResponse> {
+    const [agents, agentID] = await Promise.all([
+      this.readAgentPermissions(workspacePath),
+      this.readRequestingAgent(permission, workspacePath),
+    ]);
+    const allowed: AutoApproveJudgeResponse = {
+      decision: 'allow',
+      reason: `Allowed by configured ${scope} permissions.`,
+    };
+    if (!agentID) {
+      const unrestricted = [...agents.values()].every(
+        (rules) => resolveAgentPermissionEffect(rules, action, resources) === 'allow'
+      );
+      if (unrestricted) return allowed;
+      return {
+        decision: 'ask',
+        reason: `Cannot tell which agent asked, and another agent's configured ${scope} permissions restrict this request.`,
+      };
+    }
+    const rules = agents.get(agentID);
+    const effect = rules && resolveAgentPermissionEffect(rules, action, resources);
+    if (effect === 'allow') return allowed;
+    if (effect === 'deny') {
+      return {
+        decision: 'reject',
+        reason: `Denied by the ${agentID} agent's configured ${scope} permissions.`,
+      };
+    }
+    if (effect === 'ask') {
+      return {
+        decision: 'ask',
+        reason: `The ${agentID} agent's configured ${scope} permissions require confirmation.`,
+      };
+    }
+    return {
+      decision: 'ask',
+      reason: `Cannot verify configured ${scope} permissions for the ${agentID} agent.`,
+    };
+  }
+
+  /** Every agent's rules as OpenCode resolved them, with configured rules included. */
+  private async readAgentPermissions(workspacePath: string | undefined) {
+    const list = asRecord(
+      await this.readBounded('/api/agent', workspacePath, AGENT_PERMISSIONS_MAX_BYTES)
+    )?.data;
+    if (!Array.isArray(list) || list.length === 0) {
+      throw new Error('OpenCode returned no agent permissions');
+    }
+    const agents = new Map<string, unknown[]>();
+    for (const value of list) {
+      const agent = asRecord(value);
+      const id = getString(agent?.id);
+      const rules = agent?.permissions;
+      if (!id || !Array.isArray(rules)) throw new Error('OpenCode returned an invalid agent');
+      agents.set(id, rules);
+    }
+    return agents;
+  }
+
+  /** The agent that ran the tool call, from its assistant message; null when unavailable. */
+  private async readRequestingAgent(
+    permission: NormalizedJudgePermission,
+    workspacePath: string | undefined
+  ) {
+    if (!permission.messageID) return null;
+    try {
+      const response = asRecord(
+        await this.readBounded(
+          `/api/session/${encodeURIComponent(permission.sessionID)}/message/${encodeURIComponent(permission.messageID)}`,
+          workspacePath,
+          PERMISSION_MESSAGE_MAX_BYTES
+        )
+      );
+      const message = asRecord(response?.data);
+      return message?.type === 'assistant' ? getString(message.agent) : null;
+    } catch (error) {
+      logger.warn(
+        `Could not read the agent for permission ${permission.id}: ${error instanceof Error ? error.message : String(error)}`
+      );
+      return null;
+    }
+  }
+
+  /** A V2 read whose wait and transfer are both bounded. */
+  private readBounded(path: string, workspacePath: string | undefined, maxResponseBytes: number) {
+    return this.withTimeout(
+      this.request('GET', path, undefined, workspacePath, {
+        maxResponseBytes,
+        signal: AbortSignal.timeout(CONFIG_PERMISSION_TIMEOUT_MS),
+      }),
+      CONFIG_PERMISSION_TIMEOUT_MS
+    );
   }
 
   private getGitWorkTree(workspacePath: string) {

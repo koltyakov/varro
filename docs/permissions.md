@@ -9,7 +9,7 @@ Permission checks happen before an action runs. A tool shown as waiting or runni
 | Mode | Behavior | Good fit |
 | --- | --- | --- |
 | `Default` | Uses your OpenCode global, project, and agent permission rules, with direct `todowrite` and `question` allowances. Varro shows other requests that OpenCode decides to ask about. | You manage permissions in OpenCode configuration. |
-| `Auto approve` | Approves known safe actions with local rules. Varro can ask a model to review other requests and shows a prompt when it cannot make a safe decision. | You want routine work to continue with a manual fallback. |
+| `Auto approve` | Approves known safe actions with local rules and, on v2, shell, MCP, and custom-tool requests that both your OpenCode config and the requesting agent's rules explicitly allow. Varro can ask a model to review other requests and shows a prompt when it cannot make a safe decision. | You want routine work to continue with a manual fallback. |
 | `Full access` | Allows every permission without prompting, including commands, unknown tools, and MCP tools. This mode overrides restrictive agent rules for the session. | You trust the task, instructions, tools, and workspace. |
 
 Changing modes affects pending requests as well as later actions. Switching to `Default` removes Varro's mode rules and returns permission evaluation to OpenCode configuration. Varro still answers `todowrite` and `question` asks once without installing session rules. Switching to `Full access` approves requests that are already waiting.
@@ -48,9 +48,30 @@ Read the command, path, URL, or tool details before responding. `Always` can cov
 
 ## How automatic review works
 
-`Auto approve` first checks narrow local rules. These rules cover known read-only operations, safe workspace edits, some read-only shell commands, and exact external-directory scopes you previously approved with `Always`.
+In `Auto approve`, OpenCode runs file reads and searches, subagent launches, todo updates, and questions without asking. Varro decides every other request in this order and stops at the first decision:
 
-If local rules cannot decide, a decision model reviews the request when `varro.permissions.decisionModel` selects one: TypeSafe's Jev (turned on with its toggle in the Models view, which sets `typesafe/jev-latest`) or an OpenCode-hosted decision model. There is no separate Jev setting. When no decision model is set, or it fails or times out, Varro creates a temporary hidden OpenCode session with the chat model judge. Every reviewer receives the action details and relevant prior permission decisions, including the instructions you gave when you rejected an earlier request. The chat judge cannot use tools other than structured output. The result has three possible effects:
+1. A request that OpenCode marks as requiring confirmation, such as one from a managed policy, asks you.
+2. On v2, shell commands, MCP tools, and custom tools from plugins are checked against the `permissions` rules in your global and project OpenCode config, including rules converted from the v1 `permission` format. The last matching rule decides each requested resource, as in OpenCode:
+   - A `deny` for any resource rejects the request.
+   - An `ask` that overrides an earlier `allow` asks you.
+   - The config allows the request when every resource is allowed by a rule that names the tool, an MCP server prefix such as `tinyticket_*`, or a shell command pattern such as `git *`.
+   - Grants that cover everything still go to review: an action made only of wildcards, such as `*`, `*_*`, or v1's `"permission": "allow"`, and a shell rule that matches every command. Unmatched resources and ordinary ask-by-default rules also continue.
+   - If Varro cannot read the config within 2 seconds, it asks you.
+
+   OpenCode applies an agent's own rules after your config, so a request the config allows is then checked against the rules of the agent that made it. Varro finds that agent from the request's message, including a subagent in a child session:
+   - The request is approved only when that agent's rules also allow every resource.
+   - An agent `deny` rejects the request, and an agent `ask` asks you.
+   - When Varro cannot tell which agent made the request, it approves only if no agent restricts it, and asks you otherwise. Varro's built-in Ask agent denies these tools, so such requests usually ask.
+   - If Varro cannot read the agents within 2 seconds, or the agent is no longer listed, it asks you.
+
+   Agent rules only narrow a config allowance. An agent rule that allows something never approves it here, and a config `deny` or `ask` still applies even when the agent's rules would allow the request. Requests for other built-in actions, such as edits, file and directory access, web fetches, subagents, browser control, artifact publishing, machine port forwarding, and secret requests, skip this step, so their configured rules neither approve nor reject them here.
+
+   Outside this step, Auto approve's session rules take precedence over agent rules, so an agent's `deny` does not block a request on its own: OpenCode runs the actions listed above without asking, and the later steps decide the rest.
+3. Local rules approve web searches, workspace edits in a Git repository that delete no files and leave Git metadata alone, and some read-only shell commands. Shell commands that may expose data outside the workspace ask you.
+4. External-directory access is decided locally. It is approved only when scopes you previously approved with `Always` cover every requested path, and asks you otherwise. It is never sent to a reviewer.
+5. A request without enough detail to judge asks you.
+
+If none of these steps decides, a decision model reviews the request when `varro.permissions.decisionModel` selects one: TypeSafe's Jev (turned on with its toggle in the Models view, which sets `typesafe/jev-latest`) or an OpenCode-hosted decision model. There is no separate Jev setting. When no decision model is set, or it fails or times out, Varro creates a temporary hidden OpenCode session with the chat model judge. Every reviewer receives the action details and relevant prior permission decisions, including the instructions you gave when you rejected an earlier request. The chat judge cannot use tools other than structured output. The result has three possible effects:
 
 - Approve this request once
 - Reject a request that retries an action you rejected

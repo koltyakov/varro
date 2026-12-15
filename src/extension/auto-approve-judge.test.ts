@@ -113,6 +113,40 @@ function createJudgeServer({
   return { request, sessions, sessionBodies };
 }
 
+type AgentRuleServerOptions = {
+  /** Native `permissions` from global and project config. */
+  permissions: unknown[];
+  /** Agents with rules resolved as `GET /api/agent` returns them; `null` fails that read. */
+  agents?: Array<{ id: string; permissions: unknown[] }> | null;
+  /** Agent of each assistant message, keyed by `sessionID/messageID`. */
+  messages?: Record<string, string>;
+};
+
+/**
+ * Serves the V2 reads behind a configured grant: config, resolved agents, and the asking message.
+ * Reviewer routes are unexpected, so a request that reaches review reports a failed judge.
+ */
+function createAgentRuleServer({
+  permissions,
+  agents = [],
+  messages = {},
+}: AgentRuleServerOptions) {
+  return vi.fn(async (method: string, path: string, _body?: unknown, _options?: unknown) => {
+    if (method === 'GET' && path === '/config')
+      return { permissions: structuredClone(permissions) };
+    if (method === 'GET' && path === '/api/agent') {
+      if (!agents) throw new Error('Agents unavailable');
+      return { location: { directory: '/owner' }, data: structuredClone(agents) };
+    }
+    const [, sessionID, messageID] = /^\/api\/session\/([^/]+)\/message\/([^/]+)$/.exec(path) ?? [];
+    const agent = messages[`${sessionID}/${messageID}`];
+    if (method === 'GET' && agent) {
+      return { data: { id: messageID, sessionID, type: 'assistant', agent } };
+    }
+    throw new Error(`Unexpected request: ${method} ${path}`);
+  });
+}
+
 /** A judge reply in the current `structured` response field. */
 function structuredReply(verdict: Record<string, string>) {
   return { info: { structured: verdict } };
@@ -170,6 +204,7 @@ describe('AutoApproveJudge', () => {
     const ticket = {
       id: 'perm-ticket',
       sessionID: 'session-1',
+      messageID: 'msg-1',
       type: 'tinyticket_update',
       pattern: ['*'],
       metadata: { input: { ticket: 'A', status: 'done' } },
@@ -183,12 +218,20 @@ describe('AutoApproveJudge', () => {
       { type: 'publish', pattern: ['draft/a', 'draft/private/b'], decision: 'ask' },
       { type: 'publish', pattern: ['draft/private/a', 'locked/b'], decision: 'reject' },
     ])('resolves $type $pattern without a reviewer', async ({ type, pattern, decision }) => {
-      const request = vi.fn(async () => ({ permissions: rules }));
+      const request = createAgentRuleServer({
+        permissions: rules,
+        agents: [{ id: 'build', permissions: rules }],
+        messages: { 'session-1/msg-1': 'build' },
+      });
       const judge = new AutoApproveJudge({ request, apiVersion: 2 }, new HiddenSessionManager());
       await expect(
         judge.judge({ permission: { ...ticket, type, pattern } }, '/owner')
       ).resolves.toMatchObject({ decision });
-      expect(request.mock.calls).toEqual([['GET', '/config', undefined, { directory: '/owner' }]]);
+      expect(request).toHaveBeenNthCalledWith(1, 'GET', '/config', undefined, {
+        directory: '/owner',
+      });
+      // Only a configured allowance needs the requesting agent's rules.
+      expect(request).toHaveBeenCalledTimes(decision === 'allow' ? 3 : 1);
     });
 
     it.each([
@@ -239,6 +282,30 @@ describe('AutoApproveJudge', () => {
       expect(request).not.toHaveBeenCalled();
     });
 
+    // Action names and resource shapes as OpenCode 2.5 sends them. OpenCode itself grants
+    // artifact_publish only through an allow naming it exactly, so `artifact_*` would still ask.
+    it.each([
+      { type: 'artifact_publish', action: 'artifact_*', resource: 'github:public' },
+      { type: 'browser', action: 'browser', resource: 'navigate' },
+      { type: 'machine_forward', action: 'machine_*', resource: 'mac:3000 linux:3000' },
+      { type: 'request_secret', action: 'request_secret', resource: 'GITHUB_TOKEN' },
+      { type: 'opencode_list_mcp_events', action: 'opencode_*', resource: 'tinyticket' },
+      { type: 'opencode_watch_mcp_event', action: 'opencode_*', resource: 'tinyticket' },
+    ])(
+      'keeps the $type built-in subject to Auto review despite a $action grant',
+      async ({ type, action, resource }) => {
+        const { request, sessions } = createJudgeServer({
+          config: { permissions: [{ action, resource: '*', effect: 'allow' }] },
+          reply: () => structuredReply({ decision: 'ask', reason: 'Reviewer consulted.' }),
+        });
+        const judge = new AutoApproveJudge({ request, apiVersion: 2 }, new HiddenSessionManager());
+        await expect(
+          judge.judge({ permission: { ...ticket, type, pattern: [resource] } })
+        ).resolves.toMatchObject({ decision: 'ask', reason: 'Reviewer consulted.' });
+        expect(sessions).toHaveLength(1);
+      }
+    );
+
     it('leaves V1 tool requests with the reviewer', async () => {
       const { request } = createJudgeServer({
         config: { permissions: rules },
@@ -267,7 +334,10 @@ describe('AutoApproveJudge', () => {
       { resources: ['git status --short'], decision: 'ask' },
       { resources: ['git fetch origin', 'git push origin main'], decision: 'reject' },
     ])('respects configured rules for $resources', async ({ resources, decision }) => {
-      const request = vi.fn(async () => ({ permissions: rules }));
+      const request = createAgentRuleServer({
+        permissions: rules,
+        agents: [{ id: 'build', permissions: rules }],
+      });
       const judge = new AutoApproveJudge({ request, apiVersion: 2 }, new HiddenSessionManager());
       await expect(
         judge.judge(
@@ -282,7 +352,10 @@ describe('AutoApproveJudge', () => {
           '/owning-workspace'
         )
       ).resolves.toMatchObject({ decision });
-      expect(request.mock.calls).toHaveLength(1);
+      // An allowance also reads the resolved agents; this request names no message.
+      expect(request.mock.calls.map(([, path]) => path)).toEqual(
+        decision === 'allow' ? ['/config', '/api/agent'] : ['/config']
+      );
       expect(request).toHaveBeenCalledWith('GET', '/config', undefined, {
         directory: '/owning-workspace',
       });
@@ -352,12 +425,12 @@ describe('AutoApproveJudge', () => {
     });
 
     it('rechecks changed configuration instead of caching configured grants', async () => {
-      const request = vi
-        .fn()
-        .mockResolvedValueOnce({ permissions: rules })
-        .mockResolvedValueOnce({
-          permissions: [...rules, { action: 'shell', resource: 'git *', effect: 'ask' }],
-        });
+      const configs = [rules, [...rules, { action: 'shell', resource: 'git *', effect: 'ask' }]];
+      const request = vi.fn(async (_method: string, path: string) =>
+        path === '/config'
+          ? { permissions: configs.shift() }
+          : { data: [{ id: 'build', permissions: rules }] }
+      );
       const judge = new AutoApproveJudge({ request, apiVersion: 2 }, new HiddenSessionManager());
       const permission = {
         ...cargoBuildPermission('perm-config-changed'),
@@ -365,7 +438,7 @@ describe('AutoApproveJudge', () => {
       };
       await expect(judge.judge({ permission })).resolves.toMatchObject({ decision: 'allow' });
       await expect(judge.judge({ permission })).resolves.toMatchObject({ decision: 'ask' });
-      expect(request).toHaveBeenCalledTimes(2);
+      expect(request.mock.calls.filter(([, path]) => path === '/config')).toHaveLength(2);
     });
 
     it('reveals the request when the bounded config read times out', async () => {
@@ -388,6 +461,247 @@ describe('AutoApproveJudge', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+  });
+
+  // Auto's session `* -> ask` rule turns an agent's own deny into an ask, so the judge sees
+  // requests from agents whose rules override the configured grant.
+  describe('configured V2 grants under agent rules', () => {
+    const configured = [
+      { action: 'tinyticket_*', resource: '*', effect: 'allow' },
+      { action: 'shell', resource: 'git *', effect: 'allow' },
+    ];
+    // OpenCode resolves built-in defaults, then configured rules, then the agent's own rules.
+    const agents = [
+      {
+        id: 'build',
+        permissions: [{ action: '*', resource: '*', effect: 'allow' }, ...configured],
+      },
+      {
+        id: 'reviewer',
+        permissions: [
+          ...configured,
+          { action: 'tinyticket_*', resource: '*', effect: 'deny' },
+          { action: 'shell', resource: '*', effect: 'deny' },
+        ],
+      },
+      {
+        id: 'triage',
+        permissions: [...configured, { action: 'tinyticket_update', resource: '*', effect: 'ask' }],
+      },
+      // Varro's injected read-only Ask agent.
+      {
+        id: 'ask',
+        permissions: [
+          ...configured,
+          { action: '*', resource: '*', effect: 'deny' },
+          { action: 'read', resource: '*', effect: 'allow' },
+        ],
+      },
+    ];
+    const messages = {
+      'session-1/msg-build': 'build',
+      'session-1/msg-reviewer': 'reviewer',
+      'session-1/msg-triage': 'triage',
+      'session-1/msg-ask': 'ask',
+      'session-1/msg-removed': 'removed',
+      'child-1/msg-child': 'reviewer',
+    };
+    // The webview sends an empty message ID when OpenCode names no source message.
+    const ticket = (messageID = '', sessionID = 'session-1') => ({
+      id: `perm-${messageID || 'none'}`,
+      sessionID,
+      messageID,
+      type: 'tinyticket_update',
+      pattern: ['*'],
+      metadata: { input: { ticket: 'A', status: 'done' } },
+    });
+    const createJudge = (request: ReturnType<typeof createAgentRuleServer>) =>
+      new AutoApproveJudge({ request, apiVersion: 2 }, new HiddenSessionManager());
+
+    it.each([
+      {
+        messageID: 'msg-build',
+        decision: 'allow',
+        reason: 'Allowed by configured tool permissions.',
+      },
+      {
+        messageID: 'msg-reviewer',
+        decision: 'reject',
+        reason: "Denied by the reviewer agent's configured tool permissions.",
+      },
+      {
+        messageID: 'msg-ask',
+        decision: 'reject',
+        reason: "Denied by the ask agent's configured tool permissions.",
+      },
+      {
+        messageID: 'msg-triage',
+        decision: 'ask',
+        reason: "The triage agent's configured tool permissions require confirmation.",
+      },
+    ])(
+      'applies the requesting agent rules for $messageID after a configured grant',
+      async ({ messageID, decision, reason }) => {
+        const request = createAgentRuleServer({ permissions: configured, agents, messages });
+        await expect(
+          createJudge(request).judge({ permission: ticket(messageID) }, '/owner')
+        ).resolves.toEqual({ decision, reason });
+        expect(request).toHaveBeenCalledWith(
+          'GET',
+          `/api/session/session-1/message/${messageID}`,
+          undefined,
+          expect.objectContaining({ directory: '/owner' })
+        );
+      }
+    );
+
+    it('uses a subagent child session agent rather than its parent agent', async () => {
+      const request = createAgentRuleServer({ permissions: configured, agents, messages });
+      const judge = createJudge(request);
+      await expect(
+        judge.judge({ permission: ticket('msg-child', 'child-1') }, '/owner')
+      ).resolves.toEqual({
+        decision: 'reject',
+        reason: "Denied by the reviewer agent's configured tool permissions.",
+      });
+      await expect(
+        judge.judge({ permission: ticket('msg-build') }, '/owner')
+      ).resolves.toMatchObject({ decision: 'allow' });
+      expect(request).toHaveBeenCalledWith(
+        'GET',
+        '/api/session/child-1/message/msg-child',
+        undefined,
+        expect.objectContaining({ directory: '/owner' })
+      );
+    });
+
+    it.each([
+      {
+        messageID: 'msg-build',
+        decision: 'allow',
+        reason: 'Allowed by configured shell permissions.',
+      },
+      {
+        messageID: 'msg-reviewer',
+        decision: 'reject',
+        reason: "Denied by the reviewer agent's configured shell permissions.",
+      },
+    ])(
+      'applies the requesting agent shell rules for $messageID',
+      async ({ messageID, decision, reason }) => {
+        const request = createAgentRuleServer({ permissions: configured, agents, messages });
+        await expect(
+          createJudge(request).judge({
+            permission: {
+              ...ticket(messageID),
+              type: 'bash',
+              pattern: ['git fetch origin'],
+              metadata: { command: 'git fetch origin' },
+            },
+          })
+        ).resolves.toEqual({ decision, reason });
+      }
+    );
+
+    it.each([
+      { name: 'names no message', permission: ticket() },
+      { name: 'names a message OpenCode cannot return', permission: ticket('msg-missing') },
+    ])(
+      'asks when a request that $name could come from a restricting agent',
+      async ({ permission }) => {
+        const request = createAgentRuleServer({ permissions: configured, agents, messages });
+        await expect(createJudge(request).judge({ permission })).resolves.toEqual({
+          decision: 'ask',
+          reason:
+            "Cannot tell which agent asked, and another agent's configured tool permissions restrict this request.",
+        });
+      }
+    );
+
+    it('keeps a configured grant without a message when no agent restricts it', async () => {
+      const request = createAgentRuleServer({
+        permissions: configured,
+        agents: agents.slice(0, 1),
+      });
+      await expect(createJudge(request).judge({ permission: ticket() })).resolves.toEqual({
+        decision: 'allow',
+        reason: 'Allowed by configured tool permissions.',
+      });
+      expect(request.mock.calls.map(([, path]) => path)).toEqual(['/config', '/api/agent']);
+    });
+
+    it.each([
+      {
+        name: 'the agents cannot be read',
+        server: { agents: null },
+        reason: 'Cannot verify configured tool permissions.',
+      },
+      {
+        name: 'the requesting agent is no longer listed',
+        server: { agents },
+        permission: ticket('msg-removed'),
+        reason: 'Cannot verify configured tool permissions for the removed agent.',
+      },
+      {
+        name: 'the requesting agent has an unreadable rule',
+        server: { agents: [{ id: 'build', permissions: [...configured, { action: '*' }] }] },
+        reason: 'Cannot verify configured tool permissions for the build agent.',
+      },
+    ])('asks when $name', async ({ server, permission = ticket('msg-build'), reason }) => {
+      const request = createAgentRuleServer({ permissions: configured, messages, ...server });
+      await expect(createJudge(request).judge({ permission })).resolves.toEqual({
+        decision: 'ask',
+        reason,
+      });
+    });
+
+    it('asks when the agent rules do not arrive in time', async () => {
+      vi.useFakeTimers();
+      try {
+        // Never settles.
+        const agentRead = deferred<never>();
+        const server = createAgentRuleServer({ permissions: configured, agents, messages });
+        const request = vi.fn((method: string, path: string, body?: unknown, options?: unknown) =>
+          path === '/api/agent' ? agentRead.promise : server(method, path, body, options)
+        );
+        const pending = new AutoApproveJudge(
+          { request, apiVersion: 2 },
+          new HiddenSessionManager()
+        ).judge({ permission: ticket('msg-build') });
+        await vi.advanceTimersByTimeAsync(2_000);
+        await expect(pending).resolves.toEqual({
+          decision: 'ask',
+          reason: 'Cannot verify configured tool permissions.',
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('bounds the agent and message reads', async () => {
+      const request = createAgentRuleServer({ permissions: configured, agents, messages });
+      await createJudge(request).judge({ permission: ticket('msg-build') }, '/owner');
+      for (const path of ['/api/agent', '/api/session/session-1/message/msg-build']) {
+        expect(request).toHaveBeenCalledWith('GET', path, undefined, {
+          directory: '/owner',
+          maxResponseBytes: expect.any(Number),
+          signal: expect.any(AbortSignal),
+        });
+      }
+    });
+
+    it('never turns an agent-only allowance into a configured grant', async () => {
+      const { request, sessions } = createJudgeServer({
+        config: { permissions: configured },
+        reply: () => structuredReply({ decision: 'ask', reason: 'Reviewer consulted.' }),
+      });
+      const judge = new AutoApproveJudge({ request, apiVersion: 2 }, new HiddenSessionManager());
+      await expect(
+        judge.judge({ permission: { ...ticket('msg-build'), type: 'other_update' } })
+      ).resolves.toMatchObject({ decision: 'ask', reason: 'Reviewer consulted.' });
+      expect(sessions).toHaveLength(1);
+      expect(request.mock.calls.map(([, path]) => path)).not.toContain('/api/agent');
     });
   });
 

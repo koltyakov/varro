@@ -126,6 +126,7 @@ export function shouldRetryActivityWithFreshStream(execution, attempt, maxPrompt
     execution?.executed === false &&
     (outcome === 'active-window-ended' ||
       outcome === 'no-running-tool-before-dispatch' ||
+      outcome === 'no-stable-tool-before-dispatch' ||
       execution.settledWhileDetached === true)
   );
 }
@@ -166,6 +167,9 @@ export const AI08_MIN_EXPANDABLE_EDIT_LINES = 10;
 /** Show/Hide File Diffs reach the webview through the extension; Show also mounts previews. */
 export const DIFF_TOGGLE_TIMEOUT_MS = 1_500;
 export const DIFF_TOGGLE_POLL_MS = 50;
+// A native jump and the first post-input sample took up to 84 ms in AI-07.
+// Avoid spending the one return action on a fleeting status or a short diff check.
+const ACTIVITY_RETURN_WINDOW_MS = 100;
 
 export function buildLivePrompt({
   seed,
@@ -184,7 +188,11 @@ export function buildLivePrompt({
     scenario === 'AI-08'
       ? ` At least one edit in this turn must change ${String(AI08_MIN_EXPANDABLE_EDIT_LINES)} or more contiguous lines in a single file, for example a focused test case, so its diff preview is long enough to expand.`
       : '';
-  return `${marker} Work only in the current OpenCode repository. This new turn must independently produce the complete live gate; do not assume activity or UI from an earlier turn carries over.${missingEmphasis} Investigate one real, bounded test-coverage or code-quality issue. Inspect the relevant implementation with three to five separate read or search operations, using parallel calls when they are genuinely independent, and retain completed work for an expandable Explored disclosure. Make the smallest justified change in one to three existing source or test files, inspect the resulting expandable diff, and run a focused test plus any broader check warranted by the change.${expandableEdit} Use bounded timeouts and no watch mode. Produce enough reasoning and tool activity for this prompt to move above the viewport. Do not use sleep, no-op commands, duplicate status commands, or deliberately slow work to keep tools visible. Keep a todo list and brief reasoning between groups. Do not write final prose until verification completes. Do not spawn, delegate to, or otherwise use subagents. Finish with VFZ-TOOLS-END. Do not commit, change branches, install dependencies, generate dependency trees, touch files outside this repository, or undo existing work.`;
+  const verification =
+    scenario === 'AI-07'
+      ? ` Focus on Binary.search and Binary.insert in packages/util/src/binary.ts. Extend only the existing binary.test.ts with a missing boundary case. After the focused test and diff review, verify the generalization in three separate, ordered shell calls using bun -e from packages/util. Enumerate sorted arrays of lengths 0 through 11 over 11 distinct ordered string keys, allowing duplicates. Probe every key and both outside bounds. First compare search hits and missing insertion points to a linear reference. Then check insert against lower bound using object identity for ties. Finally verify search after insertion and preservation of all original elements in order. Review each result before starting the next check. Report case counts, stop on mismatch, and keep exhaustive checks out of the committed test suite.`
+      : '';
+  return `${marker} Work only in the current OpenCode repository. This new turn must independently produce the complete live gate; do not assume activity or UI from an earlier turn carries over.${missingEmphasis} Investigate one real, bounded test-coverage or code-quality issue. Inspect the relevant implementation with three to five separate read or search operations, using parallel calls when they are genuinely independent, and retain completed work for an expandable Explored disclosure. Make the smallest justified change in one to three existing source or test files, inspect the resulting expandable diff, and run a focused test plus any broader check warranted by the change.${expandableEdit}${verification} Use bounded timeouts and no watch mode. Produce enough reasoning and tool activity for this prompt to move above the viewport. Do not use sleep, no-op commands, duplicate status commands, or deliberately slow work to keep tools visible. Keep a todo list and brief reasoning between groups. Do not write final prose until verification completes. Do not spawn, delegate to, or otherwise use subagents. Finish with VFZ-TOOLS-END. Do not commit, change branches, install dependencies, generate dependency trees, touch files outside this repository, or undo existing work.`;
 }
 
 export function buildDuplicateDeliveryPrompt(seed, tokens, promptRun = 1) {
@@ -4207,7 +4215,11 @@ export async function executeActivityScenario({
       )
       .flatMap((entry) => entry.parts ?? [])
       .filter((part) => part.type === 'tool')
-      .map((part) => ({ id: part.id, status: part.state?.status }));
+      .map((part) => ({
+        id: part.id,
+        status: part.state?.status,
+        exit: part.state?.metadata?.exit,
+      }));
     const transcript = snapshot.transcript;
     // The native upward wheel establishes detachment. The jump button has its own
     // visibility threshold, so it can disappear while the viewport stays detached.
@@ -4278,6 +4290,8 @@ export async function executeActivityScenario({
         if (['pending', 'running'].includes(tool.status)) unfinished.add(tool.id);
         if (
           tool.status === 'completed' &&
+          // OpenCode can complete a shell part even if the command failed.
+          (tool.exit === undefined || tool.exit === 0) &&
           unfinished.has(tool.id) &&
           !evidence.completedWhileDetached.includes(tool.id)
         ) {
@@ -4294,11 +4308,19 @@ export async function executeActivityScenario({
     if (evidence.completedWhileDetached.length < 2)
       throw new Error('Timed out waiting for two detached tool completions');
     phase = 'return-while-tool-active';
-    while (
-      sample.busy &&
-      !sample.tools.some((tool) => tool.status === 'running') &&
-      now() < deadline
-    ) {
+    let runningSince = new Map();
+    let candidate;
+    while (sample.busy && now() < deadline) {
+      // A new part ID or an intervening non-running sample starts a new window.
+      runningSince = new Map(
+        sample.tools
+          .filter((tool) => tool.status === 'running')
+          .map(({ id }) => [id, runningSince.get(id) ?? sample.at])
+      );
+      candidate = [...runningSince].find(
+        ([, start]) => sample.at - start >= ACTIVITY_RETURN_WINDOW_MS
+      );
+      if (candidate) break;
       await wait(pollIntervalMs);
       sample = await read();
       if (!sample.detached) throw new Error('Transcript reattached before the return action');
@@ -4312,10 +4334,14 @@ export async function executeActivityScenario({
       before: sample,
     };
     evidence.actions.push(returnAction);
-    if (!sample.busy || !sample.tools.some((tool) => tool.status === 'running')) {
-      returnAction.outcome = 'no-running-tool-before-dispatch';
-      throw new Error('No running tool remained for return to bottom');
+    if (!candidate) {
+      returnAction.outcome =
+        sample.busy && sample.tools.some((tool) => tool.status === 'running')
+          ? 'no-stable-tool-before-dispatch'
+          : 'no-running-tool-before-dispatch';
+      throw new Error('No sustained running tool remained for return to bottom');
     }
+    returnAction.candidate = { id: candidate[0], observedMs: sample.at - candidate[1] };
     let dispatched = false;
     if (sample.snapshot.jumpToLatest) {
       returnAction.inputs.push('jump-to-latest');

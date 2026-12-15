@@ -63,6 +63,30 @@ export function resolveAutoPermissionEffect(
   return 'allow';
 }
 
+/**
+ * OpenCode's own result for an agent's resolved rules, without Auto's scoped-grant limits:
+ * any denied resource denies, any unmatched resource asks. Undefined for an unreadable entry.
+ */
+export function resolveAgentPermissionEffect(
+  rules: readonly unknown[],
+  action: string,
+  resources: readonly string[]
+): NativePermissionRule['effect'] | undefined {
+  const parsed: NativePermissionRule[] = [];
+  for (const value of rules) {
+    const rule = parseRule(value);
+    if (!rule) return undefined;
+    parsed.push(rule);
+  }
+  const effects = resources.map(
+    (resource) =>
+      parsed.findLast((rule) => matches(action, rule.action) && matches(resource, rule.resource))
+        ?.effect ?? 'ask'
+  );
+  if (effects.includes('deny')) return 'deny';
+  return effects.every((effect) => effect === 'allow') ? 'allow' : 'ask';
+}
+
 function covers(existing: string, proposed: string): boolean {
   existing = normalizePattern(existing);
   proposed = normalizePattern(proposed);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   appendNativePermissionAllows,
+  resolveAgentPermissionEffect,
   resolveAutoPermissionEffect,
 } from './native-permission-rules';
 
@@ -49,6 +50,35 @@ describe('resolveAutoPermissionEffect', () => {
     const blanket = { action: '*', resource: '*', effect: 'allow' };
     expect(resolveAutoPermissionEffect([grant, blanket], 'tinyticket_update', '*')).toBeUndefined();
     expect(resolveAutoPermissionEffect([blanket, grant], 'tinyticket_update', '*')).toBe('allow');
+  });
+});
+
+describe('resolveAgentPermissionEffect', () => {
+  it.each([
+    [['git fetch origin'], 'allow'],
+    [['git fetch origin', 'git reset --hard HEAD'], 'ask'],
+    [['git reset --hard HEAD', 'git push origin main'], 'deny'],
+    // OpenCode asks when no rule matches.
+    [['git fetch origin', 'npm test'], 'ask'],
+  ])('combines the last match for %j as %s', (resources, effect) => {
+    expect(resolveAgentPermissionEffect(gitRules, 'shell', resources)).toBe(effect);
+  });
+
+  it('follows a later agent rule over an earlier configured grant', () => {
+    const rules = [
+      { action: 'tinyticket_*', resource: '*', effect: 'allow' },
+      { action: '*', resource: '*', effect: 'deny' },
+    ];
+    expect(resolveAgentPermissionEffect(rules, 'tinyticket_update', ['*'])).toBe('deny');
+    expect(resolveAgentPermissionEffect(rules.toReversed(), 'tinyticket_update', ['*'])).toBe(
+      'allow'
+    );
+  });
+
+  it('cannot resolve a rule set with an unreadable entry', () => {
+    expect(
+      resolveAgentPermissionEffect([...gitRules, { action: 'shell' }], 'shell', ['git push'])
+    ).toBeUndefined();
   });
 });
 

@@ -39,6 +39,42 @@ resize delay restored. See
 `artifacts/ai-streaming/image-prompt-native-20261028/host-ledger.md` for the comparisons,
 remaining cropped frames, isolation, patch checks, and cleanup records.
 
+### December 14 retest for Varro 1.0.0
+
+Each machine reproduced the crop in the chat and in plain HTML in the same isolated
+VS Code sidebar. All three editors reported Chromium `150.0.7871.250`. The counts
+below are cropped workbench images out of recorded images, not display refresh rates.
+
+| Host | VS Code | Electron | Chat | Plain HTML | Longest chat recovery observed |
+| --- | --- | --- | --- | --- | --- |
+| Mac | 1.150.0 | 43.8.13 | 8/100 | 8/34 | 27 ms |
+| Ubuntu | 1.147.0 | 43.8.9 | 8/41 | 8/33 | 58 ms |
+| Beelink, Windows | 1.148.0 | 43.8.10 | 10/58 | 8/49 | 69 ms |
+
+To reproduce, open the retained AI-08 history in a disposable editor at 486 px.
+Align prompt 62 at 23 px below the list top. Record workbench paints while moving
+the native sash to 430, 720, 360 and 486 px twice, allowing 650 ms after each
+move. In that same disposable webview, replace the body, disable the stylesheets
+and repeat with a fixed green rectangle filling the viewport and a 50 px magenta
+marker inset 12 px from its right edge.
+
+At the intermediate 575 px width, the plain control painted about 430 px from
+the **new** left edge. At 720 px it painted about 575 px. The right marker
+vanished even though hit testing still found it and the rectangle's measured
+width matched `innerWidth`. The chat cut off at the same horizontal coordinates.
+Its root and list tracked `innerWidth` in all 1,564 samples and the prompt's
+right inset stayed at 14 px. The painted prompt top stayed at y=128.
+
+This isolates the clipping to the host rendering path and matches the stale
+compositor viewport described above. No supported Varro-side correction was
+found. It briefly hides text during widening and clears after the drag. The
+strict AI-02 no-clipping check still fails. Retest **both** surfaces when a
+supported VS Code build includes the Chromium repair. Keep the chat width
+responsive rather than delaying layout to mask a stale paint.
+
+The run ledger is `artifacts/ai-fuzzy/20261215T003224Z-ae5725ef.md`. The
+`b07c142e` follow-up retains the paired images, DOM samples and paint indices.
+
 ### November 21 retest on VS Code 1.146.0
 
 The Mac AI-02 and AI-04 widening clips reproduced in both the 110-turn chat and a

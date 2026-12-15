@@ -50,7 +50,9 @@ the shared invariants below remain true.
   nonempty list.
 - Effective row heights, prefix entries, placeholder heights, and spacer heights are whole CSS pixels.
   Fractional natural layout must receive a matching row-box correction so CSS geometry and virtual
-  geometry cannot drift apart.
+  geometry cannot drift apart. At fractional editor zoom, ResizeObserver can report a corrected
+  row alternately 1/64 CSS px above and below its target. Keep an existing positive correction
+  within that tolerance instead of rewriting the spacer every frame.
 - Coalesce observer-triggered row-box correction writes into the next animation frame. Microtasks
   still run within ResizeObserver delivery and resizing an observed row there invalidates both it and
   its shallower track observer. Mount and explicit layout measurements must instead align before
@@ -296,6 +298,10 @@ the shared invariants below remain true.
   live edit below the reader, shares the still-settling anchor rather than capturing the first
   visible row, whose hydration would push the reader down. `scroll-diff-detached-hydration.spec.ts`
   samples painted frames for both orders.
+  While siblings are loading, select the mounted range from the pinned row's position in the
+  published prefix. The DOM scroll offset can already include a partial preview's growth. Using
+  that offset with the older prefix can evict the growing row at the overscan boundary and
+  replace it with a shorter spacer for one paint.
   For wheel or keyboard movement, transfer its saved paragraph identity and translate the saved
   destination by the actual movement from the last observed scroll coordinate. Reconcile partial
   hydration against that destination before recapturing genuinely exposed earlier prose. A passive

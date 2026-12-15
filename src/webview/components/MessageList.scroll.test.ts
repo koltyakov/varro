@@ -1502,6 +1502,46 @@ describe('MessageList auto-scroll', () => {
     flushSolid();
   });
 
+  it('settles row corrections when editor zoom rounds either side of the target height', async () => {
+    const { animationFrames, observers, list, rowHeights } = mountResizableAssistantRows();
+    for (let frame = 0; frame < 4; frame++) {
+      await Promise.resolve();
+      flushFrame(animationFrames);
+    }
+    const row = list.querySelector<HTMLElement>('[data-msg-id="assistant-49"]')!;
+    const observer = observers.find((candidate) => candidate.targets.has(row))!;
+    const correction = () =>
+      Number.parseFloat(row.style.getPropertyValue('--interactive-item-block-correction') || '0');
+    const resize = async (blockSize: number) => {
+      rowHeights[49] = blockSize;
+      observer.callback(
+        [
+          fixture<ResizeObserverEntry>({
+            target: row,
+            borderBoxSize: [{ blockSize, inlineSize: 500 }],
+          }),
+        ],
+        fixture<ResizeObserver>(observer)
+      );
+      await Promise.resolve();
+      flushFrame(animationFrames);
+    };
+    // At fractional VS Code zoom, Chromium alternates between the two nearest
+    // representable sizes when the correction tries to reproduce exactly 100px.
+    await resize(99.453125);
+    expect(correction()).toBe(0.546875);
+    const samples = [];
+    for (let frame = 0; frame < 6; frame++) {
+      await resize(correction() === 0.546875 ? 100 + 1 / 64 : 100 - 1 / 64);
+      samples.push(correction());
+    }
+    expect(new Set(samples).size).toBe(1);
+    await resize(100.25 + correction());
+    expect(correction()).toBe(0.75);
+    animationFrames.restore();
+    flushSolid();
+  });
+
   it('ignores delayed resize entries from unmounted rows', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();

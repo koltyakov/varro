@@ -243,7 +243,12 @@ async function prepareDetachedReader(page: Page) {
  * after the listed frame's paint, as separate tasks, so replies land between frames like the
  * extension host's.
  */
-function showAndSample(page: Page, actions: Record<number, string[]>, frames: number) {
+function showAndSample(
+  page: Page,
+  actions: Record<number, string[]>,
+  frames: number,
+  previewRow = ABOVE
+) {
   return page.evaluate(
     async ({ plan, frameCount, above }) => {
       const probe = (window as ProbeWindow).detachedDiffProbe;
@@ -311,7 +316,7 @@ function showAndSample(page: Page, actions: Record<number, string[]>, frames: nu
       for (const key of probe.pending.keys()) probe.release(key);
       return { before, samples, missing };
     },
-    { plan: actions, frameCount: frames, above: ABOVE }
+    { plan: actions, frameCount: frames, above: previewRow }
   );
 }
 
@@ -323,6 +328,26 @@ function expectReaderFixed(result: Awaited<ReturnType<typeof showAndSample>>) {
 }
 
 test.describe('detached diff hydration anchoring', () => {
+  test('keeps the reader fixed when a partial preview crosses the overscan boundary', async ({
+    page,
+  }) => {
+    const list = await prepareDetachedReader(page);
+    // Put the first deferred row just inside the 1440px overscan band. Its first
+    // preview grows by more than the remaining space while two siblings still load.
+    await list.evaluate((element) => {
+      const row = element.querySelector<HTMLElement>('[data-msg-id="message-detached-diff-1"]')!;
+      const distance = element.getBoundingClientRect().top - row.getBoundingClientRect().top;
+      row.querySelector('p')!.style.paddingBottom = `${1400 - distance}px`;
+    });
+    await waitForAnimationFrames(page, 20);
+    const placement = await placeEditCardsBelowSticky(page, list);
+    expect(placement.readerRow).toBe(`message-detached-diff-${ABOVE + 1}`);
+    const result = await showAndSample(page, { 4: ['0/0'], 20: ['rest'] }, 50, 0);
+    expect(result.missing).toEqual([]);
+    expect(result.samples.some((sample) => sample.previews === 1)).toBe(true);
+    expectReaderFixed(result);
+  });
+
   test('keeps the reader fixed when a partial row hydrates in the frame after the settle pass', async ({
     page,
   }) => {

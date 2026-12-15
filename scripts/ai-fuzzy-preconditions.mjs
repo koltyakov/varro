@@ -146,30 +146,34 @@ export function buildActionPlan(seed) {
     'End',
   ];
   const required = [
-    'switch session away and back',
-    'PageDown on transcript',
-    'Space on transcript',
-    'Shift+Space on transcript',
-    'PageDown in composer',
-    'Space in composer',
-    'Shift+Space in composer',
-    'resize sidebar',
-    'expand disclosure',
-    'collapse disclosure',
-    'open file card and diff',
-    'focus and close diff',
-    'click sticky or jump to latest',
-    // AI-08 enables inline diffs before admitting its live turn.
-    'hide file diffs',
-    'held scrollbar to top',
-    'held scrollbar to bottom',
-    'show file diffs',
-    'held scrollbar to top',
-    'held scrollbar to bottom',
+    { action: 'switch session away and back' },
+    { action: 'PageDown on transcript' },
+    { action: 'Space on transcript' },
+    { action: 'Shift+Space on transcript' },
+    { action: 'PageDown in composer' },
+    { action: 'Space in composer' },
+    { action: 'Shift+Space in composer' },
+    { action: 'resize sidebar' },
+    { action: 'expand disclosure' },
+    { action: 'collapse disclosure' },
+    { action: 'open file card and diff' },
+    { action: 'focus and close diff' },
+    { action: 'click sticky or jump to latest' },
+    // A sticky click can land on an older prompt. Hide previews at the live tail.
+    { action: 'key on transcript', key: 'End' },
+    { action: 'hide file diffs' },
+    { action: 'held scrollbar to top' },
+    { action: 'held scrollbar to bottom' },
+    // Detach without unmounting the current turn's edit card.
+    { action: 'wheel transcript', delta: -180 },
+    { action: 'show file diffs' },
+    { action: 'wheel transcript', delta: 96 },
+    { action: 'held scrollbar to top' },
+    { action: 'held scrollbar to bottom' },
   ];
   return Array.from({ length: 50 }, (_, index) => {
     const step = index + 1;
-    if (index < required.length) return { step, action: required[index] };
+    if (index < required.length) return { step, ...required[index] };
     const kind = seededChoice(seed, 'AI-08', step, ['wheel', 'key', 'resize']);
     if (kind === 'wheel') {
       return {
