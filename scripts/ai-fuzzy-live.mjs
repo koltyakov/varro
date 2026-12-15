@@ -124,7 +124,9 @@ export function shouldRetryActivityWithFreshStream(execution, attempt, maxPrompt
   return (
     attempt < maxPrompts &&
     execution?.executed === false &&
-    (outcome === 'active-window-ended' || outcome === 'no-running-tool-before-dispatch')
+    (outcome === 'active-window-ended' ||
+      outcome === 'no-running-tool-before-dispatch' ||
+      execution.settledWhileDetached === true)
   );
 }
 
@@ -4283,7 +4285,10 @@ export async function executeActivityScenario({
         }
       }
       if (evidence.completedWhileDetached.length >= 2) break;
-      if (!sample.busy) throw new Error('Stream settled before two detached tool completions');
+      if (!sample.busy) {
+        evidence.settledWhileDetached = true;
+        throw new Error('Stream settled before two detached tool completions');
+      }
       await wait(pollIntervalMs);
     }
     if (evidence.completedWhileDetached.length < 2)
@@ -4533,7 +4538,12 @@ async function runLive(options) {
       // next attempt's first resize target (430 px), or leave previews hidden.
       const restoreLiveLayout = async () => {
         await resizeVscodeSidebar(launch.remoteDebuggingPort, 486);
-        const width = await cdp.evaluate('innerWidth');
+        // The workbench sash can reach its target before the webview sees the last drag step.
+        const width = await waitForObservation(
+          () => cdp.evaluate('innerWidth'),
+          (value) => Math.abs(value - 486) <= 8,
+          1_000
+        );
         if (Math.abs(width - 486) > 8) throw new Error(`Live sidebar width remained ${width}`);
         if (scenario !== 'AI-08') return;
         // Hidden/unmounted previews do not describe the setting. VS Code exposes the

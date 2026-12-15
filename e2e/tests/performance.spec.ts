@@ -657,6 +657,36 @@ test('viewport narrowing preserves the first visible row through host-shaped ref
   expect(await getRenderedMessageRowCount(page)).toBeLessThan(90);
 });
 
+test('repeated width changes do not accumulate drift as rows remount above a prompt', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 486, height: 800 });
+  await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+  await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+  const list = page.locator('.interactive-list');
+  await list.hover();
+  await page.mouse.wheel(0, -2500);
+  const prompt = list.locator('[data-msg-id="message-large-user-228"] .user-message-card');
+  await expect(prompt).toBeAttached();
+  await page.waitForTimeout(300);
+  await prompt.evaluate((card) => {
+    const container = card.closest('.interactive-list')!;
+    container.scrollTop +=
+      card.getBoundingClientRect().top - container.getBoundingClientRect().top - 19;
+  });
+  await page.waitForTimeout(300);
+  const top = () => prompt.evaluate((card) => card.getBoundingClientRect().top);
+  const initial = await top();
+  const offsets = [];
+  for (const width of [430, 720, 360, 486, 430, 720, 360, 486]) {
+    await page.setViewportSize({ width, height: 800 });
+    // Include the final range publication after the resize debounce.
+    await page.waitForTimeout(200);
+    offsets.push((await top()) - initial);
+  }
+  expect(Math.max(...offsets.map(Math.abs)), JSON.stringify(offsets)).toBeLessThanOrEqual(1);
+});
+
 test('viewport narrowing preserves the first fully visible row after a clipped wrapping row', async ({
   page,
 }) => {

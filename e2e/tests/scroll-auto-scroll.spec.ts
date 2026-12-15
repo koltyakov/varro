@@ -446,8 +446,16 @@ test.describe('auto-scroll', () => {
     expect(gaps[1]).toBeLessThanOrEqual(1);
     await waitForAnimationFrames(page, 3);
     await page.setViewportSize({ width: 360, height: 808 });
-    await waitForAnimationFrames(page, 4);
-    expect(await getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    // A single read can miss the gap when the final width measurements settle.
+    const distances = await list.evaluate(async (element) => {
+      const samples: number[] = [];
+      for (let frame = 0; frame < 30; frame += 1) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        samples.push(element.scrollHeight - element.clientHeight - element.scrollTop);
+      }
+      return samples;
+    });
+    expect(Math.max(...distances.map(Math.abs)), JSON.stringify(distances)).toBeLessThanOrEqual(1);
   });
 
   for (const growth of ['new lines', 'wrapped text', 'attachment'] as const) {

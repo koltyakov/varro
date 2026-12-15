@@ -1802,6 +1802,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       if (disposed || !widthResizeCanOwnScroll()) {
         return;
       }
+      // The final range can mount fractional rows above the reader. Align them before
+      // restoring the anchor, since the resize owner has already released it.
+      if (!widthResizeActive) alignRowsBeforeScrollDestination();
       restoreVisibleScrollAnchor(anchor, { useMessageOffsetFallback: true });
     });
     return true;
@@ -1838,6 +1841,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
 
     if (!correctBottom) return;
+    // PageDown can restore follow inside the recent-input window. Place this
+    // reflow immediately unless a newer gesture has taken ownership.
+    const inputEpoch = directScrollInputEpoch;
     const canCorrectBottom = () =>
       epoch === widthResizeEpoch &&
       autoScroll() &&
@@ -1846,11 +1852,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     // The settled publication can mount rows from this timer task. Re-pin after their mount
     // measurement so no task observes the followed transcript above its new bottom.
     queueMicrotask(() => {
-      if (!disposed && canCorrectBottom()) performScroll({ immediate: true });
+      if (!disposed && canCorrectBottom()) {
+        performScroll({ force: inputEpoch === directScrollInputEpoch, immediate: true });
+      }
     });
     requestAnimationFrame(() => {
       if (!canCorrectBottom()) return;
-      performScroll({ immediate: true });
+      performScroll({ force: inputEpoch === directScrollInputEpoch, immediate: true });
       const sessionId = state.activeSessionId;
       if (sessionId) startFollowLoop(sessionId);
     });

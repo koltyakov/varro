@@ -425,9 +425,10 @@ the shared invariants below remain true.
   through older content. A range shrink can clamp a recent PageDown destination before resize
   delivery. Without new input, that clamp at the physical bottom must not detach the reader.
   When two keys share a scroll event, measure the second movement from the first key's actual
-  destination so returning to the bottom restarts follow. Detached readers retain width anchoring;
-  subsequent content growth resumes
-  normal easing. `scroll-auto-scroll.spec.ts` covers host and container narrowing in short and
+  destination so returning to the bottom restarts follow. Recent input that restored follow must
+  not delay the final width correction. Detached readers keep their anchor through the rounding
+  of remounted rows above it. Subsequent content growth resumes normal easing.
+  `scroll-auto-scroll.spec.ts` covers host and container narrowing in short and
   virtualized transcripts.
 - Scrollbar inset is layout geometry. Track padding, sticky chrome, and bottom overlays must use the
   same current `offsetWidth - clientWidth` inset.

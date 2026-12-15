@@ -854,8 +854,9 @@ a tool was still running. The action record includes the attempted inputs even w
 
 Tool completion does not end scroll observation. Continue measuring until the viewport reaches the
 bottom or the scenario deadline expires. If no tool remains after two detached completions and the wait
-for another running tool, record `no-running-tool-before-dispatch` with no inputs. Retry this outcome
-and `active-window-ended` with a fresh turn within the prompt budget. For a dispatched return, record
+for another running tool, record `no-running-tool-before-dispatch` with no inputs. If the stream ends
+with fewer than two completions while still detached, record `settledWhileDetached`. Retry either
+outcome or `active-window-ended` with a fresh turn within the prompt budget. For a dispatched return, record
 `reached-while-active`, `active-window-ended`, or `bottom-not-reached`, including the first sample where
 the running-tool window ended. Only `reached-while-active` satisfies live coverage.
 `active-window-ended` means the timing precondition was exhausted,

@@ -199,7 +199,25 @@ test('AI07 still fails when the transcript actually reaches bottom before detach
   assert.equal(result.executed, false);
   assert.equal(result.failurePhase, 'detached-completions');
   assert.deepEqual(result.completedWhileDetached, []);
+  assert.equal(shouldRetryActivityWithFreshStream(result, 1, 3), false);
   assert.deepEqual(calls, ['expand disclosure', 'wheel transcript']);
+});
+
+test('AI07 retries within budget when the stream settles after just one detached completion', async () => {
+  const { options } = harness();
+  const messages = options.client.messages;
+  options.client.messages = async () =>
+    (await messages()).map((entry) => ({
+      ...entry,
+      parts: entry.parts.filter((part) => part.id !== 'two' && part.id !== 'final'),
+    }));
+  let reads = 0;
+  options.client.isBusy = async () => ++reads === 1;
+  const result = await executeActivityScenario(options);
+  assert.equal(result.executed, false);
+  assert.deepEqual(result.completedWhileDetached, ['one']);
+  assert.equal(shouldRetryActivityWithFreshStream(result, 2, 3), true);
+  assert.equal(shouldRetryActivityWithFreshStream(result, 3, 3), false);
 });
 
 test('AI07 verifies native End reaches bottom rather than trusting dispatch', async () => {
