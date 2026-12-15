@@ -68,12 +68,64 @@ test('opening a quiet chat plays one sweep, including when reusing a blank draft
   await expect.poll(async () => (await wavePixels(canvas)).coloredPixels).toBeGreaterThan(0);
   await expect.poll(async () => (await wavePixels(canvas)).coloredPixels).toBe(0);
   await page.getByRole('textbox', { name: 'Message composer' }).fill('A draft');
-  await sampleFrames(canvas);
-  expect((await wavePixels(canvas)).coloredPixels).toBe(0);
+  await expect.poll(async () => (await wavePixels(canvas)).coloredPixels).toBe(0);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await newChat.click();
   await sampleFrames(canvas);
   expect((await wavePixels(canvas)).coloredPixels).toBe(0);
+});
+
+test('typing in a blank chat makes a visible, localized ripple on each edit', async ({ page }) => {
+  await page.goto('/e2e/harness/index.html?scenario=blank');
+  const composer = page.getByRole('textbox', { name: 'Message composer' });
+  const canvas = page.locator('.chat-empty-logo-waves');
+  await composer.focus();
+  const now = new Date();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now);
+  for (const key of ['a', 'b', 'Backspace']) {
+    await page.keyboard.press(key);
+    await page.clock.runFor(64);
+    const pixels = await wavePixels(canvas);
+    expect(pixels.coloredPixels).toBeGreaterThan(30);
+    expect(pixels.coloredPixels).toBeLessThan(300);
+    await page.clock.runFor(450);
+    expect((await wavePixels(canvas)).coloredPixels).toBe(0);
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.keyboard.press('c');
+  await page.clock.runFor(64);
+  expect((await wavePixels(canvas)).coloredPixels).toBe(0);
+});
+
+test('the logo toggles typing splashes without taking focus and remembers the choice', async ({
+  page,
+}) => {
+  await page.goto('/e2e/harness/index.html?scenario=blank');
+  const composer = page.getByRole('textbox', { name: 'Message composer' });
+  const toggle = page.getByRole('button', { name: 'Typing splashes' });
+  const canvas = page.locator('.chat-empty-logo-waves');
+  await composer.press('a');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await toggle.click();
+  await expect(composer).toBeFocused();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  expect((await wavePixels(canvas)).coloredPixels).toBe(0);
+  await page.mouse.move(0, 0);
+  await page.reload();
+  await composer.press('b');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await sampleFrames(canvas);
+  expect((await wavePixels(canvas)).coloredPixels).toBe(0);
+
+  await toggle.click();
+  await expect(composer).toBeFocused();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await page.mouse.move(0, 0);
+  await page.reload();
+  await composer.press('c');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(async () => (await wavePixels(canvas)).coloredPixels).toBeGreaterThan(0);
 });
 
 test('logo hover draws moving square waves masked to its graphics, with theme-specific colors', async ({

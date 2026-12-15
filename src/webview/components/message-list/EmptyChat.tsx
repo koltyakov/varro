@@ -327,8 +327,13 @@ export function EmptyChat() {
     readStored<unknown>(STORAGE_KEYS.starterHintsDismissed) === true
   );
   const [inserted, setInserted] = createSignal<number>();
+  const initialVersion = untrack(inputTextMutationVersion);
   const typing = createMemo(() => inputText().length > 0 || firstSendPending());
   const canUndo = () => inserted() !== undefined && inserted() === inputTextMutationVersion();
+  const splashKey = () => {
+    const version = inputTextMutationVersion();
+    return version !== initialVersion && inputText() && !canUndo() ? version : undefined;
+  };
   onCleanup(onBeforeDraftSwitch(() => setInserted(undefined)));
   let root: HTMLDivElement | undefined;
   let focusFirst = false;
@@ -373,6 +378,7 @@ export function EmptyChat() {
             <Show when={state.emptyStateLogoUri}>
               <StarterLogo
                 sweepKey={quiet() && newChatOpened() !== hiddenAt ? newChatOpened() : undefined}
+                splashKey={splashKey()}
               />
             </Show>
           }

@@ -1,11 +1,21 @@
 import { createEffect, createSignal } from 'solid-js';
 import chatLogoUri from '../../../../assets/icon.png?inline';
+import { ariaBoolean } from '../../lib/aria';
+import { STORAGE_KEYS, readStored, writeStored } from '../../lib/state-storage';
 import { toCssUrl } from '../UiIcon';
 import { TileWaves } from './TileWaves';
 
 const WAVE_SIZE = 64;
+// Pick a point inside one of the three discs, clear of the transparent gaps.
+const DISC_CENTERS = [
+  { x: 12, y: 12 },
+  { x: 52, y: 28 },
+  { x: 19, y: 52 },
+];
 
-export function StarterLogo(props: { contained?: boolean; sweepKey?: number } = {}) {
+export function StarterLogo(
+  props: { contained?: boolean; sweepKey?: number; splashKey?: number } = {}
+) {
   // oxlint-disable-next-line no-unassigned-vars
   let logoRef: HTMLImageElement | undefined;
   // oxlint-disable-next-line no-unassigned-vars
@@ -41,12 +51,8 @@ export function StarterLogo(props: { contained?: boolean; sweepKey?: number } = 
     }
   );
 
-  return (
-    <span
-      class={['chat-empty-logo-shell', { 'is-contained': props.contained }]}
-      style={position()}
-      aria-hidden="true"
-    >
+  const artwork = (
+    <>
       <img
         ref={logoRef}
         class="chat-empty-logo"
@@ -70,6 +76,48 @@ export function StarterLogo(props: { contained?: boolean; sweepKey?: number } = 
         height={WAVE_SIZE}
         aria-hidden="true"
       />
-    </span>
+    </>
+  );
+
+  if (props.contained) {
+    return (
+      <span class="chat-empty-logo-shell is-contained" aria-hidden="true">
+        {artwork}
+      </span>
+    );
+  }
+
+  const [enabled, setEnabled] = createSignal(
+    readStored<boolean>(STORAGE_KEYS.typingSplashesDisabled) !== true
+  );
+  function toggleSplashes() {
+    const next = !enabled();
+    if (!next) waves?.stop();
+    setEnabled(next);
+    writeStored(STORAGE_KEYS.typingSplashesDisabled, next ? null : true);
+  }
+
+  createEffect(
+    () => (enabled() ? props.splashKey : undefined),
+    (key) => {
+      if (key === undefined) return;
+      const disc = DISC_CENTERS[Math.floor(Math.random() * DISC_CENTERS.length)]!;
+      waves?.splash(disc.x + Math.random() * 12 - 6, disc.y + Math.random() * 12 - 6);
+    }
+  );
+
+  return (
+    <button
+      type="button"
+      class="chat-empty-logo-shell"
+      style={position()}
+      aria-label="Typing splashes"
+      aria-pressed={ariaBoolean(enabled())}
+      title={enabled() ? 'Disable typing splashes' : 'Enable typing splashes'}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={toggleSplashes}
+    >
+      {artwork}
+    </button>
   );
 }

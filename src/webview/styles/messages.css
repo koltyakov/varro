@@ -1898,8 +1898,12 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
   clip-path: inset(0);
 }
 
-.chat-empty-state.is-drafting .chat-empty-logo-shell {
-  opacity: 0.45;
+.chat-empty-state.is-drafting .chat-empty-logo {
+  opacity: 0.225;
+}
+
+.chat-empty-state.is-drafting .chat-empty-logo-waves {
+  opacity: 0.75;
 }
 
 .chat-starters {
@@ -2013,7 +2017,8 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
   outline-offset: 1px;
 }
 
-.chat-empty-state button:hover,
+.chat-starters button:hover,
+.chat-starter-actions button:hover,
 .chat-starter-prompt:focus-visible {
   background: var(--color-vscode-hover);
   color: var(--color-vscode-fg);
@@ -2124,6 +2129,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
 
 .chat-empty-logo-shell {
   position: fixed;
+  padding: 0;
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);

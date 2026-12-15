@@ -16,6 +16,7 @@ type Wave = TileWaveProfile & {
   startedAt: number;
   distances: number[];
   travel: number;
+  splash?: boolean;
 };
 
 export function getTileWaveProfile(speed: number, fullSweep = false): TileWaveProfile {
@@ -88,6 +89,28 @@ export class TileWaves {
     this.emit(performance.now(), { dx: 0, dy: 0, speed: 0.1 }, true, {
       x: this.canvas.width * (0.5 + 0.45 * Math.cos(angle)),
       y: this.canvas.height * (0.5 + 0.45 * Math.sin(angle)),
+    });
+  }
+
+  splash(x: number, y: number) {
+    if (this.motionQuery?.matches || document.hidden) return;
+    if (this.frameId === undefined) this.redraw();
+    if (!this.context) return;
+    // Fast typing replaces the oldest splash, never an in-flight sweep.
+    if (this.waves.length >= MAX_WAVES) {
+      const oldest = this.waves.findIndex((wave) => wave.splash);
+      if (oldest < 0) return;
+      this.waves.splice(oldest, 1);
+    }
+    this.waves.push({
+      splash: true,
+      startedAt: performance.now(),
+      duration: 400,
+      amplitude: 1.15,
+      spread: 6.25,
+      fadeStart: 0.15,
+      travel: 17.5,
+      distances: this.tiles.map((tile) => Math.hypot(tile.x - x, tile.y - y)),
     });
   }
 

@@ -51,6 +51,7 @@ export const STORAGE_KEYS = {
   skillSettingsHideDisabled: 'varro.skillSettingsHideDisabled',
   mcpSettingsHideDisabled: 'varro.mcpSettingsHideDisabled',
   starterHintsDismissed: 'varro.starterHintsDismissed',
+  typingSplashesDisabled: 'varro.typingSplashesDisabled',
 } as const;
 
 const browserPersistence = new BrowserPersistence();
