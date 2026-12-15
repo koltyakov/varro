@@ -759,9 +759,7 @@ test.describe('diff preview anchoring', () => {
               // Coalesce the last few notifications until the single outstanding
               // preview above the reader has replaced its summary.
               probe.holdScrollAfter = scrollport.scrollTop + scrollport.clientHeight * 0.8;
-              scrollport.addEventListener('scrollend', () => probe.record('key-ended'), {
-                once: true,
-              });
+              scrollport.addEventListener('scrollend', () => probe.record('scrollend'));
             }
           },
           { defer: deferredScroll, overlap: finalDetail }
@@ -794,8 +792,12 @@ test.describe('diff preview anchoring', () => {
         if (finalDetail) {
           await page.waitForFunction(() => {
             const probe = (window as PartialDiffWindow).partialDiffProbe;
+            // A rounding correction can fire scrollend mid-PageDown. Require the
+            // latest scrollend to match the held destination.
+            const end = probe.events.findLast((event) => event.type === 'scrollend');
             return (
-              probe.deliverHeldScroll && probe.events.some((event) => event.type === 'key-ended')
+              probe.deliverHeldScroll &&
+              end?.top === document.querySelector('.interactive-list')!.scrollTop
             );
           });
         } else await waitForAnimationFrames(page, 30);

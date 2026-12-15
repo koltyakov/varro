@@ -411,11 +411,13 @@ test.describe('auto-scroll', () => {
     await waitForAnimationFrames(page, 2);
     const before = await getScrollMetrics(page, '.interactive-list');
     expect(before.distanceFromBottom).toBeLessThanOrEqual(1);
-    await shell.evaluate((element) => {
-      element.style.width = '430px';
-      // A layout read can clamp the scroller before ResizeObserver delivery.
-      element.getBoundingClientRect();
+    const clampedTop = await shell.evaluate((element) => {
+      // At 430px the prompts still wrap to two lines on Linux. Give them room for one.
+      element.style.width = '640px';
+      // Force layout and verify the browser clamp before ResizeObserver delivery.
+      return element.querySelector('.interactive-list')!.scrollTop;
     });
+    expect(clampedTop).toBeLessThan(before.scrollTop);
     await waitForAnimationFrames(page, 3);
     const after = await getScrollMetrics(page, '.interactive-list');
     expect(after.scrollHeight).toBeLessThan(before.scrollHeight);
