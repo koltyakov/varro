@@ -11594,12 +11594,19 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         : part.type === 'text'
           ? hasVisibleProjectedText(part, streaming)
           : shouldShowAssistantPartInline(part);
-    const isNormallyIncluded = (part: AssistantActivityPart) =>
-      segment.canCompact(part) &&
-      !segment.hiddenParts().has(getPresentationPartKey(part)) &&
-      (!isAssistantActivityPartRunning(part) ||
+    const isNormallyIncluded = (part: AssistantActivityPart) => {
+      if (!segment.canCompact(part)) return false;
+      const key = getAssistantActivityPartKey(part);
+      if (segment.hiddenParts().has(key)) return false;
+      return (
+        !isAssistantActivityPartRunning(part) ||
         !activeMessageIds.has(part.messageID) ||
-        segment.visibleActive().has(getAssistantActivityPartKey(part)));
+        segment.visibleActive().has(key) ||
+        // Stop groups the preview before the part ends. Late progress can make the
+        // turn active again, but the grouped part no longer has a tray to return to.
+        presentation.isGroupedActivity(key)
+      );
+    };
     const ownerIsTransitioning = (group: AssistantActivityGroupInfo) => {
       const ownerKey = `${group.ownerMessageId}\u0000${group.ownerPartId}`;
       return segment.retained().has(ownerKey) || segment.exiting().has(ownerKey);

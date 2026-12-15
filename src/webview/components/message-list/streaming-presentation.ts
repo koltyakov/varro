@@ -290,6 +290,14 @@ export class StreamingPresentation {
     return entry?.pending() ?? false;
   };
 
+  isGroupedActivity(key: string): boolean {
+    // The group projection already tracks hidden and visible previews. Track membership
+    // here to distinguish a settled slot from a part the queue hasn't received yet.
+    this.membership[0]();
+    const entry = this.entries.get(key);
+    return entry?.item.kind === 'activity' && entry.phase === 'grouped';
+  }
+
   update(input: {
     scope: string | null;
     turn: string | null;

@@ -886,6 +886,55 @@ describe('streaming presentation handoff', () => {
     expect(container?.querySelector('[data-activity-part-id="search"]')).toBeNull();
   });
 
+  it.each([false, true])(
+    'keeps the stopped reasoning summary mounted through late progress with text=%s',
+    async (withText) => {
+      const thought = {
+        type: 'reasoning',
+        id: 'answer:reasoning:0',
+        messageID: 'answer',
+        sessionID: 'session-1',
+        text: 'Inspecting the queue',
+        time: { start: 1 },
+      } satisfies Part;
+      openChat();
+      flushSolid();
+      upsertPart(thought);
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(700);
+      flushSolid();
+      const row = container!.querySelector('[data-msg-id="answer"]')!;
+      expect(row.querySelector('.assistant-active-activity-tray')).not.toBeNull();
+
+      flushMessagePresentation('session-1');
+      setStateRecord('sessionStatus', { 'session-1': { type: 'idle' } });
+      flushSolid();
+      const summary = row.querySelector('.assistant-activity-summary');
+      expect(summary?.textContent).toContain('Explored: 1 thought');
+
+      const checkNextFrame = async () => {
+        await vi.advanceTimersByTimeAsync(16);
+        flushSolid();
+        expect(container!.querySelector('[data-msg-id="answer"]')).toBe(row);
+        expect(row.querySelector('.assistant-activity-summary')).toBe(summary);
+        expect(row.querySelector('.assistant-active-activity-tray')).toBeNull();
+      };
+
+      // Progress can arrive between the local Stop and the thought's end event.
+      setStateRecord('sessionStatus', { 'session-1': { type: 'busy' } });
+      await checkNextFrame();
+      if (withText) {
+        upsertPart({ ...textPart('answer:text:0', 'Partial answer'), messageID: 'answer' });
+        await checkNextFrame();
+      }
+      upsertPart({ ...thought, time: { start: 1, end: Date.now() } });
+      await checkNextFrame();
+      setStateRecord('sessionStatus', { 'session-1': { type: 'idle' } });
+      await checkNextFrame();
+      if (withText) expect(row.textContent).toContain('Partial answer');
+    }
+  );
+
   it('reveals an actionable permission immediately while presentation is queued', async () => {
     openChat();
     flushSolid();
