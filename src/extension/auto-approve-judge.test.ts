@@ -158,6 +158,99 @@ function waitFor(check: () => void | Promise<void>) {
 }
 
 describe('AutoApproveJudge', () => {
+  describe('configured V2 tool permissions', () => {
+    const rules = [
+      { action: 'tinyticket_*', resource: '*', effect: 'allow' },
+      { action: 'tinyticket_create', resource: '*', effect: 'ask' },
+      { action: 'tinyticket_delete', resource: '*', effect: 'deny' },
+      { action: 'publish', resource: 'draft/*', effect: 'allow' },
+      { action: 'publish', resource: 'draft/private/*', effect: 'ask' },
+      { action: 'publish', resource: 'locked/*', effect: 'deny' },
+    ];
+    const ticket = {
+      id: 'perm-ticket',
+      sessionID: 'session-1',
+      type: 'tinyticket_update',
+      pattern: ['*'],
+      metadata: { input: { ticket: 'A', status: 'done' } },
+    };
+
+    it.each([
+      { type: 'tinyticket_update', pattern: ['*'], decision: 'allow' },
+      { type: 'tinyticket_create', pattern: ['*'], decision: 'ask' },
+      { type: 'tinyticket_delete', pattern: ['*'], decision: 'reject' },
+      { type: 'publish', pattern: ['draft/a', 'draft/b'], decision: 'allow' },
+      { type: 'publish', pattern: ['draft/a', 'draft/private/b'], decision: 'ask' },
+      { type: 'publish', pattern: ['draft/private/a', 'locked/b'], decision: 'reject' },
+    ])('resolves $type $pattern without a reviewer', async ({ type, pattern, decision }) => {
+      const request = vi.fn(async () => ({ permissions: rules }));
+      const judge = new AutoApproveJudge({ request, apiVersion: 2 }, new HiddenSessionManager());
+      await expect(
+        judge.judge({ permission: { ...ticket, type, pattern } }, '/owner')
+      ).resolves.toMatchObject({ decision });
+      expect(request.mock.calls).toEqual([['GET', '/config', undefined, { directory: '/owner' }]]);
+    });
+
+    it.each([
+      { type: 'other_update', pattern: ['*'] },
+      { type: 'publish', pattern: ['draft/a', 'public/b'] },
+      { type: 'tinyticket_update', pattern: undefined },
+      { type: 'tinyticket_update', pattern: ['*', null] },
+    ])('reviews uncovered or incomplete $type resources: $pattern', async ({ type, pattern }) => {
+      const { request, sessions } = createJudgeServer({
+        config: { permissions: rules },
+        reply: () => structuredReply({ decision: 'ask', reason: 'Reviewer consulted.' }),
+      });
+      const judge = new AutoApproveJudge({ request, apiVersion: 2 }, new HiddenSessionManager());
+      await expect(
+        judge.judge({ permission: { ...ticket, type, pattern, always: ['*'] } })
+      ).resolves.toMatchObject({ reason: 'Reviewer consulted.' });
+      expect(sessions).toHaveLength(1);
+    });
+
+    it.each([
+      ['*', 'tinyticket_update', '*'],
+      ['*_*', 'tinyticket_update', '*'],
+      ['?*', 'publish', 'draft/a'],
+      ['*', 'bash', 'cargo build'],
+      ['shell', 'shell', 'cargo build'],
+    ])('keeps %s:* grants subject to Auto review for %s', async (action, type, pattern) => {
+      const { request } = createJudgeServer({
+        config: { permissions: [{ action, resource: '*', effect: 'allow' }] },
+        reply: () => structuredReply({ decision: 'ask', reason: 'Reviewer consulted.' }),
+      });
+      const judge = new AutoApproveJudge({ request, apiVersion: 2 }, new HiddenSessionManager());
+      await expect(
+        judge.judge({ permission: { ...ticket, type, pattern } })
+      ).resolves.toMatchObject({ decision: 'ask', reason: 'Reviewer consulted.' });
+    });
+
+    it('keeps required prompts and external directory checks out of configured grants', async () => {
+      const request = vi.fn(async () => ({
+        permissions: [...rules, { action: 'external_directory', resource: '*', effect: 'allow' }],
+      }));
+      const judge = new AutoApproveJudge({ request, apiVersion: 2 }, new HiddenSessionManager());
+      for (const permission of [
+        { ...ticket, metadata: { required: true } },
+        { ...ticket, type: 'external_directory', pattern: ['/outside/*'] },
+      ]) {
+        await expect(judge.judge({ permission })).resolves.toMatchObject({ decision: 'ask' });
+      }
+      expect(request).not.toHaveBeenCalled();
+    });
+
+    it('leaves V1 tool requests with the reviewer', async () => {
+      const { request } = createJudgeServer({
+        config: { permissions: rules },
+        reply: () => structuredReply({ decision: 'ask', reason: 'Reviewer consulted.' }),
+      });
+      const judge = new AutoApproveJudge({ request, apiVersion: 1 }, new HiddenSessionManager());
+      await expect(judge.judge({ permission: ticket })).resolves.toMatchObject({
+        reason: 'Reviewer consulted.',
+      });
+    });
+  });
+
   describe('configured V2 shell permissions', () => {
     const rules = [
       { action: 'shell', resource: 'git *', effect: 'allow' },

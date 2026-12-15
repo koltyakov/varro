@@ -9,7 +9,7 @@ import type {
   AutoApproveJudgeResponse,
 } from '../shared/protocol';
 import { AUTO_APPROVE_JUDGE_TIMEOUT_MS } from '../shared/protocol';
-import { isKnownReadOnlyPermission } from '../shared/permission-rules';
+import { isKnownReadOnlyPermission, KNOWN_PERMISSION_NAMES } from '../shared/permission-rules';
 import { asRecord } from '../shared/type-utils';
 import type { OpenCodeServer } from './server';
 import {
@@ -24,7 +24,7 @@ import type { JevDecisions } from './jev-decisions';
 import type { NativeDecisions } from './native-decisions';
 import { logger } from './logger';
 import { tracePrompt } from './prompt-trace';
-import { resolveNativePermissionEffect } from './native-permission-rules';
+import { resolveAutoPermissionEffect } from './native-permission-rules';
 import {
   PRIOR_DECISIONS_EVIDENCE,
   PRIOR_REJECTION_ALTERNATIVE_RULE,
@@ -58,6 +58,19 @@ const VERDICT_CACHE_LIMIT = 200;
 const SAFE_GIT_BRANCH_FLAGS = new Set(['--show-current', '--list', '-a', '-r', '-v', '-vv']);
 const GIT_PROBE_TIMEOUT_MS = 2_000;
 const CONFIG_PERMISSION_TIMEOUT_MS = 2_000;
+// V2 also has built-ins and aliases outside Varro's shared mode rules.
+const BUILT_IN_ACTIONS = new Set<string>([
+  ...KNOWN_PERMISSION_NAMES,
+  'apply_patch',
+  'patch',
+  'write',
+  'subagent',
+  'execute',
+  'generate_image',
+  'generate_video',
+  'opencode_list_mcp_resources',
+  'opencode_read_mcp_resource',
+]);
 
 export class AutoApproveJudge {
   private readonly verdictCache = new Map<string, CachedVerdict>();
@@ -81,10 +94,13 @@ export class AutoApproveJudge {
   ): Promise<AutoApproveJudgeResponse> {
     const permission = normalizePermissionRequest(request.permission);
     if (!permission) return { decision: 'ask', reason: 'Missing permission context.' };
+    if (permission.metadata.required === true) {
+      return { decision: 'ask', reason: 'OpenCode requires user confirmation.' };
+    }
     const approvedReferences = request.approvedReferences || [];
     const configuredDecision =
-      this.server.apiVersion === 2 && (permission.type === 'bash' || permission.type === 'shell')
-        ? await this.judgeConfiguredShellPermission(permission, workspacePath)
+      this.server.apiVersion === 2
+        ? await this.judgeConfiguredPermission(permission, workspacePath)
         : null;
     if (configuredDecision) {
       this.audit('configured-rule', permission, configuredDecision);
@@ -408,10 +424,13 @@ export class AutoApproveJudge {
     return null;
   }
 
-  private async judgeConfiguredShellPermission(
+  private async judgeConfiguredPermission(
     permission: NormalizedJudgePermission,
     workspacePath: string | undefined
   ): Promise<AutoApproveJudgeResponse | null> {
+    const action = permission.type === 'bash' ? 'shell' : permission.type;
+    if (action !== 'shell' && BUILT_IN_ACTIONS.has(action.toLowerCase())) return null;
+    const scope = action === 'shell' ? 'shell' : 'tool';
     const resources =
       typeof permission.pattern === 'string' ? [permission.pattern] : permission.pattern;
     if (
@@ -428,32 +447,27 @@ export class AutoApproveJudge {
         )
       );
       if (!config)
-        return { decision: 'ask', reason: 'Cannot verify configured shell permissions.' };
+        return { decision: 'ask', reason: `Cannot verify configured ${scope} permissions.` };
       const rules = config.permissions;
       if (!Array.isArray(rules)) return null;
       const effects = resources.map((resource) =>
-        resolveNativePermissionEffect(rules, 'shell', resource)
+        resolveAutoPermissionEffect(rules, action, resource)
       );
       if (effects.includes('deny')) {
-        return { decision: 'reject', reason: 'Denied by configured shell permissions.' };
+        return { decision: 'reject', reason: `Denied by configured ${scope} permissions.` };
       }
-      const configuredException = resources.some(
-        (resource, index) =>
-          effects[index] === 'ask' &&
-          rules.some((rule) => resolveNativePermissionEffect([rule], 'shell', resource) === 'allow')
-      );
-      if (configuredException) {
-        return { decision: 'ask', reason: 'Configured shell permissions require confirmation.' };
+      if (effects.includes('ask')) {
+        return { decision: 'ask', reason: `Configured ${scope} permissions require confirmation.` };
       }
       if (effects.every((effect) => effect === 'allow')) {
-        return { decision: 'allow', reason: 'Allowed by configured shell permissions.' };
+        return { decision: 'allow', reason: `Allowed by configured ${scope} permissions.` };
       }
       return null;
     } catch (error) {
       logger.warn(
-        `Could not read configured shell permissions: ${error instanceof Error ? error.message : String(error)}`
+        `Could not read configured ${scope} permissions: ${error instanceof Error ? error.message : String(error)}`
       );
-      return { decision: 'ask', reason: 'Cannot verify configured shell permissions.' };
+      return { decision: 'ask', reason: `Cannot verify configured ${scope} permissions.` };
     }
   }
 

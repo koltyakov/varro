@@ -35,22 +35,32 @@ function normalizePattern(pattern: string): string {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
-/** Evaluate concrete server resources, never the broader suggested save patterns. */
-export function resolveNativePermissionEffect(
+/** Resolve a concrete request resource. Undefined leaves it to normal Auto review. */
+export function resolveAutoPermissionEffect(
   rules: readonly unknown[],
   action: string,
   resource: string
 ): NativePermissionRule['effect'] | undefined {
-  let effect: NativePermissionRule['effect'] | undefined;
+  let last: NativePermissionRule | undefined;
+  let matchedAllow = false;
   for (const value of rules) {
     const rule = parseRule(value);
     // An unfamiliar entry must not leave an earlier allowance authoritative.
     if (!rule) return undefined;
     if (matches(action, rule.action) && matches(resource, rule.resource)) {
-      effect = rule.effect;
+      last = rule;
+      if (rule.effect === 'allow') matchedAllow = true;
     }
   }
-  return effect;
+  if (!last) return undefined;
+  if (last.effect === 'deny') return 'deny';
+  // An ask overriding an allowance is a manual exception, unlike ask-by-default.
+  if (last.effect === 'ask') return matchedAllow ? 'ask' : undefined;
+  // MCP tools use "*" as the actual resource. Scope the grant by tool or server
+  // name, not a catch-all like "*" or "*_*". Shell grants must scope the command.
+  if (!/[\p{L}\p{N}]/u.test(last.action)) return undefined;
+  if (action === 'shell' && !/[^*?\s]/.test(last.resource)) return undefined;
+  return 'allow';
 }
 
 function covers(existing: string, proposed: string): boolean {

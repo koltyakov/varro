@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   appendNativePermissionAllows,
-  resolveNativePermissionEffect,
+  resolveAutoPermissionEffect,
 } from './native-permission-rules';
 
 const gitRules = [
@@ -10,7 +10,7 @@ const gitRules = [
   { action: 'shell', resource: 'git reset --hard*', effect: 'ask' },
 ];
 
-describe('resolveNativePermissionEffect', () => {
+describe('resolveAutoPermissionEffect', () => {
   it.each([
     ['git fetch origin', 'allow'],
     ['git', 'allow'],
@@ -18,20 +18,20 @@ describe('resolveNativePermissionEffect', () => {
     ['git reset --hard HEAD~1', 'ask'],
     ['npm test', undefined],
   ])('uses the last matching rule for %s', (resource, effect) => {
-    expect(resolveNativePermissionEffect(gitRules, 'shell', resource!)).toBe(effect);
+    expect(resolveAutoPermissionEffect(gitRules, 'shell', resource!)).toBe(effect);
   });
 
   it('matches whole values with simple wildcards and literal regex characters', () => {
     const rules = [{ action: 'sh?ll', resource: 'echo [a].?*', effect: 'allow' }];
-    expect(resolveNativePermissionEffect(rules, 'shell', 'echo [a].x')).toBe('allow');
-    expect(resolveNativePermissionEffect(rules, 'shell', 'echo a.x')).toBeUndefined();
-    expect(resolveNativePermissionEffect(rules, 'shell', 'prefix echo [a].x')).toBeUndefined();
-    expect(resolveNativePermissionEffect(rules, 'edit', 'echo [a].x')).toBeUndefined();
+    expect(resolveAutoPermissionEffect(rules, 'shell', 'echo [a].x')).toBe('allow');
+    expect(resolveAutoPermissionEffect(rules, 'shell', 'echo a.x')).toBeUndefined();
+    expect(resolveAutoPermissionEffect(rules, 'shell', 'prefix echo [a].x')).toBeUndefined();
+    expect(resolveAutoPermissionEffect(rules, 'edit', 'echo [a].x')).toBeUndefined();
   });
 
   it('does not reuse an allowance from a malformed rule set', () => {
     expect(
-      resolveNativePermissionEffect([...gitRules, { action: 'shell' }], 'shell', 'git fetch')
+      resolveAutoPermissionEffect([...gitRules, { action: 'shell' }], 'shell', 'git fetch')
     ).toBeUndefined();
   });
 
@@ -40,8 +40,15 @@ describe('resolveNativePermissionEffect', () => {
       { action: 'shell', resource: 'git *', effect: 'allow' },
       { action: 'shell', resource: 'git show private\\*', effect: 'deny' },
     ];
-    expect(resolveNativePermissionEffect(rules, 'shell', 'git show private/secret')).toBe('deny');
+    expect(resolveAutoPermissionEffect(rules, 'shell', 'git show private/secret')).toBe('deny');
     expect(appendNativePermissionAllows(rules, 'shell', ['git show private/*'])).toHaveLength(3);
+  });
+
+  it('does not resurrect an earlier grant when the last match is a catch-all', () => {
+    const grant = { action: 'tinyticket_*', resource: '*', effect: 'allow' };
+    const blanket = { action: '*', resource: '*', effect: 'allow' };
+    expect(resolveAutoPermissionEffect([grant, blanket], 'tinyticket_update', '*')).toBeUndefined();
+    expect(resolveAutoPermissionEffect([blanket, grant], 'tinyticket_update', '*')).toBe('allow');
   });
 });
 

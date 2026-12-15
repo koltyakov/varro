@@ -429,11 +429,14 @@ session ID, title, metadata, and standing approval patterns.
 
 ## Automatic Judging
 
-Auto mode applies configured V2 shell rules first, then local rules, the one decision reviewer
+Auto mode applies configured V2 shell, MCP, and custom-tool rules first, then local rules, the one decision reviewer
 selected by `varro.permissions.decisionModel`, and the chat-model judge.
 
-On V2, configured native shell rules are checked before local rules. Every concrete resource in
-the request must resolve to an explicit configured `allow` to bypass the judge; the request's save
+On V2, every concrete resource in the request must resolve to an explicit configured `allow` to
+bypass the judge. MCP tools use `*` as their actual resource, so a named tool or server pattern
+such as `tinyticket_*` can authorize them. Blanket action grants such as `*` or `*_*` and shell
+grants covering every command still go through Auto review. Other built-ins keep their existing
+handling, including local-only external-directory checks. The request's save
 suggestions and command display metadata cannot supply that evidence. Last-match ordering preserves
 later `ask` exceptions to configured allowances and configured `deny` rules, which return manual review
 or rejection respectively. An unconfigured resource or an ordinary ask-by-default policy continues
