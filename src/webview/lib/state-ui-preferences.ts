@@ -13,6 +13,7 @@ import {
   setShowThinking,
   showThinking,
 } from './app-state';
+import { traceQueue } from './queue-trace';
 import { STORAGE_KEYS, writeStored } from './state-storage';
 
 let loadingGeneration = 0;
@@ -57,6 +58,7 @@ export function startLoading(now = Date.now()): (scope?: 'latest-start') => bool
   const generation = ++loadingGeneration;
   activeLoadingGeneration = generation;
   if (!isLoading()) {
+    traceQueue('loading.start', undefined, { generation });
     setLoadingStartedAt(now);
   } else if (loadingStartedAt() === null) {
     setLoadingStartedAt(now);
@@ -68,6 +70,7 @@ export function startLoading(now = Date.now()): (scope?: 'latest-start') => bool
 }
 
 export function stopLoading() {
+  traceQueue('loading.stop', undefined, { generation: activeLoadingGeneration });
   activeLoadingGeneration = undefined;
   setIsLoading(false);
   setLoadingStartedAt(null);

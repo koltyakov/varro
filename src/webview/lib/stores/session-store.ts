@@ -1,5 +1,7 @@
 import { storePath } from '@solidjs/signals';
+import { untrack } from 'solid-js';
 import type { FileDiff, SessionStatus } from '../../types';
+import { traceQueue } from '../queue-trace';
 import { isRunningSessionStatus } from '../session-event-reducer';
 
 import { readWebviewInstanceContext } from '../state-stored-values';
@@ -170,6 +172,18 @@ export const sessionStore = {
     options?: SessionStatusSnapshotOptions
   ) {
     const snapshotStartedAt = options?.snapshotStartedAt;
+    if (typeof window !== 'undefined' && window.varroQueueTrace) {
+      const id = untrack(() => state.activeSessionId);
+      if (id)
+        traceQueue('status.snapshot', id, {
+          incoming: statuses[id]?.type,
+          snapshotStartedAt,
+          localRevision: sessionStatusLocalUpdatedAt.get(id),
+          stale:
+            snapshotStartedAt !== undefined &&
+            sessionStore.isSessionStatusSnapshotStale(id, snapshotStartedAt),
+        });
+    }
     if (
       snapshotStartedAt !== undefined &&
       snapshotStartedAt < latestAppliedSessionStatusSnapshotStartedAt
@@ -264,6 +278,7 @@ export const sessionStore = {
         snapshotStartedAt
       );
     }
+    traceQueue('status.applied', undefined, { snapshotStartedAt });
     return reconciledStatuses;
   },
   setSessionStatusEntry(sessionId: string, status: SessionStatus) {
@@ -277,6 +292,16 @@ export const sessionStore = {
     if (status.type === 'idle') status = scheduledProviderRetries.get(sessionId) ?? status;
     const prev = state.sessionStatus[sessionId];
     sessionStatusLocalUpdatedAt.set(sessionId, captureSessionStatusSnapshotTime());
+    if (typeof window !== 'undefined' && window.varroQueueTrace) {
+      traceQueue(
+        untrack(() => prev?.type === status.type) ? 'status.refresh' : 'status.change',
+        sessionId,
+        {
+          incoming: status.type,
+          revision: sessionStatusLocalUpdatedAt.get(sessionId),
+        }
+      );
+    }
     recordStatusCompletionTransition(sessionId, prev, status);
     const count = incomingServiceCount ?? retainedServiceCount;
     if (count !== undefined && Number.isSafeInteger(count) && count >= 0) {
@@ -298,6 +323,10 @@ export const sessionStore = {
     sessionStore.cancelProviderRetry(sessionId);
     scheduledProviderRetries.delete(sessionId);
     sessionStatusLocalUpdatedAt.set(sessionId, captureSessionStatusSnapshotTime());
+    traceQueue('status.change', sessionId, {
+      incoming: 'clear',
+      revision: sessionStatusLocalUpdatedAt.get(sessionId),
+    });
     setState(
       storePath('sessionStatus', (statuses) => {
         delete statuses[sessionId];

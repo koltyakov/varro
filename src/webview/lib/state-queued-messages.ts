@@ -5,6 +5,7 @@ import type { QueuedMessage } from './app-state-types';
 import { prepareForQueuedMessageRemoval } from './message-list-layout';
 import { setState } from './app-state';
 import { postMessage } from './bridge';
+import { traceQueue } from './queue-trace';
 import { STORAGE_KEYS, writeStored } from './state-storage';
 import { readWebviewInstanceContext } from './state-stored-values';
 
@@ -31,8 +32,10 @@ export function claimQueuedMessageDispatch(
 ): Promise<number | null> {
   if (!ownsQueuedMessage(message)) return Promise.resolve(null);
   const requestId = ++nextQueueClaimRequestId;
+  traceQueue('claim.request', message.sessionId, { requestId, itemId: message.id, mode });
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
+      traceQueue('claim.timeout', message.sessionId, { requestId });
       pendingQueueClaims.delete(requestId);
       resolve(null);
     }, 5_000);
@@ -51,6 +54,7 @@ export function claimQueuedMessageDispatch(
             : { requestId, itemId: message.id, sessionId: message.sessionId, mode },
       })
     ) {
+      traceQueue('claim.offline', message.sessionId, { requestId });
       clearTimeout(timer);
       pendingQueueClaims.delete(requestId);
       setQueuedMessageFailed(message.id, true);
@@ -68,6 +72,13 @@ export function applyQueuedMessageClaimResult(payload: {
   deniedReason?: 'missing';
 }) {
   const pending = pendingQueueClaims.get(payload.requestId);
+  traceQueue('claim.result', payload.sessionId, {
+    itemId: payload.itemId,
+    requestId: payload.requestId,
+    granted: payload.granted,
+    lease: payload.lease,
+    pending: !!pending,
+  });
   if (!pending) {
     if (payload.granted && payload.lease !== undefined) {
       postMessage({

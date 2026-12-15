@@ -42,6 +42,7 @@ import {
 } from '../../shared/database-context';
 import { isSameWorkspacePath, normalizeWorkspaceIdentity } from '../../shared/workspace-path';
 import { requestWorkspaceSelection } from '../lib/workspace-selection';
+import { traceQueue } from '../lib/queue-trace';
 import { toggleIssuesEnabled } from '../lib/state-attachments';
 import { prepareForComposerCollapse } from '../lib/message-list-layout';
 import { STORAGE_KEYS, writeStored } from '../lib/state-storage';
@@ -3720,6 +3721,7 @@ export function ChatInput(
     }
     const sendSessionId = composerSessionId();
     const sendSessionWasBusy = isComposerBusy();
+    traceQueue('send.intent', sendSessionId, { mode: mode ?? 'default', busy: sendSessionWasBusy });
     const queuedEdit = queuedMessageEdit();
     const pendingApproval = hasPendingApproval();
     if (
@@ -4012,6 +4014,7 @@ export function ChatInput(
         queuedEdit?.sessionId === sessionId && replaceQueuedMessage(queuedEdit.id, message);
       holdComposerHeightUntilMessageAppend(sessionId);
       if (!replaced) enqueueMessage(message);
+      traceQueue('send.queued', sessionId, { itemId: message.id });
       if (currentDraftKey() !== sendDraftKey) {
         writeOwnedDraft(sendDraftKey, '');
         releaseHeldComposerHeight(true);
@@ -4078,6 +4081,7 @@ export function ChatInput(
             ? captureExtensionContexts(composerExtensionContexts())
             : [],
         };
+      traceQueue('send.direct', sendSessionId, { mode: mode ?? 'default' });
       const pendingSend = sendMessage(sendableText, sendOptions);
       sent = await pendingSend;
     } catch {
@@ -4211,11 +4215,13 @@ export function ChatInput(
           options.omitContext = true;
         }
         if (selectedModel) options.selectedModel = selectedModel;
+        traceQueue('dispatch.send', item.sessionId, { itemId: item.id, messageId });
         return sendMessage(item.text, options);
       });
     } catch {
       sent = false;
     } finally {
+      traceQueue('dispatch.finish', item.sessionId, { itemId: item.id, sent });
       if (!sent && dispatchLease !== null) {
         releaseQueuedMessageDispatch(item, dispatchLease);
         if (queuedSessionDispatchPhases.get(item.sessionId)?.itemId === item.id) {
@@ -4417,6 +4423,11 @@ export function ChatInput(
         status,
         observedAt: Date.now(),
         revision: ++authoritativeQueuedStatusRevision,
+        snapshotStartedAt,
+      });
+      traceQueue('queue.status', sessionId, {
+        incoming: status,
+        revision: authoritativeQueuedStatusRevision,
         snapshotStartedAt,
       });
     } else {
