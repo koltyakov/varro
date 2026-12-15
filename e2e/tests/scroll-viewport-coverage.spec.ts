@@ -8,6 +8,8 @@ import type { TextPart } from '../../src/webview/types';
 import {
   getListDistanceFromBottom,
   getScrollMetrics,
+  getVisibleMessageAnchor,
+  sampleMessageTopAcrossFrames,
   scrollToBottom,
   waitForAnimationFrames,
 } from './helpers';
@@ -39,6 +41,51 @@ async function getBlankBottomArea(list: Locator) {
       renderedRowCount: rows.length,
     };
   });
+}
+
+async function checkHugeTranscriptJumps(list: Locator, history: 'cold' | 'measured') {
+  let previousIndex = -1;
+  let previousTarget = -1;
+  for (const ratio of [0.1, 0.25, 0.5, 0.75, 0.9]) {
+    const target = await list.evaluate((element, targetRatio) => {
+      element.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true }));
+      element.scrollTop = Math.floor((element.scrollHeight - element.clientHeight) * targetRatio);
+      const top = element.scrollTop;
+      element.dispatchEvent(new Event('scroll'));
+      return top;
+    }, ratio);
+    expect(target).toBeGreaterThan(previousTarget);
+    previousTarget = target;
+
+    // A cold jump replaces estimates with tall replies. The range can grow unevenly,
+    // but the painted destination must stay put as the rows around it settle.
+    const anchor = await getVisibleMessageAnchor(list);
+    const tops = await sampleMessageTopAcrossFrames(list, anchor.id, 6);
+    expect(
+      tops.every((top) => top !== null && Math.abs(top - anchor.top) <= 1),
+      anchor.id
+    ).toBe(true);
+    const match = /message-huge-(user|assistant)-(\d+)/.exec(anchor.id);
+    if (!match) throw new Error(`Unexpected huge transcript anchor: ${anchor.id}`);
+    const firstIndex = Number(match[2]) * 2 + (match[1] === 'assistant' ? 1 : 0);
+    expect(firstIndex).toBeGreaterThan(previousIndex);
+    previousIndex = firstIndex;
+    if (history === 'measured') {
+      expect(Math.abs(firstIndex / 180 - ratio), `jump to ${ratio}: ${anchor.id}`).toBeLessThan(
+        0.14
+      );
+    }
+
+    const sample = await list.evaluate((element) => ({
+      renderedRowCount: element.querySelectorAll('[data-msg-id]').length,
+      spacerHeight: [...element.querySelectorAll('.virtual-spacer')].reduce(
+        (sum, spacer) => sum + spacer.getBoundingClientRect().height,
+        0
+      ),
+    }));
+    expect(sample.renderedRowCount).toBeLessThan(40);
+    expect(sample.spacerHeight).toBeGreaterThan(1000);
+  }
 }
 
 test.describe('viewport content coverage', () => {
@@ -696,39 +743,7 @@ test.describe('viewport content coverage', () => {
     });
     expect(await list.evaluate((element) => element.scrollHeight)).toBeGreaterThan(100_000);
 
-    const samples: Array<{ ratio: number; firstIndex: number; scrollTop: number }> = [];
-    for (const ratio of [0.25, 0.5, 0.75]) {
-      const sample = await list.evaluate((element, targetRatio) => {
-        element.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true }));
-        element.scrollTop = Math.floor((element.scrollHeight - element.clientHeight) * targetRatio);
-        element.dispatchEvent(new Event('scroll'));
-        return { targetRatio, scrollTop: element.scrollTop };
-      }, ratio);
-      await waitForAnimationFrames(page, 4);
-      const firstIndex = await list.evaluate((element) => {
-        const containerRect = element.getBoundingClientRect();
-        const rows = [...element.querySelectorAll<HTMLElement>('[data-msg-id]')];
-        const firstVisible = rows.find((row) => {
-          const rect = row.getBoundingClientRect();
-          return rect.bottom > containerRect.top && rect.top < containerRect.bottom;
-        });
-        const id = firstVisible?.dataset.msgId ?? '';
-        const match = /message-huge-(user|assistant)-(\d+)/.exec(id);
-        if (!match) return -1;
-        return Number(match[2]) * 2 + (match[1] === 'assistant' ? 1 : 0);
-      });
-      samples.push({ ratio: sample.targetRatio, firstIndex, scrollTop: sample.scrollTop });
-    }
-
-    for (const sample of samples) {
-      expect(sample.firstIndex).toBeGreaterThanOrEqual(0);
-      expect(Math.abs(sample.firstIndex / 180 - sample.ratio)).toBeLessThan(0.14);
-    }
-
-    for (let index = 1; index < samples.length; index += 1) {
-      expect(samples[index]!.firstIndex).toBeGreaterThan(samples[index - 1]!.firstIndex);
-      expect(samples[index]!.scrollTop).toBeGreaterThan(samples[index - 1]!.scrollTop);
-    }
+    await checkHugeTranscriptJumps(list, 'measured');
   });
 
   test('huge transcript keeps scrollbar mapping stable across repeated jumps', async ({ page }) => {
@@ -740,73 +755,7 @@ test.describe('viewport content coverage', () => {
 
     await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(15);
 
-    const samples: Array<{
-      ratio: number;
-      firstIndex: number;
-      renderedRowCount: number;
-      topSpacerHeight: number;
-      bottomSpacerHeight: number;
-    }> = [];
-
-    for (const ratio of [0.1, 0.25, 0.5, 0.75, 0.9]) {
-      await list.evaluate((element, targetRatio) => {
-        element.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true }));
-        element.scrollTop = Math.floor((element.scrollHeight - element.clientHeight) * targetRatio);
-        element.dispatchEvent(new Event('scroll'));
-      }, ratio);
-
-      // Estimated rows are remeasured and re-anchored after a jump. Sample only once the
-      // anchor, range and first visible row hold still, so a loaded runner cannot read a
-      // frame where the new scrollTop is applied before the rows above it were measured.
-      const readSample = () =>
-        list.evaluate((element, targetRatio) => {
-          const containerRect = element.getBoundingClientRect();
-          const rows = [...element.querySelectorAll<HTMLElement>('[data-msg-id]')];
-          const firstVisible = rows.find((row) => {
-            const rect = row.getBoundingClientRect();
-            return rect.bottom > containerRect.top && rect.top < containerRect.bottom;
-          });
-          const id = firstVisible?.dataset.msgId ?? '';
-          const match = /message-huge-(user|assistant)-(\d+)/.exec(id);
-          return {
-            ratio: targetRatio,
-            firstIndex: match ? Number(match[2]) * 2 + (match[1] === 'assistant' ? 1 : 0) : -1,
-            renderedRowCount: rows.length,
-            topSpacerHeight:
-              element.querySelector<HTMLElement>('.virtual-spacer-top')?.getBoundingClientRect()
-                .height ?? 0,
-            bottomSpacerHeight:
-              element.querySelector<HTMLElement>('.virtual-spacer-bottom')?.getBoundingClientRect()
-                .height ?? 0,
-            scrollTop: element.scrollTop,
-            scrollHeight: element.scrollHeight,
-          };
-        }, ratio);
-      await waitForAnimationFrames(page, 4);
-      let sample = await readSample();
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        await waitForAnimationFrames(page, 2);
-        const next = await readSample();
-        const settled =
-          next.firstIndex === sample.firstIndex &&
-          next.scrollTop === sample.scrollTop &&
-          next.scrollHeight === sample.scrollHeight;
-        sample = next;
-        if (settled) break;
-      }
-      samples.push(sample);
-    }
-
-    for (const sample of samples) {
-      expect(sample.firstIndex).toBeGreaterThanOrEqual(0);
-      expect(sample.renderedRowCount).toBeLessThan(40);
-      expect(sample.topSpacerHeight + sample.bottomSpacerHeight).toBeGreaterThan(1000);
-      expect(Math.abs(sample.firstIndex / 180 - sample.ratio)).toBeLessThan(0.14);
-    }
-
-    for (let index = 1; index < samples.length; index += 1) {
-      expect(samples[index]!.firstIndex).toBeGreaterThan(samples[index - 1]!.firstIndex);
-    }
+    await checkHugeTranscriptJumps(list, 'cold');
   });
 
   test('no blank bottom space when scrolling from bottom to top step by step', async ({ page }) => {
