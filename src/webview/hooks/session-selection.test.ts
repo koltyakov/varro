@@ -62,6 +62,7 @@ function createSelectionDependencies(
 ): SelectionDependencies {
   return {
     getActiveSessionId: () => null,
+    loadingStartedAt: () => null,
     setActiveSessionId: vi.fn(),
     clearPendingAbort: vi.fn(),
     persistActiveSessionId: vi.fn(),
@@ -104,6 +105,28 @@ function createSelectionDependencies(
 }
 
 describe('selection outcomes', () => {
+  it('releases local loading on a switch before the transcript or status resolves', async () => {
+    const pending = deferred<Awaited<ReturnType<SelectionDependencies['loadSession']>>>();
+    let active = 'busy';
+    const deps = createSelectionDependencies({
+      getActiveSessionId: () => active,
+      loadingStartedAt: () => 123,
+      setActiveSessionId: (id) => {
+        active = id;
+      },
+      loadSession: () => pending.promise,
+      loadSessionStatuses: async () => {
+        throw new Error('Snapshot unavailable');
+      },
+    });
+    const selection = selectSessionWithDependencies(deps, { next: () => 1 }, 'idle');
+    expect(deps.stopLoading).toHaveBeenCalledOnce();
+    expect(deps.setMessagesLoading).toHaveBeenLastCalledWith(true);
+    pending.resolve(loadedSession('idle'));
+    expect(await selection).toEqual({ state: 'loaded' });
+    expect(deps.startLoading).not.toHaveBeenCalled();
+  });
+
   it('captures unread intent before activation and seen acknowledgement', async () => {
     const calls: string[] = [];
     const deps = createSelectionDependencies({

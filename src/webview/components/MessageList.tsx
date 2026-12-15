@@ -789,6 +789,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   const [initialPositioningSessionId, setInitialPositioningSessionId] = createSignal<string | null>(
     untrack(() => (editingMessage() ? null : state.activeSessionId))
   );
+  const [initialBufferReady, setInitialBufferReady] = createSignal(false);
   const [initialFollowupRestore, setInitialFollowupRestore] = createSignal<{
     sessionId: string;
   } | null>(null);
@@ -2589,7 +2590,44 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
   let pendingPreviewMount: { element: HTMLElement; messageId: string } | null = null;
   function onInlineDiffMount(element: HTMLElement, messageId: string) {
-    if (!inlineDiffHeightHolds.has(messageId)) return;
+    if (!inlineDiffHeightHolds.has(messageId)) {
+      // An inline edit can commit before the first paced text tick. Use the idle
+      // spring's first step in this layout, before an already queued frame reader.
+      if (followRequested && !bottomFollowMotion.active && !initialPositioningSessionId()) {
+        const epoch = directScrollInputEpoch;
+        const sessionId = state.activeSessionId;
+        queueMicrotask(() => {
+          const growingAppend =
+            appendScrollSessionId === sessionId && appendScrollMessageId === messageId;
+          if (
+            !sessionId ||
+            sessionId !== state.activeSessionId ||
+            !element.isConnected ||
+            epoch !== directScrollInputEpoch ||
+            !canPreserveFollowPrefix(growingAppend) ||
+            inlinePreviewOwnsBottom() ||
+            bottomFollowResumePending ||
+            pendingNewTurnMessageId ||
+            bottomFollowMotion.active ||
+            reducedMotion() ||
+            distanceFromBottom() <= STREAMING_FOLLOW_MAX_LAG_PX
+          )
+            return;
+          // Charge at most one frame of idle time. The queued rAF continues
+          // from this timeline tick, not from a second, overlapping interval.
+          const frame = Number(document.timeline?.currentTime ?? performance.now());
+          const elapsedMs = Math.min(16, frame - lastBottomMotionAt);
+          if (elapsedMs <= 0) return;
+          // Hand the new row to the spring now rather than spending another
+          // paint easing towards the original, nearly empty append target.
+          if (growingAppend) cancelAppendScrollTransition();
+          startFollowLoop(sessionId);
+          performScroll({ elapsedMs });
+          if (bottomFollowMotion.active) lastBottomScrollFrameAt = frame;
+        });
+      }
+      return;
+    }
     inlinePreviewBottomFollow?.resume('mount');
     if (!resumeChangedLayoutAnchor) return;
     const queued = pendingPreviewMount !== null;
@@ -3813,6 +3851,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       }
       const range = calculateVirtualRangeFromMetrics({
         ...viewport,
+        // Measure the opening viewport before building the normal history
+        // buffer. A tall tail can displace that entire buffer on first layout.
+        overscan:
+          positioningAtBottom && !initialBufferReady() && anchorIndex === undefined ? 1 : undefined,
         retain:
           sameRows && anchorIndex === undefined && touchScrollEpoch === directScrollInputEpoch
             ? previous
@@ -6876,6 +6918,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   const bottomFollowMotion = new BottomFollowMotion();
+  let lastBottomMotionAt = Number.NEGATIVE_INFINITY;
   const [holdingTraySpace, setHoldingTraySpace] = createSignal(false);
   type TrayChange = {
     element: HTMLElement;
@@ -6893,7 +6936,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     traySpace = null;
   }
 
-  function canPreserveFollowPrefix() {
+  function canPreserveFollowPrefix(allowAppend = false) {
     return (
       !disposed &&
       followRequested &&
@@ -6903,7 +6946,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       !editingMessage() &&
       !diffFocusPauseActive &&
       !widthResizeActive &&
-      !appendScrollRafId &&
+      (allowAppend || !appendScrollRafId) &&
       !document.hidden
     );
   }
@@ -7112,6 +7155,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     });
     suppressSyncScrollTop = false;
     if (!result) return;
+    if (smooth) lastBottomMotionAt = now;
 
     expectedScrollTop = result.nextScrollTop;
     ignoreScrollUntil = result.nextIgnoreScrollUntil;
@@ -7925,6 +7969,19 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         containerRef.clientHeight > 1 &&
         containerRef.scrollHeight > 1 &&
         containerRef.scrollHeight <= containerRef.clientHeight + 1;
+      // Expand the buffer while the opening snapshot still owns the bottom.
+      // Newly measured rows above the viewport can change its physical offset.
+      // Give those measurements a frame before revealing even a live turn.
+      if (
+        initialPositioningSessionId() === sessionId &&
+        !state.messagesLoading &&
+        shouldVirtualize() &&
+        !initialBufferReady()
+      ) {
+        setInitialBufferReady(true);
+        initialScrollRafId = requestAnimationFrame(tick);
+        return;
+      }
       // A live turn need not settle, but a short page of compact tools isn't ready to show.
       if ((isStreaming || isWorking) && !shouldFillInitialViewport)
         setInitialPositioningSessionId(null);
@@ -10303,6 +10360,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       setMeasurementVersion((version) => version + 1);
       pendingInitialScrollSessionId = editingAtSessionStart ? null : sessionId;
       pendingInitialHistoryFillSessionId = editingAtSessionStart ? null : sessionId;
+      setInitialBufferReady(false);
       setInitialFollowupRestore(null);
       thinkingReadingAnchor = null;
       inlinePreviewLayoutAnchor = null;

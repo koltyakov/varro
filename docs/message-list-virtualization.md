@@ -42,6 +42,10 @@ the shared invariants below remain true.
   measurements; mounted content receives exact, pixel-aligned measurements before paint. Complete
   render-empty projections supply an exact zero without waiting for observer delivery. Appends and
   prepends retain virtualization and use the same provisional-height and anchor-compensation rules.
+- On session open, measure the tail with 160 px of overscan first. Expand to the ordinary buffer
+  on the next frame while initial positioning still owns the bottom. Finish measuring and aligning
+  that buffer before revealing the transcript, including restored follow-ups. Expanding on reveal
+  makes a completed response scroll into place as if it had just streamed.
 - When a followed append first crosses the threshold, capture the visible message and its offset
   and read the already-mounted rows at their current width before unmounting any. A shorter virtual
   prefix must not turn the old scroll position into trailing reserve.
@@ -1309,7 +1313,10 @@ Direct input acquires ownership only when it can affect the transcript:
   beyond the speed-limited range (1,100 px/s x 220 ms), keep bounded catch-up for the rest of
   the motion. Count growth grouped into one layout even if text pacing expires before the next
   frame. A single tall block keeps ordinary 1,100 px/s easing.
-  `scroll-burst-follow.spec.ts` checks the Mac DIF-06 D1 burst every frame.
+  An inline preview can arrive before the first paced prose. Hand off the nearly empty append
+  to the ordinary spring at preview commit, counting at most one idle step before the next frame.
+  Preserve direct-input, history and pending-preview ownership. During catch-up, publish fractional
+  steps that round to a new pixel. `scroll-burst-follow.spec.ts` checks both arrival orders.
   Finish an active spring even when Chromium rounds the remaining gap to one pixel. Otherwise
   the loop can neither advance nor settle, and later live edits ease instead of landing immediately.
   `scroll-auto-scroll.spec.ts` covers the final fractional step.

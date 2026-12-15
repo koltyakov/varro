@@ -654,6 +654,37 @@ describe('MessageList auto-scroll', () => {
     }
   );
 
+  it('starts a preview-first burst before the next frame and charges only one spring step', async () => {
+    const frames = installQueuedAnimationFrameMocks();
+    onTestFinished(() => frames.restore());
+    let height = 1200;
+    mockTrackRects(() => height);
+    const messages = promptAndResponse('Prompt', 'Response');
+    openBusySession(messages);
+    const list = mountList();
+    defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => height });
+    for (let frame = 0; frame < 6; frame++) {
+      await Promise.resolve();
+      flushFrame(frames);
+    }
+    const messageId = messages.at(-1)!.info.id;
+    const row = list.querySelector<HTMLElement>(`[data-msg-id="${messageId}"]`)!;
+    const preview = document.createElement('div');
+    row.append(preview);
+    const top = list.scrollTop;
+    height += 154;
+    notifyInlineDiffMount(preview, messageId);
+    notifyInlineDiffMount(preview, messageId);
+    await Promise.resolve();
+    const step = list.scrollTop - top;
+    expect(step).toBeGreaterThanOrEqual(1);
+    expect(step).toBeLessThanOrEqual(0.006 * 16 ** 2);
+    frames.flush(performance.now() + 16);
+    expect(list.scrollTop).toBeGreaterThan(top + step);
+    settleBottomFollow(frames, list);
+    expect(list.scrollTop).toBe(954);
+  });
+
   it('pins each sibling preview before the next frame even when a settle frame is pending', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     onTestFinished(() => animationFrames.restore());

@@ -77,6 +77,62 @@ function history(): MessageEntry[] {
   }).flat();
 }
 
+for (const cached of [false, true]) {
+  test(`opens a completed chat at its final position on the first visible frame, cached follow-ups=${cached}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 498, height: 1310 });
+    const messages = history();
+    messages.at(-1)!.info = assistant('answer', 'prompt');
+    // The first measurement replaces several short estimates with tall answers.
+    for (const entry of messages) {
+      const part = entry.parts[0];
+      if (entry.info.role === 'assistant' && part?.type === 'text') {
+        part.text = `${part.text}\n\n${'Detailed verification results and next steps. '.repeat(entry.info.id === 'answer' ? 21 : 10)}`;
+      }
+    }
+    await installPlaybackCapture(page, {
+      session: {
+        id: sessionId,
+        projectID: 'test',
+        directory: '/workspace',
+        title: 'Completed report',
+        version: '1',
+        time: { created, updated: created },
+      },
+      initialMessages: messages,
+      followups: cached ? { cached: openingSuggestions, cacheDelayMs: 150 } : undefined,
+    });
+    await page.addInitScript(() => {
+      const samples: { gap: number; bottom: number; card: boolean }[] = [];
+      const sample = () => {
+        const list = document.querySelector('.interactive-list');
+        const answer = list?.querySelector('[data-msg-id="answer"]');
+        if (list && answer && getComputedStyle(list).visibility !== 'hidden') {
+          samples.push({
+            gap: list.scrollHeight - list.clientHeight - list.scrollTop,
+            bottom: answer.getBoundingClientRect().bottom,
+            card: !!list.querySelector('.followup-suggestions'),
+          });
+        }
+        if (samples.length === 30)
+          document.documentElement.dataset.opening = JSON.stringify(samples);
+        else requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    });
+    await page.goto('/e2e/harness/index.html?scenario=session-playback');
+    await expect(page.locator('html')).toHaveAttribute('data-opening', /./);
+    const frames: { gap: number; bottom: number; card: boolean }[] = JSON.parse(
+      (await page.locator('html').getAttribute('data-opening'))!
+    );
+    expect(frames.every((frame) => frame.card === cached)).toBe(true);
+    expect(Math.max(...frames.map((frame) => frame.gap))).toBeLessThanOrEqual(1);
+    const bottoms = frames.map((frame) => frame.bottom);
+    expect(Math.max(...bottoms) - Math.min(...bottoms)).toBeLessThanOrEqual(1);
+  });
+}
+
 for (const width of [480, 1280]) {
   for (const turns of [8, 31]) {
     for (const { cacheDelayMs, cacheHit } of [

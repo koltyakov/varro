@@ -2564,8 +2564,10 @@ export function ChatInput(
   const showSubagentWaitingStatus = createMemo(
     () => waitingForSubagents() && workingSubagentIds().some((id) => !isSubagentCardVisible(id))
   );
-  const [composerBusyDisplayHold, setComposerBusyDisplayHold] = createSignal(
-    untrack(() => !props.newSession && isActiveSessionWorking())
+  // A short idle gap can separate steps in one turn. Never carry that grace
+  // period into another session, even before its first messages arrive.
+  const [busyDisplayOwner, setBusyDisplayOwner] = createSignal(
+    untrack(() => (isComposerBusy() ? state.activeSessionId : undefined))
   );
   let composerBusyDisplayTimer: ReturnType<typeof setTimeout> | 0 = 0;
   const clearComposerBusyDisplayTimer = () => {
@@ -2575,20 +2577,20 @@ export function ChatInput(
   };
 
   createEffect(
-    () => {
-      const busy = isComposerBusy();
-      return { busy, held: !busy && composerBusyDisplayHold() };
-    },
-    ({ busy, held }) => {
+    () => ({ busy: isComposerBusy(), sessionId: state.activeSessionId }),
+    ({ busy, sessionId }, previous) => {
       clearComposerBusyDisplayTimer();
       if (busy) {
-        setComposerBusyDisplayHold(true);
+        setBusyDisplayOwner(sessionId);
         return;
       }
-      if (!held) return;
+      if (!previous?.busy || previous.sessionId !== sessionId) {
+        setBusyDisplayOwner(undefined);
+        return;
+      }
       composerBusyDisplayTimer = setTimeout(() => {
         composerBusyDisplayTimer = 0;
-        if (!isComposerBusy()) setComposerBusyDisplayHold(false);
+        if (!isComposerBusy()) setBusyDisplayOwner(undefined);
       }, COMPOSER_BUSY_DISPLAY_SETTLE_DELAY_MS);
     }
   );
@@ -2596,7 +2598,8 @@ export function ChatInput(
   const isComposerDisplayBusy = createMemo(
     () =>
       workingSubagentIds().length > 0 ||
-      (!latestAssistantResponseIsTerminal() && (isComposerBusy() || composerBusyDisplayHold()))
+      (!latestAssistantResponseIsTerminal() &&
+        (isComposerBusy() || busyDisplayOwner() === state.activeSessionId))
   );
 
   const slashCommands = createMemo(() =>

@@ -10323,6 +10323,25 @@ describe('ChatInput', () => {
     expect(abortSessionMock).toHaveBeenCalledTimes(1);
   });
 
+  it('drops the busy display hold when switching to an idle, still loading transcript', () => {
+    setStateAndFlush('sessions', [session('busy', 1), session('idle', 2)]);
+    setStateAndFlush('activeSessionId', 'busy');
+    setStateAndFlush('sessionStatus', { busy: { type: 'busy' }, idle: { type: 'idle' } });
+    renderChatInput();
+    const stop = () => container?.querySelector('[aria-label="Stop"]');
+    const placeholder = () =>
+      container?.querySelector('.rich-composer')?.getAttribute('data-placeholder');
+    expect(stop()).not.toBeNull();
+    expect(placeholder()).toBe('Queue a follow-up or steer');
+    setStateAndFlush('messagesLoading', true);
+    setStateAndFlush('activeSessionId', 'idle');
+    expect(stop()).toBeNull();
+    expect(placeholder()).toBe('Describe what to build');
+    setStateAndFlush('activeSessionId', 'busy');
+    expect(stop()).not.toBeNull();
+    expect(placeholder()).toBe('Queue a follow-up or steer');
+  });
+
   it('keeps the stop button through a short idle gap', async () => {
     vi.useFakeTimers();
     setIsLoadingAndFlush(true);

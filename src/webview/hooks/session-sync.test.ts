@@ -50,6 +50,7 @@ describe('session sync helpers', () => {
     await selectSessionWithDependencies(
       {
         getActiveSessionId: () => activeSession.value,
+        loadingStartedAt: () => null,
         setActiveSessionId: (id) => {
           activeSession.value = id;
         },

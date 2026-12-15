@@ -8,8 +8,8 @@ type BurstFrame = { at: number; top: number; gap: number };
 
 /** Mirrors the Mac DIF-06 D1 burst: a short lead paragraph, nine completed patches 70 ms apart,
  * then three patches that paint as running and complete 35 ms later, all with inline previews. */
-function runFollowedEditBurst(page: Page) {
-  return page.locator('.interactive-list').evaluate(async (element) => {
+function runFollowedEditBurst(page: Page, startWithPreview: boolean) {
+  return page.locator('.interactive-list').evaluate(async (element, previewFirst) => {
     const sessionID = 'session-diff-preview-large-transcript';
     const messageID = 'message-diff-preview-follow-burst';
     // SAFETY: The large-transcript fixture installs these store updates before the test runs.
@@ -54,12 +54,18 @@ function runFollowedEditBurst(page: Page) {
       type: 'text' as const,
       text: 'Burst lead paragraph that wraps across the narrow sidebar before the edits arrive.',
     };
-    harness.updateMessagePart(text);
-    emit({ type: 'message.part.updated', properties: { part: text } });
-    await wait(40);
+    const sendText = () => {
+      harness.updateMessagePart(text);
+      emit({ type: 'message.part.updated', properties: { part: text } });
+    };
+    if (!previewFirst) {
+      sendText();
+      await wait(40);
+    }
+    const initialTop = element.scrollTop;
 
     // Previews vary from two changed lines to a tall rewrite, as in the reported burst.
-    const lineCounts = [8, 2, 6, 12, 4, 16, 2, 6, 3, 10, 4, 40];
+    const lineCounts = [previewFirst ? 2 : 8, 2, 6, 12, 4, 16, 2, 6, 3, 10, 4, 40];
     for (const [index, lines] of lineCounts.entries()) {
       const id = `${messageID}-edit-${index}`;
       const patchText = [
@@ -93,7 +99,11 @@ function runFollowedEditBurst(page: Page) {
         harness.updateMessagePart(part);
         updates.push(performance.now());
         emit({ type: 'message.part.updated', properties: { part } });
-        await wait(index >= 9 ? 35 : 70);
+        if (previewFirst && index === 0) {
+          await wait(40);
+          sendText();
+          await wait(30);
+        } else await wait(index >= 9 ? 35 : 70);
       }
     }
     const last = performance.now();
@@ -103,48 +113,57 @@ function runFollowedEditBurst(page: Page) {
       if (tail.length === 6 && tail.every((frame) => frame.gap <= 1)) break;
     }
     sampling = false;
-    return { frames, updates };
-  });
+    return { frames, updates, initialTop };
+  }, startWithPreview);
 }
 
-test('bottom follow keeps its momentum and drains a dense inline diff burst', async ({ page }) => {
-  await page.setViewportSize({ width: 486, height: 794 });
-  await page.goto('/e2e/harness/index.html?scenario=diff-preview-large-transcript');
-  await expect(page.locator('.interactive-list')).toBeVisible();
-  await waitForAnimationFrames(page, 12);
-  const { frames, updates } = await runFollowedEditBurst(page);
-  await test.info().attach('burst-follow-frames', {
-    body: JSON.stringify({ frames, updates }),
-    contentType: 'application/json',
-  });
-  const first = updates[0]!;
-  const last = updates.at(-1)!;
-  const landed = frames.find((frame) => frame.at > last && frame.gap <= 1);
-  const followed = frames.filter(
-    (frame) => frame.at >= first && (!landed || frame.at <= landed.at)
-  );
-  const summary = {
-    landedAfterMs: landed ? Math.round(landed.at - last) : null,
-    peakGap: Math.max(...followed.map((frame) => frame.gap)),
-    stalls: followed
-      .filter(
-        (frame, index) => index > 0 && frame.gap > 64 && frame.top <= followed[index - 1]!.top
-      )
-      .map((frame) => ({ at: Math.round(frame.at - first), gap: frame.gap })),
-  };
-  expect(landed, JSON.stringify(summary)).toBeTruthy();
-  // A completed tool far below the trailing viewport must not freeze the follower and restart it.
-  expect(summary.stalls, JSON.stringify(summary)).toEqual([]);
-  for (const [index, frame] of followed.entries()) {
-    if (!index) continue;
-    const previous = followed[index - 1]!;
-    const elapsed = frame.at - previous.at;
-    // Never reverse, and never snap past the bounded catch-up speed.
-    expect(frame.top, JSON.stringify(summary)).toBeGreaterThanOrEqual(previous.top - 1);
-    expect(frame.top - previous.top, JSON.stringify(summary)).toBeLessThanOrEqual(
-      2.2 * Math.min(32, elapsed) + 2
+for (const previewFirst of [false, true]) {
+  test(`bottom follow keeps its momentum and drains a dense inline diff burst (${previewFirst ? 'preview' : 'prose'} first)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 486, height: 794 });
+    await page.goto('/e2e/harness/index.html?scenario=diff-preview-large-transcript');
+    await expect(page.locator('.interactive-list')).toBeVisible();
+    await waitForAnimationFrames(page, 12);
+    const { frames, updates, initialTop } = await runFollowedEditBurst(page, previewFirst);
+    await test.info().attach('burst-follow-frames', {
+      body: JSON.stringify({ frames, updates }),
+      contentType: 'application/json',
+    });
+    const first = updates[0]!;
+    const last = updates.at(-1)!;
+    const landed = frames.find((frame) => frame.at > last && frame.gap <= 1);
+    const followed = frames.filter(
+      (frame) => frame.at >= first && (!landed || frame.at <= landed.at)
     );
-  }
-  // Ordinary easing stays at 1,100 px/s after paced text, which needed over a second here.
-  expect(summary.landedAfterMs, JSON.stringify(summary)).toBeLessThan(700);
-});
+    const summary = {
+      landedAfterMs: landed ? Math.round(landed.at - last) : null,
+      peakGap: Math.max(...followed.map((frame) => frame.gap)),
+      stalls: followed
+        .filter(
+          (frame, index) => index > 0 && frame.gap > 64 && frame.top <= followed[index - 1]!.top
+        )
+        .map((frame) => ({ at: Math.round(frame.at - first), gap: frame.gap })),
+    };
+    expect(landed, JSON.stringify(summary)).toBeTruthy();
+    if (previewFirst) {
+      const firstPreview = frames.find((frame) => frame.gap > 64);
+      expect(firstPreview?.at).toBeLessThan(updates[1]!);
+      expect(firstPreview?.top).toBeGreaterThan(initialTop);
+    }
+    // A completed tool far below the trailing viewport must not freeze the follower and restart it.
+    expect(summary.stalls, JSON.stringify(summary)).toEqual([]);
+    for (const [index, frame] of followed.entries()) {
+      if (!index) continue;
+      const previous = followed[index - 1]!;
+      const elapsed = frame.at - previous.at;
+      // Never reverse, and never snap past the bounded catch-up speed.
+      expect(frame.top, JSON.stringify(summary)).toBeGreaterThanOrEqual(previous.top - 1);
+      expect(frame.top - previous.top, JSON.stringify(summary)).toBeLessThanOrEqual(
+        2.2 * Math.min(32, elapsed) + 2
+      );
+    }
+    // Ordinary easing stays at 1,100 px/s after paced text, which needed over a second here.
+    expect(summary.landedAfterMs, JSON.stringify(summary)).toBeLessThan(700);
+  });
+}
