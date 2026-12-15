@@ -415,37 +415,50 @@ describe('getDistanceFromBottom', () => {
 });
 
 describe('performScrollToBottom', () => {
-  it('publishes a rounded pixel when the first preview arrives on a short prose frame', () => {
-    const container = document.createElement('div');
-    const motion = new BottomFollowMotion();
-    let top = 0;
-    Object.defineProperty(container, 'scrollTop', {
-      get: () => top,
-      set: (value: number) => {
-        top = Math.round(value);
-      },
-    });
-    const advance = (growth: number, elapsedMs: number) => {
-      Object.defineProperty(container, 'scrollHeight', { configurable: true, value: growth });
-      return performScrollToBottom({
-        container,
-        motion,
-        elapsedMs,
-        now: 0,
-        programmaticScrollWindowMs: 200,
-        maxLagPx: 64,
-        burstLagPx: 64,
-      })!.nextScrollTop;
-    };
-    advance(12, 16);
-    advance(19, 17.1);
-    advance(26, 16.7);
-    advance(46, 19.4);
-    const before = top;
-    const position = advance(205, 9.1);
-    expect(position - before).toBeLessThan(1);
-    expect(top).toBe(before + 1);
-  });
+  it.each(['before', 'after'] as const)(
+    'publishes a rounded pixel when the preview mounts %s the short prose tick',
+    (arrival) => {
+      const container = document.createElement('div');
+      const motion = new BottomFollowMotion();
+      let top = 0;
+      Object.defineProperty(container, 'scrollTop', {
+        get: () => top,
+        set: (value: number) => {
+          top = Math.round(value);
+        },
+      });
+      const advance = (growth: number, elapsedMs: number) => {
+        Object.defineProperty(container, 'scrollHeight', { configurable: true, value: growth });
+        return performScrollToBottom({
+          container,
+          motion,
+          elapsedMs,
+          now: 0,
+          programmaticScrollWindowMs: 200,
+          maxLagPx: 64,
+          burstLagPx: 64,
+        })!.nextScrollTop;
+      };
+      if (arrival === 'after') {
+        // The tool can commit after the spring reads the prose height but before
+        // the same frame paints. The last text tick must publish its earned pixel.
+        advance(13, 16);
+        advance(13, 16.7);
+        advance(19, 15.8);
+        advance(25, 21);
+        advance(46, 18.2);
+      } else {
+        advance(12, 16);
+        advance(19, 17.1);
+        advance(26, 16.7);
+        advance(46, 19.4);
+      }
+      const before = top;
+      const position = arrival === 'after' ? advance(50, 10) : advance(205, 9.1);
+      expect(position - before).toBeLessThan(1);
+      expect(top).toBe(before + 1);
+    }
+  );
 
   it('scrolls the container and returns updated state', () => {
     const container = document.createElement('div');

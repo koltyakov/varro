@@ -349,6 +349,72 @@ async function installPartialDiffTail(
 }
 
 test.describe('diff preview anchoring', () => {
+  test('Show diffs keeps sibling rounding at the bottom when an empty step arrives', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 486, height: 900 });
+    await page.goto(
+      '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1&diffPreviewCompleted=1'
+    );
+    await expect(page.locator('.interactive-list')).toBeVisible();
+    await setShowFileDiffs(page, false);
+    await installPartialDiffTail(page, 4, 1, 1);
+    await waitForAnimationFrames(page, 35);
+    await page.evaluate(() => {
+      (window as PartialDiffWindow).partialDiffProbe.gate = true;
+    });
+    await setShowFileDiffs(page, true);
+    await expect
+      .poll(() => page.evaluate(() => (window as PartialDiffWindow).partialDiffProbe.pending.size))
+      .toBe(4);
+    await waitForAnimationFrames(page, 15);
+    const frames = await page.evaluate(async () => {
+      const host = window as PartialDiffWindow & LateDiffStepWindow;
+      const list = document.querySelector<HTMLElement>('.interactive-list')!;
+      const source = host.__varroE2E
+        .getSessionMessages('session-diff-preview-large-transcript')
+        .at(-1)!.info;
+      const info = { ...source, id: 'empty-next-step', time: { created: Date.now() } };
+      host.__varroE2E.updateMessageInfo(info);
+      window.postMessage(
+        { type: 'server/event', payload: { type: 'message.updated', properties: { info } } },
+        '*'
+      );
+      for (let i = 0; i < 4; i++) host.partialDiffProbe.release(i, 0);
+      const result = [];
+      let heightBeforeRounding: number | undefined;
+      for (let i = 0; i < 15; i++) {
+        await new Promise(requestAnimationFrame);
+        result.push({
+          gap: list.scrollHeight - list.clientHeight - list.scrollTop,
+          previews: list.querySelectorAll(
+            '[data-msg-id^="message-partial-diff-"] .file-change-inline-diffs'
+          ).length,
+          height: list.querySelector('[data-msg-id="empty-next-step"]')?.getBoundingClientRect()
+            .height,
+        });
+        if (heightBeforeRounding === undefined && result.at(-1)!.previews === 4) {
+          heightBeforeRounding = list.scrollHeight;
+          // Fractional sibling reflow after the detail commit. Each natural height
+          // just crosses an integer, leaving corrections for the next frame.
+          const rows = list.querySelectorAll<HTMLElement>('[data-msg-id^="message-partial-diff-"]');
+          for (const row of [...rows].slice(-2)) {
+            const correction =
+              parseFloat(row.style.getPropertyValue('--interactive-item-block-correction')) || 0;
+            row.style.paddingTop = `${parseFloat(getComputedStyle(row).paddingTop) + correction + 0.125}px`;
+          }
+        }
+      }
+      return { samples: result, growth: list.scrollHeight - (heightBeforeRounding ?? 0) };
+    });
+    expect(frames.samples.at(-1)).toMatchObject({ previews: 4, height: 0 });
+    expect(frames.growth).toBe(2);
+    expect(
+      frames.samples.filter((frame) => frame.previews > 0).every((frame) => frame.gap <= 1),
+      JSON.stringify(frames)
+    ).toBe(true);
+  });
+
   test('keeps bottom follow through individually delayed sibling diff previews', async ({
     page,
   }, testInfo) => {
@@ -3674,8 +3740,9 @@ test.describe('diff preview anchoring', () => {
     await expect(list).toBeVisible();
     await expect(targetRow).toHaveCount(0);
 
+    // Detach with the keyboard. An upward wheel here would load the target before the click.
+    await list.press('PageUp');
     await list.evaluate((element) => {
-      element.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
       element.scrollTop = 80;
       element.dispatchEvent(new Event('scroll'));
     });
@@ -3691,6 +3758,7 @@ test.describe('diff preview anchoring', () => {
     const outerScrollTop = await installOuterScrollSentinel(page);
     // Initial history is needed to discover the boundary. Hold only the subsequent
     // request so feedback can be observed while pending, after the click returns.
+    await expect(targetRow).toHaveCount(0);
     await page.evaluate(() => {
       const url = new URL(location.href);
       url.searchParams.set('deferHistory', '1');

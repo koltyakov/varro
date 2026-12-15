@@ -99,6 +99,25 @@ function observed<T>(read: () => T): T {
 describe('one parse per user prompt in each whole-history pass', () => {
   const transcript = () => [prompt('u1'), assistant('a1'), prompt('u2'), prompt('u3')];
 
+  it('keeps background command output out of prompt parsing during history scans', () => {
+    const parses = countParses();
+    const output = '[Selection from terminal build]\n```text\noutput\n```';
+    const notice = user('notice', [
+      text(
+        'command',
+        `<background-result kind="shell" state="completed">\n${output}\n</background-result>`,
+        {
+          synthetic: true,
+        }
+      ),
+    ]);
+    const parsed = parseUserMessageContent(notice.parts);
+    expect(parsed.automaticParts[0]?.state).toMatchObject({ output });
+    expect(parsed.attachments).toEqual([]);
+    expect(getUserMessageNavigationPreviews([notice])).toEqual([]);
+    expect(parses()).toBe(0);
+  });
+
   it.each([
     ['untracked', <T>(read: () => T) => read()],
     ['observed', observed],

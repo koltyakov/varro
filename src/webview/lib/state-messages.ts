@@ -817,9 +817,26 @@ export function setMessagesIncremental(
   options?: { preserveExtraParts?: boolean }
 ) {
   flushPendingStreamingDeltas();
-  for (const message of incoming) recordProviderAuthSuccess(message.info);
   const mergeIncoming = (draft: AppState) => {
     const msgs = draft.messages;
+    // Pagination passes the original store rows as an unchanged suffix. There is
+    // nothing to reconcile or acknowledge in that suffix. Live text still needs
+    // the normal merge to materialize any queued delta in the cached record.
+    const added = incoming.length - msgs.length;
+    if (
+      added > 0 &&
+      msgs.length > 0 &&
+      !draft.streamingPartId &&
+      pendingOptimisticUserMessageKeys.size === 0 &&
+      msgs.every((entry, index) => entry === incoming[added + index])
+    ) {
+      const prefix = incoming.slice(0, added);
+      for (const entry of prefix) recordProviderAuthSuccess(entry.info);
+      msgs.unshift(...cloneMessageEntries(prefix));
+      messageIndex.invalidate();
+      return;
+    }
+    for (const message of incoming) recordProviderAuthSuccess(message.info);
     incoming = preserveMissingOptimisticUserMessages(msgs, incoming);
     const streamingSnapshot = getStreamingTextSnapshot(draft);
     streamingDeltaQueue.reset();

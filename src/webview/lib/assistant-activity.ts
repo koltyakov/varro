@@ -156,7 +156,7 @@ export function shouldCompactAssistantActivityPart(
   }
   // Moving a thought out of its row, even one with only a title, would shift the transcript.
   if (part.type === 'reasoning' && options.keepReasoningInline) return false;
-  return !isAssistantEditActivityPart(part) || !options.keepEditInline;
+  return !options.keepEditInline || !isAssistantEditActivityPart(part);
 }
 
 export function getAssistantActivityGroupMap(

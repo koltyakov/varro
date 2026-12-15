@@ -32,7 +32,7 @@ import {
 } from '../../shared/pasted-text';
 import { captureExtensionContexts, hostMetadata } from '../host/extensions';
 import { getFollowupActionTitle } from '../../shared/followups';
-import { createRecordSnapshots } from '../lib/record-snapshots';
+import { useMessageSnapshots } from '../lib/message-snapshots';
 import type { ExtensionContext } from '../../shared/extension-context';
 import { cloneExtensionContexts } from '../../shared/extension-context';
 import {
@@ -6271,7 +6271,7 @@ export function ChatInput(
 
   const clipboardImagesNeedVision = () =>
     composerClipboardImages().length > 0 && !currentPromptCanHandleImages();
-  const composerMessageSnapshots = createRecordSnapshots(() => state.messages);
+  const composerMessageSnapshots = useMessageSnapshots();
   const messagesBySession = createMemo(() => {
     const bySessionId = new Map<string, MessageEntry[]>();
     for (const entry of composerMessageSnapshots()) {
@@ -6401,7 +6401,7 @@ export function ChatInput(
     },
     { equals: sameEntries }
   );
-  const tokenHistory = createSettledHistoryRanges(() => state.messages);
+  const tokenHistory = createSettledHistoryRanges(composerMessageSnapshots);
   const tokenFrozenTotals = createMemo(() =>
     accumulateSessionMessageTotals(tokenHistory.frozen(), tokenTreeSessionIds())
   );

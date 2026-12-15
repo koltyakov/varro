@@ -2,6 +2,7 @@ import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import { MessageList } from '../components/MessageList';
+import { flushFrame, installQueuedAnimationFrameMocks } from '../components/MessageList.test-utils';
 import { getAssistantDialogSummaryMap } from '../components/message-list/assistant-dialog';
 import { replaceMessages, resetDefaultAppState, setState, upsertPart } from '../lib/state';
 import {
@@ -14,7 +15,7 @@ import {
 } from '../components/message-list/row-layout';
 import type { Message, Part } from '../types';
 import {
-  settlePerfEffects,
+  settlePerfEffects as settleMicrotasks,
   createAssistantMessage,
   createTextPart,
   createUserMessage,
@@ -65,10 +66,14 @@ let container: HTMLDivElement | null = null;
 let cleanup: (() => void) | undefined;
 let originalGlobalResizeObserver: typeof globalThis.ResizeObserver | undefined;
 let originalWindowResizeObserver: typeof window.ResizeObserver | undefined;
-let originalGlobalRequestAnimationFrame: typeof globalThis.requestAnimationFrame | undefined;
-let originalWindowRequestAnimationFrame: typeof window.requestAnimationFrame | undefined;
-let originalGlobalCancelAnimationFrame: typeof globalThis.cancelAnimationFrame | undefined;
-let originalWindowCancelAnimationFrame: typeof window.cancelAnimationFrame | undefined;
+let frames: ReturnType<typeof installQueuedAnimationFrameMocks>;
+
+async function settlePerfEffects() {
+  await settleMicrotasks();
+  // Opening measures the tail, viewport and buffer in separate rendering updates.
+  for (let frame = 0; frame < 3; frame++) flushFrame(frames);
+  await settleMicrotasks();
+}
 
 describe('MessageList perf guards', () => {
   beforeEach(() => {
@@ -80,10 +85,7 @@ describe('MessageList perf guards', () => {
 
     originalGlobalResizeObserver = globalThis.ResizeObserver;
     originalWindowResizeObserver = window.ResizeObserver;
-    originalGlobalRequestAnimationFrame = globalThis.requestAnimationFrame;
-    originalWindowRequestAnimationFrame = window.requestAnimationFrame;
-    originalGlobalCancelAnimationFrame = globalThis.cancelAnimationFrame;
-    originalWindowCancelAnimationFrame = window.cancelAnimationFrame;
+    frames = installQueuedAnimationFrameMocks();
 
     class ResizeObserverStub {
       observe() {}
@@ -92,12 +94,6 @@ describe('MessageList perf guards', () => {
 
       disconnect() {}
     }
-
-    const requestAnimationFrameStub = vi.fn().mockImplementation((cb: FrameRequestCallback) => {
-      cb(0);
-      return 1;
-    });
-    const cancelAnimationFrameStub = vi.fn();
 
     Object.defineProperty(globalThis, 'ResizeObserver', {
       configurable: true,
@@ -108,26 +104,6 @@ describe('MessageList perf guards', () => {
       configurable: true,
       writable: true,
       value: ResizeObserverStub,
-    });
-    Object.defineProperty(globalThis, 'requestAnimationFrame', {
-      configurable: true,
-      writable: true,
-      value: requestAnimationFrameStub,
-    });
-    Object.defineProperty(window, 'requestAnimationFrame', {
-      configurable: true,
-      writable: true,
-      value: requestAnimationFrameStub,
-    });
-    Object.defineProperty(globalThis, 'cancelAnimationFrame', {
-      configurable: true,
-      writable: true,
-      value: cancelAnimationFrameStub,
-    });
-    Object.defineProperty(window, 'cancelAnimationFrame', {
-      configurable: true,
-      writable: true,
-      value: cancelAnimationFrameStub,
     });
   });
 
@@ -147,26 +123,7 @@ describe('MessageList perf guards', () => {
       writable: true,
       value: originalWindowResizeObserver,
     });
-    Object.defineProperty(globalThis, 'requestAnimationFrame', {
-      configurable: true,
-      writable: true,
-      value: originalGlobalRequestAnimationFrame,
-    });
-    Object.defineProperty(window, 'requestAnimationFrame', {
-      configurable: true,
-      writable: true,
-      value: originalWindowRequestAnimationFrame,
-    });
-    Object.defineProperty(globalThis, 'cancelAnimationFrame', {
-      configurable: true,
-      writable: true,
-      value: originalGlobalCancelAnimationFrame,
-    });
-    Object.defineProperty(window, 'cancelAnimationFrame', {
-      configurable: true,
-      writable: true,
-      value: originalWindowCancelAnimationFrame,
-    });
+    frames.restore();
 
     messageRowPassCounts.clear();
     resetDefaultAppState();

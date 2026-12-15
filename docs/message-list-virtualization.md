@@ -1448,9 +1448,10 @@ Direct input acquires ownership only when it can affect the transcript:
   is too late if estimated geometry can paint first.
 - Mutation observers and pre-paint frame loops are bounded owners. Disconnect observers and cancel
   scheduled frames on success, error, session/window replacement, invalidation, or ownership transfer.
-- The pinned history range uses placeholders for its distant gap, but the captured anchor and normal
-  viewport range remain full content. Exact measurements replace provisional prefix values while the
-  anchor stays fixed.
+- After a prepend, select the virtual range around the current history anchor before restoring
+  `scrollTop`. The old coordinate points into the new page and can mount rows far from the reader.
+  If a pinned range still spans a distant gap, use placeholders there and keep the anchor and
+  viewport in full content.
 - If neither the mounted history anchor nor its metric fallback can restore, preserve the prior
   viewport with the nonnegative change in `scrollHeight`. Never apply a negative fallback delta.
 - Expansion may refresh an in-flight history anchor and advance its ownership epoch. Entering edit
@@ -1470,6 +1471,9 @@ Direct input acquires ownership only when it can affect the transcript:
   still points to valid history.
 - If a page advances the cursor without adding rows, ordinary pagination continues automatically.
   It must not require the user to leave the boundary and scroll back.
+- Confirmed upward wheel movement starts a page within three viewport heights of the top. Keep
+  the 24 px boundary for other inputs and retries after a failed load. While a request is pending,
+  compensate new measurements against the wheel destination until its anchor has been refreshed.
 - If the initial window cannot overflow, an upward wheel at `scrollTop === 0` must still request
   history even though the browser cannot emit a scroll event.
 - A bottom-following initial window with valid history must load through enough settled pages to

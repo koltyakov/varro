@@ -50,7 +50,10 @@ const STRUCTURED_TOOL_NAMES = new Set(['task', 'apply_patch', 'patch', 'webfetch
 
 export function normalizeToolName(toolName: string): string {
   const normalized = toolName.trim().toLowerCase();
-  return normalized.split('.').at(-1) || normalized;
+  const separator = normalized.lastIndexOf('.');
+  return separator < 0 || separator === normalized.length - 1
+    ? normalized
+    : normalized.slice(separator + 1);
 }
 
 export function isTodoToolName(toolName: string): boolean {

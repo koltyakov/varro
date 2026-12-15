@@ -187,6 +187,81 @@ async function releaseHistory(page: Page) {
   await waitForAnimationFrames(page, 4);
 }
 
+test('loads ahead of an upward wheel and keeps the new reading position during delivery', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 486, height: 900 });
+  await page.goto('/e2e/harness/index.html?scenario=cold-large-history&windowed=1&deferHistory=1');
+  const list = page.locator('.interactive-list');
+  await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await list.hover();
+  const loading = page.locator('.message-history-banner.is-loading');
+  for (let step = 0; step < 120 && !(await loading.count()); step++) {
+    await page.mouse.wheel(0, -240);
+    await waitForAnimationFrames(page, 2);
+  }
+  await expect(loading).toHaveCount(1);
+  const before = await getVisibleMessageAnchor(list);
+  for (let step = 0; step < 4; step++) await page.mouse.wheel(0, -48);
+  await waitForAnimationFrames(page, 3);
+  const moved = await getVisibleMessageAnchor(list);
+  expect(moved.scrollTop).toBeGreaterThan(0);
+  expect(moved.scrollTop).toBeLessThan(before.scrollTop);
+  await releaseHistory(page);
+  const after = await getVisibleMessageAnchor(list, moved.id);
+  expect(Math.abs(after.top - moved.top)).toBeLessThanOrEqual(1);
+  expect(after.scrollTop).toBeGreaterThan(moved.scrollTop);
+});
+
+test('wheel prepend keeps the visible rows without mounting the distant page head', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 486, height: 794 });
+  await page.goto('/e2e/harness/index.html?scenario=cold-large-history&windowed=1&deferHistory=1');
+  const list = page.locator('.interactive-list');
+  await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await list.hover();
+  await page.mouse.wheel(0, -100_000);
+  await expect(page.locator('.message-history-banner')).toHaveClass(/is-loading/);
+  await waitForAnimationFrames(page, 4);
+  const anchor = await getVisibleMessageAnchor(list);
+  const probe = await list.evaluateHandle((element, id) => {
+    const row = element.querySelector(`[data-msg-id="${id}"]`)!;
+    const top = row.getBoundingClientRect().top;
+    const mounted = new Set<string>();
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof HTMLElement && node.dataset.msgId) mounted.add(node.dataset.msgId);
+        }
+      }
+    });
+    observer.observe(element, { childList: true, subtree: true });
+    let drift = 0;
+    let frame = 0;
+    function sample() {
+      drift = Math.max(drift, Math.abs(row.getBoundingClientRect().top - top));
+      frame = requestAnimationFrame(sample);
+    }
+    sample();
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      return { mounted: [...mounted], drift, retained: row.isConnected };
+    };
+  }, anchor.id);
+  await releaseHistory(page);
+  const work = await probe.evaluate((stop) => stop());
+  await probe.dispose();
+  expect(work.retained).toBe(true);
+  expect(work.drift).toBeLessThanOrEqual(1);
+  // The newly loaded page spans turns 60-159. Only its tail is near the reader.
+  expect(work.mounted).toContain('message-cold-large-assistant-159');
+  expect(work.mounted).not.toContain('message-cold-large-user-60');
+});
+
 test('cold prepend does not reconstruct an obsolete viewport under the held thumb', async ({
   page,
 }, testInfo) => {

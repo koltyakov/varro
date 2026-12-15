@@ -26,7 +26,7 @@ import {
   sameMessageBlockBoundaries,
   getThinkingLayoutSignatures,
 } from './message-list/row-layout';
-import { startEditingMessage } from '../lib/message-edit-state';
+import { startEditingMessage, stopEditingMessage } from '../lib/message-edit-state';
 import {
   cacheSessionHistoryPage,
   getSessionHistoryCursor,
@@ -779,7 +779,9 @@ describe('retained row estimates', () => {
     expect(container?.querySelectorAll('[data-msg-id]').length).toBeLessThan(30);
     // Reset discards retained measurements, so the unseen prefix uses cold 160px estimates.
     const firstRow = container!.querySelector<HTMLElement>('[data-msg-id]')!;
-    const firstIndex = Number(firstRow.dataset.msgId!.slice('retained-'.length));
+    const firstIndex = state.messages.findIndex(
+      (message) => message.info.id === firstRow.dataset.msgId
+    );
     expect(container!.querySelector<HTMLElement>('.virtual-spacer-top')!.style.height).toBe(
       `${firstIndex * 160}px`
     );
@@ -1262,14 +1264,17 @@ describe('MessageList history pagination', () => {
     flushSolid();
   });
 
-  it('keeps prepended rows lightweight while pinning a distant history anchor', async () => {
+  it('keeps prepended rows lightweight while pinning a distant edited prompt', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
     const buildMessages = (prefix: string) =>
       Array.from({ length: 50 }, (_, index) => {
         const messageId = `${prefix}-${index}`;
         return {
-          info: assistantMessage(messageId),
+          info:
+            prefix === 'current' && index === 0
+              ? userMessage(messageId)
+              : assistantMessage(messageId),
           parts: [
             {
               ...textPart(`${messageId}-text`, `\`\`\`ts\nconst value = ${index};\n\`\`\``),
@@ -1367,6 +1372,12 @@ describe('MessageList history pagination', () => {
     await vi.waitFor(() => expect(client.session.messages).toHaveBeenCalled());
     flushSolid();
     expect(rowRectReads).toBeLessThan(80);
+    // A normal wheel prepend now selects the anchor's neighbors directly.
+    // An inline edit still pins its row independently of the viewport.
+    startEditingMessage('current-0', 'session-1', 'Prompt');
+    flushSolid();
+    await Promise.resolve();
+    flushSolid();
     const anchor = container?.querySelector<HTMLElement>('[data-msg-id="current-0"]');
     const anchorTopBefore = anchor?.getBoundingClientRect().top;
     expect(anchor).toBeInstanceOf(HTMLDivElement);
@@ -1430,6 +1441,8 @@ describe('MessageList history pagination', () => {
     expect(forcedGapRow?.classList).not.toContain('interactive-item-virtual-placeholder');
     expect(forcedGapRow?.childElementCount).toBeGreaterThan(0);
 
+    stopEditingMessage('current-0');
+    flushSolid();
     const touchStart = new MouseEvent('pointerdown', { bubbles: true, button: 0 });
     Object.defineProperty(touchStart, 'pointerType', { value: 'touch' });
     Object.defineProperty(touchStart, 'isPrimary', { value: true });

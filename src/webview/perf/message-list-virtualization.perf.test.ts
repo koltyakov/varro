@@ -329,6 +329,9 @@ describe('MessageList virtualization perf guards', { timeout: 60_000 }, () => {
     cleanup = render(() => MessageList(), container!);
     await settlePerfEffects();
 
+    // The opening frame measures only the viewport. The next frame adds the buffer.
+    expect(container?.querySelector('.interactive-item-off-core')).toBeNull();
+    await settlePerfEffects();
     expect(messageRowMounts.peak).toBeGreaterThan(0);
     expect(messageRowMounts.peak).toBeLessThan(80);
     expect(messageRowMounts.current).toBe(container?.querySelectorAll('[data-msg-id]').length);
@@ -339,6 +342,10 @@ describe('MessageList virtualization perf guards', { timeout: 60_000 }, () => {
   });
 
   it('keeps only the activity owner after virtualization and remounts a changed member', async () => {
+    // Give the initial viewport room for both the prompt and its activity owner.
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+      return this.classList.contains('interactive-list') ? 500 : 0;
+    });
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement
     ) {

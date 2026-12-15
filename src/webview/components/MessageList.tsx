@@ -110,6 +110,7 @@ import { loadOlderSessionHistoryPage, loadOlderSessionPrompts } from '../hooks/u
 import { getPendingMeasuredEntranceHeight } from '../lib/measured-entrance';
 import { modelSupportsReasoning } from '../lib/model-capabilities';
 import { createRecordSnapshots } from '../lib/record-snapshots';
+import { useMessageSnapshots } from '../lib/message-snapshots';
 import { navArrowDownIcon } from '../lib/ui-icons';
 import { findStuckBackgroundReason } from '../lib/background-session-status';
 import { formatLabelWithProvider, formatModelName, formatVariantLabel } from '../lib/format';
@@ -789,7 +790,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   const [initialPositioningSessionId, setInitialPositioningSessionId] = createSignal<string | null>(
     untrack(() => (editingMessage() ? null : state.activeSessionId))
   );
-  const [initialBufferReady, setInitialBufferReady] = createSignal(false);
+  const [openingRange, setOpeningRange] = createSignal<'tail' | 'viewport' | 'buffer'>('tail');
   const [initialFollowupRestore, setInitialFollowupRestore] = createSignal<{
     sessionId: string;
   } | null>(null);
@@ -1134,20 +1135,28 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   onCleanup(() => pendingMountedRowMeasurements.clear());
   let previousVisibleStructureSessionId: string | null = null;
   let previousVisibleStructureMessageIds: readonly string[] | null = null;
-  const canonicalMessageSnapshots = createRecordSnapshots(() => state.messages);
-  const messages = createMemo(() => {
+  const canonicalMessageSnapshots = useMessageSnapshots();
+  // Filter the scan views once. Rows and dialogs share the same per-record
+  // snapshots rather than deep-tracking every tool again for each projection.
+  const messageSnapshots = createMemo(() => {
     messageStructureVersion();
+    return getVisibleThreadMessages(
+      canonicalMessageSnapshots(),
+      state.activeSessionId,
+      state.sessions
+    );
+  });
+  const messageIds = createMemo(() => messageSnapshots().map((msg) => msg.info.id));
+  const messages = createMemo(() => {
     const sessionId = state.activeSessionId;
     const snapshots = canonicalMessageSnapshots();
-    const visibleSnapshots = new Set(
-      getVisibleThreadMessages(snapshots, sessionId, state.sessions)
-    );
+    const visibleSnapshots = new Set(messageSnapshots());
     // Snapshot order matches the canonical collection. Keep the original objects in rows and
     // anchors while visibility subscribes to per-message snapshots, not every nested field.
     const visibleMessages = untrack(() =>
       state.messages.filter((_entry, index) => visibleSnapshots.has(snapshots[index]!))
     );
-    const currentIds = untrack(() => visibleMessages.map((entry) => entry.info.id));
+    const currentIds = messageIds();
     // Anchor capture reads layout state such as visibleRange(), which derives from these
     // messages. Tracking it here forms a dependency cycle that Solid re-ranks forever.
     untrack(() => {
@@ -1256,7 +1265,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   // Settled history before the last user message is derived once and reused while the trailing
   // turn streams. A sticky frozen boundary splits it again, so a new turn only rederives the
   // recent segment. Segment derivations must read their restricted views, not trailing-turn state.
-  const messageSnapshots = createRecordSnapshots(messages);
   const historySegmentEnd = createMemo(() => getHistorySegmentEnd(messageSnapshots()));
   const historyMessages = createMemo(() => messages().slice(0, historySegmentEnd()), {
     equals: sameEntries,
@@ -1289,7 +1297,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   );
   const createHistorySegment = (range: Accessor<readonly [number, number]>) => {
     const entries = createMemo(() => messageSnapshots().slice(...range()), { equals: sameEntries });
-    const messageIds = createMemo<ReadonlySet<string>>(
+    const segmentIds = createMemo<ReadonlySet<string>>(
       () => new Set(entries().map((message) => message.info.id)),
       { equals: sameKeys }
     );
@@ -1307,19 +1315,19 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     return {
       entries,
       offset: () => range()[0],
-      messageIds,
+      messageIds: segmentIds,
       partsById,
       restrictParts: (keys: Accessor<ReadonlySet<string>>) =>
-        createMemo<ReadonlySet<string>>(() => restrictPartKeys(keys(), messageIds()), {
+        createMemo<ReadonlySet<string>>(() => restrictPartKeys(keys(), segmentIds()), {
           equals: sameKeys,
         }),
       restrictMessages: (ids: Accessor<Iterable<string>>) =>
-        createMemo<ReadonlySet<string>>(() => restrictMessageIds(ids(), messageIds()), {
+        createMemo<ReadonlySet<string>>(() => restrictMessageIds(ids(), segmentIds()), {
           equals: sameKeys,
         }),
       restrictStreaming: (projection: Accessor<StreamingLayoutProjection>) =>
         createMemo<StreamingLayoutProjection>(
-          () => restrictStreamingProjection(projection(), partIds(), messageIds()),
+          () => restrictStreamingProjection(projection(), partIds(), segmentIds()),
           { equals: sameStreamingProjection }
         ),
     };
@@ -1495,7 +1503,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   });
   const messageIndexById = createMemo(() => {
     const result = new Map<string, number>();
-    for (const [index, entry] of messages().entries()) result.set(entry.info.id, index);
+    for (const [index, id] of messageIds().entries()) result.set(id, index);
     return result;
   });
   const historySubagentSessionIds = mapHistorySegments((segment) =>
@@ -1539,14 +1547,20 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
   );
   const olderPromptSnapshots = createRecordSnapshots(() => olderPromptsOutsideTranscript() ?? []);
+  // Numbering, navigation and hover groups all need the same deduplicated order.
+  const extendedPromptHistory = createMemo(() =>
+    olderPromptsOutsideTranscript()
+      ? mergeOlderHistory(messageSnapshots(), olderPromptSnapshots())
+      : null
+  );
   const historyPromptNumbers = chainHistorySegments<ReturnType<typeof numberPrompts>>(
     (segment, previous) => createMemo(() => numberPrompts(segment.entries(), previous?.()))
   );
   const promptNumbers = createMemo(() => {
-    const olderPrompts = olderPromptsOutsideTranscript();
-    const history = olderPrompts ? [] : historyPromptNumbers.map((numbers) => numbers());
-    const segments = olderPrompts
-      ? [numberPrompts(mergeOlderHistory(messageSnapshots(), olderPromptSnapshots()))]
+    const extended = extendedPromptHistory();
+    const history = extended ? [] : historyPromptNumbers.map((numbers) => numbers());
+    const segments = extended
+      ? [numberPrompts(extended)]
       : [...history, numberPrompts(tailMessages(), history.at(-1))];
     return {
       total: segments.at(-1)?.lastNumber ?? 0,
@@ -1581,13 +1595,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     )
   );
   const ungroupedNavigationPreviews = createMemo(() => {
-    const olderPrompts = olderPromptsOutsideTranscript();
-    if (olderPrompts) {
-      return getUserMessageNavigationPreviews(
-        mergeOlderHistory(messageSnapshots(), olderPromptSnapshots()),
-        subagentSessionIds()
-      );
-    }
+    const extended = extendedPromptHistory();
+    if (extended) return getUserMessageNavigationPreviews(extended, subagentSessionIds());
     return [
       ...historyNavigationPreviews.flatMap((previews) => previews()),
       ...getUserMessageNavigationPreviews(
@@ -1605,8 +1614,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   );
 
   const messagePromptGroupIds = createMemo(() => {
-    const older = olderPromptsOutsideTranscript();
-    const entries = older ? mergeOlderHistory(messages(), older) : messages();
+    const entries = extendedPromptHistory() ?? messageSnapshots();
     const groups = promptGroupFirstMessageIds();
     const result = new Map<string, string>();
     let groupId: string | undefined;
@@ -2149,7 +2157,17 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
     // A deferred correction can finish a virtual range change after the track observer followed.
     // Reconcile its bottom target before the next paint, including immediate reduced-motion follow.
-    if (changed && shouldCorrectBottomAfterResize()) performScroll({ force: true });
+    if (changed && shouldCorrectBottomAfterResize()) {
+      // The range can publish another batch of rounded heights after the preview
+      // settled. An empty step has no motion of its own to preserve yet.
+      const emptyAppend =
+        !!appendScrollRafId &&
+        !!appendScrollMessageId &&
+        inlinePreviewBottomFollow?.settling &&
+        inlinePreviewOwnsBottom() &&
+        mountedMessageRows.get(appendScrollMessageId)?.getBoundingClientRect().height === 0;
+      performScroll({ force: true, duringAppend: emptyAppend });
+    }
   }
 
   function alignRowsBeforeScrollDestination() {
@@ -2231,7 +2249,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     previousAutoScrollEnabled = enabled;
   });
 
-  const messageIds = createMemo(() => messages().map((msg) => msg.info.id));
   const rowHeightSessionKey = () => {
     const sessionId = state.activeSessionId;
     return sessionId ? `${sessionId}:${getSessionMessageWindowStateVersion(sessionId)}` : null;
@@ -3209,6 +3226,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         setAppendBottomReserve(0);
         // A step appended while details load may still be easing in. Its motion continues from here.
         // Details push that step down. Growth of the step alone belongs to its own motion.
+        // Sibling rounding can move the step after its preview mounts. Include those
+        // pixels before deciding that only the appending step is still growing.
+        alignRowsBeforeScrollDestination();
         const stepOffset = getAppendingStepOffset();
         const detailsSettled =
           stepOffset !== null &&
@@ -3422,8 +3442,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     if (!userMessageId) return null;
 
     const assistantMessageIds = new Set<string>();
-    let latestAssistant: AssistantMessage | null = null;
-    for (const entry of visibleMessages) {
+    let latestIndex = -1;
+    for (const [index, entry] of messageSnapshots().entries()) {
       if (
         entry.info.role !== 'assistant' ||
         entry.info.mode === 'subagent' ||
@@ -3432,10 +3452,16 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         continue;
       }
       assistantMessageIds.add(entry.info.id);
-      latestAssistant = entry.info;
+      latestIndex = index;
     }
 
-    return { userMessageId, assistantMessageIds, latestAssistant };
+    // Keep the live reply reactive without subscribing to each historical step.
+    const latest = visibleMessages[latestIndex]?.info;
+    return {
+      userMessageId,
+      assistantMessageIds,
+      latestAssistant: latest?.role === 'assistant' ? latest : null,
+    };
   });
 
   const loadingRowEligible = createMemo(
@@ -3837,24 +3863,51 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
               : layoutAnchorMessageId
                 ? messageIndexById().get(layoutAnchorMessageId)
                 : undefined;
-      // Width reflow and partially loaded diffs can move scrollTop before their new
-      // heights reach the prefix. Selecting against that newer scrollTop can evict
-      // the growing row and replace it with its shorter spacer for one paint.
-      const rangeAnchor = widthAnchorMessageId
-        ? widthResizeAnchor
-        : pendingInlineDiffLoads.size > 0
-          ? layoutAnchor
+      // After a prepend the new prefix is ahead of scrollTop. Select the reader's
+      // neighbors directly instead of mounting the page head and discarding it
+      // when the DOM anchor restores. A held thumb keeps its numeric destination.
+      const historyAnchor =
+        pendingAnchor?.owner === 'history' &&
+        !pendingAnchor.invalidated &&
+        pendingAnchor.ownershipEpoch === userScrollOwnershipEpoch &&
+        pendingAnchor.firstMessageId !== ids[0] &&
+        !positioningAtBottom
+          ? pendingAnchor.anchor
           : null;
+      // Width reflow and partially loaded diffs can instead move scrollTop before
+      // their new heights reach the prefix.
+      const rangeAnchor =
+        historyAnchor ??
+        (widthAnchorMessageId
+          ? widthResizeAnchor
+          : pendingInlineDiffLoads.size > 0
+            ? layoutAnchor
+            : null);
       if (rangeAnchor && anchorIndex !== undefined && ids[anchorIndex] === rangeAnchor.messageId) {
         viewport.scrollTop =
           (metrics.prefix.at(anchorIndex) ?? 0) - (rangeAnchor.messageTop ?? rangeAnchor.top);
+      }
+      const opening = positioningAtBottom && anchorIndex === undefined ? openingRange() : 'buffer';
+      // Keep the snapshot task small. The loader covers this single tail row
+      // until its measurement, the rest of the viewport and the buffer settle.
+      // A grouped tool can have no row of its own. In that case measure the
+      // viewport so the activity owner is mounted on the first pass.
+      if (opening === 'tail' && !knownZeroHeightMessageIds().has(ids[msgs.length - 1]!)) {
+        const start = msgs.length - 1;
+        return {
+          start,
+          end: msgs.length,
+          coreStart: start,
+          coreEnd: msgs.length,
+          topPad: metrics.prefix.at(start) ?? 0,
+          bottomPad: 0,
+        };
       }
       const range = calculateVirtualRangeFromMetrics({
         ...viewport,
         // Measure the opening viewport before building the normal history
         // buffer. A tall tail can displace that entire buffer on first layout.
-        overscan:
-          positioningAtBottom && !initialBufferReady() && anchorIndex === undefined ? 0 : undefined,
+        overscan: opening !== 'buffer' ? 0 : undefined,
         retain:
           sameRows && anchorIndex === undefined && touchScrollEpoch === directScrollInputEpoch
             ? previous
@@ -4147,7 +4200,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     );
     const containerRect = containerRef.getBoundingClientRect();
     let firstVisibleMessageIndex: number | null = null;
-    const visibleMessages = messages();
+    const visibleMessages = messageSnapshots();
     const mountedStart = virtualized ? currentVisibleRange.start : 0;
     const mountedEnd = virtualized ? currentVisibleRange.end : visibleMessages.length;
 
@@ -4186,7 +4239,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   // to content and history changes without repeating the transcript search on every frame.
   const stickyPreviewSelection = createMemo(() => {
     const firstVisibleMessageIndex = stickyFirstVisibleMessageIndex();
-    const visibleMessages = messages();
+    const visibleMessages = messageSnapshots();
     let preview = getStickyUserMessagePreview(
       visibleMessages,
       firstVisibleMessageIndex,
@@ -4409,9 +4462,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     // viewport before paint, including while the user is actively scrolling.
     const metricsBefore = containerRef && shouldVirtualize() ? virtualMetrics() : null;
     const activeSessionId = state.activeSessionId;
-    const historyOwnsAnchor = !!(
-      activeSessionId && getCurrentPendingHistoryAnchor(activeSessionId)?.anchor
-    );
+    const pendingHistory = activeSessionId ? getCurrentPendingHistoryAnchor(activeSessionId) : null;
+    // A wheel step can mount shorter rows before onScroll refreshes the pending
+    // anchor. Compensate that step against its own destination, not the old row.
+    const historyOwnsAnchor =
+      pendingHistory?.anchor && pendingHistory.ownershipEpoch === userScrollOwnershipEpoch;
     let firstVisibleIndex: number | null = null;
     let measurementScrollTop = 0;
     let mountedDetachedAnchorAlreadyPreserved = false;
@@ -5786,7 +5841,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
 
   function getStickyUserMessageNextUserMessageTop(messageIndex: number, containerRect: DOMRect) {
     if (!containerRef) return null;
-    const currentMessages = messages();
+    const currentMessages = messageSnapshots();
     const steeringIds = steeringMessageIds();
     for (let index = messageIndex + 1; index < currentMessages.length; index += 1) {
       const nextMessage = currentMessages[index];
@@ -7881,7 +7936,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     lastBottomScrollFrameAt ??= performance.now();
     bottomFollowObservedStreaming = currentlyStreaming || !!options?.observedStreaming;
     bottomFollowPreservesNearBottomOffset = !!options?.preserveNearBottomOffset;
-    let openingViewportMeasured = false;
 
     if (options?.immediate) {
       tick();
@@ -7977,12 +8031,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         initialPositioningSessionId() === sessionId &&
         !state.messagesLoading &&
         shouldVirtualize() &&
-        !initialBufferReady()
+        openingRange() !== 'buffer'
       ) {
         // The first callback can be part of the same rendering update as
         // mounting the viewport. Let the loader paint between the two batches.
-        if (openingViewportMeasured) setInitialBufferReady(true);
-        openingViewportMeasured = true;
+        setOpeningRange(openingRange() === 'tail' ? 'viewport' : 'buffer');
         initialScrollRafId = requestAnimationFrame(tick);
         return;
       }
@@ -8428,6 +8481,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         (scrollDelta < -0.5 &&
           (pointerScrollOwnershipActive || now - lastScrollInputAt <= SCROLL_INPUT_WINDOW_MS)));
     const confirmedManualUpwardMovement = scrollDelta < 0 && userScrolledUp;
+    const upwardWheelMovement =
+      confirmedManualUpwardMovement && now - lastWheelUpAt <= ACTIVE_WHEEL_WINDOW_MS;
     if (!autoScrollEnabled || now - lastWheelAt <= ACTIVE_WHEEL_WINDOW_MS || userScrolledUp) {
       lastUserScrollAt = now;
     }
@@ -8680,8 +8735,17 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         }
       }
     }
+    // Start a wheel prepend while the reader still has content to scroll through.
+    // Leave room for the normal overscan and the distance covered during the
+    // request. Thumb jumps must keep their numeric destination at the boundary.
+    const approachingHistory =
+      upwardWheelMovement &&
+      actualScrollMovement &&
+      !pointerScrollOwnershipActive &&
+      top <= 3 * currentViewportHeight &&
+      !historyLoadFailed();
     if (
-      top <= HISTORY_LOAD_THRESHOLD_PX &&
+      (top <= HISTORY_LOAD_THRESHOLD_PX || approachingHistory) &&
       showTruncatedHistoryBanner() &&
       !stickyNavigationOwnsScroll() &&
       (!autoScrollEnabled || decision.nextAutoScroll === false)
@@ -10364,7 +10428,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       setMeasurementVersion((version) => version + 1);
       pendingInitialScrollSessionId = editingAtSessionStart ? null : sessionId;
       pendingInitialHistoryFillSessionId = editingAtSessionStart ? null : sessionId;
-      setInitialBufferReady(false);
+      setOpeningRange('tail');
       setInitialFollowupRestore(null);
       thinkingReadingAnchor = null;
       inlinePreviewLayoutAnchor = null;
@@ -10736,7 +10800,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       if (msg.parts.some((part) => part.type === 'compaction')) continue;
       // Model-less status rows neither announce a switch nor replace the last known model.
       if (!cur.providerID || !cur.modelID) continue;
-      if (previous) {
+      if (
+        previous &&
+        (previous.providerID !== cur.providerID ||
+          previous.modelID !== cur.modelID ||
+          previous.variant !== cur.variant)
+      ) {
         const previousProvider = providerMap.get(previous.providerID);
         const currentProvider = providerMap.get(cur.providerID);
         const fromProvider = previousProvider?.name || previous.providerID;
@@ -11319,20 +11388,34 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     if (keys.size === 0) preserveActivityExitReserve();
   });
 
-  const createCanCompactActivityPart =
-    (
-      keepEditInlineMessageIds: Accessor<ReadonlySet<string>>,
-      keepReasoningInlineMessageIds: Accessor<ReadonlySet<string>>
-    ) =>
-    (part: AssistantActivityPart) =>
-      shouldShowAssistantPartInline(part) &&
-      shouldCompactAssistantActivityPart(part, {
-        keepEditInline: keepEditInlineMessageIds().has(part.messageID),
-        keepReasoningInline: keepReasoningInlineMessageIds().has(part.messageID),
-        groupActiveEdits: groupActiveEdits(),
-      }) &&
-      (part.type !== 'tool' ||
-        (!getQuestionRequestForTool(part) && !getPermissionMatchForTool(part)));
+  // Read the shared state once per segment, not once per tool in each layout pass.
+  const createCanCompactActivityPart = (
+    keepEditInlineMessageIds: Accessor<ReadonlySet<string>>,
+    keepReasoningInlineMessageIds: Accessor<ReadonlySet<string>>
+  ) => {
+    const predicate = createMemo(() => {
+      const edits = keepEditInlineMessageIds();
+      const reasoning = keepReasoningInlineMessageIds();
+      const groupEdits = groupActiveEdits();
+      const questions = questionRequestsByToolCall();
+      const permissions = permissionRequestsByToolCall();
+      const rootId = activeSessionRootId();
+      const checkRequests = !state.messagesLoading && (questions.size > 0 || permissions.size > 0);
+      return (part: AssistantActivityPart) => {
+        if (!shouldShowAssistantPartInline(part)) return false;
+        if (checkRequests && part.type === 'tool') {
+          const key = getToolCallLookupKey(rootId, part.messageID, part.callID);
+          if (key && (questions.has(key) || permissions.has(key))) return false;
+        }
+        return shouldCompactAssistantActivityPart(part, {
+          keepEditInline: edits.has(part.messageID),
+          keepReasoningInline: reasoning.has(part.messageID),
+          groupActiveEdits: groupEdits,
+        });
+      };
+    });
+    return (part: AssistantActivityPart) => predicate()(part);
+  };
   const canCompactActivityPart = createCanCompactActivityPart(
     inlineEditMessageIds,
     inlineThinkingMessageIds
@@ -11703,6 +11786,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     trackMessageBlockExpansionState();
     const activeMessageIds = segment.activeMessageIds();
     const streaming = segment.streaming();
+    const hiddenParts = segment.hiddenParts();
     const isBoundaryPart = (part: Part) =>
       isAssistantActivityPart(part) && segment.canCompact(part)
         ? false
@@ -11712,7 +11796,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const isNormallyIncluded = (part: AssistantActivityPart) => {
       if (!segment.canCompact(part)) return false;
       const key = getAssistantActivityPartKey(part);
-      if (segment.hiddenParts().has(key)) return false;
+      if (hiddenParts.has(key)) return false;
       return (
         !isAssistantActivityPartRunning(part) ||
         !activeMessageIds.has(part.messageID) ||
@@ -11869,18 +11953,20 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     previousCompactActivityDisclosureLayoutSignatures = new Map(current);
   });
 
-  const assistantDialogSourceMessages = createMemo(() => {
+  const prefetchedMessages = createRecordSnapshots(() =>
+    getPrefetchedSessionHistory(state.activeSessionId)
+  );
+  const assistantDialogMessages = createMemo(() => {
     messageStructureVersion();
-    return mergeOlderHistory(state.messages, getPrefetchedSessionHistory(state.activeSessionId));
+    return mergeOlderHistory(canonicalMessageSnapshots(), prefetchedMessages());
   });
-  const assistantDialogMessages = createRecordSnapshots(assistantDialogSourceMessages);
 
   const collectingLeadingDialogStats = createMemo(() => {
     const sessionId = state.activeSessionId;
     if (!sessionId || !isSessionHistoryTruncated(sessionId)) return false;
     const firstVisible = state.messages.find((entry) => entry.info.sessionID === sessionId);
     if (!firstVisible || firstVisible.info.role === 'user') return false;
-    return !getPrefetchedSessionHistory(sessionId).some((entry) => entry.info.role === 'user');
+    return !prefetchedMessages().some((entry) => entry.info.role === 'user');
   });
 
   const projectDialogSessions = () =>
@@ -12294,7 +12380,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     trackMessageBlockExpansionState();
     const waitingActivityPartKeys = new Set<string>();
     const trailingPermissionMessageIds = new Set<string>();
-    for (const message of activityMessages) {
+    const checkPermissions = !state.messagesLoading && permissionRequestsByToolCall().size > 0;
+    for (const message of checkPermissions ? activityMessages : []) {
       if (!isAssistantMessage(message.info)) continue;
       for (const part of message.parts) {
         if (part.type !== 'tool') continue;
@@ -12429,7 +12516,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const groupIds = messagePromptGroupIds();
     const navigationTargetId = activeTurnNavigationTargetId();
     const sticky = stickyUserMessagePreviewCandidate();
-    const visibleMessages = messages();
+    const visibleMessages = messageSnapshots();
     if (visibleMessages.length === 0) return { primary: null, visibleIds };
     const container = containerRef;
     let firstVisibleIndex: number | null = null;
@@ -13071,7 +13158,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       while (true) {
         if (!isCurrentWindow()) return;
         const cursorBeforeLoad = getSessionHistoryCursor(sessionId);
-        const idsBefore = messages().map((entry) => entry.info.id);
+        const idsBefore = messageIds();
         const loaded = await loadOlderSessionHistoryPage(sessionId, {
           prefetchBoundaryPrompts: !requireExactFill,
         });
@@ -13092,7 +13179,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
 
         loadedAnyPage = true;
         staleRetryCount = 0;
-        const idsAfter = messages().map((entry) => entry.info.id);
+        const idsAfter = messageIds();
         const structureChanged =
           idsBefore.length !== idsAfter.length ||
           idsBefore.some((messageId, index) => messageId !== idsAfter[index]);

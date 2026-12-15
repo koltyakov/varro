@@ -4,6 +4,7 @@ type RemountWork = {
   peakRows: number;
   rowReads: number;
   mountedIds: string[];
+  firstBatchRows: number | null;
   firstOffCore: number | null;
   firstFrameOffCore: number | null;
 };
@@ -17,6 +18,7 @@ function observeMountWork() {
   const mounted = new Set<Element>();
   const mountedIds = new Set<string>();
   let peakRows = 0;
+  let firstBatchRows: number | null = null;
   let firstOffCore: number | null = null;
   let firstFrameOffCore: number | null = null;
   const offCoreCount = () =>
@@ -46,6 +48,7 @@ function observeMountWork() {
       peakRows = Math.max(peakRows, mounted.size);
     }
     if (firstOffCore === null && mounted.size) {
+      firstBatchRows = mounted.size;
       firstOffCore = offCoreCount();
       requestAnimationFrame(() => {
         firstFrameOffCore = offCoreCount();
@@ -57,7 +60,14 @@ function observeMountWork() {
     observer.disconnect();
     HTMLElement.prototype.getBoundingClientRect = rect;
     delete window.finishRemountWork;
-    return { peakRows, rowReads, mountedIds: [...mountedIds], firstOffCore, firstFrameOffCore };
+    return {
+      peakRows,
+      rowReads,
+      mountedIds: [...mountedIds],
+      firstBatchRows,
+      firstOffCore,
+      firstFrameOffCore,
+    };
   };
 }
 
@@ -84,6 +94,7 @@ for (const width of [486, 360]) {
     expect(work.peakRows, JSON.stringify(work)).toBeLessThan(90);
     expect(work.rowReads, JSON.stringify(work)).toBeLessThan(500);
     expect(work.mountedIds).not.toContain('message-large-user-0');
+    expect(work.firstBatchRows, JSON.stringify(work)).toBe(1);
     expect(work.firstOffCore, JSON.stringify(work)).toBeLessThanOrEqual(2);
     expect(work.firstFrameOffCore, JSON.stringify(work)).toBe(0);
     const measuredTailHeight = await latest.evaluate(
@@ -143,6 +154,7 @@ for (const width of [486, 360]) {
       body: JSON.stringify(work),
       contentType: 'application/json',
     });
+    expect(work.firstBatchRows, JSON.stringify(work)).toBe(1);
     expect(work.firstOffCore, JSON.stringify(work)).toBeLessThanOrEqual(2);
     expect(work.firstFrameOffCore, JSON.stringify(work)).toBe(0);
     expect(work.peakRows, JSON.stringify(work)).toBeLessThan(90);

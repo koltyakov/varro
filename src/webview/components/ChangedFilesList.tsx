@@ -2,7 +2,7 @@ import { ariaBoolean } from '../lib/aria';
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import { getSessionTreeIds, isActiveSessionWorking, showChangedFiles, state } from '../lib/state';
 import { client, serverEvents } from '../lib/client';
-import { createRecordSnapshots } from '../lib/record-snapshots';
+import { useMessageSnapshots } from '../lib/message-snapshots';
 import { postMessage } from '../lib/bridge';
 import {
   getDiffFileChanges,
@@ -211,7 +211,7 @@ export function ChangedFilesList(props: {
   let cachedHistoryVersion = 0;
   let cachedChanges: FileChange[] = [];
   let cachedSummaryStats: ReturnType<typeof getDiffSummaryStats> = null;
-  const messageSnapshots = createRecordSnapshots(() => state.messages);
+  const messageSnapshots = useMessageSnapshots();
   const activeMessages = createMemo(() => {
     const sessionId = state.activeSessionId;
     const boundary = getActiveSession()?.revert?.messageID;

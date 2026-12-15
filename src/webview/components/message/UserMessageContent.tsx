@@ -404,19 +404,23 @@ function parseUserMessageParts(parts: Part[]): ParsedUserMessageContent {
       continue;
     }
 
-    const parsedText = parseUserMessageText(text);
-    attachments.push(...parsedText.attachments);
-    if (part.synthetic) {
-      if (parsedText.messageTexts.some((value) => value.trim())) {
-        const action = getAutomaticAction(part);
-        if (action) {
-          automaticActions.add(action);
-          automaticParts.push(automaticActionPart(part, action));
-        }
+    // Command output can contain thousands of lines, including examples of
+    // attachment markers. Those lines belong to the tool, not the prompt.
+    if (!part.synthetic || !SHELL_HEADER_RE.test(text.trimStart())) {
+      const parsedText = parseUserMessageText(text);
+      attachments.push(...parsedText.attachments);
+      if (!part.synthetic) {
+        messageTexts.push(...parsedText.messageTexts);
+        continue;
       }
-      continue;
+      if (!parsedText.messageTexts.some((value) => value.trim())) continue;
     }
-    messageTexts.push(...parsedText.messageTexts);
+
+    const action = getAutomaticAction(part);
+    if (action) {
+      automaticActions.add(action);
+      automaticParts.push(automaticActionPart(part, action));
+    }
   }
 
   // A file/resource read emits both a descriptive part and an arbitrary content part.

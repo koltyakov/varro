@@ -60,10 +60,11 @@ export function performScrollToBottom(args: {
           args.burstLagPx
         )
       : target;
-  // Chromium can already paint the next pixel after half a step. Waiting for
-  // a whole pixel loses a frame when a preview overtakes slowly growing text.
+  // A preview can commit between a paced text tick and paint. Publish the
+  // nearest pixel even if that tick still saw only the shorter text target.
   const writeThreshold =
-    args.elapsedMs !== undefined && target - nextScrollTop > (args.burstLagPx ?? Infinity)
+    args.elapsedMs !== undefined &&
+    (args.maxLagPx !== undefined || target - nextScrollTop > (args.burstLagPx ?? Infinity))
       ? 0.5
       : 1;
   if (Math.abs(container.scrollTop - nextScrollTop) >= writeThreshold) {

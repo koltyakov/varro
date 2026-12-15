@@ -3813,7 +3813,8 @@ test.describe('auto-scroll', () => {
     expect(result.requestCount).toBe(3);
     expect(result.finalScrollTop).toBeLessThan(2);
     expect(result.peakMountedRows).toBeLessThan(100);
-    expect(result.pinnedGapMounts).toBeGreaterThanOrEqual(2);
+    // Wheel prepends select the reader's range directly, even at the boundary.
+    expect(result.pinnedGapMounts).toBe(0);
 
     await page.getByLabel('Back to sessions').click();
     await page.locator('.session-item').filter({ hasText: 'History switch target' }).click();

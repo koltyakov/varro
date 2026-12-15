@@ -20,6 +20,8 @@ export function formatSkillAttachment(name: string): string {
 }
 
 export function parseSkillAttachment(text: string): string | null {
+  // History scans also visit long command outputs containing example skill references.
+  if (!text.startsWith('[Attached skill: ')) return null;
   const name = getSkillReferences(text)[0];
   return name && text === formatSkillAttachment(name) ? name : null;
 }
