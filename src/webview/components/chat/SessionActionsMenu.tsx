@@ -7,7 +7,7 @@ import { normalizeSessionTitle } from '../../../shared/session-title';
 import { isSameWorkspacePath } from '../../../shared/workspace-path';
 import { renameSession } from '../../hooks/useOpenCode';
 import { postMessage } from '../../lib/bridge';
-import { clampPopupToViewport } from '../../lib/popup-position';
+import { observePopupViewport } from '../../lib/popup-position';
 import { unshareSession } from '../../lib/session-sharing';
 import { client } from '../../lib/client';
 import { getSelectedModelForSession, setError, setState, state } from '../../lib/state';
@@ -190,8 +190,19 @@ export function SessionActionsMenu(props: {
   createEffect(
     () => [props.state.position(), props.state.renaming()],
     () => {
-      queueMicrotask(() => {
-        if (menuRef) clampPopupToViewport(menuRef);
+      const menu = menuRef;
+      if (!menu) return;
+      const margin = 8;
+      menu.style.maxHeight = `calc(100vh - ${2 * margin}px)`;
+      return observePopupViewport(menu, () => {
+        const { x, y } = props.state.position();
+        const { width, height } = menu.getBoundingClientRect();
+        const maxLeft = window.innerWidth - margin - width;
+        const maxTop = window.innerHeight - margin - height;
+        // Flip above the click if possible, otherwise slide up just enough to fit.
+        const top = y > maxTop && y - height >= margin ? y - height : y;
+        menu.style.left = `${Math.max(margin, Math.min(x, maxLeft))}px`;
+        menu.style.top = `${Math.max(margin, Math.min(top, maxTop))}px`;
       });
     }
   );

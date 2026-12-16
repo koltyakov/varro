@@ -38,6 +38,25 @@ for (const width of [800, 280]) {
   });
 }
 
+test('opens session actions above a bottom row without scrolling', async ({ page }) => {
+  await page.setViewportSize({ width: 460, height: 800 });
+  await page.goto('/e2e/harness/index.html?scenario=session-list-load');
+  await page.getByRole('textbox', { name: 'Search sessions' }).press('ArrowUp');
+  const row = page.locator('.session-item[data-session-id="load-249"]');
+  await expect(row).toBeInViewport({ ratio: 1 });
+  await row.click({ button: 'right' });
+
+  const menu = page.getByRole('menu', { name: 'Session actions' });
+  const clickY = await row.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return rect.top + rect.height / 2;
+  });
+  const bounds = await menu.evaluate((el) => el.getBoundingClientRect());
+  expect(bounds.bottom).toBeLessThanOrEqual(clickY + 1);
+  expect(bounds.top).toBeGreaterThanOrEqual(8);
+  expect(await menu.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
+});
+
 for (const width of [800, 486, 280]) {
   test(`rename popup has roomy controls and fits a ${width}px sidebar`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
