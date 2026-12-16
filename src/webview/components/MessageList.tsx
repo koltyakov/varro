@@ -3840,11 +3840,20 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       // exact; selecting against scrollTop=0 would mount the head before immediately discarding it.
       const positioningAtBottom =
         !!sessionId && initialPositioningSessionId() === sessionId && autoScroll();
+      // A width-only reflow pins the DOM to its new bottom before the new row heights are
+      // published. Select the tail in the same prefix snapshot as the range, or the
+      // new scrollTop can evict overscan rows inside ResizeObserver delivery.
+      const resizingAtBottom =
+        pendingWidthMeasurementPublish &&
+        !widthResizeIncludesFontChange &&
+        autoScroll() &&
+        pinnedToBottom;
       const viewport = {
         metrics,
-        scrollTop: positioningAtBottom
-          ? Math.max(0, metrics.totalHeight - viewportHeight())
-          : getVirtualScrollTop(scrollTop()),
+        scrollTop:
+          positioningAtBottom || resizingAtBottom
+            ? Math.max(0, metrics.totalHeight - viewportHeight())
+            : getVirtualScrollTop(scrollTop()),
         viewportHeight: viewportHeight(),
       };
       const structuralAnchor =
@@ -7346,6 +7355,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       if (
         pendingHeightReduction <= 0 ||
         containerRef.scrollTop <= 0 ||
+        // Host reflow follows the new physical bottom. A rounding spacer here would
+        // be removed by the track observer during its own resize delivery.
+        (widthResizeActive && performance.now() <= hostViewportResizeActiveUntil) ||
         !autoScroll() ||
         !pinnedToBottom ||
         stickyNavigationOwnsScroll() ||
@@ -9635,29 +9647,36 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const activeMemberIds = new Set(
       activePermission ? getPermissionGroupMembers(activePermission).map((member) => member.id) : []
     );
-    let groupNoteHeight = 0;
+    let promptCollapse = 0;
     if (removedMembers.some((member) => activeMemberIds.has(member.id))) {
       const prompt = containerRef.querySelector<HTMLElement>('.permission-prompt');
       const remaining = members.length - removedMembers.length;
       if (remaining === 0 && prompt?.getClientRects().length) {
         disappearingElements.add(prompt);
-      } else if (remaining === 1) {
-        // The last request keeps the prompt, but losing its group note can clamp the
-        // viewport before the next acknowledgement. Reserve only the note and its margins.
-        const note = prompt?.querySelector<HTMLElement>('.permission-prompt-group-note');
-        if (note?.getClientRects().length) {
+      } else if (prompt && remaining > 0) {
+        // A new leader resets the review to ordinary actions. Reserve the fields and
+        // their spacing, but not the action row that replaces the review buttons.
+        if (permission.id === permissionId) {
+          const review = prompt.querySelector('.permission-approval-review');
+          const actions = review?.querySelector('.permission-prompt-actions');
+          if (review && actions) {
+            promptCollapse +=
+              review.getBoundingClientRect().height - actions.getBoundingClientRect().height;
+          }
+        }
+        const note = remaining === 1 && prompt.querySelector('.permission-prompt-group-note');
+        if (note && note.getClientRects().length) {
           const styles = getComputedStyle(note);
-          groupNoteHeight = Math.ceil(
+          promptCollapse +=
             note.getBoundingClientRect().height +
-              (Number.parseFloat(styles.marginTop) || 0) +
-              (Number.parseFloat(styles.marginBottom) || 0)
-          );
+            (Number.parseFloat(styles.marginTop) || 0) +
+            (Number.parseFloat(styles.marginBottom) || 0);
         }
       }
     }
 
     reserveBottomCollapseSpace(
-      measureFlowItemCollapse(disappearingElements) + groupNoteHeight,
+      measureFlowItemCollapse(disappearingElements) + Math.ceil(promptCollapse),
       permissionRemovalBottomTarget.scrollTop,
       { captureSummary: false }
     );

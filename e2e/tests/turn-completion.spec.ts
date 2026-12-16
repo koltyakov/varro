@@ -11,21 +11,27 @@ type CompletionHarness = Window & {
   };
 };
 
-for (const { decision, grouped } of [
+for (const { decision, grouped, feedback, detached } of [
   { decision: 'Reject' },
   { decision: 'remote rejection' },
   { decision: 'Allow once' },
   { decision: 'Reject', grouped: true },
   { decision: 'remote rejection', grouped: true },
+  { decision: 'Reject with instructions', grouped: true, feedback: { width: 410, pairs: 5 } },
+  { decision: 'Reject & send', grouped: true, feedback: { width: 320, pairs: 32 } },
+  {
+    decision: 'Reject with instructions after scrolling up',
+    grouped: true,
+    feedback: { width: 410, pairs: 5 },
+    detached: true,
+  },
 ]) {
   const scenario = grouped
     ? 'grouped reads stay inline without moving the transcript'
     : 'a pending read stays inline until rejection settles or approval resumes it';
   test(`${scenario}: ${decision}`, async ({ page }) => {
-    const { session, initialMessages: history } = createBurstCapture(
-      'tool-handoffs',
-      grouped ? 3 : 2
-    );
+    const pairs = feedback?.pairs ?? (grouped ? 3 : 2);
+    const { session, initialMessages: history } = createBurstCapture('tool-handoffs', pairs);
     const initialMessages = grouped ? history : history.slice(0, 4);
     const read = initialMessages.at(-1)!;
     if (read.info.role !== 'assistant') throw new Error('Missing read fixture');
@@ -49,7 +55,8 @@ for (const { decision, grouped } of [
         }) as const
     );
     read.parts = parts;
-    await page.setViewportSize(grouped ? { width: 522, height: 640 } : { width: 486, height: 799 });
+    const viewport = grouped ? { width: 522, height: 640 } : { width: 486, height: 799 };
+    await page.setViewportSize(feedback ? { width: feedback.width, height: 736 } : viewport);
     await installPlaybackCapture(page, { session, initialMessages, status: { type: 'busy' } });
     await page.goto('/e2e/harness/index.html?scenario=session-playback');
     const row = page.locator(`[data-msg-id="${messageID}"]`);
@@ -81,11 +88,36 @@ for (const { decision, grouped } of [
       await expect(row.locator('.assistant-active-activity-tray')).toContainText('record.ts');
       return;
     }
+    const instructions = row.getByRole('textbox', { name: 'Instructions for the agent' });
+    if (feedback) {
+      await page.getByRole('button', { name: 'Reject with instructions' }).click();
+      await instructions.fill('Skip both reads and use the prior summary.');
+    }
     if (grouped) {
       await expect(note).toContainText('2 times');
+      // The prompt can start expanding while the list is still at its previous bottom.
+      // Measure rejection only after follow has caught up to the expanded row.
+      const list = page.locator('.interactive-list');
+      let previousBottom = 0;
+      await expect
+        .poll(async () => {
+          const bottom = await list.evaluate((element) =>
+            element.scrollTop === element.scrollHeight - element.clientHeight
+              ? element.scrollTop
+              : 0
+          );
+          const settled = bottom > 24 && bottom === previousBottom;
+          previousBottom = bottom;
+          return settled;
+        })
+        .toBe(true);
+    }
+    if (detached) {
+      await cards.first().hover();
+      await page.mouse.wheel(0, -110);
       await page.waitForFunction(() => {
         const list = document.querySelector('.interactive-list')!;
-        return list.scrollTop > 24 && list.scrollTop === list.scrollHeight - list.clientHeight;
+        return list.scrollHeight - list.clientHeight - list.scrollTop >= 100;
       });
     }
     // The clamp can last just one frame, before the final prompt removal restores the range.
@@ -109,7 +141,11 @@ for (const { decision, grouped } of [
       };
     });
     const reject = page.getByRole('button', { name: 'Reject', exact: true });
-    if (decision === 'Reject') {
+    if (decision === 'Reject & send') {
+      await row.getByRole('button', { name: decision }).click();
+    } else if (feedback) {
+      await instructions.press('Enter');
+    } else if (decision === 'Reject') {
       await reject.click();
     } else {
       for (const part of parts) {

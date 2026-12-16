@@ -1658,8 +1658,13 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         },
         revealPermission: (permissionId) => {
           if (!permissionAutomationOwner) return;
-          if (appStore.state.permissions.some((permission) => permission.id === permissionId))
-            return;
+          // The host echoes each revealed request, even when one prompt represents several.
+          const visible = appStore.state.permissions.some((permission) =>
+            permissionsStore
+              .getPermissionGroupMembers(permission)
+              .some((member) => member.id === permissionId)
+          );
+          if (visible) return;
           void syncPendingPermissions({ fresh: true }).catch((err) =>
             logError('permission.actionable', err)
           );

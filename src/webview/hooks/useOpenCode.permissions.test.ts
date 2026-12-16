@@ -261,6 +261,50 @@ describe('useOpenCode permission and config flows', () => {
     expect(stateModule.state.permissions).toHaveLength(1);
   });
 
+  it('recognizes actionable echoes for every restored group member and fetches missing asks', async () => {
+    const bridge = captureBridgeHandler();
+    const handlers = captureServerEventHandlers();
+    configureReconciliationMocks();
+    const ids = ['perm-1', 'perm-2', 'perm-3'];
+    clientMocks.permissionList.mockResolvedValue(ids.map(permissionListItem));
+    const { stateModule, hookModule } = await loadModules();
+    for (const id of ids) stateModule.addPermission(permission(id));
+    flushSolid();
+    const dispose = mountUseOpenCode(hookModule);
+    flushSolid();
+    const actionable = (permissionId: string) => {
+      bridge.send({ type: 'permission/actionable', payload: { permissionId } });
+      flushSolid();
+    };
+
+    try {
+      handlers.get('server.connected')?.({});
+      await waitFor(() => {
+        for (const permissionId of ids) {
+          expect(bridgeMocks.postMessage).toHaveBeenCalledWith({
+            type: 'permission/reveal',
+            payload: { permissionId },
+          });
+        }
+      });
+      flushSolid();
+      expect(stateModule.state.permissions).toMatchObject([{ duplicateIDs: ids }]);
+      for (const id of ids) actionable(id);
+      expect(clientMocks.permissionList).toHaveBeenCalledOnce();
+
+      const updated = [...ids, 'perm-4'];
+      clientMocks.permissionList.mockResolvedValue(updated.map(permissionListItem));
+      actionable('perm-4');
+      await waitFor(() =>
+        expect(stateModule.state.permissions).toMatchObject([{ duplicateIDs: updated }])
+      );
+      expect(clientMocks.permissionList).toHaveBeenCalledTimes(2);
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
+
   it('clears restored prompts after a successful empty permission list', async () => {
     const serverEventHandlers = captureServerEventHandlers();
     configureReconciliationMocks();

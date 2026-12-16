@@ -1,7 +1,39 @@
 import { expect, test } from '@playwright/test';
+import { createBurstCapture } from '../../scripts/ai-streaming-burst-fixture.mjs';
 import type { ServerEvent } from '../../src/shared/protocol';
 import type { MessageEntry } from '../../src/webview/types';
-import { getListDistanceFromBottom, scrollToBottom, waitForAnimationFrames } from './helpers';
+import {
+  getListDistanceFromBottom,
+  installPlaybackCapture,
+  scrollToBottom,
+  waitForAnimationFrames,
+} from './helpers';
+
+for (const count of [50, 66]) {
+  test(`resizing ${count} messages keeps the tail visible without resize delivery errors`, async ({
+    page,
+  }) => {
+    const { session, initialMessages } = createBurstCapture('tool-handoffs', count / 2 - 1);
+    await page.setViewportSize({ width: 630, height: 736 });
+    await installPlaybackCapture(page, { session, initialMessages, status: { type: 'busy' } });
+    await page.goto('/e2e/harness/index.html?scenario=session-playback');
+    const latest = page.getByText('BURST-LEAD-MARKER', { exact: false });
+    await expect(latest).toBeInViewport();
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    const errors = await page.evaluateHandle(() => {
+      const messages: string[] = [];
+      window.addEventListener('error', (event) => messages.push(`${innerWidth}: ${event.message}`));
+      return messages;
+    });
+    for (const width of [322, 630]) {
+      await page.setViewportSize({ width, height: 736 });
+      await waitForAnimationFrames(page, 18);
+      await expect(latest).toBeInViewport();
+      expect(await getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    }
+    expect(await errors.jsonValue()).toEqual([]);
+  });
+}
 
 test('remounted Markdown tables have their final layout at the first row measurement', async ({
   page,
