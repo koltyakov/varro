@@ -36,6 +36,7 @@ import {
   showModelPicker,
   setShowModelPicker,
   showMcpSettings,
+  setMcpStatus,
   setShowMcpSettings,
   setState,
   setSelectedAgent,
@@ -2859,9 +2860,12 @@ describe('ChatInput', () => {
   it('shows configured MCP selections independently of connection status and toggles the picker', async () => {
     renderChatInput();
 
+    setMcpStatus({ vscode: { status: 'connected', editorBridge: true } });
+    flushSolid();
     expect(container?.querySelector('.toolbar-mcp-count')).toBeNull();
 
-    setStateAndFlush('mcpStatus', {
+    setMcpStatus({
+      vscode: { status: 'connected', editorBridge: true },
       alpha: { status: 'connected' },
       beta: { status: 'disabled' },
       gamma: { status: 'connected' },
@@ -2887,6 +2891,7 @@ describe('ChatInput', () => {
 
     expect(container?.querySelector('.dropdown-menu')?.textContent).toContain('alpha');
     expect(container?.querySelector('.dropdown-menu')?.textContent).toContain('gamma');
+    expect(container?.querySelector('.dropdown-menu')?.textContent).not.toContain('vscode');
 
     mcpCount?.click();
     flushSolid();

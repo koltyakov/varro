@@ -306,6 +306,7 @@ export function ManagedSubagentFooter(props: {
                     />
                     <Show when={showContextPopup()}>
                       <ContextPopup
+                        sessionId={state.activeSessionId}
                         boundaryRef={inputFrameRef}
                         alignTo="right"
                         usage={usage()}

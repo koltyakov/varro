@@ -641,6 +641,55 @@ describe('useOpenCode permission and config flows', () => {
     }
   });
 
+  it.each(['default', 'auto'] as const)(
+    'verifies the editor bridge and replies once in %s mode',
+    async (mode) => {
+      const handlers = captureServerEventHandlers();
+      configureReconciliationMocks();
+      const statuses = { vscode: { status: 'connected' as const, editorBridge: true } };
+      clientMocks.mcpStatus.mockResolvedValue(statuses);
+      clientMocks.varroJudgePermission.mockResolvedValue({ decision: 'allow' });
+      const { stateModule, hookModule } = await loadModules();
+      stateModule.setPermissionModeForSession('session-1', mode);
+      stateModule.setMcpStatus(statuses);
+      flushSolid();
+      const dispose = mountUseOpenCode(hookModule);
+      flushSolid();
+      try {
+        handlers.get('permission.asked')?.({
+          properties: { ...permissionListItem('per_ide'), permission: 'vscode_find_references' },
+        });
+        await waitFor(() =>
+          expect(clientMocks.sessionRespondPermission).toHaveBeenCalledWith(
+            'session-1',
+            'per_ide',
+            'once',
+            { permissionAutomationLease: 1 }
+          )
+        );
+        expect(clientMocks.varroJudgePermission).toHaveBeenCalledWith(
+          expect.objectContaining({ editorOnly: true }),
+          { permissionAutomationLease: 1 }
+        );
+        handlers.get('permission.asked')?.({
+          properties: {
+            ...permissionListItem('per_required'),
+            permission: 'vscode_hover',
+            metadata: { required: true },
+          },
+        });
+        flushSolid();
+        await waitFor(() =>
+          expect(stateModule.state.permissions.some((p) => p.id === 'per_required')).toBe(true)
+        );
+        expect(clientMocks.sessionRespondPermission).toHaveBeenCalledOnce();
+      } finally {
+        dispose();
+        flushSolid();
+      }
+    }
+  );
+
   it.each(['bash', 'todowrite', 'question'])(
     'recovers a full-access %s reply rejected during an ownership handoff without a popup',
     async (type) => {

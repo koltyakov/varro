@@ -471,7 +471,7 @@ describe('ModelPicker', () => {
         createProvider('openai', 'OpenAI', {
           detailed: createModel('detailed', 'GPT-5 Detailed', {
             release_date: '2026-01-01',
-            limit: { context: 400_000, output: 32_000 },
+            limit: { context: 400_000, input: 272_000, output: 128_000 },
             capabilities: { toolcall: true, reasoning: true, input: ['text', 'image', 'pdf'] },
           }),
         }),
@@ -517,7 +517,9 @@ describe('ModelPicker', () => {
     expect(container?.querySelector('.model-picker-details')?.textContent).toContain(
       'Allows reasoning'
     );
-    expect(container?.querySelector('.model-picker-details')?.textContent).toContain('400k');
+    expect(container?.querySelector('.model-picker-details dl')?.textContent).toContain(
+      'Context400KInput272KOutput128K'
+    );
 
     row?.dispatchEvent(new MouseEvent('mouseleave'));
     flushSolid();
@@ -561,6 +563,7 @@ describe('ModelPicker', () => {
     const anchor = container?.querySelector('.model-picker-anchor');
     const details = container?.querySelector('.model-picker-details');
     expect(details?.textContent).not.toContain('Released');
+    expect(details?.querySelector('dl')?.textContent).toContain('Context400KOutput32K');
     expect(anchor?.classList).toContain('details-on-top');
     expect(details?.classList).toContain('top');
     expect(details?.textContent).toContain('OpenAI');

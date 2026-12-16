@@ -1384,6 +1384,10 @@ export function ChatInput(
     quotaResetTurn,
   } = quota;
 
+  createEffect(showMcpControl, (available) => {
+    if (!available) setShowMcpPicker(false);
+  });
+
   const routing = createModelSelection({
     currentModel,
     quota,
@@ -2630,6 +2634,7 @@ export function ChatInput(
           selectedVariantLabel={selectedVariantLabel() ?? ''}
           showVariantPicker={showVariantPicker()}
           showReasoningControl={isToolbarControlVisible('reasoning')}
+          contextSessionId={composerSessionId()}
           contextUsage={contextUsage()}
           contextBreakdown={contextBreakdown()}
           nestedContextBreakdown={nestedContextBreakdown()}

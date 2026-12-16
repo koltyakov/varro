@@ -32,11 +32,12 @@
     animation: none;
   }
 
-  /* Running-session rings retain rotation as an explicit reduced-motion
-     exception. The header's count is outside the animated ring. */
+  /* Running-session rings and the settings save spinner retain rotation as an
+     explicit reduced-motion exception. The header's count is outside the animated ring. */
   .session-item-indicator.is-running,
   .session-status-indicator.is-running,
-  .chat-header-running-spinner {
+  .chat-header-running-spinner,
+  .mcp-settings-spinner {
     animation-duration: 0.85s !important;
     animation-iteration-count: infinite !important;
   }

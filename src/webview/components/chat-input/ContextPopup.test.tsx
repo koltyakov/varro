@@ -2,6 +2,11 @@ import { createSignal, flush as flushSolid } from 'solid-js';
 import { render } from '@solidjs/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ContextPopup, type PromptCacheActivity } from './ContextPopup';
+import { storePath } from '@solidjs/signals';
+import { setState } from '../../lib/state';
+import { client } from '../../lib/client';
+import { deferred } from '../../test-fixtures';
+import type { ContextSnapshot } from '../../../shared/context-inspector';
 
 const LIFETIME = {
   ttlMs: 5 * 60_000,
@@ -13,10 +18,11 @@ const emptyTokens = { total: 0, input: 0, output: 0, reasoning: 0, cacheRead: 0,
 let container: HTMLDivElement;
 let cleanup: (() => void) | undefined;
 
-function mount(promptCache: () => PromptCacheActivity | null) {
+function mount(promptCache: () => PromptCacheActivity | null, session?: () => string) {
   cleanup = render(
     () => (
       <ContextPopup
+        sessionId={session?.()}
         usage={{ used: 1000, limit: 10000, percent: 10 }}
         breakdown={[]}
         nestedBreakdown={[]}
@@ -68,6 +74,46 @@ afterEach(() => {
 });
 
 describe('ContextPopup prompt cache', () => {
+  it('aborts a stale session read and renders the measured amount separately from estimates', async () => {
+    const pending = deferred<ContextSnapshot>();
+    const current = {
+      sessionID: 'ses_b',
+      throughSeq: 2,
+      estimatedTotal: 230,
+      measured: 5400,
+      limit: 10000,
+      compactionTrigger: 8400,
+      buckets: [{ id: 'files', label: 'Files', tokens: 230, count: 1, items: [] }],
+    };
+    const load = vi
+      .spyOn(client.session, 'contextUsage')
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(current);
+    const open = vi.spyOn(client.session, 'inspectContext').mockResolvedValue(true);
+    const [session, setSession] = createSignal('ses_a');
+    try {
+      setState(
+        storePath('serverStatus', { state: 'running', url: 'http://localhost', apiVersion: 2 })
+      );
+      flushSolid();
+      mount(() => null, session);
+      setSession('ses_b');
+      flushSolid();
+      expect(load.mock.calls[0]?.[2].aborted).toBe(true);
+      pending.resolve({ ...current, sessionID: 'ses_a', measured: 9200, throughSeq: 100 });
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(container.querySelector('.context-popup-pct')?.textContent).toBe('54%');
+      expect(container.textContent).toContain('Files');
+      expect(container.textContent).toContain('230');
+      container.querySelector<HTMLButtonElement>('.context-inspect')?.click();
+      expect(open).toHaveBeenCalledWith('ses_b', undefined);
+    } finally {
+      load.mockRestore();
+      open.mockRestore();
+      setState(storePath('serverStatus', { state: 'stopped' }));
+    }
+  });
   it('counts down the estimated warm window and then reports it as likely expired', async () => {
     mount(() => ({ lastUsedAt: 1_000_000 - 60_000, inUse: false, ...LIFETIME }));
     expect(cacheStatus()).toBe('Warm 4:00');

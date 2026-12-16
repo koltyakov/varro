@@ -43,7 +43,7 @@ The VSIX includes the wrapper license in `dist/extension/thumbnail-LICENSE.txt` 
 ImageMagick and delegate license notices in `dist/extension/thumbnail-NOTICE.txt`, including applicable
 LGPL and GPL license texts. These third-party components retain their own licenses, rather than Varro's MIT license.
 Source locations, build instructions and library replacement instructions are in
-[Thumbnail distribution](docs/thumbnail-distribution.md).
+[Thumbnail distribution](https://github.com/koltyakov/varro/blob/main/docs/thumbnail-distribution.md).
 
 ## Material Design Icons
 

@@ -12,6 +12,7 @@ import { AUTO_APPROVE_JUDGE_TIMEOUT_MS } from '../shared/protocol';
 import { isKnownReadOnlyPermission, KNOWN_PERMISSION_NAMES } from '../shared/permission-rules';
 import { asRecord } from '../shared/type-utils';
 import type { OpenCodeServer } from './server';
+import type { EditorMcp } from './editor-mcp';
 import {
   DENY_ALL_PERMISSION_RULES,
   PERMISSION_JUDGE_SESSION_METADATA,
@@ -98,7 +99,8 @@ export class AutoApproveJudge {
       workspacePath: string
     ) => Promise<GitWorkTree | null> = probeGitWorkTree,
     private readonly jev?: JevPermissionJudge,
-    private readonly native?: Pick<NativeDecisions, 'model' | 'judgePermission'>
+    private readonly native?: Pick<NativeDecisions, 'model' | 'judgePermission'>,
+    private readonly editorMcp?: Pick<EditorMcp, 'verify'>
   ) {}
 
   async judge(
@@ -109,6 +111,34 @@ export class AutoApproveJudge {
     if (!permission) return { decision: 'ask', reason: 'Missing permission context.' };
     if (permission.metadata.required === true) {
       return { decision: 'ask', reason: 'OpenCode requires user confirmation.' };
+    }
+    if (request.editorOnly) {
+      const manual: AutoApproveJudgeResponse = {
+        decision: 'ask',
+        reason: 'Could not verify this VS Code lookup.',
+      };
+      if (!workspacePath || this.server.apiVersion !== 2 || !this.editorMcp) return manual;
+      try {
+        const [agents, agentID, configured] = await Promise.all([
+          this.readAgentPermissions(workspacePath),
+          this.readRequestingAgent(permission, workspacePath),
+          this.judgeConfiguredPermission(
+            { ...permission, pattern: ['*'], hasMalformedPattern: false },
+            workspacePath
+          ),
+        ]);
+        if (configured && configured.decision !== 'allow') return configured;
+        const effects = (agentID ? [agents.get(agentID)] : [...agents.values()]).map(
+          (rules) => rules && resolveAgentPermissionEffect(rules, permission.type, ['*'])
+        );
+        if (effects.includes(undefined)) return manual;
+        if (effects.includes('deny'))
+          return agentID ? { decision: 'reject', reason: 'Denied by agent permissions.' } : manual;
+        if (!(await this.editorMcp.verify(permission, workspacePath))) return manual;
+        return { decision: 'allow', reason: 'Read-only VS Code lookup.' };
+      } catch {
+        return manual;
+      }
     }
     const approvedReferences = request.approvedReferences || [];
     const configuredDecision =

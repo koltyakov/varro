@@ -238,6 +238,7 @@ export type AutoApproveJudgeReference = {
 };
 
 export type AutoApproveJudgeRequest = {
+  editorOnly?: boolean;
   permission: UnknownRecord;
   model?: { providerID: string; modelID: string; variant?: string };
   approvedReferences?: AutoApproveJudgeReference[];
@@ -529,6 +530,7 @@ export type ProviderLimitUpdate = {
 };
 
 export type McpStatus = {
+  editorBridge?: boolean;
   status: 'connected' | 'disabled' | 'failed' | 'needs_auth' | 'needs_client_registration';
   error?: string;
 };

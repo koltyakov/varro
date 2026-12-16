@@ -13,6 +13,7 @@ import type {
   WebviewMessage,
 } from '../../shared/protocol';
 import type { AutoApproveJudge } from '../auto-approve-judge';
+import type { EditorMcp } from '../editor-mcp';
 import type { DecisionProviders } from '../decision-providers';
 import type { HiddenSessionManager } from '../hidden-session-manager';
 import type { ContextProvider } from '../context-provider';
@@ -62,6 +63,8 @@ export type SessionHistoryScopeRequest = {
 };
 
 export interface RestProxyCallbacks {
+  editorMcp?: Pick<EditorMcp, 'inventory' | 'prepare'>;
+  openContextInspector?(sessionID: string, directory: string): void;
   legacyFollowupPersistence?: Persistence;
   restoreStreamingText?(
     info: Record<string, unknown>,

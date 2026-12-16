@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
     providerList: vi.fn(),
     providerLimit: vi.fn(),
     mcpStatus: vi.fn(),
+    mcpPrepareEditor: vi.fn(),
     mcpDefaults: vi.fn(),
     mcpConnect: vi.fn(),
     mcpAuthenticate: vi.fn(),
@@ -136,6 +137,7 @@ vi.mock('../lib/client', () => ({
     mcp: {
       defaults: clientMocks.mcpDefaults,
       status: clientMocks.mcpStatus,
+      prepareEditor: clientMocks.mcpPrepareEditor,
       connect: clientMocks.mcpConnect,
       authenticate: clientMocks.mcpAuthenticate,
       disconnect: clientMocks.mcpDisconnect,

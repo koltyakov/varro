@@ -72,7 +72,7 @@ Varro's MIT license does not replace those licenses. Every VSIX includes:
 - `dist/extension/thumbnail-LICENSE.txt`: magick-wasm's Apache-2.0 license.
 - `dist/extension/thumbnail-NOTICE.txt`: the complete upstream attribution and license file,
   including ImageMagick, delegate copyright notices and applicable LGPL/GPL texts.
-- `NOTICES.md` and this document: attribution, source access and replacement instructions.
+- `NOTICES.md`: attribution and a link to this guide for source access and replacement instructions.
 
 The wrapper JavaScript is bundled and minified, and the upstream WASM is copied without modification.
 Source and build materials corresponding to this pinned release are publicly available without charge:

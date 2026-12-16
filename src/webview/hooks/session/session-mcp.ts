@@ -69,6 +69,8 @@ export async function syncSessionMcpsWithDependencies(
     getRequiredMcpSessionIds?(targetSessionId: string | null): string[];
     getSharedMcpNames?(): string[];
     getMcpStatus(): Record<string, McpStatus>;
+    hasEditorBridge?(): boolean;
+    prepareEditor?(sessionId: string): Promise<void>;
     loadMcps(options?: { fresh?: boolean }): Promise<void | boolean | object>;
     getAvailableMcpNames(): string[];
     connectMcp(name: string): Promise<void | boolean | object>;
@@ -79,11 +81,19 @@ export async function syncSessionMcpsWithDependencies(
   sessionId: string | null,
   isCurrent: () => boolean = () => true
 ) {
-  if (!deps.getSelectedMcpsForSession(sessionId) || Object.keys(deps.getMcpStatus()).length === 0) {
+  if (
+    !deps.getSelectedMcpsForSession(sessionId) ||
+    (!deps.hasEditorBridge?.() && Object.keys(deps.getMcpStatus()).length === 0)
+  ) {
     const refreshed = await deps.loadMcps();
     if (refreshed === false) return;
   }
   if (!isCurrent()) return;
+
+  if (sessionId && deps.hasEditorBridge?.()) {
+    await deps.prepareEditor?.(sessionId);
+    if (!isCurrent()) return;
+  }
 
   const available = new Set(deps.getAvailableMcpNames());
   const selectedTargetMcps = deps.getSelectedMcpsForSession(sessionId);

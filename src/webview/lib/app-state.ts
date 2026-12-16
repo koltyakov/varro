@@ -210,6 +210,7 @@ export interface AppState {
   providers: Provider[];
   providerLimits: Record<string, ProviderLimitStatus | null>;
   mcpStatus: Record<string, McpStatus>;
+  editorMcpName: string | null;
   mcpDefaults: McpDefaults | null;
   lspStatus: LspStatus[];
   providerDefaults: Record<string, string>;
@@ -536,6 +537,7 @@ export function createAppState(): AppStateInstance {
     providers: [],
     providerLimits: {},
     mcpStatus: {},
+    editorMcpName: null,
     mcpDefaults: null,
     lspStatus: [],
     providerDefaults: {},

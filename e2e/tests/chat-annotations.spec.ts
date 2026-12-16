@@ -4,6 +4,8 @@ import type { ServerEvent } from '../../src/shared/protocol';
 import type { UserMessage } from '../../src/shared/opencode-types';
 import { waitForHarnessStartup } from './helpers';
 
+test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
+
 async function selectPassage(page: Page, expectedPrefix = 'Mock assistant'): Promise<Locator> {
   const passage = page.locator('.chat-turn-assistant p').last();
   await expect(passage).toBeVisible();
@@ -179,9 +181,27 @@ test('fits the annotation editor within a narrow chat viewport', async ({ page }
   await passage.click({ button: 'right', position: { x: 10, y: 10 } });
   await page.getByRole('menuitem', { name: 'Annotate', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Annotate selected text' });
-  await dialog
-    .getByRole('textbox', { name: 'Annotation', exact: true })
-    .fill("I don't agree with this part. Please check the assumption.");
+  const note = dialog.getByRole('textbox', { name: 'Annotation', exact: true });
+  const initialHeight = await note.evaluate((element) => element.clientHeight);
+  const text = "I don't agree with this part. Please check the assumption.\n".repeat(20).trim();
+  await note.fill(text);
+  const size = await note.evaluate((element) => ({
+    height: element.clientHeight,
+    content: element.scrollHeight,
+    scrollbar: element.getBoundingClientRect().width - element.clientWidth,
+  }));
+  expect(size.height).toBeGreaterThan(initialHeight);
+  expect(size.content).toBeGreaterThan(size.height);
+  expect(size.scrollbar).toBeGreaterThan(0);
+  await note.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await note.hover();
+  await page.mouse.wheel(0, 200);
+  await expect.poll(() => note.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeInViewport({
+    ratio: 1,
+  });
   await expect(dialog).toBeVisible();
   const box = await dialog.boundingBox();
   expect(box).not.toBeNull();
@@ -193,9 +213,7 @@ test('fits the annotation editor within a narrow chat viewport', async ({ page }
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(composer.locator('.inline-chip')).toContainText("I don't agree with this part.");
   await composer.locator('.inline-chip').hover();
-  await expect(page.getByRole('tooltip').locator('.chat-annotation-tooltip-note')).toHaveText(
-    "I don't agree with this part. Please check the assumption."
-  );
+  await expect(page.getByRole('tooltip').locator('.chat-annotation-tooltip-note')).toHaveText(text);
   await page.screenshot({ path: testInfo.outputPath('annotation-chip.png') });
 });
 

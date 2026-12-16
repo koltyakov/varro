@@ -39,6 +39,29 @@ import { diagnosticTimeline } from './diagnostics';
 import { getOpenCodeDirectoryHeaders, scopeOpenCodeRequest } from './util/opencode-request';
 
 describe('server process identity from health', () => {
+  it('requests client MCP tickets with verified HTTP headers scoped to the directory', async () => {
+    const transport = createTransport({ getAuthorization: () => 'Bearer fixture' });
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/info') return Response.json({ version: '2.5.1', pid: 1234 });
+      if (url.pathname !== '/api/experimental/client-mcp/token')
+        return new Response('', { status: 404 });
+      expect(url.searchParams.get('location[directory]')).toBe('/repo');
+      expect(url.searchParams.get('name')).toBe('vscode');
+      const headers = new Headers(init?.headers);
+      expect(headers.get('x-opencode-ticket')).toBe('1');
+      expect(headers.get('authorization')).toBe('Bearer fixture');
+      return Response.json({ data: { ticket: 'single-use' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await transport.readHealthInfo();
+    expect(transport.supportsEditorMcp).toBe(true);
+    await expect(
+      transport.request('POST', '/api/experimental/client-mcp/token?name=vscode', undefined, {
+        directory: '/repo',
+      })
+    ).resolves.toEqual({ data: { ticket: 'single-use' } });
+  });
   it('retains a validated API PID only for the healthy endpoint', async () => {
     let url = 'http://localhost:4096';
     const transport = createTransport({ getUrl: () => url });

@@ -141,6 +141,14 @@ export class OpenCodeTransport {
     return this.apiVersion;
   }
 
+  get supportsEditorMcp() {
+    return this.apiVersion === 2 && this.v2.supportsEditorMcp;
+  }
+
+  editorDirectory(directory: string) {
+    return this.pathAliases.toServerDirectory(directory) ?? directory;
+  }
+
   constructor(options: OpenCodeTransportOptions) {
     const testServerUrl = this.testServerUrl;
     this.options = {
@@ -311,6 +319,8 @@ export class OpenCodeTransport {
       ...this.authorizationHeaders(),
       ...getOpenCodeDirectoryHeaders(scoped.directory),
     };
+    if (method === 'POST' && path.startsWith('/api/experimental/client-mcp/token?'))
+      headers['x-opencode-ticket'] = '1';
     const init: RequestInit = {
       method,
       redirect: 'error',

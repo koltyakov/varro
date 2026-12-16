@@ -622,6 +622,10 @@ export class OpenCodeV2Adapter {
     };
   }
 
+  get supportsEditorMcp() {
+    return !!this.serverVersion && compareVersions(this.serverVersion, '2.5.1') >= 0;
+  }
+
   async request(
     method: string,
     path: string,
@@ -996,6 +1000,15 @@ export class OpenCodeV2Adapter {
       const sessionID = decodeURIComponent(sessionRoute[1]!);
       const endpoint = `/api/session/${encodeURIComponent(sessionID)}`;
       const action = sessionRoute[2] ?? '';
+      if (method === 'GET' && (action === 'context-usage' || action === 'context-raw')) {
+        const target = `/api/experimental/session/${encodeURIComponent(sessionID)}/context`;
+        return data(
+          'GET',
+          action === 'context-usage'
+            ? `${target}/usage?topItems=8&includeText=false`
+            : `${target}/raw?includePrompt=${url.searchParams.get('includePrompt') === 'true'}`
+        );
+      }
       if (action === 'goal' && method === 'GET') {
         const response = asRecord(
           await raw('POST', query('/api/rpc/opencode.goal/get', true), {

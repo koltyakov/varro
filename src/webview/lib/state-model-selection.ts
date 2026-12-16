@@ -9,6 +9,7 @@ import type {
   ProviderLimitStatus,
 } from '../../shared/protocol';
 import { JEV_DECISION_PROVIDER_ID } from '../../shared/protocol';
+import { EDITOR_MCP_NAMES } from '../../shared/editor-mcp';
 import { LARGE_MODEL_CATALOG_THRESHOLD } from '../../shared/provider-order';
 import type { ProviderAuthMethodsByProvider } from '../../shared/opencode-types';
 import { sessionListOwnsComposer, setState, state } from './app-state';
@@ -208,7 +209,14 @@ export function applySessionSelectedModelsSnapshot(
 }
 
 export function setMcpStatus(status: Record<string, McpStatus>) {
-  setState(storePath('mcpStatus', status));
+  // Keep the host's permission identity out of configured MCPs, including counts and sync.
+  const editor = EDITOR_MCP_NAMES.find((name) => status[name]?.editorBridge === true);
+  const configured = editor ? { ...status } : status;
+  if (editor) delete configured[editor];
+  setState((draft) => {
+    draft.editorMcpName = editor ?? null;
+    reconcileStoreField(draft, 'mcpStatus', configured);
+  });
 }
 
 export function setMcpDefaults(defaults: McpDefaults) {

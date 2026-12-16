@@ -48,11 +48,34 @@
 }
 
 .context-popup-bar {
+  position: relative;
   height: 4px;
   border-radius: var(--radius-xs);
   background: color-mix(in srgb, var(--color-vscode-fg) 10%, transparent);
-  overflow: hidden;
   margin-bottom: 6px;
+}
+.context-trigger {
+  position: absolute;
+  top: -2px;
+  width: 2px;
+  height: 8px;
+  background: var(--color-vscode-warning);
+}
+.context-inspect {
+  color: var(--color-vscode-accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+.context-inspect:hover {
+  text-decoration: underline;
+}
+.context-popup-row.context-category {
+  justify-content: flex-start;
+  gap: 6px;
+  margin: 4px 0;
+}
+.context-category .context-popup-row-value {
+  margin-left: auto;
 }
 
 .context-popup-bar-fill {

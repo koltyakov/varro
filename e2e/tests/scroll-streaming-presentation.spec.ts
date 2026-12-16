@@ -14,9 +14,20 @@ test('a tool arriving mid-append does not inherit the elapsed reveal progress', 
   await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
   await expect(page.locator(`${ROW} .rendered-markdown`)).toHaveText('Starting...');
   const list = page.locator('.interactive-list');
+  // Initial positioning can reach the bottom before it hands off to animated follow.
+  await expect(list).toBeVisible();
   await expect
-    .poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
-    .toBeLessThanOrEqual(1);
+    .poll(() =>
+      list.evaluate(async (el) => {
+        const top = el.scrollTop;
+        for (let i = 0; i < 2; i++) {
+          await new Promise(requestAnimationFrame);
+          if (el.scrollTop !== top || el.scrollHeight - el.clientHeight - top > 1) return false;
+        }
+        return true;
+      })
+    )
+    .toBe(true);
   const frames = await list.evaluate(async (element, sessionID) => {
     // SAFETY: The isolated browser fixture installs the production-event replay transport.
     const harness = (

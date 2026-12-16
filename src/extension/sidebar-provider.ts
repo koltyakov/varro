@@ -171,6 +171,8 @@ import { SidebarProviderRuntime } from './sidebar-provider-runtime';
 import { WebviewSession } from './webview-session';
 import { WorkspaceSessionStatusCoordinator } from './workspace-session-status-coordinator';
 import { UsageReportService } from './usage-report-service';
+import { ContextInspector } from './context-inspector';
+import { EditorMcp } from './editor-mcp';
 import { SessionCleanupService } from './session-cleanup-service';
 import { getWorkspaceSessionIdsForEvent } from './sidebar-provider-utils';
 import { resolveServerLaunch } from './util/server-launch';
@@ -309,6 +311,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly restProxy: RestProxy;
   public readonly sessionExportService: SessionExportService;
   private readonly usageReportService: UsageReportService;
+  private readonly contextInspector: ContextInspector;
+  private readonly editorMcp: EditorMcp;
   private readonly contextFilesState: SidebarProviderContextFiles;
   private readonly bridge: SidebarProviderBridge;
   private readonly runtime: SidebarProviderRuntime;
@@ -408,6 +412,16 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     globalStorageUri?: vscode.Uri
   ) {
     this.contextProvider = contextProvider;
+    this.contextInspector = new ContextInspector(server, extensionUri);
+    this.editorMcp = new EditorMcp(server, () => {
+      // This window's inventory changed. Each view reloads its own workspace's MCPs.
+      for (const endpoint of this.endpoints) {
+        endpoint.bridge.post({
+          type: 'server/event',
+          payload: { type: 'mcp.tools.changed', properties: {} },
+        });
+      }
+    });
     const extensionPackageJson: unknown = vscode.extensions.getExtension(extensionId)?.packageJSON;
     this.extensionVersion =
       extensionPackageJson &&
@@ -476,7 +490,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       () => readAutoApproveModel(),
       undefined,
       this.jevDecisions,
-      nativeDecisions
+      nativeDecisions,
+      this.editorMcp
     );
     this.sessionTitleFallback = new SessionTitleFallback(server, this.hiddenSessions, () =>
       vscode.workspace.getConfiguration('varro').get<boolean>('chat.fallbackTitle', true)
@@ -762,6 +777,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       const parsed = parseServerEvent(event);
       if (!parsed) return;
       this.promptCacheObserver.handleServerEvent(parsed);
+      this.contextInspector.onEvent(parsed);
       if (!parsed.properties) return;
       if (
         parsed.type === 'session.status' &&
@@ -780,6 +796,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       this.attentionNotifications.update();
     });
     this.configDisposable = vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration('varro.vscodeMcp.enableIntegration'))
+        this.editorMcp.configurationChanged();
       if (event.affectsConfiguration('varro.notifications')) this.attentionNotifications.update();
       if (event.affectsConfiguration('varro.providerLimits.statusBar')) {
         this.providerLimitStatusBar.configurationChanged();
@@ -992,6 +1010,13 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         }),
     };
     const restProxy = new RestProxy({
+      editorMcp: this.editorMcp,
+      openContextInspector: (id, directory) =>
+        this.contextInspector.open({
+          id,
+          directory,
+          authorize: () => restProxy.authorizeSessionDirectory(id, directory),
+        }),
       restoreStreamingText: (info, parts) => this.streamingText.restore(info, parts),
       server: endpointServer,
       legacyFollowupPersistence: this.legacyFollowupPersistence,
@@ -2297,6 +2322,16 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       }
       return;
     }
+    if (msg.type === 'server/status') {
+      this.editorMcp.prune();
+      if (msg.payload.state !== 'running') this.contextInspector.dispose();
+    }
+    if (
+      msg.type === 'server/event' &&
+      msg.payload.type === 'session.deleted' &&
+      msg.payload.properties
+    )
+      this.editorMcp.forget(msg.payload.properties.info.id);
     if (msg.type === 'server/status' && msg.payload.state === 'running') {
       void this.recoverPendingPermissionModeFallbacks();
     }
@@ -2515,6 +2550,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private reconcileWorkspaceMembership(context: EditorContext) {
+    this.editorMcp.prune();
     const workspaceDirectories = [
       ...(context.workspaceFolders ?? []).map((folder) => folder.path),
       context.workspaceDirectory,
@@ -3968,6 +4004,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     await this.quotaContinuations.dispose();
     this.dictationIntegration.dispose();
     this.schedulesPanel.dispose();
+    this.contextInspector.dispose();
+    this.editorMcp.dispose();
     this.schedules.dispose();
     await this.commitMessageService.cancel();
     this.macOSTray?.dispose();

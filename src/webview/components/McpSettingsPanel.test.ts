@@ -8,6 +8,7 @@ import {
   getSelectedMcpsForSession,
   resetDefaultAppState,
   setMcpDefaults,
+  setMcpStatus,
   setShowMcpSettings,
   setState,
   showMcpSettings,
@@ -115,6 +116,26 @@ afterEach(() => {
 });
 
 describe('McpSettingsPanel', () => {
+  it('omits the built-in bridge in both scopes while showing a configured vscode server', async () => {
+    setMcpStatus({ vscode: { status: 'connected', editorBridge: true } });
+    flushSolid();
+    cleanup = render(() => McpSettingsPanel(), container);
+    flushSolid();
+    await flush();
+    flushSolid();
+    expect(checkbox('docs').checked).toBe(true);
+    expect(container.textContent).not.toContain('vscode');
+    openTab('This project');
+    flushSolid();
+    expect(container.textContent).not.toContain('vscode');
+    setMcpStatus({
+      vscode: { status: 'disabled' },
+      'varro-vscode': { status: 'connected', editorBridge: true },
+    });
+    flushSolid();
+    expect(checkbox('vscode').checked).toBe(false);
+    expect(container.textContent).not.toContain('varro-vscode');
+  });
   it('shows a prettified Browser Bridge example without prefilling the import', async () => {
     cleanup = render(() => McpSettingsPanel(), container);
     flushSolid();

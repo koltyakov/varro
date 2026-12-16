@@ -60,6 +60,10 @@ OpenCode uses the last matching permission rule.
 - Full rules end with `* -> allow`, so they override earlier agent restrictions and cover permission
   names introduced by OpenCode or an MCP tool.
 - Unknown permission names follow OpenCode configuration in default, ask in auto, and allow in full.
+- In Default and Auto, the automation owner can answer `once` for the six built-in VS Code lookups.
+  The host checks the integration setting, live client MCP, pending request, configured and agent
+  denials, and root chat authorization. A matching tool name alone grants nothing. Required decisions stay
+  visible. The bridge checks the session tree again before returning provider results.
 
 Keep these ordering properties when adding permission names. Do not replace the final wildcard with
 an enumeration that can become incomplete after an OpenCode upgrade.

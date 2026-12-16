@@ -9,6 +9,7 @@ import {
   resetDraftSelectedMcps,
   setDraftSelectedMcps,
   setMcpDefaults,
+  setMcpStatus,
   setSelectedMcpsForSession,
   setState,
   state,
@@ -28,6 +29,29 @@ afterEach(() => {
 });
 
 describe('MCP default selections', () => {
+  it('tracks the host bridge separately from configured servers and chat selections', () => {
+    setSelectedMcpsForSession('existing', ['docs']);
+    flushSolid();
+    setMcpDefaults({ global: {}, project: {}, effective: { docs: true }, editable: true });
+    setMcpStatus({ vscode: { status: 'connected', editorBridge: true } });
+    flushSolid();
+    expect(state.editorMcpName).toBe('vscode');
+    expect(getAvailableMcpNames()).toEqual(['docs']);
+    expect(getSelectedMcpsForSession('existing')).toEqual(['docs']);
+    expect(getSelectedMcpsForSession(null)).toEqual(['docs']);
+    setMcpStatus({
+      'varro-vscode': { status: 'connected', editorBridge: true },
+      vscode: { status: 'disabled' },
+    });
+    flushSolid();
+    expect(state.editorMcpName).toBe('varro-vscode');
+    expect(getAvailableMcpNames()).toEqual(['docs', 'vscode']);
+    setMcpStatus({});
+    flushSolid();
+    expect(state.editorMcpName).toBeNull();
+    expect(getAvailableMcpNames()).toEqual(['docs']);
+    expect(getSelectedMcpsForSession('existing')).toEqual(['docs']);
+  });
   it('uses configured defaults rather than shared connections for new sessions and drafts', () => {
     setState(
       storePath('mcpStatus', { rare: { status: 'connected' }, docs: { status: 'disabled' } })

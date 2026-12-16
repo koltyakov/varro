@@ -150,6 +150,7 @@ test('return to latest crosses a long history without traversing every intermedi
   const list = page.locator('.interactive-list');
   await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
   await expect.poll(() => getRenderedMessageRowCount(page)).toBeLessThan(90);
+  await expect(list).toBeVisible();
   await list.press('Home');
   await expect
     .poll(() =>

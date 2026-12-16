@@ -43,8 +43,9 @@ export function IntegrationSettingsHeader(props: {
         </button>
         <h1>{props.title}</h1>
         <Show when={props.activity}>
-          <span class="mcp-settings-saving" role="status">
-            {props.activity}
+          <span class="mcp-settings-saving" role="status" title={props.activity}>
+            <span class="mcp-settings-spinner" aria-hidden="true" />
+            <span class="sr-only">{props.activity}</span>
           </span>
         </Show>
         <Show when={props.showAdd}>

@@ -52,7 +52,6 @@
     "dist/extension/macos-notifier.zip",
     "dist/extension/macos-notifier.json",
     "native/macos-notifications",
-    "docs/thumbnail-distribution.md",
     "dist/webview",
     "assets/icon.png",
     "assets/workbench-icon.svg",
@@ -840,6 +839,13 @@
             "type": "boolean",
             "default": true,
             "markdownDescription": "Generate a title if the chat goes idle and OpenCode has left it untitled. This uses an additional model request."
+          },
+          "varro.vscodeMcp.enableIntegration": {
+            "order": 9,
+            "type": "boolean",
+            "scope": "application",
+            "default": false,
+            "markdownDescription": "Let all chats and their subagents use VS Code for read-only diagnostics, symbols, definitions, references, and hover information in trusted local workspaces."
           }
         }
       },

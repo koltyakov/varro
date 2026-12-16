@@ -3,6 +3,7 @@ import { storePath } from '@solidjs/signals';
 import { describe, expect, it } from 'vitest';
 import type { ExtensionMessage, McpStatus } from '../../shared/protocol';
 import {
+  captureBridgeHandler,
   captureServerEventHandlers,
   getBridgeMocks,
   getClientMocks,
@@ -17,6 +18,62 @@ const clientMocks = getClientMocks();
 const bridgeMocks = getBridgeMocks();
 
 describe('useOpenCode mcp flows', () => {
+  it('prepares the built-in bridge independently of chat MCP selections', async () => {
+    clientMocks.mcpStatus.mockResolvedValue({ vscode: { status: 'disabled', editorBridge: true } });
+    const { hookModule, stateModule } = await loadModules();
+    await hookModule.refreshSessionMcps('root');
+    flushSolid();
+    expect(clientMocks.mcpPrepareEditor).toHaveBeenCalledWith('root', undefined);
+    expect(stateModule.getAvailableMcpNames()).toEqual([]);
+    await hookModule.applySessionMcps([], 'root');
+    flushSolid();
+    expect(stateModule.state.editorMcpName).toBe('vscode');
+    expect(clientMocks.mcpConnect).not.toHaveBeenCalled();
+    expect(clientMocks.mcpDisconnect).not.toHaveBeenCalled();
+  });
+  it('prepares the active chat and busy chats on live enablement and clears the alias on disable', async () => {
+    const bridge = captureBridgeHandler();
+    const { stateModule, hookModule } = await loadModules();
+    stateModule.setState(storePath('editorContext', 'workspacePath', '/repo'));
+    stateModule.setSessions([
+      session('current'),
+      session('other'),
+      { ...session('child'), parentID: 'other' },
+      { ...session('foreign'), directory: '/elsewhere' },
+    ]);
+    stateModule.setState(storePath('activeSessionId', 'current'));
+    stateModule.setState(
+      storePath('sessionStatus', {
+        child: { type: 'busy' },
+        foreign: { type: 'busy' },
+        unknown: { type: 'busy' },
+      })
+    );
+    flushSolid();
+    const dispose = mountUseOpenCode(hookModule);
+    flushSolid();
+    const refresh: ExtensionMessage = {
+      type: 'server/event',
+      payload: { type: 'mcp.tools.changed', properties: {} },
+    };
+    try {
+      clientMocks.mcpStatus.mockResolvedValue({
+        vscode: { status: 'disabled', editorBridge: true },
+      });
+      bridge.send(refresh);
+      await waitFor(() =>
+        expect(clientMocks.mcpPrepareEditor).toHaveBeenCalledWith('current', '/repo')
+      );
+      expect(clientMocks.mcpPrepareEditor).toHaveBeenCalledWith('other', '/repo');
+      expect(clientMocks.mcpPrepareEditor).toHaveBeenCalledTimes(2);
+      clientMocks.mcpStatus.mockResolvedValue({});
+      bridge.send(refresh);
+      await waitFor(() => expect(stateModule.state.editorMcpName).toBeNull());
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
   it('keeps deferred MCP refreshes latest-wins across active-session changes', async () => {
     const responseA = deferred<Record<string, McpStatus>>();
     const responseB = deferred<Record<string, McpStatus>>();

@@ -82,13 +82,25 @@
   font-size: 11px;
 }
 
+/* The visible activity is a spinner; its label stays available to screen readers. */
 .mcp-settings-header-inner .mcp-settings-saving {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-inline-end: 4px;
   color: var(--color-vscode-muted);
-  font-size: 11px;
+}
+
+.mcp-settings-spinner {
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: spin 0.85s linear infinite;
 }
 
 /* Toggle items stay concentric with the frame: inner radius = outer radius - border - padding. */

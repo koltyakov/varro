@@ -578,6 +578,7 @@ External edits to project-level OpenCode configuration may not be detected. If a
 - Pick the provider/model from the model picker.
 - Choose a reasoning variant when the selected model exposes variants.
 - Open the MCP picker to connect or disconnect session MCPs.
+- Turn on `varro.vscodeMcp.enableIntegration` under **Varro > Utilities** to give chats and their subagents read-only access to VS Code diagnostics, symbols, definitions, references, and hover information. This requires a trusted local folder and Varro-managed OpenCode 2.5.1 or newer. The integration is off by default. This setting controls it for all chats, so it has no entry in the MCP picker or **Manage MCPs**.
 - MCP servers that require OAuth open an authorization flow with code entry and saved-credential recovery. Servers that require a pre-registered OAuth client show configuration guidance instead of starting an unsupported flow.
 - Open the model picker footer to hide or show providers and individual models.
 - Pin frequently used models to a dedicated group in the picker, or assign a local display name from the Models view. These preferences do not change the OpenCode provider/model ID.

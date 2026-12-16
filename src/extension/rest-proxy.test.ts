@@ -17,6 +17,37 @@ import {
   scopeOpenCodeRequest,
 } from './rest-proxy';
 import { OpenCodeV2Adapter } from './opencode/v2/adapter';
+import type { UnknownRecord } from '../shared/type-utils';
+
+describe('client-hosted MCP routing', () => {
+  it('prepares the verified session without forwarding a configured MCP operation', async () => {
+    const status = { status: 'connected' as const, editorBridge: true };
+    const request = vi.fn(async () => ({ docs: { status: 'connected' } }));
+    const editorMcp = {
+      inventory: vi.fn((_directory: string, servers: UnknownRecord) => {
+        servers.vscode = status;
+      }),
+      prepare: vi.fn(async () => {}),
+    };
+    const { proxy, callbacks } = createProxy({
+      editorMcp,
+      server: callbackPart('server', { apiVersion: 2, request }),
+    });
+    try {
+      await proxy.handleRequest(makePayload(1, 'GET', '/mcp'));
+      expectApiResponse(callbacks, {
+        id: 1,
+        data: { docs: { status: 'connected' }, vscode: status },
+      });
+      await proxy.handleRequest(makePayload(2, 'POST', '/session/ses_current/editor-mcp'));
+      expect(editorMcp.prepare).toHaveBeenCalledWith('/repo', 'ses_current');
+      expectApiResponse(callbacks, { id: 2, data: true });
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      proxy.dispose();
+    }
+  });
+});
 
 describe('native-form proxy boundary', () => {
   it('loads pending session questions when OpenCode also has a global MCP form', async () => {

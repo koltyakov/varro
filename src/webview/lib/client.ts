@@ -1,6 +1,7 @@
 import { apiCall, onMessage, postMessage } from './bridge';
 import { parseSessionGoal } from '../../shared/session-goal';
 import type { SessionGoal } from '../../shared/session-goal';
+import type { ContextSnapshot } from '../../shared/context-inspector';
 import type { FollowupAction, FollowupSuggestionSet, FollowupSource } from '../../shared/followups';
 import { FOLLOWUP_REQUEST_TIMEOUT_MS } from '../../shared/followups';
 import type {
@@ -120,6 +121,20 @@ export const client = {
   },
 
   session: {
+    contextUsage(id: string, directory: string | undefined, signal: AbortSignal) {
+      return apiCall<ContextSnapshot>(
+        'GET',
+        withDirectory(`/session/${encodeURIComponent(id)}/context-usage`, directory),
+        undefined,
+        { signal }
+      );
+    },
+    inspectContext(id: string, directory?: string) {
+      return apiCall<boolean>(
+        'POST',
+        withDirectory(`/session/${encodeURIComponent(id)}/context-inspector`, directory)
+      );
+    },
     async goal(
       id: string,
       options?: { directory?: string; signal?: AbortSignal }
@@ -1201,6 +1216,12 @@ export const client = {
   },
 
   mcp: {
+    prepareEditor(id: string, directory?: string) {
+      return apiCall<boolean>(
+        'POST',
+        withDirectory(`/session/${encodeURIComponent(id)}/editor-mcp`, directory)
+      );
+    },
     async openConfig(scope: McpConfigScope): Promise<void> {
       await apiCall('POST', VARRO_API_ENDPOINTS.mcpConfigOpen, { scope });
     },

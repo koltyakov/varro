@@ -163,6 +163,18 @@ export function ModelPicker(props: {
     if (!entry) return [];
     return modelCostRows(entry.model, catalogPricing());
   });
+  const limitRows = createMemo(() => {
+    const limit = hoveredEntry()?.model.limit;
+    if (!limit) return [];
+    return Object.entries({
+      Context: limit.context,
+      Input: limit.input,
+      Output: limit.output,
+    }).flatMap(([label, value]) => {
+      if (!value || value < 0 || !Number.isFinite(value)) return [];
+      return [{ label, value: formatContextLimit(value).toUpperCase() }];
+    });
+  });
   const [scrollMetrics, setScrollMetrics] = createSignal({
     clientHeight: 0,
     scrollHeight: 0,
@@ -377,6 +389,10 @@ export function ModelPicker(props: {
       menuRef.style.maxHeight = `${menuHeight}px`;
       if (listRef)
         listRef.style.maxHeight = `${Math.max(0, menuHeight - searchHeight - footerHeight)}px`;
+      if (detailsPlacement() === 'right' && detailsRef) {
+        const bottom = window.innerHeight - viewportMargin - anchorRef.getBoundingClientRect().top;
+        setDetailsTop(Math.max(0, Math.min(detailsTop(), bottom - detailsRef.offsetHeight)));
+      }
     };
     repositionPopup = reposition;
 
@@ -569,15 +585,7 @@ export function ModelPicker(props: {
                                 const menu = menuRef;
                                 const anchorBox = anchorRef.getBoundingClientRect();
                                 const rowBox = event.currentTarget.getBoundingClientRect();
-                                setDetailsTop(
-                                  Math.max(
-                                    0,
-                                    Math.min(
-                                      rowBox.top - anchorBox.top,
-                                      window.innerHeight - anchorBox.top - 150
-                                    )
-                                  )
-                                );
+                                setDetailsTop(Math.max(0, rowBox.top - anchorBox.top));
                                 setDetailsPlacement(null);
                                 const detailsFitOnRight =
                                   window.innerWidth > STACKED_DETAILS_MAX_WIDTH &&
@@ -727,7 +735,7 @@ export function ModelPicker(props: {
                 )}
               </Show>
               <div>
-                <dt>Inputs</dt>
+                <dt>Input types</dt>
                 <dd>{formatModelInputs(entry().model.capabilities.input)}</dd>
               </div>
               <div>
@@ -739,14 +747,14 @@ export function ModelPicker(props: {
                     : 'No reasoning'}
                 </dd>
               </div>
-              <Show when={entry().model.limit?.context}>
-                {(context) => (
+              <For each={limitRows()}>
+                {(row) => (
                   <div>
-                    <dt>Context</dt>
-                    <dd>{formatContextLimit(context())}</dd>
+                    <dt>{row.label}</dt>
+                    <dd>{row.value}</dd>
                   </div>
                 )}
-              </Show>
+              </For>
             </dl>
             <Show when={costRows().length > 0}>
               <div

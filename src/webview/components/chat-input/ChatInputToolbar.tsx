@@ -119,6 +119,7 @@ export type ToolbarSharedProps = {
   onToggleVariantPicker: () => void;
   onSelectVariant: (variant: string | null) => void;
   contextUsage: ContextUsageInfo | null;
+  contextSessionId?: string | null;
   contextBreakdown: ContextBreakdownSegment[];
   nestedContextBreakdown: ContextBreakdownSegment[];
   showContextControl: boolean;
@@ -614,6 +615,7 @@ export function ChatInputMetaToolbar(props: ChatInputMetaToolbarProps) {
                 />
                 <Show when={props.showContextPopup}>
                   <ContextPopup
+                    sessionId={props.contextSessionId}
                     ref={props.contextPopupRef}
                     boundaryRef={props.inputFrameRef}
                     alignTo="right"

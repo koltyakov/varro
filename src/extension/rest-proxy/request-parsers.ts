@@ -611,6 +611,7 @@ export function parseJudgePermissionRequest(
     permission,
     approvedReferences: parseApprovedPermissionReferences(payload?.approvedReferences),
   };
+  if (payload?.editorOnly === true) request.editorOnly = true;
   if (providerID && modelID) {
     const model: AutoApproveJudgeRequest['model'] = { providerID, modelID };
     if (variant) model.variant = variant;

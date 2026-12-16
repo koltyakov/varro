@@ -1,5 +1,8 @@
 import { ariaBoolean } from '../../lib/aria';
-import { For, createSignal, onSettled, Show } from 'solid-js';
+import { For, createEffect, createMemo, createSignal, onCleanup, onSettled, Show } from 'solid-js';
+import { CONTEXT_COLORS, type ContextSnapshot } from '../../../shared/context-inspector';
+import { state } from '../../lib/state';
+import { client } from '../../lib/client';
 import {
   checkSquareIcon,
   databaseBackupIcon,
@@ -172,6 +175,7 @@ function CacheWriteInfo() {
 }
 
 export function ContextPopup(props: {
+  sessionId?: string | null;
   ref?: HTMLDivElement | ((el: HTMLDivElement) => void);
   boundaryRef?: HTMLElement;
   alignTo?: 'left' | 'right';
@@ -194,9 +198,91 @@ export function ContextPopup(props: {
 }) {
   const [subagentsExpanded, setSubagentsExpanded] = createSignal(false);
   const [nestedBreakdown, setNestedBreakdown] = createSignal(true);
+  const [snapshot, setSnapshot] = createSignal<ContextSnapshot | null>(null);
+  const [retry, setRetry] = createSignal(0);
+  const [failed, setFailed] = createSignal(false);
+  const directory = createMemo(
+    () => state.sessions.find((s) => s.id === props.sessionId)?.directory
+  );
+  const lastStep = createMemo(() => {
+    if (!props.sessionId) return '';
+    for (let i = state.messages.length - 1; i >= 0; i--) {
+      const { info, parts } = state.messages[i]!;
+      if (info.sessionID !== props.sessionId) continue;
+      if (info.role === 'user' && parts.some((p) => p.type === 'compaction')) return info.id;
+      if (info.role !== 'assistant') continue;
+      if (info.time.completed) return `${info.id}:${info.time.completed}`;
+      const step = parts.findLast((p) => p.type === 'step-finish');
+      if (step) return step.id;
+    }
+    return '';
+  });
+  createEffect(
+    () => {
+      const session = props.sessionId;
+      const server = state.serverStatus;
+      if (!session || server.state !== 'running' || server.apiVersion !== 2) return null;
+      return { session, directory: directory(), url: server.url, step: lastStep(), retry: retry() };
+    },
+    (key, previous) => {
+      if (
+        !key ||
+        key.session !== previous?.session ||
+        key.url !== previous.url ||
+        key.directory !== previous.directory
+      )
+        setSnapshot(null);
+      setFailed(false);
+      if (!key) return;
+      const controller = new AbortController();
+      void client.session
+        .contextUsage(key.session, key.directory, controller.signal)
+        .then((result) => {
+          if (!controller.signal.aborted && result.sessionID === key.session) {
+            setSnapshot((old) => (old && old.throughSeq > result.throughSeq ? old : result));
+          }
+        })
+        // oxlint-disable-next-line anti-slop/no-unknown-parameters -- The transport may reject with an arbitrary value.
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          setSnapshot(null);
+          setFailed(!/\b(?:404|405|501)\b/.test(String(error)));
+        });
+      return () => controller.abort();
+    }
+  );
+  const [opening, setOpening] = createSignal(false);
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+  });
+  async function inspect() {
+    const id = props.sessionId;
+    if (!id || opening()) return;
+    setOpening(true);
+    try {
+      await client.session.inspectContext(id, directory());
+      if (!disposed && props.sessionId === id) props.onClose();
+    } catch {
+      if (!disposed && props.sessionId === id) setFailed(true);
+    } finally {
+      if (!disposed) setOpening(false);
+    }
+  }
+  const usage = createMemo(() => {
+    const data = snapshot();
+    if (!data) return props.usage;
+    const used = data.measured || data.estimatedTotal;
+    const limit = data.limit || props.usage.limit;
+    return { used, limit, percent: limit ? (used / limit) * 100 : 0 };
+  });
+  const [includeNested, setIncludeNested] = createSignal(false);
+  const showNative = () => snapshot() && !(includeNested() && props.nestedBreakdown.length);
   const visibleBreakdown = () =>
-    nestedBreakdown() && props.nestedBreakdown.length > 0 ? props.nestedBreakdown : props.breakdown;
-  const contextUsageAvailable = () => props.usage.used > 0;
+    (snapshot() ? includeNested() : nestedBreakdown()) && props.nestedBreakdown.length > 0
+      ? props.nestedBreakdown
+      : props.breakdown;
+  const contextUsageAvailable = () => usage().used > 0;
   const sessionTotal = () => getSessionTotalTokens(props.tokens);
   const subagentTotal = () => getSessionTotalTokens(props.subagentTokens);
   const sessionTokensAvailable = () => sessionTotal() > 0;
@@ -241,24 +327,34 @@ export function ContextPopup(props: {
       <div class="context-popup-header">
         <span class="context-popup-title">Context Window</span>
         <span class={`context-popup-pct${contextUsageAvailable() ? '' : ' unavailable'}`}>
-          {contextUsageAvailable() ? `${Math.round(props.usage.percent)}%` : '--'}
+          {contextUsageAvailable() ? `${Math.round(usage().percent)}%` : '--'}
         </span>
       </div>
 
       <div class="context-popup-bar">
         <div
-          class={`context-popup-bar-fill ${getContextUsageTone(props.usage.percent)}`}
-          style={{ width: `${Math.min(props.usage.percent, 100)}%` }}
+          class={`context-popup-bar-fill ${getContextUsageTone(usage().percent)}`}
+          style={{ width: `${Math.min(usage().percent, 100)}%` }}
         />
+        <Show when={snapshot()?.compactionTrigger}>
+          {(trigger) => (
+            <span
+              class="context-trigger"
+              style={{ left: `${Math.min(100, (trigger() / usage().limit) * 100)}%` }}
+            />
+          )}
+        </Show>
       </div>
 
       <div class="context-popup-stat">
         <span class={`context-popup-stat-value${contextUsageAvailable() ? '' : ' unavailable'}`}>
-          {contextUsageAvailable() ? formatNumber(props.usage.used) : '--'}
+          {contextUsageAvailable() ? formatNumber(usage().used) : '--'}
         </span>
         <span class="context-popup-sep">/</span>
-        <span>{formatNumber(props.usage.limit)}</span>
-        <span class="context-popup-unit">tokens</span>
+        <span>{formatNumber(usage().limit)}</span>
+        <span class="context-popup-unit">
+          tokens{snapshot()?.measured === 0 ? ' (estimated)' : ''}
+        </span>
       </div>
 
       <div class="context-popup-section">Session Tokens</div>
@@ -325,19 +421,28 @@ export function ContextPopup(props: {
         </Show>
       </div>
 
-      <Show when={visibleBreakdown().length > 0}>
+      <Show when={snapshot() || visibleBreakdown().length > 0}>
         <div class="context-popup-breakdown-header">
           <div class="context-popup-breakdown-title">Context Breakdown</div>
+          <Show when={showNative()}>
+            <span class="context-popup-unit">Est.</span>
+          </Show>
           <Show when={props.subagentCount > 0 && props.nestedBreakdown.length > 0}>
             <label class="context-breakdown-nested">
               <input
                 type="checkbox"
-                checked={nestedBreakdown()}
-                onChange={(event) => setNestedBreakdown(event.currentTarget.checked)}
+                checked={snapshot() ? includeNested() : nestedBreakdown()}
+                onChange={(event) =>
+                  snapshot()
+                    ? setIncludeNested(event.currentTarget.checked)
+                    : setNestedBreakdown(event.currentTarget.checked)
+                }
               />
               <UiIcon
-                source={nestedBreakdown() ? checkSquareIcon : squareIcon}
-                class={`context-breakdown-checkbox context-breakdown-checkbox-${nestedBreakdown() ? 'checked' : 'unchecked'}`}
+                source={
+                  (snapshot() ? includeNested() : nestedBreakdown()) ? checkSquareIcon : squareIcon
+                }
+                class={`context-breakdown-checkbox context-breakdown-checkbox-${(snapshot() ? includeNested() : nestedBreakdown()) ? 'checked' : 'unchecked'}`}
                 width="16"
                 height="16"
               />
@@ -345,26 +450,85 @@ export function ContextPopup(props: {
             </label>
           </Show>
         </div>
-        <div class="context-breakdown-bar" aria-label="Estimated context breakdown">
-          <For each={visibleBreakdown()}>
-            {(segment) => (
-              <div
-                class={`context-breakdown-segment ${segment.key}`}
-                style={{ width: `${segment.percent}%` }}
-              />
-            )}
-          </For>
-        </div>
-        <div class="context-breakdown-legend">
-          <For each={visibleBreakdown()}>
-            {(segment) => (
-              <div class="context-breakdown-item">
-                <span class={`context-breakdown-dot ${segment.key}`} />
-                <span>{BREAKDOWN_LABELS[segment.key]}</span>
-                <span class="context-breakdown-percent">{segment.percent.toFixed(1)}%</span>
+        <Show when={!showNative()}>
+          <div class="context-breakdown-bar" aria-label="Estimated context breakdown">
+            <For each={visibleBreakdown()}>
+              {(segment) => (
+                <div
+                  class={`context-breakdown-segment ${segment.key}`}
+                  style={{ width: `${segment.percent}%` }}
+                />
+              )}
+            </For>
+          </div>
+          <div class="context-breakdown-legend">
+            <For each={visibleBreakdown()}>
+              {(segment) => (
+                <div class="context-breakdown-item">
+                  <span class={`context-breakdown-dot ${segment.key}`} />
+                  <span>{BREAKDOWN_LABELS[segment.key]}</span>
+                  <span class="context-breakdown-percent">{segment.percent.toFixed(1)}%</span>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+        <Show when={showNative() && snapshot()}>
+          {(data) => (
+            <>
+              <div class="context-breakdown-bar" aria-label="Estimated context breakdown">
+                <For each={data().buckets}>
+                  {(bucket, index) => (
+                    <div
+                      style={{
+                        background: CONTEXT_COLORS[index() % CONTEXT_COLORS.length],
+                        width: `${(bucket.tokens / Math.max(1, data().estimatedTotal)) * 100}%`,
+                      }}
+                    />
+                  )}
+                </For>
               </div>
-            )}
-          </For>
+              <For each={data().buckets.slice(0, 3)}>
+                {(bucket, index) => (
+                  <div class="context-popup-row context-category">
+                    <span
+                      class="context-breakdown-dot"
+                      style={{ background: CONTEXT_COLORS[index()] }}
+                    />
+                    <span>{bucket.label}</span>
+                    <span class="context-popup-row-value">{formatNumber(bucket.tokens)}</span>
+                  </div>
+                )}
+              </For>
+            </>
+          )}
+        </Show>
+        <Show when={snapshot()}>
+          {(data) => (
+            <div class="context-popup-row">
+              <span>
+                {showNative() && data().buckets.length > 3
+                  ? `${data().buckets.length - 3} more categories`
+                  : 'Estimated share'}
+              </span>
+              <button
+                type="button"
+                class="context-inspect"
+                disabled={opening()}
+                onClick={() => void inspect()}
+              >
+                Inspect ↗
+              </button>
+            </div>
+          )}
+        </Show>
+      </Show>
+      <Show when={failed()}>
+        <div class="context-popup-row">
+          Context unavailable{' '}
+          <button class="context-inspect" type="button" onClick={() => setRetry((n) => n + 1)}>
+            Retry
+          </button>
         </div>
       </Show>
 
@@ -428,7 +592,7 @@ export function ContextPopup(props: {
         when={
           props.showCompactAction !== false &&
           !props.compactDisabled &&
-          shouldShowContextCompact(props.usage.percent)
+          shouldShowContextCompact(usage().percent)
         }
       >
         <div class="context-popup-actions">

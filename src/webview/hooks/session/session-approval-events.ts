@@ -10,7 +10,7 @@ import { asRecord, type UnknownRecord } from '../../../shared/type-utils';
 type ApprovalEventDependencies = {
   isPermissionAutomationOwner?(): boolean;
   shouldAutoApprovePermissions(sessionId: string): boolean;
-  shouldAutoJudgePermissions?(sessionId: string): boolean;
+  shouldAutoJudgePermissions?(sessionId: string, action: string): boolean;
   isPermissionSessionKnown?(sessionId: string): boolean;
   syncPermissionSession?(sessionId: string): Promise<void | boolean | object>;
   judgePermission?(permission: Permission): Promise<void | boolean | object>;
@@ -73,7 +73,10 @@ export function registerApprovalEventHandlers(deps: ApprovalEventDependencies): 
       });
       return;
     }
-    if (deps.shouldAutoJudgePermissions?.(permission.sessionID) && deps.judgePermission) {
+    if (
+      deps.shouldAutoJudgePermissions?.(permission.sessionID, permission.type) &&
+      deps.judgePermission
+    ) {
       if (autoJudgingPermissionIds.has(permission.id)) return;
       autoJudgingPermissionIds.add(permission.id);
       void deps

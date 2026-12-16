@@ -25,6 +25,19 @@ function mockConfigFiles(files: Map<string, string>) {
 }
 
 describe('MCP defaults configuration', () => {
+  it('refreshes the workspace inventory when the VS Code integration setting changes', async () => {
+    const { provider } = await createSidebarProviderInstance();
+    const { posted } = attachTestView(provider);
+    const listener = vscodeMock.workspace.onDidChangeConfiguration.mock.calls.at(-1)?.[0];
+    listener?.({
+      affectsConfiguration: (key: string) => key === 'varro.vscodeMcp.enableIntegration',
+    });
+    expect(posted).toContainEqual({
+      type: 'server/event',
+      payload: { type: 'mcp.tools.changed', properties: {} },
+    });
+  });
+
   it.each([1, 2] as const)(
     'identifies OAuth servers without exposing local or header-only credentials on API %s',
     async (apiVersion) => {

@@ -1733,6 +1733,7 @@ describe('extension manifest', () => {
         'varro.walkthrough.model',
         'varro.promptTracing.enabled',
         'varro.chat.fallbackTitle',
+        'varro.vscodeMcp.enableIntegration',
       ],
       Notifications: ['varro.notifications.native', 'varro.notifications.sound'],
       'Usage and Limits': [

@@ -2,6 +2,7 @@
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: Endpoint assertions follow route-specific runtime validation. */
 import * as vscode from 'vscode';
 import { isSafePersistedSessionId, VARRO_API_ENDPOINTS } from '../shared/protocol';
+import { contextSnapshot } from '../shared/context-inspector';
 import type { QuotaContinuation, SessionLookup } from '../shared/protocol';
 import { isSameWorkspacePath, normalizeWorkspaceIdentity } from '../shared/workspace-path';
 import { isAllowedApiRequest } from './webview-host/api-policy';
@@ -580,6 +581,45 @@ export class RestProxy {
           sessionWorkspaceDirectory ?? explicitWorkspaceDirectory ?? undefined
         );
         if (
+          /^\/session\/[^/]+\/(?:context-usage|context-inspector|editor-mcp)$/.test(requestPathname)
+        ) {
+          const directory = sessionWorkspaceDirectory ?? this.catalog.getCurrentWorkspacePath();
+          if (
+            !directory ||
+            !isSafePersistedSessionId(directSessionID) ||
+            this.catalog.isHiddenSession(directSessionID)
+          )
+            throw new Error('404 Session not found');
+          if (this.callbacks.server.apiVersion !== 2)
+            throw new Error('This action requires OpenCode V2');
+          requestSignal?.throwIfAborted();
+          if (this.callbacks.getRequestGeneration() !== requestGeneration) return;
+          if (requestPathname.endsWith('/editor-mcp')) {
+            await this.callbacks.editorMcp?.prepare(directory, directSessionID);
+            this.callbacks.postApiResponse(requestGeneration, { id: payload.id, data: true });
+          } else if (method === 'POST') {
+            if (!this.callbacks.openContextInspector)
+              throw new Error('Context inspector unavailable');
+            this.callbacks.openContextInspector(directSessionID, directory);
+            this.callbacks.postApiResponse(requestGeneration, { id: payload.id, data: true });
+          } else {
+            const timeout = AbortSignal.timeout(8000);
+            const signal = requestSignal ? AbortSignal.any([requestSignal, timeout]) : timeout;
+            const result = await this.scope.request('GET', forwardedPath, undefined, {
+              directory,
+              signal,
+              maxResponseBytes: 2 * 1024 * 1024,
+            });
+            signal.throwIfAborted();
+            if (this.callbacks.getRequestGeneration() !== requestGeneration) return;
+            this.callbacks.postApiResponse(requestGeneration, {
+              id: payload.id,
+              data: contextSnapshot(result, directSessionID),
+            });
+          }
+          return;
+        }
+        if (
           /^\/session\/[^/]+\/(?:child-task-controls|interrupt-child|background-parent)$/.test(
             requestPathname
           ) &&
@@ -1035,6 +1075,14 @@ export class RestProxy {
           const inheritedScope = this.catalog.getSessionWorkspaceScope(forkParentSessionID);
           response = await this.catalog.persistForkWorkspaceScope(session, inheritedScope);
         }
+      }
+      if (method === 'GET' && requestPathname === '/mcp') {
+        const servers = asRecord(response);
+        if (servers)
+          this.callbacks.editorMcp?.inventory(
+            scopedWorkspaceDirectory ?? endpointWorkspaceDirectory ?? '',
+            servers
+          );
       }
       let data: unknown;
       try {

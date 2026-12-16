@@ -2313,10 +2313,6 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
   font-weight: 600;
 }
 
-.rendered-markdown p > strong:first-child {
-  margin-right: 0.3em;
-}
-
 .rendered-markdown p.markdown-bold-heading:where(:not(li > p)) {
   margin-top: 14px;
   margin-bottom: 8px;

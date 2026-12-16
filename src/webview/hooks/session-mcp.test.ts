@@ -8,6 +8,27 @@ import {
 } from './session/session-mcp';
 
 describe('session MCP helpers', () => {
+  it('prepares editor access even with no configured servers or selections', async () => {
+    const prepareEditor = vi.fn(async () => {});
+    const configured = vi.fn(async () => {});
+    await syncSessionMcpsWithDependencies(
+      {
+        getSelectedMcpsForSession: () => [],
+        getMcpStatus: () => ({}),
+        hasEditorBridge: () => true,
+        loadMcps: configured,
+        getAvailableMcpNames: () => [],
+        connectMcp: configured,
+        authenticateMcp: configured,
+        disconnectMcp: configured,
+        prepareEditor,
+        logError: vi.fn(),
+      },
+      'current'
+    );
+    expect(prepareEditor).toHaveBeenCalledWith('current');
+    expect(configured).not.toHaveBeenCalled();
+  });
   it('connects and disconnects MCPs to match the session selection', async () => {
     const connectMcp = vi.fn(async () => {});
     const authenticateMcp = vi.fn(async () => {});

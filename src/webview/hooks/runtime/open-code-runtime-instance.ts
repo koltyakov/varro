@@ -3,6 +3,7 @@ import { createEffect, createSignal, flush, onSettled, untrack } from 'solid-js'
 import type {
   QuestionAnswer,
   AutoApproveJudgeReference,
+  AutoApproveJudgeRequest,
   ExtensionMessage,
   PermissionMode,
   ProviderLimitStatus,
@@ -20,6 +21,7 @@ import { DEFAULT_PROVIDER_LIMIT_POLL_INTERVAL_SECONDS } from '../../../shared/pr
 import { normalizeModelVariant } from '../../../shared/model-variant';
 import { getFollowupActionTitle } from '../../../shared/followups';
 import { getResolvedAgentPermissionRules } from '../../../shared/permission-rules';
+import { isEditorCandidate } from '../../../shared/editor-mcp';
 import { isSessionTitleFallbackCandidate } from '../../../shared/session-title';
 import { isSameWorkspacePath } from '../../../shared/workspace-path';
 import {
@@ -326,6 +328,7 @@ export type SessionStatusSnapshot = {
 };
 
 type PermissionJudgeAttempt = {
+  editorOnly?: boolean;
   permission: Permission;
   automationLease?: number;
   decisionTurnMessageId?: string;
@@ -1642,7 +1645,18 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
           void abortSession().catch(() => {});
         },
         refreshMcps: () => {
-          void loadMcps();
+          void loadMcps({ fresh: true }).then((loaded) => {
+            if (!loaded || !appStore.state.editorMcpName) return;
+            // Enabling the integration or changing its alias replaces the host connection.
+            const active = getEffectiveComposerSessionId();
+            const roots = new Set<string>();
+            if (active) roots.add(getSessionTreeRootId(active) || active);
+            for (const [id, status] of Object.entries(appStore.state.sessionStatus)) {
+              if (status?.type === 'busy' || status?.type === 'retry')
+                roots.add(getSessionTreeRootId(id) || id);
+            }
+            for (const root of roots) void prepareEditorRoot(root, true);
+          });
         },
         refreshLsps: () => {
           void loadLsps();
@@ -2105,13 +2119,19 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
                   reconciliation.changedPermissionIds.has(permission.id) ||
                   !isPermissionSessionKnown(permission.sessionID) ||
                   !permissionAutomationOwner ||
+                  permission.recoveredIncomplete ||
                   permission.metadata?.required === true ||
                   permissionsStore.isSessionPermissionModePending(permission.sessionID) ||
                   permissionsStore.isPermissionModeRecoveryPending(permission.sessionID)
                 )
                   return;
                 const mode = permissionsStore.getPermissionModeForSession(permission.sessionID);
-                if (mode === 'auto') await judgeAndRespondPermission(permission, true);
+                if (
+                  mode === 'auto' ||
+                  (mode === 'default' &&
+                    isEditorCandidate(permission.type, appStore.state.editorMcpName))
+                )
+                  await judgeAndRespondPermission(permission, true);
                 else if (mode === 'full') await respondFull(permission);
               })
               // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Ancestry API reads may reject with arbitrary thrown values.
@@ -2125,6 +2145,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
           permission.sessionID
         );
         const canAutomate =
+          !permission.recoveredIncomplete &&
           permission.metadata?.required !== true &&
           permissionAutomationOwner &&
           !modePending &&
@@ -2138,7 +2159,12 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
           pendingPermissionHandlers.push(respondFull(permission));
           continue;
         }
-        if (canAutomate && mode === 'auto') {
+        if (
+          canAutomate &&
+          (mode === 'auto' ||
+            (mode === 'default' &&
+              isEditorCandidate(permission.type, appStore.state.editorMcpName)))
+        ) {
           const attempt = permissionJudgeAttempts.get(permission.id);
           if (attempt?.status === 'visible') visiblePermissions.push(attempt.permission);
           else pendingPermissionHandlers.push(judgeAndRespondPermission(permission));
@@ -2303,7 +2329,15 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
 
     const mode = permissionsStore.getPermissionModeForSession(permission.sessionID);
     const modePending = permissionsStore.isSessionPermissionModePending(permission.sessionID);
-    if (modePending || mode !== 'auto') {
+    if (
+      modePending ||
+      (mode !== 'auto' &&
+        !(
+          mode === 'default' &&
+          attempt.editorOnly &&
+          isEditorCandidate(permission.type, appStore.state.editorMcpName)
+        ))
+    ) {
       if (!wasVisible) {
         const shouldShow = modePending || mode === 'default';
         attempt.status = shouldShow ? 'visible' : 'responded';
@@ -2415,6 +2449,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
 
     if (!preserveVisible) permissionsStore.removePermission(permission.id, { removeGroup: true });
     const attempt: PermissionJudgeAttempt = {
+      editorOnly: isEditorCandidate(permission.type, appStore.state.editorMcpName),
       permission,
       automationLease: permissionAutomationLease,
       status: preserveVisible ? 'visible' : 'judging',
@@ -2436,7 +2471,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
           permissionDecisionReferencesByTree.get(
             getPermissionDecisionScopeId(permission.sessionID)
           ) || [];
-        const request = {
+        const request: AutoApproveJudgeRequest = {
           permission,
           // A rejection blocks retries within this turn, not a later user request.
           approvedReferences: references
@@ -2447,6 +2482,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
             .map(({ reference }) => reference),
           model: model || undefined,
         };
+        if (attempt.editorOnly) request.editorOnly = true;
         if (attempt.automationLease === undefined) {
           throw new Error('Permission automation lease is unavailable');
         }
@@ -2664,6 +2700,19 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     }
   }
 
+  async function prepareEditorRoot(root: string, requireKnownSession = false) {
+    const directory = appStore.state.sessions.find((session) => session.id === root)?.directory;
+    // A workspace-wide status event can include sessions belonging to another view.
+    if (requireKnownSession && !directory) return;
+    if (directory && !isSameWorkspacePath(directory, appStore.state.editorContext.workspacePath))
+      return;
+    try {
+      await client.mcp.prepareEditor(root, directory);
+    } catch (error) {
+      logError('prepareEditorMcp', error);
+    }
+  }
+
   const sessionMcpOperations = new SessionMcpOperations({
     getSelectedMcpsForSession: routingStore.getSelectedMcpsForSession,
     getSharedMcpNames: () => {
@@ -2691,6 +2740,8 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         .flatMap(([sessionId]) => [sessionId, getSessionTreeRootId(sessionId) || sessionId]),
     ],
     getMcpStatus: () => appStore.state.mcpStatus,
+    hasEditorBridge: () => appStore.state.editorMcpName !== null,
+    prepareEditor: (id) => prepareEditorRoot(getSessionTreeRootId(id) || id),
     loadMcps,
     getAvailableMcpNames: routingStore.getAvailableMcpNames,
     connectMcp: (name) => client.mcp.connect(name),

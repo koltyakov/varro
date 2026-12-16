@@ -33,6 +33,7 @@ import { sessionStore } from '../../lib/stores/session-store';
 import { uiStore } from '../../lib/stores/ui-store';
 import { isSessionTreeStatusWorking } from '../../lib/state';
 import { registerApprovalEventHandlers } from './session-approval-events';
+import { isEditorCandidate } from '../../../shared/editor-mcp';
 import type {
   AssistantUsagePatch,
   NormalizedSessionEventInfo,
@@ -171,7 +172,7 @@ type EventHandlerDependencies = {
     messages?: MessageEntry[]
   ): Promise<void | boolean | object>;
   shouldAutoApprovePermissions(sessionId: string): boolean;
-  shouldAutoJudgePermissions?(sessionId: string): boolean;
+  shouldAutoJudgePermissions?(sessionId: string, action: string): boolean;
   isPermissionSessionKnown?(sessionId: string): boolean;
   syncPermissionSession?(sessionId: string): Promise<void | boolean | object>;
   judgePermission?(permission: Permission): Promise<void | boolean | object>;
@@ -302,11 +303,12 @@ export class SessionEventHandlerOperations {
         !permissionsStore.isSessionPermissionModePending(sessionId) &&
         !permissionsStore.isPermissionModeRecoveryPending(sessionId) &&
         permissionsStore.getPermissionModeForSession(sessionId) === 'full',
-      shouldAutoJudgePermissions: (sessionId) =>
+      shouldAutoJudgePermissions: (sessionId, action) =>
         this.deps.isPermissionAutomationOwner?.() !== false &&
         !permissionsStore.isSessionPermissionModePending(sessionId) &&
         !permissionsStore.isPermissionModeRecoveryPending(sessionId) &&
-        permissionsStore.getPermissionModeForSession(sessionId) === 'auto',
+        (permissionsStore.getPermissionModeForSession(sessionId) === 'auto' ||
+          isEditorCandidate(action, appStore.state.editorMcpName)),
       isPermissionSessionKnown: this.deps.sessionApprovalOperations.isPermissionSessionKnown,
       syncPermissionSession: this.deps.sessionApprovalOperations.syncPermissionSession,
       judgePermission: this.deps.sessionApprovalOperations.judgePermission,

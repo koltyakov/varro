@@ -403,6 +403,22 @@ export class OpenCodeServer extends EventEmitter {
     return this.transport.version;
   }
 
+  get supportsEditorMcp() {
+    return (
+      this.transport.supportsEditorMcp && !this.isAttachOnly && this.serverOwnership !== 'unmanaged'
+    );
+  }
+
+  get connectionGeneration() {
+    return this.connectionEpoch;
+  }
+
+  editorDirectory(directory: string) {
+    return this.transport
+      .editorDirectory(directory)
+      .replace(/^[a-z]:[\\/]/, (drive) => drive.toUpperCase());
+  }
+
   get url(): string {
     return this.processManager.url;
   }

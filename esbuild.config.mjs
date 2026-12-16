@@ -42,6 +42,7 @@ const common = {
   entryPoints: [resolve(projectRoot, 'src/extension/extension.ts')],
   outfile: extensionOutfile,
   bundle: true,
+  loader: { '.svg': 'text' },
   define: { __VARRO_VERSION__: JSON.stringify(version) },
   external: ['vscode'],
   format: 'cjs',

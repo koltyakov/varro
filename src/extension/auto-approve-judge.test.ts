@@ -192,6 +192,43 @@ function waitFor(check: () => void | Promise<void>) {
 }
 
 describe('AutoApproveJudge', () => {
+  it('only allows verified editor lookups and preserves mandatory and denied requests', async () => {
+    const permission = {
+      id: 'per_1',
+      sessionID: 'ses_1',
+      type: 'vscode_hover',
+      pattern: '*',
+      metadata: {},
+    };
+    const permissions: PermissionRule[] = [];
+    const rules: { action: string; resource: string; effect: string }[] = [];
+    const request = vi.fn(async (method: string, path: string) => {
+      if (method === 'GET' && path === '/api/agent')
+        return { data: [{ id: 'build', permissions }] };
+      if (method === 'GET' && path === '/config') return { permissions: rules };
+      throw new Error('Unexpected request');
+    });
+    const verify = vi.fn(async () => false);
+    const judge = new AutoApproveJudge(
+      { request, apiVersion: 2 },
+      new HiddenSessionManager(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { verify }
+    );
+    const check = () => judge.judge({ permission, editorOnly: true }, '/repo');
+    expect((await check()).decision).toBe('ask');
+    verify.mockResolvedValue(true);
+    expect((await check()).decision).toBe('allow');
+    rules.push({ action: 'vscode_*', resource: '*', effect: 'deny' });
+    expect((await check()).decision).toBe('reject');
+    permission.metadata = { required: true };
+    expect((await check()).decision).toBe('ask');
+    expect(verify).toHaveBeenCalledTimes(2);
+  });
   describe('configured V2 tool permissions', () => {
     const rules = [
       { action: 'tinyticket_*', resource: '*', effect: 'allow' },
