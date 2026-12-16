@@ -33,6 +33,7 @@ import { STORAGE_KEYS, readStored, writeStored } from '../../lib/state-storage';
 import { lightBulbIcon, xmarkIcon } from '../../lib/ui-icons';
 import { UiIcon } from '../UiIcon';
 import { chatStarters } from './chat-starters';
+import { animateStarterFlight } from './starter-flight';
 import { bindStarterLayout } from './starter-layout';
 import { StarterLogo } from './StarterLogo';
 
@@ -329,6 +330,9 @@ export function EmptyChat() {
   const [inserted, setInserted] = createSignal<number>();
   const initialVersion = untrack(inputTextMutationVersion);
   const typing = createMemo(() => inputText().length > 0 || firstSendPending());
+  const [scene, setScene] = createSignal<'starters' | 'flight' | 'logo'>(
+    untrack(typing) ? 'logo' : 'starters'
+  );
   const canUndo = () => inserted() !== undefined && inserted() === inputTextMutationVersion();
   const splashKey = () => {
     const version = inputTextMutationVersion();
@@ -336,14 +340,52 @@ export function EmptyChat() {
   };
   onCleanup(onBeforeDraftSwitch(() => setInserted(undefined)));
   let root: HTMLDivElement | undefined;
+  let flightAnimation: ReturnType<typeof animateStarterFlight>;
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  function settle() {
+    reducedMotion?.removeEventListener('change', settle);
+    flightAnimation?.cancel();
+    flightAnimation = undefined;
+    setScene(untrack(typing) ? 'logo' : 'starters');
+  }
+  function startFlight() {
+    if (!root || untrack(scene) !== 'flight') return;
+    // A new context can replace the suggestions mid-flight.
+    if (flightAnimation) return settle();
+    flightAnimation = animateStarterFlight(root, untrack(typing), settle);
+    if (!flightAnimation) settle();
+  }
+  createEffect(
+    typing,
+    () => {
+      if (untrack(() => quiet() || !state.emptyStateLogoUri) || reducedMotion?.matches) {
+        settle();
+      } else if (flightAnimation) {
+        flightAnimation.reverse();
+      } else if (untrack(scene) === 'flight') {
+        // Typed again before the returning suggestions were ready.
+        settle();
+      } else {
+        reducedMotion?.addEventListener('change', settle);
+        setScene('flight');
+      }
+    },
+    { defer: true }
+  );
+  onCleanup(() => {
+    reducedMotion?.removeEventListener('change', settle);
+    flightAnimation?.cancel();
+  });
   let focusFirst = false;
   let hiddenAt: number | undefined;
-  function focusRestoredSuggestions() {
+  function suggestionsReady() {
+    startFlight();
     if (!focusFirst) return;
     focusFirst = false;
     root?.querySelector<HTMLButtonElement>('.chat-starter-prompt')?.focus();
   }
   function toggleQuiet(value: boolean) {
+    if (scene() === 'flight') settle();
     if (value) hiddenAt = newChatOpened();
     focusFirst = !value;
     setQuiet(value);
@@ -369,24 +411,17 @@ export function EmptyChat() {
       ref={(el) => {
         root = el;
       }}
-      class={['chat-empty-state', { 'is-drafting': typing() }]}
+      class={['chat-empty-state', { 'is-drafting': typing() || scene() === 'flight' }]}
     >
       <div class="chat-starter-canvas">
-        <Show
-          when={!quiet() && !typing()}
-          fallback={
-            <Show when={state.emptyStateLogoUri}>
-              <StarterLogo
-                sweepKey={quiet() && newChatOpened() !== hiddenAt ? newChatOpened() : undefined}
-                splashKey={splashKey()}
-              />
-            </Show>
-          }
-        >
-          <Suggestions
-            insert={insert}
-            hide={() => toggleQuiet(true)}
-            onReady={focusRestoredSuggestions}
+        <Show when={!quiet() && scene() !== 'logo'}>
+          <Suggestions insert={insert} hide={() => toggleQuiet(true)} onReady={suggestionsReady} />
+        </Show>
+        <Show when={state.emptyStateLogoUri && (quiet() || scene() !== 'starters')}>
+          <StarterLogo
+            sweepKey={quiet() && newChatOpened() !== hiddenAt ? newChatOpened() : undefined}
+            splashKey={splashKey()}
+            onReady={startFlight}
           />
         </Show>
       </div>

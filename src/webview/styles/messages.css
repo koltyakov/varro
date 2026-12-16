@@ -1936,6 +1936,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
 
 .chat-starter-plane {
   display: block;
+  transform-origin: 60% 32%;
   box-sizing: content-box;
   width: 166px;
   height: 73px;
@@ -2140,6 +2141,28 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
 
 .chat-empty-logo-shell.is-contained {
   position: absolute;
+}
+
+.chat-empty-logo-orange {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0;
+}
+
+/* Both views coexist during flight. Fade to the themed logo only after landing,
+   without animating its grayscale and drop-shadow filters. */
+@media (prefers-reduced-motion: no-preference) {
+  .chat-empty-logo-orange {
+    transition: opacity 80ms linear;
+  }
+
+  .chat-starters + .chat-empty-logo-shell .chat-empty-logo-orange {
+    opacity: 1;
+    transition-duration: 48ms;
+  }
 }
 
 .chat-empty-logo-waves {

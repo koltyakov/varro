@@ -63,6 +63,52 @@ async function project(page: Page, changes: Partial<StarterContext>) {
   }, payload);
 }
 
+test('clearing mid-flight reverses the plane without losing composer focus', async ({ page }) => {
+  await page.goto(url);
+  const composer = page.getByRole('textbox', { name: 'Message composer' });
+  const plane = page.locator('.chat-starter-plane');
+  const logo = page.locator('.chat-empty-logo-shell');
+  await expect(plane).toBeVisible();
+  const start = (await plane.boundingBox())!;
+  await composer.press('a');
+  const flight = await plane.evaluateHandle((element) => {
+    const [animation] = element.getAnimations();
+    if (!animation) throw new Error('Expected the plane to take flight');
+    animation.pause();
+    animation.currentTime = Number(animation.effect!.getTiming().duration) * 0.45;
+    return animation;
+  });
+  expect((await plane.boundingBox())!.y).toBeGreaterThan(start.y);
+  const prompt = page.locator('.chat-starter-prompt').first();
+  await prompt.focus();
+  await expect(composer).toBeFocused();
+  await page.keyboard.press('Backspace');
+  await expect(logo).toHaveCount(0);
+  expect(await flight.evaluate((animation) => animation.playbackRate)).toBeLessThan(0);
+  await flight.dispose();
+  expect(await plane.boundingBox()).toEqual(start);
+  await expect(composer).toBeFocused();
+  await prompt.focus();
+  await expect(prompt).toBeFocused();
+});
+
+test('reduced motion swaps the suggestions and logo immediately in both directions', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(url);
+  const composer = page.getByRole('textbox', { name: 'Message composer' });
+  const canvas = page.locator('.chat-starter-canvas');
+  await expect(page.locator('.chat-starter-plane')).toBeVisible();
+  for (const key of ['a', 'Backspace']) {
+    await composer.press(key);
+    await expect(
+      page.locator(key === 'a' ? '.chat-empty-logo' : '.chat-starter-plane')
+    ).toBeVisible();
+    expect(await canvas.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
+  }
+});
+
 test('starters focus an editable draft and Undo expires at the first edit', async ({ page }) => {
   await page.goto(url);
   const composer = page.getByRole('textbox', { name: 'Message composer' });

@@ -14,7 +14,7 @@ const DISC_CENTERS = [
 ];
 
 export function StarterLogo(
-  props: { contained?: boolean; sweepKey?: number; splashKey?: number } = {}
+  props: { contained?: boolean; sweepKey?: number; splashKey?: number; onReady?: () => void } = {}
 ) {
   // oxlint-disable-next-line no-unassigned-vars
   let logoRef: HTMLImageElement | undefined;
@@ -22,6 +22,9 @@ export function StarterLogo(
   let canvasRef: HTMLCanvasElement | undefined;
   let waves: TileWaves | undefined;
   const [position, setPosition] = createSignal<{ top: string; left: string }>();
+  createEffect(position, (current) => {
+    if (current) props.onReady?.();
+  });
 
   createEffect(
     () => props.sweepKey,
@@ -68,6 +71,9 @@ export function StarterLogo(
         onPointerLeave={() => waves?.leave()}
         onPointerCancel={() => waves?.leave()}
       />
+      {!props.contained && (
+        <img class="chat-empty-logo-orange" src={chatLogoUri} alt="" draggable="false" />
+      )}
       <canvas
         ref={canvasRef}
         class="chat-empty-logo-waves"

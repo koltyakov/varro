@@ -36,7 +36,8 @@ export function bindStarterLayout(
     const available = height(canvas);
     const gap = parseFloat(getComputedStyle(list).rowGap) || 0;
     const footer = height(hide) + (parseFloat(getComputedStyle(hide).marginTop) || 0);
-    const illustration = height(plane);
+    // The plane rotates in flight. Fit its untransformed layout box.
+    const illustration = plane.offsetHeight;
     const title = height(heading);
     // Four pixels at both ends leave room for the keyboard focus ring.
     const sizes = [footer + 8];
