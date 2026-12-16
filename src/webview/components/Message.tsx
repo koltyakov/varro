@@ -65,14 +65,16 @@ import {
 import { CompactionDivider } from './message/CompactionDivider';
 import {
   UserMessageContent,
-  getAutomaticActionInfo,
   getUserMessageEditContext,
   getUserMessageEditText,
-  hasUserMessageContent,
   hasUserMessageEditableContent,
   isWrapperlessUserMessageContent,
-  parseUserMessageContent,
 } from './message/UserMessageContent';
+import {
+  getAutomaticActionInfo,
+  hasUserMessageContent,
+  parseUserMessageContent,
+} from '../lib/user-message-content';
 import { isString } from '../lib/runtime-values';
 import { playIcon, xmarkCircleSolidIcon } from '../lib/ui-icons';
 import { getStopProcessActionLabel } from '../lib/background-process-action';
@@ -96,10 +98,10 @@ export {
   getUserMessagePreviewText,
   getUserMessagePreviewTextFromContent,
   hasUserMessageEditableContent,
-  parseUserMessageContent,
 } from './message/UserMessageContent';
+export { parseUserMessageContent } from '../lib/user-message-content';
+export type { ParsedUserMessageContent } from '../lib/user-message-content';
 export type {
-  ParsedUserMessageContent,
   UserMessageMarkupFormat,
   UserMessageMarkupSuffix,
 } from './message/UserMessageContent';

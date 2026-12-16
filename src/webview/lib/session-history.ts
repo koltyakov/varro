@@ -1,4 +1,10 @@
-import type { SessionListFilter } from '../components/chat/SessionListView';
+export type SessionListFilter =
+  | 'running'
+  | 'pending'
+  | 'attention'
+  | 'failed'
+  | 'plan-ready'
+  | 'completed';
 
 export type SessionHistoryEntry =
   | { type: 'session'; sessionId: string; directory?: string }

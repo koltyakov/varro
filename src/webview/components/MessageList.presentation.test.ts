@@ -14,8 +14,8 @@ import {
 } from '../lib/state';
 import { flushMessagePresentation } from '../lib/message-list-layout';
 import type { CompactionPart, MessageEntry, Part, ToolPart } from '../types';
-import { projectV2Event } from '../../extension/opencode-v2-events';
-import { projectV2Message } from '../../extension/opencode-v2-projection';
+import { projectV2Event } from '../../extension/opencode/v2/events';
+import { projectV2Message } from '../../extension/opencode/v2/projection';
 import { parseServerEvent } from '../../shared/protocol';
 import { createProjectedSessionEventHandler } from '../hooks/session/session-projected-events';
 import { MessageList } from './MessageList';

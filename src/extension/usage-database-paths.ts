@@ -1,5 +1,5 @@
 import { dirname, join, parse } from 'node:path';
-import { resolveOpenCodeDataDirectory } from '../shared/opencode-data-directory';
+import { resolveOpenCodeDataDirectory } from './opencode-data-directory';
 
 export function usageDatabasePaths() {
   const dataDirectory = resolveOpenCodeDataDirectory();

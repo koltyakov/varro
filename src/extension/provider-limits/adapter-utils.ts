@@ -1,7 +1,7 @@
 /* oxlint-disable anti-slop/no-runtime-typeof, anti-slop/no-unknown-parameters -- Provider adapters share runtime decoders for untrusted API values. */
 import type { ProviderLimitStatus } from '../../shared/protocol';
 import { asRecord, getString, type JsonValue } from '../../shared/type-utils';
-import type { ProviderAuthRecord, ProviderMetadata } from '../util/provider-limit';
+import type { ProviderAuthRecord, ProviderMetadata } from './types';
 
 export { asRecord, getString };
 

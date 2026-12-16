@@ -9,8 +9,8 @@ V2 is recommended for new installations; v1 remains supported. See the [usage gu
 - `src/extension/opencode-connection.ts` detects protocol families and removes startup credentials before logging, including credentials split across process-output chunks.
 - `open-code-process.ts` retains credentials in the private ownership lease for window handoff and reads registered local service credentials. CLI update lookup and recovery commands select the matching package family.
 - `open-code-transport.ts` authenticates health, REST, and SSE requests and selects the adapter from validated server responses.
-- `opencode-v2-adapter.ts`, `opencode-v2-projection.ts`, and `opencode-v2-events.ts` translate requests, transcript records, catalogs, permissions, forms, and events into the existing Varro contracts.
-- `opencode-v2-session-state.ts` persists Varro-owned metadata and legacy timestamp overrides under `~/Library/Application Support/Varro/opencode-v2/` on macOS, `%LOCALAPPDATA%\Varro\opencode-v2\` on Windows, and `$XDG_STATE_HOME/varro/opencode-v2/` (default `~/.local/state`) on Linux. When a legacy `$XDG_STATE_HOME/varro/opencode-v2/` directory exists at a different path, Varro links the new path to it and keeps using the existing files. Native metadata updates are available from 2.0.15, but Varro still uses local metadata annotations. Archive changes use the native API when the server advertises its archive field; older servers retain local archive annotations.
+- `opencode/v2/adapter.ts`, `opencode/v2/projection.ts`, and `opencode/v2/events.ts` translate requests, transcript records, catalogs, permissions, forms, and events into the existing Varro contracts.
+- `opencode/v2/session-state.ts` persists Varro-owned metadata and legacy timestamp overrides under `~/Library/Application Support/Varro/opencode-v2/` on macOS, `%LOCALAPPDATA%\Varro\opencode-v2\` on Windows, and `$XDG_STATE_HOME/varro/opencode-v2/` (default `~/.local/state`) on Linux. When a legacy `$XDG_STATE_HOME/varro/opencode-v2/` directory exists at a different path, Varro links the new path to it and keeps using the existing files. Native metadata updates are available from 2.0.15, but Varro still uses local metadata annotations. Archive changes use the native API when the server advertises its archive field; older servers retain local archive annotations.
 - Native v2 agent and permission configuration keys are preserved when Varro edits a file already using them. V1-format files retain their format.
 
 Session-info statistics try the local SQLite database before fetching API histories.
@@ -1533,7 +1533,7 @@ Conflicts and failed edits preserve the UI draft. No saved-permission event is
 assumed; the screen refreshes on opening and after successful mutations.
 
 Focused coverage lives in `opencode-api-capabilities.test.ts`,
-`opencode-v2-archive.test.ts`, the REST proxy and permission-panel tests, and the
+`opencode/v2/archive.test.ts`, the REST proxy and permission-panel tests, and the
 released-server archive/edit cases in `opencode-v2.integration.test.ts`.
 
 Follow-up verification passed 1,060 focused tests, 13 permission E2E checks, and

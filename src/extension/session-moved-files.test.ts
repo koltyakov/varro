@@ -2,7 +2,7 @@
 import type { SessionMessageInfo } from '@opencode/client';
 import { describe, expect, it, vi } from 'vitest';
 import { MessageFileChangeScan } from '../shared/tool-file-change';
-import { projectV2Message } from './opencode-v2-projection';
+import { projectV2Message } from './opencode/v2/projection';
 import { resolveMessageDirectories } from './session-placement';
 import { addOwnSteps } from './session-own-steps';
 import { combineSessionStepFiles, readV2SessionStepRecord } from './session-step-files';

@@ -16,8 +16,8 @@ import { formatSkillAttachment } from '../lib/skill-reference';
 import {
   getUserMessageEditContext,
   getUserMessageEditText,
-  parseUserMessageContent,
 } from '../components/message/UserMessageContent';
+import { parseUserMessageContent } from '../lib/user-message-content';
 import type { SessionSendBody } from './session/session-send';
 import {
   buildSessionSendBody,

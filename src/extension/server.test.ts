@@ -13,6 +13,9 @@ import { MINIMUM_SUPPORTED_OPENCODE_VERSION } from '../shared/opencode-compatibi
 import type { ServerStatus } from '../shared/protocol';
 import type { ManagedServerOwnershipLease } from '../shared/server-ownership';
 
+import type { ServerLaunch } from './server-launch';
+import type { ServerRecovery } from './server-recovery';
+
 type ShowMessageMock = (message: string, ...items: string[]) => Promise<string | undefined>;
 
 const { getConfigurationMock, loggerMock, mkdirMock, spawnMock, vscodeMock, writeFileMock } =
@@ -338,15 +341,7 @@ describe('startup wait bounds', () => {
     const server = new OpenCodeServer(4096, false);
     const state = server as unknown as {
       startAttemptId: number;
-      pollHealth(
-        id: number,
-        generation: number,
-        resolve: (url: string) => void,
-        reject: (error: Error) => void,
-        attempt: number,
-        signal: AbortSignal,
-        read: (signal?: AbortSignal) => Promise<{ healthy: boolean }>
-      ): void;
+      launch: Pick<ServerLaunch, 'pollHealth'>;
     };
     state.startAttemptId = 1;
     const controller = new AbortController();
@@ -354,7 +349,7 @@ describe('startup wait bounds', () => {
     const resolved = vi.fn();
     const rejected = vi.fn();
     try {
-      state.pollHealth(1, 0, resolved, rejected, 0, controller.signal, read);
+      state.launch.pollHealth(1, 0, resolved, rejected, 0, controller.signal, read);
       await vi.advanceTimersByTimeAsync(30_000);
       expect(read).toHaveBeenCalledOnce();
       expect(read.mock.calls[0]?.[0]?.aborted).toBe(true);
@@ -939,13 +934,7 @@ function configureManagedStartup(server: OpenCodeServer, resolveHealth = true) {
     readInstalledCliVersion: () => Promise<string | null>;
     startEventStream: () => Promise<void>;
     requestMaintenanceCheck: () => void;
-    pollHealth: (
-      startAttemptId: number,
-      disposeGeneration: number,
-      resolve: (url: string) => void,
-      reject: (err: Error) => void,
-      attempt?: number
-    ) => void;
+    launch: Pick<ServerLaunch, 'pollHealth'>;
   };
   api.syncInjectedConfigFile = vi.fn().mockResolvedValue(undefined);
   api.readHealthInfo = vi.fn().mockResolvedValue({ healthy: false });
@@ -953,7 +942,7 @@ function configureManagedStartup(server: OpenCodeServer, resolveHealth = true) {
   api.startEventStream = vi.fn().mockResolvedValue(undefined);
   api.requestMaintenanceCheck = vi.fn();
   if (resolveHealth) {
-    api.pollHealth = (_startAttemptId, _disposeGeneration, resolve) => {
+    api.launch.pollHealth = (_startAttemptId, _disposeGeneration, resolve) => {
       setRunning(server);
       resolve(server.url);
     };
@@ -1062,7 +1051,7 @@ function stopEventStream(server: OpenCodeServer) {
 type TestTimer = ReturnType<typeof setTimeout> | number;
 
 function setRestartTimer(server: OpenCodeServer, timer: TestTimer | null) {
-  (server as unknown as { restartTimer: TestTimer | null }).restartTimer = timer;
+  (server as unknown as { launch: { restartTimer: TestTimer | null } }).launch.restartTimer = timer;
 }
 
 function runMaintenanceTick(server: OpenCodeServer) {
@@ -2480,20 +2469,14 @@ describe('OpenCodeServer runtime config injection', () => {
       };
       readHealthInfo: ReturnType<typeof vi.fn>;
       readInstalledCliVersion: ReturnType<typeof vi.fn>;
-      pollHealth: (
-        startAttemptId: number,
-        disposeGeneration: number,
-        resolve: (url: string) => void,
-        reject: (err: Error) => void,
-        attempt?: number
-      ) => void;
+      launch: Pick<ServerLaunch, 'pollHealth'>;
     };
     // Do not let a lease from a concurrently running extension redirect this config-only test.
     api.processManager.ownershipLeaseCandidate = null;
     api.processManager.port = 4096;
     api.readHealthInfo = vi.fn().mockResolvedValue({ healthy: false });
     api.readInstalledCliVersion = vi.fn().mockResolvedValue(MINIMUM_SUPPORTED_OPENCODE_VERSION);
-    api.pollHealth = (_startAttemptId, _disposeGeneration, resolve) => {
+    api.launch.pollHealth = (_startAttemptId, _disposeGeneration, resolve) => {
       resolve(server.url);
     };
 
@@ -4175,12 +4158,7 @@ describe('OpenCodeServer compatibility gate', () => {
       stopServerForRestart: () => Promise<void>;
       upgradeRunningServer: () => Promise<boolean>;
       readInstalledCliVersion: () => Promise<string | null>;
-      pollHealth: (
-        startAttemptId: number,
-        disposeGeneration: number,
-        resolve: (url: string) => void,
-        reject: (err: Error) => void
-      ) => void;
+      launch: Pick<ServerLaunch, 'pollHealth'>;
       processManager: { upgradeCli: (targetVersion: string) => Promise<void> };
     };
     api.syncInjectedConfigFile = vi.fn().mockResolvedValue(undefined);
@@ -4190,7 +4168,7 @@ describe('OpenCodeServer compatibility gate', () => {
     api.upgradeRunningServer = upgradeRunningServer;
     api.readInstalledCliVersion = readInstalledCliVersion;
     api.processManager.upgradeCli = upgradeCli;
-    api.pollHealth = (_startAttemptId, _disposeGeneration, resolve) => resolve(server.url);
+    api.launch.pollHealth = (_startAttemptId, _disposeGeneration, resolve) => resolve(server.url);
     spawnMock.mockReturnValue({
       stdout: { on: vi.fn() },
       stderr: { on: vi.fn() },
@@ -4493,13 +4471,7 @@ describe('OpenCodeServer startup health polling', () => {
     const rejected = vi.fn();
     const api = server as unknown as {
       readHealthInfo: () => Promise<{ healthy: boolean; version?: string }>;
-      pollHealth: (
-        startAttemptId: number,
-        disposeGeneration: number,
-        resolve: (url: string) => void,
-        reject: (err: Error) => void,
-        attempt?: number
-      ) => void;
+      launch: Pick<ServerLaunch, 'pollHealth'>;
       startAttemptId: number;
       disposeGeneration: number;
       processManager: {
@@ -4517,7 +4489,7 @@ describe('OpenCodeServer startup health polling', () => {
     api.processManager.confirmManagedServerOwnership = vi.fn().mockResolvedValue(true);
     api.processManager.rememberInstalledCliVersion = vi.fn();
 
-    api.pollHealth(1, 0, resolved, rejected);
+    api.launch.pollHealth(1, 0, resolved, rejected);
     await vi.advanceTimersByTimeAsync(200);
     await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(200);
@@ -5070,7 +5042,7 @@ describe('OpenCodeServer registered server follow recovery', () => {
     const api = server as unknown as {
       processManager: OpenCodeProcess;
       startOperation: typeof startOperation;
-      retryCount: number;
+      recovery: { retries: number };
       updateEventStreamState: (state: 'healthy' | 'degraded') => void;
     };
     api.startOperation = startOperation;
@@ -5108,9 +5080,9 @@ describe('OpenCodeServer registered server follow recovery', () => {
     expect(startOperation).toHaveBeenCalledExactlyOnceWith(true);
     expect(server.status.state).toBe('running');
     // Following another window's server does not spend this window's restarts.
-    expect(api.retryCount).toBe(0);
+    expect(api.recovery.retries).toBe(0);
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(api.retryCount).toBe(0);
+    expect(api.recovery.retries).toBe(0);
     await server.disconnect();
   });
 
@@ -5327,7 +5299,7 @@ describe('OpenCodeServer managed process lifecycle', () => {
   it('terminates the captured child before rejecting an asynchronous spawn error', async () => {
     const server = new OpenCodeServer(4096, true);
     const { api, children } = configureManagedStartup(server, false);
-    api.pollHealth = () => {};
+    api.launch.pollHealth = () => {};
 
     const startResult = expect(server.start()).rejects.toThrow('spawn EACCES');
     await flushMicrotasks();
@@ -5738,7 +5710,7 @@ describe('OpenCodeServer managed process lifecycle', () => {
     const server = new OpenCodeServer(4096, true);
     const { api, children } = configureManagedStartup(server, false);
     let pollCount = 0;
-    api.pollHealth = (_startAttemptId, _disposeGeneration, resolve) => {
+    api.launch.pollHealth = (_startAttemptId, _disposeGeneration, resolve) => {
       pollCount += 1;
       if (pollCount === 1) return;
       setRunning(server);
@@ -6224,15 +6196,15 @@ describe('OpenCodeServer crash recovery', () => {
     const { server, api, children } = await startedServer();
     await exhaust(server, children);
     const statuses = observeStatuses(server);
-    const poll = api.pollHealth;
-    api.pollHealth = () => {};
+    const poll = api.launch.pollHealth;
+    api.launch.pollHealth = () => {};
 
     await vi.advanceTimersByTimeAsync(33_000);
     expect(children).toHaveLength(5);
     await crash(children.at(-1)!);
     await vi.advanceTimersByTimeAsync(45_000);
     expect(children).toHaveLength(5);
-    api.pollHealth = poll;
+    api.launch.pollHealth = poll;
     await vi.advanceTimersByTimeAsync(30_000);
 
     expect(children).toHaveLength(6);
@@ -6578,7 +6550,7 @@ describe('OpenCodeServer crash recovery', () => {
   it('never records credentials from a failing startup', async () => {
     const server = new OpenCodeServer(4096, true);
     const { api, children } = configureManagedStartup(server);
-    api.pollHealth = () => {};
+    api.launch.pollHealth = () => {};
     const start = expect(server.start()).rejects.toThrow('[redacted]');
     await flushMicrotasks();
     for (const delay of [1_000, 2_000, 4_000, 0]) {
@@ -6708,16 +6680,13 @@ describe('OpenCodeServer crash recovery', () => {
         recoverLostRegisteredServer(reason: string, unverifiedPort?: number): void;
       }
     ).recoverLostRegisteredServer('credentials changed', address.port);
-    const resolveUncertainStop = () =>
-      (server as unknown as { resolveUncertainStop(): Promise<void> }).resolveUncertainStop();
-    const refusal = () =>
-      (server as unknown as { launchRefusal(): Error | null }).launchRefusal()?.message;
-    await resolveUncertainStop();
-    expect(refusal()).toContain('no longer accepts the saved credentials');
+    const { recovery } = server as unknown as { recovery: ServerRecovery };
+    await recovery.resolveUncertainStop();
+    expect(recovery.launchRefusal()?.message).toContain('no longer accepts the saved credentials');
 
     await new Promise<void>((resolve) => listener.close(() => resolve()));
-    await resolveUncertainStop();
-    expect(refusal()).toBeUndefined();
+    await recovery.resolveUncertainStop();
+    expect(recovery.launchRefusal()).toBeNull();
     expect(children).toHaveLength(1);
     vi.useFakeTimers();
     await server.disconnect();
@@ -7000,7 +6969,7 @@ describe('OpenCodeServer crash recovery', () => {
       const { children } = configureManagedStartup(server);
       await server.start();
       setAutoRestart(false);
-      (server as unknown as { retryCount: number }).retryCount = 2;
+      (server as unknown as { recovery: { retryCount: number } }).recovery.retryCount = 2;
       const statuses = observeStatuses(server);
       publishReplacement(server);
 
@@ -7057,7 +7026,7 @@ describe('OpenCodeServer startup recovery', () => {
     const { api, children } = configureManagedStartup(server, false);
     let attempt = 0;
     api.readHealthInfo = vi.fn().mockResolvedValue({ healthy: false });
-    api.pollHealth = (_startAttemptId, _disposeGeneration, resolve) => {
+    api.launch.pollHealth = (_startAttemptId, _disposeGeneration, resolve) => {
       attempt += 1;
       if (options.resolveAfterAttempt === null || attempt <= options.resolveAfterAttempt) return;
       setRunning(server);

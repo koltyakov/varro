@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ProviderMetadata } from '../../util/provider-limit';
+import type { ProviderMetadata } from '../types';
 import { createOpenCodeGoAdapter } from './opencode-go';
 import { VARRO_USER_AGENT } from '../adapter-utils';
 

@@ -14,7 +14,7 @@ import type { TaskSessionInfo, TaskSessionLookup } from '../../lib/task-session'
 import type { AssistantMessage, MessageEntry } from '../../types';
 import { isSessionResumeMessage, pauseCompletedAt } from '../../../shared/session-pauses';
 import type { SessionPauseBoundary } from '../../../shared/session-pauses';
-import { hasUserMessageContent, parseUserMessageContent } from '../message/UserMessageContent';
+import { hasUserMessageContent, parseUserMessageContent } from '../../lib/user-message-content';
 
 export type AssistantDialogSummaryInfo = {
   durationMs: number;

@@ -11,7 +11,7 @@ import { clampPopupToViewport } from '../../lib/popup-position';
 import { unshareSession } from '../../lib/session-sharing';
 import { client } from '../../lib/client';
 import { getSelectedModelForSession, setError, setState, state } from '../../lib/state';
-import { openSideQuestion, sideQuestionUnavailableReason } from '../../lib/side-question';
+import { openSideQuestion, sideQuestionUnavailableReason } from './side-question';
 import { writeClipboard } from '../../lib/write-clipboard';
 import type { Session } from '../../types';
 import { showSessionActionFeedback } from './SessionActionFeedback';
@@ -19,7 +19,7 @@ import {
   copySessionFolderPath,
   mergeSessionWorktree,
   moveSessionWorktreeResults,
-} from '../../lib/session-location-actions';
+} from './session-location-actions';
 
 type RenameSelection = { start: number; end: number };
 

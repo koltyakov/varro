@@ -17,8 +17,8 @@ import {
   hasUserMessageEditableContent,
   getUserMessageEditText,
   getUserMessageEditContext,
-  parseUserMessageContent,
 } from './UserMessageContent';
+import { parseUserMessageContent } from '../../lib/user-message-content';
 import { fixture } from '../../test-fixtures';
 import type { UnknownRecord } from '../../../shared/type-utils';
 import { clearDirectSessionReturn, getDirectSessionReturnId } from '../../lib/session-navigation';

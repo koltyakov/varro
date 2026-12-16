@@ -6,16 +6,8 @@ import { existsSync } from 'fs';
 import { stat } from 'fs/promises';
 import { join } from 'path';
 import * as vscode from 'vscode';
-import {
-  MINIMUM_SUPPORTED_OPENCODE_VERSION,
-  MINIMUM_SUPPORTED_OPENCODE_V2_VERSION,
-  OPENCODE_UPDATE_REQUIRED_PREFIX,
-} from '../shared/opencode-compatibility';
-import {
-  getUpgradeCommand,
-  OPENCODE_UPGRADE_COMMAND,
-  type OpenCodeInstallMethod,
-} from '../shared/opencode-install';
+import { MINIMUM_SUPPORTED_OPENCODE_VERSION } from '../shared/opencode-compatibility';
+import { type OpenCodeInstallMethod } from '../shared/opencode-install';
 import {
   parseServerEvent,
   type RestartBlockedState,
@@ -28,14 +20,11 @@ import { asRecord } from '../shared/type-utils';
 import {
   measureStartupPhase,
   STARTUP_CREDENTIAL_TIMEOUT_MS,
-  STARTUP_HEALTH_TIMEOUT_MS,
-  StartupDeadlineError,
   withStartupDeadline,
 } from '../shared/startup';
 import type { StartupPhase } from '../shared/startup';
 import {
   OpenCodeProcess,
-  type LaunchFailureRecord,
   type OpenCodePortSetting,
   type OpenCodeServerOwnership,
   type UpgradeFailureReport,
@@ -48,29 +37,16 @@ import {
 import type { BackgroundJudgeModelResolver } from './background-process-judge';
 import { logger } from './logger';
 import {
-  describeServerCrash,
   LaunchNotAllowedError,
-  OpenCodeDownError,
-  RestartInProgressError,
   RetryableStartupError,
-  ServerCrashOutput,
-  ServerHealthTimeoutError,
-  ServerPortInUseError,
-  ServerStartupExitError,
   ServerUnresponsiveError,
   START_CANCELLED_MESSAGE,
 } from './server-crash';
 import { diagnosticTimeline } from './diagnostics';
 import { ServerLifecycleStateMachine } from './server-lifecycle';
-import {
-  compareVersions,
-  extractVersion,
-  isPortInUseMessage,
-  normalizeRunningStatus,
-  waitForProcessExit,
-} from './server-utils';
+import { compareVersions, normalizeRunningStatus } from './server-utils';
 import { FULL_SESSION_LIST_LIMIT } from './util/session-list';
-import { basicAuthorization, openCodeApiVersion } from './opencode-connection';
+import { basicAuthorization } from './opencode-connection';
 import {
   inspectLocalServerAccount,
   isLoopbackPortRefusing,
@@ -85,6 +61,13 @@ import { readLocalServerConnectionInfo } from './server-connection-info';
 import type { ServerConnectionInfo } from './server-connection-info';
 import { ServerConnectionAdmission } from './server-connection-admission';
 import { ServerConnectionMonitor } from './server-connection-monitor';
+import {
+  isSupportedOpenCodeVersion,
+  minimumVersion,
+  createUpdateRequiredError,
+} from './server-compatibility';
+import { ServerLaunch } from './server-launch';
+import { ServerRecovery } from './server-recovery';
 
 export interface OpenCodeServerInfo {
   status: ServerStatus;
@@ -107,14 +90,6 @@ export interface OpenCodeServerInfo {
   health: { healthy: boolean; version?: string };
   workspaceCwd: string | undefined;
 }
-
-const EXIT_CONFIRMATION_MS = 500;
-const PROCESS_OUTPUT_LOG_WINDOW_MS = 1_000;
-const PROCESS_OUTPUT_LOG_MAX_CHARS = 128 * 1024;
-const PROCESS_OUTPUT_LOG_MAX_ENTRY_CHARS = 16 * 1024;
-const PROCESS_OUTPUT_LOG_MAX_ENTRIES = 256;
-const PROCESS_STDERR_DIAGNOSTIC_CHARS = 64 * 1024;
-const PROCESS_STDERR_FALLBACK_DIAGNOSTIC_CHARS = 512;
 
 function isSuccessfulUpgradeResult(value: unknown): value is { success: true; version: string } {
   return (
@@ -158,221 +133,22 @@ export class RestartBlockedError extends Error {
   }
 }
 
-function isSupportedOpenCodeVersion(version: string | undefined): boolean {
-  const normalized = typeof version === 'string' ? extractVersion(version) : null;
-  return (
-    normalized !== null &&
-    openCodeApiVersion(normalized) !== null &&
-    compareVersions(normalized, minimumVersion(normalized)) >= 0
-  );
-}
-
-function minimumVersion(version: string | undefined): string {
-  return openCodeApiVersion(extractVersion(version ?? '') ?? '') === 2
-    ? MINIMUM_SUPPORTED_OPENCODE_V2_VERSION
-    : MINIMUM_SUPPORTED_OPENCODE_VERSION;
-}
-
-/**
- * Builds the message and the structured detail together so the two can never
- * disagree. The closing instruction is the important part: after an upgrade
- * has actually failed it must not recommend the command that just failed.
- */
-function createUpdateRequiredError(options: {
-  observed: string;
-  reason: string;
-  blockedBy?: ServerErrorBlockedBy;
-  settingId?: string;
-  installMethod?: OpenCodeInstallMethod;
-  failure?: UpgradeFailureReport;
-}): { message: string; detail: ServerErrorDetail } {
-  const required = minimumVersion(options.observed);
-  const summary = `${OPENCODE_UPDATE_REQUIRED_PREFIX} Varro requires OpenCode ${required} or newer, but ${options.observed}. ${options.reason}`;
-  const installMethod = options.failure?.installMethod ?? options.installMethod;
-  const suggestedCommand = installMethod
-    ? getUpgradeCommand(
-        installMethod,
-        process.platform,
-        openCodeApiVersion(required) === 2 ? '@opencode/cli' : 'opencode-ai'
-      ) || OPENCODE_UPGRADE_COMMAND
-    : OPENCODE_UPGRADE_COMMAND;
-  const canSuggestCommand =
-    !options.blockedBy ||
-    options.blockedBy === 'auto-update-disabled' ||
-    options.blockedBy === 'auto-start-disabled';
-  let instruction = `Run "${suggestedCommand}", stop any running OpenCode server, then restart the Varro server.`;
-  if (options.failure) {
-    instruction = options.failure.guidance;
-  } else {
-    switch (options.blockedBy) {
-      case 'active-sessions':
-        instruction = 'Finish or close those sessions, then check again.';
-        break;
-      case 'auto-update-disabled':
-        instruction = 'Enable varro.server.autoUpdate, then restart the Varro server.';
-        break;
-      case 'auto-start-disabled':
-        instruction = 'Enable varro.server.autoStart, then restart the Varro server.';
-        break;
-      case 'foreign-owner':
-        instruction =
-          'Finish work in the other Varro window and close it before retrying from this window.';
-        break;
-      case 'verify-failed':
-        instruction = 'Check the Varro output, then retry when the OpenCode server is responding.';
-        break;
-    }
-  }
-
-  const detail: ServerErrorDetail = {
-    kind: options.failure
-      ? 'update-failed'
-      : options.blockedBy
-        ? 'update-blocked'
-        : 'update-required',
-    required,
-    observed: options.observed,
-  };
-  if (installMethod) detail.installMethod = installMethod;
-  if (options.blockedBy) detail.blockedBy = options.blockedBy;
-  if (options.settingId) detail.settingId = options.settingId;
-  if (options.failure) {
-    detail.cause = options.failure.cause;
-    if (options.failure.suggestedCommand) {
-      detail.suggestedCommand = options.failure.suggestedCommand;
-    }
-  } else if (canSuggestCommand) {
-    detail.suggestedCommand = suggestedCommand;
-  }
-  return { message: `${summary} ${instruction}`, detail };
-}
-
-function describeManagedProcessCleanupFailure(context: string, err: unknown): string {
-  return `${context}. Failed to stop the managed startup process: ${err instanceof Error ? err.message : String(err)}`;
-}
-
 class SeparateAutomaticServerRequested extends Error {
   override readonly name = 'SeparateAutomaticServerRequested';
 }
 
-type ServerErrorStatus = Extract<ServerStatus, { state: 'error' }>;
-
-/** Time without a server, from the first failure until one runs again or the user restarts it. */
-type Outage = {
-  /** Present when a running server stopped, and absent when a first start keeps failing. */
-  describeCrash?: () => string;
-  startedAt: number;
-  disposeGeneration: number;
-  /** Failed attempts in the current phase: while loading, or while healing behind an error. */
-  attempts: number;
-  /** Delays already used before attempts, which grow. */
-  waits: number;
-  healthTimeouts: number;
-  /** Set once the chat view explains the failure instead of showing progress. */
-  failure?: ServerErrorStatus;
-  /** Whether healing may launch OpenCode, rather than only attach to a running server. */
-  canRelaunch: boolean;
-  /** An old process may still run. Nothing is launched beside it until it is known to be gone. */
-  uncertainStop?: UncertainStop;
-  nextLaunchAt: number;
-  /** Registration that recovery last tried, so that unchanged evidence is retried slowly. */
-  evidence?: string;
-  evidenceAt: number;
-};
-
-/** The start currently reporting through `setStatus`. Its errors wait for a recovery decision. */
-type StartAttempt = {
-  /** Background healing behind a visible explanation, which must not flicker. */
-  quiet?: boolean;
-  attachOnly?: boolean;
-  /** The user asked for this restart, so automatic limits do not apply. */
-  explicit?: boolean;
-  error?: ServerErrorStatus;
-};
-
-/** One recovery decision shared by every caller that needs a server. */
-type Supervision = {
-  promise: Promise<string>;
-  abort: AbortController;
-  /** An explicit restart that took over, and now also answers the waiting callers. */
-  successor?: Promise<string>;
-};
-
-type UncertainStop = {
-  reason: string;
-  isStopped(): Promise<boolean>;
-  checkedAt: number;
-};
-
-type RecoveryStart = {
-  /** Cleanup of the stopped process and its requests. */
-  ready: Promise<unknown>;
-  /** Repeats a cleanup that failed, for example because process inspection was overloaded. */
-  retryCleanup?: () => Promise<void>;
-  delayOffsetMs: number;
-  /** Present when no restart is left. Settles once the reason for the stop is known. */
-  exhausted?: Promise<void>;
-};
-
-type ServerExit = {
-  retryCleanup?: () => Promise<void>;
-  code: number | null;
-  signal: NodeJS.Signals | null;
-  output?: ServerCrashOutput;
-  drained?: Promise<void>;
-};
-
-function waitForAbort(signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.resolve();
-  return new Promise((resolve) => {
-    signal.addEventListener('abort', () => resolve(), { once: true });
-  });
-}
-
-/** OpenCode, rather than Varro's connection or configuration, is what failed. */
-function isOpenCodeFailure(detail: ServerErrorDetail): boolean {
-  return (
-    detail.kind === 'server-crashed' ||
-    detail.kind === 'server-not-starting' ||
-    detail.kind === 'server-unresponsive'
-  );
-}
-
-/** Failures that can pass on their own. Credentials, versions, and settings need the user. */
-function isTransientStartError(error: Error): boolean {
-  return (
-    error instanceof RetryableStartupError ||
-    error instanceof StartupDeadlineError ||
-    error instanceof ProcessInspectionTimeoutError ||
-    // The server stopped, or was replaced, between two steps of connecting to it.
-    error instanceof ServerNotListeningError ||
-    error instanceof ManagedServerConnectionChangedError
-  );
-}
-
 export class OpenCodeServer extends EventEmitter {
   private static readonly START_DISPOSED_MESSAGE = START_CANCELLED_MESSAGE;
-  private static readonly MAX_RETRIES = 3;
-  private static readonly MAX_RESTART_DELAY_MS = 30_000;
-  private static readonly CRASH_STABILITY_WINDOW_MS = 30_000;
   /** Lets the owning window relaunch first; followers then reuse its new registration. */
   private static readonly FOLLOWER_RECOVERY_DELAY_MS = 1000;
-  /** After this, the chat view explains the failure and healing continues in the background. */
-  private static readonly MAX_LOADING_MS = 2 * 60_000;
-  /** How long a failed idle check may precede the notice that the server stopped. */
-  private static readonly STOP_NOTICE_MS = 5000;
-  /** Reads registration files only, so a stopped window can follow another window's restart. */
-  private static readonly HEAL_CHECK_INTERVAL_MS = 3000;
-  private static readonly UNCHANGED_EVIDENCE_RETRY_MS = 10_000;
-  private static readonly RELAUNCH_DELAYS_MS = [30_000, 60_000, 2 * 60_000, 5 * 60_000];
-  private static readonly OWNERSHIP_CONFIRMATION_FAILED_MESSAGE =
-    'Could not confirm ownership of the OpenCode server started by Varro';
 
   private readonly lifecycle = new ServerLifecycleStateMachine();
   private readonly processManager: OpenCodeProcess;
   private readonly transport: OpenCodeTransport;
   private _status: ServerStatus = { state: 'stopped' };
-  private pollHealthTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private readonly recovery: ServerRecovery;
+  private readonly launch: ServerLaunch;
   private startupOperationId = '';
 
   private measureStartup<T>(phase: StartupPhase, operation: () => PromiseLike<T>): Promise<T> {
@@ -392,20 +168,8 @@ export class OpenCodeServer extends EventEmitter {
       });
     });
   }
-  private restartTimer: ReturnType<typeof setTimeout> | null = null;
-  private retryResetTimer: ReturnType<typeof setTimeout> | null = null;
-  private healTimer: ReturnType<typeof setTimeout> | null = null;
-  private outage: Outage | null = null;
-  private attempt: StartAttempt | null = null;
-  private attemptOperation: Promise<unknown> | null = null;
-  private explicitRestartOperation: Promise<string> | null = null;
   /** Counts connections, so a window can tell that it reached a newer server. */
   private connectionEpoch = 0;
-  private exitDuringRestart: (() => void) | null = null;
-  private supervision: Supervision | null = null;
-  private retryCount = 0;
-  /** Failures before a connection that proved stable say nothing about the next stop. */
-  private ignoreFailuresBefore = 0;
   private restartReadyToStart = false;
   private pendingTerminalCliUpgrades = 0;
   private restoreServerAfterTerminalCliUpgrade = false;
@@ -451,7 +215,7 @@ export class OpenCodeServer extends EventEmitter {
       () => inspectLocalServerAccount(this.processManager.port),
       async (account, url) => {
         // Background healing must not interrupt the user. The visible error offers a restart.
-        if (this.attempt?.quiet) return false;
+        if (this.recovery.quiet) return false;
         const description =
           account.kind === 'different-user'
             ? 'The listening process belongs to another OS user.'
@@ -555,7 +319,7 @@ export class OpenCodeServer extends EventEmitter {
                 state: 'error',
                 message: error instanceof Error ? error.message : String(error),
               });
-              this.healLostConnection();
+              this.recovery.healLostConnection(this.managedConnection);
             }
           }
           throw error;
@@ -585,6 +349,34 @@ export class OpenCodeServer extends EventEmitter {
           throw new Error('Unsupported OpenCode authentication URL');
         return vscode.env.openExternal(vscode.Uri.parse(url.href));
       },
+    });
+
+    const connection = {
+      getStatus: () => this._status,
+      getConnectionEpoch: () => this.connectionEpoch,
+      setStatus: (next: ServerStatus) => this.setStatus(next),
+    };
+    this.recovery = new ServerRecovery(this.lifecycle, this.processManager, this.transport, {
+      ...connection,
+      terminalUpgradePending: () => this.pendingTerminalCliUpgrades > 0,
+      terminalUpgradePreparing: () => !!this.terminalCliUpgradePreparationOperation,
+      startOperation: (preserve) => this.startOperation(preserve),
+      performRestart: (options) => this.performRestart(options),
+    });
+    this.launch = new ServerLaunch(this.lifecycle, this.processManager, this.recovery, {
+      ...connection,
+      healthError: () => this.transport.healthError,
+      getWorkspaceCwd: () => this.getWorkspaceCwd(),
+      getCancellationError: (signal) => this.getCancellationError(signal),
+      throwIfStartCancelled: (generation, signal) => this.throwIfStartCancelled(generation, signal),
+      buildMissingCliError: () => this.buildMissingCliError(),
+      measureStartup: (phase, operation) => this.measureStartup(phase, operation),
+      launchManagedServer: (generation, preserve, signal) =>
+        this.launchManagedServer(generation, preserve, signal),
+      readHealthInfo: (signal) => this.readHealthInfo(signal),
+      admitManagedServer: (signal) => this.admitManagedServer(signal),
+      beginRunningEventStream: () => this.beginRunningEventStream(),
+      stopEventStream: () => this.stopEventStream(),
     });
   }
 
@@ -661,13 +453,7 @@ export class OpenCodeServer extends EventEmitter {
   }
 
   private setStatus(s: ServerStatus) {
-    if (s.state !== 'running' && this.attempt) {
-      if (s.state === 'error') {
-        this.attempt.error = this.attempt.error?.detail ? this.attempt.error : s;
-        return;
-      }
-      if (this.attempt.quiet) return;
-    }
+    if (this.recovery.deferStatus(s)) return;
     const previousStatus = this._status;
     const nextStatus = normalizeRunningStatus(s, this._status);
     if (previousStatus.state !== nextStatus.state) {
@@ -676,8 +462,7 @@ export class OpenCodeServer extends EventEmitter {
     this._status = nextStatus;
     if (nextStatus.state !== 'running') this.connectionMonitor.reset();
     if (nextStatus.state === 'running') {
-      this.attempt = null;
-      this.clearOutage();
+      this.recovery.connected();
       if (previousStatus.state !== 'running') {
         this.connectionEpoch += 1;
         this.connectedPid = this.processManager.connectionIdentity?.pid;
@@ -746,19 +531,20 @@ export class OpenCodeServer extends EventEmitter {
     // Cancels any consent prompt an in-flight admission could still reach.
     this.admission.reset();
     this.stopEventStream();
-    this.handleRuntimeProcessExit(
+    this.recovery.handleRuntimeProcessExit(
       { code: null, signal: null },
       this.startAttemptId,
       this.disposeGeneration,
       Promise.resolve(),
       this.managedProcess ? 0 : OpenCodeServer.FOLLOWER_RECOVERY_DELAY_MS
     );
-    if (unverifiedPort !== undefined && this.outage)
-      this.outage.uncertainStop = {
+
+    if (unverifiedPort !== undefined)
+      this.recovery.requireVerifiedStop({
         reason: `OpenCode on port ${unverifiedPort} no longer accepts the saved credentials`,
         isStopped: () => isLoopbackPortRefusing(unverifiedPort),
         checkedAt: 0,
-      };
+      });
   }
 
   private requestAdoptedServerRecovery() {
@@ -788,7 +574,7 @@ export class OpenCodeServer extends EventEmitter {
 
     logger.warn('Adopted OpenCode server became unavailable; scheduling managed recovery');
     this.stopEventStream();
-    this.handleRuntimeProcessExit(
+    this.recovery.handleRuntimeProcessExit(
       { code: null, signal: null },
       startAttemptId,
       disposeGeneration,
@@ -848,29 +634,7 @@ export class OpenCodeServer extends EventEmitter {
         new Error('OpenCode is being updated in a terminal; restart the server after it finishes')
       );
     }
-    if (!this.restartReadyToStart) {
-      if (this.supervision) return this.supervision.promise;
-      const restartPromise = this.lifecycle.getRestartPromise<string>();
-      if (restartPromise) return restartPromise;
-      // Showing the view and webview requests start the server implicitly. They must not
-      // bypass the opt-out or grant a crash loop another set of launches.
-      const failed = this.outage?.failure;
-      if (
-        failed &&
-        (this.outage!.canRelaunch ||
-          this.outage!.uncertainStop ||
-          (failed.detail && isOpenCodeFailure(failed.detail)))
-      )
-        return Promise.reject(new OpenCodeDownError(failed.message));
-      if (this._status.state !== 'running') {
-        const previous = this.outage;
-        this.clearOutage();
-        // Another attempt is welcome, but what restricts launching has not changed.
-        const outage = this.createOutage(previous?.describeCrash);
-        if (previous?.uncertainStop) outage.uncertainStop = previous.uncertainStop;
-        return this.supervise(outage);
-      }
-    }
+    if (!this.restartReadyToStart) return this.recovery.start();
     return this.startOperation(false);
   }
 
@@ -969,16 +733,15 @@ export class OpenCodeServer extends EventEmitter {
     return this.setStartPromise(async (signal) => {
       this.startupOperationId = diagnosticTimeline.nextId('startup');
       try {
-        this.clearRestartTimer();
+        this.launch.clearRestartTimer();
         const disposeGeneration = this.lifecycle.beginStart();
         this.throwIfStartCancelled(disposeGeneration, signal);
         if (!preserveRetryCount) {
-          this.clearRetryResetTimer();
-          this.retryCount = 0;
+          this.recovery.resetRetries();
         }
         if (this.processManager.isSimulatingMissingCli) {
           this.stopEventStream();
-          this.cancelPollHealth();
+          this.launch.cancelPollHealth();
           const { message, detail } = this.buildMissingCliError();
           this.setStatus({ state: 'error', message, detail });
           throw new Error(message);
@@ -1054,7 +817,7 @@ export class OpenCodeServer extends EventEmitter {
           probeExistingEndpoint &&
           this.transport.healthError?.includes('authentication') &&
           this.secrets &&
-          !this.attempt?.quiet
+          !this.recovery.quiet
         ) {
           health = await this.recoverServerAuthentication(signal);
           this.throwIfStartCancelled(disposeGeneration, signal);
@@ -1115,9 +878,9 @@ export class OpenCodeServer extends EventEmitter {
         if (!this.processManager.isAutoStartEnabled) {
           this.setStatus({
             state: 'error',
-            message: this.autoStartDisabledMessage,
+            message: this.recovery.autoStartDisabledMessage,
           });
-          throw new Error(this.autoStartDisabledMessage);
+          throw new Error(this.recovery.autoStartDisabledMessage);
         }
 
         this.setStatus({ state: 'starting' });
@@ -1135,7 +898,7 @@ export class OpenCodeServer extends EventEmitter {
           preserveRetryCount
         );
       } catch (error) {
-        if (!signal.aborted && !this.isDisposing && !this.hasReportedError) {
+        if (!signal.aborted && !this.isDisposing && !this.recovery.hasReportedError) {
           this.setStatus({
             state: 'error',
             message: error instanceof Error ? error.message : String(error),
@@ -1189,9 +952,9 @@ export class OpenCodeServer extends EventEmitter {
       }
       // Recheck registration under the launch claim before any CLI update. A
       // window that lost the startup race must reuse the winner without updating it.
-      if (!this.attempt?.attachOnly) await this.resolveUncertainStop();
+      if (!this.recovery.attachOnly) await this.recovery.resolveUncertainStop();
       this.throwIfStartCancelled(disposeGeneration, signal);
-      const mayLaunch = !this.launchRefusal();
+      const mayLaunch = !this.recovery.launchRefusal();
       if (mayLaunch)
         await this.measureStartup('cli', () =>
           this.ensureCompatibleCliForLaunch(undefined, disposeGeneration, signal)
@@ -1227,10 +990,11 @@ export class OpenCodeServer extends EventEmitter {
         return this.url;
       }
       // Attaching was still allowed. Settings can change while this window waited.
-      const refusal = this.launchRefusal() ?? (mayLaunch ? null : new LaunchNotAllowedError());
+      const refusal =
+        this.recovery.launchRefusal() ?? (mayLaunch ? null : new LaunchNotAllowedError());
       if (refusal) throw refusal;
       await this.processManager.settleUnresolvedLaunch();
-      await this.admitLaunch(chargeLaunch);
+      await this.recovery.admitLaunch(chargeLaunch);
       this.processManager.selectAutomaticPort();
       this.preserveExistingProcess = false;
       this.externalEndpoint = false;
@@ -1247,13 +1011,13 @@ export class OpenCodeServer extends EventEmitter {
         await this.processManager.assertLaunchClaimHeld();
         this.throwIfStartCancelled(disposeGeneration, signal);
         // Nothing may be awaited between this check and the spawn.
-        const lateRefusal = this.launchRefusal();
+        const lateRefusal = this.recovery.launchRefusal();
         if (lateRefusal) throw lateRefusal;
       } catch (err) {
         await this.processManager.cleanupPreparedInjectedConfigFile();
         throw err;
       }
-      return await this.launchPreparedManagedServer(disposeGeneration, preserveRetryCount, signal);
+      return await this.launch.launchPrepared(disposeGeneration, preserveRetryCount, signal);
     } finally {
       await release();
     }
@@ -1300,7 +1064,7 @@ export class OpenCodeServer extends EventEmitter {
     // Restore the runtime before publishing running state and routing catalogs.
     // Ordinary reuse keeps the background ownership-preparation fast path.
     // Repair stops and relaunches the server, which an attach-only start must not do.
-    if (this.isAttachOnly || this.launchRefusal()) return;
+    if (this.isAttachOnly || this.recovery.launchRefusal()) return;
     try {
       const candidate = await withStartupDeadline(
         () => this.processManager.hasRuntimeConfigRecoveryCandidate(),
@@ -1337,7 +1101,7 @@ export class OpenCodeServer extends EventEmitter {
       if ((await this.readRestartBlockers()).totalSessionCount > 0) return;
       this.throwIfStartCancelled(disposeGeneration, signal);
       // Do not stop a healthy server that the current settings would not start again.
-      if (this.launchRefusal()) return;
+      if (this.recovery.launchRefusal()) return;
       logger.info('Restoring Varro runtime Ask agent on the managed OpenCode server');
       await this.stopServerForRestart(true);
     } finally {
@@ -1345,1230 +1109,6 @@ export class OpenCodeServer extends EventEmitter {
     }
     this.throwIfStartCancelled(disposeGeneration, signal);
     return this.launchManagedServer(disposeGeneration, false, signal);
-  }
-
-  private launchPreparedManagedServer(
-    disposeGeneration: number,
-    preserveRetryCount: boolean,
-    signal: AbortSignal
-  ): Promise<string> {
-    return new Promise((resolve, reject) => {
-      if (signal.aborted) {
-        reject(this.getCancellationError(signal));
-        return;
-      }
-
-      const attemptId = this.lifecycle.beginStartAttempt();
-      const stderrLines: string[] = [];
-      const crashOutput = new ServerCrashOutput();
-      let attemptFinished = false;
-      let operationSettled = false;
-      let awaitedBoundaries = 0;
-      let attemptProcess: ChildProcess | null = null;
-      let attemptProcessExited = false;
-      let attemptCleanup: Promise<void> | null = null;
-      let outcomeCleanup: Promise<void> | null = null;
-      let processLogWindowStartedAt = Date.now();
-      let processLogChars = 0;
-      let processLogEntries = 0;
-      let processStderrDiagnosticChars = 0;
-      let processLogDropReported = false;
-      let processLogEntryTruncationReported = false;
-
-      const refreshProcessLogWindow = () => {
-        const now = Date.now();
-        if (now - processLogWindowStartedAt >= PROCESS_OUTPUT_LOG_WINDOW_MS) {
-          processLogWindowStartedAt = now;
-          processLogChars = 0;
-          processLogEntries = 0;
-          processStderrDiagnosticChars = 0;
-          processLogDropReported = false;
-          processLogEntryTruncationReported = false;
-        }
-      };
-      const processOutputLogAvailable = () => {
-        refreshProcessLogWindow();
-        if (
-          processLogEntries < PROCESS_OUTPUT_LOG_MAX_ENTRIES &&
-          processLogChars < PROCESS_OUTPUT_LOG_MAX_CHARS
-        ) {
-          return true;
-        }
-        if (!processLogDropReported) {
-          processLogDropReported = true;
-          logger.warn('Managed server output exceeded 128 KiB/s; suppressing excess output');
-        }
-        return false;
-      };
-      const logProcessOutput = (
-        level: 'error' | 'info',
-        rawText: string,
-        sourceTruncated = false
-      ) => {
-        refreshProcessLogWindow();
-        const prefix = '[server] ';
-        const available =
-          processLogEntries < PROCESS_OUTPUT_LOG_MAX_ENTRIES
-            ? Math.min(
-                PROCESS_OUTPUT_LOG_MAX_ENTRY_CHARS,
-                Math.max(0, PROCESS_OUTPUT_LOG_MAX_CHARS - processLogChars - prefix.length)
-              )
-            : 0;
-        const loggedChars = Math.min(rawText.length, available);
-        const text = rawText.slice(0, loggedChars).trim();
-        processLogChars += loggedChars;
-        processLogEntries += 1;
-        if (text) {
-          const message = `${prefix}${text}`;
-          processLogChars += prefix.length;
-          if (level === 'error') logger.error(message);
-          else logger.info(message);
-        }
-        if (
-          (sourceTruncated || rawText.length > loggedChars) &&
-          available === PROCESS_OUTPUT_LOG_MAX_ENTRY_CHARS &&
-          !processLogEntryTruncationReported
-        ) {
-          processLogEntryTruncationReported = true;
-          logger.warn('Managed server output chunk exceeded 16 KiB; truncating the chunk');
-        }
-        if (
-          (processLogEntries >= PROCESS_OUTPUT_LOG_MAX_ENTRIES ||
-            available < PROCESS_OUTPUT_LOG_MAX_ENTRY_CHARS) &&
-          rawText.length > loggedChars &&
-          !processLogDropReported
-        ) {
-          processLogDropReported = true;
-          logger.warn('Managed server output exceeded 128 KiB/s; suppressing excess output');
-        }
-      };
-
-      const isInvalidAttempt = () =>
-        signal.aborted || !this.lifecycle.isCurrentStartAttempt(attemptId, disposeGeneration);
-
-      const cleanup = () => {
-        signal.removeEventListener('abort', handleAbort);
-      };
-
-      const resolveOperation = (url: string) => {
-        if (operationSettled) return;
-        operationSettled = true;
-        cleanup();
-        resolve(url);
-      };
-
-      const rejectOperation = (err: Error) => {
-        if (operationSettled) return;
-        operationSettled = true;
-        cleanup();
-        reject(err);
-      };
-
-      const cleanupAttemptProcess = () => {
-        if (attemptCleanup) return attemptCleanup;
-        attemptCleanup = attemptProcess
-          ? attemptProcessExited
-            ? this.processManager.releaseExitedProcess(attemptProcess)
-            : this.processManager.terminateLaunchAttempt(attemptProcess)
-          : this.processManager.cleanupPreparedInjectedConfigFile();
-        return attemptCleanup;
-      };
-
-      const beginAttemptCleanup = () => {
-        attemptFinished = true;
-        this.cancelPollHealth();
-        outcomeCleanup ||= cleanupAttemptProcess();
-        return outcomeCleanup;
-      };
-
-      const rejectCancelledAttempt = () => {
-        if (operationSettled) return;
-        this.cancelPollHealth();
-        this.clearRestartTimer();
-        const cancellation = this.getCancellationError(signal);
-        void (outcomeCleanup || beginAttemptCleanup()).then(
-          () => rejectOperation(cancellation),
-          (err: unknown) => {
-            logger.error(describeManagedProcessCleanupFailure(cancellation.message, err));
-            rejectOperation(cancellation);
-          }
-        );
-      };
-
-      const handleAbort = () => {
-        this.cancelPollHealth();
-        this.clearRestartTimer();
-        if (awaitedBoundaries === 0) {
-          rejectCancelledAttempt();
-        }
-      };
-
-      const awaitBoundary = async <T>(operation: Promise<T>): Promise<T> => {
-        awaitedBoundaries += 1;
-        try {
-          const result = await operation;
-          this.throwIfStartCancelled(disposeGeneration, signal);
-          return result;
-        } finally {
-          awaitedBoundaries -= 1;
-          if (signal.aborted && awaitedBoundaries === 0) {
-            rejectCancelledAttempt();
-          }
-        }
-      };
-
-      signal.addEventListener('abort', handleAbort, { once: true });
-
-      const rememberStderr = (text: string) => {
-        for (const line of text
-          .split(/\r?\n/)
-          .map((item) => item.trim())
-          .filter(Boolean)) {
-          stderrLines.push(line);
-        }
-        if (stderrLines.length > 8) {
-          stderrLines.splice(0, stderrLines.length - 8);
-        }
-      };
-
-      const describeStartupFailure = (fallback: string) => {
-        // Reassembled and redacted, because this reaches every window and a shared record.
-        const reason = crashOutput.lastError();
-        return reason ? `${fallback}: ${reason}` : fallback;
-      };
-
-      // A CLI that is not on disk fails differently per platform: POSIX fails
-      // the spawn with ENOENT, while the Windows fallback (`opencode.cmd`) is
-      // run through cmd.exe, which starts fine and reports the missing shim on
-      // stderr. Both must reach the install guidance, not a generic error.
-      // Neither an ENOENT in the server's output nor a shell's "not recognized"
-      // says *which* file was missing: a present CLI failing on an absent config
-      // path prints ENOENT too. Telling that user to install OpenCode hides the
-      // real error, so nothing here overrides a CLI that did resolve on disk.
-      // The genuine spawn failure is classified at its own call site, where the
-      // missing file is unambiguously the executable.
-      const isMissingCliStartupFailure = (message: string) => {
-        if (this.processManager.getInstallInfo().found) return false;
-        return [message, ...stderrLines].some(
-          (line) =>
-            OpenCodeProcess.isMissingCliFailure(line) ||
-            OpenCodeProcess.isShellCommandNotFoundFailure(line)
-        );
-      };
-
-      const failStartup = (rawMessage: string, err?: Error, rawDetail?: ServerErrorDetail) => {
-        if (attemptFinished || operationSettled) return;
-        if (isInvalidAttempt()) {
-          rejectCancelledAttempt();
-          return;
-        }
-        const missing =
-          !rawDetail && isMissingCliStartupFailure(rawMessage) ? this.buildMissingCliError() : null;
-        const message = missing ? missing.message : rawMessage;
-        const detail = missing ? missing.detail : rawDetail;
-        const status: Extract<ServerStatus, { state: 'error' }> = { state: 'error', message };
-        if (detail) status.detail = detail;
-        this.setStatus(status);
-        const failure = err || new Error(message);
-        void beginAttemptCleanup().then(
-          () => {
-            if (isInvalidAttempt()) rejectOperation(this.getCancellationError(signal));
-            else rejectOperation(failure);
-          },
-          (cleanupErr: unknown) => {
-            if (isInvalidAttempt()) {
-              rejectOperation(this.getCancellationError(signal));
-              return;
-            }
-            const cleanupMessage = describeManagedProcessCleanupFailure(message, cleanupErr);
-            this.setStatus({ state: 'error', message: cleanupMessage });
-            rejectOperation(new Error(cleanupMessage, { cause: cleanupErr }));
-          }
-        );
-      };
-
-      const finishStartup = (url: string) => {
-        if (attemptFinished || operationSettled) return;
-        if (isInvalidAttempt()) {
-          rejectCancelledAttempt();
-          return;
-        }
-        attemptFinished = true;
-        this.cancelPollHealth();
-        this.scheduleRetryBudgetReset(attemptId, disposeGeneration);
-        resolveOperation(url);
-      };
-
-      const scheduleStartupRetry = (delay: number) => {
-        if (attemptFinished || operationSettled) return;
-        if (isInvalidAttempt()) {
-          rejectCancelledAttempt();
-          return;
-        }
-        void beginAttemptCleanup().then(
-          () => {
-            if (isInvalidAttempt()) {
-              rejectCancelledAttempt();
-              return;
-            }
-            this.restartTimer = setTimeout(() => {
-              this.restartTimer = null;
-              if (isInvalidAttempt()) {
-                rejectCancelledAttempt();
-                return;
-              }
-              cleanup();
-              this.launchManagedServer(disposeGeneration, preserveRetryCount, signal)
-                .then(resolveOperation)
-                .catch((err: unknown) =>
-                  rejectOperation(err instanceof Error ? err : new Error(String(err)))
-                );
-            }, delay);
-          },
-          (cleanupErr: unknown) => {
-            if (isInvalidAttempt()) {
-              rejectOperation(this.getCancellationError(signal));
-              return;
-            }
-            const message = describeManagedProcessCleanupFailure(
-              'Could not retry OpenCode server startup',
-              cleanupErr
-            );
-            this.setStatus({ state: 'error', message });
-            rejectOperation(new Error(message, { cause: cleanupErr }));
-          }
-        );
-      };
-
-      const recoverOrFailStartup = async (fallback: string) => {
-        if (attemptFinished || operationSettled) return;
-        if (isInvalidAttempt()) {
-          rejectCancelledAttempt();
-          return;
-        }
-        let healthNow: { healthy: boolean; version?: string };
-        try {
-          healthNow = await awaitBoundary(this.readHealthInfo());
-        } catch (err) {
-          if (isInvalidAttempt()) {
-            rejectCancelledAttempt();
-          } else {
-            failStartup(fallback, err instanceof Error ? err : new Error(String(err)));
-          }
-          return;
-        }
-        if (attemptFinished || operationSettled) return;
-        if (isInvalidAttempt()) {
-          rejectCancelledAttempt();
-          return;
-        }
-        if (this.processManager.hasPortInUseDetected()) {
-          const occupiedPort = this.processManager.port;
-          if (this.tryAdvancePort()) {
-            logger.warn(
-              `Port ${occupiedPort} in use by another process; retrying on ${this.processManager.port}`
-            );
-            this.processManager.setPortInUseDetected(false);
-            scheduleStartupRetry(100);
-            return;
-          }
-          const conflict = this.processManager.isAutomaticPort
-            ? 'Automatic OpenCode port collision retries were exhausted. Retry startup or select an available integer port.'
-            : `Port ${occupiedPort} is already in use. Explicit ports never fall back. Clear varro.server.port to select a port automatically, or set an available integer between 1 and 65535.`;
-          failStartup(conflict, new ServerPortInUseError(conflict));
-          return;
-        }
-        if (healthNow.healthy && !isSupportedOpenCodeVersion(healthNow.version)) {
-          const incompatible = createUpdateRequiredError({
-            observed: healthNow.version
-              ? `the running server is ${healthNow.version}`
-              : 'the running server version could not be determined',
-            reason: 'The server that started is not compatible.',
-            installMethod: this.processManager.getInstallInfo().installMethod,
-          });
-          failStartup(incompatible.message, undefined, incompatible.detail);
-          return;
-        }
-        if (healthNow.healthy) {
-          let ownershipConfirmed: boolean;
-          try {
-            ownershipConfirmed = await awaitBoundary(
-              attemptProcess
-                ? this.processManager.confirmManagedServerConnection(attemptProcess, signal)
-                : Promise.resolve(false)
-            );
-          } catch (err) {
-            if (isInvalidAttempt()) rejectCancelledAttempt();
-            else {
-              failStartup(
-                OpenCodeServer.OWNERSHIP_CONFIRMATION_FAILED_MESSAGE,
-                err instanceof Error ? err : new Error(String(err))
-              );
-            }
-            return;
-          }
-          if (isInvalidAttempt()) {
-            rejectCancelledAttempt();
-            return;
-          }
-          if (!ownershipConfirmed) {
-            failStartup(OpenCodeServer.OWNERSHIP_CONFIRMATION_FAILED_MESSAGE);
-            return;
-          }
-          await awaitBoundary(this.admitManagedServer(signal));
-          if (isInvalidAttempt()) {
-            rejectCancelledAttempt();
-            return;
-          }
-          this.processManager.resetPortRetryState();
-          this.beginRunningEventStream();
-          finishStartup(this.url);
-          return;
-        }
-
-        if (this.retryCount < OpenCodeServer.MAX_RETRIES && !this.launchRefusal()) {
-          const retryAttempt = ++this.retryCount;
-          const delay = this.getRestartDelay(retryAttempt);
-          logger.warn(`Retrying server startup in ${delay}ms (attempt ${retryAttempt})`);
-          scheduleStartupRetry(delay);
-          return;
-        }
-
-        const reason = describeStartupFailure(fallback);
-        await this.processManager.recordLaunchFailure(this.retryCount, reason);
-        failStartup(reason, new ServerStartupExitError(reason));
-      };
-
-      try {
-        attemptProcess = this.processManager.launchServer({
-          getWorkspaceCwd: () => this.getWorkspaceCwd(),
-          onStdout: (data) => {
-            if (!processOutputLogAvailable()) return;
-            const bounded = data.subarray(0, PROCESS_OUTPUT_LOG_MAX_ENTRY_CHARS * 4);
-            logProcessOutput(
-              'info',
-              bounded.toString().slice(0, PROCESS_OUTPUT_LOG_MAX_ENTRY_CHARS),
-              bounded.length < data.length
-            );
-          },
-          onStderr: (data) => {
-            crashOutput.write(data);
-            const shouldLog = processOutputLogAvailable();
-            const availableDiagnosticChars = Math.max(
-              0,
-              PROCESS_STDERR_DIAGNOSTIC_CHARS - processStderrDiagnosticChars
-            );
-            if (availableDiagnosticChars > 0 && !operationSettled) {
-              const diagnostic = data
-                .subarray(-Math.min(data.length, availableDiagnosticChars * 4))
-                .toString()
-                .slice(-availableDiagnosticChars);
-              processStderrDiagnosticChars += diagnostic.length;
-              const text = diagnostic.trim();
-              rememberStderr(text);
-              if (isPortInUseMessage(text)) {
-                this.processManager.setPortInUseDetected(true);
-              }
-            } else if (!operationSettled) {
-              const diagnostic = data
-                .subarray(-PROCESS_STDERR_FALLBACK_DIAGNOSTIC_CHARS)
-                .toString()
-                .slice(-PROCESS_STDERR_FALLBACK_DIAGNOSTIC_CHARS)
-                .trim();
-              rememberStderr(diagnostic);
-              if (isPortInUseMessage(diagnostic)) {
-                this.processManager.setPortInUseDetected(true);
-              }
-            }
-            if (shouldLog) {
-              const bounded = data.subarray(0, PROCESS_OUTPUT_LOG_MAX_ENTRY_CHARS * 4);
-              logProcessOutput(
-                'error',
-                bounded.toString().slice(0, PROCESS_OUTPUT_LOG_MAX_ENTRY_CHARS),
-                bounded.length < data.length
-              );
-            }
-          },
-          onExit: (proc, code, exitSignal) => {
-            const wasCurrentProcess = this.process === proc;
-            const ownershipTransferred =
-              this.processManager.hasTransferredManagedServerOwnership(proc);
-            attemptProcessExited = true;
-            const processCleanup = this.processManager.releaseExitedProcess(proc);
-            attemptCleanup ||= processCleanup;
-            logger.info(`Server process exited with code ${code}`);
-            if (!wasCurrentProcess || (attemptProcess && attemptProcess !== proc)) return;
-            crashOutput.markExit();
-            if (!ownershipTransferred) this.stopEventStream();
-            // A refused restart leaves this server running under a newer lifecycle generation.
-            // Its later exit is still the stop of an admitted server, not a cancelled start.
-            const admitted = operationSettled && this._status.state === 'running';
-            if (isInvalidAttempt() && (!admitted || this.lifecycle.phase === 'disposing')) {
-              rejectCancelledAttempt();
-              return;
-            }
-            if (this._status.state === 'running') {
-              if (ownershipTransferred) {
-                void processCleanup.catch((err: unknown) => {
-                  logger.warn(
-                    `Failed to clean up transferred OpenCode process state: ${err instanceof Error ? err.message : String(err)}`
-                  );
-                });
-                return;
-              }
-              const epoch = this.connectionEpoch;
-              const exit: ServerExit = {
-                code,
-                signal: exitSignal,
-                output: crashOutput,
-                drained: this.processManager.drainExitedStderr(proc),
-                retryCleanup: () => this.processManager.releaseExitedProcess(proc),
-              };
-              const recover = () => {
-                // A newer connection means that this was the server being replaced.
-                if (epoch !== this.connectionEpoch || this._status.state !== 'running') return;
-                this.handleRuntimeProcessExit(
-                  exit,
-                  this.startAttemptId,
-                  this.disposeGeneration,
-                  processCleanup
-                );
-              };
-              // A restart in progress replaces the server, unless its checks refuse to.
-              if (this.lifecycle.phase === 'restarting') this.exitDuringRestart = recover;
-              else recover();
-              return;
-            }
-
-            this.cancelPollHealth();
-            void processCleanup.then(
-              () =>
-                recoverOrFailStartup(
-                  `OpenCode server exited during startup${exitSignal ? ` (${exitSignal})` : code !== null ? ` (code ${code})` : ''}`
-                ),
-              (err: unknown) =>
-                failStartup(
-                  describeManagedProcessCleanupFailure(
-                    'OpenCode server exited during startup',
-                    err
-                  ),
-                  err instanceof Error ? err : new Error(String(err))
-                )
-            );
-          },
-          onError: (proc, err) => {
-            logger.error(`Server process error: ${err.message}`);
-            if ((attemptProcess && attemptProcess !== proc) || this.process !== proc) {
-              void this.processManager.terminateLaunchAttempt(proc).catch((cleanupErr: unknown) => {
-                logger.error(
-                  describeManagedProcessCleanupFailure('Stale OpenCode process error', cleanupErr)
-                );
-              });
-              return;
-            }
-            if (isInvalidAttempt()) {
-              rejectCancelledAttempt();
-              return;
-            }
-            if (attemptFinished || operationSettled) {
-              const processCleanup = this.processManager.terminateLaunchAttempt(proc);
-              if (this._status.state === 'running') {
-                this.stopEventStream();
-                this.handleRuntimeProcessExit(
-                  { code: null, signal: null, output: crashOutput },
-                  attemptId,
-                  disposeGeneration,
-                  processCleanup
-                );
-              } else {
-                void processCleanup.catch((cleanupErr: unknown) => {
-                  logger.error(
-                    describeManagedProcessCleanupFailure(
-                      'OpenCode process error after startup',
-                      cleanupErr
-                    )
-                  );
-                });
-              }
-              return;
-            }
-            if (err.message.includes('ENOENT')) {
-              const missing = this.buildMissingCliError();
-              failStartup(missing.message, undefined, missing.detail);
-              return;
-            }
-
-            failStartup(`OpenCode server failed to spawn: ${err.message}`, err);
-          },
-        });
-      } catch (err) {
-        const failure = err instanceof Error ? err : new Error(String(err));
-        failStartup(failure.message, failure);
-        return;
-      }
-
-      this.pollHealth(
-        attemptId,
-        disposeGeneration,
-        (url) => {
-          finishStartup(url);
-        },
-        (err) => {
-          failStartup(describeStartupFailure(err.message), err);
-        },
-        0,
-        signal,
-        async (probeSignal) => {
-          const ready =
-            attemptProcess &&
-            (await awaitBoundary(
-              this.measureStartup('credentials', () =>
-                this.processManager.prepareManagedServerHealth(attemptProcess!, probeSignal)
-              )
-            ));
-          if (!ready) return { healthy: false };
-          return awaitBoundary(
-            this.measureStartup('health', () => this.readHealthInfo(probeSignal))
-          );
-        },
-        async () => {
-          const confirmed = await awaitBoundary(
-            this.measureStartup('ownership', () =>
-              attemptProcess
-                ? this.processManager.confirmManagedServerConnection(attemptProcess, signal)
-                : Promise.resolve(false)
-            )
-          );
-          // A server that stopped right after it answered cannot be confirmed. That is a crash
-          // another attempt can outlast, not a process whose ownership is in doubt.
-          if (
-            !confirmed &&
-            attemptProcess &&
-            (await awaitBoundary(waitForProcessExit(attemptProcess, EXIT_CONFIRMATION_MS)))
-          )
-            throw new RetryableStartupError('OpenCode stopped right after it started');
-          return confirmed;
-        }
-      );
-    });
-  }
-
-  private cancelPollHealth() {
-    if (this.pollHealthTimer) {
-      clearTimeout(this.pollHealthTimer);
-      this.pollHealthTimer = null;
-    }
-  }
-
-  private handleRuntimeProcessExit(
-    exit: ServerExit,
-    startAttemptId: number,
-    disposeGeneration: number,
-    processCleanup: Promise<void>,
-    delayOffsetMs = 0
-  ) {
-    const ready = Promise.all([processCleanup, this.transport.waitForRequestsToSettle()]);
-    // Every path below observes cleanup, including the ones that do not launch again.
-    ready.catch(() => {});
-    this.transport.clearPendingAttentionRequests();
-    this.transport.abortRequests();
-    this.clearRetryResetTimer();
-    this.clearOutage();
-    this.attempt = null;
-    // The chat stays visible while a connection is re-established, as it does for a restart.
-    this.setStatus({ state: 'starting' });
-    const outage = this.createOutage(() =>
-      describeServerCrash(exit.code, exit.signal, exit.output?.lastError())
-    );
-    outage.disposeGeneration = disposeGeneration;
-    const stoppedAt = Date.now();
-    const observed = (exit.drained ?? Promise.resolve()).then(async () => {
-      if (!exit.output) return;
-      const reason = outage.describeCrash!();
-      logger.warn(reason);
-      // Only the window that launched OpenCode learns why it stopped.
-      await this.processManager.recordLaunchFailure(this.retryCount, reason, stoppedAt);
-    });
-    if (!this.lifecycle.isCurrentStartAttempt(startAttemptId, disposeGeneration)) return;
-    this.supervise(outage, {
-      ready,
-      retryCleanup: exit.retryCleanup,
-      delayOffsetMs,
-      exhausted:
-        exit.output && this.retryCount >= OpenCodeServer.MAX_RETRIES ? observed : undefined,
-    }).catch(() => {
-      // Supervision reports its own status. Callers that need the result join it.
-    });
-  }
-
-  /** A rejected connection is not a stopped process, so only follow a verified replacement. */
-  private healLostConnection() {
-    if (this._status.state !== 'error' || !this.managedConnection) return;
-    const outage = this.createOutage();
-    outage.failure = this._status;
-    outage.canRelaunch = false;
-    this.scheduleHealing(outage);
-  }
-
-  private createOutage(describeCrash?: () => string): Outage {
-    const outage: Outage = {
-      startedAt: Date.now(),
-      disposeGeneration: this.disposeGeneration,
-      attempts: 0,
-      waits: 0,
-      healthTimeouts: 0,
-      canRelaunch: true,
-      nextLaunchAt: 0,
-      evidenceAt: 0,
-    };
-    if (describeCrash) outage.describeCrash = describeCrash;
-    this.outage = outage;
-    return outage;
-  }
-
-  private supervise(outage: Outage, recovery?: RecoveryStart): Promise<string> {
-    const abort = new AbortController();
-    const supervision: Supervision = { abort, promise: Promise.resolve('') };
-    // The first attempt of an ordinary start begins synchronously, like any direct start.
-    supervision.promise = this.runSupervision(outage, supervision, recovery);
-    this.supervision = supervision;
-    const finish = () => {
-      if (this.supervision === supervision) this.supervision = null;
-    };
-    void supervision.promise.then(finish, finish);
-    return supervision.promise;
-  }
-
-  private async runSupervision(
-    outage: Outage,
-    supervision: Supervision,
-    recovery?: RecoveryStart
-  ): Promise<string> {
-    const { signal } = supervision.abort;
-    let waitBeforeAttempt = recovery !== undefined;
-    for (;;) {
-      if (waitBeforeAttempt) {
-        const decision = await this.prepareRecoveryAttempt(outage, supervision, recovery);
-        if (decision) return decision;
-      }
-      const { url, error, status } = await this.runStartAttempt(
-        () => this.startOperation(waitBeforeAttempt),
-        {}
-      );
-      if (url !== undefined) {
-        // Reattaching to a registered replacement does not pass through a launch,
-        // so restore the restart budget once the connection is stable.
-        this.scheduleRetryBudgetReset(this.startAttemptId, this.disposeGeneration);
-        return url;
-      }
-      if (signal.aborted) return this.settleSupersededSupervision(supervision);
-      if (!this.isCurrentOutage(outage)) throw error;
-      if (error instanceof ServerHealthTimeoutError) outage.healthTimeouts += 1;
-      if (
-        isTransientStartError(error) &&
-        outage.attempts < OpenCodeServer.MAX_RETRIES &&
-        Date.now() - outage.startedAt < OpenCodeServer.MAX_LOADING_MS
-      ) {
-        outage.attempts += 1;
-        logger.warn(`OpenCode start attempt failed and will be repeated: ${error.message}`);
-        waitBeforeAttempt = true;
-        continue;
-      }
-      throw await this.failOutage(outage, error, status);
-    }
-  }
-
-  /** Waits out the delay before an automatic attempt. Returns a result only when superseded. */
-  private async prepareRecoveryAttempt(
-    outage: Outage,
-    supervision: Supervision,
-    recovery?: RecoveryStart
-  ): Promise<string | undefined> {
-    const { signal } = supervision.abort;
-    const firstAttempt = outage.attempts === 0;
-    if (recovery && firstAttempt) {
-      try {
-        // Cleanup stays observed by its owner. Callers must not wait for it after a takeover.
-        await Promise.race([recovery.ready, waitForAbort(signal)]);
-      } catch (err) {
-        if (signal.aborted) return this.settleSupersededSupervision(supervision);
-        // Never launch beside a process whose cleanup is uncertain. Attaching stays allowed,
-        // and the cleanup is repeated before a launch.
-        outage.uncertainStop = {
-          reason: `Failed to clean up the stopped OpenCode server: ${err instanceof Error ? err.message : String(err)}`,
-          isStopped: async () => {
-            if (!recovery.retryCleanup) return false;
-            await recovery.retryCleanup();
-            return true;
-          },
-          checkedAt: Date.now(),
-        };
-      }
-      if (recovery.exhausted && !signal.aborted) {
-        // This explanation needs the final output, which can arrive just after the exit.
-        await recovery.exhausted;
-        if (signal.aborted) return this.settleSupersededSupervision(supervision);
-        throw await this.failOutage(outage, this.restartBudgetError(outage.describeCrash!()));
-      }
-    }
-    // Background relaunches keep counting past the budget, which must not lengthen this wait.
-    const restarts = Math.min(this.retryCount, OpenCodeServer.MAX_RETRIES);
-    const attempt = Math.max(restarts, outage.waits) + 1;
-    outage.waits += 1;
-    const delayMs =
-      this.getRestartDelay(attempt) + (firstAttempt ? (recovery?.delayOffsetMs ?? 0) : 0);
-    logger.info(`Reconnecting to OpenCode in ${delayMs}ms (attempt ${attempt})`);
-    await this.waitForRestartTimer(delayMs, signal);
-    // A terminal update must be able to replace the executable first.
-    while (
-      !signal.aborted &&
-      (this.pendingTerminalCliUpgrades > 0 || this.terminalCliUpgradePreparationOperation)
-    )
-      await this.waitForRestartTimer(1000, signal);
-    if (signal.aborted) return this.settleSupersededSupervision(supervision);
-    // A restart that was already in progress can end the outage during this wait.
-    if (this._status.state === 'running') return this._status.url;
-    if (!this.isCurrentOutage(outage)) throw new Error(OpenCodeServer.START_DISPOSED_MESSAGE);
-    return undefined;
-  }
-
-  private waitForRestartTimer(delayMs: number, signal: AbortSignal): Promise<void> {
-    if (signal.aborted) return Promise.resolve();
-    return new Promise((resolve) => {
-      const finish = () => {
-        clearTimeout(timer);
-        signal.removeEventListener('abort', finish);
-        resolve();
-      };
-      const timer = setTimeout(finish, delayMs);
-      signal.addEventListener('abort', finish, { once: true });
-    });
-  }
-
-  private settleSupersededSupervision(supervision: Supervision): Promise<string> {
-    return (
-      supervision.successor ?? Promise.reject(new Error(OpenCodeServer.START_DISPOSED_MESSAGE))
-    );
-  }
-
-  private isCurrentOutage(outage: Outage): boolean {
-    return (
-      this.outage === outage &&
-      this.disposeGeneration === outage.disposeGeneration &&
-      this.lifecycle.phase !== 'disposing'
-    );
-  }
-
-  /**
-   * Runs one start under its own policy. Lifecycle starts join an operation already in flight,
-   * so a new policy must wait for the old operation instead of replacing the rules under it.
-   */
-  private async runStartAttempt(
-    operation: () => Promise<string>,
-    options: StartAttempt
-  ): Promise<
-    | { url: string; error?: undefined; status?: undefined }
-    | { url?: undefined; error: Error; status: ServerErrorStatus | undefined }
-  > {
-    while (this.attemptOperation) await this.attemptOperation;
-    if (this._status.state === 'running' && !options.explicit) return { url: this._status.url };
-    const attempt: StartAttempt = { ...options };
-    this.attempt = attempt;
-    const run = (async () => {
-      try {
-        return { url: await operation() };
-      } catch (err) {
-        return {
-          error: err instanceof Error ? err : new Error(String(err)),
-          status: attempt.error,
-        };
-      } finally {
-        if (this.attempt === attempt) this.attempt = null;
-      }
-    })();
-    this.attemptOperation = run;
-    try {
-      return await run;
-    } finally {
-      if (this.attemptOperation === run) this.attemptOperation = null;
-    }
-  }
-
-  private get hasReportedError(): boolean {
-    return this.attempt ? this.attempt.error !== undefined : this._status.state === 'error';
-  }
-
-  private get startupHealthBudgetMs(): number {
-    // A disk or scanner that needed longer once will need longer again.
-    return STARTUP_HEALTH_TIMEOUT_MS * 2 ** Math.min(2, this.outage?.healthTimeouts ?? 0);
-  }
-
-  private get autoStartDisabledMessage(): string {
-    return `No server at ${this.url}. Start one with "opencode serve --port ${this.processManager.port}" or enable varro.server.autoStart.`;
-  }
-
-  /** Why the current start may only attach. Settings are read live, immediately before use. */
-  private launchRefusal(): Error | null {
-    if (this.attempt?.attachOnly) return new LaunchNotAllowedError();
-    // The updater needs the executable, also when it opened after this start began.
-    if (this.pendingTerminalCliUpgrades > 0 || this.terminalCliUpgradePreparationOperation)
-      return new RetryableStartupError('OpenCode is being updated in a terminal');
-    if (this.outage?.uncertainStop)
-      return new LaunchNotAllowedError(
-        `${this.outage.uncertainStop.reason}. Varro did not start another OpenCode beside it.`
-      );
-    if (!this.processManager.isAutoStartEnabled) return new Error(this.autoStartDisabledMessage);
-    const describe = this.outage?.describeCrash;
-    if (describe && !this.processManager.isAutoRestartEnabled)
-      return new OpenCodeDownError(`${describe()} Automatic restart is turned off.`);
-    return null;
-  }
-
-  /** Finds out whether a process that could not be verified before is gone by now. */
-  private async resolveUncertainStop(): Promise<void> {
-    const { outage } = this;
-    const uncertain = outage?.uncertainStop;
-    if (!outage || !uncertain) return;
-    uncertain.checkedAt = Date.now();
-    try {
-      if ((await uncertain.isStopped()) && outage.uncertainStop === uncertain)
-        outage.uncertainStop = undefined;
-    } catch (err) {
-      logger.warn(
-        `The previous OpenCode process is still unverified: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-  }
-
-  /**
-   * Counts an automatic restart when this window commits to it. Following another window is
-   * free, and windows share the count, so several of them do not each run a full set.
-   */
-  private async admitLaunch(isAutomaticRestart: boolean): Promise<void> {
-    if (this.attempt?.explicit) {
-      await this.processManager.clearLaunchFailure();
-      return;
-    }
-    const shared = await this.readSharedFailure();
-    if (!isAutomaticRestart) {
-      const recent = shared && Date.now() - shared.at < OpenCodeServer.RELAUNCH_DELAYS_MS[0]!;
-      if (recent && shared.count >= OpenCodeServer.MAX_RETRIES)
-        throw this.restartBudgetError(shared.reason);
-      return;
-    }
-    this.retryCount = Math.max(this.retryCount, shared?.count ?? 0);
-    if (this.attempt?.quiet) {
-      // Another window can have tried while this one waited for the claim.
-      if (shared && Date.now() - shared.at < OpenCodeServer.RELAUNCH_DELAYS_MS[0]!)
-        throw new LaunchNotAllowedError();
-      // A server that answers and stops again ends the outage, but not the growing intervals.
-      this.retryCount += 1;
-      return;
-    }
-    if (this.retryCount >= OpenCodeServer.MAX_RETRIES)
-      throw this.restartBudgetError(
-        shared?.reason ?? this.outage?.describeCrash?.() ?? 'OpenCode keeps stopping.'
-      );
-    this.retryCount += 1;
-  }
-
-  private async readSharedFailure(): Promise<LaunchFailureRecord | null> {
-    const record = await this.processManager.readLaunchFailure();
-    return record && record.at > this.ignoreFailuresBefore ? record : null;
-  }
-
-  private restartBudgetError(reason: string): OpenCodeDownError {
-    return new OpenCodeDownError(
-      `${/[.!?]$/.test(reason) ? reason : `${reason}.`} Varro restarted it ${OpenCodeServer.MAX_RETRIES} times.`
-    );
-  }
-
-  /** Shows the final explanation and keeps healing behind it. Returns the error for callers. */
-  private async failOutage(
-    outage: Outage,
-    error: Error,
-    status?: ServerErrorStatus
-  ): Promise<Error> {
-    const failure = await this.describeOutageFailure(outage, error, status);
-    if (!this.isCurrentOutage(outage)) return error;
-    outage.failure = failure;
-    outage.attempts = 0;
-    outage.nextLaunchAt = Date.now() + this.getRelaunchDelay(outage);
-    this.setStatus(failure);
-    this.scheduleHealing(outage);
-    return failure.detail && isOpenCodeFailure(failure.detail)
-      ? new OpenCodeDownError(failure.message, { cause: error })
-      : error;
-  }
-
-  private async describeOutageFailure(
-    outage: Outage,
-    error: Error,
-    status?: ServerErrorStatus
-  ): Promise<ServerErrorStatus> {
-    const openCodeFailed =
-      error instanceof OpenCodeDownError ||
-      error instanceof ServerStartupExitError ||
-      error instanceof ServerHealthTimeoutError ||
-      error instanceof ServerUnresponsiveError;
-    if (
-      !outage.uncertainStop &&
-      !openCodeFailed &&
-      !isTransientStartError(error) &&
-      !(error instanceof ServerPortInUseError)
-    )
-      outage.canRelaunch = false;
-    if (status?.detail) return status;
-    if (!openCodeFailed) {
-      return { state: 'error', message: status?.message ?? error.message };
-    }
-    let message = outage.describeCrash ? error.message : (status?.message ?? error.message);
-    const crash = outage.describeCrash?.();
-    const shared = crash ? await this.readSharedFailure() : null;
-    // Other windows only saw the server disappear. Use the reason its launcher recorded.
-    if (crash && shared && message.startsWith(crash) && shared.reason !== crash)
-      message = `${shared.reason} ${message.slice(crash.length).trim()}`.trim();
-    return {
-      state: 'error',
-      message,
-      detail: {
-        kind:
-          error instanceof ServerUnresponsiveError
-            ? 'server-unresponsive'
-            : message.includes('stopped unexpectedly')
-              ? 'server-crashed'
-              : 'server-not-starting',
-        retrying:
-          outage.canRelaunch &&
-          this.processManager.isAutoStartEnabled &&
-          this.processManager.isAutoRestartEnabled,
-      },
-    };
-  }
-
-  /** Relaunches past the restart budget are shared, so every window waits equally long. */
-  private getRelaunchDelay(outage: Outage, sharedCount = 0): number {
-    const relaunches = Math.max(this.retryCount, sharedCount) - OpenCodeServer.MAX_RETRIES;
-    const delays = OpenCodeServer.RELAUNCH_DELAYS_MS;
-    return delays[Math.min(Math.max(outage.attempts, relaunches), delays.length - 1)]!;
-  }
-
-  private scheduleHealing(outage: Outage) {
-    this.clearHealTimer();
-    this.healTimer = setTimeout(() => {
-      this.healTimer = null;
-      void this.heal(outage).catch((err: unknown) => {
-        logger.warn(
-          `OpenCode recovery check failed: ${err instanceof Error ? err.message : String(err)}`
-        );
-        if (this.isCurrentOutage(outage)) this.scheduleHealing(outage);
-      });
-    }, OpenCodeServer.HEAL_CHECK_INTERVAL_MS);
-    this.healTimer.unref?.();
-  }
-
-  /**
-   * Attaches to a server that another window, or a late start, made available. OpenCode itself
-   * is also relaunched at growing intervals, because a full disk or an interrupted update can
-   * be repaired while Varro is open.
-   */
-  private async heal(outage: Outage): Promise<void> {
-    const isIdle = () =>
-      this.isCurrentOutage(outage) && outage.failure !== undefined && !this.supervision;
-    if (!isIdle()) return;
-    const evidence = (await this.processManager.readReplacementEvidence()) ?? undefined;
-    const shared = await this.readSharedFailure();
-    if (!isIdle()) return;
-    const now = Date.now();
-    if (
-      outage.uncertainStop &&
-      now - outage.uncertainStop.checkedAt >= OpenCodeServer.UNCHANGED_EVIDENCE_RETRY_MS
-    ) {
-      await this.resolveUncertainStop();
-      if (!isIdle()) return;
-      if (!outage.uncertainStop) outage.nextLaunchAt = now;
-    }
-    const attach =
-      evidence !== undefined &&
-      (evidence !== outage.evidence ||
-        now - outage.evidenceAt >= OpenCodeServer.UNCHANGED_EVIDENCE_RETRY_MS);
-    const relaunchDelay = this.getRelaunchDelay(outage, shared?.count);
-    const relaunch =
-      outage.canRelaunch &&
-      !outage.uncertainStop &&
-      this.processManager.isAutoRestartEnabled &&
-      this.processManager.isAutoStartEnabled &&
-      this.pendingTerminalCliUpgrades === 0 &&
-      now >= outage.nextLaunchAt &&
-      // Another window tried recently. Its failure says as much as one of our own.
-      (!shared || now - shared.at >= relaunchDelay);
-    if (!attach && !relaunch) return this.scheduleHealing(outage);
-    if (attach) {
-      outage.evidence = evidence;
-      outage.evidenceAt = now;
-    }
-    const { url, error, status } = await this.runStartAttempt(() => this.startOperation(true), {
-      quiet: true,
-      attachOnly: !relaunch,
-    });
-    if (url !== undefined) {
-      logger.info('OpenCode is available again');
-      this.scheduleRetryBudgetReset(this.startAttemptId, this.disposeGeneration);
-      return;
-    }
-    if (!isIdle()) return;
-    if (relaunch) {
-      outage.attempts += 1;
-      outage.nextLaunchAt = Date.now() + this.getRelaunchDelay(outage);
-      logger.warn(`OpenCode is still unavailable: ${error.message}`);
-      if (
-        error instanceof ServerStartupExitError ||
-        error instanceof ServerPortInUseError ||
-        status?.detail
-      ) {
-        const failure = await this.describeOutageFailure(outage, error, status);
-        if (!isIdle()) return;
-        outage.failure = failure;
-        this.setStatus(failure);
-      }
-    }
-    this.scheduleHealing(outage);
-  }
-
-  private clearHealTimer() {
-    if (!this.healTimer) return;
-    clearTimeout(this.healTimer);
-    this.healTimer = null;
-  }
-
-  private clearOutage() {
-    this.outage = null;
-    this.clearHealTimer();
-  }
-
-  private pollHealth(
-    startAttemptId: number,
-    disposeGeneration: number,
-    resolve: (url: string) => void,
-    reject: (err: Error) => void,
-    attempt = 0,
-    signal?: AbortSignal,
-    readHealth: (signal?: AbortSignal) => Promise<{ healthy: boolean; version?: string }> = (
-      probeSignal
-    ) => this.readHealthInfo(probeSignal),
-    confirmOwnership: () => Promise<boolean> = () =>
-      this.processManager.confirmManagedServerConnection(undefined, signal),
-    deadline = performance.now() + this.startupHealthBudgetMs
-  ) {
-    const rejectIfCancelled = () => {
-      if (
-        !signal?.aborted &&
-        this.lifecycle.isCurrentStartAttempt(startAttemptId, disposeGeneration)
-      ) {
-        return false;
-      }
-      reject(this.getCancellationError(signal));
-      return true;
-    };
-    if (rejectIfCancelled()) return;
-    if (performance.now() >= deadline) {
-      this.cancelPollHealth();
-      this.setStatus({ state: 'error', message: 'Server failed to start within timeout' });
-      reject(
-        new ServerHealthTimeoutError(
-          `OpenCode did not answer within ${this.startupHealthBudgetMs / 1000} seconds of starting`
-        )
-      );
-      return;
-    }
-
-    const pollOnce = async () => {
-      this.pollHealthTimer = null;
-      if (rejectIfCancelled()) return;
-      if (performance.now() >= deadline) {
-        reject(
-          new ServerHealthTimeoutError(
-            `OpenCode did not answer within ${this.startupHealthBudgetMs / 1000} seconds of starting`
-          )
-        );
-        return;
-      }
-      let health: { healthy: boolean; version?: string };
-      try {
-        health = await withStartupDeadline(
-          (probeSignal) => readHealth(probeSignal),
-          Math.max(1, deadline - performance.now()),
-          'Server health check',
-          signal
-        );
-      } catch (err) {
-        reject(
-          err instanceof StartupDeadlineError
-            ? new ServerHealthTimeoutError(
-                `OpenCode did not answer within ${this.startupHealthBudgetMs / 1000} seconds of starting`
-              )
-            : err instanceof Error
-              ? err
-              : new Error(String(err))
-        );
-        return;
-      }
-      if (rejectIfCancelled()) return;
-      if (health.healthy && !isSupportedOpenCodeVersion(health.version)) {
-        this.cancelPollHealth();
-        const { message, detail } = createUpdateRequiredError({
-          observed: health.version
-            ? `the running server is ${health.version}`
-            : 'the running server version could not be determined',
-          reason: 'The server that started is not compatible.',
-          installMethod: this.processManager.getInstallInfo().installMethod,
-        });
-        this.setStatus({ state: 'error', message, detail });
-        reject(new Error(message));
-      } else if (health.healthy) {
-        this.cancelPollHealth();
-        let ownershipConfirmed: boolean;
-        try {
-          ownershipConfirmed = await confirmOwnership();
-        } catch (err) {
-          reject(err instanceof Error ? err : new Error(String(err)));
-          return;
-        }
-        if (rejectIfCancelled()) return;
-        if (!ownershipConfirmed) {
-          reject(new Error(OpenCodeServer.OWNERSHIP_CONFIRMATION_FAILED_MESSAGE));
-          return;
-        }
-        await this.admitManagedServer(signal);
-        if (rejectIfCancelled()) return;
-        this.processManager.resetPortRetryState();
-        this.beginRunningEventStream();
-        resolve(this.url);
-      } else if (/authentication|^Unsupported OpenCode/i.test(this.transport.healthError ?? '')) {
-        reject(new Error(this.transport.healthError));
-      } else {
-        this.pollHealth(
-          startAttemptId,
-          disposeGeneration,
-          resolve,
-          reject,
-          attempt + 1,
-          signal,
-          readHealth,
-          confirmOwnership,
-          deadline
-        );
-      }
-    };
-    this.pollHealthTimer = setTimeout(
-      () => {
-        // An unexpected throw must fail startup instead of leaving it pending.
-        void pollOnce().catch((err: unknown) => {
-          reject(err instanceof Error ? err : new Error(String(err)));
-        });
-      },
-      Math.min(200, Math.max(0, deadline - performance.now()))
-    );
   }
 
   private unusableRegistrationError(health: { healthy: boolean }, message: string): Error {
@@ -2594,7 +1134,7 @@ export class OpenCodeServer extends EventEmitter {
     if (restartPromise) {
       await restartPromise;
       // The replacement can stop while the restart finishes. Wait for its recovery too.
-      if (this._status.state !== 'running') await this.supervision?.promise;
+      if (this._status.state !== 'running') await this.recovery.pending;
     }
     if (
       this.isTerminalCliUpgradeActive() ||
@@ -2839,36 +1379,12 @@ export class OpenCodeServer extends EventEmitter {
         state: 'error',
         message: error instanceof Error ? error.message : String(error),
       });
-      this.healLostConnection();
+      this.recovery.healLostConnection(this.managedConnection);
     });
   }
 
   private stopEventStream() {
     this.transport.stopEventStream();
-  }
-
-  private clearRestartTimer() {
-    if (!this.restartTimer) return;
-    clearTimeout(this.restartTimer);
-    this.restartTimer = null;
-  }
-
-  private clearRetryResetTimer() {
-    if (!this.retryResetTimer) return;
-    clearTimeout(this.retryResetTimer);
-    this.retryResetTimer = null;
-  }
-
-  private scheduleRetryBudgetReset(startAttemptId: number, disposeGeneration: number) {
-    this.clearRetryResetTimer();
-    const connectedAt = Date.now();
-    this.retryResetTimer = setTimeout(() => {
-      this.retryResetTimer = null;
-      if (this._status.state !== 'running') return;
-      if (!this.lifecycle.isCurrentStartAttempt(startAttemptId, disposeGeneration)) return;
-      this.retryCount = 0;
-      this.ignoreFailuresBefore = connectedAt;
-    }, OpenCodeServer.CRASH_STABILITY_WINDOW_MS);
   }
 
   private startMaintenanceLoop() {
@@ -3140,7 +1656,7 @@ export class OpenCodeServer extends EventEmitter {
       });
     }
 
-    const refusal = this.launchRefusal();
+    const refusal = this.recovery.launchRefusal();
     if (refusal) throw refusal;
     logger.info(
       `Updating OpenCode CLI ${installedVersion} to meet Varro's minimum ${minimumVersion(installedVersion)}`
@@ -3208,7 +1724,7 @@ export class OpenCodeServer extends EventEmitter {
       installMethod,
       ...options,
     });
-    this.cancelPollHealth();
+    this.launch.cancelPollHealth();
     this.stopEventStream();
     this.setStatus({ state: 'error', message, detail });
     throw new Error(message);
@@ -3282,9 +1798,9 @@ export class OpenCodeServer extends EventEmitter {
     const releaseOwnership =
       ownership === null ? null : typeof ownership === 'function' ? ownership : await ownership;
     try {
-      this.clearRestartTimer();
-      this.clearRetryResetTimer();
-      this.cancelPollHealth();
+      this.launch.clearRestartTimer();
+      this.recovery.clearRetryResetTimer();
+      this.launch.cancelPollHealth();
       this.stopEventStream();
       this.transport.abortRequests();
       await this.processManager.stopManagedProcessForRestart();
@@ -3295,9 +1811,9 @@ export class OpenCodeServer extends EventEmitter {
 
   private async stopServerForRestart(ownershipAcquired = false) {
     if (ownershipAcquired) {
-      this.clearRestartTimer();
-      this.clearRetryResetTimer();
-      this.cancelPollHealth();
+      this.launch.clearRestartTimer();
+      this.recovery.clearRetryResetTimer();
+      this.launch.cancelPollHealth();
       this.stopEventStream();
       this.transport.abortRequests();
       await this.processManager.stopServerForRestart();
@@ -3306,9 +1822,9 @@ export class OpenCodeServer extends EventEmitter {
     const ownership = this.processManager.acquireManagedServerRestartOwnership();
     const releaseOwnership = typeof ownership === 'function' ? ownership : await ownership;
     try {
-      this.clearRestartTimer();
-      this.clearRetryResetTimer();
-      this.cancelPollHealth();
+      this.launch.clearRestartTimer();
+      this.recovery.clearRetryResetTimer();
+      this.launch.cancelPollHealth();
       this.stopEventStream();
       this.transport.abortRequests();
       await this.processManager.stopServerForRestart();
@@ -3779,112 +2295,9 @@ export class OpenCodeServer extends EventEmitter {
         new Error('OpenCode is being updated in a terminal; close it before restarting the server')
       );
     }
-    if (this.explicitRestartOperation) return this.explicitRestartOperation;
-    const existingRestart = this.lifecycle.getRestartPromise<string>();
-    if (existingRestart) return this.supervision?.promise ?? existingRestart;
-    // Restart is how the user says "I just installed it, look again", so the
-    // memoized lookup must not survive: its key only covers the environment,
-    // which does not change when a CLI appears in a directory already on PATH.
-    this.processManager.clearResolvedCommandCache();
 
-    // The user's decision replaces automatic recovery, including its opt-out and budget.
-    // Callers already waiting for that recovery receive the result of this restart.
-    const superseded = this.supervision;
-    const interrupted = this.outage;
-    this.supervision = null;
-    this.clearOutage();
-    const supervision: Supervision = { abort: new AbortController(), promise: Promise.resolve('') };
-    supervision.promise = this.runSupervisedRestart(options, supervision, interrupted);
-    this.supervision = supervision;
-    if (superseded) {
-      superseded.successor = supervision.promise;
-      superseded.abort.abort();
-    }
-    this.explicitRestartOperation = supervision.promise;
-    const finish = () => {
-      if (this.supervision === supervision) this.supervision = null;
-      if (this.explicitRestartOperation === supervision.promise)
-        this.explicitRestartOperation = null;
-    };
-    void supervision.promise.then(finish, finish);
-    return supervision.promise;
+    return this.recovery.restart(options);
   }
-
-  private async runSupervisedRestart(
-    options: { force?: boolean },
-    supervision: Supervision,
-    interrupted: Outage | null
-  ): Promise<string> {
-    const epoch = this.connectionEpoch;
-    // A start in flight belongs to the recovery that this restart replaces.
-    this.lifecycle.cancelStart(OpenCodeServer.START_DISPOSED_MESSAGE);
-    const { url, error, status } = await this.runStartAttempt(() => this.performRestart(options), {
-      explicit: true,
-    });
-    if (url !== undefined) {
-      // The replacement can stop while the restart finishes. Callers then need its recovery.
-      const recovery = this.supervision;
-      return recovery && recovery !== supervision ? recovery.promise : url;
-    }
-    const { signal } = supervision.abort;
-    if (signal.aborted) return this.settleSupersededSupervision(supervision);
-    if (this.supervision && this.supervision !== supervision) {
-      // The server stopped while this restart was refused, and its recovery already runs.
-      if (isTransientStartError(error)) return this.supervision.promise;
-      throw error;
-    }
-    if (this._status.state === 'running') {
-      if (error instanceof RestartInProgressError)
-        return this.followConcurrentRestart(error, epoch, signal);
-      // The idle check can notice a stopped server before the event stream does.
-      if (isTransientStartError(error))
-        return this.followConcurrentRestart(error, epoch, signal, supervision);
-      throw error;
-    }
-    if (this.lifecycle.phase === 'disposing') throw error;
-    const outage = this.createOutage();
-    // A refused restart leaves an earlier stop unresolved, so its opt-out still applies.
-    if (error instanceof RestartInProgressError && interrupted?.describeCrash)
-      outage.describeCrash = interrupted.describeCrash;
-    if (!isTransientStartError(error)) throw await this.failOutage(outage, error, status);
-    logger.warn(`OpenCode restart failed and will be repeated: ${error.message}`);
-    outage.attempts = 1;
-    return this.runSupervision(outage, supervision, {
-      ready: Promise.resolve(),
-      delayOffsetMs: 0,
-    });
-  }
-
-  /**
-   * Another window is already doing what the user asked for, so report its result.
-   * With `unconfirmed`, that is only suspected, and the stop must show within a short time.
-   */
-  private async followConcurrentRestart(
-    error: Error,
-    epoch: number,
-    signal: AbortSignal,
-    unconfirmed?: Supervision
-  ): Promise<string> {
-    const startedAt = Date.now();
-    const deadline = startedAt + OpenCodeServer.MAX_LOADING_MS;
-    while (!signal.aborted && Date.now() < deadline) {
-      if (unconfirmed) {
-        if (this.supervision && this.supervision !== unconfirmed) return this.supervision.promise;
-        if (
-          this._status.state === 'running' &&
-          this.connectionEpoch === epoch &&
-          Date.now() - startedAt >= OpenCodeServer.STOP_NOTICE_MS
-        )
-          break;
-      }
-      await this.waitForRestartTimer(250, signal);
-      if (this._status.state === 'running' && this.connectionEpoch !== epoch)
-        return this._status.url;
-      if (this._status.state === 'error') break;
-    }
-    throw error;
-  }
-
   private performRestart(options: { force?: boolean }): Promise<string> {
     if (this.isAttachOnly) return this.startOperation(false);
     if (this._status.state === 'error' && !this.managedProcess && !this.process) {
@@ -3973,9 +2386,9 @@ export class OpenCodeServer extends EventEmitter {
         (checked.pid !== owned.pid || checked.birthIdentity !== owned.birthIdentity);
       try {
         this.setStatus({ state: 'starting' });
-        this.clearRestartTimer();
-        this.clearRetryResetTimer();
-        this.cancelPollHealth();
+        this.launch.clearRestartTimer();
+        this.recovery.clearRetryResetTimer();
+        this.launch.cancelPollHealth();
         this.stopEventStream();
         this.transport.clearPendingAttentionRequests();
         this.transport.abortRequests();
@@ -4002,43 +2415,16 @@ export class OpenCodeServer extends EventEmitter {
         await releaseOwnership();
       }
     }, OpenCodeServer.START_DISPOSED_MESSAGE);
+
     void operation.then(
-      () => {
-        // The replacement can stop while the restart is still releasing its ownership.
-        const recoverExit = this.exitDuringRestart;
-        this.exitDuringRestart = null;
-        recoverExit?.();
-      },
-      (err: unknown) => this.recoverFailedRestart(err)
+      () => this.recovery.restartFinished(),
+      (err: unknown) => this.recovery.recoverFailedRestart(err)
     );
     // Reserve the lifecycle first so no new public request can start, then
     // cancel and drain requests that crossed the reservation boundary before
     // taking the idle snapshot above.
     this.transport.abortRequests();
     return operation;
-  }
-
-  /** Maintenance restarts also stop the server, so their failure is an outage like any other. */
-  private recoverFailedRestart(err: unknown) {
-    const recoverExit = this.exitDuringRestart;
-    this.exitDuringRestart = null;
-    if (this.lifecycle.phase === 'disposing') return;
-    if (this._status.state === 'running') {
-      recoverExit?.();
-      return;
-    }
-    // An explicit restart supervises its own failure.
-    if (this.supervision || this.outage) return;
-    const error = err instanceof Error ? err : new Error(String(err));
-    const outage = this.createOutage();
-    if (isTransientStartError(error)) {
-      this.setStatus({ state: 'starting' });
-      this.supervise(outage, { ready: Promise.resolve(), delayOffsetMs: 0 }).catch(() => {
-        // Supervision reports its own status.
-      });
-      return;
-    }
-    void this.failOutage(outage, error, this._status.state === 'error' ? this._status : undefined);
   }
 
   private async disposeResources(options: { stopProcess: boolean }) {
@@ -4049,13 +2435,10 @@ export class OpenCodeServer extends EventEmitter {
     this.terminalCliUpgradeWorkspaceIdentity = null;
     this.terminalCliUpgradeTargetVersion = null;
     this.lifecycle.beginDispose(OpenCodeServer.START_DISPOSED_MESSAGE);
-    this.clearRestartTimer();
-    this.clearRetryResetTimer();
-    this.attempt = null;
-    this.clearOutage();
-    this.supervision?.abort.abort();
+    this.launch.clearRestartTimer();
+    this.recovery.cancel();
     this.stopMaintenanceLoop();
-    this.cancelPollHealth();
+    this.launch.cancelPollHealth();
     this.stopEventStream();
     this.transport.clearPendingAttentionRequests();
     this.transport.abortRequests();
@@ -4094,13 +2477,5 @@ export class OpenCodeServer extends EventEmitter {
     return signal?.reason instanceof Error
       ? signal.reason
       : new Error(OpenCodeServer.START_DISPOSED_MESSAGE);
-  }
-
-  private getRestartDelay(attempt: number) {
-    return Math.min(1000 * 2 ** Math.max(0, attempt - 1), OpenCodeServer.MAX_RESTART_DELAY_MS);
-  }
-
-  private tryAdvancePort(): boolean {
-    return this.processManager.tryAdvancePort();
   }
 }

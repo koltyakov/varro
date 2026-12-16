@@ -5,7 +5,7 @@ import type {
   ProviderLimitStatus,
   ProviderLimitWindow,
 } from '../../../shared/protocol';
-import { parseRateLimitResetAt } from '../../util/provider-limit';
+import { parseRateLimitResetAt } from '../provider-metadata';
 import type { ProviderLimitAdapter, ProviderLimitAdapterContext } from '../types';
 import {
   asRecord,

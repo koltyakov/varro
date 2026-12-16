@@ -6,7 +6,7 @@ const { readFileMock } = vi.hoisted(() => ({
 }));
 
 import { createCodexAdapter } from './codex';
-import type { ProviderMetadata } from '../../util/provider-limit';
+import type { ProviderMetadata } from '../types';
 
 vi.mock('fs/promises', () => ({
   readFile: readFileMock,

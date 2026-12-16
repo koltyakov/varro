@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { SessionInfo } from '@opencode/client';
 import { OpenCodeTransport } from './open-code-transport';
-import { OpenCodeV2SessionState } from './opencode-v2-session-state';
+import { OpenCodeV2SessionState } from './opencode/v2/session-state';
 
 vi.mock('./logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 

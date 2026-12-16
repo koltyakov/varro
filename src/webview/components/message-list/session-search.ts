@@ -1,6 +1,6 @@
 import type { MessageEntry } from '../../types';
 import { isWorkspaceDirectoryText } from '../../lib/part-utils';
-import { hasUserMessageContent, parseUserMessageContent } from '../message/UserMessageContent';
+import { hasUserMessageContent, parseUserMessageContent } from '../../lib/user-message-content';
 
 export type SessionSearchDocument = {
   id: string;

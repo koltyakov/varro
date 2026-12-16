@@ -1001,7 +1001,7 @@ describe('SidebarProvider local config routing', () => {
     'updates the pinned limit display when %s changes',
     async (setting) => {
       await createSidebarProviderInstance();
-      const { ProviderLimitStatusBar } = await import('./provider-limit-status-bar');
+      const { ProviderLimitStatusBar } = await import('./provider-limits/status-bar');
       const changed = vi.spyOn(ProviderLimitStatusBar.prototype, 'configurationChanged');
       const listener = vscodeMock.workspace.onDidChangeConfiguration.mock.calls.at(-1)?.[0];
       expect(listener).toBeTypeOf('function');

@@ -50,7 +50,7 @@ import {
   warningCircleIcon,
 } from '../../lib/ui-icons';
 import { toCssUrl } from '../UiIcon';
-import * as locationActions from '../../lib/session-location-actions';
+import * as locationActions from './session-location-actions';
 import { resetSessionGoalStoreForTests } from '../../lib/stores/session-goal-store';
 
 type TestRuntimeValue =

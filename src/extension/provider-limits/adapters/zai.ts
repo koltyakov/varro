@@ -6,12 +6,13 @@ import type {
   ProviderLimitWindow,
 } from '../../../shared/protocol';
 import { isBoolean } from '../../../shared/type-utils';
+import { parseRateLimitResetAt } from '../provider-metadata';
 import {
-  parseRateLimitResetAt,
   type ProviderAuthRecord,
   type ProviderMetadata,
-} from '../../util/provider-limit';
-import type { ProviderLimitAdapter, ProviderLimitAdapterContext } from '../types';
+  type ProviderLimitAdapter,
+  type ProviderLimitAdapterContext,
+} from '../types';
 import {
   asRecord,
   getString,

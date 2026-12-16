@@ -2,7 +2,7 @@
 import { createServer } from 'http';
 import type { RequestListener } from 'http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ProviderMetadata } from '../../util/provider-limit';
+import type { ProviderMetadata } from '../types';
 import { createAntigravityAdapter } from './antigravity';
 
 const adapter = createAntigravityAdapter();

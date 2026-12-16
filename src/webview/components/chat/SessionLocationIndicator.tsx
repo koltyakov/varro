@@ -13,7 +13,7 @@ import {
   copySessionFolderPath,
   mergeSessionWorktree,
   moveSessionWorktreeResults,
-} from '../../lib/session-location-actions';
+} from './session-location-actions';
 
 export function SessionLocationIndicator(props: {
   sessionId: string;

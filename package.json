@@ -92,6 +92,7 @@
     "test:e2e:diagnostics": "VARRO_E2E_MODE=diagnostics node scripts/run-e2e.mjs",
     "test:vscode-sandbox": "npm run build && node scripts/vscode-sandbox/run.mjs",
     "test:coverage": "vitest run --coverage",
+    "check:architecture": "node scripts/check-architecture.mjs",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.scripts.json",
     "typecheck:suggestions": "node scripts/check-ts-suggestions.mjs",
     "package:vsix": "node scripts/package-vsix.mjs",

@@ -20,8 +20,8 @@ import { buildSessionSendBody, getQueuedAttachmentSnapshot } from '../hooks/sess
 import {
   getUserMessageEditContext,
   getUserMessageEditText,
-  parseUserMessageContent,
 } from '../components/message/UserMessageContent';
+import { parseUserMessageContent } from '../lib/user-message-content';
 import { stripContextForHistory } from '../lib/context-history';
 import type { TextPart } from '../types';
 import { BrowserPersistence } from '../lib/browser-persistence';

@@ -46,7 +46,7 @@ import {
   RunningSessionsBadge,
   PendingSessionsBadge,
 } from './HeaderBadges';
-import type { SessionListFilter } from './SessionListView';
+import type { SessionListFilter } from '../../lib/session-history';
 import { SessionActionsMenu, createSessionActionsState } from './SessionActionsMenu';
 import { SharedSessionIcon } from './SharedSessionIcon';
 import { Tooltip } from '../Tooltip';

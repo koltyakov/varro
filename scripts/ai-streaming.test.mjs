@@ -897,7 +897,7 @@ test('default long-gap cap lets replay show the Thinking row', async () => {
   // A recorded wait longer than the transcript's Thinking reappearance delay must replay long
   // enough for the row to paint, or playback hides a state that live sessions show.
   const source = await readFile(
-    new URL('../src/webview/components/MessageList.tsx', import.meta.url),
+    new URL('../src/webview/components/message-list/loading-row.ts', import.meta.url),
     'utf8'
   );
   const reappearDelay = Number(source.match(/const LOADING_ROW_REAPPEAR_DELAY_MS = (\d+);/)?.[1]);

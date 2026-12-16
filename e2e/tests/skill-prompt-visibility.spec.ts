@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { projectV2Message } from '../../src/extension/opencode-v2-projection';
+import { projectV2Message } from '../../src/extension/opencode/v2/projection';
 import { formatSkillAttachment } from '../../src/shared/skill-reference';
 import type { MessageEntry, Session } from '../../src/webview/types';
 import { fixture } from '../../src/webview/test-fixtures';

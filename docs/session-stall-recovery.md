@@ -72,7 +72,7 @@ prompts stay parked. Failed resumes leave the prompt available for retry.
 ## Regression verification
 
 Unit coverage lives in `open-code-process.test.ts`, `server.test.ts`,
-`opencode-v2.test.ts`, `rest-proxy.test.ts`, `ChatInput.test.ts`,
+`opencode/v2/adapter.test.ts`, `rest-proxy/handlers/prompts.test.ts`, `ChatInput.test.ts`,
 `session-controls.test.ts`, and `session-event-handlers.test.ts`.
 `opencode-v2.integration.test.ts` uses a separate database and local providers:
 one accepts a WebSocket then sends no frames, exercising a 200 ms test policy

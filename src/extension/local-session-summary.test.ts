@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readLocalSessionSummary } from './local-session-summary';
 import { sessionSummary } from './session-summary';
-import { OpenCodeV2SessionState } from './opencode-v2-session-state';
+import { OpenCodeV2SessionState } from './opencode/v2/session-state';
 import { logger } from './logger';
 
 // oxlint-disable-next-line anti-slop/no-module-mocking -- SQLite worker diagnostics must not create a real VS Code output channel in unit tests.

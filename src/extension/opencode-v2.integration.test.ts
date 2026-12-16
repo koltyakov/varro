@@ -29,7 +29,7 @@ import { formatSkillAttachment, parseSkillAttachment } from '../shared/skill-ref
 import { completeTestCleanup, IsolatedProcessTree } from './isolated-process.test-support';
 import { OpenCodeConfigService } from './opencode-config-service';
 import { ServerMemoryPermissionStore } from './server-memory-permission-store';
-import type { RestProxyCallbacks } from './rest-proxy';
+import type { RestProxyCallbacks } from './rest-proxy/types';
 import type { Persistence } from '../shared/persistence';
 import type { OpenCodeServerMemoryPermission, PermissionRule } from '../shared/opencode-types';
 import { fixture } from '../webview/test-fixtures';

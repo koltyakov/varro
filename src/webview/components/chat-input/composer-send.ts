@@ -1,0 +1,679 @@
+import type { Accessor, Setter } from 'solid-js';
+import { storePath } from '@solidjs/signals';
+import { captureExtensionContexts } from '../../host/extensions';
+import type { ExtensionContext } from '../../../shared/extension-context';
+import { cloneExtensionContexts } from '../../../shared/extension-context';
+import { cloneDatabaseContext } from '../../../shared/database-context';
+import { traceQueue } from '../../lib/queue-trace';
+import type { SessionWorkspaceTarget } from '../../../shared/protocol';
+import {
+  state,
+  inputText,
+  readLatestDraftText,
+  currentDraftKey,
+  writeOwnedDraft,
+  inputTextMutationVersion,
+  setState,
+  setInputText,
+  resetPastedImageIndex,
+  setSelectedAgent,
+  setSelectedModel,
+  clearClipboardImages,
+  clearNativePdfs,
+  clearContextFiles,
+  enqueueMessage,
+  replaceQueuedMessage,
+  removeQueuedMessage,
+  setQueuedMessageEdit,
+  requestMessageListScrollToBottom,
+  getSelectedModelForSession,
+  setErrorRetry,
+} from '../../lib/state';
+import { postMessage } from '../../lib/bridge';
+import { sendMessage, abortSession, editMessage } from '../../hooks/useOpenCode';
+import {
+  getMessageEditDraftBackup,
+  resetMessageEditState,
+  setMessageEditDraftBackup,
+  startEditingMessage,
+  type MessageEditRequest,
+} from '../../lib/message-edit-state';
+import {
+  modelSupportsPdf,
+  modelSupportsTools,
+  modelSupportsVision,
+} from '../../lib/model-capabilities';
+import { isSamePath } from '../../lib/path-display';
+import {
+  getSelectionRangesFromEditorContext,
+  mergeContextFile,
+} from '../../../shared/context-files';
+import { getQueuedAttachmentSnapshot } from '../../hooks/session/session-send';
+import { setError } from '../../lib/app-state';
+import { beginFirstSend } from '../../lib/new-chat-draft';
+import { collapseExpandedDiffOverlays } from '../../lib/diff-overlay-state';
+import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
+import { getLeadingSlashCommand } from './completion';
+import { getSideQuestionText } from '../../../shared/side-question';
+import { logError } from '../../lib/log';
+import type { createComposerModel } from './composer-model';
+import type { createComposerAttachments } from './composer-attachments';
+import {
+  composerSelection,
+  composerActiveFile,
+  queuedMessageEdit,
+  activeContextEnabled,
+  clearUsageLimitsForSessionTree,
+  isAbortSlashCommand,
+  requestAbortSession,
+  createAttachmentID,
+} from './composer-context';
+import { captureEditDraftBackup } from './edit-context';
+import type { createComposerCommands } from './composer-commands';
+import type { createModelSelection } from './model-selection';
+import { postSessionModelSelection } from './model-selection';
+import type { createSendAvailability } from './send-availability';
+import type { createSendAnimation } from './send-animation';
+
+interface SendOptions {
+  animation: ReturnType<typeof createSendAnimation>;
+  currentModel: ReturnType<typeof createComposerModel>;
+  attachments: Pick<
+    ReturnType<typeof createComposerAttachments>,
+    | 'setSendingInlineAttachments'
+    | 'hideSubmittedAttachments'
+    | 'imageError'
+    | 'composerExtensionContexts'
+  >;
+  commands: Pick<
+    ReturnType<typeof createComposerCommands>,
+    'isPauseSlashCommand' | 'requestPauseSession' | 'requestSideQuestion' | 'runSlashCommand'
+  >;
+  availability: Pick<
+    ReturnType<typeof createSendAvailability>,
+    | 'canDelegateCurrentImages'
+    | 'hasSendableClipboardImages'
+    | 'getSendableInputText'
+    | 'hasPendingApproval'
+    | 'isSideQuestionDraft'
+    | 'getSendBlockedReason'
+    | 'reportBlockedSend'
+  >;
+  routing: Pick<ReturnType<typeof createModelSelection>, 'effectiveVariant' | 'queueOnlySelection'>;
+  props: { newSession?: boolean; onBeforeSend?: () => void };
+  setShowBusyMenu: Setter<boolean>;
+  pickedEditAgent: { messageId: string; originalAgent: string | null; agent: string } | null;
+  setWorkspaceSendPending: Setter<boolean>;
+  composerSessionId: () => string | null;
+  invalidatePendingPdfAttachments: () => void;
+  composerEditingMessage: () => MessageEditRequest | null;
+  composerSelectedAgent: () => string | null;
+  submittingEdit: Accessor<MessageEditRequest | null>;
+  setSubmittingEdit: Setter<MessageEditRequest | null>;
+  editReconciliationPending: () => boolean;
+  selectedWorkspacePath: Accessor<string | null>;
+  setHistoryIndex: Setter<number | null>;
+  setHistoryDraft: Setter<string>;
+  pendingTableCount: Accessor<number>;
+  pendingProblems: Accessor<boolean>;
+  setCompletionIndex: Setter<number>;
+  isComposerBusy: Accessor<boolean>;
+  problemsPickerScope: Accessor<string | null>;
+}
+export function createComposerSend(options: SendOptions) {
+  const {
+    props,
+    setShowBusyMenu,
+    setWorkspaceSendPending,
+    composerSessionId,
+    invalidatePendingPdfAttachments,
+    composerEditingMessage,
+    composerSelectedAgent,
+    submittingEdit,
+    setSubmittingEdit,
+    editReconciliationPending,
+    selectedWorkspacePath,
+    setHistoryIndex,
+    setHistoryDraft,
+    pendingTableCount,
+    pendingProblems,
+    setCompletionIndex,
+    isComposerBusy,
+    problemsPickerScope,
+  } = options;
+  const {
+    animateSubmittedContent,
+    holdComposerHeightUntilMessageAppend,
+    releaseHeldComposerHeight,
+  } = options.animation;
+  const { currentModel } = options;
+  const {
+    setSendingInlineAttachments,
+    hideSubmittedAttachments,
+    imageError,
+    composerExtensionContexts,
+  } = options.attachments;
+  const { isPauseSlashCommand, requestPauseSession, requestSideQuestion, runSlashCommand } =
+    options.commands;
+  const {
+    canDelegateCurrentImages,
+    hasSendableClipboardImages,
+    getSendableInputText,
+    hasPendingApproval,
+    isSideQuestionDraft,
+    getSendBlockedReason,
+    reportBlockedSend,
+  } = options.availability;
+  const { effectiveVariant, queueOnlySelection } = options.routing;
+
+  function captureQueuedModelSnapshot(sessionId: string) {
+    const persistedSelection = getSelectedModelForSession(sessionId);
+    const current = currentModel();
+    // Queue the model shown by this composer, not an older session snapshot.
+    const selection =
+      current.providerID && current.modelID
+        ? {
+            providerID: current.providerID,
+            modelID: current.modelID,
+            variant: effectiveVariant() || undefined,
+          }
+        : persistedSelection;
+    if (!selection) return {};
+    return {
+      queuedModel: {
+        selection: { ...selection },
+        capabilities: {
+          vision: modelSupportsVision(selection.providerID, selection.modelID, state.providers),
+          pdf: modelSupportsPdf(selection.providerID, selection.modelID, state.providers),
+          tools: modelSupportsTools(selection.providerID, selection.modelID, state.providers),
+        },
+      },
+    };
+  }
+
+  function sendFromUi(mode?: 'queue' | 'queue-paused' | 'steer') {
+    void handleSend(mode).catch((err) => logError('Failed to send message', err));
+  }
+
+  /** Plain Enter and the send button use `varro.chat.busySendMode`; Cmd/Ctrl+Enter inverts it. */
+  function sendWithBusyDefault(invert = false) {
+    // An unsteered busy send queues; handleSend also queues steers for a queue-only selection.
+    if ((state.busySendMode === 'steer') !== invert && canSteerFromComposer()) {
+      sendFromUi('steer');
+    } else {
+      sendFromUi();
+    }
+  }
+
+  function canSteerFromComposer() {
+    return (
+      isComposerBusy() &&
+      !isSideQuestionDraft() &&
+      !hasPendingApproval() &&
+      !composerEditingMessage()
+    );
+  }
+
+  async function handleSend(mode?: 'queue' | 'queue-paused' | 'steer' | 'after-stop') {
+    if (editReconciliationPending()) return;
+    const sendDraftKey = currentDraftKey();
+    const savePaused = mode === 'queue-paused';
+    if (savePaused) {
+      if (!composerSessionId()) return;
+      if (getSendBlockedReason()) {
+        reportBlockedSend();
+        return;
+      }
+      if (composerEditingMessage()) {
+        showSessionActionFeedback('Finish editing first', 'warning');
+        return;
+      }
+    }
+    const text = readLatestDraftText();
+    const command = getLeadingSlashCommand(text);
+    if (
+      !savePaused &&
+      !composerEditingMessage() &&
+      (command?.name === 'mcp' || command?.name === 'mcps')
+    ) {
+      await runSlashCommand(text);
+      return;
+    }
+    const sideQuestion = getSideQuestionText(text);
+    if (!savePaused && sideQuestion !== null) {
+      requestSideQuestion(sideQuestion);
+      return;
+    }
+    if (!savePaused && isPauseSlashCommand(text)) {
+      await requestPauseSession();
+      return;
+    }
+    if (!savePaused && isAbortSlashCommand(text)) {
+      requestAbortSession();
+      return;
+    }
+    if (pendingProblems() || (!savePaused && problemsPickerScope())) return;
+    if (
+      !savePaused &&
+      /^\/(?:problems|promlems)(?:\s|$)/i.test(text.trim()) &&
+      state.autoAttachProblems
+    ) {
+      await runSlashCommand(text);
+      return;
+    }
+    if (pendingTableCount() > 0) {
+      showSessionActionFeedback('Preparing table attachments', 'warning');
+      return;
+    }
+    const sendSessionId = composerSessionId();
+    const sendSessionWasBusy = isComposerBusy();
+    traceQueue('send.intent', sendSessionId, { mode: mode ?? 'default', busy: sendSessionWasBusy });
+    const queuedEdit = queuedMessageEdit();
+    const pendingApproval = hasPendingApproval();
+    if (
+      sendSessionWasBusy &&
+      !composerEditingMessage() &&
+      queueOnlySelection() &&
+      mode === 'steer'
+    ) {
+      mode = 'queue';
+    }
+    if (
+      pendingApproval &&
+      (mode === 'steer' || mode === 'after-stop' || composerEditingMessage())
+    ) {
+      return;
+    }
+    const shouldQueue = savePaused || mode === 'queue' || pendingApproval;
+    const sendableText = getSendableInputText(text);
+    const hasImagePreviewErrors = state.clipboardImages.some((image) => imageError(image.id));
+    const hasSendableImages = hasSendableClipboardImages();
+    if (
+      !sendableText.trim() &&
+      state.droppedFiles.length === 0 &&
+      !hasSendableImages &&
+      state.nativePdfs.length === 0 &&
+      !state.terminalSelection &&
+      !state.attachedDiagnostics
+    )
+      return;
+
+    collapseExpandedDiffOverlays();
+
+    const queuedAttachments = getQueuedAttachmentSnapshot({
+      droppedFiles: state.droppedFiles,
+      clipboardImages: state.clipboardImages,
+      nativePdfs: state.nativePdfs,
+      terminalSelection: state.terminalSelection,
+      attachedDiagnostics: state.attachedDiagnostics,
+      inlineProblems: state.inlineProblems,
+    });
+    const selectedPath = selectedWorkspacePath();
+    const workspaceFolders = state.editorContext.workspaceFolders ?? [];
+    const newSessionWorkspace: SessionWorkspaceTarget | undefined = !sendSessionId
+      ? selectedPath || workspaceFolders.length <= 1
+        ? {
+            scope: 'folder',
+            directory: selectedPath ?? state.editorContext.workspacePath,
+          }
+        : {
+            scope: 'workspace',
+            directory: state.editorContext.workspaceDirectory ?? workspaceFolders[0]?.path ?? null,
+          }
+      : undefined;
+
+    const hasQueuedAttachments =
+      queuedAttachments.droppedFiles?.length ||
+      queuedAttachments.clipboardImages?.length ||
+      queuedAttachments.nativePdfs?.length ||
+      queuedAttachments.terminalSelection ||
+      queuedAttachments.attachedDiagnostics ||
+      queuedAttachments.inlineProblems?.length;
+
+    const editing = composerEditingMessage();
+    if (editing) {
+      const selectedAgent = composerSelectedAgent() ?? undefined;
+      const submittedAgentPick =
+        options.pickedEditAgent?.messageId === editing.messageId &&
+        options.pickedEditAgent.agent === selectedAgent
+          ? options.pickedEditAgent
+          : null;
+      const model = currentModel();
+      const selectedModel =
+        model.providerID && model.modelID
+          ? {
+              providerID: model.providerID,
+              modelID: model.modelID,
+              variant: effectiveVariant() ? effectiveVariant()! : undefined,
+            }
+          : editing.model || undefined;
+      const submittedEdit = captureEditDraftBackup();
+      submittedEdit.issues = editing.context.issues;
+      submittedEdit.extensionContexts = cloneExtensionContexts(editing.context.extensionContexts);
+      const previousDraft = getMessageEditDraftBackup();
+      const hasEditableAttachments =
+        !!editing.context.extensionContexts?.length ||
+        state.droppedFiles.length > 0 ||
+        hasSendableImages ||
+        !!state.terminalSelection ||
+        !!state.attachedDiagnostics;
+      if (!sendableText.trim() && !hasEditableAttachments) return;
+      const editTargetExists = state.messages.some(
+        (entry) => entry.info.role === 'user' && entry.info.id === editing.messageId
+      );
+      setHistoryIndex(null);
+      setHistoryDraft('');
+      setCompletionIndex(0);
+      invalidatePendingPdfAttachments();
+      setSubmittingEdit(editing);
+      hideSubmittedAttachments(sendSessionId);
+      setInputText('');
+      const clearedInputVersion = inputTextMutationVersion();
+      resetPastedImageIndex();
+      let sent = false;
+      let optimisticPublished = false;
+      try {
+        if (editTargetExists) {
+          clearUsageLimitsForSessionTree(composerSessionId());
+          sent = await editMessage(editing.messageId, sendableText, {
+            allowEmptyText: hasEditableAttachments,
+            queuedAttachments: {
+              ...queuedAttachments,
+              issuesAttachment: editing.context.issues ?? null,
+              extensionContexts: activeContextEnabled(sendSessionId)
+                ? (editing.context.extensionContexts ?? [])
+                : [],
+            },
+            selectedModel,
+            selectedAgent,
+            onOptimisticPublish: () => {
+              optimisticPublished = true;
+              setSubmittingEdit(null);
+              resetMessageEditState();
+            },
+          });
+        } else {
+          clearUsageLimitsForSessionTree(composerSessionId());
+          sent = await sendMessage(text, {
+            agent: selectedAgent,
+            queuedAttachments: {
+              ...queuedAttachments,
+              issuesAttachment: editing.context.issues ?? null,
+              extensionContexts: activeContextEnabled(sendSessionId)
+                ? (editing.context.extensionContexts ?? [])
+                : [],
+            },
+          });
+        }
+      } finally {
+        if (submittingEdit() === editing) setSubmittingEdit(null);
+      }
+      if (sent) {
+        if (selectedAgent) {
+          setSelectedAgent(selectedAgent, {
+            sessionId: editing.sessionId,
+            persistGlobal:
+              submittedAgentPick !== null && selectedAgent !== submittedAgentPick.originalAgent,
+          });
+        }
+        if (selectedModel) {
+          setSelectedModel(selectedModel, {
+            sessionId: editing.sessionId,
+            persistGlobal: true,
+            rememberVariant: selectedModel.variant ?? null,
+          });
+          postSessionModelSelection(editing.sessionId, selectedModel);
+        }
+        if (!optimisticPublished) resetMessageEditState();
+      } else if (
+        composerSessionId() === sendSessionId &&
+        inputTextMutationVersion() === clearedInputVersion &&
+        inputText() === ''
+      ) {
+        if (optimisticPublished) {
+          startEditingMessage(
+            editing.messageId,
+            editing.sessionId,
+            text,
+            submittedEdit,
+            selectedModel || null,
+            selectedAgent ?? null
+          );
+          options.pickedEditAgent = submittedAgentPick;
+          if (previousDraft) setMessageEditDraftBackup(previousDraft);
+        }
+        setInputText(text);
+      }
+      if (!sent) options.animation.cancelSendAnimation();
+      setSendingInlineAttachments(null);
+      return;
+    }
+
+    if (!shouldQueue && !hasQueuedAttachments) {
+      const ranSlashCommand = await runSlashCommand(
+        text,
+        props.newSession
+          ? {
+              targetSessionId: sendSessionId,
+              newSessionWorkspace,
+              onAccepted: props.onBeforeSend,
+            }
+          : undefined
+      );
+      if (ranSlashCommand) {
+        if (queuedEdit) removeQueuedMessage(queuedEdit.id);
+        setQueuedMessageEdit(null);
+        return;
+      }
+    }
+
+    if (mode === 'steer' && queueOnlySelection()) mode = 'queue';
+
+    if (
+      mode !== 'steer' &&
+      mode !== 'after-stop' &&
+      (shouldQueue || sendSessionWasBusy || queuedEdit?.sessionId === sendSessionId) &&
+      sendSessionId &&
+      (sendableText.trim() || hasQueuedAttachments)
+    ) {
+      requestMessageListScrollToBottom();
+      const sessionId = sendSessionId;
+      const existingQueuedMessage =
+        queuedEdit && state.queuedMessages.find((item) => item.id === queuedEdit.id);
+      const queuedMessagePaused = existingQueuedMessage?.paused;
+      const queuedDroppedFiles = [...(queuedAttachments.droppedFiles ?? [])];
+      const activeFile = composerActiveFile();
+      let autoAttachedFilePath: string | undefined;
+      if (
+        activeFile &&
+        state.autoAttachActiveFile &&
+        activeContextEnabled(sessionId) &&
+        !composerExtensionContexts()?.some((context) => context.placement === 'replace-document')
+      ) {
+        const activeFileContext = {
+          path: activeFile.path,
+          relativePath: activeFile.relativePath,
+          type: 'file' as const,
+          lineRanges: getSelectionRangesFromEditorContext(composerSelection()),
+        };
+        const existingIndex = queuedDroppedFiles.findIndex((file) =>
+          isSamePath(file.path, activeFile.path)
+        );
+        if (existingIndex === -1) {
+          queuedDroppedFiles.push(activeFileContext);
+          autoAttachedFilePath = activeFile.path;
+        } else {
+          queuedDroppedFiles[existingIndex] = mergeContextFile(
+            queuedDroppedFiles[existingIndex],
+            activeFileContext
+          );
+        }
+      }
+      let extensionContexts: ExtensionContext[] | undefined;
+      try {
+        extensionContexts = activeContextEnabled(sessionId)
+          ? captureExtensionContexts(composerExtensionContexts())
+          : cloneExtensionContexts(composerExtensionContexts());
+      } catch (error) {
+        setError(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      const message = {
+        id: createAttachmentID(),
+        sessionId,
+        text: sendableText,
+        agent: state.selectedAgent ? state.selectedAgent : undefined,
+        paused: savePaused || queuedMessagePaused ? true : undefined,
+        droppedFiles: queuedDroppedFiles,
+        clipboardImages: queuedAttachments.clipboardImages,
+        nativePdfs: queuedAttachments.nativePdfs,
+        terminalSelection: queuedAttachments.terminalSelection,
+        attachedDiagnostics: queuedAttachments.attachedDiagnostics,
+        inlineProblems: queuedAttachments.inlineProblems,
+        queuedContext: {
+          editorContext: {
+            ...state.editorContext,
+            databaseContext: cloneDatabaseContext(state.editorContext.databaseContext),
+            extensionContexts,
+            workspaceFolders: state.editorContext.workspaceFolders?.map((folder) => ({
+              ...folder,
+            })),
+            activeFile: state.editorContext.activeFile
+              ? { ...state.editorContext.activeFile }
+              : null,
+            selection: state.editorContext.selection ? { ...state.editorContext.selection } : null,
+            editorText: state.editorContext.editorText
+              ? {
+                  ...state.editorContext.editorText,
+                  range: { ...state.editorContext.editorText.range },
+                }
+              : state.editorContext.editorText,
+            diagnostics: state.editorContext.diagnostics.map((diagnostic) => ({ ...diagnostic })),
+            ...captureQueuedModelSnapshot(sessionId),
+          },
+          currentDocumentEnabled: activeContextEnabled(sessionId),
+          autoAttachedFilePath,
+          issuesEnabled: state.issuesEnabled,
+          visionDelegationAvailable: canDelegateCurrentImages(),
+        },
+      };
+      const replaced =
+        queuedEdit?.sessionId === sessionId && replaceQueuedMessage(queuedEdit.id, message);
+      holdComposerHeightUntilMessageAppend(sessionId);
+      if (!replaced) enqueueMessage(message);
+      traceQueue('send.queued', sessionId, { itemId: message.id });
+      if (currentDraftKey() !== sendDraftKey) {
+        writeOwnedDraft(sendDraftKey, '');
+        releaseHeldComposerHeight(true);
+        return;
+      }
+      setQueuedMessageEdit(null);
+      setHistoryIndex(null);
+      setHistoryDraft('');
+      setCompletionIndex(0);
+      invalidatePendingPdfAttachments();
+      animateSubmittedContent();
+      setInputText('');
+      clearContextFiles();
+      setState(storePath('terminalSelection', null));
+      setState(storePath('attachedDiagnostics', null));
+      setState(storePath('inlineProblems', []));
+      clearClipboardImages();
+      clearNativePdfs();
+      resetPastedImageIndex();
+      releaseHeldComposerHeight(true);
+      postMessage({ type: 'files/clear', payload: { sentSessionId: sessionId } });
+      postMessage({ type: 'terminal-selection/clear' });
+      return;
+    }
+
+    setHistoryIndex(null);
+    setHistoryDraft('');
+    setCompletionIndex(0);
+    holdComposerHeightUntilMessageAppend(sendSessionId);
+    setWorkspaceSendPending(true);
+    invalidatePendingPdfAttachments();
+    animateSubmittedContent();
+    hideSubmittedAttachments(sendSessionId);
+    const finishFirstSend = beginFirstSend(sendSessionId);
+    writeOwnedDraft(sendDraftKey, '');
+    const clearedInputVersion = inputTextMutationVersion();
+    resetPastedImageIndex();
+    clearUsageLimitsForSessionTree(sendSessionId);
+    let sent = false;
+    try {
+      // Slash-command detection is async. Keep the send attached to the composer
+      // where Enter was pressed if navigation changes the active session meanwhile.
+      const capturedTarget =
+        props.newSession ||
+        state.activeSessionId !== sendSessionId ||
+        currentDraftKey() !== sendDraftKey
+          ? sendSessionId
+          : undefined;
+      const sendOptions: NonNullable<Parameters<typeof sendMessage>[1]> =
+        mode === 'steer'
+          ? { delivery: 'steer' }
+          : {
+              noReply: false,
+              queuedAttachments: props.newSession ? queuedAttachments : undefined,
+              newSessionWorkspace,
+              onOptimisticPublish: props.newSession ? props.onBeforeSend : undefined,
+            };
+      if (capturedTarget !== undefined) sendOptions.targetSessionId = capturedTarget;
+      if (hasImagePreviewErrors) sendOptions.queuedAttachments = queuedAttachments;
+      if (queuedEdit)
+        sendOptions.queuedAttachments = {
+          ...queuedAttachments,
+          extensionContexts: activeContextEnabled(sendSessionId)
+            ? captureExtensionContexts(composerExtensionContexts())
+            : [],
+        };
+      traceQueue('send.direct', sendSessionId, { mode: mode ?? 'default' });
+      const pendingSend = sendMessage(sendableText, sendOptions);
+      sent = await pendingSend;
+    } catch {
+      sent = false;
+    } finally {
+      finishFirstSend?.();
+    }
+    if (sent) {
+      if (queuedEdit) removeQueuedMessage(queuedEdit.id);
+      setQueuedMessageEdit(null);
+    }
+    releaseHeldComposerHeight(sent);
+    const shouldRestoreFailedInput =
+      !sent &&
+      currentDraftKey() === sendDraftKey &&
+      inputTextMutationVersion() === clearedInputVersion &&
+      inputText() === '';
+    (() => {
+      if (!sent) options.animation.cancelSendAnimation();
+      if (shouldRestoreFailedInput) setInputText(text);
+      setSendingInlineAttachments(null);
+      setWorkspaceSendPending(false);
+    })();
+    if (shouldRestoreFailedInput && composerSessionId() === sendSessionId) {
+      setErrorRetry(() => {
+        setErrorRetry(null);
+        void handleSend();
+      });
+    }
+  }
+
+  async function handleStopAndSend() {
+    if (getSideQuestionText(inputText()) !== null) {
+      await handleSend();
+      setShowBusyMenu(false);
+      return;
+    }
+    if (hasPendingApproval() || queueOnlySelection()) return;
+    try {
+      await abortSession();
+    } catch {
+      return;
+    }
+    await handleSend('after-stop');
+    setShowBusyMenu(false);
+  }
+  return { sendFromUi, sendWithBusyDefault, canSteerFromComposer, handleStopAndSend };
+}

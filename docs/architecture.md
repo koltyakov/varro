@@ -16,6 +16,17 @@ This document maps the current Varro codebase to the runtime behavior of the ext
 
 Server startup is deferred: activation only constructs `OpenCodeServer`; `SidebarProviderRuntime.ensureServerStarted()` issues the actual start when the UI first needs it.
 
+## Dependency rules
+
+Run `npm run check:architecture` when moving modules or adding imports. CI runs the same check.
+`src/extension` and `src/webview` can each import `src/shared`, but cannot import each other.
+Node and VS Code APIs belong in the host, and Solid belongs in the webview. Production modules
+cannot import test code. Within the webview, `lib` cannot depend on `components`. For example,
+`src/webview/lib/user-message-content.ts` parses messages for both rendering and search.
+
+The check rejects static runtime cycles and reports cycles that require type-only imports
+separately. Lazy imports still have to respect the runtime boundaries.
+
 ## Main Runtime Pieces
 
 ### Extension Host
@@ -70,9 +81,18 @@ Chat and context commands route through `SidebarProvider` and `ContextProvider`;
 - Connects to the OpenCode event stream at v2 `/api/event` or v1 `/global/event` and routes detailed events to directory owners while projecting safe session catalog events across open workspace roots
 - Emits `status` and `event` to the rest of the extension
 
-The implementation is split across focused components: `open-code-process.ts` owns CLI discovery, process, port, and update behavior; `open-code-transport.ts` owns REST and SSE transport; and `server-lifecycle.ts` coordinates lifecycle state.
+`OpenCodeServer` holds the launch claim through registration, admission and startup cleanup.
+The following modules in `src/extension` share that lifecycle:
 
-For v2 servers, the transport delegates to `OpenCodeV2Adapter` in `opencode-v2-adapter.ts`, which maps Varro's existing request paths onto v2 routes. `opencode-v2-events.ts` translates v2 events into Varro's event vocabulary, `opencode-v2-projection.ts` maps v2 sessions, permissions, agents, models, and messages into shared contracts, `opencode-v2-session-state.ts` keeps Varro metadata and fallback state for servers without native archive support, and `opencode-v2-background-work.ts` tracks background tools and jobs. `opencode-api-capabilities.ts` reads the server's OpenAPI document for optional features such as session archiving and saved-permission editing. See [OpenCode v1 and v2 support](opencode-v2-support.md).
+- `open-code-process.ts` verifies registrations, credentials and ownership leases, and manages the CLI, ports and child processes. Connecting to a listener does not confer permission to stop it.
+- `server-lifecycle.ts` tracks generations and cancellation for starts, restarts and disposal.
+- `server-launch.ts` handles one prepared launch, including bounded health polling, ownership confirmation and cleanup. `server-output.ts` bounds logs and retains crash diagnostics per child.
+- `server-recovery.ts` shares a restart result across waiting callers. It owns retry budgets, deferred exits during restart and background recovery. An uncertain stop blocks a new launch until verified.
+- `server-compatibility.ts` checks the version floor and builds update guidance. `open-code-transport.ts` owns REST and SSE.
+
+See [server ownership](server-ownership.md) and [Windows startup](windows-startup.md) before changing these paths.
+
+For v2 servers, the transport delegates to `OpenCodeV2Adapter` in `opencode/v2/adapter.ts`, which maps Varro's existing request paths onto v2 routes. `opencode/v2/events.ts` translates v2 events into Varro's event vocabulary, `opencode/v2/projection.ts` maps v2 sessions, permissions, agents, models, and messages into shared contracts, `opencode/v2/session-state.ts` keeps Varro metadata and fallback state for servers without native archive support, and `opencode/v2/background-work.ts` tracks background tools and jobs. `opencode-api-capabilities.ts` reads the server's OpenAPI document for optional features such as session archiving and saved-permission editing. See [OpenCode v1 and v2 support](opencode-v2-support.md).
 
 Important behavior:
 
@@ -106,8 +126,11 @@ Supporting host components define the main boundaries:
 
 - `src/extension/webview-session.ts`: webview resolution, recovery snapshots, initial state, ready/visibility handling, and queued commands
 - `src/extension/sidebar-provider-bridge.ts` and `webview-html.ts`: resource URIs, CSP, HTML, and extension/webview posting
+- `src/extension/webview-host/message-decoder.ts`: validates inbound messages against the message inventory. Sibling modules handle API and external URL policy, body limits, queued messages and Ralph input.
 - `src/extension/message-router.ts` and `sidebar-provider-actions.ts`: validated webview command dispatch
-- `src/extension/rest-proxy.ts`: OpenCode REST forwarding and local `/varro/*` endpoints
+- `src/extension/rest-proxy.ts`: ordered dispatch, authorization, cancellation, queue leases and cleanup. `src/extension/rest-proxy/request-context.ts` carries request scope into `handlers/`. `session-catalog.ts` selects authorized sessions and `session-details.ts` loads scoped details.
+- `src/extension/provider-limits/`: provider adapters, quota polling, shared coordination and status bar integration
+- `src/extension/thumbnails/`: thumbnail requests, shared service, worker and their protocol
 - `src/extension/hidden-session-manager.ts`: internal helper-session identification, user-visible
   filtering, and stale permission-judge cleanup
 - `src/extension/server-event-bridge.ts`: server status and event normalization; `SidebarProvider` keeps detailed events directory-scoped and broadcasts sequence-free lifecycle/status summaries across open roots
@@ -267,8 +290,8 @@ Key components:
 - `src/webview/components/Chat.tsx`: session filtering, navigation, responsive layout state, and transport banners
 - `src/webview/components/chat/ChatWorkspace.tsx`: session pane, active-chat shell, composer placement, and Ralph dashboard selection
 - `src/webview/components/chat/ChatHeader.tsx` and `SessionListView.tsx`: headers, status filters, search, and session trees
-- `src/webview/components/ChatInput.tsx`: composer, slash commands, attachments, model/agent/MCP pickers, queueing, send modes, and the `/ralph` launcher
-- `src/webview/components/MessageList.tsx`: chat transcript and loading state
+- `src/webview/components/ChatInput.tsx`: owns composer DOM and wires up `chat-input/` modules for input, history, completions, attachments, model selection, editing, queueing and send modes
+- `src/webview/components/MessageList.tsx`: owns transcript scrolling and coordinates measurement, navigation and user input. Under `message-list/`, `transcript-segments.ts` projects history and the live tail, `row-metrics.ts` maintains the height cache, and `virtual-range.ts` selects mounted rows. `anchor-capture.ts` reads geometry and `history-loading.ts` coordinates each prepend with the active scroll owner.
 - `src/webview/components/message-list/MessageRows.tsx` and `VirtualizedContent.tsx`: row rendering and virtualization
 - `src/webview/components/message-list/MessageListChrome.tsx`: sticky prompt chrome and conversation-turn navigation
 - `src/webview/components/Message.tsx` and `MessagePart.tsx`: assistant/user message and tool-part rendering

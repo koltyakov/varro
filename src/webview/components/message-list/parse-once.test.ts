@@ -2,8 +2,8 @@ import { createMemo, createRoot, flush } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_RESUME_PROMPT } from '../../../shared/session-pauses';
 import { registerHostExtension } from '../../host/extensions';
+import { parseUserMessageContent } from '../../lib/user-message-content';
 import {
-  parseUserMessageContent,
   projectAutomaticActionMessage,
   projectAutomaticActionMessageWithContent,
 } from '../message/UserMessageContent';

@@ -13,7 +13,7 @@ import {
   UsageReportService,
 } from './usage-report-service';
 import { usageDatabasePaths } from './usage-database-paths';
-import { OpenCodeV2SessionState } from './opencode-v2-session-state';
+import { OpenCodeV2SessionState } from './opencode/v2/session-state';
 
 const mocks = vi.hoisted(() => ({ content: '' }));
 const archiveWork = vi.hoisted(() => ({ metadataReads: 0, originalRoleReads: 0, jsonCalls: 0 }));

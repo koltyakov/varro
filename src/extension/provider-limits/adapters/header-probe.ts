@@ -1,4 +1,4 @@
-import { buildProviderLimitProbe, parseProviderLimitHeaders } from '../../util/provider-limit';
+import { buildProviderLimitProbe, parseProviderLimitHeaders } from '../provider-metadata';
 import type { ProviderLimitAdapter, ProviderLimitAdapterContext } from '../types';
 import { unsupportedProviderStatus, providerErrorStatus } from '../adapter-utils';
 

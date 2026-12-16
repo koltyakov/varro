@@ -10,7 +10,7 @@ import type {
   SessionUsageTotals,
 } from '../shared/protocol';
 import { OpenCodeResponseTooLargeError } from './opencode-response-error';
-import { isV2UserPrompt } from './opencode-v2-projection';
+import { isV2UserPrompt } from './opencode/v2/projection';
 
 const FOLLOWUP_USAGE_PAGE_LIMIT = 200;
 const FOLLOWUP_USAGE_MAX_PAGES = 10;

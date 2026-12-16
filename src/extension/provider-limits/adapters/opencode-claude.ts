@@ -6,13 +6,12 @@ import type {
   ProviderLimitWindow,
 } from '../../../shared/protocol';
 import { asRecord } from '../../../shared/type-utils';
-import type { ProviderMetadata } from '../../util/provider-limit';
+import type { ProviderMetadata, ProviderLimitAdapter, ProviderLimitAdapterContext } from '../types';
 import {
   readBoundedResponseJson,
   unsupportedProviderStatus,
   providerErrorStatus,
 } from '../adapter-utils';
-import type { ProviderLimitAdapter, ProviderLimitAdapterContext } from '../types';
 
 const PROVIDER_ID = 'varro-claude';
 const REQUEST_TIMEOUT_MS = 20_000;

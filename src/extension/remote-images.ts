@@ -5,8 +5,8 @@ import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
 import { parseRemoteImageUrl } from '../shared/remote-images';
 import type { RemoteImageResponse } from '../shared/remote-images';
-import { ImageThumbnails } from './image-thumbnails';
-import type { ThumbnailFormat } from './image-thumbnail-protocol';
+import { ImageThumbnails } from './thumbnails/image-thumbnails';
+import type { ThumbnailFormat } from './thumbnails/protocol';
 
 const MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024;
 const MAX_REDIRECTS = 3;

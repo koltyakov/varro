@@ -189,7 +189,7 @@ function waitForEditorWorkspace(editor: ReturnType<typeof createPanel>, workspac
 describe('SidebarProvider editor panels', () => {
   it('excludes selected providers only from visible chats in this window', async () => {
     const { provider } = await createSidebarProviderInstance();
-    const { ProviderLimitStatusBar } = await import('./provider-limit-status-bar');
+    const { ProviderLimitStatusBar } = await import('./provider-limits/status-bar');
     const excluded = vi.spyOn(ProviderLimitStatusBar.prototype, 'setVisibleChatProviders');
     const sidebar = createPanel();
     const editor = createPanel();

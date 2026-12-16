@@ -1,5 +1,29 @@
 import type { ProviderLimitStatus } from '../../shared/protocol';
-import type { ProviderAuthRecord, ProviderMetadata } from '../util/provider-limit';
+export type ProviderAuthRecord =
+  | {
+      type: 'oauth';
+      access: string;
+      refresh?: string;
+      expires?: number;
+      accountId?: string;
+      methodID?: string;
+      credentialID?: string;
+    }
+  | { type: 'api' | 'wellknown'; key: string };
+
+type ProviderModel = {
+  api?: {
+    url?: string;
+  };
+};
+
+// oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Each adapter decodes its own additional provider fields.
+export type ProviderMetadata = {
+  id: string;
+  options?: Record<string, unknown>;
+  models: Record<string, ProviderModel>;
+  [key: string]: unknown;
+};
 
 export class ProviderQuotaIdentityChanged extends Error {
   constructor() {

@@ -1,0 +1,317 @@
+import { createMemo, untrack, type Accessor } from 'solid-js';
+import { state } from '../../lib/state';
+import type { MessageEntry } from '../../types';
+import { editingMessage } from '../../lib/message-edit-state';
+import {
+  calculateVirtualRangeFromMetrics,
+  type VisibleRange,
+  type VirtualMetrics,
+} from './virtualization';
+import type { VisibleScrollAnchor } from './anchor-capture';
+import type { HistoryLoadingOwner, PendingOlderHistoryAnchor } from './history-loading';
+import type { createSegments } from './transcript-segments';
+
+function visibleRangesEqual(previous: VisibleRange, next: VisibleRange) {
+  return (
+    previous.start === next.start &&
+    previous.end === next.end &&
+    previous.topPad === next.topPad &&
+    previous.bottomPad === next.bottomPad &&
+    previous.coreStart === next.coreStart &&
+    previous.coreEnd === next.coreEnd &&
+    previous.pinnedIndex === next.pinnedIndex &&
+    previous.pinnedGapStart === next.pinnedGapStart &&
+    previous.pinnedGapEnd === next.pinnedGapEnd
+  );
+}
+interface VirtualWindowOptions {
+  segments: Pick<ReturnType<typeof createSegments>, 'messageIndexById'>;
+  autoScroll: Accessor<boolean>;
+  initialPositioningSessionId: Accessor<string | null>;
+  openingRange: Accessor<'buffer' | 'tail' | 'viewport'>;
+  readonly directScrollInputEpoch: number;
+  readonly touchScrollEpoch: number;
+  readonly userScrollOwnershipEpoch: number;
+  readonly pinnedToBottom: boolean;
+  getCurrentPendingHistoryAnchor: (sessionId: string) => PendingOlderHistoryAnchor | undefined;
+  readonly pendingStructuralScrollAnchor: {
+    sessionId: string | null;
+    ownershipEpoch: number;
+    anchor: VisibleScrollAnchor;
+  } | null;
+  readonly nativeScrollbarActive: boolean;
+  readonly widthResizeIncludesFontChange: boolean;
+  readonly pendingWidthMeasurementPublish: boolean;
+  readonly widthResizeAnchor: VisibleScrollAnchor | null;
+  widthResizePinnedMessageId: Accessor<string | null>;
+  scrollTop: Accessor<number>;
+  fastThumbJump: Accessor<'held' | 'measure' | null>;
+  viewportHeight: Accessor<number>;
+  loadingOlderHistoryOwners: Accessor<ReadonlyMap<string, HistoryLoadingOwner>>;
+  mountedMessageRows: Map<string, HTMLDivElement>;
+  messageSnapshots: Accessor<MessageEntry[]>;
+  messageIds: Accessor<string[]>;
+  messages: Accessor<MessageEntry[]>;
+  measuredHeights: Map<string, number>;
+  getVirtualScrollTop: (containerScrollTop: number) => number;
+  changedLayoutAnchor: Accessor<VisibleScrollAnchor | null>;
+  pendingInlineDiffLoads: Set<object>;
+  shouldVirtualize: Accessor<boolean>;
+  virtualMetrics: Accessor<VirtualMetrics>;
+  heldPrependHeadId: string | undefined;
+  knownZeroHeightMessageIds: Accessor<ReadonlySet<string>>;
+  forgetDetachedAnchor: () => void;
+}
+
+export function createVirtualWindow(host: VirtualWindowOptions) {
+  const {
+    autoScroll,
+    initialPositioningSessionId,
+    openingRange,
+    getCurrentPendingHistoryAnchor,
+    widthResizePinnedMessageId,
+    scrollTop,
+    fastThumbJump,
+    viewportHeight,
+    loadingOlderHistoryOwners,
+    mountedMessageRows,
+    messageSnapshots,
+    messageIds,
+    messages,
+    measuredHeights,
+    getVirtualScrollTop,
+    changedLayoutAnchor,
+    pendingInlineDiffLoads,
+    shouldVirtualize,
+    virtualMetrics,
+    knownZeroHeightMessageIds,
+  } = host;
+  const { messageIndexById } = host.segments;
+
+  let rangeMessageIds: readonly string[] | undefined;
+  const visibleRange = createMemo<VisibleRange>(
+    (previous) => {
+      const msgs = messages();
+      const ids = messageIds();
+      const sameRows = rangeMessageIds === ids;
+      if (host.heldPrependHeadId !== ids[0]) host.heldPrependHeadId = undefined;
+      const retainCoveredHead = host.heldPrependHeadId !== undefined;
+      rangeMessageIds = ids;
+      loadingOlderHistoryOwners();
+      const sessionId = state.activeSessionId;
+      const pendingAnchor = sessionId ? getCurrentPendingHistoryAnchor(sessionId) : undefined;
+      if (
+        host.nativeScrollbarActive &&
+        pendingAnchor?.owner === 'history' &&
+        !pendingAnchor.invalidated &&
+        (pendingAnchor.firstMessageId !== msgs[0]?.info.id ||
+          (pendingAnchor.anchor &&
+            pendingAnchor.anchorIndex !== messageIndexById().get(pendingAnchor.anchor.messageId)))
+      ) {
+        // A prepend must not restore an old content coordinate against Chromium's held thumb.
+        // Yield before pinning/mounting that obsolete viewport, and permanently invalidate this
+        // owner so a release in the same update cannot replay its correction afterward.
+        pendingAnchor.invalidated = true;
+        pendingAnchor.batchNativePrependMounts = true;
+        host.heldPrependHeadId = ids[0];
+        pendingAnchor.releaseAlignment?.();
+        // The prepend can change the painted rows without a scroll event. A later
+        // resize must not restore the detached row remembered before the prepend.
+        host.forgetDetachedAnchor();
+      }
+      if (!shouldVirtualize() || msgs.length === 0) {
+        return {
+          start: 0,
+          end: msgs.length,
+          topPad: 0,
+          bottomPad: 0,
+          coreStart: 0,
+          coreEnd: msgs.length,
+        };
+      }
+      const metrics = virtualMetrics();
+      // Initial follow opens at the tail. Keep its range there as provisional heights become
+      // exact; selecting against scrollTop=0 would mount the head before immediately discarding it.
+      const positioningAtBottom =
+        !!sessionId && initialPositioningSessionId() === sessionId && autoScroll();
+      // A width-only reflow pins the DOM to its new bottom before the new row heights are
+      // published. Select the tail in the same prefix snapshot as the range, or the
+      // new scrollTop can evict overscan rows inside ResizeObserver delivery.
+      const resizingAtBottom =
+        host.pendingWidthMeasurementPublish &&
+        !host.widthResizeIncludesFontChange &&
+        autoScroll() &&
+        host.pinnedToBottom;
+      const viewport = {
+        metrics,
+        scrollTop:
+          positioningAtBottom || resizingAtBottom
+            ? Math.max(0, metrics.totalHeight - viewportHeight())
+            : getVirtualScrollTop(scrollTop()),
+        viewportHeight: viewportHeight(),
+      };
+      const structuralAnchor =
+        host.pendingStructuralScrollAnchor?.sessionId === sessionId &&
+        host.pendingStructuralScrollAnchor.ownershipEpoch === host.userScrollOwnershipEpoch
+          ? host.pendingStructuralScrollAnchor.anchor
+          : null;
+      const widthAnchorMessageId = widthResizePinnedMessageId();
+      const layoutAnchor = changedLayoutAnchor();
+      const layoutAnchorMessageId = layoutAnchor?.messageId;
+      const editedMessageId = editingMessage()?.messageId;
+      const anchorIndex = editedMessageId
+        ? messageIndexById().get(editedMessageId)
+        : pendingAnchor && !pendingAnchor.invalidated && pendingAnchor.anchor
+          ? messageIndexById().get(pendingAnchor.anchor.messageId)
+          : structuralAnchor
+            ? messageIndexById().get(structuralAnchor.messageId)
+            : widthAnchorMessageId
+              ? messageIndexById().get(widthAnchorMessageId)
+              : layoutAnchorMessageId
+                ? messageIndexById().get(layoutAnchorMessageId)
+                : undefined;
+      // After a prepend the new prefix is ahead of scrollTop. Select the reader's
+      // neighbors directly instead of mounting the page head and discarding it
+      // when the DOM anchor restores. A held thumb keeps its numeric destination.
+      const historyAnchor =
+        pendingAnchor?.owner === 'history' &&
+        !pendingAnchor.invalidated &&
+        pendingAnchor.ownershipEpoch === host.userScrollOwnershipEpoch &&
+        pendingAnchor.firstMessageId !== ids[0] &&
+        !positioningAtBottom
+          ? pendingAnchor.anchor
+          : null;
+      // Width reflow and partially loaded diffs can instead move scrollTop before
+      // their new heights reach the prefix.
+      const rangeAnchor =
+        historyAnchor ??
+        (widthAnchorMessageId
+          ? host.widthResizeAnchor
+          : pendingInlineDiffLoads.size > 0
+            ? layoutAnchor
+            : null);
+      if (rangeAnchor && anchorIndex !== undefined && ids[anchorIndex] === rangeAnchor.messageId) {
+        viewport.scrollTop =
+          (metrics.prefix.at(anchorIndex) ?? 0) - (rangeAnchor.messageTop ?? rangeAnchor.top);
+      }
+      const opening = positioningAtBottom && anchorIndex === undefined ? openingRange() : 'buffer';
+      // Keep the snapshot task small. The loader covers this single tail row
+      // until its measurement, the rest of the viewport and the buffer settle.
+      // A grouped tool can have no row of its own. In that case measure the
+      // viewport so the activity owner is mounted on the first pass.
+      if (opening === 'tail' && !knownZeroHeightMessageIds().has(ids[msgs.length - 1]!)) {
+        const start = msgs.length - 1;
+        return {
+          start,
+          end: msgs.length,
+          coreStart: start,
+          coreEnd: msgs.length,
+          topPad: metrics.prefix.at(start) ?? 0,
+          bottomPad: 0,
+        };
+      }
+      const range = calculateVirtualRangeFromMetrics({
+        ...viewport,
+        // Measure the opening viewport before building the normal history
+        // buffer. A tall tail can displace that entire buffer on first layout.
+        overscan: opening !== 'buffer' ? 0 : undefined,
+        retain:
+          sameRows &&
+          anchorIndex === undefined &&
+          host.touchScrollEpoch === host.directScrollInputEpoch
+            ? previous
+            : undefined,
+      });
+      if (anchorIndex === undefined) {
+        const jump = fastThumbJump();
+        if (jump && range.end < msgs.length) {
+          const compact = calculateVirtualRangeFromMetrics({ ...viewport, overscan: 1 });
+          // Keep the head mounted through a cached prepend. The old head may be
+          // replaced on the next task, so do not materialize a full page below it.
+          if (range.start === 0) {
+            // Short prepended rows consume the lower buffer. Once the new head
+            // covers the viewport, don't mount another row just to refill it.
+            // The track origin can put physical zero at a negative virtual top.
+            if (
+              retainCoveredHead &&
+              viewport.scrollTop <= 0 &&
+              previous?.start === 0 &&
+              previous.end >= compact.coreEnd &&
+              previous.end < compact.end
+            ) {
+              const end = previous.end;
+              return { ...range, end, bottomPad: metrics.totalHeight - metrics.prefix.at(end)! };
+            }
+            return { ...range, end: compact.end, bottomPad: compact.bottomPad };
+          }
+          // Fill a probe gap through any retained overlap. A disjoint probe only
+          // needs the corrected viewport, not every row after a tall answer.
+          if (jump === 'held')
+            return previous?.pinnedGapEnd !== undefined && previous.pinnedGapEnd < previous.end
+              ? range
+              : compact;
+          const zeroHeightIds = knownZeroHeightMessageIds();
+          // A single long answer can fill the entire provisional range. Limit the first
+          // batch to roughly two characters per pixel of top overscan and viewport. This
+          // only orders measurement; source length never enters the height cache.
+          let budget = 2 * (viewport.scrollTop + viewport.viewportHeight - range.topPad);
+          const snapshots = untrack(messageSnapshots);
+          for (let i = range.start; i < compact.end; i++) {
+            const id = ids[i]!;
+            if (measuredHeights.has(id) || zeroHeightIds.has(id)) continue;
+            for (const part of snapshots[i]!.parts) {
+              if (part.type === 'text') budget -= part.text.length;
+            }
+            const end = i + 1;
+            if (budget > 0 || end === compact.end) continue;
+            // Keep any overlap with the previous viewport mounted. Only skip the
+            // unmounted gap between the probe and those rows until the second pass.
+            let gapEnd = end;
+            while (gapEnd < range.end && !mountedMessageRows.has(ids[gapEnd]!)) gapEnd++;
+            if (gapEnd === end) return range;
+            return {
+              ...range,
+              coreStart: Math.min(i, range.coreStart),
+              coreEnd: Math.min(end, range.coreEnd),
+              pinnedGapStart: end,
+              pinnedGapEnd: gapEnd,
+            };
+          }
+          // Probe the same small window on the first traversal as on repeat jumps.
+          return compact;
+        }
+        return range;
+      }
+
+      // A prepend can temporarily place the old viewport thousands of provisional pixels away.
+      // Keep its real anchor mounted so exact DOM geometry is available before the next paint.
+      const start = Math.min(range.start, anchorIndex);
+      const end = Math.max(range.end, anchorIndex + 1);
+      const pinnedGapStart =
+        anchorIndex < range.start
+          ? anchorIndex + 1
+          : anchorIndex >= range.end
+            ? range.end
+            : undefined;
+      const pinnedGapEnd =
+        anchorIndex < range.start
+          ? range.start
+          : anchorIndex >= range.end
+            ? anchorIndex
+            : undefined;
+      return {
+        start,
+        end,
+        coreStart: range.coreStart,
+        coreEnd: range.coreEnd,
+        pinnedIndex: anchorIndex,
+        pinnedGapStart,
+        pinnedGapEnd,
+        topPad: metrics.prefix.at(start) ?? 0,
+        bottomPad: metrics.totalHeight - (metrics.prefix.at(end) ?? 0),
+      };
+    },
+    { equals: visibleRangesEqual, lazy: true }
+  );
+  return { visibleRange };
+}

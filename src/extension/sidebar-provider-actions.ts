@@ -23,7 +23,7 @@ import type { ToolOutputDocumentProvider } from './tool-output-document-provider
 import type { OpenCodeServer } from './server';
 import { assertSessionInCurrentWorkspace } from './session-workspace';
 import type { UsageReportService } from './usage-report-service';
-import { isAllowedExternalUrl } from './util/webview-message';
+import { isAllowedExternalUrl } from './webview-host/external-url-policy';
 
 type ConfigPayload = Extract<
   Parameters<MessageRouterCallbacks['updateConfig']>[0],

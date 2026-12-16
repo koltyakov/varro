@@ -4,7 +4,7 @@ import type { SessionMessageInfo } from '@opencode/client';
 import {
   projectV2Message,
   isV2TranscriptMessage,
-} from '../../../src/extension/opencode-v2-projection';
+} from '../../../src/extension/opencode/v2/projection';
 import type { ServerEvent } from '../../../src/shared/protocol';
 import type { MessageEntry } from '../../../src/webview/types';
 import { installPlaybackCapture } from '../helpers';

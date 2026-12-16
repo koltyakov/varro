@@ -99,7 +99,7 @@ import { registerHostExtension } from '../host/extensions';
 import { toCssUrl } from './UiIcon';
 import { getMaterialChipIcon } from './MaterialChipIcon';
 import { getVisibleThreadMessages } from './message-list/thread-visibility';
-import { closeSideQuestion, sideQuestionView } from '../lib/side-question';
+import { closeSideQuestion, sideQuestionView } from './chat/side-question';
 import { upsertMessageInfo } from '../lib/state-messages';
 import * as imageCompression from '../lib/image-compression';
 import * as imageLoading from '../lib/image-loading';
@@ -12823,10 +12823,10 @@ describe('ChatInput', () => {
     });
     // Only these initial prompt/token aggregates in the deliberately oversized fixture are expected.
     const expectedFanIn = [
-      'messageHistory',
+      'createPromptHistory.messageHistory',
       'createSettledHistoryRanges.frozen',
-      'tokenFrozenTotals',
-      'tokenHistoryTotals',
+      'createContextUsage.tokenFrozenTotals',
+      'createContextUsage.tokenHistoryTotals',
     ];
     const restoreWarnings = count === 10_000 ? suppressExpectedHugeFanIn(expectedFanIn) : undefined;
     setupModelState();

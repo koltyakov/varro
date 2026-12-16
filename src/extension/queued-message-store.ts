@@ -1,7 +1,7 @@
 import type { Persistence } from '../shared/persistence';
 import type { QueuedMessageSnapshot } from '../shared/protocol';
 import { isString } from '../shared/type-utils';
-import { sanitizeQueuedMessages } from './util/webview-message';
+import { sanitizeQueuedMessages } from './webview-host/queued-message-validation';
 
 const QUEUED_MESSAGES_KEY = 'varro.queuedMessages';
 const QUEUED_MESSAGE_REMOVALS_KEY = 'varro.queuedMessageRemovals';

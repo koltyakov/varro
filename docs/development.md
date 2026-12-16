@@ -412,7 +412,7 @@ Session message history is paged in 200-message windows. Opening a session loads
 
 Varro exposes `/varro/provider-limit` under the `/varro/*` extension-host API namespace.
 
-The implementation in `src/extension/provider-limit-service.ts` and `src/extension/provider-limits/` tries these sources in order:
+The service and adapters in `src/extension/provider-limits/` try these sources in order:
 
 1. Enabled provider-limit adapters, including direct provider or local metadata probes for supported providers
 2. Provider or model metadata already returned by OpenCode

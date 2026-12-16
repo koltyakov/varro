@@ -33,7 +33,7 @@ import { modalFocus } from '../lib/modal-focus';
 import {
   sideQuestionPromptUnavailableReason,
   sideQuestionUnavailableReason,
-} from '../lib/side-question';
+} from './chat/side-question';
 import { formatTurnDuration } from '../lib/time-format';
 import { writeClipboard } from '../lib/write-clipboard';
 import { checkIcon, clockIcon, copyIcon, xmarkIcon } from '../lib/ui-icons';

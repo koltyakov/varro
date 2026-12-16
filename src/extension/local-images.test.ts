@@ -3,8 +3,8 @@ import { mkdtemp, open, realpath, rm, symlink, writeFile } from 'node:fs/promise
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LocalImages } from './local-images';
-import { ImageThumbnails } from './image-thumbnails';
-import { THUMBNAIL_MAX_INPUT_BYTES } from './image-thumbnail-protocol';
+import { ImageThumbnails } from './thumbnails/image-thumbnails';
+import { THUMBNAIL_MAX_INPUT_BYTES } from './thumbnails/protocol';
 
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jV1kAAAAASUVORK5CYII=',

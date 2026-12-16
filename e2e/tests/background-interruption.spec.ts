@@ -3,7 +3,7 @@ import type { SessionMessageInfo } from '@opencode/client';
 import {
   isV2TranscriptMessage,
   projectV2Message,
-} from '../../src/extension/opencode-v2-projection';
+} from '../../src/extension/opencode/v2/projection';
 import { installPlaybackCapture } from './helpers';
 
 for (const width of [441, 1100]) {

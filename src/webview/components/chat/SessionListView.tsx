@@ -1,3 +1,4 @@
+import type { SessionListFilter } from '../../lib/session-history';
 import { ariaBoolean } from '../../lib/aria';
 import {
   Show,
@@ -498,14 +499,6 @@ export function isSessionFailureUnread(sessionId: string): boolean {
     getSessionTreeFailedUpdated(sessionId) ?? getSessionTreeUpdated(sessionId)
   );
 }
-
-export type SessionListFilter =
-  | 'running'
-  | 'pending'
-  | 'attention'
-  | 'failed'
-  | 'plan-ready'
-  | 'completed';
 
 type SessionListGroupedSection = 'recent' | 'archive' | 'recycle-bin';
 

@@ -13,11 +13,8 @@ import {
   getToolInlineFileChangesLayoutSignature,
 } from '../../lib/tool-file-change';
 import type { MessageEntry, Part } from '../../types';
-import {
-  hasUserMessageContent,
-  parseUserMessageContent,
-  projectAutomaticActionMessageWithContent,
-} from '../message/UserMessageContent';
+import { hasUserMessageContent, parseUserMessageContent } from '../../lib/user-message-content';
+import { projectAutomaticActionMessageWithContent } from '../message/UserMessageContent';
 import { getPresentationPartKey } from './streaming-presentation';
 import { isPlanImplementationMessage } from './plan-actions';
 import { getFollowupActionTitle } from '../../../shared/followups';

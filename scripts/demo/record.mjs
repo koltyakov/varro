@@ -223,7 +223,7 @@ try {
         name: 'demo-data',
         setup(context) {
           context.onResolve(
-            { filter: /^\.\/(?:server|provider-limit-service|decision-providers)$/ },
+            { filter: /^\.\/(?:server|provider-limits\/service|decision-providers)$/ },
             (args) =>
               args.resolveDir === path.join(root, 'src/extension')
                 ? {

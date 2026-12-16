@@ -11,7 +11,7 @@ import {
 import { normalizeWorkspaceIdentity } from '../../../shared/workspace-path';
 import { getToolKind, isApplyPatchTool, isStepFilesTool } from '../../../shared/tool-normalization';
 import { getExplicitTaskSessionId } from '../../lib/task-session';
-import { parseUserMessageContent } from '../message/UserMessageContent';
+import { parseUserMessageContent } from '../../lib/user-message-content';
 
 /** The parts of an applied change that the list merges. Previews are not kept. */
 export type ChatFileChange = Pick<

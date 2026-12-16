@@ -38,12 +38,14 @@ The recovery entry points remain separate:
 | Responsibility | Implementation |
 | --- | --- |
 | Endpoint discovery, credentials, listener identity, restart authority | `src/extension/open-code-process.ts`, `docs/server-ownership.md` |
+| Managed launch, health polling and launch cleanup | `src/extension/server-launch.ts` |
+| Outage tracking, shared retry budgets and restart takeover | `src/extension/server-recovery.ts` |
 | Stream attachment and generation-bound request admission | `src/extension/open-code-transport.ts`, `src/extension/server-connection-admission.ts` |
 | Reconnect snapshots and missed terminal-event reconciliation | `src/webview/hooks/session/session-event-handlers.ts`, `src/webview/hooks/session/session-watchdog.ts` |
 | Essential startup readiness and legacy continuation | `src/webview/hooks/connection-bootstrap.ts` |
 | Webview recovery-owner election and acknowledgment | `src/extension/sidebar-provider.ts` |
-| Host continuation admission and native-ownership guard | `src/extension/rest-proxy.ts` |
-| Native inbox, shell, failure, and child projections | `src/extension/opencode-v2-adapter.ts`, `src/extension/opencode-v2-events.ts` |
+| Host continuation admission and native-ownership guard | `src/extension/rest-proxy.ts`, `src/extension/rest-proxy/handlers/prompts.ts` |
+| Native inbox, shell, failure, and child projections | `src/extension/opencode/v2/adapter.ts`, `src/extension/opencode/v2/events.ts` |
 
 The public V2 active-session snapshot does not expose suspended durable claims. The test fixture inspects only its own database read-only to retain claim and retry observations; production Varro does not read or change native claims to make recovery decisions.
 

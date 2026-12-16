@@ -27,7 +27,7 @@ import type { OutdatedServiceMonitor, SharedServiceObservation } from './outdate
 import { diagnosticTimeline } from './diagnostics';
 import { parseExtensionMessage } from '../shared/extension-message';
 import { toEditorDiagnostic } from './workspace-problems';
-import { isAllowedExternalUrl } from './util/webview-message';
+import { isAllowedExternalUrl } from './webview-host/external-url-policy';
 
 type ExtensionPackageJson = {
   name?: unknown;

@@ -4,10 +4,7 @@ import { isSessionResumeMessage, readSessionPauses } from '../../shared/session-
 import type { MessageEntry, Session } from '../types';
 import { client } from './client';
 import { setState, state } from './app-state';
-import {
-  hasUserMessageContent,
-  parseUserMessageContent,
-} from '../components/message/UserMessageContent';
+import { hasUserMessageContent, parseUserMessageContent } from './user-message-content';
 
 export type SessionPause = {
   sessionId: string;

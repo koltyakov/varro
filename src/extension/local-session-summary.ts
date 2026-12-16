@@ -2,11 +2,11 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { resolveOpenCodeDataDirectory } from '../shared/opencode-data-directory';
+import { resolveOpenCodeDataDirectory } from './opencode-data-directory';
 import type { ContextCharacterCounts } from '../shared/context-breakdown';
 import { asRecord } from '../shared/type-utils';
 import type { OpenCodeApiVersion } from './opencode-connection';
-import type { OpenCodeV2SessionState } from './opencode-v2-session-state';
+import type { OpenCodeV2SessionState } from './opencode/v2/session-state';
 import { logger } from './logger';
 
 const LOCAL_SESSION_SUMMARY_TIMEOUT_MS = 2_000;

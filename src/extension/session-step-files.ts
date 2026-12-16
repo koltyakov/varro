@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { SessionMessagesResponse } from '@opencode/client';
-import { resolveOpenCodeDataDirectory } from '../shared/opencode-data-directory';
+import { resolveOpenCodeDataDirectory } from './opencode-data-directory';
 import { isAbsolutePath, normalizePath } from '../shared/path-display';
 import type {
   SessionStepComparison,

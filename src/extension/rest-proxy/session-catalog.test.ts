@@ -1,0 +1,1942 @@
+/* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type, anti-slop/require-safety-comment-for-type-assertion -- These proxy tests deliberately exercise malformed HTTP payloads and partial VS Code and service boundaries. */
+import {
+  mocks,
+  deferred,
+  settle,
+  withSignal,
+  workspaceContext,
+  createCallbacks,
+  serverWith,
+  callbackPart,
+  createSessionStateManager,
+  createProjectScopeProxy,
+  openUnsavedSiblingWorkspace,
+  createProxy,
+  expectApiResponse,
+  expectLastApiResponse,
+  makePayload,
+  requestsTo,
+} from '../rest-proxy.test-support';
+import { describe, expect, it, vi, type Mock } from 'vitest';
+
+import type { RestProxyCallbacks } from './types';
+
+describe('RestProxy session-catalog', () => {
+  it('loads the full session catalog for an unpaginated workspace request', async () => {
+    const serverData = [{ id: 's1', directory: '/repo' }];
+    const serverRequest = vi.fn(() => Promise.resolve(serverData));
+    const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+    await proxy.handleRequest(makePayload(15, 'GET', '/session'));
+    expect(serverRequest).toHaveBeenCalledWith(
+      'GET',
+      '/session?limit=1000000',
+      undefined,
+      withSignal({ directory: '/repo' })
+    );
+    expectApiResponse(callbacks, { id: 15, data: serverData });
+  });
+
+  it('overfetches paginated session lists to report whether more sessions exist', async () => {
+    const sessions = [
+      { id: 'newest', directory: '/repo' },
+      { id: 'older', directory: '/repo' },
+      { id: 'oldest', directory: '/repo' },
+    ];
+    const serverRequest = vi.fn(() => Promise.resolve(sessions));
+    const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+
+    await proxy.handleRequest(makePayload(151, 'GET', '/session?limit=2'));
+
+    expect(serverRequest).toHaveBeenCalledWith(
+      'GET',
+      '/session?limit=3',
+      undefined,
+      withSignal({ directory: '/repo' })
+    );
+    expectApiResponse(callbacks, {
+      id: 151,
+      data: {
+        items: sessions.slice(0, 2),
+        hasMore: true,
+      },
+    });
+  });
+
+  it('bounds diff details in paginated session summaries', async () => {
+    const diffs = Array.from({ length: 101 }, (_, index) => ({
+      file: `vendor/package-${index}/index.js`,
+      additions: 1,
+      deletions: 2,
+      before: 'large before content',
+      after: 'large after content',
+      patch: 'large patch content',
+    }));
+    const serverRequest = vi.fn(() =>
+      Promise.resolve([
+        {
+          id: 'large-session',
+          directory: '/repo',
+          summary: { files: 101, additions: 101, deletions: 202, diffs },
+        },
+      ])
+    );
+    const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+
+    await proxy.handleRequest(makePayload(1512, 'GET', '/session?limit=1'));
+
+    const response = (callbacks.postApiResponse as Mock<RestProxyCallbacks['postApiResponse']>).mock
+      .calls[0]![1] as { data: { items: Array<Record<string, unknown>> } };
+    const session = response.data.items[0] as {
+      summary: {
+        diffs: Array<Record<string, unknown>>;
+        diffsOmitted: boolean;
+        diffsTruncated: boolean;
+        diffCount: number;
+      };
+    };
+    expect(session.summary.diffs).toEqual([]);
+    expect(session.summary.diffsOmitted).toBe(true);
+    expect(session.summary.diffsTruncated).toBe(true);
+    expect(session.summary.diffCount).toBe(101);
+  });
+
+  it('forwards native session search while preserving its constraints', async () => {
+    const sessions = [{ id: 'match', directory: '/repo', title: 'Dark mode' }];
+    const serverRequest = vi.fn(() => Promise.resolve(sessions));
+    const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+
+    await proxy.handleRequest(
+      makePayload(1511, 'GET', '/session?limit=30&search=dark%20mode&roots=true')
+    );
+
+    expect(serverRequest).toHaveBeenCalledWith(
+      'GET',
+      '/session?limit=31&search=dark+mode&roots=true',
+      undefined,
+      withSignal({ directory: '/repo' })
+    );
+    expectApiResponse(callbacks, { id: 1511, data: { items: sessions, hasMore: false } });
+  });
+
+  it('does not treat an exhausted native search as an authoritative directory snapshot', async () => {
+    const serverRequest = vi.fn((_method: string, path: string) => {
+      if (path === '/session?limit=31&search=match&roots=true') {
+        return Promise.resolve([{ id: 'match', directory: '/repo' }]);
+      }
+      if (path === '/session/status') {
+        return Promise.resolve({ foreign: { type: 'busy' } });
+      }
+      if (path === '/session?limit=1000000') {
+        return Promise.resolve([]);
+      }
+      return Promise.resolve(undefined);
+    });
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(serverRequest),
+      sessionState: callbackPart('sessionState', {
+        getSessionWorkspaceMatch: vi.fn(() => undefined),
+      }),
+    });
+
+    await proxy.handleRequest(
+      makePayload(1512, 'GET', '/session?limit=30&search=match&roots=true')
+    );
+    await proxy.handleRequest(makePayload(1513, 'GET', '/session/status'));
+
+    expect(serverRequest).toHaveBeenCalledWith('GET', '/session?limit=1000000', undefined, {
+      directory: '/repo',
+    });
+    expectLastApiResponse(callbacks, { id: 1513, data: {} });
+  });
+
+  it('marks an exact paginated session response as exhausted', async () => {
+    const sessions = [
+      { id: 'newest', directory: '/repo' },
+      { id: 'oldest', directory: '/repo' },
+    ];
+    const serverRequest = vi.fn(() => Promise.resolve(sessions));
+    const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+
+    await proxy.handleRequest(makePayload(152, 'GET', '/session?limit=2'));
+
+    expectApiResponse(callbacks, { id: 152, data: { items: sessions, hasMore: false } });
+  });
+
+  it('bounds paginated multi-root requests when one root is unavailable', async () => {
+    const healthySessions = [{ id: 'healthy', directory: '/repo-a' }];
+    const serverRequest = vi.fn(
+      (_method: string, _path: string, _body: unknown, options?: { directory?: string }) =>
+        options?.directory === '/repo-b'
+          ? Promise.reject(new Error('repo-b unavailable'))
+          : Promise.resolve(healthySessions)
+    );
+    const { proxy, callbacks } = createProxy({
+      contextProvider: callbackPart('contextProvider', {
+        context: workspaceContext({
+          workspacePath: '/repo-a',
+          workspaceFolders: [
+            { name: 'repo-a', path: '/repo-a' },
+            { name: 'repo-b', path: '/repo-b' },
+          ],
+        }),
+        getOpenWorkspaceRoot: vi.fn((path: string) => path),
+      }),
+      server: callbackPart('server', {
+        getWorkspaceCwd: vi.fn(() => '/repo-a'),
+        request: serverRequest,
+      }),
+    });
+
+    await proxy.handleRequest(makePayload(1521, 'GET', '/session?limit=100'));
+
+    expect(serverRequest).toHaveBeenCalledTimes(2);
+    expect(serverRequest).toHaveBeenCalledWith(
+      'GET',
+      '/session?limit=101',
+      undefined,
+      withSignal({ directory: '/repo-a' })
+    );
+    expect(serverRequest).toHaveBeenCalledWith(
+      'GET',
+      '/session?limit=101',
+      undefined,
+      withSignal({ directory: '/repo-b' })
+    );
+    expectApiResponse(callbacks, {
+      id: 1521,
+      data: {
+        items: healthySessions,
+        hasMore: false,
+        incomplete: true,
+        unavailableDirectories: ['/repo-b'],
+      },
+    });
+  });
+
+  it('does not treat a partial session page as an authoritative directory snapshot', async () => {
+    const partialPage = deferred<Array<{ id: string; directory: string }>>();
+    const serverRequest = vi.fn((_method: string, path: string) => {
+      if (path === '/session?limit=3') {
+        return Promise.resolve([{ id: 'initial', directory: '/repo' }]);
+      }
+      if (path === '/session?limit=2') {
+        return partialPage.promise;
+      }
+      if (path === '/session/status') {
+        return Promise.resolve({ 'foreign-old': { type: 'busy' } });
+      }
+      if (path === '/session?limit=1000000') return Promise.resolve([]);
+      return Promise.resolve(undefined);
+    });
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(serverRequest),
+      sessionState: callbackPart('sessionState', {
+        getSessionWorkspaceMatch: vi.fn(() => undefined),
+      }),
+    });
+
+    await proxy.handleRequest(makePayload(152, 'GET', '/session?limit=2'));
+    const partialRequest = proxy.handleRequest(makePayload(153, 'GET', '/session?limit=1'));
+    await settle(() => {
+      expect(serverRequest).toHaveBeenCalledWith(
+        'GET',
+        '/session?limit=2',
+        undefined,
+        withSignal({ directory: '/repo' })
+      );
+    });
+    await proxy.handleRequest(makePayload(154, 'GET', '/session/status'));
+
+    expect(serverRequest).toHaveBeenCalledWith('GET', '/session?limit=1000000', undefined, {
+      directory: '/repo',
+    });
+    expectLastApiResponse(callbacks, { id: 154, data: {} });
+    partialPage.resolve([
+      { id: 'recent', directory: '/repo' },
+      { id: 'next', directory: '/repo' },
+    ]);
+    await partialRequest;
+  });
+
+  it('filters session list through sessionTrash', async () => {
+    const sessions = [
+      { id: 'visible', directory: '/repo' },
+      { id: 'hidden', directory: '/repo' },
+    ];
+    const filtered = [{ id: 'visible', directory: '/repo' }];
+    const serverRequest = vi.fn(() => Promise.resolve(sessions));
+    const filterVisible = vi.fn(() => filtered);
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(serverRequest),
+      sessionTrash: callbackPart('sessionTrash', { filterVisibleSessions: filterVisible as never }),
+    });
+    await proxy.handleRequest(makePayload(16, 'GET', '/session'));
+    expect(filterVisible).toHaveBeenCalledWith([sessions[1], sessions[0]]);
+    expectApiResponse(callbacks, { id: 16, data: filtered });
+  });
+
+  it('rejects a session list containing entries outside its requested root', async () => {
+    const sessions = [
+      { id: 'root', directory: '/repo' },
+      { id: 'nested', directory: '/repo/project-a' },
+      { id: 'other', directory: '/other' },
+    ];
+    const serverRequest = vi.fn(() => Promise.resolve(sessions));
+    const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+
+    await proxy.handleRequest(makePayload(116, 'GET', '/session'));
+
+    expect(callbacks.sessionState.handleServerEvent).not.toHaveBeenCalled();
+    expectApiResponse(callbacks, {
+      id: 116,
+      error: 'OpenCode returned a session outside workspace root /repo',
+    });
+  });
+
+  it('skips malformed catalog rows while retaining exact-root sessions', async () => {
+    const valid = { id: 'valid', directory: '/repo' };
+    const { proxy, callbacks } = createProxy({
+      server: callbackPart('server', {
+        request: vi.fn(() => Promise.resolve([{ directory: '/repo' }, valid, null])),
+      }),
+    });
+
+    await proxy.handleRequest(makePayload(1161, 'GET', '/session'));
+
+    expectApiResponse(callbacks, { id: 1161, data: [valid] });
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'Skipped 2 malformed session catalog rows for /repo'
+    );
+  });
+
+  it('filters UNC sessions using case-insensitive Windows identity', async () => {
+    const sessions = [{ id: 'same', directory: '//buildserver/PROJECTS/varro/' }];
+    const { proxy, callbacks } = createProxy({
+      contextProvider: callbackPart('contextProvider', {
+        context: workspaceContext({ workspacePath: '\\\\BuildServer\\Projects\\Varro' }),
+      }),
+      server: callbackPart('server', { request: vi.fn(() => Promise.resolve(sessions)) }),
+    });
+
+    await proxy.handleRequest(makePayload(117, 'GET', '/session'));
+
+    expectApiResponse(callbacks, {
+      id: 117,
+      data: [{ id: 'same', directory: '//buildserver/PROJECTS/varro/' }],
+    });
+  });
+
+  it('filters session status responses through sessionTrash', async () => {
+    const statuses = { s1: { state: 'active' }, s2: { state: 'idle' } };
+    const filtered = { s1: { state: 'active' } };
+    const sessions = [
+      { id: 's1', directory: '/repo' },
+      { id: 's2', directory: '/repo' },
+    ];
+    const serverRequest = vi.fn((_method: string, path: string) =>
+      Promise.resolve(path === '/session/status' ? statuses : sessions)
+    );
+    const filterSessions = vi.fn(() => [sessions[0]]);
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(serverRequest),
+      sessionTrash: callbackPart('sessionTrash', {
+        filterVisibleSessions: filterSessions as never,
+      }),
+    });
+    await proxy.handleRequest(makePayload(22, 'GET', '/session/status'));
+    expect(filterSessions).toHaveBeenCalledWith(sessions);
+    expectApiResponse(callbacks, { id: 22, data: filtered });
+  });
+
+  it.each(['/question', '/permission'])(
+    'filters %s snapshots to sessions in the endpoint directory',
+    async (path) => {
+      const local = { sessionID: 'local' };
+      const foreign = { sessionID: 'foreign' };
+      const serverRequest = vi.fn(() => Promise.resolve([local, foreign]));
+      const { proxy, callbacks } = createProxy({
+        server: serverWith(serverRequest),
+        sessionState: callbackPart('sessionState', {
+          getSessionWorkspaceMatch: vi.fn((sessionID: string) => sessionID === 'local'),
+          isSessionInWorkspace: vi.fn((sessionID: string) => sessionID === 'local'),
+        }),
+      });
+
+      await proxy.handleRequest(makePayload(221, 'GET', path));
+
+      expectApiResponse(callbacks, { id: 221, data: [local] });
+    }
+  );
+
+  it.each(['/question', '/permission'])(
+    'uses workspace scope metadata when %s snapshots share an unsaved workspace first root',
+    async (path) => {
+      const ordinary = { id: 'ordinary-request', sessionID: 'ordinary-session' };
+      const workspace = { id: 'workspace-request', sessionID: 'workspace-session' };
+      const serverRequest = vi.fn(async (_method: string, requestPath: string) => {
+        if (requestPath === path) return [ordinary, workspace];
+        if (requestPath === '/session?limit=1000000') {
+          return [
+            { id: 'ordinary-session', directory: '/repo-a' },
+            {
+              id: 'workspace-session',
+              directory: '/repo-a',
+              metadata: { varro: { workspaceScope: 'workspace', schemaVersion: 1 } },
+            },
+          ];
+        }
+        throw new Error(`Unexpected path: ${requestPath}`);
+      });
+      const callbacks = createCallbacks({
+        getWorkspacePath: () => '/repo-b',
+        server: serverWith(serverRequest),
+        sessionState: callbackPart('sessionState', {
+          getSessionWorkspaceMatch: vi.fn(() => undefined),
+        }),
+      });
+      openUnsavedSiblingWorkspace(callbacks);
+      const { proxy } = createProxy(callbacks);
+
+      await proxy.handleRequest(makePayload(221, 'GET', path));
+
+      expectApiResponse(callbacks, { id: 221, data: [workspace] });
+    }
+  );
+
+  it('keeps pending requests visible from projected top-level workspace scope', async () => {
+    const permission = { id: 'workspace-request', sessionID: 'workspace-session' };
+    const serverRequest = vi.fn(async (_method: string, requestPath: string) => {
+      if (requestPath === '/permission') return [permission];
+      if (requestPath === '/session?limit=1000000') {
+        return [
+          {
+            id: 'workspace-session',
+            directory: '/repo-a',
+            workspaceScope: 'workspace',
+          },
+        ];
+      }
+      throw new Error(`Unexpected path: ${requestPath}`);
+    });
+    const callbacks = createCallbacks({
+      getWorkspacePath: () => '/repo-b',
+      server: serverWith(serverRequest),
+      sessionState: callbackPart('sessionState', {
+        getSessionWorkspaceMatch: vi.fn(() => undefined),
+      }),
+    });
+    openUnsavedSiblingWorkspace(callbacks);
+    const { proxy } = createProxy(callbacks);
+
+    await proxy.handleRequest(makePayload(222, 'GET', '/permission'));
+
+    expectApiResponse(callbacks, { id: 222, data: [permission] });
+  });
+
+  it.each(['/question', '/permission'] as const)(
+    'aggregates %s snapshots across workspace roots before filtering',
+    async (path) => {
+      const ordinary = { id: 'ordinary-request', sessionID: 'ordinary-session' };
+      const workspace = { id: 'workspace-request', sessionID: 'workspace-session' };
+      const serverRequest = vi.fn(
+        async (
+          _method: string,
+          requestPath: string,
+          _body?: unknown,
+          options?: { directory?: string }
+        ) => {
+          if (requestPath !== path) throw new Error(`Unexpected path: ${requestPath}`);
+          if (options?.directory === '/repo-a') return [ordinary, workspace];
+          if (options?.directory === '/repo-b') return [];
+          throw new Error(`Unexpected directory: ${options?.directory}`);
+        }
+      );
+      const callbacks = createCallbacks({
+        getWorkspacePath: () => '/repo-b',
+        server: serverWith(serverRequest),
+        sessionState: callbackPart('sessionState', {
+          getSessionWorkspaceMatch: vi.fn(
+            (sessionID: string, workspacePath: string | null | undefined) =>
+              sessionID === 'workspace-session' && workspacePath === '/repo-a'
+          ),
+          workspaceScopeFor: vi.fn((sessionID: string) =>
+            sessionID === 'workspace-session' ? 'workspace' : 'folder'
+          ),
+        }),
+      });
+      openUnsavedSiblingWorkspace(callbacks);
+      const { proxy } = createProxy(callbacks);
+
+      await proxy.handleRequest(makePayload(225, 'GET', path));
+
+      expect(serverRequest).toHaveBeenCalledWith(
+        'GET',
+        path,
+        undefined,
+        withSignal({ directory: '/repo-a' })
+      );
+      expect(serverRequest).toHaveBeenCalledWith(
+        'GET',
+        path,
+        undefined,
+        withSignal({ directory: '/repo-b' })
+      );
+      expect(callbacks.sessionState.beginPendingAttentionReconciliation).toHaveBeenCalledWith(
+        path === '/permission' ? 'permission' : 'question',
+        '/repo-b',
+        '/repo-a',
+        true
+      );
+      expectApiResponse(callbacks, { id: 225, data: [workspace] });
+    }
+  );
+
+  it.each(['/permission', '/question'])(
+    'refreshes a warm status catalog before aggregating pending %s',
+    async (pendingPath) => {
+      const permission = { id: 'nested-permission', sessionID: 'nested-session' };
+      let childCreated = false;
+      const serverRequest = vi.fn(
+        async (
+          _method: string,
+          path: string,
+          _body?: unknown,
+          options?: { directory?: string }
+        ) => {
+          if (path === '/session/status') return {};
+          if (path === '/experimental/session?limit=1000000') {
+            return childCreated
+              ? [
+                  {
+                    id: 'nested-session',
+                    parentID: 'parent-session',
+                    directory: '/repo/packages/nested',
+                  },
+                ]
+              : [];
+          }
+          if (path === pendingPath && options?.directory === '/repo') return [];
+          if (path === pendingPath && options?.directory === '/repo/packages/nested') {
+            return [permission];
+          }
+          throw new Error(`Unexpected request: ${path} (${options?.directory})`);
+        }
+      );
+      const { proxy, callbacks } = createProxy({
+        getSessionHistoryScope: () => 'descendants',
+        server: serverWith(serverRequest),
+      });
+
+      await proxy.handleRequest(makePayload(225, 'GET', '/session/status'));
+      childCreated = true;
+      await proxy.handleRequest(makePayload(226, 'GET', pendingPath));
+
+      expect(serverRequest).toHaveBeenCalledWith(
+        'GET',
+        pendingPath,
+        undefined,
+        withSignal({ directory: '/repo/packages/nested' })
+      );
+      expectApiResponse(callbacks, { id: 226, data: [permission] });
+      expect(requestsTo(serverRequest, '/experimental/session?limit=1000000')).toBe(2);
+    }
+  );
+
+  it('rejects a partial aggregate permission snapshot without reconciling it', async () => {
+    const serverRequest = vi.fn(
+      async (_method: string, path: string, _body?: unknown, options?: { directory?: string }) => {
+        if (path !== '/permission') throw new Error(`Unexpected path: ${path}`);
+        if (options?.directory === '/repo-a') return [];
+        throw new Error('repo-b unavailable');
+      }
+    );
+    const callbacks = createCallbacks({
+      getWorkspacePath: () => '/repo-b',
+      server: serverWith(serverRequest),
+    });
+    openUnsavedSiblingWorkspace(callbacks);
+    const { proxy } = createProxy(callbacks);
+
+    await proxy.handleRequest(makePayload(227, 'GET', '/permission'));
+
+    expect(callbacks.sessionState.reconcilePendingAttention).not.toHaveBeenCalled();
+    expect(callbacks.sessionState.finishPendingAttentionReconciliation).toHaveBeenCalled();
+    expectApiResponse(callbacks, { id: 227, error: 'repo-b unavailable' });
+  });
+
+  it.each(['/question', '/permission'])(
+    'inherits parent workspace scope for child %s snapshots in an unsaved workspace',
+    async (path) => {
+      const request = { id: 'child-request', sessionID: 'child-session' };
+      const manager = createSessionStateManager();
+      const serverRequest = vi.fn(async (_method: string, requestPath: string) => {
+        if (requestPath === path) return [request];
+        if (requestPath === '/session?limit=1000000') {
+          return [
+            {
+              id: 'parent-session',
+              directory: '/repo-a',
+              metadata: { varro: { workspaceScope: 'workspace', schemaVersion: 1 } },
+            },
+            {
+              id: 'child-session',
+              parentID: 'parent-session',
+              directory: '/repo-a',
+            },
+          ];
+        }
+        throw new Error(`Unexpected path: ${requestPath}`);
+      });
+      const callbacks = createCallbacks({
+        getWorkspacePath: () => '/repo-b',
+        server: serverWith(serverRequest),
+        sessionState: manager,
+      });
+      openUnsavedSiblingWorkspace(callbacks);
+      const { proxy } = createProxy(callbacks);
+
+      await proxy.handleRequest(makePayload(223, 'GET', path));
+
+      expectApiResponse(callbacks, { id: 223, data: [request] });
+    }
+  );
+
+  it('keeps workspace-scoped permission snapshots visible outside a dedicated folder', async () => {
+    const metadata = { varro: { workspaceScope: 'workspace', schemaVersion: 1 } };
+    const permission = { id: 'permission-workspace', sessionID: 'session-workspace' };
+    const serverRequest = vi.fn((_method: string, path: string) =>
+      Promise.resolve(path === '/permission' ? [permission] : undefined)
+    );
+    const activateSession = vi.fn(() =>
+      Promise.resolve({ id: 'session-workspace', directory: '/workspaces', metadata })
+    );
+    const callbacks = createCallbacks({
+      activateSession,
+      server: serverWith(serverRequest),
+      sessionState: callbackPart('sessionState', {
+        getSessionWorkspaceMatch: vi.fn(
+          (_sessionID: string, workspacePath: string | null | undefined) =>
+            workspacePath === '/workspaces'
+        ),
+      }),
+    });
+    callbacks.contextProvider.context.workspaceDirectory = '/workspaces';
+    callbacks.contextProvider.getOpenWorkspaceRoot = vi.fn((path: string) =>
+      path === '/repo' ? '/repo' : null
+    );
+    const { proxy } = createProxy(callbacks);
+
+    await proxy.handleRequest(
+      makePayload(220, 'POST', '/varro/session/session-workspace/activate', {
+        directory: '/workspaces',
+      })
+    );
+    vi.mocked(callbacks.postApiResponse).mockClear();
+    await proxy.handleRequest(makePayload(221, 'GET', '/permission'));
+
+    expect(callbacks.sessionState.getSessionWorkspaceMatch).toHaveBeenCalledWith(
+      'session-workspace',
+      '/workspaces'
+    );
+    expectApiResponse(callbacks, { id: 221, data: [permission] });
+  });
+
+  it('resolves a pending request missing from the session snapshot before admitting it', async () => {
+    const permission = { id: 'permission-1', sessionID: 'early-child' };
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/permission') return [permission];
+      if (path === '/session') return [];
+      if (path === '/session/early-child?directory=%2Frepo') {
+        return { id: 'early-child', directory: '/repo' };
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(serverRequest),
+      sessionState: callbackPart('sessionState', {
+        getSessionWorkspaceMatch: vi.fn(() => undefined),
+      }),
+    });
+
+    await proxy.handleRequest(makePayload(222, 'GET', '/permission'));
+
+    expect(serverRequest).toHaveBeenCalledWith('GET', '/session/early-child?directory=%2Frepo');
+    expectApiResponse(callbacks, { id: 222, data: [permission] });
+  });
+
+  it.each(['/permission', '/question'])(
+    'rejects an incomplete %s snapshot when an unknown session cannot be resolved',
+    async (requestPath) => {
+      const permission = { id: 'permission-1', sessionID: 'unknown-child' };
+      const serverRequest = vi.fn(async (_method: string, path: string) => {
+        if (path === requestPath) return [permission];
+        if (path === '/session') return [];
+        if (path === '/session/unknown-child?directory=%2Frepo') {
+          throw new Error('404 Session not found');
+        }
+        throw new Error(`Unexpected path: ${path}`);
+      });
+      const { proxy, callbacks } = createProxy({
+        server: serverWith(serverRequest),
+        sessionState: callbackPart('sessionState', {
+          getSessionWorkspaceMatch: vi.fn(() => undefined),
+        }),
+      });
+
+      await proxy.handleRequest(makePayload(223, 'GET', requestPath));
+
+      expect(callbacks.sessionState.reconcilePendingAttention).not.toHaveBeenCalled();
+      expect(callbacks.sessionState.finishPendingAttentionReconciliation).toHaveBeenCalled();
+      expectApiResponse(callbacks, {
+        id: 223,
+        error: 'Could not resolve pending request session unknown-child',
+      });
+    }
+  );
+
+  it('bounds concurrent lookups for unknown permission sessions', async () => {
+    const lookupGate = deferred<void>();
+    const permissions = Array.from({ length: 12 }, (_, index) => ({
+      id: `permission-${index}`,
+      sessionID: `unknown-${index}`,
+    }));
+    let activeLookups = 0;
+    let peakLookups = 0;
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/permission') return permissions;
+      if (path === '/session') return [];
+      if (path.startsWith('/session/unknown-')) {
+        activeLookups += 1;
+        peakLookups = Math.max(peakLookups, activeLookups);
+        await lookupGate.promise;
+        activeLookups -= 1;
+        return { id: path.split(/[/?]/)[2], directory: '/repo' };
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const { proxy } = createProxy({
+      server: serverWith(serverRequest),
+      sessionState: callbackPart('sessionState', {
+        getSessionWorkspaceMatch: vi.fn(() => undefined),
+      }),
+    });
+
+    const request = proxy.handleRequest(makePayload(224, 'GET', '/permission'));
+    await settle(() => expect(peakLookups).toBe(4));
+    expect(activeLookups).toBe(4);
+    lookupGate.resolve();
+    await request;
+
+    expect(peakLookups).toBe(4);
+  });
+
+  it('uses each root session snapshot to filter aggregate statuses', async () => {
+    const manager = createSessionStateManager();
+    const sessions = Array.from({ length: 251 }, (_, index) => ({
+      id: `local-${index}`,
+      directory: '/repo',
+    }));
+    const statuses = {
+      foreign: { type: 'idle' },
+      'local-0': { type: 'busy' },
+    };
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/session?limit=1000000') return sessions;
+      if (path === '/session/status') return statuses;
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(serverRequest),
+      sessionState: callbackPart('sessionState', {
+        handleServerEvent: (
+          event: Parameters<RestProxyCallbacks['sessionState']['handleServerEvent']>[0]
+        ) => manager.handleServerEvent(event),
+        getSessionWorkspaceMatch: (sessionID: string, workspacePath: string | null | undefined) =>
+          manager.getSessionWorkspaceMatch(sessionID, workspacePath),
+        isSessionInWorkspace: (sessionID: string, workspacePath: string | null | undefined) =>
+          manager.isSessionInWorkspace(sessionID, workspacePath),
+      }),
+    });
+
+    await proxy.handleRequest(makePayload(222, 'GET', '/session'));
+    expect(manager.getSessionWorkspaceMatch('local-0', '/repo')).toBeUndefined();
+    await proxy.handleRequest(makePayload(223, 'GET', '/session/status'));
+
+    expect(requestsTo(serverRequest, '/session?limit=1000000')).toBe(2);
+    expectApiResponse(callbacks, { id: 223, data: { 'local-0': { type: 'busy' } } });
+  });
+
+  it('reuses the validated session catalog while polling fresh statuses', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const serverRequest = vi.fn(async (_method: string, path: string) => {
+        if (path === '/session?limit=1000000') return [{ id: 'session-1', directory: '/repo' }];
+        if (path === '/session/status') return { 'session-1': { type: 'busy' } };
+        throw new Error(`Unexpected path: ${path}`);
+      });
+      const { proxy } = createProxy({ server: serverWith(serverRequest) });
+
+      for (let poll = 0; poll < 5; poll += 1) {
+        now.mockReturnValue(1_000 + poll * 1_000);
+        await proxy.handleRequest(makePayload(226 + poll, 'GET', '/session/status'));
+      }
+
+      expect(requestsTo(serverRequest, '/session?limit=1000000')).toBe(1);
+      expect(requestsTo(serverRequest, '/session/status')).toBe(5);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('refreshes a stale status catalog when a new session appears', async () => {
+    let now = 1_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    let catalogRequestCount = 0;
+    let statusRequestCount = 0;
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/session?limit=1000000') {
+        catalogRequestCount += 1;
+        return catalogRequestCount === 1
+          ? [{ id: 'session-1', directory: '/repo' }]
+          : [
+              { id: 'session-1', directory: '/repo' },
+              { id: 'session-2', directory: '/repo' },
+            ];
+      }
+      if (path === '/session/status') {
+        statusRequestCount += 1;
+        return statusRequestCount === 1
+          ? { 'session-1': { type: 'busy' } }
+          : { 'session-1': { type: 'busy' }, 'session-2': { type: 'busy' } };
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+
+    await proxy.handleRequest(makePayload(228, 'GET', '/session/status'));
+    now += 5_000;
+    await proxy.handleRequest(makePayload(229, 'GET', '/session/status'));
+
+    expect(catalogRequestCount).toBe(2);
+    expectLastApiResponse(callbacks, {
+      id: 229,
+      data: {
+        'session-1': { type: 'busy' },
+        'session-2': { type: 'busy' },
+      },
+    });
+    nowSpy.mockRestore();
+  });
+
+  it('invalidates a warm status catalog after creating a session', async () => {
+    const sessions = [{ id: 'session-1', directory: '/repo' }];
+    const serverRequest = vi.fn(async (method: string, path: string) => {
+      if (path === '/session?limit=1000000') return [...sessions];
+      if (path === '/session/status') {
+        return Object.fromEntries(sessions.map((session) => [session.id, { type: 'busy' }]));
+      }
+      if (method === 'POST' && path === '/session') {
+        const session = { id: 'session-2', directory: '/repo' };
+        sessions.push(session);
+        return session;
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+
+    await proxy.handleRequest(makePayload(230, 'GET', '/session/status'));
+    await proxy.handleRequest(makePayload(231, 'POST', '/session', {}));
+    await proxy.handleRequest(makePayload(232, 'GET', '/session/status'));
+
+    expect(requestsTo(serverRequest, '/session?limit=1000000')).toBe(2);
+    expectLastApiResponse(callbacks, {
+      id: 232,
+      data: { 'session-1': { type: 'busy' }, 'session-2': { type: 'busy' } },
+    });
+  });
+
+  it('loads sessions from a workspace folder and its descendants', async () => {
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/experimental/session?limit=1000000') {
+        return [
+          {
+            id: 'nested',
+            projectID: 'nested-project',
+            directory: '/repo/packages/app/src',
+            title: 'Nested session',
+          },
+          {
+            id: 'sibling',
+            projectID: 'project-1',
+            directory: '/repo/packages/other',
+            title: 'Sibling session',
+          },
+        ];
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const callbacks = createCallbacks({
+      server: serverWith(serverRequest),
+      getSessionHistoryScope: () => 'descendants',
+    });
+    callbacks.contextProvider.context.workspacePath = '/repo/packages/app';
+    callbacks.contextProvider.context.workspaceFolders = [
+      { name: 'app', path: '/repo/packages/app' },
+    ];
+    callbacks.contextProvider.getOpenWorkspaceRoot = vi.fn((path: string) =>
+      path === '/repo/packages/app' ? path : null
+    );
+    const { proxy } = createProxy(callbacks);
+
+    await proxy.handleRequest(makePayload(2241, 'GET', '/session'));
+
+    expectApiResponse(callbacks, {
+      id: 2241,
+      data: [expect.objectContaining({ id: 'nested', directory: '/repo/packages/app/src' })],
+    });
+    expect(serverRequest).toHaveBeenCalledWith(
+      'GET',
+      '/experimental/session?limit=1000000',
+      undefined,
+      expect.objectContaining({ unscoped: true })
+    );
+  });
+
+  it('applies descendants scope before slicing a machine-wide page', async () => {
+    const rows = [
+      { id: 'foreign', directory: '/other' },
+      { id: 'nested-new', directory: '/repo/new', time: { updated: 3 } },
+      { id: 'nested-old', directory: '/repo/old', time: { updated: 2 } },
+    ];
+    const serverRequest = vi.fn(() => Promise.resolve(rows));
+    const { proxy, callbacks } = createProxy({
+      getSessionHistoryScope: () => 'descendants',
+      server: serverWith(serverRequest),
+    });
+
+    await proxy.handleRequest(makePayload(22411, 'GET', '/session?limit=1'));
+
+    expect(serverRequest).toHaveBeenCalledOnce();
+    expectApiResponse(callbacks, {
+      id: 22411,
+      data: {
+        items: [expect.objectContaining({ id: 'nested-new' })],
+        hasMore: true,
+      },
+    });
+  });
+
+  it('reports a machine-wide descendants page as incomplete at the hard cap', async () => {
+    const serverRequest = vi.fn((_method: string, path: string) => {
+      const limit = Number(new URL(path, 'http://localhost').searchParams.get('limit'));
+      const rows: unknown[] = [];
+      rows.length = limit;
+      return Promise.resolve(rows);
+    });
+    const { proxy, callbacks } = createProxy({
+      getSessionHistoryScope: () => 'descendants',
+      server: serverWith(serverRequest),
+    });
+
+    await proxy.handleRequest(makePayload(22412, 'GET', '/session?limit=1'));
+
+    expectApiResponse(callbacks, {
+      id: 22412,
+      data: { items: [], hasMore: true, incomplete: true },
+    });
+    expect(serverRequest).toHaveBeenLastCalledWith(
+      'GET',
+      '/experimental/session?limit=1000000',
+      undefined,
+      expect.objectContaining({ unscoped: true })
+    );
+  });
+
+  it('reads and updates the persisted scope by OpenCode project', async () => {
+    let persisted: 'directory' | 'descendants' | 'project' = 'directory';
+    const getSessionHistoryScope = vi.fn(() => persisted);
+    const updateSessionHistoryScope = vi.fn(
+      (_key: string, scope: 'directory' | 'descendants' | 'project') => {
+        persisted = scope;
+        return Promise.resolve();
+      }
+    );
+    const callbacks = createCallbacks({
+      server: callbackPart('server', {
+        request: vi.fn(() => Promise.resolve({ id: 'project-1', worktree: '/repo', vcs: 'git' })),
+      }),
+      getSessionHistoryScope,
+      getSessionHistoryScopeByKey: getSessionHistoryScope,
+      associateSessionHistoryScope: vi.fn(() => Promise.resolve()),
+      updateSessionHistoryScope,
+    });
+    const { proxy } = createProxy(callbacks);
+
+    await proxy.handleRequest(
+      makePayload(2247, 'POST', '/varro/session-history-scope?directory=%2Frepo', {
+        scope: 'project',
+      })
+    );
+
+    expect(updateSessionHistoryScope).toHaveBeenCalledWith('project:project-1', 'project');
+    expectApiResponse(callbacks, { id: 2247, data: { scope: 'project', git: true } });
+  });
+
+  it('deduplicates normalized current-project requests and invalidates the cache safely', async () => {
+    const currentProject = deferred<{ id: string; worktree: string; vcs: string }>();
+    const serverRequest = vi.fn(() => currentProject.promise);
+    const callbacks = createCallbacks({
+      server: serverWith(serverRequest),
+      associateSessionHistoryScope: vi.fn(() => Promise.resolve()),
+    });
+    const { proxy } = createProxy(callbacks);
+
+    const first = proxy.handleRequest(
+      makePayload(22471, 'GET', '/varro/session-history-scope?directory=%2Frepo')
+    );
+    const second = proxy.handleRequest(
+      makePayload(22472, 'GET', '/varro/session-history-scope?directory=%2Frepo%2F')
+    );
+    await settle(() => expect(serverRequest).toHaveBeenCalledOnce());
+    currentProject.resolve({ id: 'project-1', worktree: '/repo', vcs: 'git' });
+    await Promise.all([first, second]);
+
+    proxy.invalidateSessionCatalog();
+    await proxy.handleRequest(
+      makePayload(22473, 'GET', '/varro/session-history-scope?directory=%2Frepo')
+    );
+
+    expect(serverRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it('scopes status catalogs and skips malformed rows', async () => {
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') {
+        return { id: 'project-1', worktree: '/repo', vcs: 'git' };
+      }
+      if (path === '/session?limit=1000000&scope=project') {
+        return [
+          { directory: '/missing-id', projectID: 'project-1' },
+          { id: 'foreign', directory: '/foreign', projectID: 'project-2' },
+          { id: 'visible', directory: '/worktrees/feature', projectID: 'project-1' },
+        ];
+      }
+      if (path === '/session/status') {
+        return {
+          foreign: { type: 'busy' },
+          visible: { type: 'busy' },
+        };
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const { proxy, callbacks } = createProxy({
+      getSessionHistoryScope: () => 'project',
+      server: serverWith(serverRequest),
+    });
+
+    await proxy.handleRequest(makePayload(22474, 'GET', '/session/status'));
+
+    expectApiResponse(callbacks, { id: 22474, data: { visible: { type: 'busy' } } });
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'Skipped 1 malformed session catalog row for /repo'
+    );
+  });
+
+  it('hydrates project-catalog statuses from each session instance', async () => {
+    const nestedDirectory = '/worktrees/feature';
+    const serverRequest = vi.fn(
+      async (_method: string, path: string, _body?: unknown, options?: { directory?: string }) => {
+        if (path === '/project/current') {
+          return { id: 'project-1', worktree: '/repo', vcs: 'git' };
+        }
+        if (path === '/session?limit=1000000&scope=project') {
+          return [
+            {
+              id: 'nested-session',
+              projectID: 'project-1',
+              directory: nestedDirectory,
+              title: 'Nested session',
+            },
+          ];
+        }
+        if (path === '/session/status') {
+          return options?.directory === nestedDirectory
+            ? { 'nested-session': { type: 'busy' } }
+            : {};
+        }
+        throw new Error(`Unexpected path: ${path}`);
+      }
+    );
+    const { proxy, callbacks } = createProjectScopeProxy(serverRequest);
+
+    await proxy.handleRequest(makePayload(22475, 'GET', '/session/status'));
+
+    expectApiResponse(callbacks, { id: 22475, data: { 'nested-session': { type: 'busy' } } });
+    expect(serverRequest).toHaveBeenCalledWith('GET', '/session/status', undefined, {
+      directory: nestedDirectory,
+    });
+  });
+
+  it('keeps project-catalog statuses when a worktree directory was deleted', async () => {
+    const serverRequest = vi.fn(
+      async (_method: string, path: string, _body?: unknown, options?: { directory?: string }) => {
+        if (path === '/project/current') {
+          return { id: 'project-1', worktree: '/repo', vcs: 'git' };
+        }
+        if (path === '/session?limit=1000000&scope=project') {
+          return [
+            { id: 'local-session', projectID: 'project-1', directory: '/repo' },
+            {
+              id: 'deleted-worktree-session',
+              projectID: 'project-1',
+              directory: '/worktrees/deleted',
+            },
+          ];
+        }
+        if (path === '/session/status') {
+          if (options?.directory === '/worktrees/deleted') {
+            throw new Error('404 Location not found');
+          }
+          return options?.directory === '/repo' ? { 'local-session': { type: 'busy' } } : {};
+        }
+        throw new Error(`Unexpected path: ${path}`);
+      }
+    );
+    const { proxy, callbacks } = createProjectScopeProxy(serverRequest);
+
+    await proxy.handleRequest(makePayload(22475, 'GET', '/session/status'));
+
+    expectApiResponse(callbacks, { id: 22475, data: { 'local-session': { type: 'busy' } } });
+  });
+
+  it.each(['/permission', '/question'])(
+    'reports partial %s coverage when a worktree directory was deleted',
+    async (endpoint) => {
+      const request = { id: 'request-local', sessionID: 'local-session' };
+      const serverRequest = vi.fn(
+        async (
+          _method: string,
+          path: string,
+          _body?: unknown,
+          options?: { directory?: string }
+        ) => {
+          if (path === '/project/current') {
+            return { id: 'project-1', worktree: '/repo', vcs: 'git' };
+          }
+          if (path === '/session?limit=1000000&scope=project') {
+            return [
+              { id: 'local-session', projectID: 'project-1', directory: '/repo' },
+              {
+                id: 'deleted-worktree-session',
+                projectID: 'project-1',
+                directory: '/worktrees/deleted',
+              },
+            ];
+          }
+          if (path === endpoint) {
+            if (options?.directory === '/worktrees/deleted') {
+              throw new Error('404 Location not found');
+            }
+            return options?.directory === '/repo' ? [request] : [];
+          }
+          throw new Error(`Unexpected path: ${path}`);
+        }
+      );
+      const { proxy, callbacks } = createProjectScopeProxy(serverRequest);
+
+      await proxy.handleRequest(makePayload(22476, 'GET', endpoint));
+
+      expectApiResponse(callbacks, {
+        id: 22476,
+        data: { items: [request], unavailableSessionIDs: ['deleted-worktree-session'] },
+      });
+      expect(callbacks.sessionState.reconcilePendingAttention).toHaveBeenCalledWith(
+        endpoint.slice(1),
+        [request],
+        expect.anything(),
+        new Set(['local-session'])
+      );
+    }
+  );
+
+  it('sanitizes project-catalog statuses per session directory', async () => {
+    const nestedDirectory = '/worktrees/feature';
+    const localStatus = {
+      type: 'retry',
+      attempt: 1,
+      next: 2,
+      message: 'Local retry details',
+    };
+    const nestedStatus = {
+      type: 'retry',
+      attempt: 3,
+      next: 4,
+      message: 'Sensitive sibling worktree details',
+    };
+    const serverRequest = vi.fn(
+      async (_method: string, path: string, _body?: unknown, options?: { directory?: string }) => {
+        if (path === '/project/current') {
+          return { id: 'project-1', worktree: '/repo', vcs: 'git' };
+        }
+        if (path === '/session?limit=1000000&scope=project') {
+          return [
+            { id: 'local-session', projectID: 'project-1', directory: '/repo' },
+            { id: 'nested-session', projectID: 'project-1', directory: nestedDirectory },
+          ];
+        }
+        if (path === '/session/status') {
+          return options?.directory === nestedDirectory
+            ? { 'nested-session': nestedStatus }
+            : { 'local-session': localStatus };
+        }
+        throw new Error(`Unexpected path: ${path}`);
+      }
+    );
+    const { proxy, callbacks } = createProjectScopeProxy(serverRequest);
+
+    await proxy.handleRequest(makePayload(22478, 'GET', '/session/status'));
+
+    expectApiResponse(callbacks, {
+      id: 22478,
+      data: {
+        'local-session': localStatus,
+        'nested-session': {
+          type: 'retry',
+          attempt: 3,
+          next: 4,
+          message: 'Session is retrying',
+        },
+      },
+    });
+  });
+
+  it('authorizes a project worktree directory only when the fresh catalog matches', async () => {
+    const nestedDirectory = '/worktrees/feature';
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') {
+        return { id: 'project-1', worktree: '/repo', vcs: 'git' };
+      }
+      if (path === '/session?limit=1000000&scope=project') {
+        return [{ id: 'nested-session', projectID: 'project-1', directory: nestedDirectory }];
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const { proxy } = createProjectScopeProxy(serverRequest);
+
+    await expect(proxy.authorizeSessionDirectory('nested-session', nestedDirectory)).resolves.toBe(
+      true
+    );
+    await expect(
+      proxy.authorizeSessionDirectory('nested-session', '/worktrees/other')
+    ).resolves.toBe(false);
+  });
+
+  it.each(['invalidation', 'expiry', 'event authorization'])(
+    'discovers new project status directories after catalog %s',
+    async (recovery) => {
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+      try {
+        const nestedDirectory = '/worktrees/feature';
+        let catalog: Array<{
+          id: string;
+          projectID: string;
+          directory: string;
+          title: string;
+        }> = [];
+        const serverRequest = vi.fn(
+          async (
+            _method: string,
+            path: string,
+            _body?: unknown,
+            options?: { directory?: string }
+          ) => {
+            if (path === '/project/current') {
+              return { id: 'project-1', worktree: '/repo', vcs: 'git' };
+            }
+            if (path === '/session?limit=1000000&scope=project') return catalog;
+            if (path === '/session/status') {
+              return options?.directory === nestedDirectory
+                ? { 'nested-session': { type: 'busy' } }
+                : {};
+            }
+            throw new Error(`Unexpected path: ${path}`);
+          }
+        );
+        const { proxy, callbacks } = createProjectScopeProxy(serverRequest);
+
+        await proxy.handleRequest(makePayload(22476, 'GET', '/session/status'));
+        expectApiResponse(callbacks, { id: 22476, data: {} });
+
+        catalog = [
+          {
+            id: 'nested-session',
+            projectID: 'project-1',
+            directory: nestedDirectory,
+            title: 'Nested session',
+          },
+        ];
+        vi.mocked(callbacks.postApiResponse).mockClear();
+        serverRequest.mockClear();
+
+        if (recovery === 'invalidation') proxy.invalidateSessionCatalog();
+        else if (recovery === 'expiry') now.mockReturnValue(6_000);
+        else
+          await proxy.refreshSessionCatalogEventAuthorization(['nested-session'], nestedDirectory);
+        await proxy.handleRequest(makePayload(22477, 'GET', '/session/status'));
+
+        expectApiResponse(callbacks, { id: 22477, data: { 'nested-session': { type: 'busy' } } });
+        expect(serverRequest).toHaveBeenCalledWith('GET', '/session/status', undefined, {
+          directory: nestedDirectory,
+        });
+      } finally {
+        now.mockRestore();
+      }
+    }
+  );
+
+  it('loads and activates sessions from the entire OpenCode project', async () => {
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') {
+        return { id: 'project-1', worktree: '/repo', vcs: 'git' };
+      }
+      if (path === '/session/status') return { 'project-session': { type: 'busy' } };
+      const url = new URL(path, 'http://localhost');
+      if (
+        url.pathname === '/session' &&
+        url.searchParams.get('scope') === 'project' &&
+        url.searchParams.get('limit') === '1000000'
+      ) {
+        return [
+          {
+            id: 'project-session',
+            projectID: 'project-1',
+            directory: '/repo/packages/other',
+            title: 'Project session',
+          },
+        ];
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const callbacks = createCallbacks({
+      server: serverWith(serverRequest),
+      getSessionHistoryScope: () => 'project',
+    });
+    callbacks.contextProvider.getOpenWorkspaceRoot = vi.fn((path: string) =>
+      path === '/repo' ? path : null
+    );
+    const { proxy } = createProxy(callbacks);
+
+    await proxy.handleRequest(makePayload(2242, 'GET', '/session'));
+    await proxy.handleRequest(makePayload(2244, 'GET', '/session/status'));
+    await proxy.handleRequest(
+      makePayload(2243, 'POST', '/varro/session/project-session/activate', {
+        directory: '/repo/packages/other',
+      })
+    );
+
+    expect(callbacks.activateSession).toHaveBeenCalledWith(
+      'project-session',
+      '/repo/packages/other',
+      '/repo',
+      expect.any(AbortSignal)
+    );
+    expectApiResponse(callbacks, { id: 2244, data: { 'project-session': { type: 'busy' } } });
+  });
+
+  it('replaces stale project catalog authorization after a complete refresh', async () => {
+    let catalog = [{ id: 'stale', projectID: 'project-1', directory: '/worktrees/stale' }];
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') {
+        return { id: 'project-1', worktree: '/repo', vcs: 'git' };
+      }
+      const url = new URL(path, 'http://localhost');
+      if (url.pathname === '/session' && url.searchParams.get('scope') === 'project') {
+        return catalog;
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const { proxy, callbacks } = createProjectScopeProxy(serverRequest);
+
+    await proxy.handleRequest(makePayload(22431, 'GET', '/session'));
+    catalog = [{ id: 'current', projectID: 'project-1', directory: '/worktrees/current' }];
+    await proxy.refreshSessionCatalogEventAuthorization(['current']);
+    await proxy.handleRequest(
+      makePayload(22432, 'POST', '/varro/session/stale/activate', {
+        directory: '/worktrees/stale',
+      })
+    );
+    await proxy.handleRequest(
+      makePayload(22433, 'POST', '/varro/session/current/activate', {
+        directory: '/worktrees/current',
+      })
+    );
+
+    expect(callbacks.activateSession).toHaveBeenCalledOnce();
+    expect(callbacks.activateSession).toHaveBeenCalledWith(
+      'current',
+      '/worktrees/current',
+      '/repo',
+      expect.any(AbortSignal)
+    );
+    expectApiResponse(callbacks, {
+      id: 22432,
+      error: 'Workspace directory is not an open workspace folder',
+    });
+  });
+
+  it('refreshes project authorization when a known session event changes directory', async () => {
+    let catalog = [
+      { id: 'moved-session', projectID: 'project-1', directory: '/worktrees/original' },
+    ];
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') {
+        return { id: 'project-1', worktree: '/repo', vcs: 'git' };
+      }
+      if (path === '/session?limit=1000000&scope=project') return catalog;
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const { proxy } = createProjectScopeProxy(serverRequest);
+
+    await proxy.handleRequest(makePayload(22434, 'GET', '/session'));
+    expect(proxy.isSessionCatalogEventAuthorized('moved-session', '/outside')).toBe(false);
+    catalog = [];
+
+    await expect(
+      proxy.refreshSessionCatalogEventAuthorization(['moved-session'], '/outside')
+    ).resolves.toBe(false);
+    expect(serverRequest).toHaveBeenCalledWith(
+      'GET',
+      '/session?limit=1000000&scope=project',
+      undefined,
+      { directory: '/repo' }
+    );
+    expect(
+      serverRequest.mock.calls.filter(([, path]) => {
+        const url = new URL(path, 'http://localhost');
+        return url.pathname === '/session' && url.searchParams.get('scope') === 'project';
+      })
+    ).toHaveLength(2);
+  });
+
+  it('refreshes descendant authorization after directory drift and activates the moved session', async () => {
+    let catalog = [{ id: 'moved-session', directory: '/repo/packages/old' }];
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/experimental/session?limit=1000000') return catalog;
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const { proxy, callbacks } = createProjectScopeProxy(serverRequest, 'descendants');
+
+    await proxy.handleRequest(makePayload(22437, 'GET', '/session'));
+    catalog = [{ id: 'moved-session', directory: '/repo/packages/new' }];
+
+    await expect(
+      proxy.refreshSessionCatalogEventAuthorization(['moved-session'], '/repo/packages/new')
+    ).resolves.toBe(true);
+    await proxy.handleRequest(
+      makePayload(22438, 'POST', '/varro/session/moved-session/activate', {
+        directory: '/repo/packages/new',
+      })
+    );
+
+    expect(serverRequest).toHaveBeenCalledTimes(2);
+    expect(callbacks.activateSession).toHaveBeenCalledWith(
+      'moved-session',
+      '/repo/packages/new',
+      '/repo',
+      expect.any(AbortSignal)
+    );
+  });
+
+  it('rejects descendant authorization after a known session moves outside the root', async () => {
+    let catalog = [{ id: 'moved-session', directory: '/repo/packages/old' }];
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/experimental/session?limit=1000000') return catalog;
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const { proxy, callbacks } = createProjectScopeProxy(serverRequest, 'descendants');
+
+    await proxy.handleRequest(makePayload(22439, 'GET', '/session'));
+    catalog = [{ id: 'moved-session', directory: '/outside' }];
+
+    await expect(
+      proxy.refreshSessionCatalogEventAuthorization(['moved-session'], '/outside')
+    ).resolves.toBe(false);
+    await proxy.handleRequest(
+      makePayload(22440, 'POST', '/varro/session/moved-session/activate', {
+        directory: '/outside',
+      })
+    );
+
+    expect(serverRequest).toHaveBeenCalledTimes(2);
+    expect(callbacks.activateSession).not.toHaveBeenCalled();
+    expectApiResponse(callbacks, {
+      id: 22440,
+      error: 'Workspace directory is not an open workspace folder',
+    });
+  });
+
+  it('drops authorization from a previous project identity', async () => {
+    let now = 1_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    let projectID = 'project-1';
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') {
+        return { id: projectID, worktree: '/repo', vcs: 'git' };
+      }
+      const url = new URL(path, 'http://localhost');
+      if (url.pathname === '/session' && url.searchParams.get('scope') === 'project') {
+        return projectID === 'project-1'
+          ? [{ id: 'old-project-session', projectID, directory: '/worktrees/old' }]
+          : [{ id: 'new-project-session', projectID, directory: '/worktrees/new' }];
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const { proxy, callbacks } = createProjectScopeProxy(serverRequest);
+
+    await proxy.handleRequest(makePayload(22434, 'GET', '/session'));
+    now += 2_001;
+    projectID = 'project-2';
+    await proxy.loadPermissionModeRecoveryCatalog();
+    await proxy.handleRequest(
+      makePayload(22435, 'POST', '/varro/session/old-project-session/activate', {
+        directory: '/worktrees/old',
+      })
+    );
+    await proxy.handleRequest(
+      makePayload(22436, 'POST', '/varro/session/new-project-session/activate', {
+        directory: '/worktrees/new',
+      })
+    );
+
+    expect(callbacks.activateSession).toHaveBeenCalledOnce();
+    expect(callbacks.activateSession).toHaveBeenCalledWith(
+      'new-project-session',
+      '/worktrees/new',
+      '/repo',
+      expect.any(AbortSignal)
+    );
+    expectApiResponse(callbacks, {
+      id: 22435,
+      error: 'Workspace directory is not an open workspace folder',
+    });
+    nowSpy.mockRestore();
+  });
+
+  it('limits project scope to descendants for a non-Git folder', async () => {
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') return { id: 'global', worktree: '/' };
+      if (path === '/experimental/session?limit=1000000') {
+        return [
+          {
+            id: 'nested',
+            projectID: 'global',
+            directory: '/repo/nested',
+            title: 'Nested session',
+          },
+        ];
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const callbacks = createCallbacks({
+      server: serverWith(serverRequest),
+      getSessionHistoryScope: () => 'project',
+    });
+    const { proxy } = createProxy(callbacks);
+
+    await proxy.handleRequest(makePayload(2245, 'GET', '/session'));
+
+    expectApiResponse(callbacks, {
+      id: 2245,
+      data: [expect.objectContaining({ id: 'nested', directory: '/repo/nested' })],
+    });
+  });
+
+  it('resolves a different session scope for each open workspace root', async () => {
+    const getSessionHistoryScope = vi.fn((root: string) =>
+      root === '/repo-a' ? ('project' as const) : ('descendants' as const)
+    );
+    const serverRequest = vi.fn(
+      async (_method: string, path: string, _body: unknown, options?: { directory?: string }) => {
+        if (path === '/project/current') {
+          return options?.directory === '/repo-a'
+            ? { id: 'project-a', worktree: '/repo-a', vcs: 'git' }
+            : { id: 'project-b', worktree: '/repo-b', vcs: 'git' };
+        }
+        const url = new URL(path, 'http://localhost');
+        if (url.pathname === '/experimental/session') {
+          return [{ id: 'b', projectID: 'nested-project', directory: '/repo-b/nested/child' }];
+        }
+        if (url.searchParams.get('scope') === 'project') {
+          return [{ id: 'a', projectID: 'project-a', directory: '/repo-a' }];
+        }
+        throw new Error(`Unexpected path: ${path}`);
+      }
+    );
+    const callbacks = createCallbacks({
+      server: serverWith(serverRequest),
+      getSessionHistoryScope,
+    });
+    callbacks.contextProvider.context.workspaceFolders = [
+      { name: 'repo-a', path: '/repo-a' },
+      { name: 'nested', path: '/repo-b/nested' },
+    ];
+    const { proxy } = createProxy(callbacks);
+
+    await proxy.handleRequest(makePayload(2246, 'GET', '/session'));
+
+    expect(getSessionHistoryScope).toHaveBeenCalledWith('/repo-a');
+    expect(getSessionHistoryScope).toHaveBeenCalledWith('/repo-b/nested');
+    expectApiResponse(callbacks, {
+      id: 2246,
+      data: [expect.objectContaining({ id: 'a' }), expect.objectContaining({ id: 'b' })],
+    });
+  });
+
+  it('marks a paginated session list with its unavailable workspace roots', async () => {
+    const serverRequest = vi.fn(
+      async (_method: string, _path: string, _body: unknown, options?: { directory?: string }) => {
+        if (options?.directory === '/repo-b') throw new Error('repo-b unavailable');
+        return [{ id: 'session-a', directory: '/repo-a' }];
+      }
+    );
+    const callbacks = createCallbacks({ server: serverWith(serverRequest) });
+    callbacks.contextProvider.context.workspaceFolders = [
+      { name: 'repo-a', path: '/repo-a' },
+      { name: 'repo-b', path: '/repo-b' },
+    ];
+    const { proxy } = createProxy(callbacks);
+
+    await proxy.handleRequest(makePayload(224, 'GET', '/session?limit=100'));
+
+    expectApiResponse(callbacks, {
+      id: 224,
+      data: {
+        items: [{ id: 'session-a', directory: '/repo-a' }],
+        hasMore: false,
+        incomplete: true,
+        unavailableDirectories: ['/repo-b'],
+      },
+    });
+  });
+
+  it('retains healthy-root sessions and marks a deleted sibling folder incomplete', async () => {
+    const serverRequest = vi.fn(
+      async (_method: string, _path: string, _body: unknown, options?: { directory?: string }) => {
+        if (options?.directory === '/repo-b') throw new Error('404 Location not found');
+        return [{ id: 'healthy', directory: '/repo-a' }];
+      }
+    );
+    const callbacks = createCallbacks({ server: serverWith(serverRequest) });
+    callbacks.contextProvider.context.workspaceFolders = [
+      { name: 'a', path: '/repo-a' },
+      { name: 'b', path: '/repo-b' },
+    ];
+    const { proxy } = createProxy(callbacks);
+    await proxy.handleRequest(makePayload(2247, 'GET', '/session?limit=100'));
+    expectApiResponse(callbacks, {
+      id: 2247,
+      data: {
+        items: [{ id: 'healthy', directory: '/repo-a' }],
+        hasMore: false,
+        incomplete: true,
+        unavailableDirectories: ['/repo-b'],
+      },
+    });
+  });
+
+  it.each(['directory', 'project'] as const)(
+    'returns an incomplete page when every %s-scoped folder is missing',
+    async (scope) => {
+      const serverRequest = vi.fn(async () => {
+        throw new Error('404 Location not found');
+      });
+      const callbacks = createCallbacks({
+        server: serverWith(serverRequest),
+        getSessionHistoryScope: () => scope,
+      });
+      const { proxy } = createProxy(callbacks);
+      await proxy.handleRequest(makePayload(2248, 'GET', '/session?limit=100'));
+      expectApiResponse(callbacks, {
+        id: 2248,
+        data: { items: [], hasMore: false, incomplete: true, unavailableDirectories: ['/repo'] },
+      });
+    }
+  );
+
+  it.each(['404 route not found', '401 unauthorized', '500 Location not found'])(
+    'does not reinterpret %s as an empty missing-folder page',
+    async (message) => {
+      const serverRequest = vi.fn(async () => {
+        throw new Error(message);
+      });
+      const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+      await proxy.handleRequest(makePayload(2249, 'GET', '/session?limit=100'));
+      expectApiResponse(callbacks, { id: 2249, error: message });
+    }
+  );
+
+  it('explains missing folders instead of returning an authoritative empty unpaginated history', async () => {
+    const serverRequest = vi.fn(async () => {
+      throw new Error('404 Location not found');
+    });
+    const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+    await proxy.handleRequest(makePayload(2250, 'GET', '/session'));
+    expectApiResponse(callbacks, {
+      id: 2250,
+      error: expect.stringContaining('Workspace folder unavailable: /repo'),
+    });
+  });
+
+  it.each(['/permission', '/question'])(
+    'preserves pending requests when a required folder disappears during %s reconciliation',
+    async (path) => {
+      const serverRequest = vi.fn(async () => {
+        throw new Error('404 Location not found');
+      });
+      const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+      await proxy.handleRequest(makePayload(2251, 'GET', path));
+      expectApiResponse(callbacks, { id: 2251, error: '404 Location not found' });
+      expect(callbacks.sessionState.reconcilePendingAttention).not.toHaveBeenCalled();
+    }
+  );
+
+  it('preserves status snapshots and reports recovery when a required folder disappears', async () => {
+    const serverRequest = vi.fn(async () => {
+      throw new Error('404 Location not found');
+    });
+    const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+    await proxy.handleRequest(makePayload(2252, 'GET', '/session/status'));
+    expectApiResponse(callbacks, {
+      id: 2252,
+      error: expect.stringContaining('Workspace folder unavailable: /repo'),
+    });
+  });
+
+  it('rejects partial status snapshots when one workspace root fails', async () => {
+    const serverRequest = vi.fn(
+      async (_method: string, path: string, _body: unknown, options?: { directory?: string }) => {
+        if (options?.directory === '/repo-b') throw new Error('repo-b unavailable');
+        return path === '/session/status'
+          ? { 'session-a': { type: 'busy' } }
+          : [{ id: 'session-a', directory: '/repo-a' }];
+      }
+    );
+    const callbacks = createCallbacks({ server: serverWith(serverRequest) });
+    callbacks.contextProvider.context.workspaceFolders = [
+      { name: 'repo-a', path: '/repo-a' },
+      { name: 'repo-b', path: '/repo-b' },
+    ];
+    const { proxy } = createProxy(callbacks);
+
+    await proxy.handleRequest(makePayload(225, 'GET', '/session/status'));
+
+    expectApiResponse(callbacks, {
+      id: 225,
+      error: 'Could not load session statuses from: /repo-b',
+    });
+  });
+
+  it('sanitizes sibling-root catalog sessions and statuses', async () => {
+    const localSession = {
+      id: 'local',
+      directory: '/repo-a',
+      permission: { edit: 'allow' },
+      revert: { messageID: 'message-local' },
+      metadata: { secret: true },
+      path: { cwd: '/repo-a', root: '/repo-a' },
+      summary: {
+        additions: 1,
+        deletions: 2,
+        files: 1,
+        diffs: [{ file: 'local.ts', before: '', after: 'secret' }],
+      },
+    };
+    const siblingSession = {
+      id: 'sibling',
+      directory: '/repo-b',
+      permission: { edit: 'allow' },
+      revert: { messageID: 'message-sibling' },
+      metadata: { secret: true },
+      path: { cwd: '/repo-b', root: '/repo-b' },
+      summary: {
+        additions: 3,
+        deletions: 4,
+        files: 2,
+        diffs: [{ file: 'sibling.ts', before: '', after: 'secret' }],
+      },
+    };
+    const localStatus = {
+      type: 'busy',
+      metadata: { secret: true },
+      summary: { diffs: [{ file: 'local.ts', before: '', after: 'secret' }] },
+    };
+    const siblingStatus = {
+      type: 'busy',
+      metadata: { secret: true },
+      summary: { diffs: [{ file: 'sibling.ts', before: '', after: 'secret' }] },
+    };
+    const serverRequest = vi.fn(
+      async (_method: string, path: string, _body: unknown, options?: { directory?: string }) => {
+        if (path === '/session?limit=1000000') {
+          return options?.directory === '/repo-b' ? [siblingSession] : [localSession];
+        }
+        if (path === '/session/status') {
+          return options?.directory === '/repo-b'
+            ? { sibling: siblingStatus }
+            : { local: localStatus };
+        }
+        throw new Error(`Unexpected path: ${path}`);
+      }
+    );
+    const { proxy, callbacks } = createProxy({
+      getWorkspacePath: () => '/repo-a',
+      contextProvider: callbackPart('contextProvider', {
+        context: workspaceContext({
+          workspacePath: '/repo-a',
+          workspaceFolders: [
+            { name: 'repo-a', path: '/repo-a' },
+            { name: 'repo-b', path: '/repo-b' },
+          ],
+        }),
+      }),
+      server: serverWith(serverRequest),
+    });
+
+    await proxy.handleRequest(makePayload(224, 'GET', '/session'));
+    const sessionResponse = vi
+      .mocked(callbacks.postApiResponse)
+      .mock.calls.find(([, response]) => response.id === 224)?.[1];
+    const sessions = sessionResponse && 'data' in sessionResponse ? sessionResponse.data : null;
+    expect(sessions).toEqual(expect.any(Array));
+    const [projectedLocal, projectedSibling] = sessions as Array<Record<string, unknown>>;
+    expect(projectedLocal).toMatchObject({
+      id: 'local',
+      permission: { edit: 'allow' },
+      metadata: { secret: true },
+    });
+    expect(projectedLocal?.summary).toMatchObject({
+      diffs: [{ file: 'local.ts', additions: 0, deletions: 0 }],
+    });
+    expect(projectedSibling).toMatchObject({
+      id: 'sibling',
+      directory: '/repo-b',
+      summary: { additions: 3, deletions: 4, files: 2 },
+    });
+    expect(projectedSibling).not.toHaveProperty('permission');
+    expect(projectedSibling).not.toHaveProperty('revert');
+    expect(projectedSibling).not.toHaveProperty('metadata');
+    expect(projectedSibling).not.toHaveProperty('path');
+    expect(projectedSibling?.summary).not.toHaveProperty('diffs');
+
+    await proxy.handleRequest(makePayload(225, 'GET', '/session/status'));
+    expectApiResponse(callbacks, {
+      id: 225,
+      data: {
+        local: localStatus,
+        sibling: { type: 'busy' },
+      },
+    });
+  });
+
+  it('filters question responses through sessionTrash', async () => {
+    const questions = [{ sessionID: 's1' }, { sessionID: 's2' }];
+    const filtered = [{ sessionID: 's1' }];
+    const serverRequest = vi.fn(() => Promise.resolve(questions));
+    const filterQuestions = vi.fn(() => filtered);
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(serverRequest),
+      sessionTrash: callbackPart('sessionTrash', {
+        filterVisibleSessionRequests: filterQuestions as never,
+      }),
+    });
+    await proxy.handleRequest(makePayload(23, 'GET', '/question'));
+    expect(filterQuestions).toHaveBeenCalledWith(questions);
+    expectApiResponse(callbacks, { id: 23, data: filtered });
+  });
+
+  it.each([
+    ['permission', '/permission'],
+    ['question', '/question'],
+  ] as const)(
+    'reconciles each filtered %s snapshot into host attention state',
+    async (kind, path) => {
+      const visible = { id: `${kind}-visible`, sessionID: 'local' };
+      const foreign = { id: `${kind}-foreign`, sessionID: 'foreign' };
+      const extensionHidden = { id: `${kind}-extension-hidden`, sessionID: 'hidden' };
+      const trashed = { id: `${kind}-trashed`, sessionID: 'trashed' };
+      const reconcilePendingAttention = vi.fn();
+      const { proxy, callbacks } = createProxy({
+        server: callbackPart('server', {
+          request: vi.fn(() => Promise.resolve([visible, foreign, extensionHidden, trashed])),
+        }),
+        sessionState: callbackPart('sessionState', {
+          getSessionWorkspaceMatch: vi.fn((sessionID: string) => sessionID !== 'foreign'),
+          reconcilePendingAttention,
+        }),
+        hiddenSessions: callbackPart('hiddenSessions', {
+          filterVisibleSessionRequests: vi.fn(<T extends { sessionID: string }>(items: T[]) =>
+            items.filter((item) => item.sessionID !== 'hidden')
+          ) as never,
+        }),
+        sessionTrash: callbackPart('sessionTrash', {
+          filterVisibleSessionRequests: vi.fn(<T extends { sessionID: string }>(items: T[]) =>
+            items.filter((item) => item.sessionID !== 'trashed')
+          ) as never,
+        }),
+      });
+
+      await proxy.handleRequest(makePayload(231, 'GET', path));
+
+      expect(reconcilePendingAttention).toHaveBeenCalledWith(
+        kind,
+        [visible],
+        { kind, mutationRevision: 0, requestGeneration: 1 },
+        new Set()
+      );
+      expectApiResponse(callbacks, { id: 231, data: [visible] });
+    }
+  );
+
+  it.each([
+    ['permission', '/permission'],
+    ['question', '/question'],
+  ] as const)(
+    'keeps the newer %s snapshot when concurrent requests complete in reverse order',
+    async (kind, path) => {
+      const firstResponse = deferred<unknown[]>();
+      const secondResponse = deferred<unknown[]>();
+      let requestCount = 0;
+      const manager = createSessionStateManager();
+      for (const id of ['session-old', 'session-new']) {
+        manager.handleServerEvent({
+          type: 'session.updated',
+          properties: { info: { id, directory: '/repo' } },
+        });
+      }
+      const { proxy } = createProxy({
+        server: callbackPart('server', {
+          request: vi.fn((_method: string, requestPath: string) => {
+            if (requestPath !== path) throw new Error(`Unexpected request: ${requestPath}`);
+            requestCount += 1;
+            return requestCount === 1 ? firstResponse.promise : secondResponse.promise;
+          }),
+        }),
+        sessionState: manager,
+      });
+      const request = (id: string, sessionID: string) => ({
+        id,
+        sessionID,
+        ...(kind === 'permission' ? { title: id } : { questions: [] }),
+      });
+
+      const first = proxy.handleRequest(makePayload(232, 'GET', path));
+      const second = proxy.handleRequest(makePayload(233, 'GET', path));
+      secondResponse.resolve([request(`${kind}-new`, 'session-new')]);
+      await second;
+      firstResponse.resolve([request(`${kind}-old`, 'session-old')]);
+      await first;
+
+      expect([...manager.pending.keys()]).toEqual([`${kind}-new`]);
+    }
+  );
+});

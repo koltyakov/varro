@@ -25,7 +25,7 @@ import {
   readFollowupModel,
   readPromptCompletionModel,
 } from './extension-config';
-import { v1Action, v2Action } from './opencode-v2-projection';
+import { v1Action, v2Action } from './opencode/v2/projection';
 import { editNativePermissionConfig } from './opencode-permission-config';
 import { appendNativePermissionAllows } from './native-permission-rules';
 import { getOpenCodeApiCapabilities } from './opencode-api-capabilities';
@@ -33,7 +33,7 @@ import type { OpenCodeServer } from './server';
 import { asRecord, parseModelRoute } from './sidebar-provider-utils';
 import { getOpenCodeConfigPaths } from './open-code-process';
 import { writeRenamedSetting } from './renamed-settings';
-import type { RestProxyCallbacks } from './rest-proxy';
+import type { RestProxyCallbacks } from './rest-proxy/types';
 
 const openCodeConfigUpdateLocks = new Map<string, Promise<void>>();
 

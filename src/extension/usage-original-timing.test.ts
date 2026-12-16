@@ -13,7 +13,7 @@ import {
   UsageReportService,
 } from './usage-report-service';
 import { usageDatabasePaths } from './usage-database-paths';
-import { OpenCodeV2SessionState } from './opencode-v2-session-state';
+import { OpenCodeV2SessionState } from './opencode/v2/session-state';
 
 const probe = vi.hoisted(() => {
   const replies: unknown[] = [];

@@ -4,7 +4,7 @@ import type { RequestListener, Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ChildProcessModule from 'child_process';
 import type { ExecFileOptionsWithStringEncoding } from 'child_process';
-import type { ProviderMetadata } from '../../util/provider-limit';
+import type { ProviderMetadata } from '../types';
 
 const { execFile } = vi.hoisted(() => ({ execFile: vi.fn() }));
 

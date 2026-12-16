@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
-import { OpenCodeV2BackgroundWork } from '../../src/extension/opencode-v2-background-work';
-import { projectV2Event } from '../../src/extension/opencode-v2-events';
+import { OpenCodeV2BackgroundWork } from '../../src/extension/opencode/v2/background-work';
+import { projectV2Event } from '../../src/extension/opencode/v2/events';
 import { parseServerEvent } from '../../src/shared/protocol';
 import type { ServerEvent } from '../../src/shared/protocol';
 import type { UnknownRecord } from '../../src/shared/type-utils';

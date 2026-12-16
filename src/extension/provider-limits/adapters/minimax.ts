@@ -1,6 +1,6 @@
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type -- MiniMax API payloads are decoded before quota extraction. */
 import type { ProviderLimitWindow } from '../../../shared/protocol';
-import { parseRateLimitResetAt } from '../../util/provider-limit';
+import { parseRateLimitResetAt } from '../provider-metadata';
 import type { ProviderLimitAdapter, ProviderLimitAdapterContext } from '../types';
 import {
   asRecord,

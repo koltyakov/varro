@@ -1,7 +1,7 @@
 import type { SessionMessageAssistant, SessionMessageAssistantTool } from '@opencode/client';
 import type { MessageEntry } from '../../types';
 import { projectDeferredPart } from '../../../extension/message-content';
-import { projectV2Message } from '../../../extension/opencode-v2-projection';
+import { projectV2Message } from '../../../extension/opencode/v2/projection';
 import { fixture } from '../../test-fixtures';
 
 /*

@@ -17,7 +17,7 @@ import type { PinnedSessionManager } from './pinned-session-manager';
 import { logger } from './logger';
 import { readWindowChatTheme } from './window-chat-theme';
 import { watchStarterContext } from './starter-context';
-import { parseWebviewMessage } from './util/webview-message';
+import { parseWebviewMessage } from './webview-host/message-decoder';
 import { renderEditorWebviewPlaceholderHtml, renderWebviewLoadingHtml } from './webview-html';
 import type {
   ExtensionMessage,

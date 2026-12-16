@@ -38,7 +38,9 @@ const { loggerMock, vscodeMock, configPathsMock, authFilePathMock } = vi.hoisted
 vi.mock('vscode', () => vscodeMock);
 vi.mock('./logger', () => ({ logger: loggerMock }));
 vi.mock('./open-code-process', () => ({ getOpenCodeConfigPaths: configPathsMock }));
-vi.mock('./util/provider-limit', () => ({ getOpenCodeAuthFilePath: authFilePathMock }));
+vi.mock('./provider-limits/provider-metadata', () => ({
+  getOpenCodeAuthFilePath: authFilePathMock,
+}));
 
 import { ProviderFileRefreshController } from './provider-file-refresh-controller';
 

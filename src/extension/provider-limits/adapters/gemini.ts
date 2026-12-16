@@ -4,8 +4,12 @@ import { readFile } from 'fs/promises';
 import { homedir } from 'os';
 import { join } from 'path';
 import type { ProviderLimitWindow } from '../../../shared/protocol';
-import { parseRateLimitResetAt, type ProviderAuthRecord } from '../../util/provider-limit';
-import type { ProviderLimitAdapter, ProviderLimitAdapterContext } from '../types';
+import { parseRateLimitResetAt } from '../provider-metadata';
+import {
+  type ProviderAuthRecord,
+  type ProviderLimitAdapter,
+  type ProviderLimitAdapterContext,
+} from '../types';
 import {
   asRecord,
   getString,

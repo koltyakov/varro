@@ -2,9 +2,9 @@
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { resolveOpenCodeDataDirectory } from '../shared/opencode-data-directory';
+import { resolveOpenCodeDataDirectory } from './opencode-data-directory';
 import { asRecord, isString, type UnknownRecord } from '../shared/type-utils';
-import { v2Action, v2ModelRef } from './opencode-v2-projection';
+import { v2Action, v2ModelRef } from './opencode/v2/projection';
 
 type Request = (method: string, path: string, body?: unknown) => Promise<unknown>;
 export type LegacySessionChoice = { id: string; title: string; directory: string };

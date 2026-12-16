@@ -6,9 +6,9 @@ import { isAbsolute, parse, relative, sep } from 'node:path';
 import { isNetworkOrDevicePath } from '../shared/local-images';
 import type { LocalImageResponse } from '../shared/local-images';
 import type { ContextProvider } from './context-provider';
-import { ImageThumbnails } from './image-thumbnails';
-import { THUMBNAIL_MAX_INPUT_BYTES } from './image-thumbnail-protocol';
-import type { ThumbnailFormat } from './image-thumbnail-protocol';
+import { ImageThumbnails } from './thumbnails/image-thumbnails';
+import { THUMBNAIL_MAX_INPUT_BYTES } from './thumbnails/protocol';
+import type { ThumbnailFormat } from './thumbnails/protocol';
 
 function imageFormat(bytes: Buffer): ThumbnailFormat | null {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'png';

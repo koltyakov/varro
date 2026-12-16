@@ -14,7 +14,7 @@ import {
 import * as os from 'os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { OpenCodeV2SessionState } from './opencode-v2-session-state';
+import { OpenCodeV2SessionState } from './opencode/v2/session-state';
 import {
   getLegacyVarroStateDirectory,
   getVarroStateDirectory,

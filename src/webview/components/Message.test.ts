@@ -32,7 +32,7 @@ import {
 import { resetToolCallExpansionState } from './ToolCall';
 import { fixture } from '../test-fixtures';
 import type { UnknownRecord } from '../../shared/type-utils';
-import { projectV2Message } from '../../extension/opencode-v2-projection';
+import { projectV2Message } from '../../extension/opencode/v2/projection';
 import { formatSkillAttachment } from '../../shared/skill-reference';
 import { buildPlanImplementationPrompt } from './message-list/plan-actions';
 import { buildStopProcessPrompt } from '../lib/background-process-action';

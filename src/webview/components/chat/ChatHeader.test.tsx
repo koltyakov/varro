@@ -27,8 +27,8 @@ import {
 } from '../../lib/state';
 import { ActiveChatHeader, SessionPickerHeader } from './ChatHeader';
 import { SessionActionFeedback } from './SessionActionFeedback';
-import { closeSideQuestion, sideQuestionView } from '../../lib/side-question';
-import * as locationActions from '../../lib/session-location-actions';
+import { closeSideQuestion, sideQuestionView } from './side-question';
+import * as locationActions from './session-location-actions';
 
 const deleteSessionMock = vi.hoisted(() => vi.fn());
 const renameSessionMock = vi.hoisted(() => vi.fn());

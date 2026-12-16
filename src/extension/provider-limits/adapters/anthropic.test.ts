@@ -20,7 +20,7 @@ const { mkdirMock, writeFileMock, renameMock, rmMock } = vi.hoisted(() => ({
 }));
 
 import { createAnthropicAdapter } from './anthropic';
-import type { ProviderMetadata } from '../../util/provider-limit';
+import type { ProviderMetadata } from '../types';
 
 vi.mock('fs/promises', () => ({
   mkdir: mkdirMock,

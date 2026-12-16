@@ -18,7 +18,7 @@ import {
 } from '../lib/state';
 import { MAX_SIDE_QUESTION_CONTEXT_LENGTH } from '../../shared/side-question';
 import type { SideQuestionContextSource } from '../../shared/side-question';
-import { closeSideQuestion } from '../lib/side-question';
+import { closeSideQuestion } from './chat/side-question';
 import { flushInputDraft } from '../lib/input-draft-persistence';
 import type { Session } from '../types';
 import { fixture } from '../test-fixtures';

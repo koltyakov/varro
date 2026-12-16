@@ -1,0 +1,331 @@
+import type { Accessor, Setter } from 'solid-js';
+import { createMemo } from 'solid-js';
+import { storePath } from '@solidjs/signals';
+import {
+  state,
+  inputText,
+  currentDraftKey,
+  inputTextMutationVersion,
+  setState,
+  setInputText,
+  resetPastedImageIndex,
+  setShowMcpSettings,
+  setQueuedMessagePaused,
+  getAvailableMcpNames,
+} from '../../lib/state';
+import { postMessage } from '../../lib/bridge';
+import { requestProviderConnection } from '../../lib/provider-connection-state';
+import {
+  abortSession,
+  compactSession,
+  initSession,
+  redoSession,
+  runSlashCommandByName,
+  undoSession,
+  reviewSession,
+} from '../../hooks/useOpenCode';
+import { type MessageEditRequest } from '../../lib/message-edit-state';
+import { recordSessionPause } from '../../lib/session-pauses';
+import { setError } from '../../lib/app-state';
+import { beginFirstSend } from '../../lib/new-chat-draft';
+import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
+import { SKILLS_COMMAND_NAME, PROBLEMS_COMMAND_NAME, getLeadingSlashCommand } from './completion';
+import { forkActiveSession, getSlashCommands } from './slash-commands';
+import { openSideQuestion, sideQuestionUnavailableReason } from '../chat/side-question';
+import { getSideQuestionText } from '../../../shared/side-question';
+import type { SessionCommandOptions } from '../../hooks/session/session-actions';
+import {
+  queuedMessageEdit,
+  getSessionTreeIdsForSession,
+  requestAbortSession,
+} from './composer-context';
+import type { PasteTransaction } from './composer-paste';
+
+function attachCurrentDiagnostics() {
+  if (!state.autoAttachProblems) {
+    showSessionActionFeedback('Problems context is disabled in settings');
+    return;
+  }
+  if (state.editorContext.diagnostics.length === 0) {
+    showSessionActionFeedback('No issues found');
+    return;
+  }
+  setState(
+    storePath('attachedDiagnostics', {
+      diagnostics: state.editorContext.diagnostics.map((diagnostic) => ({ ...diagnostic })),
+      total: state.editorContext.diagnosticsTotal ?? state.editorContext.diagnostics.length,
+    })
+  );
+}
+interface CommandsOptions {
+  props: { newSession?: boolean };
+  ownsQueuedMessage: (item: (typeof state.queuedMessages)[number]) => boolean;
+  setShowBusyMenu: Setter<boolean>;
+  setShowMcpPicker: Setter<boolean>;
+  setMcpPickerQuery: Setter<string>;
+  setWorkspaceSendPending: Setter<boolean>;
+  composerSessionId: () => string | null;
+  invalidatePendingPdfAttachments: () => void;
+  composerEditingMessage: () => MessageEditRequest | null;
+  closePopups: (except?: 'mcp') => void;
+  setHistoryIndex: Setter<number | null>;
+  setHistoryDraft: Setter<string>;
+  pendingPasteTransactions: readonly PasteTransaction[];
+  pendingTableCount: Accessor<number>;
+  pendingProblems: Accessor<boolean>;
+  setCompletionIndex: Setter<number>;
+  setComposerValue: (value: string) => void;
+}
+export function createComposerCommands(deps: CommandsOptions) {
+  const {
+    props,
+    ownsQueuedMessage,
+    setShowBusyMenu,
+    setShowMcpPicker,
+    setMcpPickerQuery,
+    setWorkspaceSendPending,
+    composerSessionId,
+    invalidatePendingPdfAttachments,
+    composerEditingMessage,
+    closePopups,
+    setHistoryIndex,
+    setHistoryDraft,
+    pendingPasteTransactions,
+    pendingTableCount,
+    pendingProblems,
+    setCompletionIndex,
+    setComposerValue,
+  } = deps;
+
+  const slashCommands = createMemo(() =>
+    getSlashCommands({
+      hasCurrentSession: !!composerSessionId(),
+      canInit: !composerSessionId() || state.messages.length === 0,
+      onPauseSession: requestPauseSession,
+      onSideQuestion: requestSideQuestion,
+      onConnectProvider: () => requestProviderConnection(),
+      onOpenMcps: (query) => {
+        if (getAvailableMcpNames().length === 0) {
+          closePopups();
+          setShowMcpSettings(true);
+          return;
+        }
+        closePopups('mcp');
+        setMcpPickerQuery(query);
+        setShowMcpPicker(true);
+      },
+      onOpenSettings: () =>
+        postMessage({ type: 'vscode/open-settings', payload: { query: 'Varro >' } }),
+      onExportSession: () => {
+        const sessionId = composerSessionId();
+        if (!sessionId) return;
+        postMessage({
+          type: 'session/export',
+          payload: {
+            sessionId,
+            directory: state.sessions.find((session) => session.id === sessionId)?.directory,
+          },
+        });
+      },
+      onGenerateStats: (includeAllTime) => {
+        postMessage({ type: 'usage/report', payload: { includeAllTime } });
+      },
+      customCommands: state.commands,
+    })
+  );
+
+  function isPauseSlashCommand(text: string) {
+    const command = getLeadingSlashCommand(text);
+    return (
+      !!composerSessionId() &&
+      state.serverStatus.state === 'running' &&
+      state.serverStatus.apiVersion === 2 &&
+      command?.name === 'pause' &&
+      !command.args
+    );
+  }
+
+  async function requestPauseSession() {
+    const sessionId = composerSessionId();
+    if (!sessionId) return;
+    const sessionIds = new Set(getSessionTreeIdsForSession(sessionId));
+    // Park the queue before abort publishes idle and triggers automatic dispatch.
+    for (const item of state.queuedMessages) {
+      if (sessionIds.has(item.sessionId) && ownsQueuedMessage(item)) {
+        setQueuedMessagePaused(item.id, true);
+      }
+    }
+    try {
+      await abortSession();
+    } catch {
+      // abortSession reports the failure; keep queued messages parked for an explicit retry.
+      return;
+    }
+    if (composerSessionId() === sessionId && isPauseSlashCommand(inputText())) setInputText('');
+    try {
+      await recordSessionPause(sessionId);
+    } catch (error) {
+      setError(
+        `The session stopped, but its pause marker could not be saved: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+
+  function sideQuestionSendUnavailableReason(draft = inputText()) {
+    if (pendingTableCount() > 0 || pendingProblems() || pendingPasteTransactions.length > 0) {
+      return 'Wait for attachments to finish';
+    }
+    return sideQuestionUnavailableReason(true, draft);
+  }
+
+  function requestSideQuestion(question: string, draft = inputText()) {
+    if (!composerSessionId() || props.newSession) {
+      showSessionActionFeedback('Open a conversation', 'warning');
+      return;
+    }
+    if (composerEditingMessage() || queuedMessageEdit()) {
+      showSessionActionFeedback('Finish editing first', 'warning');
+      return;
+    }
+    const reason = sideQuestionSendUnavailableReason(draft);
+    if (reason) {
+      showSessionActionFeedback(reason, 'warning');
+      return;
+    }
+    if (!openSideQuestion(question, draft)) return;
+    setInputText('');
+    setCompletionIndex(0);
+  }
+
+  function askSideQuestionFromDraft() {
+    setShowBusyMenu(false);
+    requestSideQuestion(getSideQuestionText(inputText()) ?? inputText().trim());
+  }
+
+  async function runSlashCommand(raw: string, options?: SessionCommandOptions) {
+    const sideQuestion = getSideQuestionText(raw);
+    if (sideQuestion !== null) {
+      // Completion supplies the full command while the editor can still contain /bt.
+      requestSideQuestion(sideQuestion, raw);
+      return true;
+    }
+    const parsed = getLeadingSlashCommand(raw);
+    if (!parsed) return false;
+    const commandDraftKey = currentDraftKey();
+
+    const { name, args } = parsed;
+    if (isPauseSlashCommand(raw)) {
+      await requestPauseSession();
+      return true;
+    }
+    if ((name === PROBLEMS_COMMAND_NAME || name === 'promlems') && state.autoAttachProblems) {
+      setComposerValue(`/${PROBLEMS_COMMAND_NAME} ${args}`);
+      return true;
+    }
+    if (name === SKILLS_COMMAND_NAME) {
+      setComposerValue(`/${SKILLS_COMMAND_NAME} `);
+      return true;
+    }
+    if (name === 'mcp' || name === 'mcps') {
+      setHistoryIndex(null);
+      setHistoryDraft('');
+      setInputText('');
+      setCompletionIndex(0);
+      await slashCommands()
+        .find((item) => item.name === 'mcp')
+        ?.action(args);
+      return true;
+    }
+    if ((name === 'abort' || name === 'stop') && !args) {
+      requestAbortSession();
+      return true;
+    }
+    const runBuiltInSlashCommand = () => {
+      if ((name === 'undo' || name === 'revert') && !args) {
+        return undoSession();
+      }
+      if (name === 'redo' && !args) {
+        return redoSession();
+      }
+      if (name === 'review' && !args) {
+        return reviewSession();
+      }
+      if ((name === 'compact' || name === 'summarize') && !args) {
+        return compactSession();
+      }
+      if (name === 'fork' && !args) {
+        return forkActiveSession();
+      }
+      if (name === 'init' && !args) {
+        return initSession();
+      }
+      if (name === 'diagnostics' && !args) {
+        attachCurrentDiagnostics();
+        return Promise.resolve();
+      }
+      return null;
+    };
+
+    const builtInCommand = runBuiltInSlashCommand();
+    const fallbackCommand =
+      builtInCommand === null
+        ? slashCommands().find((item) => item.name === name || item.aliases.includes(name))
+        : null;
+    const skillCommand =
+      builtInCommand === null && !fallbackCommand
+        ? state.commands.find(
+            (command) => command.source === 'skill' && command.name.toLowerCase() === name
+          )
+        : undefined;
+    const serverCommandName = fallbackCommand?.serverCommand ?? skillCommand?.name;
+    if (builtInCommand === null && !fallbackCommand && !serverCommandName) return false;
+    const finishFirstSend = serverCommandName ? beginFirstSend(composerSessionId()) : undefined;
+    setHistoryIndex(null);
+    setHistoryDraft('');
+    invalidatePendingPdfAttachments();
+    setInputText('');
+    const clearedInputVersion = inputTextMutationVersion();
+    resetPastedImageIndex();
+    setCompletionIndex(0);
+    if (builtInCommand) {
+      await builtInCommand;
+      return true;
+    }
+    if (serverCommandName) {
+      setWorkspaceSendPending(true);
+      let sent = false;
+      try {
+        sent = options
+          ? await runSlashCommandByName(serverCommandName, args, options)
+          : await runSlashCommandByName(serverCommandName, args);
+      } catch (error) {
+        setError(error instanceof Error ? error.message : String(error));
+      } finally {
+        if (
+          !sent &&
+          currentDraftKey() === commandDraftKey &&
+          inputTextMutationVersion() === clearedInputVersion &&
+          inputText() === ''
+        ) {
+          setInputText(raw);
+        }
+        finishFirstSend?.();
+        setWorkspaceSendPending(false);
+      }
+      // A failed recognized command must not fall through to a normal prompt send.
+      return true;
+    }
+    if (!fallbackCommand) return false;
+    await fallbackCommand.action(args);
+    return true;
+  }
+  return {
+    slashCommands,
+    isPauseSlashCommand,
+    requestPauseSession,
+    sideQuestionSendUnavailableReason,
+    requestSideQuestion,
+    askSideQuestionFromDraft,
+    runSlashCommand,
+  };
+}

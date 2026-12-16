@@ -36,7 +36,7 @@ import { warningCircleIcon } from '../lib/ui-icons';
 import { toCssUrl } from './UiIcon';
 import { openBackgroundProcessView } from '../lib/background-process-view';
 import { openSubagentSessionsView, subagentSessionsRequest } from '../lib/subagent-sessions-view';
-import { openSideQuestion, sideQuestionView } from '../lib/side-question';
+import { openSideQuestion, sideQuestionView } from './chat/side-question';
 import { EMPTY_SESSION_PRUNE_GRACE_MS } from '../lib/empty-session';
 import {
   requestOpenAttentionSessions,

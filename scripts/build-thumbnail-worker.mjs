@@ -14,8 +14,8 @@ export function thumbnailWorkerBuildOptions(outputDirectory, watch = false) {
   const packageRoot = resolve(dirname(wasm), '../..');
   return {
     entryPoints: {
-      'thumbnail-worker': join(root, 'src/extension/image-thumbnail-worker.ts'),
-      'thumbnail-service': join(root, 'src/extension/image-thumbnail-service.ts'),
+      'thumbnail-worker': join(root, 'src/extension/thumbnails/worker.ts'),
+      'thumbnail-service': join(root, 'src/extension/thumbnails/service.ts'),
     },
     outdir: outputDirectory,
     bundle: true,

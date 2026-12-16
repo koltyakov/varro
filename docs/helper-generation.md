@@ -44,6 +44,6 @@ the provider request count and session list using a local fixture provider.
 Run the focused contract checks with:
 
 ```sh
-npm run test -- src/extension/one-shot-generation.test.ts src/extension/followup-service.test.ts src/extension/session-title-fallback.test.ts src/extension/commit-message-service.test.ts src/extension/opencode-v2.test.ts
+npm run test -- src/extension/one-shot-generation.test.ts src/extension/followup-service.test.ts src/extension/session-title-fallback.test.ts src/extension/commit-message-service.test.ts src/extension/opencode/v2/adapter.test.ts
 VARRO_OPENCODE_TEST_BINARY=/path/to/opencode npm run test -- src/extension/opencode-v2.integration.test.ts
 ```

@@ -66,7 +66,17 @@ import {
   isSessionFailureUnread,
   shouldShowSessionHeaderBadge,
 } from './chat/SessionListView';
-import type { SessionListFilter } from './chat/SessionListView';
+import {
+  type SessionListFilter,
+  EMPTY_SESSION_HISTORY,
+  canNavigateSessionHistory,
+  navigateSessionHistory,
+  recordSessionHistory,
+  removeFromSessionHistory,
+  type SessionHistoryDirection,
+  type SessionHistoryState,
+  type SessionHistoryView,
+} from '../lib/session-history';
 import {
   onMessage,
   onSlowApiRequestsChange,
@@ -87,22 +97,12 @@ import {
   clearDirectSessionReturnUnless,
   getDirectSessionReturnId,
 } from '../lib/session-navigation';
-import {
-  EMPTY_SESSION_HISTORY,
-  canNavigateSessionHistory,
-  navigateSessionHistory,
-  recordSessionHistory,
-  removeFromSessionHistory,
-  type SessionHistoryDirection,
-  type SessionHistoryState,
-  type SessionHistoryView,
-} from '../lib/session-history';
 import { isFunction } from '../lib/runtime-values';
 import { asRecord, isString } from '../../shared/type-utils';
 import { ProviderConnectionDialog } from './ProviderConnectionDialog';
 import { BackgroundProcessDialog } from './BackgroundProcessDialog';
 import { SideQuestionDialog } from './SideQuestionDialog';
-import { sideQuestionView, closeSideQuestion } from '../lib/side-question';
+import { sideQuestionView, closeSideQuestion } from './chat/side-question';
 import { backgroundProcessView, closeBackgroundProcessView } from '../lib/background-process-view';
 import {
   clearSubagentSessionsRequest,
@@ -1409,7 +1409,7 @@ export {
   isRunningSession,
   shouldShowSessionHeaderBadge,
 } from './chat/SessionListView';
-export type { SessionListFilter } from './chat/SessionListView';
+export type { SessionListFilter } from '../lib/session-history';
 
 export function getAttentionSessions(
   sessions: typeof state.sessions,

@@ -19,8 +19,8 @@ export function aiServerHeaders() {
 function loadAdapter() {
   adapterModule ??= build({
     stdin: {
-      contents: `export { OpenCodeV2Adapter } from './src/extension/opencode-v2-adapter';
-        export { OpenCodeV2SessionState } from './src/extension/opencode-v2-session-state';`,
+      contents: `export { OpenCodeV2Adapter } from './src/extension/opencode/v2/adapter';
+        export { OpenCodeV2SessionState } from './src/extension/opencode/v2/session-state';`,
       resolveDir: root,
     },
     bundle: true,

@@ -13,8 +13,9 @@ vi.mock('./logger', () => ({ logger: mocks.logger }));
 import type { WebviewMessage } from '../shared/protocol';
 import type { MessageRouterCallbacks } from './message-router';
 import { MessageRouter } from './message-router';
-import { parseWebviewMessage, WEBVIEW_MESSAGE_TYPES } from './util/webview-message';
-import { VALID_WEBVIEW_MESSAGES } from './util/webview-message.test-support';
+import { parseWebviewMessage } from './webview-host/message-decoder';
+import { WEBVIEW_MESSAGE_TYPES } from './webview-host/message-types';
+import { VALID_WEBVIEW_MESSAGES } from './webview-host/message-decoder.test-support';
 
 function createCallbacks(): MessageRouterCallbacks {
   return {

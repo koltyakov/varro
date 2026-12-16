@@ -1,7 +1,11 @@
 import type { ProviderLimitStatus } from '../../shared/protocol';
-import type { ProviderAuthRecord, ProviderMetadata } from '../util/provider-limit';
+import type {
+  ProviderAuthRecord,
+  ProviderMetadata,
+  ProviderLimitAdapter,
+  ProviderLimitAdapterContext,
+} from './types';
 import { providerLimitAdapters } from './adapters';
-import type { ProviderLimitAdapter, ProviderLimitAdapterContext } from './types';
 
 export function findProviderLimitAdapter(
   provider: ProviderMetadata,

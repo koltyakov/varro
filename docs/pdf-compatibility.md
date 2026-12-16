@@ -23,11 +23,11 @@ The implementation path is:
 | Layer | Source and responsibility |
 | --- | --- |
 | Selection | `ChatInput.tsx` reads dropped/pasted bytes; `sidebar-provider-context-files.ts` reads picked PDFs and rejects out-of-policy files without a path fallback |
-| Validation | `shared/native-pdf.ts`, `extension/util/webview-message.ts`, and `shared/extension-message.ts` validate MIME, header, base64, size and aggregate bounds at transport boundaries |
+| Validation | `shared/native-pdf.ts`, `extension/webview-host/message-decoder.ts`, `extension/webview-host/api-body.ts`, `extension/webview-host/queued-message-validation.ts` and `shared/extension-message.ts` validate MIME, header, base64, size and aggregate bounds at transport boundaries |
 | Queue | `getQueuedAttachmentSnapshot` in `session-send.ts` copies native PDFs and their sequence; `queued-message-store.ts` persists the authoritative snapshot; `queued-steer.ts` restores routing |
-| Dispatch | `buildSessionSendBody` sorts attachments by sequence and sends native PDF file parts; `opencode-v2-adapter.ts` checks native capability and maps file parts to `{ uri, name }` |
+| Dispatch | `buildSessionSendBody` sorts attachments by sequence and sends native PDF file parts; `opencode/v2/adapter.ts` checks native capability and maps file parts to `{ uri, name }` |
 | Native retention and conversion | Isolated inbox/history reads preserve the attachment; the bundled OpenAI-compatible converter emits `file.file_data` |
-| History | `opencode-v2-projection.ts` restores inline data URLs or retained source URIs with stable content IDs; `rest-proxy.ts` keeps ordinary history deferred and scoped detail requests separate |
+| History | `opencode/v2/projection.ts` restores inline data URLs or retained source URIs with stable content IDs; `rest-proxy.ts` keeps ordinary history deferred and scoped detail requests separate |
 
 | Backend / client | Provider / model | Advertised PDF input | Payload and admission | Provider conversion | Model receipt |
 | --- | --- | --- | --- | --- | --- |
@@ -44,7 +44,7 @@ Evidence from the isolated receiver run is in `artifacts/ai-test-data/ai-client-
 
 | Severity / behavior | Expected versus observed before the fix | Fix and verification |
 | --- | --- | --- |
-| Medium, unsupported PDF sending | Native bytes or a visible rejection; path-backed PDFs instead became text references and unbacked PDFs could be omitted by the payload builder | Reject unsupported/unknown input while preserving the draft. V2 also reads native capabilities before mutations. `session-send.test.ts`, `session-send-factory.test.ts`, `opencode-v2.test.ts`, and the browser regression pass. |
+| Medium, unsupported PDF sending | Native bytes or a visible rejection; path-backed PDFs instead became text references and unbacked PDFs could be omitted by the payload builder | Reject unsupported/unknown input while preserving the draft. V2 also reads native capabilities before mutations. `session-send.test.ts`, `session-send-factory.test.ts`, `opencode/v2/adapter.test.ts`, and the browser regression pass. |
 | Medium, picker bounds | Oversized PDFs should fail locally; they instead fell through to ordinary path context | Reject before reading or posting a path, with visible feedback. `sidebar-provider-context-files.test.ts` checks zero reads and zero attachment posts. |
 | Low, picker order | Mixed selections should retain selection order; PDFs were posted before other files | Post consecutive type groups in order, retaining one message for adjacent files of the same type. The picker tests check order and batching. |
 | Medium, paste order | Image/PDF/image should retain clipboard order; a PDF that finished first received the first sequence | Reserve sequences before reads. The controlled completion regression in `ChatInput.test.ts` reproduced the old reversal and now passes. |

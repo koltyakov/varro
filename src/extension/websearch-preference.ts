@@ -1,6 +1,6 @@
 import { resolve as resolvePath } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { resolveOpenCodeDataDirectory } from '../shared/opencode-data-directory';
+import { resolveOpenCodeDataDirectory } from './opencode-data-directory';
 
 /** Inspect only the saved selection, without creating or migrating OpenCode's database. */
 export async function hasStoredWebSearchPreference(): Promise<boolean> {

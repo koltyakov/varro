@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { ServerEvent } from '../shared/protocol';
 import { getToolFileChanges } from '../shared/tool-file-change';
 import { asRecord, type UnknownRecord } from '../shared/type-utils';
-import { projectV2Event } from './opencode-v2-events';
+import { projectV2Event } from './opencode/v2/events';
 import { StreamingToolContent } from './streaming-tool-content';
-import { projectV2Message } from './opencode-v2-projection';
+import { projectV2Message } from './opencode/v2/projection';
 
 function event(type: string, properties: UnknownRecord): ServerEvent {
   // SAFETY: These fixtures provide the routing required by each native tool event.

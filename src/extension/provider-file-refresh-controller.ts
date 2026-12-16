@@ -10,7 +10,7 @@ import type { ServerStatus } from '../shared/protocol';
 import { logger } from './logger';
 import { getOpenCodeConfigPaths } from './open-code-process';
 import type { OpenCodeServer } from './server';
-import { getOpenCodeAuthFilePath } from './util/provider-limit';
+import { getOpenCodeAuthFilePath } from './provider-limits/provider-metadata';
 
 type ProviderFileStats = {
   size: number;

@@ -8,8 +8,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionStepFiles } from '../shared/protocol';
 import { fixture } from '../webview/test-fixtures';
 import { OpenCodeTransport } from './open-code-transport';
-import { OpenCodeV2SessionState } from './opencode-v2-session-state';
-import { RestProxy, type RestProxyCallbacks } from './rest-proxy';
+import { OpenCodeV2SessionState } from './opencode/v2/session-state';
+import { RestProxy } from './rest-proxy';
+import { type RestProxyCallbacks } from './rest-proxy/types';
 import {
   combineSessionStepFiles,
   createStepFilesBudget,

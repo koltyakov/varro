@@ -1,3 +1,7 @@
+export function waitForAnimationFrame() {
+  return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+}
+
 export type ExpansionScrollAnchor = {
   element: HTMLElement;
   top: number;
