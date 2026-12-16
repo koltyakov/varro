@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { createBurstCapture } from '../../scripts/ai-streaming-burst-fixture.mjs';
 import type { ExtensionMessage, ServerEvent } from '../../src/shared/protocol';
 import type { MessageEntry, SessionStatus } from '../../src/webview/types';
-import { installPlaybackCapture, postWebviewMessage } from './helpers';
+import { installPlaybackCapture, postWebviewMessage, waitForAnimationFrames } from './helpers';
 
 type CompletionHarness = Window & {
   __varroE2E?: {
@@ -11,121 +11,149 @@ type CompletionHarness = Window & {
   };
 };
 
-for (const decision of ['Reject', 'remote rejection', 'Allow once']) {
-  test(`a pending read stays inline until rejection settles or approval resumes it: ${decision}`, async ({
-    page,
-  }) => {
-    const { session, initialMessages } = createBurstCapture('tool-handoffs', 2);
-    const read = initialMessages[3]!;
+for (const { decision, grouped } of [
+  { decision: 'Reject' },
+  { decision: 'remote rejection' },
+  { decision: 'Allow once' },
+  { decision: 'Reject', grouped: true },
+  { decision: 'remote rejection', grouped: true },
+]) {
+  const scenario = grouped
+    ? 'grouped reads stay inline without moving the transcript'
+    : 'a pending read stays inline until rejection settles or approval resumes it';
+  test(`${scenario}: ${decision}`, async ({ page }) => {
+    const { session, initialMessages: history } = createBurstCapture(
+      'tool-handoffs',
+      grouped ? 3 : 2
+    );
+    const initialMessages = grouped ? history : history.slice(0, 4);
+    const read = initialMessages.at(-1)!;
     if (read.info.role !== 'assistant') throw new Error('Missing read fixture');
     delete read.info.finish;
     delete read.info.time.completed;
-    const tool = { messageID: read.info.id, callID: 'call-read' };
+    const sessionID = session.id;
+    const messageID = read.info.id;
     const input = { path: 'record.ts', limit: 3 };
     const start = read.info.time.created;
-    const part = {
-      ...tool,
-      id: 'part-read',
-      sessionID: session.id,
-      type: 'tool',
-      tool: 'read',
-      state: { status: 'running', input, time: { start } },
-    } as const;
-    read.parts = [part];
-    await page.setViewportSize({ width: 486, height: 799 });
-    await installPlaybackCapture(page, {
-      session,
-      initialMessages: initialMessages.slice(0, 4),
-      status: { type: 'busy' },
-    });
+    const parts = Array.from(
+      { length: grouped ? 2 : 1 },
+      (_, i) =>
+        ({
+          id: `read-${i}`,
+          callID: `call-${i}`,
+          sessionID,
+          messageID,
+          type: 'tool',
+          tool: 'read',
+          state: { status: 'running', input, time: { start } },
+        }) as const
+    );
+    read.parts = parts;
+    await page.setViewportSize(grouped ? { width: 522, height: 640 } : { width: 486, height: 799 });
+    await installPlaybackCapture(page, { session, initialMessages, status: { type: 'busy' } });
     await page.goto('/e2e/harness/index.html?scenario=session-playback');
-    const row = page.locator(`[data-msg-id="${tool.messageID}"]`);
+    const row = page.locator(`[data-msg-id="${messageID}"]`);
     await expect(row).toBeAttached();
-    await postWebviewMessage(page, {
-      type: 'server/event',
-      payload: {
-        type: 'permission.asked',
-        properties: {
-          id: 'read-approval',
-          sessionID: session.id,
-          permission: 'read',
-          metadata: {},
-          title: 'Read file',
-          patterns: [input.path],
-          tool,
-          time: { created: start },
+    for (const part of parts) {
+      await postWebviewMessage(page, {
+        type: 'server/event',
+        payload: {
+          type: 'permission.asked',
+          properties: {
+            id: `permission-${part.id}`,
+            sessionID,
+            permission: 'read',
+            metadata: {},
+            title: 'Read file',
+            patterns: [input.path],
+            tool: { messageID, callID: part.callID },
+            time: { created: start },
+          },
         },
-      },
-    });
+      });
+    }
+    const note = row.locator('.permission-prompt-group-note');
+    const cards = row.locator('[data-assistant-render-key^="part:read-"]');
     await expect(row.locator('.permission-prompt')).toBeVisible();
-    const card = row.locator('[data-assistant-render-key="part:part-read"]');
-    await expect(card).toContainText('record.ts');
+    await expect(cards).toContainText(parts.map(() => 'record.ts'));
     if (decision === 'Allow once') {
       await page.getByRole('button', { name: decision }).click();
       await expect(row.locator('.assistant-active-activity-tray')).toContainText('record.ts');
       return;
     }
-
-    // Observe the original inline node before the reply. Hold back the terminal event for
-    // four paints after the prompt disappears, as in the 3280a775 live-session replay.
-    const capture = await card.evaluateHandle((element) => {
-      const owner = element.closest('[data-msg-id]')!;
-      const top = element.getBoundingClientRect().top;
-      const samples: Array<{ inline: boolean; exploring: boolean; shift: number }> = [];
-      let acknowledged = 0;
-      return {
-        done: new Promise<typeof samples>((resolve) => {
-          function sample() {
-            samples.push({
-              inline: element.isConnected,
-              exploring: !!owner.querySelector('.assistant-active-activity-tray'),
-              shift: element.getBoundingClientRect().top - top,
-            });
-            if (!owner.querySelector('.permission-prompt')) acknowledged++;
-            if (acknowledged >= 4 || samples.length >= 180) resolve(samples);
-            else requestAnimationFrame(sample);
-          }
-          requestAnimationFrame(sample);
-        }),
+    if (grouped) {
+      await expect(note).toContainText('2 times');
+      await page.waitForFunction(() => {
+        const list = document.querySelector('.interactive-list')!;
+        return list.scrollTop > 24 && list.scrollTop === list.scrollHeight - list.clientHeight;
+      });
+    }
+    // The clamp can last just one frame, before the final prompt removal restores the range.
+    const capture = await row.evaluateHandle((owner) => {
+      const originals = [...owner.querySelectorAll('[data-assistant-render-key^="part:read-"]')];
+      const top = originals[0]!.getBoundingClientRect().top;
+      let maxShift = 0;
+      let inline = true;
+      let frame = 0;
+      function sample() {
+        maxShift = Math.max(maxShift, Math.abs(originals[0]!.getBoundingClientRect().top - top));
+        inline &&=
+          originals.every((card) => card.isConnected) &&
+          !owner.querySelector('.assistant-active-activity-tray');
+        frame = requestAnimationFrame(sample);
+      }
+      sample();
+      return () => {
+        cancelAnimationFrame(frame);
+        return { maxShift, inline };
       };
     });
+    const reject = page.getByRole('button', { name: 'Reject', exact: true });
     if (decision === 'Reject') {
-      await page.getByRole('button', { name: 'Reject', exact: true }).click();
+      await reject.click();
     } else {
+      for (const part of parts) {
+        await postWebviewMessage(page, {
+          type: 'server/event',
+          payload: {
+            type: 'permission.replied',
+            properties: { sessionID, requestID: `permission-${part.id}`, reply: 'reject' },
+          },
+        });
+        if (grouped && part === parts[0]) {
+          await expect(note).toHaveCount(0);
+          await expect(reject).toBeEnabled();
+          await waitForAnimationFrames(page, 6);
+        }
+      }
+    }
+    await expect(row.locator('.permission-prompt')).toHaveCount(0);
+    await waitForAnimationFrames(page, 4);
+    for (const part of parts.toReversed()) {
       await postWebviewMessage(page, {
         type: 'server/event',
         payload: {
-          type: 'permission.replied',
+          type: 'message.part.updated',
           properties: {
-            sessionID: session.id,
-            requestID: 'read-approval',
-            reply: 'reject',
-          },
-        },
-      });
-    }
-    const samples = await capture.evaluate((value) => value.done);
-    expect(samples.length).toBeLessThan(180);
-    expect(samples.filter((s) => s.exploring || !s.inline || Math.abs(s.shift) > 1)).toEqual([]);
-    await postWebviewMessage(page, {
-      type: 'server/event',
-      payload: {
-        type: 'message.part.updated',
-        properties: {
-          part: {
-            ...part,
-            state: {
-              status: 'error',
-              error: 'The user declined this tool call',
-              input,
-              time: { start, end: start + 1 },
+            part: {
+              ...part,
+              state: {
+                status: 'error',
+                error: 'The user declined this tool call',
+                input,
+                time: { start, end: start + 1 },
+              },
             },
           },
         },
-      },
-    });
-    await expect(card).toContainText('rejected');
+      });
+      await waitForAnimationFrames(page, 4);
+    }
+    await expect(cards).toContainText(parts.map(() => 'rejected'));
     await expect(row.locator('.assistant-active-activity-tray')).toHaveCount(0);
+    const result = await capture.evaluate((finish) => finish());
+    expect(result.inline).toBe(true);
+    expect(result.maxShift).toBeLessThanOrEqual(1);
   });
 }
 

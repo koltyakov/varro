@@ -2129,6 +2129,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
 
 .chat-empty-logo-shell {
   position: fixed;
+  cursor: default;
   padding: 0;
   top: 50%;
   left: 50%;

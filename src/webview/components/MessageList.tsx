@@ -9635,16 +9635,29 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const activeMemberIds = new Set(
       activePermission ? getPermissionGroupMembers(activePermission).map((member) => member.id) : []
     );
-    const removesActivePrompt =
-      removedMembers.some((member) => activeMemberIds.has(member.id)) &&
-      (removeGroup || removedMembers.length === members.length);
-    if (removesActivePrompt) {
+    let groupNoteHeight = 0;
+    if (removedMembers.some((member) => activeMemberIds.has(member.id))) {
       const prompt = containerRef.querySelector<HTMLElement>('.permission-prompt');
-      if (prompt?.getClientRects().length) disappearingElements.add(prompt);
+      const remaining = members.length - removedMembers.length;
+      if (remaining === 0 && prompt?.getClientRects().length) {
+        disappearingElements.add(prompt);
+      } else if (remaining === 1) {
+        // The last request keeps the prompt, but losing its group note can clamp the
+        // viewport before the next acknowledgement. Reserve only the note and its margins.
+        const note = prompt?.querySelector<HTMLElement>('.permission-prompt-group-note');
+        if (note?.getClientRects().length) {
+          const styles = getComputedStyle(note);
+          groupNoteHeight = Math.ceil(
+            note.getBoundingClientRect().height +
+              (Number.parseFloat(styles.marginTop) || 0) +
+              (Number.parseFloat(styles.marginBottom) || 0)
+          );
+        }
+      }
     }
 
     reserveBottomCollapseSpace(
-      measureFlowItemCollapse(disappearingElements),
+      measureFlowItemCollapse(disappearingElements) + groupNoteHeight,
       permissionRemovalBottomTarget.scrollTop,
       { captureSummary: false }
     );
