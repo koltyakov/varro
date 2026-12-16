@@ -930,10 +930,14 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
 }
 
 .permission-prompt-header {
+  --permission-indicator-size: 18px;
+
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
+  /* Reserve the indicator line even when a queued group resolves before the visible one. */
+  min-height: calc(var(--permission-indicator-size) + 2 * var(--space-4) + 1px);
+  padding: var(--space-4) 12px;
   border-bottom: 1px solid color-mix(in srgb, var(--color-vscode-warning) 18%, transparent);
   background: color-mix(in srgb, var(--color-vscode-warning) 8%, transparent);
 }
@@ -972,19 +976,19 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
   color: var(--color-vscode-muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  line-height: 18px;
+  line-height: var(--permission-indicator-size);
 }
 
 .permission-prompt-count {
-  min-width: 18px;
-  height: 18px;
+  min-width: var(--permission-indicator-size);
+  height: var(--permission-indicator-size);
   padding: 0 6px;
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--color-vscode-warning) 22%, transparent);
   color: var(--color-vscode-warning);
   font-size: 11px;
   font-weight: 700;
-  line-height: 18px;
+  line-height: var(--permission-indicator-size);
   text-align: center;
 }
 

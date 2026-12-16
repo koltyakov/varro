@@ -1,8 +1,14 @@
 import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { createBurstCapture } from '../../scripts/ai-streaming-burst-fixture.mjs';
 import type { ExtensionMessage, ServerEvent } from '../../src/shared/protocol';
 import type { MessageEntry, SessionStatus } from '../../src/webview/types';
-import { installPlaybackCapture, postWebviewMessage, waitForAnimationFrames } from './helpers';
+import {
+  getListDistanceFromBottom,
+  installPlaybackCapture,
+  postWebviewMessage,
+  waitForAnimationFrames,
+} from './helpers';
 
 type CompletionHarness = Window & {
   __varroE2E?: {
@@ -10,6 +16,79 @@ type CompletionHarness = Window & {
     replayServerEvent(event: ServerEvent): void;
   };
 };
+
+function prepareReadPermissions(
+  page: Page,
+  read: MessageEntry,
+  inputs: { path: string; limit?: number }[]
+) {
+  if (read.info.role !== 'assistant') throw new Error('Missing read fixture');
+  delete read.info.finish;
+  delete read.info.time.completed;
+  const {
+    sessionID,
+    id: messageID,
+    time: { created: start },
+  } = read.info;
+  const parts = inputs.map((input, i) => ({
+    id: `read-${i}`,
+    callID: `call-${i}`,
+    sessionID,
+    messageID,
+    type: 'tool' as const,
+    tool: 'read',
+    state: { status: 'running' as const, input, time: { start } },
+  }));
+  read.parts = parts;
+  const ask = (part: (typeof parts)[number]) => ({
+    id: `permission-${part.id}`,
+    sessionID,
+    permission: 'read',
+    metadata: {},
+    title: 'Read file',
+    patterns: [part.state.input.path],
+    tool: { messageID, callID: part.callID },
+    time: { created: start },
+  });
+  const reply = (part: (typeof parts)[number]) =>
+    postWebviewMessage(page, {
+      type: 'server/event',
+      payload: {
+        type: 'permission.replied',
+        properties: { sessionID, requestID: `permission-${part.id}`, reply: 'reject' },
+      },
+    });
+  return { parts, ask, reply, messageID, start };
+}
+
+// A scroll clamp can last just one frame before the final prompt removal restores the range.
+function observeReadLayout(owner: Element, reordered: boolean) {
+  const originals = [...owner.querySelectorAll('[data-assistant-render-key^="part:read-"]')];
+  // Individual reads intentionally reorder as peers resolve. The transcript must stay put.
+  const anchor = reordered ? owner : originals[0]!;
+  const top = anchor.getBoundingClientRect().top;
+  const heights = new Set<number>();
+  let maxShift = 0;
+  let inline = true;
+  let frame = 0;
+  function sample() {
+    maxShift = Math.max(maxShift, Math.abs(anchor.getBoundingClientRect().top - top));
+    if (reordered) {
+      for (const header of owner.querySelectorAll('.file-read-card-header')) {
+        heights.add(header.getBoundingClientRect().height);
+      }
+    }
+    inline &&=
+      originals.every((card) => card.isConnected) &&
+      !owner.querySelector('.assistant-active-activity-tray');
+    frame = requestAnimationFrame(sample);
+  }
+  sample();
+  return () => {
+    cancelAnimationFrame(frame);
+    return { maxShift, inline, heights: [...heights] };
+  };
+}
 
 // Reproduce the interleaved leader and peer replies from the ten-read replay.
 const tenReadOrder = [9, 2, 5, 0, 3, 7, 8, 4, 1, 6];
@@ -43,28 +122,13 @@ for (const { decision, grouped, feedback, detached, reload, order, chatFontSize 
     const pairs = order ? 24 : reload ? 25 : (feedback?.pairs ?? (grouped ? 3 : 2));
     const { session, initialMessages: history } = createBurstCapture('tool-handoffs', pairs);
     const initialMessages = grouped ? history : history.slice(0, 4);
-    const read = initialMessages.at(-1)!;
-    if (read.info.role !== 'assistant') throw new Error('Missing read fixture');
-    delete read.info.finish;
-    delete read.info.time.completed;
-    const sessionID = session.id;
-    const messageID = read.info.id;
     const input = { path: 'record.ts', limit: 3 };
-    const start = read.info.time.created;
-    const parts = Array.from(
-      { length: order?.length ?? (reload ? 4 : grouped ? 2 : 1) },
-      (_, i) =>
-        ({
-          id: `read-${i}`,
-          callID: `call-${i}`,
-          sessionID,
-          messageID,
-          type: 'tool',
-          tool: 'read',
-          state: { status: 'running', input, time: { start } },
-        }) as const
+    const count = order?.length ?? (reload ? 4 : grouped ? 2 : 1);
+    const { parts, ask, reply, messageID, start } = prepareReadPermissions(
+      page,
+      initialMessages.at(-1)!,
+      Array.from({ length: count }, () => input)
     );
-    read.parts = parts;
     const viewport =
       reload || order
         ? { width: reload ? 358 : 407, height: 799 }
@@ -74,24 +138,6 @@ for (const { decision, grouped, feedback, detached, reload, order, chatFontSize 
     await page.setViewportSize(feedback ? { width: feedback.width, height: 736 } : viewport);
     const replyOrder = order ? order.map((index) => parts[index]!) : parts;
     const pending = reload ? parts.slice(1, 3) : replyOrder;
-    const ask = (part: (typeof parts)[number]) => ({
-      id: `permission-${part.id}`,
-      sessionID,
-      permission: 'read',
-      metadata: {},
-      title: 'Read file',
-      patterns: [input.path],
-      tool: { messageID, callID: part.callID },
-      time: { created: start },
-    });
-    const reply = (part: (typeof parts)[number]) =>
-      postWebviewMessage(page, {
-        type: 'server/event',
-        payload: {
-          type: 'permission.replied',
-          properties: { sessionID, requestID: `permission-${part.id}`, reply: 'reject' },
-        },
-      });
     const playback = { session, initialMessages, status: { type: 'busy' } };
     const initialCapture = await installPlaybackCapture(page, playback);
     await page.goto('/e2e/harness/index.html?scenario=session-playback');
@@ -175,34 +221,7 @@ for (const { decision, grouped, feedback, detached, reload, order, chatFontSize 
         return list.scrollHeight - list.clientHeight - list.scrollTop >= 100;
       });
     }
-    // The clamp can last just one frame, before the final prompt removal restores the range.
-    const capture = await row.evaluateHandle((owner, reordered) => {
-      const originals = [...owner.querySelectorAll('[data-assistant-render-key^="part:read-"]')];
-      // Individual reads intentionally reorder as peers resolve. The transcript must stay put.
-      const anchor = reordered ? owner : originals[0]!;
-      const top = anchor.getBoundingClientRect().top;
-      const heights = new Set<number>();
-      let maxShift = 0;
-      let inline = true;
-      let frame = 0;
-      function sample() {
-        maxShift = Math.max(maxShift, Math.abs(anchor.getBoundingClientRect().top - top));
-        if (reordered) {
-          for (const header of owner.querySelectorAll('.file-read-card-header')) {
-            heights.add(header.getBoundingClientRect().height);
-          }
-        }
-        inline &&=
-          originals.every((card) => card.isConnected) &&
-          !owner.querySelector('.assistant-active-activity-tray');
-        frame = requestAnimationFrame(sample);
-      }
-      sample();
-      return () => {
-        cancelAnimationFrame(frame);
-        return { maxShift, inline, heights: [...heights] };
-      };
-    }, !!order);
+    const capture = await row.evaluateHandle(observeReadLayout, !!order);
     const reject = page.getByRole('button', { name: 'Reject', exact: true });
     if (decision === 'Reject & send') {
       await row.getByRole('button', { name: decision }).click();
@@ -249,6 +268,79 @@ for (const { decision, grouped, feedback, detached, reload, order, chatFontSize 
     expect(result.inline).toBe(true);
     if (order) expect(result.heights).toHaveLength(1);
     expect(result.maxShift).toBeLessThanOrEqual(1);
+  });
+}
+
+for (const { name, width, scale, order, reloadAfter } of [
+  { name: 'two reads', width: 409, scale: 1, order: [1, 0] },
+  {
+    name: 'ten reads at fractional scale',
+    width: 327,
+    scale: 1.25,
+    order: [8, 3, 0, 5, 6, 9, 4, 7, 1, 2],
+  },
+  {
+    name: 'ten reads after reload',
+    width: 409,
+    scale: 1,
+    order: [8, 3, 0, 5, 6, 9, 4, 7, 2, 1],
+    reloadAfter: 6,
+  },
+]) {
+  test.describe(name, () => {
+    test.use({ viewport: { width, height: 799 }, deviceScaleFactor: scale });
+
+    test('resolving the queued group first keeps the permission header and transcript stable', async ({
+      page,
+    }) => {
+      const { session, initialMessages } = createBurstCapture('tool-handoffs', 24);
+      // Alternating paths produce two groups. After reload the first surviving request is a directory.
+      const { parts, ask, reply, messageID } = prepareReadPermissions(
+        page,
+        initialMessages.at(-1)!,
+        order.map((_, i) => ({ path: i % 2 ? '.' : 'record.ts' }))
+      );
+      const requests = parts.map(ask);
+      const playback = { session, initialMessages, status: { type: 'busy' } };
+      const initial = await installPlaybackCapture(page, {
+        ...playback,
+        pendingPermissions: requests,
+      });
+      await page.goto('/e2e/harness/index.html?scenario=session-playback');
+      const row = page.locator(`[data-msg-id="${messageID}"]`);
+      const header = row.locator('.permission-prompt-header');
+      const step = header.locator('.permission-prompt-step');
+      const waiting = row.locator('.tool-call-wait-icon');
+      await expect(waiting).toHaveCount(order.length);
+      for (const [i, index] of order.slice(0, -2).entries()) {
+        await reply(parts[index]!);
+        await expect(waiting).toHaveCount(order.length - i - 1);
+        if (i + 1 === reloadAfter) {
+          await initial.dispose();
+          const remaining = order.slice(reloadAfter);
+          const pendingPermissions = requests.filter((_, id) => remaining.includes(id));
+          await installPlaybackCapture(page, { ...playback, pendingPermissions });
+          await page.reload();
+          await expect(waiting).toHaveCount(pendingPermissions.length);
+          await expect(row.locator('.file-read-card')).toHaveCount(parts.length);
+        }
+      }
+      await expect(step).toHaveText('1 / 2');
+      await expect(header.locator('.permission-prompt-count')).toHaveCount(0);
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+      await waitForAnimationFrames(page, 6);
+      const height = await header.evaluate((el) => el.getBoundingClientRect().height);
+      const capture = await row.evaluateHandle(observeReadLayout, true);
+      await reply(parts[order.at(-2)!]!);
+      await expect(step).toHaveCount(0);
+      await expect(waiting).toHaveCount(1);
+      await expect(row.getByRole('button', { name: 'Reject', exact: true })).toBeEnabled();
+      await waitForAnimationFrames(page, 6);
+      const result = await capture.evaluate((finish) => finish());
+      expect(result.maxShift).toBeLessThanOrEqual(1);
+      expect(result.inline).toBe(true);
+      expect(await header.evaluate((el) => el.getBoundingClientRect().height)).toBe(height);
+    });
   });
 }
 
