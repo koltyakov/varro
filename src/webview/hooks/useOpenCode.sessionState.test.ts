@@ -143,6 +143,45 @@ describe('useOpenCode session state flows', () => {
     }
   });
 
+  it('shows a recovery message when activating a session in a deleted worktree fails startup', async () => {
+    mockRuntimeBootstrap();
+    const stale = { ...session('stale'), directory: '/worktrees/deleted' };
+    clientMocks.sessionList.mockResolvedValue([stale]);
+    clientMocks.sessionActivate.mockRejectedValue(new Error('404 Location not found'));
+    // SAFETY: The fixture supplies the project's context, not the deleted worktree directory.
+    (window as { __initialWebviewState?: unknown }).__initialWebviewState = {
+      editorContext: {
+        workspacePath: '/repo',
+        workspaceFolders: [{ name: 'Repo', path: '/repo' }],
+        activeFile: null,
+        selection: null,
+        diagnostics: [],
+      },
+    };
+    const { stateModule, hookModule } = await loadModules();
+    flushSolid();
+    try {
+      stateModule.setState(storePath('sessions', [stale]));
+      flushSolid();
+      await hookModule.selectSession(stale.id, {
+        directory: stale.directory,
+        reportActivationError: false,
+        throwOnLoadFailure: true,
+      });
+      flushSolid();
+      expect(clientMocks.sessionActivate).toHaveBeenCalledWith(
+        stale.id,
+        stale.directory,
+        expect.anything()
+      );
+      expect(stateModule.error()).toContain('Workspace folder unavailable: /worktrees/deleted');
+      expect(stateModule.state.messagesLoading).toBe(false);
+      expect(clientMocks.sessionMessages).not.toHaveBeenCalled();
+    } finally {
+      flushSolid();
+    }
+  });
+
   it('keeps an active chat moved to a closed worktree read-only', async () => {
     const bridge = captureBridgeHandler();
     mockRuntimeBootstrap();

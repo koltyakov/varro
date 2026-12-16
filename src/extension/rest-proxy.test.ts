@@ -8407,6 +8407,71 @@ describe('RestProxy handleRequest', () => {
     });
   });
 
+  it('keeps project-catalog statuses when a worktree directory was deleted', async () => {
+    const serverRequest = vi.fn(
+      async (_method: string, path: string, _body?: unknown, options?: { directory?: string }) => {
+        if (path === '/project/current') {
+          return { id: 'project-1', worktree: '/repo', vcs: 'git' };
+        }
+        if (path === '/session?limit=1000000&scope=project') {
+          return [
+            { id: 'local-session', projectID: 'project-1', directory: '/repo' },
+            {
+              id: 'deleted-worktree-session',
+              projectID: 'project-1',
+              directory: '/worktrees/deleted',
+            },
+          ];
+        }
+        if (path === '/session/status') {
+          if (options?.directory === '/worktrees/deleted') {
+            throw new Error('404 Location not found');
+          }
+          return options?.directory === '/repo' ? { 'local-session': { type: 'busy' } } : {};
+        }
+        throw new Error(`Unexpected path: ${path}`);
+      }
+    );
+    const { proxy, callbacks } = createProjectScopeProxy(serverRequest);
+
+    await proxy.handleRequest(makePayload(22475, 'GET', '/session/status'));
+
+    expectApiResponse(callbacks, { id: 22475, data: { 'local-session': { type: 'busy' } } });
+  });
+
+  it('keeps pending requests when a worktree directory was deleted', async () => {
+    const permission = { id: 'permission-local', sessionID: 'local-session' };
+    const serverRequest = vi.fn(
+      async (_method: string, path: string, _body?: unknown, options?: { directory?: string }) => {
+        if (path === '/project/current') {
+          return { id: 'project-1', worktree: '/repo', vcs: 'git' };
+        }
+        if (path === '/session?limit=1000000&scope=project') {
+          return [
+            { id: 'local-session', projectID: 'project-1', directory: '/repo' },
+            {
+              id: 'deleted-worktree-session',
+              projectID: 'project-1',
+              directory: '/worktrees/deleted',
+            },
+          ];
+        }
+        if (path === '/permission') {
+          if (options?.directory === '/worktrees/deleted') {
+            throw new Error('404 Location not found');
+          }
+          return options?.directory === '/repo' ? [permission] : [];
+        }
+        throw new Error(`Unexpected path: ${path}`);
+      }
+    );
+    const { proxy, callbacks } = createProjectScopeProxy(serverRequest);
+
+    await proxy.handleRequest(makePayload(22476, 'GET', '/permission'));
+
+    expectApiResponse(callbacks, { id: 22476, data: [permission] });
+  });
+
   it('sanitizes project-catalog statuses per session directory', async () => {
     const nestedDirectory = '/worktrees/feature';
     const localStatus = {

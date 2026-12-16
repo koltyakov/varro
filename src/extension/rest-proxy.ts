@@ -3534,14 +3534,22 @@ export class RestProxy {
           rootStatusValue,
           ...[...statusDirectories.entries()]
             .filter(([directoryIdentity]) => directoryIdentity !== rootIdentity)
-            .map(([, directory]) =>
-              identity
-                ? this.requestWorkspaceStatusForDirectory(identity, directory, signal)
-                : this.requestServer('GET', '/session/status', undefined, {
-                    ...requestOptions,
-                    directory,
-                  })
-            ),
+            .map(async ([, directory]) => {
+              try {
+                return await (identity
+                  ? this.requestWorkspaceStatusForDirectory(identity, directory, signal)
+                  : this.requestServer('GET', '/session/status', undefined, {
+                      ...requestOptions,
+                      directory,
+                    }));
+              } catch (error) {
+                if (error instanceof Error && isMissingWorkspaceDirectoryMessage(error.message)) {
+                  logger.warn(`Ignoring statuses from removed session directory: ${directory}`);
+                  return {};
+                }
+                throw error;
+              }
+            }),
         ]);
         const statuses = Object.assign(
           {},
@@ -3693,6 +3701,27 @@ export class RestProxy {
         rememberDirectory(transferred.directory);
       }
     }
+    this.assertSessionCatalogGeneration(generation);
+    const requiredDirectories = new Set(roots.map((root) => normalizeWorkspaceIdentity(root)));
+    const responses = await Promise.all(
+      [...directories.entries()].map(async ([identity, directory]) => {
+        try {
+          return await this.requestServer('GET', path, undefined, { directory, signal });
+        } catch (error) {
+          if (
+            !requiredDirectories.has(identity) &&
+            error instanceof Error &&
+            isMissingWorkspaceDirectoryMessage(error.message)
+          ) {
+            directories.delete(identity);
+            logger.warn(`Ignoring pending requests from removed session directory: ${directory}`);
+            return [];
+          }
+          throw error;
+        }
+      })
+    );
+    this.assertSessionCatalogGeneration(generation);
     // Host reconciliation may treat an omission as resolution only for catalog sessions
     // whose current directory this snapshot queries.
     const workspacePath = this.getCurrentWorkspacePath();
@@ -3714,14 +3743,6 @@ export class RestProxy {
         coveredSessionIDs.add(sessionID);
       }
     }
-    this.assertSessionCatalogGeneration(generation);
-
-    const responses = await Promise.all(
-      [...directories.values()].map((directory) =>
-        this.requestServer('GET', path, undefined, { directory, signal })
-      )
-    );
-    this.assertSessionCatalogGeneration(generation);
     const requests: unknown[] = [];
     const seenIDs = new Set<string>();
     const seenValues = new Set<unknown>();
