@@ -179,6 +179,44 @@ describe('useOpenCode initialization', () => {
     }
   });
 
+  it.each(['sessionActivate', 'sessionGet', 'sessionMessages'] as const)(
+    'opens the picker when the restored worktree disappears during %s',
+    async (stage) => {
+      // SAFETY: The fixture supplies the open root and a session from its project catalog.
+      (window as { __initialWebviewState?: unknown }).__initialWebviewState = {
+        editorContext: {
+          workspacePath: '/repo',
+          workspaceFolders: [{ name: 'Repo', path: '/repo' }],
+          activeFile: null,
+          selection: null,
+          diagnostics: [],
+        },
+      };
+      const fixture = await startupFixture();
+      const stale = { ...session('session-1'), directory: '/worktrees/deleted' };
+      clientMocks.sessionList.mockResolvedValue([stale]);
+      clientMocks.sessionActivate.mockResolvedValue(stale);
+      clientMocks.sessionGet.mockResolvedValue(stale);
+      clientMocks[stage].mockRejectedValue(new Error('404 Location not found'));
+      try {
+        fixture.start();
+        flushSolid();
+        await waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
+        expect(clientMocks[stage]).toHaveBeenCalled();
+        expect(fixture.stateModule.showSessionPicker()).toBe(true);
+        expect(fixture.stateModule.error()).toContain(
+          'Workspace folder unavailable: /worktrees/deleted'
+        );
+        expect(fixture.stateModule.state.messagesLoading).toBe(false);
+        expect(fixture.stateModule.state.activeSessionId).toBeNull();
+        expect(fixture.stateModule.state.sessions.map((item) => item.id)).toContain(stale.id);
+      } finally {
+        fixture.dispose();
+        flushSolid();
+      }
+    }
+  );
+
   it('keeps failed restored history uninitialized and retries hydration for its active ID', async () => {
     const fixture = await startupFixture();
     flushSolid();

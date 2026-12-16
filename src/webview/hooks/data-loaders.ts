@@ -15,6 +15,7 @@ import {
 import type {
   McpDefaults,
   McpStatus,
+  PendingAttentionSnapshot,
   ProviderLimitStatus,
   RecycleBinEntry,
 } from '../../shared/protocol';
@@ -169,7 +170,7 @@ export function createDataLoaderOperations(deps: {
   syncNewChatAgentModel?(): void;
   getSelectedMcpsForSession(sessionId: string): string[] | null | undefined;
   setSelectedMcpsForSession(sessionId: string, names: string[]): void;
-  listQuestions(): Promise<QuestionRequest[]>;
+  listQuestions(): Promise<PendingAttentionSnapshot<QuestionRequest>>;
   setQuestions(questions: QuestionRequest[]): void;
   getQuestions(): QuestionRequest[];
   /** Sessions owning visible permission prompts, including grouped members. */
@@ -317,7 +318,19 @@ export function createDataLoaderOperations(deps: {
     const mutationBaseline = questionSnapshots.captureBaseline();
     return await loadQuestionsWithDependencies(
       {
-        listQuestions: deps.listQuestions,
+        listQuestions: async () => {
+          const snapshot = await deps.listQuestions();
+          if (Array.isArray(snapshot)) return snapshot;
+          const unavailable = new Set(snapshot.unavailableSessionIDs);
+          const received = new Set(snapshot.items.map((item) => item.id));
+          // Keep drafts and unanswered questions out of the resolved-ID tombstones.
+          return [
+            ...snapshot.items,
+            ...[...mutationBaseline.values()].filter(
+              (item) => unavailable.has(item.sessionID) && !received.has(item.id)
+            ),
+          ];
+        },
         setQuestions: (questions) => {
           deps.setQuestions(questionSnapshots.reconcile(questions, mutationBaseline));
         },

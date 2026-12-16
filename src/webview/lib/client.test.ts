@@ -678,6 +678,18 @@ describe('client', () => {
     }
   );
 
+  it.each(['question', 'permission'] as const)('validates partial %s coverage', async (kind) => {
+    const { client } = await loadClient();
+    const partial = {
+      items: [{ id: 'q', sessionID: 'local' }],
+      unavailableSessionIDs: ['missing'],
+    };
+    bridgeMocks.apiCall.mockResolvedValueOnce(partial);
+    await expect(client[kind].list()).resolves.toEqual(partial);
+    bridgeMocks.apiCall.mockResolvedValueOnce({ items: [], unavailableSessionIDs: [null] });
+    await expect(client[kind].list()).rejects.toThrow(`/${kind}`);
+  });
+
   it('rejects malformed collection payloads with the endpoint in the error', async () => {
     const { client } = await loadClient();
     const requests = [

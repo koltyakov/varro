@@ -40,6 +40,7 @@ import type {
   AutoApproveJudgeRequest,
   DecisionProviderRequest,
   OpenCodeModelRouting,
+  PendingAttentionSnapshot,
   PermissionMode,
   QuotaContinuation,
   ServerStatus,
@@ -548,7 +549,7 @@ export class RestProxy {
   /** Catalog sessions whose directories each workspace pending snapshot queried. */
   private readonly pendingAttentionCoverage = new WeakMap<
     readonly unknown[],
-    { generation: number; sessionIDs: ReadonlySet<string> }
+    { generation: number; sessionIDs: ReadonlySet<string>; unavailableSessionIDs: string[] }
   >();
   private readonly transferVerificationMisses = new Map<string, number>();
   private sessionCatalogGeneration = 0;
@@ -3703,6 +3704,7 @@ export class RestProxy {
     }
     this.assertSessionCatalogGeneration(generation);
     const requiredDirectories = new Set(roots.map((root) => normalizeWorkspaceIdentity(root)));
+    const missingDirectories = new Set<string>();
     const responses = await Promise.all(
       [...directories.entries()].map(async ([identity, directory]) => {
         try {
@@ -3713,7 +3715,7 @@ export class RestProxy {
             error instanceof Error &&
             isMissingWorkspaceDirectoryMessage(error.message)
           ) {
-            directories.delete(identity);
+            missingDirectories.add(identity);
             logger.warn(`Ignoring pending requests from removed session directory: ${directory}`);
             return [];
           }
@@ -3726,6 +3728,7 @@ export class RestProxy {
     // whose current directory this snapshot queries.
     const workspacePath = this.getCurrentWorkspacePath();
     const coveredSessionIDs = new Set<string>();
+    const unavailableSessionIDs: string[] = [];
     // Pending child sessions inherit their parent's grant without an entry of their own.
     const candidateSessionIDs = new Set([
       ...this.authorizedSessionDirectories.keys(),
@@ -3740,7 +3743,11 @@ export class RestProxy {
         directories.has(identity) &&
         isSameWorkspacePath(this.getAuthorizedSessionOwningRoot(sessionID), workspacePath)
       ) {
-        coveredSessionIDs.add(sessionID);
+        if (missingDirectories.has(identity)) {
+          if (!this.isHiddenSession(sessionID)) unavailableSessionIDs.push(sessionID);
+        } else {
+          coveredSessionIDs.add(sessionID);
+        }
       }
     }
     const requests: unknown[] = [];
@@ -3766,18 +3773,12 @@ export class RestProxy {
         requests.push(value);
       }
     }
-    this.pendingAttentionCoverage.set(requests, { generation, sessionIDs: coveredSessionIDs });
+    this.pendingAttentionCoverage.set(requests, {
+      generation,
+      sessionIDs: coveredSessionIDs,
+      unavailableSessionIDs,
+    });
     return requests;
-  }
-
-  /** Coverage of a workspace pending snapshot, rejecting one loaded across an invalidation. */
-  private currentPendingAttentionCoverage(
-    snapshot: readonly unknown[]
-  ): ReadonlySet<string> | undefined {
-    const coverage = this.pendingAttentionCoverage.get(snapshot);
-    if (!coverage) return undefined;
-    this.assertSessionCatalogGeneration(coverage.generation);
-    return coverage.sessionIDs;
   }
 
   private assertSessionCatalogGeneration(generation: number) {
@@ -4860,7 +4861,11 @@ export class RestProxy {
         )
       );
     }
-    if (method === 'GET' && url.pathname === '/question' && Array.isArray(data)) {
+    if (
+      method === 'GET' &&
+      (url.pathname === '/question' || url.pathname === '/permission') &&
+      Array.isArray(data)
+    ) {
       const requests = this.callbacks.sessionTrash.filterVisibleSessionRequests(
         this.callbacks.hiddenSessions.filterVisibleSessionRequests(
           await this.filterSessionRequestsForCurrentWorkspace(
@@ -4869,29 +4874,20 @@ export class RestProxy {
           )
         )
       );
+      const coverage = this.pendingAttentionCoverage.get(data);
+      if (coverage) this.assertSessionCatalogGeneration(coverage.generation);
       this.callbacks.sessionState.reconcilePendingAttention(
-        'question',
+        url.pathname === '/question' ? 'question' : 'permission',
         requests,
         pendingAttentionReconciliation,
-        this.currentPendingAttentionCoverage(data)
+        coverage?.sessionIDs
       );
-      return requests;
-    }
-    if (method === 'GET' && url.pathname === '/permission' && Array.isArray(data)) {
-      const requests = this.callbacks.sessionTrash.filterVisibleSessionRequests(
-        this.callbacks.hiddenSessions.filterVisibleSessionRequests(
-          await this.filterSessionRequestsForCurrentWorkspace(
-            data as Array<{ sessionID: string }>,
-            pendingAttentionReconciliation?.workspacePath
-          )
-        )
-      );
-      this.callbacks.sessionState.reconcilePendingAttention(
-        'permission',
-        requests,
-        pendingAttentionReconciliation,
-        this.currentPendingAttentionCoverage(data)
-      );
+      if (coverage?.unavailableSessionIDs.length) {
+        return {
+          items: requests,
+          unavailableSessionIDs: coverage.unavailableSessionIDs,
+        } satisfies PendingAttentionSnapshot<unknown>;
+      }
       return requests;
     }
     const session = asRecord(data);

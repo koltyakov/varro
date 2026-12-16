@@ -158,7 +158,7 @@ describe('selection outcomes', () => {
       await selectSessionWithDependencies(deps, { next: () => 1 }, 'session-1', {
         directory: '/old/repo',
       })
-    ).toEqual({ state: 'failed' });
+    ).toEqual({ state: 'unavailable' });
     expect(deps.setError).toHaveBeenCalledWith(
       expect.stringContaining('Workspace folder unavailable: /old/repo')
     );

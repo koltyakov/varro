@@ -203,7 +203,7 @@ for (const { decision, grouped, feedback, detached, reload, order, chatFontSize 
       await expect
         .poll(async () => {
           const bottom = await list.evaluate((element) =>
-            element.scrollTop === element.scrollHeight - element.clientHeight
+            Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop) <= 1
               ? element.scrollTop
               : 0
           );

@@ -622,8 +622,12 @@ export function createPerSessionMessageSyncGenerations() {
   return { isCurrent, run, invalidate, clear };
 }
 
-function isNotFoundError<T>(err: T) {
-  return err instanceof Error && /^404\b/.test(err.message);
+function isEmptyHistoryError<T>(err: T) {
+  return (
+    err instanceof Error &&
+    /^404\b/.test(err.message) &&
+    !isMissingWorkspaceDirectoryMessage(err.message)
+  );
 }
 
 function mergeSessionMessages(
@@ -1085,7 +1089,7 @@ async function loadSessionWithMessages(
     isCurrent,
     directory,
   }).catch((err) => {
-    if (isNotFoundError(err)) return [];
+    if (isEmptyHistoryError(err)) return [];
     throw err;
   });
   const [session, messages] = await Promise.all([
@@ -1102,7 +1106,7 @@ async function loadSessionMessagesAllowingEmpty(
   try {
     return await fetchSessionMessages(sessionId, { isCurrent });
   } catch (err) {
-    if (isNotFoundError(err)) return [];
+    if (isEmptyHistoryError(err)) return [];
     throw err;
   }
 }
@@ -1325,7 +1329,12 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
   // through fresh pending snapshots and reveals it after the final retry.
   const fullAccessReplyRetries = new Map<
     string,
-    { attempts: number; exhausted?: boolean; timer?: ReturnType<typeof setTimeout> }
+    {
+      permission: Permission;
+      attempts: number;
+      exhausted?: boolean;
+      timer?: ReturnType<typeof setTimeout>;
+    }
   >();
   /** Requests whose reply event arrived; a late failed automatic reply must not retry them. */
   const resolvedFullAccessReplies = new Set<string>();
@@ -1982,40 +1991,46 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       .filter((entry) => entry.workspacePath === workspacePath)
       .map((entry) => entry.permission);
     try {
-      const pendingPermissions = await client.permission.list();
+      const snapshot = await client.permission.list();
       if (syncGeneration < latestPermissionSyncGeneration) {
         snapshotReady();
         return;
       }
       latestPermissionSyncGeneration = syncGeneration;
+      const pendingPermissions = Array.isArray(snapshot) ? snapshot : snapshot.items;
+      const unavailable = Array.isArray(snapshot)
+        ? undefined
+        : new Set(snapshot.unavailableSessionIDs);
       const normalizedPendingPermissions = pendingPermissions
         .map((item) => normalizePermissionEvent(item))
         .filter((permission): permission is Permission => permission !== null);
       const pendingPermissionIds = new Set(
         normalizedPendingPermissions.map((permission) => permission.id)
       );
-      for (const [id] of pendingPermissionSnapshot) {
-        if (!pendingPermissionIds.has(id) && !reconciliation.changedPermissionIds.has(id))
-          pendingPermissionSnapshot.delete(id);
+      const resolvedByOmission = (permission: Permission) =>
+        !pendingPermissionIds.has(permission.id) &&
+        !reconciliation.changedPermissionIds.has(permission.id) &&
+        !unavailable?.has(permission.sessionID);
+      for (const [id, permission] of pendingPermissionSnapshot) {
+        if (resolvedByOmission(permission)) pendingPermissionSnapshot.delete(id);
       }
-      for (const id of fullAccessReplyRetries.keys()) {
-        if (!pendingPermissionIds.has(id) && !reconciliation.changedPermissionIds.has(id))
+      const skippedRetries: Permission[] = [];
+      for (const [id, retry] of fullAccessReplyRetries) {
+        if (pendingPermissionIds.has(id) || reconciliation.changedPermissionIds.has(id)) continue;
+        if (!unavailable?.has(retry.permission.sessionID)) {
           clearFullAccessReplyRetry(id);
+        } else if (!retry.timer && !retry.exhausted) {
+          skippedRetries.push(retry.permission);
+        }
       }
       for (const permission of normalizedPendingPermissions) {
         if (!reconciliation.changedPermissionIds.has(permission.id))
           pendingPermissionSnapshot.set(permission.id, permission);
       }
-      for (const [permissionId] of permissionJudgeAttempts) {
-        if (
-          !pendingPermissionIds.has(permissionId) &&
-          !reconciliation.changedPermissionIds.has(permissionId)
-        ) {
-          const attempt = permissionJudgeAttempts.get(permissionId);
-          if (attempt) {
-            finishPermissionJudgeAttempt(attempt);
-            clearReviewingAutoApproveActivity(attempt.permission);
-          }
+      for (const [permissionId, attempt] of permissionJudgeAttempts) {
+        if (resolvedByOmission(attempt.permission)) {
+          finishPermissionJudgeAttempt(attempt);
+          clearReviewingAutoApproveActivity(attempt.permission);
           permissionJudgeAttempts.delete(permissionId);
         }
       }
@@ -2023,6 +2038,33 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       const isCurrent = () => snapshotGeneration === permissionSnapshotGeneration;
       const visiblePermissions: Permission[] = [];
       const pendingPermissionHandlers: Promise<void>[] = [];
+
+      if (unavailable) {
+        // Only freshly listed permissions may start automatic work. Preserve each unanswered
+        // member, including restored prompts hidden while waiting for the initial snapshot.
+        const retain = (permission: Permission, reveal: boolean) => {
+          if (!unavailable.has(permission.sessionID)) return;
+          for (const member of permissionsStore.getPermissionGroupMembers(permission)) {
+            if (
+              pendingPermissionIds.has(member.id) ||
+              reconciliation.changedPermissionIds.has(member.id) ||
+              (reveal && resolvedFullAccessReplies.has(member.id))
+            )
+              continue;
+            pendingPermissionIds.add(member.id);
+            visiblePermissions.push({
+              ...permission,
+              ...member,
+              groupMembers: undefined,
+              duplicateIDs: undefined,
+            });
+            if (reveal)
+              postMessage({ type: 'permission/reveal', payload: { permissionId: member.id } });
+          }
+        };
+        for (const permission of appStore.state.permissions) retain(permission, false);
+        for (const permission of restoredPermissions) retain(permission, true);
+      }
 
       const respondFull = (permission: Permission) =>
         sessionApprovalOperations
@@ -2108,6 +2150,11 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
 
       if (isCurrent()) {
         permissionsStore.reconcilePermissions(visiblePermissions, reconciliation);
+        // A skipped retry read counts toward the same bounded fallback as a failed read.
+        // Reveal exhausted retries after reconciliation so the snapshot cannot erase them.
+        for (const permission of skippedRetries) {
+          recoverFullAccessReply(permission, new Error('Permission directory unavailable'));
+        }
         for (const permission of restoredPermissions) {
           hiddenRestoredPermissions.delete(permission.id);
         }
@@ -2459,7 +2506,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     // reconciles it from a fresh pending snapshot when it receives its lease. A late
     // failure for an already answered request must not start a new retry.
     if (!permissionAutomationOwner || resolvedFullAccessReplies.has(permission.id)) return;
-    const retry = fullAccessReplyRetries.get(permission.id) ?? { attempts: 0 };
+    const retry = fullAccessReplyRetries.get(permission.id) ?? { permission, attempts: 0 };
     fullAccessReplyRetries.set(permission.id, retry);
     // Concurrent failures of the same request share the already scheduled retry.
     if (retry.timer) return;
@@ -3494,6 +3541,16 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     const result = await selection;
     if (result.state === 'failed' && options?.throwOnLoadFailure === true)
       throw new Error('Failed to load restored conversation history');
+    // History loading selects the session before reading it. Don't leave the picker
+    // pointing at an unloaded chat if the directory vanished after activation.
+    if (
+      result.state === 'unavailable' &&
+      options?.throwOnLoadFailure === true &&
+      activation === sessionActivationGeneration &&
+      appStore.state.activeSessionId === id
+    ) {
+      sessionStore.setActiveSessionId(null);
+    }
     const selected =
       result.state === 'loaded' &&
       activation === sessionActivationGeneration &&

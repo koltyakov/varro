@@ -198,6 +198,11 @@ fresh catalog, and prefer its current directory over the saved directory. Editor
 tabs retain their private, unscoped serializer state. VS Code owns sidebar visibility
 and maximization restoration; do not toggle or reset the workbench layout at startup.
 
+If a restored worktree returns `404 Location not found` during activation, session lookup,
+or transcript loading, keep its catalog entry, show the folder recovery message, and open
+the session picker. The missing directory is not an empty transcript. Other history load
+failures still block initialization and offer retry.
+
 Essential snapshot readiness is separate from permission automation completion.
 V2 interrupted execution is owned by OpenCode's native recovery, not a Varro
 resubmission. An empty process-local active snapshot is not proof that no durable

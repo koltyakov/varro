@@ -355,6 +355,102 @@ describe('useOpenCode permission and config flows', () => {
     }
   });
 
+  it('keeps an unanswered question through a skipped worktree and its return', async () => {
+    const handlers = captureServerEventHandlers();
+    configureReconciliationMocks();
+    const pending = { id: 'pending', sessionID: 'session-1', questions: [] };
+    const local = { id: 'local', sessionID: 'local', questions: [] };
+    clientMocks.sessionList.mockResolvedValue([session('session-1'), session('local')]);
+    clientMocks.questionList.mockResolvedValue({
+      items: [local],
+      unavailableSessionIDs: ['session-1'],
+    });
+    const { stateModule, dispose } = await loadAndMountUseOpenCode();
+    try {
+      stateModule.upsertQuestion(pending);
+      flushSolid();
+      handlers.get('server.connected')?.({});
+      await waitFor(() => expect(stateModule.state.questions).toContainEqual(local));
+      expect(stateModule.state.questions).toContainEqual(pending);
+      expect(stateModule.state.questionResponsePendingSessionIds).not.toContain('session-1');
+      clientMocks.questionList.mockResolvedValue([pending]);
+      handlers.get('server.connected')?.({});
+      await waitFor(() => expect(stateModule.state.questions).toEqual([pending]));
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
+
+  it('preserves grouped prompts only for skipped sessions until a complete snapshot arrives', async () => {
+    const handlers = captureServerEventHandlers();
+    const bridge = captureBridgeHandler();
+    configureReconciliationMocks();
+    clientMocks.permissionList.mockResolvedValue({
+      items: [{ ...permissionListItem('new'), sessionID: 'local' }],
+      unavailableSessionIDs: ['session-1'],
+    });
+    const { stateModule, hookModule } = await loadModules();
+    for (const id of ['first', 'second']) stateModule.addPermission(permission(id));
+    stateModule.addPermission({ ...permission('resolved'), sessionID: 'local' });
+    flushSolid();
+    const dispose = mountUseOpenCode(hookModule);
+    flushSolid();
+    try {
+      handlers.get('server.connected')?.({});
+      await waitFor(() => {
+        expect(stateModule.state.permissions.map((item) => item.id).toSorted()).toEqual([
+          'first',
+          'new',
+        ]);
+      });
+      expect(
+        stateModule.state.permissions.find((item) => item.id === 'first')?.duplicateIDs
+      ).toEqual(['first', 'second']);
+      clientMocks.permissionList.mockResolvedValue([]);
+      bridge.send({ type: 'permission-automation/update', payload: { owner: true, lease: 2 } });
+      await waitFor(() => expect(stateModule.state.permissions).toEqual([]));
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
+
+  it('reveals skipped restored permissions without auto-replying or reviving a concurrent reply', async () => {
+    const handlers = captureServerEventHandlers();
+    configureReconciliationMocks();
+    const snapshot = deferred<{ items: never[]; unavailableSessionIDs: string[] }>();
+    clientMocks.permissionList.mockReturnValue(snapshot.promise);
+    const { stateModule, hookModule } = await loadModules();
+    stateModule.setPermissionModeForSession('session-1', 'full');
+    for (const id of ['answered', 'pending']) stateModule.addPermission(permission(id));
+    flushSolid();
+    const dispose = mountUseOpenCode(hookModule);
+    flushSolid();
+    try {
+      expect(stateModule.state.permissions).toEqual([]);
+      handlers.get('server.connected')?.({});
+      await waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalled());
+      handlers.get('permission.replied')?.({
+        properties: { requestID: 'answered', sessionID: 'session-1', reply: 'once' },
+      });
+      flushSolid();
+      snapshot.resolve({ items: [], unavailableSessionIDs: ['session-1'] });
+      await waitFor(() =>
+        expect(stateModule.state.permissions.map((item) => item.id)).toEqual(['pending'])
+      );
+      expect(stateModule.state.permissions[0]?.duplicateIDs).toEqual(['pending']);
+      expect(clientMocks.sessionRespondPermission).not.toHaveBeenCalled();
+      expect(bridgeMocks.postMessage).toHaveBeenCalledWith({
+        type: 'permission/reveal',
+        payload: { permissionId: 'pending' },
+      });
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
+
   it('clears restored prompts after a successful empty permission list', async () => {
     const serverEventHandlers = captureServerEventHandlers();
     configureReconciliationMocks();
@@ -615,6 +711,7 @@ describe('useOpenCode permission and config flows', () => {
   it.each([
     ['reveals it after bounded retries', 'pending'],
     ['counts failed retry reads toward the reveal', 'read-fails'],
+    ['counts skipped worktree reads toward the reveal', 'missing-directory'],
     ['drops the retry once the request resolves', 'resolved'],
   ] as const)('retries a failed full-access reply and %s', async (_label, variant) => {
     const staysPending = variant !== 'resolved';
@@ -643,6 +740,12 @@ describe('useOpenCode permission and config flows', () => {
       expect(clientMocks.sessionRespondPermission).toHaveBeenCalled();
       expect(stateModule.state.permissions).toEqual([]);
       if (variant === 'resolved') clientMocks.permissionList.mockResolvedValue([]);
+      if (variant === 'missing-directory') {
+        clientMocks.permissionList.mockResolvedValue({
+          items: [],
+          unavailableSessionIDs: ['session-1'],
+        });
+      }
       if (variant === 'read-fails') {
         clientMocks.permissionList.mockRejectedValue(new Error('Pending list unavailable'));
       }

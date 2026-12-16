@@ -160,6 +160,10 @@ export interface WorkspaceFilePick {
 }
 
 export type PermissionMode = 'default' | 'auto' | 'full';
+
+/** An omitted request is not resolved when its session's directory could not be queried. */
+export type PendingAttentionSnapshot<T> = T[] | { items: T[]; unavailableSessionIDs: string[] };
+
 export type SessionWorkspaceScope = 'workspace' | 'folder';
 export interface SessionWorkspaceTarget {
   scope: SessionWorkspaceScope;

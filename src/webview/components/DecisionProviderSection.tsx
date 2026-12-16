@@ -69,8 +69,7 @@ export function DecisionProviderSection(props: {
       <Show when={expanded()}>
         <div class="decision-provider-body">
           <p class="decision-provider-description">
-            Jev returns typed decisions with calibrated probabilities instead of text. Varro only
-            acts on confident answers; everything else falls back to the model judge or to you.
+            Jev can approve or deny permission requests. When Jev is unsure, Varro asks you.
           </p>
           <label class="decision-provider-option">
             <input
@@ -89,8 +88,7 @@ export function DecisionProviderSection(props: {
             <span class="decision-provider-option-text">
               <span class="decision-provider-option-name">Auto-approve decisions</span>
               <span class="decision-provider-option-hint">
-                Judge permission requests in Auto mode before the model judge runs, instead of an
-                OpenCode decision model
+                Use Jev instead of the OpenCode decision model in Auto mode.
               </span>
             </span>
           </label>

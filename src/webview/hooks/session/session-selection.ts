@@ -202,7 +202,7 @@ export async function selectSessionWithDependencies(
     if (error instanceof Error && isMissingWorkspaceDirectoryMessage(error.message)) {
       const directory = options?.directory ?? deps.getSession(id)?.directory ?? 'unknown location';
       deps.setError(workspaceDirectoryRecoveryMessage(directory));
-      return { state: 'failed' };
+      return { state: 'unavailable' };
     }
     if (error instanceof Error && /^404\b.*session not found/i.test(error.message)) {
       const legacySession = deps.getSession(id);

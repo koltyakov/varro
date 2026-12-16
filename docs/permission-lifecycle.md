@@ -714,6 +714,13 @@ resolution, so a snapshot that drops a session whose live events are routed make
 flash and disappear while the tool call hangs. Host reconciliation removes an omitted request for
 a catalog session only when that snapshot queried the session's current directory.
 
+If a historical directory returns `404 Location not found`, the host sends the successfully
+listed requests with `unavailableSessionIDs` for the skipped sessions owned by this view.
+Keep their existing questions, drafts, and permission groups until an acknowledgement or a
+complete snapshot resolves them. Only freshly listed requests can start automatic work.
+An unavailable directory during a full-access retry counts as a failed read. Missing open
+roots and other failures still reject the snapshot.
+
 Initial webview state and boot replay use the same catalog-aware visibility. Boot replay may
 synthesize a reply only for requests that this view's HTML actually embedded; a pending request
 that was filtered out of the HTML is not resolved, and a synthetic `question.replied` would
