@@ -22,6 +22,10 @@ import { getFollowupActionTitle } from '../../../shared/followups';
 import { getResolvedAgentPermissionRules } from '../../../shared/permission-rules';
 import { isSessionTitleFallbackCandidate } from '../../../shared/session-title';
 import { isSameWorkspacePath } from '../../../shared/workspace-path';
+import {
+  isMissingWorkspaceDirectoryMessage,
+  workspaceDirectoryRecoveryMessage,
+} from '../../../shared/workspace-directory-error';
 import { onMessage, postMessage } from '../../lib/bridge';
 import * as clientModule from '../../lib/client';
 import type { SelectedModel, SessionSelectionOptions } from '../../lib/app-state-types';
@@ -3438,13 +3442,23 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         }
         upsertSession(activatedSession);
       } catch (err) {
+        const missingDirectory =
+          err instanceof Error && isMissingWorkspaceDirectoryMessage(err.message)
+            ? targetDirectory
+            : undefined;
         if (
           activation === sessionActivationGeneration &&
           getNewChatDraftGeneration() === draftGeneration &&
           !activationController.signal.aborted &&
-          options?.reportActivationError !== false
+          (options?.reportActivationError !== false || missingDirectory !== undefined)
         ) {
-          uiStore.setError(err instanceof Error ? err.message : String(err));
+          uiStore.setError(
+            missingDirectory !== undefined
+              ? workspaceDirectoryRecoveryMessage(missingDirectory)
+              : err instanceof Error
+                ? err.message
+                : String(err)
+          );
         }
         if (sessionActivationController === activationController) {
           sessionActivationController = null;
@@ -3456,7 +3470,8 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
           activation === sessionActivationGeneration &&
           getNewChatDraftGeneration() === draftGeneration &&
           !activationController.signal.aborted &&
-          options?.throwOnLoadFailure === true
+          options?.throwOnLoadFailure === true &&
+          missingDirectory === undefined
         )
           throw err;
         return false;
