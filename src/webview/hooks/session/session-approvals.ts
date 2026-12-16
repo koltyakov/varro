@@ -1,4 +1,5 @@
 import type { QuestionAnswer, PermissionMode } from '../../../shared/protocol';
+import { registerPermissionRemovalIntent } from '../../lib/message-list-layout';
 import type { Permission, QuestionRequest, Session } from '../../types';
 
 type PermissionResponse = 'once' | 'always' | 'reject';
@@ -9,6 +10,7 @@ type PermissionResponseOptions = {
   /** Rejection feedback for the agent; only manual rejections carry it. */
   message?: string;
   groupMembers?: PermissionResponseTarget[];
+  onResolved?(permissionId: string): void;
   automatic?: boolean;
   permissionAutomationLease?: number;
 };
@@ -60,18 +62,35 @@ export async function respondPermissionWithDependencies(
         ? options.groupMembers
         : [{ id: permissionId, sessionID: sessionId }];
     const message = response === 'reject' ? options?.message?.trim() : undefined;
-    await Promise.all(
-      targets.map(async (target) => {
+    // Keep the prompt busy through the last reply, but retire each confirmed ID immediately.
+    const results = await Promise.allSettled(
+      targets.map(async ({ id, sessionID }) => {
+        const ids =
+          response === 'always' && options?.groupMembers?.length
+            ? options.groupMembers.map((member) => member.id)
+            : [id];
+        const release = options?.automatic
+          ? undefined
+          : registerPermissionRemovalIntent(ids, response);
+        const removal = { removeGroup: response === 'always' };
         try {
           await (message
-            ? deps.respondPermission(target.sessionID, target.id, response, { message })
-            : deps.respondPermission(target.sessionID, target.id, response));
+            ? deps.respondPermission(sessionID, id, response, { message })
+            : deps.respondPermission(sessionID, id, response));
+          deps.removePermission(id, removal);
         } catch (err) {
           if (!isMissingPermissionRequestError(err)) throw err;
+          // A 404 resolves the pending ID but does not confirm the user's decision.
+          release?.();
+          deps.removePermission(id, removal);
+        } finally {
+          release?.();
         }
+        options?.onResolved?.(id);
       })
     );
-    deps.removePermission(permissionId, { removeGroup: response !== 'once' });
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
   } catch (err) {
     // A rejected automation lease leaves recovery to the current owner. Keep the
     // request pending and rethrow for fallback handling without a chat-wide popup.

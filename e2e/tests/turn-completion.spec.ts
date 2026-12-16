@@ -11,12 +11,22 @@ type CompletionHarness = Window & {
   };
 };
 
-for (const { decision, grouped, feedback, detached } of [
+// Reproduce the interleaved leader and peer replies from the ten-read replay.
+const tenReadOrder = [9, 2, 5, 0, 3, 7, 8, 4, 1, 6];
+for (const { decision, grouped, feedback, detached, reload, order, chatFontSize } of [
   { decision: 'Reject' },
   { decision: 'remote rejection' },
   { decision: 'Allow once' },
   { decision: 'Reject', grouped: true },
   { decision: 'remote rejection', grouped: true },
+  { decision: 'ten staggered rejections', grouped: true, order: tenReadOrder },
+  {
+    decision: 'ten staggered rejections at 17px',
+    grouped: true,
+    order: tenReadOrder,
+    chatFontSize: 17,
+  },
+  { decision: 'reload between rejection and tool results', grouped: true, reload: true },
   { decision: 'Reject with instructions', grouped: true, feedback: { width: 410, pairs: 5 } },
   { decision: 'Reject & send', grouped: true, feedback: { width: 320, pairs: 32 } },
   {
@@ -30,7 +40,7 @@ for (const { decision, grouped, feedback, detached } of [
     ? 'grouped reads stay inline without moving the transcript'
     : 'a pending read stays inline until rejection settles or approval resumes it';
   test(`${scenario}: ${decision}`, async ({ page }) => {
-    const pairs = feedback?.pairs ?? (grouped ? 3 : 2);
+    const pairs = order ? 24 : reload ? 25 : (feedback?.pairs ?? (grouped ? 3 : 2));
     const { session, initialMessages: history } = createBurstCapture('tool-handoffs', pairs);
     const initialMessages = grouped ? history : history.slice(0, 4);
     const read = initialMessages.at(-1)!;
@@ -42,7 +52,7 @@ for (const { decision, grouped, feedback, detached } of [
     const input = { path: 'record.ts', limit: 3 };
     const start = read.info.time.created;
     const parts = Array.from(
-      { length: grouped ? 2 : 1 },
+      { length: order?.length ?? (reload ? 4 : grouped ? 2 : 1) },
       (_, i) =>
         ({
           id: `read-${i}`,
@@ -55,36 +65,81 @@ for (const { decision, grouped, feedback, detached } of [
         }) as const
     );
     read.parts = parts;
-    const viewport = grouped ? { width: 522, height: 640 } : { width: 486, height: 799 };
+    const viewport =
+      reload || order
+        ? { width: reload ? 358 : 407, height: 799 }
+        : grouped
+          ? { width: 522, height: 640 }
+          : { width: 486, height: 799 };
     await page.setViewportSize(feedback ? { width: feedback.width, height: 736 } : viewport);
-    await installPlaybackCapture(page, { session, initialMessages, status: { type: 'busy' } });
+    const replyOrder = order ? order.map((index) => parts[index]!) : parts;
+    const pending = reload ? parts.slice(1, 3) : replyOrder;
+    const ask = (part: (typeof parts)[number]) => ({
+      id: `permission-${part.id}`,
+      sessionID,
+      permission: 'read',
+      metadata: {},
+      title: 'Read file',
+      patterns: [input.path],
+      tool: { messageID, callID: part.callID },
+      time: { created: start },
+    });
+    const reply = (part: (typeof parts)[number]) =>
+      postWebviewMessage(page, {
+        type: 'server/event',
+        payload: {
+          type: 'permission.replied',
+          properties: { sessionID, requestID: `permission-${part.id}`, reply: 'reject' },
+        },
+      });
+    const playback = { session, initialMessages, status: { type: 'busy' } };
+    const initialCapture = await installPlaybackCapture(page, playback);
     await page.goto('/e2e/harness/index.html?scenario=session-playback');
     const row = page.locator(`[data-msg-id="${messageID}"]`);
     await expect(row).toBeAttached();
+    if (chatFontSize) {
+      await postWebviewMessage(page, {
+        type: 'config/update',
+        payload: {
+          desktopSessionPaneSide: 'left',
+          defaultPermissionMode: 'default',
+          chatFontSize,
+          chatEditorFontSize: 12,
+          chatFontFamily: 'default',
+        },
+      });
+      await expect(page.locator('.interactive-session')).toHaveCSS(
+        'font-size',
+        `${chatFontSize}px`
+      );
+    }
     for (const part of parts) {
       await postWebviewMessage(page, {
         type: 'server/event',
-        payload: {
-          type: 'permission.asked',
-          properties: {
-            id: `permission-${part.id}`,
-            sessionID,
-            permission: 'read',
-            metadata: {},
-            title: 'Read file',
-            patterns: [input.path],
-            tool: { messageID, callID: part.callID },
-            time: { created: start },
-          },
-        },
+        payload: { type: 'permission.asked', properties: ask(part) },
       });
     }
     const note = row.locator('.permission-prompt-group-note');
     const cards = row.locator('[data-assistant-render-key^="part:read-"]');
     await expect(row.locator('.permission-prompt')).toBeVisible();
     await expect(cards).toContainText(parts.map(() => 'record.ts'));
+    if (reload) {
+      await expect(note).toContainText('4 times');
+      await reply(parts[0]!);
+      await reply(parts[3]!);
+      await expect(note).toContainText('2 times');
+      // On reload only the middle two requests are still pending. All four tools still run.
+      await initialCapture.dispose();
+      await installPlaybackCapture(page, { ...playback, pendingPermissions: pending.map(ask) });
+      await page.reload();
+      await expect(note).toContainText('2 times');
+      await expect(cards).toHaveCount(4);
+      await expect(row.locator('.assistant-active-activity-tray')).toHaveCount(0);
+    }
     if (decision === 'Allow once') {
       await page.getByRole('button', { name: decision }).click();
+      await expect(row.locator('.assistant-active-activity-tray')).toContainText('record.ts');
+      await page.reload();
       await expect(row.locator('.assistant-active-activity-tray')).toContainText('record.ts');
       return;
     }
@@ -94,7 +149,7 @@ for (const { decision, grouped, feedback, detached } of [
       await instructions.fill('Skip both reads and use the prior summary.');
     }
     if (grouped) {
-      await expect(note).toContainText('2 times');
+      await expect(note).toContainText(`${pending.length} times`);
       // The prompt can start expanding while the list is still at its previous bottom.
       // Measure rejection only after follow has caught up to the expanded row.
       const list = page.locator('.interactive-list');
@@ -121,14 +176,22 @@ for (const { decision, grouped, feedback, detached } of [
       });
     }
     // The clamp can last just one frame, before the final prompt removal restores the range.
-    const capture = await row.evaluateHandle((owner) => {
+    const capture = await row.evaluateHandle((owner, reordered) => {
       const originals = [...owner.querySelectorAll('[data-assistant-render-key^="part:read-"]')];
-      const top = originals[0]!.getBoundingClientRect().top;
+      // Individual reads intentionally reorder as peers resolve. The transcript must stay put.
+      const anchor = reordered ? owner : originals[0]!;
+      const top = anchor.getBoundingClientRect().top;
+      const heights = new Set<number>();
       let maxShift = 0;
       let inline = true;
       let frame = 0;
       function sample() {
-        maxShift = Math.max(maxShift, Math.abs(originals[0]!.getBoundingClientRect().top - top));
+        maxShift = Math.max(maxShift, Math.abs(anchor.getBoundingClientRect().top - top));
+        if (reordered) {
+          for (const header of owner.querySelectorAll('.file-read-card-header')) {
+            heights.add(header.getBoundingClientRect().height);
+          }
+        }
         inline &&=
           originals.every((card) => card.isConnected) &&
           !owner.querySelector('.assistant-active-activity-tray');
@@ -137,9 +200,9 @@ for (const { decision, grouped, feedback, detached } of [
       sample();
       return () => {
         cancelAnimationFrame(frame);
-        return { maxShift, inline };
+        return { maxShift, inline, heights: [...heights] };
       };
-    });
+    }, !!order);
     const reject = page.getByRole('button', { name: 'Reject', exact: true });
     if (decision === 'Reject & send') {
       await row.getByRole('button', { name: decision }).click();
@@ -148,24 +211,19 @@ for (const { decision, grouped, feedback, detached } of [
     } else if (decision === 'Reject') {
       await reject.click();
     } else {
-      for (const part of parts) {
-        await postWebviewMessage(page, {
-          type: 'server/event',
-          payload: {
-            type: 'permission.replied',
-            properties: { sessionID, requestID: `permission-${part.id}`, reply: 'reject' },
-          },
-        });
-        if (grouped && part === parts[0]) {
+      for (const part of pending) {
+        await reply(part);
+        const lastPeer = grouped && part === pending.at(-2);
+        if (lastPeer) {
           await expect(note).toHaveCount(0);
           await expect(reject).toBeEnabled();
-          await waitForAnimationFrames(page, 6);
         }
+        if (order || lastPeer) await waitForAnimationFrames(page, 6);
       }
     }
     await expect(row.locator('.permission-prompt')).toHaveCount(0);
     await waitForAnimationFrames(page, 4);
-    for (const part of parts.toReversed()) {
+    for (const part of replyOrder.toReversed()) {
       await postWebviewMessage(page, {
         type: 'server/event',
         payload: {
@@ -189,6 +247,7 @@ for (const { decision, grouped, feedback, detached } of [
     await expect(row.locator('.assistant-active-activity-tray')).toHaveCount(0);
     const result = await capture.evaluate((finish) => finish());
     expect(result.inline).toBe(true);
+    if (order) expect(result.heights).toHaveLength(1);
     expect(result.maxShift).toBeLessThanOrEqual(1);
   });
 }

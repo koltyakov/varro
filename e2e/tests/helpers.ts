@@ -202,7 +202,7 @@ export async function postWebviewMessage(page: Page, message: unknown) {
 /** Seeds the fixture that the isolated `session-playback` scenario reads before mounting. */
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Fixtures are synthetic and validated by the harness when it mounts.
 export async function installPlaybackCapture(page: Page, capture: unknown) {
-  await page.addInitScript((fixture) => {
+  return page.addInitScript((fixture) => {
     // SAFETY: The isolated playback harness reads this fixture before mounting.
     (window as typeof window & { varroPlaybackCapture: unknown }).varroPlaybackCapture = fixture;
   }, capture);

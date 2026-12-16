@@ -229,6 +229,7 @@ type HarnessWindow = Window & {
   varroPlaybackCapture?: {
     session: Session;
     initialMessages: MessageEntry[];
+    pendingPermissions?: ScenarioState['pendingPermissions'];
     followups?: ScenarioState['followups'];
     goal?: SessionGoal | null;
     status?: SessionStatus;
@@ -1054,6 +1055,7 @@ function createScenarioState(name: ScenarioName): ScenarioState {
     state.workspacePath = capture.session.directory;
     state.sessions = [structuredClone(capture.session)];
     state.messagesBySessionId[capture.session.id] = structuredClone(capture.initialMessages);
+    state.pendingPermissions = structuredClone(capture.pendingPermissions ?? []);
     state.sessionStatuses[capture.session.id] = capture.status ?? { type: 'idle' };
     for (const child of capture.childSessions ?? []) {
       state.sessions.push(structuredClone(child.session));

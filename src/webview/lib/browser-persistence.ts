@@ -140,6 +140,7 @@ const EDITOR_INSTANCE_KEYS = new Set([
 ]);
 
 const WEBVIEW_INSTANCE_KEYS = new Set([
+  'varro.rejectedToolCalls.v1',
   'varro.inputDraft',
   'varro.nativeFormDrafts.v1',
   'varro.inputDraftFiles',

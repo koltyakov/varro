@@ -98,7 +98,10 @@ describe('session-approvals helpers', () => {
       ['session-1', 'perm-1', 'reject', { message: 'Run the focused test instead.' }],
       ['session-1', 'perm-2', 'reject', { message: 'Run the focused test instead.' }],
     ]);
-    expect(removePermission).toHaveBeenCalledWith('perm-1', { removeGroup: true });
+    expect(removePermission.mock.calls).toEqual([
+      ['perm-1', { removeGroup: false }],
+      ['perm-2', { removeGroup: false }],
+    ]);
   });
 
   it('never forwards rejection instructions with an approval', async () => {
@@ -134,15 +137,21 @@ describe('session-approvals helpers', () => {
     expect(removePermission).toHaveBeenCalledWith('perm-1', { removeGroup: false });
   });
 
-  it('rejects every grouped permission before clearing the group', async () => {
+  it('removes only acknowledged members even if another rejection fails first', async () => {
     const removePermission = vi.fn();
-    const respondPermission = vi.fn(async () => {});
+    const slow = deferred<void>();
+    const respondPermission = vi
+      .fn()
+      .mockReturnValueOnce(slow.promise)
+      .mockRejectedValueOnce(new Error('Reply failed'))
+      .mockResolvedValueOnce(undefined);
+    const setError = vi.fn();
 
-    await respondPermissionWithDependencies(
+    const pending = respondPermissionWithDependencies(
       {
         respondPermission,
         removePermission,
-        setError: vi.fn(),
+        setError,
       },
       'session-1',
       'perm-1',
@@ -151,15 +160,21 @@ describe('session-approvals helpers', () => {
         groupMembers: [
           { id: 'perm-1', sessionID: 'session-1' },
           { id: 'perm-2', sessionID: 'session-1' },
+          { id: 'perm-3', sessionID: 'session-1' },
         ],
       }
     );
 
-    expect(respondPermission.mock.calls).toEqual([
-      ['session-1', 'perm-1', 'reject'],
-      ['session-1', 'perm-2', 'reject'],
+    await waitFor(() =>
+      expect(removePermission).toHaveBeenCalledExactlyOnceWith('perm-3', { removeGroup: false })
+    );
+    slow.resolve();
+    await pending;
+    expect(removePermission.mock.calls).toEqual([
+      ['perm-3', { removeGroup: false }],
+      ['perm-1', { removeGroup: false }],
     ]);
-    expect(removePermission).toHaveBeenCalledWith('perm-1', { removeGroup: true });
+    expect(setError).toHaveBeenCalledExactlyOnceWith('Reply failed');
   });
 
   it('sets a fallback error and rethrows when permission responses fail', async () => {

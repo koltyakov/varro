@@ -3,6 +3,7 @@ import { storePath } from '@solidjs/signals';
 import { render } from '@solidjs/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Permission } from '../types';
+import { deferred } from '../test-fixtures';
 import { setState } from '../lib/app-state';
 
 // SAFETY: The fixture provides the permission-mode fields read by this statement.
@@ -81,6 +82,43 @@ afterEach(() => {
 });
 
 describe('PermissionPrompt', () => {
+  it('blocks conflicting decisions after the leader of a pending rejection changes', async () => {
+    const response = deferred<void>();
+    mocks.respondPermission.mockReturnValueOnce(response.promise);
+    const members = ['permission-1', 'permission-2', 'permission-3'].map((id) => ({
+      id,
+      sessionID: 'session-1',
+      messageID: `message-${id}`,
+    }));
+    const [current, setCurrent] = createSignal(createPermission({ groupMembers: members }));
+    mountView(() =>
+      PermissionPrompt({
+        get permission() {
+          return current();
+        },
+      })
+    );
+    const button = (label: string) =>
+      container!.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+    button('Reject').click();
+    setCurrent(createPermission({ id: 'permission-2', groupMembers: members.slice(1) }));
+    flushSolid();
+    try {
+      for (const label of ['Reject', 'Allow once', 'Allow always']) {
+        expect(button(label).disabled).toBe(true);
+        button(label).click();
+      }
+      expect(mocks.respondPermission).toHaveBeenCalledTimes(1);
+      setCurrent(createPermission({ id: 'late' }));
+      flushSolid();
+      expect(button('Reject').disabled).toBe(false);
+    } finally {
+      response.resolve();
+      await response.promise;
+      flushSolid();
+    }
+  });
+
   it('offers only one-time decisions when v2 provides no save scope', () => {
     applyState(storePath('serverStatus', { state: 'running', apiVersion: 2 }));
     mountView(() => PermissionPrompt({ permission: createPermission({ always: [] }) }));

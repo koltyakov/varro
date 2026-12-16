@@ -39,6 +39,7 @@ export const STORAGE_KEYS = {
   queuedMessageEdit: 'varro.queuedMessageEdit',
   inputDraft: 'varro.inputDraft',
   nativeFormDrafts: 'varro.nativeFormDrafts.v1',
+  rejectedToolCalls: 'varro.rejectedToolCalls.v1',
   inputDraftFiles: 'varro.inputDraftFiles',
   inputDraftProblems: 'varro.inputDraftProblems',
   lastActiveSessionId: 'varro.lastActiveSessionId',

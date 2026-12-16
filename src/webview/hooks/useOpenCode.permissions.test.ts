@@ -81,6 +81,56 @@ async function loadWithSession1InAutoMode() {
 }
 
 describe('useOpenCode permission and config flows', () => {
+  it('keeps a matching ask that arrived after the rejection was submitted', async () => {
+    const { stateModule, hookModule } = await loadModules();
+    for (const id of ['first', 'second']) stateModule.addPermission(permission(id));
+    flushSolid();
+    const replies = deferred<void>();
+    clientMocks.sessionRespondPermission.mockReturnValue(replies.promise);
+    const pending = hookModule.respondPermission('session-1', 'first', 'reject');
+    stateModule.addPermission(permission('late'));
+    flushSolid();
+    replies.resolve();
+    await pending;
+    flushSolid();
+    expect(clientMocks.sessionRespondPermission.mock.calls).toEqual([
+      ['session-1', 'first', 'reject'],
+      ['session-1', 'second', 'reject'],
+    ]);
+    expect(stateModule.state.permissions.map((p) => p.id)).toEqual(['late']);
+  });
+
+  it('keeps rejection intent for an ID-only reply that follows a sibling failure', async () => {
+    const { stateModule, hookModule } = await loadModules();
+    const layout = await import('../lib/message-list-layout');
+    const onRemoval = vi.fn();
+    const dispose = layout.registerPermissionRemovalHandler(onRemoval);
+    const slow = deferred<void>();
+    try {
+      for (const id of ['slow', 'failed', 'fast']) stateModule.addPermission(permission(id));
+      flushSolid();
+      clientMocks.sessionRespondPermission
+        .mockReturnValueOnce(slow.promise)
+        .mockRejectedValueOnce(new Error('Retry me'))
+        .mockResolvedValueOnce(undefined);
+      const pending = hookModule.respondPermission('session-1', 'slow', 'reject');
+      await waitFor(() => expect(onRemoval).toHaveBeenCalledWith('fast', false, true));
+      flushSolid();
+      stateModule.removePermission('slow');
+      flushSolid();
+      expect(onRemoval).toHaveBeenCalledWith('slow', false, true);
+      slow.resolve();
+      await pending;
+      flushSolid();
+      expect(stateModule.state.permissions.map((p) => p.id)).toEqual(['failed']);
+      stateModule.removePermission('failed');
+      expect(onRemoval).toHaveBeenLastCalledWith('failed', false, false);
+    } finally {
+      slow.resolve();
+      dispose();
+    }
+  });
+
   it.each(['default', 'auto', 'full'] as const)(
     'leaves required asks actionable on both events and snapshots in %s mode',
     async (mode) => {

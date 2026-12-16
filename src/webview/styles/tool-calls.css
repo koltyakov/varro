@@ -1215,6 +1215,7 @@ kbd {
 }
 
 .chat-tool-invocation-part {
+  --tool-wait-icon-size: 16px;
   /* Left edge of the header title: header padding + icon width + gap. The
      detail body indents to the same line so it reads as owned by the header
      rather than as a separate block. Kept as a variable so the two stay in
@@ -1380,8 +1381,8 @@ kbd {
 }
 
 .chat-tool-invocation-part .tool-call-wait-icon {
-  width: 16px;
-  height: 16px;
+  width: var(--tool-wait-icon-size);
+  height: var(--tool-wait-icon-size);
   animation: none;
 }
 
@@ -2445,6 +2446,11 @@ kbd {
   min-width: 0;
   padding: var(--space-4) var(--space-5);
   font-size: 12.5px;
+}
+
+/* Keep the waiting icon's space through acknowledgement and the terminal read result. */
+.assistant-message-flow-item > .file-read-card > .file-read-card-header {
+  min-height: calc(var(--tool-wait-icon-size) + 2 * var(--space-4));
 }
 
 .file-read-card-header .tool-call-icon {

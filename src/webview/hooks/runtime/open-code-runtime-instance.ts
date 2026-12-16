@@ -43,7 +43,6 @@ import {
 import { uiStore } from '../../lib/stores/ui-store';
 import { toApprovedPermissionReference, toPlainJudgeModel } from '../../lib/judge-request';
 import { resetMessageEditState } from '../../lib/message-edit-state';
-import { registerPermissionRemovalIntent } from '../../lib/message-list-layout';
 import { collectSteeringMessages } from '../../lib/message-steering';
 import { isWorkspaceDirectoryText } from '../../lib/part-utils';
 import { parseSkillAttachment } from '../../lib/skill-reference';
@@ -3821,10 +3820,6 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       ? toApprovedPermissionReference(permission, response, options?.message)
       : null;
     const decisionTurnMessageId = getPermissionDecisionTurnMessageId(sessionId);
-    const releaseRemovalIntent = registerPermissionRemovalIntent(
-      groupMembers.length > 0 ? groupMembers.map((member) => member.id) : [permissionId],
-      response
-    );
     try {
       for (const member of groupMembers) {
         const attempt = permissionJudgeAttempts.get(member.id);
@@ -3835,10 +3830,10 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       await sessionApprovalOperations.respondPermission(sessionId, permissionId, response, {
         ...options,
         rethrow: true,
-        groupMembers: response === 'reject' && permission ? groupMembers : undefined,
+        groupMembers,
+        onResolved: (id) => pendingPermissionSnapshot.delete(id),
       });
-      pendingPermissionSnapshot.delete(permissionId);
-      if (response !== 'once') {
+      if (response === 'always') {
         for (const member of groupMembers) pendingPermissionSnapshot.delete(member.id);
       }
     } catch (err) {
@@ -3850,8 +3845,6 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       }
       if (options?.rethrow) throw err;
       return;
-    } finally {
-      releaseRemovalIntent();
     }
     if (permission && decisionReference) {
       recordPermissionDecisionReference(

@@ -250,7 +250,8 @@ import {
   sameStreamingProjection,
   sameValues,
 } from './message-list/history-segments';
-import { isNumber, isFunction } from '../lib/runtime-values';
+import { isNumber, isFunction, isRecord, isString } from '../lib/runtime-values';
+import { readStored, STORAGE_KEYS, writeStored } from '../lib/state-storage';
 import { onAfterChatFontConfigChange, onBeforeChatFontConfigChange } from '../lib/chat-font-config';
 import {
   StreamingPresentation,
@@ -258,6 +259,23 @@ import {
 } from './message-list/streaming-presentation';
 import type { PresentationItem } from './message-list/streaming-presentation';
 import type { StreamingLayoutProjection } from './message-list/row-layout';
+
+type RejectedCall = Pick<ToolPart, 'sessionID' | 'messageID' | 'callID'>;
+const MAX_RESTORED_REJECTIONS = 128;
+
+function readRejectedCalls(): RejectedCall[] {
+  const stored = readStored<unknown>(STORAGE_KEYS.rejectedToolCalls);
+  if (!Array.isArray(stored)) return [];
+  const calls: RejectedCall[] = [];
+  for (const item of stored.slice(-MAX_RESTORED_REJECTIONS)) {
+    if (!isRecord(item)) continue;
+    const { sessionID, messageID, callID } = item;
+    if (isString(sessionID) && isString(messageID) && isString(callID)) {
+      calls.push({ sessionID, messageID, callID });
+    }
+  }
+  return calls;
+}
 
 function showTruncatedHistoryBanner() {
   return !editingMessage() && isSessionHistoryTruncated(state.activeSessionId);
@@ -4123,9 +4141,16 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
 
   // Acknowledgement removes the prompt, but the tool can still be projected as running.
   // Keep just that call inline until its terminal update, even if its part object is replaced.
-  const [rejectedCalls, setRejectedCalls] = createSignal<
-    Pick<ToolPart, 'sessionID' | 'messageID' | 'callID'>[]
-  >([]);
+  const [rejectedCalls, setRejectedCalls] = createSignal(readRejectedCalls());
+  // Restore before the first layout pass. A pending snapshot alone cannot distinguish
+  // an approved tool from one waiting for its terminal rejection.
+  createEffect(rejectedCalls, (calls, previous) => {
+    if (!calls.length && !previous?.length) return;
+    writeStored(
+      STORAGE_KEYS.rejectedToolCalls,
+      calls.length ? calls.slice(-MAX_RESTORED_REJECTIONS) : null
+    );
+  });
   function awaitingRejection(part: ToolPart) {
     return (
       isAssistantActivityPartRunning(part) &&
@@ -4140,7 +4165,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   createEffect(
     () => {
       const calls = rejectedCalls();
-      if (!calls.length) return null;
+      if (!calls.length || state.messagesLoading || !state.activeSessionId || !messages().length)
+        return null;
       const pending = calls.filter((call) => {
         const index = messageIndexById().get(call.messageID);
         const entry = index === undefined ? undefined : messages()[index];

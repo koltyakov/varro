@@ -9,6 +9,7 @@ import {
   respondPermission,
 } from '../hooks/useOpenCode';
 import { getPermissionModeForSession } from '../lib/state-permission-modes';
+import { getPermissionGroupMembers } from '../lib/permission-grouping';
 import { state } from '../lib/app-state';
 import { getToolKind } from '../lib/tool-normalization';
 import { cardShieldIcon, messageTextIcon } from '../lib/ui-icons';
@@ -183,16 +184,23 @@ export function PermissionPrompt(props: {
   const isAutoApproveMode = () => getPermissionModeForSession(sessionId()) === 'auto';
   const responding = () => {
     respondingPermissionVersion();
-    return respondingPermissionIds.has(props.permission.id);
+    return getPermissionGroupMembers(props.permission).some((member) =>
+      respondingPermissionIds.has(member.id)
+    );
   };
   const duplicateCount = () =>
     props.permission.groupMembers?.length || props.permission.duplicateIDs?.length || 0;
 
   const handleRespond = async (response: 'once' | 'always' | 'reject', message?: string) => {
     const permissionId = props.permission.id;
-    if (respondingPermissionIds.has(permissionId)) return;
+    if (responding()) return;
     setResponseError(undefined);
-    respondingPermissionIds.add(permissionId);
+    // A reply event can promote any peer to leader before the POSTs finish.
+    const submittedIds =
+      response === 'reject'
+        ? getPermissionGroupMembers(props.permission).map((member) => member.id)
+        : [permissionId];
+    for (const id of submittedIds) respondingPermissionIds.add(id);
     setRespondingPermissionVersion((version) => version + 1);
     try {
       await (message
@@ -201,7 +209,7 @@ export function PermissionPrompt(props: {
     } catch (error) {
       setResponseError(error instanceof Error ? error.message : 'Failed to respond to permission');
     } finally {
-      respondingPermissionIds.delete(permissionId);
+      for (const id of submittedIds) respondingPermissionIds.delete(id);
       setRespondingPermissionVersion((version) => version + 1);
     }
   };
@@ -230,7 +238,7 @@ export function PermissionPrompt(props: {
     patterns?: string[]
   ) => {
     const permissionId = props.permission.id;
-    if (!canSave() || respondingPermissionIds.has(permissionId)) return;
+    if (!canSave() || responding()) return;
     setResponseError(undefined);
     setAlwaysMenuOpen(false);
     respondingPermissionIds.add(permissionId);
