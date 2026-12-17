@@ -1314,9 +1314,9 @@ export function SessionListView(props: {
   const [activeGroupedSection, setActiveGroupedSection] = createSignal<
     SessionListGroupedSection | 'collapsed' | null
   >(null);
-  const [collapsedWorktreeGroups, setCollapsedWorktreeGroups] = createSignal<ReadonlySet<string>>(
-    new Set()
-  );
+  const [expandedWorktreeGroups, setExpandedWorktreeGroups] = createSignal<
+    ReadonlyMap<string, boolean>
+  >(new Map());
   const [worktreeMenu, setWorktreeMenu] = createSignal<{
     x: number;
     y: number;
@@ -1409,9 +1409,11 @@ export function SessionListView(props: {
     return [...folders.values()];
   });
   const worktreeGrouped = createMemo(() => sessionHistoryScope() === 'project');
+  const isWorktreeGroupExpanded = (group: WorktreeSessionGroup) =>
+    expandedWorktreeGroups().get(group.key) ?? group.isMain;
   const arrangeWorktreeRows = (
     sessions: readonly Session[],
-    collapsed: ReadonlySet<string>
+    expandedGroups: ReadonlyMap<string, boolean>
   ): { rows: SessionListRowData[]; visibleSessions: Session[] } => {
     const mainDirectory = sessionHistoryDirectory() ?? state.editorContext.workspacePath ?? null;
     const pinnedIds = new Set(state.pinnedSessionIds);
@@ -1452,7 +1454,7 @@ export function SessionListView(props: {
     const visibleSessions = [...pinnedSessions];
     for (const group of orderedGroups) {
       rows.push({ kind: 'worktree', key: `worktree:${group.key}`, group });
-      if (collapsed.has(group.key)) continue;
+      if (!(expandedGroups.get(group.key) ?? group.isMain)) continue;
       for (const session of group.sessions) {
         rows.push({ kind: 'session', key: session.id, session });
         visibleSessions.push(session);
@@ -1460,16 +1462,15 @@ export function SessionListView(props: {
     }
     return { rows, visibleSessions };
   };
-  const toggleWorktreeGroup = (key: string) =>
-    setCollapsedWorktreeGroups((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+  const toggleWorktreeGroup = (group: WorktreeSessionGroup) =>
+    setExpandedWorktreeGroups((current) => {
+      const next = new Map(current);
+      next.set(group.key, !(current.get(group.key) ?? group.isMain));
       return next;
     });
   const arrangeSection = (sessions: Session[]) =>
     worktreeGrouped()
-      ? arrangeWorktreeRows(sessions, collapsedWorktreeGroups()).visibleSessions
+      ? arrangeWorktreeRows(sessions, expandedWorktreeGroups()).visibleSessions
       : sessions;
   const getSessionFolderLabel = (session: Session): string | null => {
     if (session.isGitWorktree)
@@ -2195,7 +2196,7 @@ export function SessionListView(props: {
   createEffect(
     () => [sessionHistoryDirectory(), worktreeGrouped()],
     () => {
-      setCollapsedWorktreeGroups(new Set<string>());
+      setExpandedWorktreeGroups(new Map());
     }
   );
 
@@ -2273,7 +2274,7 @@ export function SessionListView(props: {
     });
     const rows = createMemo<SessionListRowData[]>(() =>
       grouped
-        ? arrangeWorktreeRows(orderedSessions(), collapsedWorktreeGroups()).rows
+        ? arrangeWorktreeRows(orderedSessions(), expandedWorktreeGroups()).rows
         : orderedSessions().map((session) => ({
             kind: 'session' as const,
             key: session.id,
@@ -2313,12 +2314,12 @@ export function SessionListView(props: {
                 collapsed={() => {
                   const current = rowsByKey().get(rowKey);
                   return current?.kind === 'worktree'
-                    ? collapsedWorktreeGroups().has(current.group.key)
+                    ? !isWorktreeGroupExpanded(current.group)
                     : false;
                 }}
                 onToggle={() => {
                   const current = rowsByKey().get(rowKey);
-                  if (current?.kind === 'worktree') toggleWorktreeGroup(current.group.key);
+                  if (current?.kind === 'worktree') toggleWorktreeGroup(current.group);
                 }}
                 onContextMenu={(event, group) => {
                   event.preventDefault();

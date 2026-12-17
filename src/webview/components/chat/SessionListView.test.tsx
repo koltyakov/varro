@@ -1115,17 +1115,21 @@ describe('SessionListView model details', () => {
       Array.from(container.querySelectorAll('.session-item-title-text')).map(
         (element) => element.textContent
       )
-    ).toEqual(['main-session', 'worktree-feature', 'worktree-other']);
+    ).toEqual(['main-session']);
     expect(container.querySelector('.session-item-folder')).toBeNull();
 
     const featureHeader = Array.from(
       container.querySelectorAll<HTMLButtonElement>('.session-worktree-group-toggle')
     ).find((button) => button.textContent?.includes('feature'))!;
     click(featureHeader);
-    expect(container.querySelectorAll('.session-item-title-text')).toHaveLength(2);
+    expect(
+      Array.from(container.querySelectorAll('.session-item-title-text')).map(
+        (element) => element.textContent
+      )
+    ).toEqual(['main-session', 'worktree-feature']);
     expect(featureHeader.textContent).toContain('1');
     click(featureHeader);
-    expect(container.querySelectorAll('.session-item-title-text')).toHaveLength(3);
+    expect(container.querySelectorAll('.session-item-title-text')).toHaveLength(1);
   });
 
   it('keeps pinned sessions above worktree groups and excludes them from group counts', async () => {
@@ -1158,7 +1162,7 @@ describe('SessionListView model details', () => {
       Array.from(container.querySelectorAll('.session-item-title-text')).map(
         (element) => element.textContent
       )
-    ).toEqual(['pinned-worktree', 'main-session', 'feature-session']);
+    ).toEqual(['pinned-worktree', 'main-session']);
     expect(
       Array.from(container.querySelectorAll('.session-worktree-group-name')).map(
         (element) => element.textContent
@@ -1296,7 +1300,7 @@ describe('SessionListView model details', () => {
     expect(selector?.textContent).toContain('Workspace');
     expect(container.querySelector('.session-history-scope-picker')).toBeNull();
     expect(getScope).toHaveBeenCalledOnce();
-    expect(container.querySelectorAll('.session-item-title-text')).toHaveLength(2);
+    expect(container.querySelectorAll('.session-item-title-text')).toHaveLength(1);
     expect(onPrimarySessionsCountChange).toHaveBeenLastCalledWith(2);
 
     send.mockClear();
