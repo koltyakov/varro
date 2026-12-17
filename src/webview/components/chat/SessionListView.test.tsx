@@ -679,7 +679,12 @@ describe('SessionListView model details', () => {
         document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
       );
       expect(items.some((item) => item.textContent?.trim() === 'Merge changes')).toBe(worktree);
-      items.find((item) => item.textContent?.trim() === 'Copy folder path')!.click();
+      items
+        .find(
+          (item) =>
+            item.textContent?.trim() === (worktree ? 'Copy worktree path' : 'Copy folder path')
+        )!
+        .click();
       flushSolid();
       expect(copy).toHaveBeenCalledExactlyOnceWith('/outside');
     }
@@ -887,7 +892,7 @@ describe('SessionListView model details', () => {
 
     const trigger = container.querySelector<HTMLButtonElement>('.session-history-scope-trigger')!;
     expect(getScope).toHaveBeenCalledWith('/repo');
-    expect(trigger.textContent).toContain('Project');
+    expect(trigger.textContent).toContain('Worktrees');
     reloadSessionsMock.mockClear();
     click(trigger);
     const below = Array.from(
@@ -999,9 +1004,9 @@ describe('SessionListView model details', () => {
     );
     await vi.waitFor(() => {
       expect(container.querySelector('.session-history-scope-trigger')?.textContent).toContain(
-        'Project'
+        'Worktrees'
       );
-      expect(container.querySelector('.session-item-folder')?.getAttribute('title')).toBe(
+      expect(container.querySelector('.session-worktree-group-name')?.getAttribute('title')).toBe(
         '/repo-b/nested'
       );
     });
@@ -1016,9 +1021,9 @@ describe('SessionListView model details', () => {
     flushSolid();
 
     expect(container.querySelector('.session-history-scope-trigger')?.textContent).toContain(
-      'Project'
+      'Worktrees'
     );
-    expect(container.querySelector('.session-item-folder')?.getAttribute('title')).toBe(
+    expect(container.querySelector('.session-worktree-group-name')?.getAttribute('title')).toBe(
       '/repo-b/nested'
     );
     expect(reloadSessionsMock).toHaveBeenCalledOnce();
@@ -1058,6 +1063,114 @@ describe('SessionListView model details', () => {
     expect(reloadSessionsMock).not.toHaveBeenCalled();
   });
 
+  it('adds a Worktrees option to the scope picker and groups sessions by worktree', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'directory',
+      git: true,
+    });
+    const setScope = vi
+      .spyOn(client.varro.sessionHistoryScope, 'set')
+      .mockResolvedValue({ scope: 'project', git: true });
+    openRepoWorkspace();
+    const now = Date.now();
+    seedSessions([
+      session('main-session', now - 3_000, { directory: '/repo' }),
+      session('worktree-feature', now - 1_000, {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      }),
+      session('worktree-other', now - 2_000, {
+        directory: '/worktrees/other',
+        isGitWorktree: true,
+      }),
+    ]);
+
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelector('.session-history-scope-trigger')?.textContent).toContain(
+        'Folder'
+      )
+    );
+    flushSolid();
+    click(container.querySelector<HTMLButtonElement>('.session-history-scope-trigger')!);
+    const worktreesOption = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.session-history-scope-option')
+    ).find((option) => option.textContent?.includes('Worktrees'))!;
+    click(worktreesOption);
+    await vi.waitFor(() => expect(setScope).toHaveBeenCalledWith('/repo', 'project'));
+    await vi.waitFor(() =>
+      expect(container.querySelector('.session-history-scope-trigger')?.textContent).toContain(
+        'Worktrees'
+      )
+    );
+    await vi.waitFor(() =>
+      expect(
+        Array.from(container.querySelectorAll('.session-worktree-group-name')).map(
+          (element) => element.textContent
+        )
+      ).toEqual(['repo', 'feature', 'other'])
+    );
+    flushSolid();
+    expect(
+      Array.from(container.querySelectorAll('.session-item-title-text')).map(
+        (element) => element.textContent
+      )
+    ).toEqual(['main-session', 'worktree-feature', 'worktree-other']);
+    expect(container.querySelector('.session-item-folder')).toBeNull();
+
+    const featureHeader = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.session-worktree-group-toggle')
+    ).find((button) => button.textContent?.includes('feature'))!;
+    click(featureHeader);
+    expect(container.querySelectorAll('.session-item-title-text')).toHaveLength(2);
+    expect(featureHeader.textContent).toContain('1');
+    click(featureHeader);
+    expect(container.querySelectorAll('.session-item-title-text')).toHaveLength(3);
+  });
+
+  it('keeps pinned sessions above worktree groups and excludes them from group counts', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+    });
+    openRepoWorkspace();
+    const now = Date.now();
+    applyState(storePath('pinnedSessionIds', ['pinned-worktree']));
+    seedSessions([
+      session('pinned-worktree', now - 4_000, {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      }),
+      session('feature-session', now - 1_000, {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      }),
+      session('main-session', now - 2_000, { directory: '/repo' }),
+    ]);
+
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(2)
+    );
+    flushSolid();
+
+    expect(
+      Array.from(container.querySelectorAll('.session-item-title-text')).map(
+        (element) => element.textContent
+      )
+    ).toEqual(['pinned-worktree', 'main-session', 'feature-session']);
+    expect(
+      Array.from(container.querySelectorAll('.session-worktree-group-name')).map(
+        (element) => element.textContent
+      )
+    ).toEqual(['repo', 'feature']);
+    const featureGroup = Array.from(
+      container.querySelectorAll('.session-worktree-group-header')
+    ).find((header) => header.textContent?.includes('feature'))!;
+    expect(featureGroup.querySelector('.session-worktree-group-count')?.textContent).toBe('1');
+    expect(container.querySelector('.session-item-folder')?.textContent).toBe('feature');
+  });
+
   it.each(['descendants', 'project'] as const)(
     'shows compact folder names for sessions outside the current folder in %s scope',
     async (scope) => {
@@ -1071,6 +1184,18 @@ describe('SessionListView model details', () => {
       );
 
       renderSessionList();
+      if (scope === 'project') {
+        await vi.waitFor(() => {
+          expect(container.querySelectorAll('.session-worktree-group-name')).toHaveLength(2);
+        });
+        flushSolid();
+        const group = Array.from(
+          container.querySelectorAll<HTMLElement>('.session-worktree-group-name')
+        ).find((element) => element.textContent === 'qil-frontend-web');
+        expect(group?.title).toBe('/repo/src/qil-frontend-web');
+        expect(container.querySelector('.session-item-folder')).toBeNull();
+        return;
+      }
       await vi.waitFor(() => {
         expect(container.querySelectorAll('.session-item-folder')).toHaveLength(1);
       });
@@ -1159,7 +1284,7 @@ describe('SessionListView model details', () => {
     expect(container.querySelectorAll('.session-item-folder-meta-icon')).toHaveLength(0);
     expect(container.querySelector('.session-item-meta')?.textContent).not.toContain('Repo B');
     expect(container.querySelector('.session-history-scope-trigger')?.textContent).toContain(
-      'Project'
+      'Worktrees'
     );
     expect(onPrimarySessionsCountChange).toHaveBeenLastCalledWith(1);
 
@@ -3286,6 +3411,67 @@ describe('SessionListView actions', () => {
       expect(document.querySelector('[role="menu"]')).toBeNull();
     }
   );
+
+  it('opens a worktree in a new window from its row menu', () => {
+    const send = installBridgeSender();
+    mockEmptyDiffSummary();
+    seedSessions([
+      session('worktree', Date.now(), {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      }),
+    ]);
+    renderSessionList();
+
+    openSessionActions(container.querySelector<HTMLElement>('.session-item')!);
+    const menu = document.querySelector<HTMLElement>('[aria-label="Session actions"]');
+    expect(menu?.textContent).toContain('Open worktree in new window');
+    expect(menu?.textContent).toContain('Copy worktree path');
+    clickMenuItem('Open worktree in new window');
+
+    expect(send).toHaveBeenCalledWith({
+      type: 'vscode/open-folder',
+      payload: { sessionId: 'worktree', directory: '/worktrees/feature' },
+    });
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it('opens a worktree in a new window from its group header menu', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+    });
+    const send = installBridgeSender();
+    openRepoWorkspace();
+    seedSessions([
+      session('main-session', Date.now(), { directory: '/repo' }),
+      session('worktree-session', Date.now() - 1, {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      }),
+    ]);
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(2)
+    );
+    const header = Array.from(
+      container.querySelectorAll<HTMLElement>('.session-worktree-group-header')
+    ).find((element) => element.textContent?.includes('feature'))!;
+    header.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })
+    );
+    flushSolid();
+    const menu = document.querySelector<HTMLElement>('[aria-label="Worktree actions"]');
+    expect(menu?.textContent).toContain('Open worktree in new window');
+    expect(menu?.textContent).toContain('Copy worktree path');
+    clickMenuItem('Open worktree in new window');
+
+    expect(send).toHaveBeenCalledWith({
+      type: 'vscode/open-folder',
+      payload: { sessionId: 'worktree-session', directory: '/worktrees/feature' },
+    });
+    expect(document.querySelector('[aria-label="Worktree actions"]')).toBeNull();
+  });
 
   it('clears an existing v1 share link and copies the session ID from its row menu', async () => {
     const activityUpdatedAt = Date.now() - 60_000;

@@ -366,7 +366,9 @@ export function SessionActionsMenu(props: {
                     postMessage({ type: 'vscode/open-folder', payload });
                   }}
                 >
-                  Open folder
+                  {props.session.isGitWorktree
+                    ? 'Open worktree in new window'
+                    : 'Open folder in new window'}
                 </button>
                 <button
                   type="button"
@@ -377,7 +379,7 @@ export function SessionActionsMenu(props: {
                     void copySessionFolderPath(directory);
                   }}
                 >
-                  Copy folder path
+                  {props.session.isGitWorktree ? 'Copy worktree path' : 'Copy folder path'}
                 </button>
                 <Show when={props.session.isGitWorktree}>
                   <button

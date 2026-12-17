@@ -16,12 +16,17 @@ import { isString } from '../../lib/runtime-values';
 const WINDOW_THRESHOLD = 100;
 const ESTIMATED_ROW_HEIGHT = 64;
 
+type WindowedSessionItem = {
+  key: string;
+  sessionId?: string;
+};
+
 export function WindowedSessionItems(props: {
-  ids: readonly string[];
+  items: readonly WindowedSessionItem[];
   focusedIndex: number;
   retainedIds: readonly (string | null)[];
   children: (
-    id: string,
+    key: string,
     index: Accessor<number>,
     observe: (element: HTMLElement) => void
   ) => JSX.Element;
@@ -35,16 +40,27 @@ export function WindowedSessionItems(props: {
   const [revision, setRevision] = createSignal(0);
   const [viewport, setViewport] = createSignal({ top: 0, height: 640 });
   const [nativeFocus, setNativeFocus] = createSignal<string | null>(null);
-  const ids = createMemo(() => props.ids, {
+  const keys = createMemo(() => props.items.map((item) => item.key), {
     equals: (previous, next) =>
-      previous.length === next.length && previous.every((id, index) => id === next[index]),
+      previous.length === next.length && previous.every((key, index) => key === next[index]),
   });
-  const indexes = createMemo(() => new Map(ids().map((id, index) => [id, index])));
+  const keyIndexes = createMemo(() => new Map(keys().map((key, index) => [key, index])));
+  const sessionIndexes = createMemo(() => {
+    const indexes = new Map<string, number>();
+    for (const item of props.items) {
+      if (item.sessionId !== undefined) indexes.set(item.key, indexes.size);
+    }
+    return indexes;
+  });
+  const sessionRows = createMemo(() =>
+    props.items.flatMap((item, index) => (item.sessionId !== undefined ? [index] : []))
+  );
   const metrics = createMemo(() => {
     revision();
     const prefix = [0];
-    for (const id of ids()) prefix.push(prefix.at(-1)! + (heights.get(id) ?? ESTIMATED_ROW_HEIGHT));
-    return { prefix, totalHeight: prefix.at(-1)!, itemCount: ids().length };
+    for (const key of keys())
+      prefix.push(prefix.at(-1)! + (heights.get(key) ?? ESTIMATED_ROW_HEIGHT));
+    return { prefix, totalHeight: prefix.at(-1)!, itemCount: keys().length };
   });
   const updateViewport = () => {
     if (scroll) setViewport({ top: scroll.scrollTop, height: scroll.clientHeight || 640 });
@@ -63,11 +79,11 @@ export function WindowedSessionItems(props: {
     // estimates. Compensating again would push the trailing rows below the viewport.
     const atEnd = scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 1;
     let changed = false;
-    for (const [id, element] of mounted) {
+    for (const [key, element] of mounted) {
       if (!element.isConnected) continue;
       const height = element.getBoundingClientRect().height;
-      if (height > 0 && heights.get(id) !== height) {
-        heights.set(id, height);
+      if (height > 0 && heights.get(key) !== height) {
+        heights.set(key, height);
         changed = true;
       }
     }
@@ -75,37 +91,37 @@ export function WindowedSessionItems(props: {
     if (changed && !atEnd) {
       // Keep the same visible row when measurements above it replace estimates.
       let nextAnchorTop = 0;
-      const orderedIds = ids();
+      const orderedKeys = keys();
       for (let index = 0; index < anchor; index += 1)
-        nextAnchorTop += heights.get(orderedIds[index]!) ?? ESTIMATED_ROW_HEIGHT;
+        nextAnchorTop += heights.get(orderedKeys[index]!) ?? ESTIMATED_ROW_HEIGHT;
       scroll.scrollTop += nextAnchorTop - (previous.prefix[anchor] ?? 0);
     }
     updateViewport();
   };
   const scheduleMeasure = () => {
-    if (untrack(ids).length < WINDOW_THRESHOLD) return;
+    if (untrack(keys).length < WINDOW_THRESHOLD) return;
     if (!frame) frame = requestAnimationFrame(measure);
   };
-  const observe = (id: string) => {
+  const observe = (key: string) => {
     let element: HTMLElement | undefined;
     onCleanup(() => {
       if (element) observer?.unobserve(element);
-      mounted.delete(id);
+      mounted.delete(key);
     });
     return (target: HTMLElement) => {
       element = target;
-      mounted.set(id, element);
+      mounted.set(key, element);
       observer?.observe(element);
       scheduleMeasure();
     };
   };
   const onFocus = () => {
     const element = document.activeElement;
-    setNativeFocus(
+    const row =
       element instanceof HTMLElement
-        ? (element.closest<HTMLElement>('[data-session-id]')?.dataset.sessionId ?? null)
-        : null
-    );
+        ? element.closest<HTMLElement>('[data-session-id], [data-session-list-row]')
+        : null;
+    setNativeFocus(row?.dataset.sessionId ?? row?.dataset.sessionListRow ?? null);
   };
   onSettled(() => {
     scroll = marker?.closest<HTMLElement>('.session-list-scroll') ?? null;
@@ -127,14 +143,14 @@ export function WindowedSessionItems(props: {
     scroll?.removeEventListener('focusin', onFocus);
     scroll?.removeEventListener('focusout', onFocus);
   });
-  createEffect(indexes, (positions) => {
-    for (const id of heights.keys()) if (!positions.has(id)) heights.delete(id);
+  createEffect(keyIndexes, (positions) => {
+    for (const key of heights.keys()) if (!positions.has(key)) heights.delete(key);
     untrack(scheduleMeasure);
   });
   type Gap = { start: number; end: number };
   const items = createMemo<Array<string | Gap>>(() => {
-    const orderedIds = ids();
-    if (orderedIds.length < WINDOW_THRESHOLD) return [...orderedIds];
+    const orderedKeys = keys();
+    if (orderedKeys.length < WINDOW_THRESHOLD) return [...orderedKeys];
     const view = viewport();
     const range = calculateVirtualRangeFromMetrics({
       metrics: metrics(),
@@ -145,20 +161,23 @@ export function WindowedSessionItems(props: {
     });
     const retained = new Set<number>();
     for (let index = range.start; index < range.end; index++) retained.add(index);
-    if (props.focusedIndex >= 0 && props.focusedIndex < orderedIds.length)
-      retained.add(props.focusedIndex);
+    const focusedRow =
+      props.focusedIndex >= 0 && props.focusedIndex < sessionRows().length
+        ? sessionRows()[props.focusedIndex]
+        : undefined;
+    if (focusedRow !== undefined) retained.add(focusedRow);
     for (const id of [...props.retainedIds, nativeFocus()]) {
-      const index = id ? indexes().get(id) : undefined;
+      const index = id ? keyIndexes().get(id) : undefined;
       if (index !== undefined) retained.add(index);
     }
     const result: Array<string | Gap> = [];
     let end = 0;
     for (const index of [...retained].toSorted((a, b) => a - b)) {
       if (index > end) result.push({ start: end, end: index });
-      result.push(orderedIds[index]!);
+      result.push(orderedKeys[index]!);
       end = index + 1;
     }
-    if (end < orderedIds.length) result.push({ start: end, end: orderedIds.length });
+    if (end < orderedKeys.length) result.push({ start: end, end: orderedKeys.length });
     return result;
   });
   return (
@@ -181,7 +200,7 @@ export function WindowedSessionItems(props: {
                 }}
               />
             );
-          return props.children(item, () => indexes().get(item) ?? 0, observe(item));
+          return props.children(item, () => sessionIndexes().get(item) ?? 0, observe(item));
         }}
       </For>
     </>

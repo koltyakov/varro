@@ -1023,6 +1023,25 @@ describe('RestProxy session-catalog', () => {
     expectApiResponse(callbacks, { id: 2247, data: { scope: 'project', git: true } });
   });
 
+  it('resolves project VCS from the project list when the current project omits it', async () => {
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') return { id: 'project-1', worktree: '/repo' };
+      if (path === '/project') return [{ id: 'project-1', canonical: '/repo', vcs: 'git' }];
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const callbacks = createCallbacks({
+      server: serverWith(serverRequest),
+      associateSessionHistoryScope: vi.fn(() => Promise.resolve()),
+    });
+    const { proxy } = createProxy(callbacks);
+
+    await proxy.handleRequest(
+      makePayload(2248, 'GET', '/varro/session-history-scope?directory=%2Frepo')
+    );
+
+    expectApiResponse(callbacks, { id: 2248, data: { scope: 'directory', git: true } });
+  });
+
   it('deduplicates normalized current-project requests and invalidates the cache safely', async () => {
     const currentProject = deferred<{ id: string; worktree: string; vcs: string }>();
     const serverRequest = vi.fn(() => currentProject.promise);

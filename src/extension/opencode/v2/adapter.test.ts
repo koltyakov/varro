@@ -125,6 +125,30 @@ describe('configured permission ordering', () => {
   });
 });
 
+describe('project-scoped session catalog', () => {
+  it('loads sessions from the Git project across its worktrees', async () => {
+    const wire = vi.fn(async (_method: string, path: string) => {
+      if (path === '/api/location?location%5Bdirectory%5D=%2Frepo')
+        return { directory: '/repo', project: { id: 'project-1', directory: '/repo' } };
+      if (path === '/api/session?limit=10&project=project-1') return { data: [] };
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const adapter = new OpenCodeV2Adapter(wire);
+
+    expect(
+      await adapter.request('GET', '/session?scope=project&limit=10', undefined, {
+        directory: '/repo',
+      })
+    ).toEqual([]);
+    expect(wire).toHaveBeenCalledWith(
+      'GET',
+      '/api/session?limit=10&project=project-1',
+      undefined,
+      expect.objectContaining({ unscoped: true })
+    );
+  });
+});
+
 describe('saved project worktree inventory', () => {
   it('reads the native bare worktree inventory without loading a destination location', async () => {
     const worktrees = [{ directory: '/worktrees/feature', strategy: 'git' }];

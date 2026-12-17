@@ -922,7 +922,14 @@ export class OpenCodeV2Adapter {
         (await this.capabilities(options)).sessionArchiving
       )
         target.searchParams.set('archived', 'true');
-      if (route === '/session' && directory) target.searchParams.set('directory', directory);
+      if (url.searchParams.get('scope') === 'project' && directory) {
+        const location = asRecord(await raw('GET', query('/api/location', true)));
+        const projectID = asRecord(location?.project)?.id;
+        if (isString(projectID)) target.searchParams.set('project', projectID);
+        else if (route === '/session') target.searchParams.set('directory', directory);
+      } else if (route === '/session' && directory) {
+        target.searchParams.set('directory', directory);
+      }
       if (url.searchParams.get('roots') === 'true') target.searchParams.set('parentID', 'null');
       const result = (await raw('GET', target.pathname + target.search)) as SessionsResponse;
       if (!Array.isArray(result?.data)) throw new Error('Invalid OpenCode v2 session list');

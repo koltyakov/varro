@@ -8,12 +8,15 @@ it('bounds mounted rows and retains distant keyboard and action owners', () => {
   container.className = 'session-list-scroll';
   document.body.append(container);
   const [focused, setFocused] = createSignal(-1);
-  const ids = Array.from({ length: 2000 }, (_, index) => `session-${index}`);
+  const items = Array.from({ length: 2000 }, (_, index) => ({
+    key: `session-${index}`,
+    sessionId: `session-${index}`,
+  }));
   const dispose = render(
     () => (
-      <WindowedSessionItems ids={ids} focusedIndex={focused()} retainedIds={['session-1999']}>
-        {(id, index, observe) => (
-          <div ref={observe} data-session-id={id}>
+      <WindowedSessionItems items={items} focusedIndex={focused()} retainedIds={['session-1999']}>
+        {(key, index, observe) => (
+          <div ref={observe} data-session-id={key}>
             {index()}
           </div>
         )}

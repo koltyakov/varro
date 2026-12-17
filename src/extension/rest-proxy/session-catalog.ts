@@ -1523,6 +1523,15 @@ export class SessionCatalog {
           };
           if (typeof value.canonical === 'string') project.canonical = value.canonical;
           if (typeof value.vcs === 'string') project.vcs = value.vcs;
+          if (typeof project.vcs !== 'string') {
+            const projects = await this.scope
+              .request('GET', '/project', undefined, { directory: root })
+              .catch(() => null);
+            const match = Array.isArray(projects)
+              ? projects.map(asRecord).find((item) => item?.id === project.id)
+              : undefined;
+            if (typeof match?.vcs === 'string') project.vcs = match.vcs;
+          }
           return project;
         }),
       };
