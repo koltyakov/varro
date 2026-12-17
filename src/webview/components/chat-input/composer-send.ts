@@ -195,18 +195,16 @@ export function createComposerSend(options: SendOptions) {
     void handleSend(mode).catch((err) => logError('Failed to send message', err));
   }
 
-  /** Plain Enter and the send button use `varro.chat.busySendMode`; Cmd/Ctrl+Enter inverts it. */
+  /** Enter and the send button default to queue for edits. Cmd/Ctrl+Enter inverts the default. */
   function sendWithBusyDefault(invert = false) {
     // An unsteered busy send queues; handleSend also queues steers for a queue-only selection.
-    if ((state.busySendMode === 'steer') !== invert && canSteerFromComposer()) {
-      sendFromUi('steer');
-    } else {
-      sendFromUi();
-    }
+    sendFromUi(shouldSteerFromComposer(invert) ? 'steer' : undefined);
   }
 
-  function canSteerFromComposer() {
+  function shouldSteerFromComposer(invert = false) {
+    const steerByDefault = state.busySendMode === 'steer' && !queuedMessageEdit();
     return (
+      steerByDefault !== invert &&
       isComposerBusy() &&
       !isSideQuestionDraft() &&
       !hasPendingApproval() &&
@@ -675,5 +673,5 @@ export function createComposerSend(options: SendOptions) {
     await handleSend('after-stop');
     setShowBusyMenu(false);
   }
-  return { sendFromUi, sendWithBusyDefault, canSteerFromComposer, handleStopAndSend };
+  return { sendFromUi, sendWithBusyDefault, shouldSteerFromComposer, handleStopAndSend };
 }

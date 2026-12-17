@@ -10895,6 +10895,31 @@ describe('ChatInput', () => {
     }
   );
 
+  it('requeues an edit on Enter in steer mode and restores steering for the next draft', async () => {
+    setStateAndFlush('busySendMode', 'steer');
+    setupLoadingActiveTurn();
+    setStateAndFlush('queuedMessages', [
+      { id: 'q1', sessionId: 'session-1', text: 'first' },
+      { id: 'q2', sessionId: 'session-1', text: 'second' },
+    ]);
+    renderChatInput();
+
+    clickSelectorAndFlush('[aria-label="Edit queued message"]');
+    setInputTextAndFlush('first edited');
+    expect(container?.querySelector('[aria-label="Add to queue (Enter)"]')).not.toBeNull();
+    pressComposerEnter();
+    await settle();
+
+    expect(sendMessageMock).not.toHaveBeenCalled();
+    expect(state.queuedMessages.map((item) => item.text)).toEqual(['first edited', 'second']);
+    expect(state.queuedMessageEdit).toBeNull();
+
+    setInputTextAndFlush('Change direction');
+    pressComposerEnter();
+    await settle();
+    expect(sendMessageMock).toHaveBeenCalledWith('Change direction', { delivery: 'steer' });
+  });
+
   it('queues plain Enter in steer mode while a permission is pending', async () => {
     setStateAndFlush('busySendMode', 'steer');
     setupLoadingActiveTurn();

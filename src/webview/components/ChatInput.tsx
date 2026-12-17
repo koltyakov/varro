@@ -1448,7 +1448,7 @@ export function ChatInput(
     isComposerBusy,
     problemsPickerScope,
   });
-  const { sendFromUi, sendWithBusyDefault, canSteerFromComposer, handleStopAndSend } = send;
+  const { sendFromUi, sendWithBusyDefault, shouldSteerFromComposer, handleStopAndSend } = send;
 
   const { handleKeydown, handlePopupEscape } = createComposerKeyboard({
     completion: completions,
@@ -1476,9 +1476,7 @@ export function ChatInput(
     selectComposerAgent,
   });
 
-  const enterSteers = createMemo(
-    () => state.busySendMode === 'steer' && canSteerFromComposer() && !queueOnlySelection()
-  );
+  const enterSteers = createMemo(() => shouldSteerFromComposer() && !queueOnlySelection());
 
   const toolbarFitDependencies = createMemo(() => ({
     agents: state.agents.length,
