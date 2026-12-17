@@ -6,6 +6,7 @@ import { client } from '../../lib/client';
 import { setState } from '../../lib/state';
 import { clampPopupToViewport } from '../../lib/popup-position';
 import { folderIcon, gitIcon } from '../../lib/ui-icons';
+import { getLeafPathName } from '../../../shared/path-display';
 import { isSameWorkspacePath } from '../../../shared/workspace-path';
 import { Tooltip } from '../Tooltip';
 import { UiIcon } from '../UiIcon';
@@ -94,7 +95,11 @@ export function SessionLocationIndicator(props: {
 
   return (
     <Show when={props.moved || isGitWorktree()}>
-      <Tooltip content={props.directory} placement="bottom" disabled={position() !== null}>
+      <Tooltip
+        content={isGitWorktree() ? getLeafPathName(props.directory) : props.directory}
+        placement="bottom"
+        disabled={position() !== null}
+      >
         <button
           ref={(element) => {
             button = element;

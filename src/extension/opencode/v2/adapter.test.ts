@@ -126,6 +126,37 @@ describe('configured permission ordering', () => {
 });
 
 describe('project-scoped session catalog', () => {
+  it('projects directory pages without looking up annotations or locations', async () => {
+    const wire = vi.fn(async () => ({
+      data: [
+        {
+          id: 'ses_1',
+          projectID: 'project',
+          location: { directory: '/repo/app' },
+          title: 'Private',
+        },
+      ],
+      cursor: { next: 'more' },
+    }));
+    const adapter = new OpenCodeV2Adapter(wire);
+    expect(
+      await adapter.request('GET', '/experimental/session?roots=true&limit=250', undefined, {
+        unscoped: true,
+        sessionDirectoriesOnly: true,
+        captureNextCursor: true,
+      })
+    ).toEqual({
+      data: [{ id: 'ses_1', projectID: 'project', directory: '/repo/app' }],
+      nextCursor: 'more',
+    });
+    expect(wire).toHaveBeenCalledExactlyOnceWith(
+      'GET',
+      '/api/session?limit=250&parentID=null',
+      undefined,
+      expect.objectContaining({ unscoped: true })
+    );
+  });
+
   it('loads sessions from the Git project across its worktrees', async () => {
     const wire = vi.fn(async (_method: string, path: string) => {
       if (path === '/api/location?location%5Bdirectory%5D=%2Frepo')

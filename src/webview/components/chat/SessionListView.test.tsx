@@ -349,6 +349,10 @@ describe('deriveSessionIndicators', () => {
 });
 
 beforeEach(() => {
+  vi.spyOn(client.varro.sessionHistoryScope, 'options').mockResolvedValue({
+    nested: true,
+    worktree: true,
+  });
   resetSessionShareOverridesForTests();
   flushSolid();
   resetSessionDiffSummaryStateForTests();
@@ -876,6 +880,132 @@ describe('SessionListView model details', () => {
       expect.objectContaining({ directory: '/outside' })
     );
   });
+  it.each([
+    { nested: false, worktree: false, labels: [] },
+    { nested: true, worktree: false, labels: ['Folder', 'Nested'] },
+    { nested: false, worktree: true, labels: ['Folder', 'Worktree'] },
+    { nested: true, worktree: true, labels: ['Folder', 'Nested', 'Worktree'] },
+  ])('shows only populated scopes: $labels', async ({ nested, worktree, labels }) => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'directory',
+      git: true,
+    });
+    vi.mocked(client.varro.sessionHistoryScope.options).mockResolvedValue({ nested, worktree });
+    openRepoWorkspace();
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(client.varro.sessionHistoryScope.options).toHaveBeenCalledWith('/repo')
+    );
+    flushSolid();
+    const trigger = container.querySelector<HTMLButtonElement>('.session-history-scope-trigger');
+    if (labels.length === 0) {
+      expect(trigger).toBeNull();
+      return;
+    }
+    click(trigger!);
+    expect(
+      Array.from(container.querySelectorAll('.session-history-scope-option'), (el) =>
+        el.textContent?.trim()
+      )
+    ).toEqual(labels);
+    click(trigger!);
+    click(trigger!);
+    expect(client.varro.sessionHistoryScope.options).toHaveBeenCalledOnce();
+    expect(reloadSessionsMock).not.toHaveBeenCalled();
+  });
+
+  it('refreshes after a move and ignores an older inventory response', async () => {
+    const pending = deferred<{ nested: boolean; worktree: boolean }>();
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'directory',
+      git: true,
+    });
+    const options = vi
+      .mocked(client.varro.sessionHistoryScope.options)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue({ nested: false, worktree: true });
+    openRepoWorkspace();
+    renderSessionList();
+    await vi.waitFor(() => expect(options).toHaveBeenCalledOnce());
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: {
+          type: 'session/transferred',
+          payload: { sessionId: 'moved', directory: '/branch', available: true },
+        },
+      })
+    );
+    await vi.waitFor(() => expect(options).toHaveBeenCalledTimes(2));
+    pending.resolve({ nested: false, worktree: false });
+    await pending.promise;
+    flushSolid();
+    click(container.querySelector<HTMLButtonElement>('.session-history-scope-trigger')!);
+    expect(container.querySelector('.session-history-scope-menu')?.textContent).toContain(
+      'Worktree'
+    );
+    expect(reloadSessionsMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['descendants', 'project'] as const)(
+    'sends a standalone * for the selected %s root and restores the list on clear',
+    async (scope) => {
+      vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({ scope, git: true });
+      const match = session('older', Date.now() - 86_400_000, {
+        directory: scope === 'project' ? '/branch' : '/repo/sub',
+      });
+      const list = vi
+        .spyOn(client.session, 'list')
+        .mockResolvedValue({ items: [match], hasMore: false });
+      openRepoWorkspace();
+      applyState(storePath('sessions', [session('local', Date.now(), { directory: '/repo' })]));
+      renderSessionList();
+      await vi.waitFor(() =>
+        expect(container.querySelector('.session-history-scope-trigger')).not.toBeNull()
+      );
+      const search = container.querySelector<HTMLInputElement>('.session-list-search-input')!;
+      search.value = '  *  ';
+      search.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      flushSolid();
+      await vi.waitFor(() =>
+        expect(container.querySelector('.session-item-title-text')?.textContent).toBe('older')
+      );
+      expect(list).toHaveBeenCalledExactlyOnceWith({
+        directory: '/repo',
+        search: '*',
+        limit: 30,
+        roots: true,
+        signal: expect.any(AbortSignal),
+      });
+      click(container.querySelector<HTMLButtonElement>('.session-list-search-clear')!);
+      expect(container.querySelector('.session-item-title-text')?.textContent).toBe('local');
+    }
+  );
+
+  it('restores a saved scope without waiting for discovery and lets users leave an empty scope', async () => {
+    const options = deferred<{ nested: boolean; worktree: boolean }>();
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+    });
+    vi.spyOn(client.varro.sessionHistoryScope, 'set').mockResolvedValue({
+      scope: 'directory',
+      git: true,
+    });
+    vi.mocked(client.varro.sessionHistoryScope.options).mockReturnValue(options.promise);
+    openRepoWorkspace();
+    renderSessionList();
+    await vi.waitFor(() => expect(reloadSessionsMock).toHaveBeenCalledOnce());
+    options.resolve({ nested: false, worktree: false });
+    await options.promise;
+    flushSolid();
+    click(container.querySelector<HTMLButtonElement>('.session-history-scope-trigger')!);
+    const items = container.querySelectorAll<HTMLButtonElement>('.session-history-scope-option');
+    expect(items).toHaveLength(1);
+    expect(items[0]?.textContent?.trim()).toBe('Folder');
+    click(items[0]!);
+    expect(container.querySelector('.session-history-scope-picker')).toBeNull();
+  });
+
   it('persists project scope from the search-row picker and hides it while searching', async () => {
     const getScope = vi
       .spyOn(client.varro.sessionHistoryScope, 'get')
@@ -887,12 +1017,14 @@ describe('SessionListView model details', () => {
 
     cleanup = render(() => <SessionListView onPrimarySessionsCountChange={vi.fn()} />, container);
     flushSolid();
-    await Promise.resolve();
+    await vi.waitFor(() =>
+      expect(container.querySelector('.session-history-scope-trigger')).not.toBeNull()
+    );
     flushSolid();
 
     const trigger = container.querySelector<HTMLButtonElement>('.session-history-scope-trigger')!;
     expect(getScope).toHaveBeenCalledWith('/repo');
-    expect(trigger.textContent).toContain('Worktrees');
+    expect(trigger.textContent?.trim()).toBe('Worktree');
     reloadSessionsMock.mockClear();
     click(trigger);
     const below = Array.from(
@@ -918,6 +1050,7 @@ describe('SessionListView model details', () => {
       'Nested'
     );
     expect(getScope).toHaveBeenCalledOnce();
+    expect(client.varro.sessionHistoryScope.options).toHaveBeenCalledOnce();
     expect(reloadSessionsMock).toHaveBeenCalledOnce();
   });
 
@@ -1003,8 +1136,8 @@ describe('SessionListView model details', () => {
       })
     );
     await vi.waitFor(() => {
-      expect(container.querySelector('.session-history-scope-trigger')?.textContent).toContain(
-        'Worktrees'
+      expect(container.querySelector('.session-history-scope-trigger')?.textContent?.trim()).toBe(
+        'Worktree'
       );
       expect(container.querySelector('.session-worktree-group-name')?.getAttribute('title')).toBe(
         '/repo-b/nested'
@@ -1020,8 +1153,8 @@ describe('SessionListView model details', () => {
     await Promise.resolve();
     flushSolid();
 
-    expect(container.querySelector('.session-history-scope-trigger')?.textContent).toContain(
-      'Worktrees'
+    expect(container.querySelector('.session-history-scope-trigger')?.textContent?.trim()).toBe(
+      'Worktree'
     );
     expect(container.querySelector('.session-worktree-group-name')?.getAttribute('title')).toBe(
       '/repo-b/nested'
@@ -1063,7 +1196,7 @@ describe('SessionListView model details', () => {
     expect(reloadSessionsMock).not.toHaveBeenCalled();
   });
 
-  it('adds a Worktrees option to the scope picker and groups sessions by worktree', async () => {
+  it('groups sessions under Worktree and expands only the current folder by default', async () => {
     vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
       scope: 'directory',
       git: true,
@@ -1093,15 +1226,15 @@ describe('SessionListView model details', () => {
     );
     flushSolid();
     click(container.querySelector<HTMLButtonElement>('.session-history-scope-trigger')!);
-    const worktreesOption = Array.from(
+    const worktreeOption = Array.from(
       container.querySelectorAll<HTMLButtonElement>('.session-history-scope-option')
-    ).find((option) => option.textContent?.includes('Worktrees'))!;
-    click(worktreesOption);
+    ).find((option) => option.textContent?.trim() === 'Worktree')!;
+    click(worktreeOption);
     await vi.waitFor(() => expect(setScope).toHaveBeenCalledWith('/repo', 'project'));
     await vi.waitFor(() =>
-      expect(container.querySelector('.session-history-scope-trigger')?.textContent).toContain(
-        'Worktrees'
-      )
+      expect(
+        container.querySelector('.session-history-scope-trigger')?.getAttribute('aria-label')
+      ).toBe('Session history: Worktree')
     );
     await vi.waitFor(() =>
       expect(
@@ -1116,6 +1249,11 @@ describe('SessionListView model details', () => {
         (element) => element.textContent
       )
     ).toEqual(['main-session']);
+    expect(
+      Array.from(container.querySelectorAll('.session-worktree-group-toggle'), (button) =>
+        button.getAttribute('aria-expanded')
+      )
+    ).toEqual(['true', 'false', 'false']);
     expect(container.querySelector('.session-item-folder')).toBeNull();
 
     const featureHeader = Array.from(
@@ -1273,6 +1411,9 @@ describe('SessionListView model details', () => {
     selector?.querySelector<HTMLButtonElement>('[data-workspace-path="/repo-b"]')?.click();
     flushSolid();
     await vi.waitFor(() => expect(getScope).toHaveBeenCalledWith('/repo-b'));
+    await vi.waitFor(() =>
+      expect(client.varro.sessionHistoryScope.options).toHaveBeenCalledWith('/repo-b')
+    );
     flushSolid();
     expect(send).toHaveBeenCalledWith({
       type: 'workspace/select',
@@ -1287,8 +1428,8 @@ describe('SessionListView model details', () => {
     ).toEqual(['session-2']);
     expect(container.querySelectorAll('.session-item-folder-meta-icon')).toHaveLength(0);
     expect(container.querySelector('.session-item-meta')?.textContent).not.toContain('Repo B');
-    expect(container.querySelector('.session-history-scope-trigger')?.textContent).toContain(
-      'Worktrees'
+    expect(container.querySelector('.session-history-scope-trigger')?.textContent?.trim()).toBe(
+      'Worktree'
     );
     expect(onPrimarySessionsCountChange).toHaveBeenLastCalledWith(1);
 

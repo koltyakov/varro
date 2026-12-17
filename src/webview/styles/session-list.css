@@ -261,8 +261,8 @@
   -webkit-user-select: text;
 }
 
-.session-list-search-input-with-scope {
-  padding-right: 112px;
+.session-list-search:has(.session-history-scope-picker) .session-list-search-input {
+  padding-right: 100px;
 }
 
 .session-history-scope-picker {
@@ -302,7 +302,7 @@
   position: absolute;
   top: calc(100% + 5px);
   right: 0;
-  width: 124px;
+  width: max-content;
   padding: 4px;
   border: 1px solid var(--color-vscode-border);
   border-radius: var(--radius-control);

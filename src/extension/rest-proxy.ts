@@ -128,7 +128,7 @@ export class RestProxy {
       this.openCodeConfig
     );
   }
-  invalidateSessionCatalog(options: { movedSessionID?: string } = {}) {
+  invalidateSessionCatalog(options: { movedSessionID?: string; scopeChanged?: boolean } = {}) {
     return this.catalog.invalidateSessionCatalog(options);
   }
   loadPermissionModeRecoveryCatalog(): Promise<{

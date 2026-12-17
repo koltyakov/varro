@@ -431,7 +431,7 @@ export function parseSessionHistoryScopeRequest(
   if (method !== 'GET' && method !== 'POST') return null;
   const directory = url.searchParams.get('directory')?.trim();
   if (!directory) throw new Error('Session history scope requires a workspace directory');
-  if (method === 'GET') return { directory };
+  if (method === 'GET') return { directory, options: url.searchParams.get('options') === 'true' };
   const scope = asRecord(body)?.scope;
   if (!isSessionHistoryScope(scope)) throw new Error('Invalid session history scope');
   return { directory, scope };

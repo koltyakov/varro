@@ -1013,6 +1013,7 @@ export type DesktopSessionPaneSide = 'left' | 'right';
 /** How plain Enter delivers a message while the session is busy; Cmd/Ctrl+Enter uses the other. */
 export type BusySendMode = 'queue' | 'steer';
 export type SessionHistoryScope = 'directory' | 'descendants' | 'project';
+export type SessionHistoryOptions = { nested: boolean; worktree: boolean };
 
 export type WebviewRoute =
   | {

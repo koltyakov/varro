@@ -157,6 +157,7 @@ export function createCallbacks(overrides: Partial<RestProxyCallbacks> = {}): Re
       removeSessions: vi.fn(),
     },
     sessionTrash: {
+      hiddenSessionIds: () => new Set<string>(),
       cleanupExpired: vi.fn(() => Promise.resolve([] as never[])),
       deletePermanently: vi.fn(() => Promise.resolve(null)),
       empty: vi.fn(() => Promise.resolve([] as never[])),
@@ -182,6 +183,7 @@ export function createCallbacks(overrides: Partial<RestProxyCallbacks> = {}): Re
       ),
     },
     hiddenSessions: {
+      hiddenSessionIds: () => new Set<string>(),
       registerPendingTitle: vi.fn(),
       forgetPendingTitle: vi.fn(),
       hide: vi.fn(),

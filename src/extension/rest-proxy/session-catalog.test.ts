@@ -21,6 +21,7 @@ import {
 import { describe, expect, it, vi, type Mock } from 'vitest';
 
 import type { RestProxyCallbacks } from './types';
+import * as localDirectories from '../local-session-directories';
 
 describe('RestProxy session-catalog', () => {
   it('loads the full session catalog for an unpaginated workspace request', async () => {
@@ -991,6 +992,235 @@ describe('RestProxy session-catalog', () => {
       undefined,
       expect.objectContaining({ unscoped: true })
     );
+  });
+
+  it.each([
+    { directories: ['/repo', '/repo/'], nested: false, worktree: false },
+    { directories: ['/repo/app'], nested: true, worktree: false },
+    { directories: ['/linked'], nested: false, worktree: true },
+    { directories: ['/repo/.trees/topic/src'], nested: false, worktree: true },
+    { directories: ['/linked', '/repo/app'], nested: true, worktree: true },
+  ])(
+    'discovers scope options from visible sessions in $directories without authorizing them',
+    async ({ directories, nested, worktree }) => {
+      const serverRequest = vi.fn(async (_method: string, path: string) => {
+        if (path === '/project/current') return { id: 'project', worktree: '/repo', vcs: 'git' };
+        if (path === '/experimental/worktree?projectID=project')
+          return [
+            { strategy: 'git', directory: '/linked' },
+            { strategy: 'git', directory: '/repo/.trees/topic' },
+          ];
+        if (path.startsWith('/experimental/session?'))
+          return {
+            data: [
+              { id: 'hidden', directory: '/repo/hidden', projectID: 'project' },
+              {
+                id: 'helper',
+                directory: '/repo/helper',
+                metadata: { varroInternal: 'commit-message' },
+              },
+              { id: 'unregistered', directory: '/copy', projectID: 'project' },
+              { id: 'trashed', directory: '/linked', projectID: 'project' },
+              { id: 'child', parentID: 'root', directory: '/repo/sub', projectID: 'project' },
+              { id: 'unrelated', directory: '/repo-other', projectID: 'foreign' },
+              ...directories.map((directory, i) => ({
+                id: `s${i}`,
+                directory,
+                projectID: 'project',
+              })),
+            ],
+          };
+        throw new Error(`Unexpected path: ${path}`);
+      });
+      const { proxy, callbacks } = createProxy({
+        server: callbackPart('server', {
+          apiVersion: 2,
+          isAttachOnly: true,
+          request: serverRequest,
+        }),
+      });
+      vi.mocked(callbacks.hiddenSessions.isHidden).mockImplementation((id) => id === 'hidden');
+      vi.mocked(callbacks.sessionTrash.isHidden).mockImplementation((id) => id === 'trashed');
+      const request = (id: number) =>
+        proxy.handleRequest(
+          makePayload(id, 'GET', '/varro/session-history-scope?directory=%2Frepo&options=true')
+        );
+      await Promise.all([request(801), request(802)]);
+      await request(803);
+      expectApiResponse(callbacks, { id: 803, data: { nested, worktree } });
+      expect(
+        serverRequest.mock.calls.filter(([, path]) => path.startsWith('/experimental/session?'))
+      ).toHaveLength(1);
+      expect(proxy.isSessionCatalogInventoryAuthorized('s0', directories[0])).toBe(false);
+      proxy.invalidateSessionCatalog();
+      await request(804);
+      expect(
+        serverRequest.mock.calls.filter(([, path]) => path.startsWith('/experimental/session?'))
+      ).toHaveLength(2);
+    }
+  );
+
+  it('shares one local directory read without loading another session list', async () => {
+    const read = vi.spyOn(localDirectories, 'readLocalSessionDirectories').mockResolvedValue([
+      { id: 'nested', directory: '/repo/subrepo', projectID: 'other' },
+      { id: 'linked', directory: '/branch/app', projectID: 'project' },
+    ]);
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') return { id: 'project', worktree: '/repo', vcs: 'git' };
+      if (path.startsWith('/experimental/worktree'))
+        return [{ strategy: 'git', directory: '/branch' }];
+      if (path.startsWith('/session?'))
+        return { data: [{ id: 'older', directory: '/branch/app', projectID: 'project' }] };
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const { proxy, callbacks } = createProxy({
+      getSessionHistoryScope: () => 'project',
+      server: callbackPart('server', {
+        apiVersion: 2,
+        isAttachOnly: false,
+        request: serverRequest,
+      }),
+    });
+    const path = '/varro/session-history-scope?directory=%2Frepo';
+    await proxy.handleRequest(makePayload(810, 'GET', path));
+    expect(serverRequest).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+    const request = (id: number) =>
+      proxy.handleRequest(makePayload(id, 'GET', `${path}&options=true`));
+    await Promise.all([request(811), request(812)]);
+    await request(813);
+    expectApiResponse(callbacks, { id: 813, data: { nested: true, worktree: true } });
+    expect(serverRequest).toHaveBeenCalledTimes(2);
+    proxy.invalidateSessionCatalog({ scopeChanged: true });
+    await proxy.handleRequest(
+      makePayload(815, 'GET', '/session?limit=30&search=*&roots=true&directory=%2Frepo')
+    );
+    expectApiResponse(callbacks, {
+      id: 815,
+      data: { items: [expect.objectContaining({ id: 'older' })], hasMore: false },
+    });
+    expect(serverRequest).toHaveBeenCalledWith(
+      'GET',
+      '/session?roots=true&archived=true&limit=31',
+      undefined,
+      expect.objectContaining({ directory: '/branch/app', captureNextCursor: true })
+    );
+    expect(
+      serverRequest.mock.calls.some(([, route]) => route.startsWith('/experimental/session?'))
+    ).toBe(false);
+    expect(read).toHaveBeenCalledExactlyOnceWith('/repo', 'project', 2, []);
+    read.mockRestore();
+  });
+
+  it.each([
+    { scope: 'descendants', expected: ['nested', 'subrepo'] },
+    { scope: 'project', expected: ['other-checkout', 'inside-checkout'] },
+  ] as const)(
+    'searches * only in $scope, before paging and without appending moved links',
+    async ({ scope, expected }) => {
+      const serverRequest = vi.fn(async (_method: string, path: string) => {
+        const url = new URL(path, 'http://localhost');
+        if (url.pathname === '/project/current')
+          return { id: 'project', worktree: '/repo', vcs: 'git' };
+        if (url.pathname === '/experimental/worktree')
+          return [
+            { strategy: 'git', directory: '/linked' },
+            { strategy: 'git', directory: '/repo/.trees/topic' },
+          ];
+        if (url.pathname === '/experimental/session' && !url.searchParams.has('search')) {
+          if (!url.searchParams.has('cursor'))
+            return {
+              data: [
+                { id: 'root', directory: '/repo', projectID: 'project' },
+                { id: 'unrelated', directory: '/foreign', projectID: 'foreign' },
+                { id: 'child', directory: '/repo/app', parentID: 'root', projectID: 'project' },
+                { id: 'hidden', directory: '/linked', projectID: 'project' },
+              ],
+              nextCursor: 'older',
+            };
+          return {
+            data: [
+              { id: 'nested', directory: '/repo/app', projectID: 'project', time: { updated: 4 } },
+              {
+                id: 'subrepo',
+                directory: '/repo/subrepo',
+                projectID: 'other',
+                time: { updated: 3 },
+              },
+              {
+                id: 'other-checkout',
+                directory: '/linked',
+                projectID: 'project',
+                time: { updated: 2 },
+              },
+              {
+                id: 'inside-checkout',
+                directory: '/repo/.trees/topic/src',
+                projectID: 'project',
+                time: { updated: 1 },
+              },
+            ],
+          };
+        }
+        throw new Error(`Unexpected request: ${path}`);
+      });
+      const { proxy, callbacks } = createProxy({
+        getSessionHistoryScope: () => scope,
+        getTransferredSessions: () => [{ ...transferredToOutside(), title: '*' }],
+        hiddenTransferIds: () => new Set(['hidden']),
+        server: callbackPart('server', {
+          apiVersion: 2,
+          isAttachOnly: true,
+          request: serverRequest,
+        }),
+      });
+      await proxy.handleRequest(
+        makePayload(816, 'GET', '/session?limit=2&search=*&roots=true&directory=%2Frepo')
+      );
+      expectApiResponse(callbacks, {
+        id: 816,
+        data: { items: expected.map((id) => expect.objectContaining({ id })), hasMore: false },
+      });
+      expect(proxy.isSessionCatalogInventoryAuthorized(expected[0])).toBe(true);
+      expect(proxy.isSessionCatalogInventoryAuthorized('unrelated')).toBe(false);
+      expect(proxy.isSessionCatalogInventoryAuthorized('root')).toBe(false);
+    }
+  );
+
+  it('bounds remote inventory work and only offers confirmed options', async () => {
+    let pages = 0;
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') return { id: 'project', worktree: '/repo', vcs: 'git' };
+      if (path.startsWith('/experimental/worktree')) return [];
+      if (path.startsWith('/experimental/session?') && pages < 5)
+        return { data: [], nextCursor: `next-${++pages}` };
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const { proxy, callbacks } = createProxy({
+      server: callbackPart('server', { apiVersion: 2, isAttachOnly: true, request: serverRequest }),
+    });
+    await proxy.handleRequest(
+      makePayload(814, 'GET', '/varro/session-history-scope?directory=%2Frepo&options=true')
+    );
+    expectApiResponse(callbacks, { id: 814, data: { nested: false, worktree: false } });
+    expect(pages).toBe(4);
+  });
+
+  it('pages past unrelated non-Git folders and stops at the first visible descendant', async () => {
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') return { id: 'global', worktree: '/', vcs: 'none' };
+      if (path.startsWith('/experimental/session?'))
+        return path.includes('cursor=next')
+          ? { data: [{ id: 'inside', directory: '/repo/child' }], nextCursor: 'unused' }
+          : { data: [{ id: 'outside', directory: '/repo-old' }], nextCursor: 'next' };
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+    await proxy.handleRequest(
+      makePayload(805, 'GET', '/varro/session-history-scope?directory=%2Frepo&options=true')
+    );
+    expectApiResponse(callbacks, { id: 805, data: { nested: true, worktree: false } });
+    expect(serverRequest).toHaveBeenCalledTimes(3);
   });
 
   it('reads and updates the persisted scope by OpenCode project', async () => {

@@ -268,7 +268,7 @@ describe('ActiveChatHeader', () => {
   );
 
   it.each([false, true])(
-    'shows the session path in a custom tooltip with worktree=%s',
+    'shows the worktree name or full folder path in the tooltip, worktree=%s',
     async (isGitWorktree) => {
       const directory = isGitWorktree ? '/worktrees/feature' : '/repo';
       setState(
@@ -306,7 +306,9 @@ describe('ActiveChatHeader', () => {
         flushSolid();
         await Promise.resolve();
         flushSolid();
-        expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe(directory);
+        expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe(
+          isGitWorktree ? 'feature' : directory
+        );
       } finally {
         vi.useRealTimers();
       }

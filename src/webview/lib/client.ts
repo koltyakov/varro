@@ -33,6 +33,7 @@ import type {
   SessionStepFiles,
   SessionLocation,
   SessionLookup,
+  SessionHistoryOptions,
   SessionHistoryScope,
   SessionTitleFallbackResponse,
   WorkspaceStatusEventSummary,
@@ -780,6 +781,15 @@ export const client = {
 
   varro: {
     sessionHistoryScope: {
+      async options(directory: string): Promise<SessionHistoryOptions> {
+        const params = new URLSearchParams({ directory, options: 'true' });
+        const path = `${VARRO_API_ENDPOINTS.sessionHistoryScope}?${params}`;
+        const value = asRecord(await apiCall('GET', path));
+        if (!isBoolean(value?.nested) || !isBoolean(value.worktree)) {
+          throw new Error(`Malformed response from ${path}`);
+        }
+        return { nested: value.nested, worktree: value.worktree };
+      },
       async get(directory: string): Promise<{ scope: SessionHistoryScope; git: boolean }> {
         const params = new URLSearchParams({ directory });
         const path = `${VARRO_API_ENDPOINTS.sessionHistoryScope}?${params.toString()}`;

@@ -60,6 +60,7 @@ export type ServerMemoryPermissionRequest =
 export type SessionHistoryScopeRequest = {
   directory: string;
   scope?: SessionHistoryScope;
+  options?: boolean;
 };
 
 export interface RestProxyCallbacks {
@@ -101,6 +102,7 @@ export interface RestProxyCallbacks {
   >;
   sessionTrash: Pick<
     SessionTrashManager,
+    | 'hiddenSessionIds'
     | 'cleanupExpired'
     | 'deletePermanently'
     | 'empty'
@@ -116,6 +118,7 @@ export interface RestProxyCallbacks {
   todoSessions: Pick<TodoSessionManager, 'setTodo'>;
   hiddenSessions: Pick<
     HiddenSessionManager,
+    | 'hiddenSessionIds'
     | 'filterVisibleSessionRequests'
     | 'filterVisibleSessionStatuses'
     | 'filterVisibleSessions'
@@ -228,5 +231,6 @@ export interface RestProxyCallbacks {
     roots: readonly string[],
     options?: { includeHidden?: boolean }
   ): Session[];
+  hiddenTransferIds?(root: string): Set<string>;
   hideTransferredSession?(sessionID: string, roots: readonly string[]): Promise<boolean>;
 }

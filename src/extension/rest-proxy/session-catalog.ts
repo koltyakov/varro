@@ -13,7 +13,11 @@ import {
   isSafePersistedSessionId,
   isSessionWorkspaceScope,
 } from '../../shared/protocol';
-import type { PendingAttentionSnapshot, SessionWorkspaceScope } from '../../shared/protocol';
+import type {
+  PendingAttentionSnapshot,
+  SessionHistoryOptions,
+  SessionWorkspaceScope,
+} from '../../shared/protocol';
 import {
   getRelativePathWithinWorkspace,
   isSameWorkspacePath,
@@ -24,6 +28,8 @@ import {
   workspaceDirectoryRecoveryMessage,
 } from '../../shared/workspace-directory-error';
 import { logger } from '../logger';
+import { isInternalHelperSession } from '../hidden-session-manager';
+import { readLocalSessionDirectories } from '../local-session-directories';
 import { projectDeferredPart } from '../message-content';
 import type { OpenCodeServer } from '../server';
 import {
@@ -62,6 +68,8 @@ import type { RequestScope } from './request-context';
 const SESSION_VISIBILITY_LOOKUP_CONCURRENCY = 4;
 
 const CURRENT_PROJECT_CACHE_TTL_MS = 2_000;
+const SCOPE_OPTIONS_CACHE_TTL_MS = 30_000;
+const SCOPE_OPTIONS_MAX_PAGES = 4;
 
 const SESSION_EVENT_CATALOG_REFRESH_MS = 1_000;
 
@@ -95,6 +103,11 @@ type SessionCatalogProject = {
   worktree: string;
   canonical?: string;
   vcs?: string;
+};
+
+type SessionHistoryInventory = {
+  options: SessionHistoryOptions;
+  directories?: { descendants: Set<string>; project: Set<string> };
 };
 
 type AuthorizedSessionDirectory = {
@@ -169,6 +182,11 @@ export class SessionCatalog {
 
   private sessionCatalogGeneration = 0;
 
+  private readonly scopeOptions = new Map<
+    string,
+    { expiresAt: number; request: Promise<SessionHistoryInventory> }
+  >();
+
   private readonly projectGitWorktrees = new Map<
     string,
     { expiresAt: number; request: Promise<ReadonlySet<string>> }
@@ -225,6 +243,7 @@ export class SessionCatalog {
     return this.sessionDirectories.get(sessionID);
   }
   clearStatusCatalogs() {
+    this.scopeOptions.clear();
     this.workspaceSessionStatusCoordinator.clearCatalogs();
   }
 
@@ -232,9 +251,11 @@ export class SessionCatalog {
    * Clears catalog authorization. A move passes `movedSessionID` so other verified
    * transfers survive while the moved conversation must be authorized again.
    */
-  invalidateSessionCatalog(options: { movedSessionID?: string } = {}) {
+  invalidateSessionCatalog(options: { movedSessionID?: string; scopeChanged?: boolean } = {}) {
     this.sessionCatalogGeneration++;
     this.workspaceSessionStatusCoordinator.clearCatalogs();
+    // Selecting a scope changes authorization, not which directories have sessions.
+    if (!options.scopeChanged) this.scopeOptions.clear();
     this.currentProjects.clear();
     this.sessionEventCatalogRefreshes.clear();
     this.authorizedSessionDirectories.clear();
@@ -804,6 +825,12 @@ export class SessionCatalog {
     const scopeRequests = new Map(
       roots.map((root) => [root, this.resolveSessionCatalogScope(root, signal)] as const)
     );
+    if (requestedDirectory && requestedLimit && url.searchParams.get('search') === '*') {
+      const scope = await scopeRequests.get(roots[0]!)!;
+      if (scope.kind !== 'exact') {
+        return this.searchSessionScope(scope, requestedLimit, catalogGeneration, signal);
+      }
+    }
     let perRootLimit = requestedLimit ?? FULL_SESSION_LIST_LIMIT;
     while (true) {
       signal?.throwIfAborted();
@@ -1556,11 +1583,248 @@ export class SessionCatalog {
     return `directory:${normalizeWorkspaceIdentity(root) ?? root}`;
   }
 
+  private sessionHistoryInventory(
+    root: string,
+    project: SessionCatalogProject,
+    signal?: AbortSignal
+  ) {
+    const key = `${normalizeWorkspaceIdentity(root)}\0${this.getSessionHistoryScopeKey(project, root)}`;
+    const cached = this.scopeOptions.get(key);
+    if (cached && cached.expiresAt > Date.now()) return raceAgainstAbort(cached.request, signal);
+    const entry = {
+      expiresAt: Date.now() + SCOPE_OPTIONS_CACHE_TTL_MS,
+      request: this.findSessionHistoryInventory(root, project),
+    };
+    this.scopeOptions.set(key, entry);
+    void entry.request.catch(() => {
+      if (this.scopeOptions.get(key) === entry) this.scopeOptions.delete(key);
+    });
+    return raceAgainstAbort(entry.request, signal);
+  }
+
+  // The picker and "*" search use the same definition of another checkout.
+  private async sessionScopeMatcher(
+    root: string,
+    project: SessionCatalogProject,
+    signal?: AbortSignal
+  ) {
+    const projectID = project.vcs === 'git' ? project.id : undefined;
+    const worktrees =
+      projectID && this.callbacks.server.apiVersion === 2
+        ? await this.readProjectGitWorktrees(projectID, root, signal).catch(() => {
+            signal?.throwIfAborted();
+            // Older servers expose only the main project directory.
+            return undefined;
+          })
+        : undefined;
+    const checkout = (directory: string) => {
+      let match: string | undefined;
+      for (const path of worktrees ?? []) {
+        if (
+          path.length > (match?.length ?? 0) &&
+          getRelativePathWithinWorkspace(directory, path) !== null
+        )
+          match = path;
+      }
+      return match;
+    };
+    const current = checkout(root);
+    const main = project.canonical ?? project.worktree;
+    const inMain = getRelativePathWithinWorkspace(root, main) !== null;
+    const canHaveWorktrees = Boolean(projectID && worktrees?.size !== 0);
+    const hiddenTransfers = this.callbacks.hiddenTransferIds?.(root) ?? new Set<string>();
+    const classify = (directory: string, id: unknown) => {
+      const relative = getRelativePathWithinWorkspace(directory, root);
+      if (relative === '.') return;
+      if (projectID && id === projectID) {
+        const other = checkout(directory);
+        const inMainCheckout = getRelativePathWithinWorkspace(directory, main) !== null;
+        // A linked worktree can itself be inside the current folder.
+        const different = worktrees
+          ? current !== other && (other !== undefined || inMainCheckout)
+          : relative === null && (!inMain || !inMainCheckout);
+        if (different) return 'project';
+      }
+      return relative !== null ? 'descendants' : undefined;
+    };
+    return { projectID, classify, canHaveWorktrees, hiddenTransfers };
+  }
+
+  // Discovery must not authorize, remember or return sessions outside the selected scope.
+  private async findSessionHistoryInventory(
+    root: string,
+    project: SessionCatalogProject
+  ): Promise<SessionHistoryInventory> {
+    const server = this.callbacks.server;
+    const signal = AbortSignal.timeout(5_000);
+    const options = { nested: false, worktree: false };
+    const { projectID, classify, canHaveWorktrees, hiddenTransfers } =
+      await this.sessionScopeMatcher(root, project, signal);
+    const inspect = (rows: unknown[], directories?: SessionHistoryInventory['directories']) => {
+      for (const row of rows) {
+        const session = asRecord(row);
+        if (
+          !session ||
+          session.parentID ||
+          typeof session.id !== 'string' ||
+          typeof session.directory !== 'string' ||
+          !normalizeWorkspaceIdentity(session.directory) ||
+          hiddenTransfers.has(session.id) ||
+          this.isHiddenSession(session.id) ||
+          isInternalHelperSession({
+            id: session.id,
+            metadata: session.metadata,
+            title: session.title,
+            permission: session.permission,
+          })
+        )
+          continue;
+        const kind = classify(session.directory, session.projectID);
+        if (kind) directories?.[kind].add(session.directory);
+        if (kind === 'project') options.worktree = true;
+        if (kind === 'descendants') options.nested = true;
+        if (!directories && options.nested && (!canHaveWorktrees || options.worktree)) return true;
+      }
+      return false;
+    };
+
+    if (server.isAttachOnly === false) {
+      const hiddenIDs = [
+        ...hiddenTransfers,
+        ...this.callbacks.hiddenSessions.hiddenSessionIds(),
+        ...this.callbacks.sessionTrash.hiddenSessionIds(),
+      ];
+      const local = await readLocalSessionDirectories(
+        root,
+        projectID,
+        server.apiVersion,
+        hiddenIDs
+      ).catch((error: unknown) => {
+        logger.warn(
+          `Using the session API for scope options: ${error instanceof Error ? error.message : String(error)}`
+        );
+        return null;
+      });
+      if (local) {
+        const directories = { descendants: new Set<string>(), project: new Set<string>() };
+        inspect(local, directories);
+        return { options, directories };
+      }
+    }
+
+    let pages = 0;
+    for await (const rows of this.scopeSessionPages({
+      signal,
+      sessionDirectoriesOnly: true,
+      maxResponseBytes: 4 * 1024 * 1024,
+    })) {
+      if (inspect(rows) || ++pages >= SCOPE_OPTIONS_MAX_PAGES) break;
+    }
+    return { options };
+  }
+
+  // Search only after an explicit request. Stream root pages until the result
+  // limit is filled, even if the newest pages are all from the current folder.
+  private async searchSessionScope(
+    scope: Exclude<ResolvedSessionCatalogScope, { kind: 'exact' }>,
+    limit: number,
+    generation: number,
+    signal?: AbortSignal
+  ) {
+    const project = await this.loadSessionCatalogProject(scope.root, signal);
+    const { classify, hiddenTransfers } = await this.sessionScopeMatcher(
+      scope.root,
+      project,
+      signal
+    );
+    const matches = (directory: string, projectID: unknown) =>
+      classify(directory, projectID) === scope.kind;
+    // Native v2 can query a directory without opening a project there. For a
+    // small local inventory this skips every page of unrelated session history.
+    const server = this.callbacks.server;
+    const directories =
+      server.apiVersion === 2 && server.isAttachOnly === false
+        ? (await this.sessionHistoryInventory(scope.root, project, signal)).directories?.[
+            scope.kind
+          ]
+        : undefined;
+    const targets = directories && directories.size <= 8 ? [...directories] : [undefined];
+    const results = await mapWithConcurrency(targets, 4, async (directory) => {
+      const sessions: WorkspaceSession[] = [];
+      for await (const rows of this.scopeSessionPages(
+        { signal, directory, sessionDirectoryFilter: matches },
+        directory ? Math.min(limit + 1, 250) : 250
+      )) {
+        const candidates = rows.filter((row) => {
+          const session = asRecord(row);
+          return (
+            session &&
+            !session.parentID &&
+            typeof session.id === 'string' &&
+            !hiddenTransfers.has(session.id) &&
+            typeof session.directory === 'string' &&
+            matches(session.directory, session.projectID)
+          );
+        });
+        const scoped = this.readSessionCatalog(candidates, scope).filter(
+          (session) =>
+            !this.isDedicatedWorkspaceDirectory(scope.root) ||
+            this.getSessionWorkspaceScope(session.id) === 'workspace'
+        );
+        sessions.push(...this.filterWorkspaceVisibleSessions(scoped));
+        if (sessions.length > limit) break;
+      }
+      return sessions;
+    });
+    const sessions = this.mergeWorkspaceSessions(results.flat());
+    signal?.throwIfAborted();
+    if (generation !== this.sessionCatalogGeneration)
+      throw new Error('Session scope changed during search');
+    const page = sessions.slice(0, limit);
+    this.rememberAuthorizedSessionCatalog(scope.root, scope, page, false);
+    const items = page.map((session) => this.projectWorkspaceCatalogSession(session));
+    this.rememberSessionPage(items, false, true, page);
+    return { items, hasMore: sessions.length > limit };
+  }
+
+  // Nested repositories can have a different project ID. Read the same global
+  // root pages as Nested. The matcher rejects unrelated directories.
+  private async *scopeSessionPages(options: OpenCodeRequestOptions, limit = 250) {
+    const query = new URLSearchParams({ roots: 'true', archived: 'true', limit: String(limit) });
+    const endpoint = options.directory ? '/session' : '/experimental/session';
+    const cursors = new Set<string>();
+    for (;;) {
+      options.signal?.throwIfAborted();
+      const response = await this.callbacks.server.request(
+        'GET',
+        `${endpoint}?${query}`,
+        undefined,
+        {
+          ...options,
+          unscoped: !options.directory,
+          captureNextCursor: true,
+        }
+      );
+      options.signal?.throwIfAborted();
+      const page = asRecord(response);
+      const rows = Array.isArray(response) ? response : page?.data;
+      if (!Array.isArray(rows)) throw new Error('Malformed scope session inventory');
+      yield rows;
+      if (!page?.nextCursor) return;
+      if (typeof page.nextCursor !== 'string' || cursors.has(page.nextCursor))
+        throw new Error('Invalid scope inventory cursor');
+      cursors.add(page.nextCursor);
+      query.set('cursor', page.nextCursor);
+    }
+  }
+
   async handleSessionHistoryScopeRequest(
     request: SessionHistoryScopeRequest,
     signal?: AbortSignal
   ) {
-    const project = await this.loadSessionCatalogProject(request.directory, signal);
+    const root = this.requireOpenWorkspaceRoot(request.directory);
+    const project = await this.loadSessionCatalogProject(root, signal);
+    if (request.options) return (await this.sessionHistoryInventory(root, project, signal)).options;
     const key = this.getSessionHistoryScopeKey(project, request.directory);
     await this.callbacks.associateSessionHistoryScope?.(request.directory, key);
     if (request.scope) {
@@ -1919,14 +2183,19 @@ export class SessionCatalog {
     const items = Array.isArray(data) ? data : Array.isArray(page?.items) ? page.items : null;
     if (!items) return data;
     const search = url.searchParams.get('search')?.toLowerCase();
+    const scopeSearch =
+      search === '*' &&
+      directory &&
+      (this.callbacks.getSessionHistoryScope?.(directory) ?? 'directory') !== 'directory';
     const aliases = this.filterWorkspaceVisibleSessions(transfers).filter(
       (session) =>
-        (!search || session.title.toLowerCase().includes(search)) &&
+        (scopeSearch || !search || session.title.toLowerCase().includes(search)) &&
         (url.searchParams.get('roots') !== 'true' || !session.parentID)
     );
     const byId = new Map(items.map((item) => [asRecord(item)?.id, item]));
     for (const session of aliases) {
       const existing = asRecord(byId.get(session.id));
+      if (scopeSearch && !existing) continue;
       if (archivedOnly && !existing && !isArchivedRoot(session)) continue;
       byId.set(session.id, existing ? { ...existing, transfer: session.transfer } : session);
     }
@@ -2568,6 +2837,7 @@ export class SessionCatalog {
           request.rootID,
           entry.root.directory
         );
+        if (restored) this.scopeOptions.clear();
         return Boolean(restored);
       }
       case 'delete': {
@@ -2660,6 +2930,7 @@ export class SessionCatalog {
     if (!entry) {
       throw new Error('404 Session not found');
     }
+    this.scopeOptions.clear();
     const sessionIds = entry.sessions.map((session) => session.id);
     await this.callbacks.removeSessionImages(sessionIds);
     this.callbacks.sessionState.removeSessions(sessionIds);
@@ -2675,6 +2946,7 @@ export class SessionCatalog {
       throw new Error('404 Session not found');
     }
     await this.deleteSessionForDirectory({ id: sessionID, directory: sessionDirectory });
+    this.scopeOptions.clear();
     this.callbacks.sessionState.removeSessions([sessionID]);
     while (this.permanentlyDeletedSessionIds.size >= PERMANENT_DELETION_TOMBSTONE_LIMIT) {
       const oldest = this.permanentlyDeletedSessionIds.values().next().value;

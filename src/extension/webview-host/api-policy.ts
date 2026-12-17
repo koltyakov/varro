@@ -205,8 +205,12 @@ const API_ROUTES: ApiRoute[] = [
     VARRO_API_ENDPOINTS.sessionHistoryScope,
     ({ method, url }) =>
       (method === 'GET' || method === 'POST') &&
-      onlyQuery(url, 'directory') &&
-      requiredQuery(url, 'directory')
+      singleRequiredQuery(url, 'directory') &&
+      (onlyQuery(url, 'directory') ||
+        (method === 'GET' &&
+          onlyQuery(url, 'directory', 'options') &&
+          url.searchParams.getAll('options').length === 1 &&
+          url.searchParams.get('options') === 'true'))
   ),
   route(VARRO_API_ENDPOINTS.openCodeConfig, methodsNoQuery('GET')),
   route(VARRO_API_ENDPOINTS.openCodeConfigModelRouting, methodsNoQuery('POST')),

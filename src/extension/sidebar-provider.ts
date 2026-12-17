@@ -1055,7 +1055,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       updateSessionHistoryScope: async (key, scope) => {
         await this.sessionHistoryScopes.set(key, scope);
         this.workspaceSessionStatusCoordinator.clearCatalogs();
-        for (const endpoint of this.endpoints) endpoint.restProxy.invalidateSessionCatalog();
+        for (const endpoint of this.endpoints)
+          endpoint.restProxy.invalidateSessionCatalog({ scopeChanged: true });
         this.post({ type: 'session/catalog-invalidated' });
       },
       getWorkspacePath: () => endpointRef.endpoint?.workspacePath ?? initialWorkspacePath,
@@ -1250,6 +1251,13 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       },
       sessionTransferred: (sessionID, directory, originDirectory) =>
         this.handleSessionTransfer(sessionID, directory, undefined, originDirectory),
+      hiddenTransferIds: (root) =>
+        new Set(
+          this.sessionTransferCatalog
+            .list(this.server.url ?? '', [root], { includeHidden: true })
+            .filter((session) => session.transfer?.hidden)
+            .map((session) => session.id)
+        ),
       getTransferredSessions: (roots, options) =>
         this.sessionTransferCatalog.list(this.server.url ?? '', roots, options).map((session) => ({
           ...session,

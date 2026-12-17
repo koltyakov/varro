@@ -64,6 +64,7 @@ import { isSameWorkspacePath, normalizeWorkspaceIdentity } from '../../../shared
 import type {
   RecycleBinEntry,
   SessionDiffSummary,
+  SessionHistoryOptions,
   SessionHistoryScope,
   WorkspaceFolderContext,
 } from '../../../shared/protocol';
@@ -75,7 +76,7 @@ import {
   createPendingBackgroundSessionIds,
   findStuckBackgroundReason,
 } from '../../lib/background-session-status';
-import { postMessage } from '../../lib/bridge';
+import { onMessage, postMessage } from '../../lib/bridge';
 import { setManualWorkspaceSelection } from '../../lib/app-state';
 import { requestWorkspaceSelection } from '../../lib/workspace-selection';
 import { ralphStore } from '../../lib/stores/ralph-store';
@@ -167,13 +168,13 @@ const SESSION_HISTORY_SCOPE_OPTIONS = [
   {
     scope: 'descendants',
     label: 'Nested',
-    description: 'Sessions in this folder and folders below it',
+    description: 'Include subfolders. Search for * to show only subfolder sessions.',
     icon: folderPlusIcon,
   },
   {
     scope: 'project',
-    label: 'Worktrees',
-    description: 'All sessions in this Git project, grouped by worktree',
+    label: 'Worktree',
+    description: 'Group by worktree. Search for * to show only other worktrees.',
     icon: gitIcon,
   },
 ] as const;
@@ -191,27 +192,60 @@ function SessionHistoryScopePicker(props: {
   onScopeChange: (scope: SessionHistoryScope) => void;
 }) {
   const [scope, setScope] = createSignal<SessionHistoryScope>('directory');
-  const [isGit, setIsGit] = createSignal(false);
+  const [available, setAvailable] = createSignal<SessionHistoryOptions>();
   const [open, setOpen] = createSignal(false);
   let root: HTMLDivElement | undefined;
   let requestKey = 0;
   let saveKey = 0;
+  let optionsKey = 0;
+  let scopeLoaded = false;
 
   const options = createMemo(() =>
-    isGit()
-      ? SESSION_HISTORY_SCOPE_OPTIONS
-      : SESSION_HISTORY_SCOPE_OPTIONS.filter((option) => option.scope !== 'project')
+    SESSION_HISTORY_SCOPE_OPTIONS.filter((option) => {
+      if (option.scope === 'directory') return true;
+      return option.scope === 'descendants' ? available()?.nested : available()?.worktree;
+    })
   );
   const selected = createMemo(() =>
     SESSION_HISTORY_SCOPE_OPTIONS.find((option) => option.scope === scope())!
   );
 
+  // Discovery never delays restoring the saved scope or reloading its rows.
+  const refreshOptions = () => {
+    if (!scopeLoaded) return;
+    const key = ++optionsKey;
+    void client.varro.sessionHistoryScope.options(props.directory).then(
+      (value) => {
+        if (key === optionsKey) setAvailable(value);
+      },
+      () => {
+        // Keep the last known options on a transient failure.
+        if (key === optionsKey)
+          setAvailable((previous) => previous ?? { nested: false, worktree: false });
+      }
+    );
+  };
+  onCleanup(
+    onMessage((message) => {
+      if (
+        message.type === 'session/transferred' ||
+        message.type === 'session/catalog-invalidated'
+      ) {
+        refreshOptions();
+      }
+    })
+  );
+  createEffect(() => state.recycleBinEntries?.length, refreshOptions);
+
   createEffect(
     () => props.directory,
     (directory) => {
       const key = ++requestKey;
+      optionsKey += 1;
+      scopeLoaded = false;
       saveKey += 1;
       setOpen(false);
+      setAvailable(undefined);
       setScope('directory');
       props.onScopeChange('directory');
       void (async () => {
@@ -220,7 +254,8 @@ function SessionHistoryScopePicker(props: {
           if (key !== requestKey || directory !== props.directory) return;
           setScope(result.scope);
           props.onScopeChange(result.scope);
-          setIsGit(result.git);
+          scopeLoaded = true;
+          refreshOptions();
           if (result.scope !== 'directory') await reloadSessions();
         } catch (error: unknown) {
           if (key === requestKey && directory === props.directory) {
@@ -244,6 +279,7 @@ function SessionHistoryScopePicker(props: {
   document.addEventListener('pointerdown', dismiss);
   onCleanup(() => {
     requestKey += 1;
+    optionsKey += 1;
     saveKey += 1;
     document.removeEventListener('pointerdown', dismiss);
   });
@@ -265,7 +301,6 @@ function SessionHistoryScopePicker(props: {
       if (key !== saveKey || directory !== props.directory) return;
       setScope(result.scope);
       props.onScopeChange(result.scope);
-      setIsGit(result.git);
       void reloadSessions();
     } catch (error: unknown) {
       if (key !== saveKey || directory !== props.directory) return;
@@ -276,7 +311,7 @@ function SessionHistoryScopePicker(props: {
   };
 
   return (
-    <Show when={!props.hidden}>
+    <Show when={!props.hidden && available() && (options().length > 1 || scope() !== 'directory')}>
       <div
         ref={(element) => {
           root = element;
@@ -1414,7 +1449,7 @@ export function SessionListView(props: {
   const arrangeWorktreeRows = (
     sessions: readonly Session[],
     expandedGroups: ReadonlyMap<string, boolean>
-  ): { rows: SessionListRowData[]; visibleSessions: Session[] } => {
+  ) => {
     const mainDirectory = sessionHistoryDirectory() ?? state.editorContext.workspacePath ?? null;
     const pinnedIds = new Set(state.pinnedSessionIds);
     const pinnedSessions: Session[] = [];
@@ -1555,7 +1590,10 @@ export function SessionListView(props: {
     () => ({
       query: trimmedSearchQuery(),
       showSearch: shouldShowSearch(),
-      directory: folderFilter() ?? undefined,
+      directory:
+        trimmedSearchQuery() === '*' && sessionHistoryScope() !== 'directory'
+          ? (sessionHistoryDirectory() ?? undefined)
+          : (folderFilter() ?? undefined),
     }),
     ({ query, showSearch, directory }) => {
       if (searchDebounceTimer !== undefined) clearTimeout(searchDebounceTimer);
@@ -2810,14 +2848,7 @@ export function SessionListView(props: {
               searchInputRef = el;
             }}
             type="text"
-
-            class={[
-              'session-list-search-input',
-              {
-                'session-list-search-input-with-scope':
-                  searchQuery().length === 0 && Boolean(sessionHistoryDirectory()),
-              },
-            ]}
+            class="session-list-search-input"
             value={searchQuery()}
             onInput={(e) => setSearchQuery(e.currentTarget.value)}
             onFocus={() => setFocusedIndex(-1)}

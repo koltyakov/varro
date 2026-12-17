@@ -78,7 +78,7 @@ function hasInternalHelperRules(session: SessionSnapshot) {
   );
 }
 
-function isInternalHelperSession(session: SessionSnapshot) {
+export function isInternalHelperSession(session: SessionSnapshot) {
   const metadata =
     session.metadata && typeof session.metadata === 'object'
       ? (session.metadata as Record<string, unknown>)

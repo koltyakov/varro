@@ -43,6 +43,20 @@ async function loadClient() {
 
 type ClientApi = Awaited<ReturnType<typeof loadClient>>['client'];
 
+it('reads scope availability separately from the saved selection', async () => {
+  const { client } = await loadClient();
+  const options = { nested: false, worktree: true };
+  bridgeMocks.apiCall.mockResolvedValueOnce(options).mockResolvedValueOnce({ nested: 'false' });
+  await expect(client.varro.sessionHistoryScope.options('/repo')).resolves.toEqual(options);
+  expect(bridgeMocks.apiCall).toHaveBeenCalledWith(
+    'GET',
+    '/varro/session-history-scope?directory=%2Frepo&options=true'
+  );
+  await expect(client.varro.sessionHistoryScope.options('/repo')).rejects.toThrow(
+    'Malformed response'
+  );
+});
+
 it('normalizes V1 and V2 skills and only exposes file paths that can be opened', async () => {
   const { client } = await loadClient();
   bridgeMocks.apiCall.mockResolvedValueOnce([

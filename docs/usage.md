@@ -1219,7 +1219,11 @@ Chat:
 
 The chat input shows elapsed time during active turns. When three or more panels are visible above the input, Varro groups them into tabs.
 
-The session list scope is not a setting. Use the scope picker inside the session search field to choose which OpenCode sessions appear. **Folder** shows exact working-directory matches, **Nested** includes folders beneath it in the same OpenCode project, and **Project** shows the entire containing Git project. Varro remembers the choice for each project; non-Git folders offer Folder and Nested independently.
+Use the scope picker in the session search field to choose which sessions appear. **Folder** shows sessions in the current folder and keeps links to sessions you moved elsewhere until you hide them. **Nested** also includes sessions in subfolders. **Worktree** groups sessions across the Git project by working directory. Only the current folder starts expanded. Pinned sessions appear above the groups.
+
+Varro offers **Nested** when a subfolder has sessions and **Worktree** when another Git worktree has sessions. If **Folder** is the only choice and is already selected, the picker stays hidden. Varro remembers the scope per Git project and per folder outside Git.
+
+Type `*` by itself in the search field to show only subfolder sessions in **Nested**, or only sessions in other Git worktrees in **Worktree**. Clear the search to bring back the current folder's sessions.
 
 Permissions:
 

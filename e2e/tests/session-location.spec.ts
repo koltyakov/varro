@@ -119,7 +119,9 @@ for (const [width, isGitWorktree] of [
     expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
     await page.screenshot({ path: testInfo.outputPath('header-location.png') });
     await location.hover();
-    await expect(page.getByRole('tooltip')).toHaveText('/workspace/varro');
+    await expect(page.getByRole('tooltip')).toHaveText(
+      isGitWorktree ? 'varro' : '/workspace/varro'
+    );
     await location.click({ button: 'right' });
     await expect(page.getByRole('menuitem', { name: 'Open folder', exact: true })).toBeVisible();
     await expect(

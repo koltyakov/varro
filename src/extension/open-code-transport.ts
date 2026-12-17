@@ -44,6 +44,9 @@ export type OpenCodeResponseMetadata = {
 
 export type OpenCodeRequestOptions = {
   captureNextCursor?: boolean;
+  sessionDirectoriesOnly?: boolean;
+  /** Skip annotation reads outside an explicit history search. The catalog rechecks membership. */
+  sessionDirectoryFilter?: (directory: string, projectID: string) => boolean;
   maxResponseBytes?: number;
   maxProjectedResponseBytes?: number;
   stripMessageParts?: boolean;

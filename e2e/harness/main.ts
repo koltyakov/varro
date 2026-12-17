@@ -6168,6 +6168,7 @@ async function handleApiRequest(
   }
 
   if (method === 'GET' && path === '/varro/session-history-scope') {
+    if (url.searchParams.get('options') === 'true') return { nested: false, worktree: false };
     return { scope: 'directory', git: true };
   }
 
