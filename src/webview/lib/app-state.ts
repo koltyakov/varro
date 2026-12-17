@@ -151,6 +151,7 @@ export interface AppState {
   promptCompletionModel: string;
   followupsEnabled: boolean;
   showAutoApproveDots: boolean;
+  answerScrollGestures: boolean;
   followupModel: string;
   remoteImages: RemoteImageMode;
   debugShowQuotaWarning: boolean;
@@ -480,6 +481,7 @@ export function createAppState(): AppStateInstance {
     promptCompletionModel: initialWebviewState.promptCompletionModel ?? '',
     followupsEnabled: initialWebviewState.followupsEnabled ?? true,
     showAutoApproveDots: initialWebviewState.showAutoApproveDots ?? false,
+    answerScrollGestures: initialWebviewState.answerScrollGestures ?? true,
     followupModel: initialWebviewState.followupModel ?? '',
     remoteImages: parseRemoteImageMode(initialWebviewState.remoteImages),
     debugShowQuotaWarning: initialWebviewState.debugShowQuotaWarning ?? false,

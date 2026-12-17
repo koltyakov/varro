@@ -32,6 +32,7 @@ export function readExtensionConfigState(
     showFileDiffs: config.get<boolean>('chat.showFileDiffs', false),
     expandThinking: config.get<boolean>('chat.expandThinking', false),
     groupActiveEdits: config.get<boolean>('chat.groupActiveEdits', false),
+    answerScrollGestures: config.get<boolean>('chat.answerScrollGestures', true),
     showChangedFiles: config.get<boolean>('chat.showChangedFiles', false),
     showAutoApproveDots: config.get<boolean>('permissions.showAutoApproveDots', false),
     busySendMode: readBusySendMode(config),

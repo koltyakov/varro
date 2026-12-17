@@ -489,6 +489,9 @@ the shared invariants below remain true.
 - Sticky navigation refreshes its remembered detached anchor after final alignment settles. Virtual
   core measurement can move the initial destination; retaining that earlier offset makes the next
   width resize restore a stale position. `scroll-sticky-reflow.spec.ts` covers this handoff.
+- Answer jumps use the same bounded navigation ownership. Align the final or streaming text below
+  the opaque part of the sticky prompt, skipping earlier progress in the same row. A downward jump
+  keeps that answer's footer visible even when later turns follow it. See `answer-navigation.spec.ts`.
 - Once navigation hides the sticky overlay for its source card, stale coalesced viewport geometry
   must not recreate that overlay while navigation still owns scrolling. The terminal-attachment
   navigation case in `layout.spec.ts` checks every frame of this handoff.
@@ -733,7 +736,11 @@ Direct input acquires ownership only when it can affect the transcript:
   matching a recent programmatic destination must not swallow the gesture. While following live output,
   deliver wheel intent with a non-passive listener and apply its first upward step during the ownership
   handoff. Otherwise Chromium can add an already-submitted follow write to the native destination even
-  after the follow loop is cancelled. Idle and detached reading use passive wheel delivery.
+  after the follow loop is cancelled. Idle and detached reading use passive wheel delivery unless
+  `varro.chat.answerScrollGestures` is enabled and the user holds Cmd on macOS or Ctrl elsewhere.
+  Confirm the modifier through keyboard or pointer input because Chromium also sets `ctrlKey` on
+  pinch events. Only intercept a gesture over an answer when the requested edge is hidden and a
+  nested scroller cannot consume it. Suppress the rest of that fling after the jump.
 - Initial positioning also requires consecutive stable frames. Keep initial measurement corrections
   immediate until then, so row sizing delivered after the first frame does not start animated follow.
 - Returning from a hidden editor catches bottom-follow up before paint, without easing through output

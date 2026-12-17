@@ -130,6 +130,9 @@ export function createMountBridgeOperations(deps: {
           if (payload.groupActiveEdits !== undefined) {
             uiStore.setGroupActiveEdits(payload.groupActiveEdits);
           }
+          if (payload.answerScrollGestures !== undefined) {
+            appStore.setState(storePath('answerScrollGestures', payload.answerScrollGestures));
+          }
           if (payload.showChangedFiles !== undefined) {
             uiStore.setShowChangedFiles(payload.showChangedFiles);
           }

@@ -3323,8 +3323,8 @@ describe('ToolCall', () => {
       'staging'
     );
     expect(
-      Array.from(summary?.querySelectorAll('.question-summary-question') || []).map(
-        (item) => item.textContent
+      Array.from(summary?.querySelectorAll('.question-summary-question') || []).map((item) =>
+        item.textContent?.trimEnd()
       )
     ).toEqual([
       'Run SELECT 1 in staging?',
@@ -3361,7 +3361,7 @@ describe('ToolCall', () => {
 
     const summary = container?.querySelector('.question-summary-card.is-skipped');
     expect(summary?.querySelector('.question-summary-title')?.textContent).toBe('Question skipped');
-    expect(summary?.querySelector('.question-summary-question')?.textContent).toBe(
+    expect(summary?.querySelector('.question-summary-question')?.textContent?.trimEnd()).toBe(
       'Which machine identifier should be used?'
     );
     expect(summary?.querySelector('.question-summary-answer')?.textContent).toBe('Skipped');

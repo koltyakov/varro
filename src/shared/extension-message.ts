@@ -429,6 +429,8 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
       }
       if (isBoolean(payload.expandThinking)) config.expandThinking = payload.expandThinking;
       if (isBoolean(payload.groupActiveEdits)) config.groupActiveEdits = payload.groupActiveEdits;
+      if (isBoolean(payload.answerScrollGestures))
+        config.answerScrollGestures = payload.answerScrollGestures;
       if (isBoolean(payload.showChangedFiles)) config.showChangedFiles = payload.showChangedFiles;
       if (isBoolean(payload.showAutoApproveDots))
         config.showAutoApproveDots = payload.showAutoApproveDots;

@@ -121,6 +121,7 @@ export type MessageRowSharedProps = {
   permissionMatchForTool: (part: ToolPart) => ToolCallPermissionMatch | null;
   awaitingRejection?: (part: ToolPart) => boolean;
   onWorkedSummaryHoverChange?: (promptMessageId: string, hovering: boolean) => void;
+  answerStartJump?: { messageId: string; run: () => void } | null;
   onUserMessageHoverChange?: (messageId: string, hovering: boolean) => void;
 };
 
@@ -370,6 +371,7 @@ export function MessageRow(
               hasBuildAgent={props.hasBuildAgent}
               latestPlanImplementationMessageId={props.latestPlanImplementationMessageId}
               onWorkedSummaryHoverChange={props.onWorkedSummaryHoverChange}
+              answerStartJump={props.answerStartJump}
               showCompletedTime={
                 props.showWorkedSummaryTimes ||
                 props.revealedWorkedSummaryPromptMessageId === assistantSummary().promptMessageId
@@ -433,7 +435,10 @@ export function AssistantDialogSummaryForMessage(
     suppressTimestampAnimation?: boolean;
   } & Pick<
     MessageRowSharedProps,
-    'hasBuildAgent' | 'latestPlanImplementationMessageId' | 'onWorkedSummaryHoverChange'
+    | 'hasBuildAgent'
+    | 'latestPlanImplementationMessageId'
+    | 'onWorkedSummaryHoverChange'
+    | 'answerStartJump'
   >
 ) {
   // Only rows that show plan actions need the turn count over the transcript.
@@ -505,6 +510,11 @@ export function AssistantDialogSummaryForMessage(
           : undefined
       }
       onSkipPlan={() => skipPlanSession(props.msg.info.sessionID)}
+      onJumpToStart={
+        props.answerStartJump?.messageId === props.msg.info.id
+          ? props.answerStartJump.run
+          : undefined
+      }
       planHandedOff={isPlanHandedOff(props.msg.info.id)}
       copyText={props.msg.parts
         .flatMap((part) =>
@@ -707,6 +717,7 @@ function AssistantDialogSummary(props: {
   planHandedOff?: boolean;
   onSkipPlan?: () => void;
   copyText: string;
+  onJumpToStart?: () => void;
   onFork: () => void;
   onWorkedSummaryHoverChange?: (promptMessageId: string, hovering: boolean) => void;
   showCompletedTime?: boolean;
@@ -931,6 +942,30 @@ function AssistantDialogSummary(props: {
         <div class="assistant-dialog-summary-turn-actions">
           <Show when={props.pause}>{(pause) => <SessionResumeButton pause={pause()} />}</Show>
           <Show when={!props.summary.interrupted && !props.pause && props.copyText}>
+            <Show when={props.onJumpToStart}>
+              <Tooltip content="Jump to start of answer" delay={500}>
+                <button
+                  type="button"
+                  class="assistant-dialog-summary-turn-action assistant-dialog-summary-jump"
+                  aria-label="Jump to start of answer"
+                  onClick={() => props.onJumpToStart?.()}
+                >
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M3 3h14M10 6.5v10M5.5 11 10 6.5l4.5 4.5" />
+                  </svg>
+                </button>
+              </Tooltip>
+            </Show>
             <Tooltip content={copied() ? 'Copied' : 'Copy final response'} delay={500}>
               <button
                 type="button"

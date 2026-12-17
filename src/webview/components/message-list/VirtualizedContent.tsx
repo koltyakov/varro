@@ -361,6 +361,7 @@ export function VirtualizedContent(
         permissionMatchForTool={props.permissionMatchForTool}
         awaitingRejection={props.awaitingRejection}
         onWorkedSummaryHoverChange={props.onWorkedSummaryHoverChange}
+        answerStartJump={props.answerStartJump}
         onUserMessageHoverChange={props.onUserMessageHoverChange}
       />
     );

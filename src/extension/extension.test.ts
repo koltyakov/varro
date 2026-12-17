@@ -1715,6 +1715,7 @@ describe('extension manifest', () => {
         'varro.chat.showChangedFiles',
         'varro.chat.sessionsPaneSide',
         'varro.chat.fontSize',
+        'varro.chat.answerScrollGestures',
       ],
       Permissions: [
         'varro.permissions.defaultMode',

@@ -49,6 +49,7 @@ import languageIcon from 'iconoir/icons/language.svg';
 import lightBulbIcon from 'iconoir/icons/light-bulb.svg';
 import listIcon from 'iconoir/icons/list.svg';
 import lockIcon from 'iconoir/icons/lock.svg';
+import longArrowDownRightIcon from 'iconoir/icons/long-arrow-down-right.svg';
 import mediaImageIcon from 'iconoir/icons/media-image.svg';
 import mediaVideoIcon from 'iconoir/icons/media-video.svg';
 import menuIcon from 'iconoir/icons/menu.svg';
@@ -152,6 +153,7 @@ export {
   lightBulbIcon,
   listIcon,
   lockIcon,
+  longArrowDownRightIcon,
   mediaImageIcon,
   mediaVideoIcon,
   menuIcon,

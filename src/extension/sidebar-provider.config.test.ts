@@ -1017,6 +1017,7 @@ describe('SidebarProvider local config routing', () => {
   it.each([
     ['chat.expandThinking', true, { expandThinking: true }],
     ['chat.groupActiveEdits', true, { groupActiveEdits: true }],
+    ['chat.answerScrollGestures', false, { answerScrollGestures: false }],
     ['chat.sessionsPaneSide', 'left', { desktopSessionPaneSide: 'left' }],
     ['promptCompletion.model', 'openai/fast', { promptCompletionModel: 'openai/fast' }],
     ['chat.cacheWarningTokens', 1234, { promptCacheWarningTokens: 1234 }],

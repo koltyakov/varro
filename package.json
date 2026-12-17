@@ -678,6 +678,12 @@
             "maximum": 100,
             "default": null,
             "markdownDescription": "Font size for Varro chat text, for example `13.5`. Set to `null` to use VS Code's `chat.fontSize` setting."
+          },
+          "varro.chat.answerScrollGestures": {
+            "order": 11,
+            "type": "boolean",
+            "default": true,
+            "description": "Hold Ctrl (Cmd on macOS) and scroll over an answer to jump to its start or end. Disable this if you use the same gesture for zoom."
           }
         }
       },

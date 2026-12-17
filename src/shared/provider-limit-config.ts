@@ -13,6 +13,7 @@ export type ExtensionConfigState = {
   showFileDiffs?: boolean;
   expandThinking?: boolean;
   groupActiveEdits?: boolean;
+  answerScrollGestures?: boolean;
   showChangedFiles?: boolean;
   showAutoApproveDots?: boolean;
   busySendMode?: BusySendMode;
@@ -38,6 +39,7 @@ export type WebviewConfigUpdatePayload = Pick<
   | 'showFileDiffs'
   | 'expandThinking'
   | 'groupActiveEdits'
+  | 'answerScrollGestures'
   | 'showChangedFiles'
   | 'showAutoApproveDots'
   | 'busySendMode'

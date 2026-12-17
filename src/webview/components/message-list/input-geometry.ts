@@ -1,8 +1,69 @@
+import { createSignal, onCleanup } from 'solid-js';
+
+const ANSWER_WHEEL_IDLE_MS = 180;
+
 interface InputGeometryOptions {
   readonly containerRef: HTMLDivElement | undefined;
+  isMac: boolean;
 }
 
 export function createInputGeometry(host: InputGeometryOptions) {
+  // A pinch also sets wheel.ctrlKey. Only intercept the gesture if a key or pointer
+  // event independently confirmed the modifier, including entry from another editor.
+  const [answerModifierHeld, setAnswerModifierHeld] = createSignal(false);
+  let lastJumpWheelAt = Number.NEGATIVE_INFINITY;
+  const modifier = (event: KeyboardEvent | MouseEvent) =>
+    host.isMac ? event.metaKey : event.ctrlKey;
+  const releaseModifier = () => {
+    lastJumpWheelAt = Number.NEGATIVE_INFINITY;
+    setAnswerModifierHeld(false);
+  };
+  const syncModifier = (event: KeyboardEvent | MouseEvent) => {
+    if (modifier(event) === answerModifierHeld()) return;
+    if (modifier(event)) setAnswerModifierHeld(true);
+    else releaseModifier();
+  };
+  window.addEventListener('keydown', syncModifier, true);
+  window.addEventListener('keyup', syncModifier, true);
+  window.addEventListener('mousemove', syncModifier);
+  window.addEventListener('blur', releaseModifier);
+  onCleanup(() => {
+    window.removeEventListener('keydown', syncModifier, true);
+    window.removeEventListener('keyup', syncModifier, true);
+    window.removeEventListener('mousemove', syncModifier);
+    window.removeEventListener('blur', releaseModifier);
+  });
+
+  function handleAnswerWheel(
+    event: WheelEvent,
+    jump: (answer: HTMLElement, edge: 'start' | 'end') => boolean
+  ) {
+    if (
+      !modifier(event) ||
+      !answerModifierHeld() ||
+      event.altKey ||
+      event.shiftKey ||
+      (event.ctrlKey && event.metaKey) ||
+      event.defaultPrevented ||
+      !event.cancelable ||
+      Math.abs(event.deltaY) <= Math.abs(event.deltaX)
+    )
+      return false;
+
+    // The same trackpad fling can put a different message under the pointer.
+    const now = performance.now();
+    if (now - lastJumpWheelAt > ANSWER_WHEEL_IDLE_MS) {
+      if (!(event.target instanceof Element) || nestedScrollerWillConsumeWheel(event)) return false;
+      const answer = event.target.closest<HTMLElement>('.assistant-message-flow-item');
+      // A streaming answer has no final marker yet. Only text parts render Markdown directly.
+      if (!answer?.querySelector(':scope > .rendered-markdown')) return false;
+      if (!jump(answer, event.deltaY < 0 ? 'start' : 'end')) return false;
+    }
+    lastJumpWheelAt = now;
+    event.preventDefault();
+    return true;
+  }
+
   function getWheelDeltaPixels(event: WheelEvent) {
     let deltaY = event.deltaY;
     if (event.deltaMode === 1) {
@@ -112,6 +173,8 @@ export function createInputGeometry(host: InputGeometryOptions) {
     return true;
   }
   return {
+    answerModifierHeld,
+    handleAnswerWheel,
     getWheelDeltaPixels,
     nestedScrollerWillConsumeWheel,
     nestedScrollerWillConsumeMovement,

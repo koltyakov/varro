@@ -103,6 +103,7 @@ import {
   helpCircleIcon,
   hourglassIcon,
   languageIcon,
+  longArrowDownRightIcon,
   navArrowRightIcon,
   searchIcon,
   taskListIcon,
@@ -993,11 +994,18 @@ function QuestionToolSummary(props: {
               <span
                 class={`question-summary-answer ${props.skipped ? 'is-skipped' : item.answers.length === 0 ? 'is-unanswered' : ''}`}
               >
-                {props.skipped
-                  ? 'Skipped'
-                  : item.answers.length > 0
-                    ? item.answers.join(', ')
-                    : 'Unanswered'}
+                <Show
+                  when={!props.skipped && item.answers.length > 0}
+                  fallback={props.skipped ? 'Skipped' : 'Unanswered'}
+                >
+                  <UiIcon
+                    source={longArrowDownRightIcon}
+                    class="question-summary-reply-icon"
+                    width={18}
+                    height={18}
+                  />
+                  {item.answers.join(', ')}
+                </Show>
               </span>
             </div>
           )}

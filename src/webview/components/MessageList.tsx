@@ -57,7 +57,7 @@ import {
   registerInlineDiffLoadHandler,
   registerPresentationFlushHandler,
 } from '../lib/message-list-layout';
-import { shouldShowAssistantPartInline } from '../lib/part-utils';
+import { getFinalAssistantTextPartId, shouldShowAssistantPartInline } from '../lib/part-utils';
 import type { MessageEntry, Part } from '../types';
 import { editingMessage } from '../lib/message-edit-state';
 import { hasExpandedDiffOverlay } from '../lib/diff-overlay-state';
@@ -6152,6 +6152,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   function onWheel(event: WheelEvent) {
+    if (
+      !wheelListenerPassive &&
+      state.answerScrollGestures &&
+      handleAnswerWheel(event, jumpToAnswerBoundary)
+    )
+      return;
     if (event.ctrlKey) return;
     if (stickyNavigationOwnsScroll()) cancelStickyNavigation();
     // A purely horizontal gesture cannot move the transcript's vertical scroll position.
@@ -6325,11 +6331,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   const {
+    answerModifierHeld,
+    handleAnswerWheel,
     getWheelDeltaPixels,
     nestedScrollerWillConsumeWheel,
     nestedScrollerWillConsumeMovement,
     isTranscriptScrollKey,
   } = createInputGeometry({
+    isMac,
     get containerRef() {
       return containerRef;
     },
@@ -6454,6 +6463,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     if (
       pointerTarget instanceof Element &&
       (pointerTarget.closest('.user-message-card') ||
+        (stickyNavigationOwnsScroll() && pointerTarget.closest('.assistant-message-flow-item')) ||
         (searchNavigationTargetId() &&
           pointerTarget.closest('[data-msg-id]')?.getAttribute('data-msg-id') ===
             searchNavigationTargetId()))
@@ -6992,6 +7002,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   const passiveWheel = createMemo(
     () =>
       !editingMessage() &&
+      !(state.answerScrollGestures && answerModifierHeld()) &&
       !(
         autoScroll() &&
         (activeSessionWorking() ||
@@ -8832,6 +8843,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     trackLayoutVersion();
     return distanceFromBottom() > JUMP_TO_LATEST_MIN_HIDDEN_CONTENT_PX;
   });
+
+  function answerViewportTop(container: HTMLElement, bounds: DOMRect) {
+    if (!displayedStickyUserMessagePreview()) return bounds.top;
+    const gap = container.querySelector('.latest-user-message-sticky-bottom-solid');
+    return gap?.getBoundingClientRect().bottom ?? bounds.top;
+  }
+
   const readActiveTurnState = () => {
     scrollTop();
     stickyPreviewGeometryVersion();
@@ -8843,12 +8861,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const navigationTargetId = activeTurnNavigationTargetId();
     const sticky = stickyUserMessagePreviewCandidate();
     const visibleMessages = messageSnapshots();
-    if (visibleMessages.length === 0) return { primary: null, visibleIds };
+    let clippedAnswerId: string | null = null;
+    if (visibleMessages.length === 0) return { primary: null, visibleIds, clippedAnswerId };
     const container = containerRef;
     let firstVisibleIndex: number | null = null;
     if (container) {
       const containerBounds = container.getBoundingClientRect();
       const visibleTop = containerBounds.top + getMessageJumpTopInset();
+      let answerTop: number | undefined;
       const containerBottom = containerBounds.bottom;
       const range = visibleRange();
       const scanStart = shouldVirtualize() ? Math.max(0, range.coreStart - 1) : 0;
@@ -8863,6 +8883,21 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         if (!bubble) continue;
         const bounds = bubble.getBoundingClientRect();
         if (bounds.bottom <= visibleTop || bounds.top >= containerBottom) continue;
+        // Only the row crossing the reading edge can have a visible footer and
+        // a hidden start. Progress and tools above the final text don't count.
+        if (
+          entry.info.role === 'assistant' &&
+          entry.info.time.completed &&
+          bounds.bottom <= containerBottom
+        ) {
+          answerTop ??= answerViewportTop(container, containerBounds);
+          if (bounds.top < answerTop && bounds.bottom > answerTop) {
+            const answer = row.querySelector('.assistant-message-flow-item-final');
+            if (answer && answer.getBoundingClientRect().top < answerTop - 0.5) {
+              clippedAnswerId = entry.info.id;
+            }
+          }
+        }
         firstVisibleIndex ??= index;
         const groupId = groupIds.get(entry.info.id);
         if (groupId) visibleIds.add(groupId);
@@ -8887,13 +8922,28 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         ? (promptGroupFirstMessageIds().get(navigationTargetId) ?? navigationTargetId)
         : null
     );
-    return { primary, visibleIds };
+    return { primary, visibleIds, clippedAnswerId };
   };
-  // Streaming publishes scroll and measurement changes several times per delta. Rail markers
-  // rerun only when the primary turn or the set of highlighted turns actually changes.
+  // Share one visible-row scan between the rail and footer, even during streaming growth.
   const activeTurnState = createMemo(readActiveTurnState, {
     equals: (previous, next) =>
-      previous.primary === next.primary && sameKeys(previous.visibleIds, next.visibleIds),
+      previous.primary === next.primary &&
+      previous.clippedAnswerId === next.clippedAnswerId &&
+      sameKeys(previous.visibleIds, next.visibleIds),
+  });
+  const clippedAnswerId = createMemo(() => activeTurnState().clippedAnswerId);
+  const answerStartJump = createMemo(() => {
+    const messageId = clippedAnswerId();
+    if (!messageId || editingMessage() || hasExpandedDiffOverlay()) return null;
+    return {
+      messageId,
+      run: () => {
+        const answer = mountedMessageRows
+          .get(messageId)
+          ?.querySelector<HTMLElement>('.assistant-message-flow-item-final');
+        if (answer) jumpToAnswerBoundary(answer, 'start');
+      },
+    };
   });
 
   const { waitForMessageRow, alignMountedMessage } = createTurnDestination({
@@ -9053,6 +9103,100 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     if (!trackRef) return 8;
     const value = getComputedStyle(trackRef).getPropertyValue('--latest-user-message-sticky-gap');
     return Number.parseFloat(value) || 8;
+  }
+
+  function jumpToAnswerBoundary(answer: HTMLElement, edge: 'start' | 'end') {
+    const container = containerRef;
+    const row = answer.closest<HTMLElement>('[data-msg-id]');
+    const messageId = row?.dataset.msgId;
+    if (
+      !container ||
+      !messageId ||
+      mountedMessageRows.get(messageId) !== row ||
+      editingMessage() ||
+      hasExpandedDiffOverlay() ||
+      pointerScrollOwnershipActive
+    )
+      return false;
+
+    // Before completion only the current text part is an answer. Earlier Markdown
+    // in this same row may describe progress before a tool or a later text part.
+    const final = answer.classList.contains('assistant-message-flow-item-final');
+    if (!final) {
+      if (messageId !== lastAssistantID()) return false;
+      const message = messages()[messageIndexById().get(messageId) ?? -1];
+      if (!message || !isAssistantMessage(message.info) || message.info.time.completed)
+        return false;
+      const partId = state.streamingPartId ?? getFinalAssistantTextPartId(message.parts, true);
+      if (!partId || answer.dataset.assistantRenderKey !== `part:${partId}`) return false;
+    }
+
+    const viewport = container.getBoundingClientRect();
+    const top = answerViewportTop(container, viewport);
+    const bounds = answer.getBoundingClientRect();
+    if (edge === 'start' ? bounds.top >= top - 0.5 : bounds.bottom <= viewport.bottom + 0.5)
+      return false;
+
+    cancelStickyNavigation();
+    directScrollInputEpoch += 1;
+    userScrollOwnershipEpoch += 1;
+    cancelDeferredLayoutAnchor();
+    clearPendingStructuralScrollAnchor();
+    clearUpwardStickyHandoff();
+    directMovementAnchor = null;
+    historyAnchorSettleOwner = null;
+    resumeAutoScrollAfterDiffFocus = false;
+    finishWidthResizeNow();
+    releaseColdPrefixReserve();
+    setStickyNavigationInProgress(true);
+    disengageBottomFollow();
+
+    const epoch = stickyJumpSettleEpoch;
+    const generation = activeSessionGeneration;
+    const inset = getMessageJumpTopInset();
+    // Keep Copy and Fork in reach without scrolling into the next turn.
+    const footer =
+      edge === 'end' && final
+        ? (trailingAssistantDialogSummary()?.message.info.id === messageId
+            ? container.querySelector('.trailing-assistant-summary-row')
+            : row
+          )?.querySelector('.assistant-dialog-summary-content')
+        : null;
+    // If the real prompt scrolls back into view it replaces the pinned copy.
+    // Retain that space rather than alternating between two destinations.
+    const startInset = top - viewport.top + inset;
+    let stableFrames = 0;
+    let attempts = 0;
+    const align = () => {
+      if (disposed || stickyJumpSettleEpoch !== epoch) return;
+      if (generation !== activeSessionGeneration || !row.contains(answer) || !answer.isConnected) {
+        setStickyNavigationInProgress(false);
+        return;
+      }
+      const rect = container.getBoundingClientRect();
+      const target = (footer?.isConnected ? footer : answer).getBoundingClientRect();
+      const offset =
+        edge === 'start'
+          ? target.top - Math.max(rect.top + startInset, answerViewportTop(container, rect) + inset)
+          : target.bottom - rect.bottom + inset;
+      const destination = Math.max(
+        0,
+        Math.min(container.scrollTop + offset, container.scrollHeight - container.clientHeight)
+      );
+      if (Math.abs(destination - container.scrollTop) > 0.5) {
+        setPreservedScrollTop(destination);
+        stableFrames = 0;
+      } else stableFrames += 1;
+      if (++attempts < STICKY_NAVIGATION_SETTLE_FRAME_LIMIT && stableFrames < 2) {
+        requestAnimationFrame(align);
+        return;
+      }
+      rememberDetachedVisibleAnchor(captureWidthResizeVisibleScrollAnchor());
+      refreshPendingHistoryAnchor({ messageId });
+      setStickyNavigationInProgress(false);
+    };
+    align();
+    return true;
   }
 
   async function waitAndNavigateToMessage(
@@ -9523,6 +9667,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
               permissionMatchForTool={getPermissionMatchForTool}
               awaitingRejection={awaitingRejection}
               onWorkedSummaryHoverChange={handleWorkedSummaryHoverChange}
+              answerStartJump={answerStartJump()}
               onUserMessageHoverChange={handleWorkedSummaryHoverChange}
             />
           </Show>
@@ -9572,6 +9717,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
                   hasBuildAgent={hasBuildAgent()}
                   latestPlanImplementationMessageId={latestPlanImplementationMessageId()}
                   onWorkedSummaryHoverChange={handleWorkedSummaryHoverChange}
+                  answerStartJump={answerStartJump()}
                   showCompletedTime={
                     showPromptNumbers() ||
                     workedSummaryPromptMessageId() === trailing().summary.promptMessageId

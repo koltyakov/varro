@@ -590,6 +590,7 @@ export class WebviewSession {
       showFileDiffs: config.showFileDiffs,
       expandThinking: config.expandThinking,
       groupActiveEdits: config.groupActiveEdits,
+      answerScrollGestures: config.answerScrollGestures,
       showChangedFiles: config.showChangedFiles,
       showAutoApproveDots: config.showAutoApproveDots,
       busySendMode: config.busySendMode,
