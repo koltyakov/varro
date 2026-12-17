@@ -93,6 +93,7 @@ export type SessionMessagePage = MessageEntry[] & { nextCursor?: string };
 export type SessionListPage = {
   items: Session[];
   hasMore: boolean;
+  continuation?: number;
   incomplete?: boolean;
   unavailableDirectories?: string[];
 };
@@ -255,6 +256,7 @@ export const client = {
     async list(options?: {
       limit?: number;
       search?: string;
+      continuation?: number;
       roots?: boolean;
       archivedOnly?: boolean;
       directory?: string;
@@ -266,6 +268,8 @@ export const client = {
       if (options?.roots) params.set('roots', 'true');
       if (options?.archivedOnly) params.set('archivedOnly', 'true');
       if (options?.directory) params.set('directory', options.directory);
+      if (options?.continuation !== undefined)
+        params.set('continuation', String(options.continuation));
       const query = params.size > 0 ? `?${params.toString()}` : '';
       const path = `/session${query}`;
       const response = options?.signal
@@ -292,6 +296,17 @@ export const client = {
         items: requireArray<Session>(page.items, path).map(applySessionShareOverride),
         hasMore: page.hasMore,
       };
+      if (page.continuation !== undefined) {
+        if (
+          !isNumber(page.continuation) ||
+          !Number.isSafeInteger(page.continuation) ||
+          page.continuation <= 0 ||
+          options.search !== '*' ||
+          !options.directory
+        )
+          throw malformedResponse(path, 'a scoped search continuation');
+        result.continuation = page.continuation;
+      }
       if (page.incomplete === true) result.incomplete = true;
       if (Array.isArray(page.unavailableDirectories)) {
         result.unavailableDirectories = page.unavailableDirectories;
@@ -781,11 +796,23 @@ export const client = {
 
   varro: {
     sessionHistoryScope: {
-      async options(directory: string): Promise<SessionHistoryOptions> {
+      async options(
+        directory: string,
+        request?: { older?: boolean; signal: AbortSignal }
+      ): Promise<SessionHistoryOptions> {
         const params = new URLSearchParams({ directory, options: 'true' });
+        if (request?.older) params.set('older', 'true');
         const path = `${VARRO_API_ENDPOINTS.sessionHistoryScope}?${params}`;
-        const value = asRecord(await apiCall('GET', path));
-        if (!isBoolean(value?.nested) || !isBoolean(value.worktree)) {
+        const value = asRecord(
+          request
+            ? await apiCall('GET', path, undefined, { signal: request.signal })
+            : await apiCall('GET', path)
+        );
+        if (
+          !value ||
+          (value.nested !== null && !isBoolean(value.nested)) ||
+          (value.worktree !== null && !isBoolean(value.worktree))
+        ) {
           throw new Error(`Malformed response from ${path}`);
         }
         return { nested: value.nested, worktree: value.worktree };

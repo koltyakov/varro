@@ -894,7 +894,10 @@ describe('SessionListView model details', () => {
     openRepoWorkspace();
     renderSessionList();
     await vi.waitFor(() =>
-      expect(client.varro.sessionHistoryScope.options).toHaveBeenCalledWith('/repo')
+      expect(client.varro.sessionHistoryScope.options).toHaveBeenCalledWith('/repo', {
+        older: false,
+        signal: expect.any(AbortSignal),
+      })
     );
     flushSolid();
     const trigger = container.querySelector<HTMLButtonElement>('.session-history-scope-trigger');
@@ -911,6 +914,39 @@ describe('SessionListView model details', () => {
     click(trigger!);
     click(trigger!);
     expect(client.varro.sessionHistoryScope.options).toHaveBeenCalledOnce();
+    expect(reloadSessionsMock).not.toHaveBeenCalled();
+  });
+
+  it('offers an older history check without presenting unknown scopes as populated', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'directory',
+      git: true,
+    });
+    const pending = deferred<{ nested: boolean; worktree: boolean }>();
+    const options = vi
+      .mocked(client.varro.sessionHistoryScope.options)
+      .mockResolvedValueOnce({ nested: null, worktree: false })
+      .mockReturnValueOnce(pending.promise);
+    openRepoWorkspace();
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelector('.session-history-scope-trigger')).not.toBeNull()
+    );
+    click(container.querySelector<HTMLButtonElement>('.session-history-scope-trigger')!);
+    const menu = container.querySelector('.session-history-scope-menu')!;
+    expect(menu.textContent).not.toContain('Nested');
+    expect(menu.textContent).not.toContain('Worktree');
+    const check = menu.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
+    expect(check.textContent).toBe('Check older sessions');
+    click(check);
+    expect(check.disabled).toBe(true);
+    expect(options).toHaveBeenLastCalledWith('/repo', {
+      older: true,
+      signal: expect.any(AbortSignal),
+    });
+    pending.resolve({ nested: true, worktree: false });
+    await vi.waitFor(() => expect(menu.textContent).toContain('Nested'));
+    expect(menu.textContent).not.toContain('Check older');
     expect(reloadSessionsMock).not.toHaveBeenCalled();
   });
 
@@ -936,6 +972,7 @@ describe('SessionListView model details', () => {
       })
     );
     await vi.waitFor(() => expect(options).toHaveBeenCalledTimes(2));
+    expect(options.mock.calls[0]?.[1]?.signal.aborted).toBe(true);
     pending.resolve({ nested: false, worktree: false });
     await pending.promise;
     flushSolid();
@@ -980,6 +1017,56 @@ describe('SessionListView model details', () => {
       expect(container.querySelector('.session-item-title-text')?.textContent).toBe('local');
     }
   );
+
+  it('continues a sparse * search, appends unique matches and cancels Load more on clear', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'descendants',
+      git: true,
+    });
+    const match = session('from-subfolder', Date.now(), { directory: '/repo/sub' });
+    const late = session('late', Date.now(), { directory: '/repo/sub' });
+    const pending = deferred<{ items: Session[]; hasMore: boolean }>();
+    const list = vi
+      .spyOn(client.session, 'list')
+      .mockResolvedValueOnce({ items: [], hasMore: false, continuation: 4 })
+      .mockResolvedValueOnce({ items: [match], hasMore: true, continuation: 5 })
+      .mockResolvedValueOnce({
+        items: [match, session('another', Date.now(), { directory: '/repo/sub' })],
+        hasMore: true,
+        continuation: 6,
+      })
+      .mockReturnValueOnce(pending.promise);
+    openRepoWorkspace();
+    applyState(storePath('sessions', [session('local', Date.now(), { directory: '/repo' })]));
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelector('.session-history-scope-trigger')).not.toBeNull()
+    );
+    const input = container.querySelector<HTMLInputElement>('.session-list-search-input')!;
+    input.value = '*';
+    input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    flushSolid();
+    const button = () => container.querySelector<HTMLButtonElement>('.session-search-continue')!;
+    await vi.waitFor(() => expect(button()?.textContent).toBe('Search older sessions'));
+    expect(container.textContent).toContain('checked so far');
+    click(button());
+    await vi.waitFor(() => expect(button()?.textContent).toBe('Load more'));
+    expect(container.textContent).toContain('from-subfolder');
+    click(button());
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll('.session-item-title-text')).toHaveLength(2)
+    );
+    click(button());
+    expect(list.mock.calls.map(([options]) => options?.continuation)).toEqual([undefined, 4, 5, 6]);
+    expect(button().disabled).toBe(true);
+    click(container.querySelector<HTMLButtonElement>('.session-list-search-clear')!);
+    expect(list.mock.calls[3]?.[0]?.signal?.aborted).toBe(true);
+    pending.resolve({ items: [late], hasMore: false });
+    await pending.promise;
+    flushSolid();
+    expect(button()).toBeNull();
+    expect(container.querySelector('.session-item-title-text')?.textContent).toBe('local');
+  });
 
   it('restores a saved scope without waiting for discovery and lets users leave an empty scope', async () => {
     const options = deferred<{ nested: boolean; worktree: boolean }>();
@@ -1412,7 +1499,10 @@ describe('SessionListView model details', () => {
     flushSolid();
     await vi.waitFor(() => expect(getScope).toHaveBeenCalledWith('/repo-b'));
     await vi.waitFor(() =>
-      expect(client.varro.sessionHistoryScope.options).toHaveBeenCalledWith('/repo-b')
+      expect(client.varro.sessionHistoryScope.options).toHaveBeenCalledWith('/repo-b', {
+        older: false,
+        signal: expect.any(AbortSignal),
+      })
     );
     flushSolid();
     expect(send).toHaveBeenCalledWith({

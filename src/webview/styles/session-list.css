@@ -389,6 +389,27 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
   overflow: hidden;
 }
 
+.session-search-continue {
+  flex: none;
+  align-self: center;
+  margin: 4px;
+  padding: 5px 10px;
+  border-radius: var(--radius-control);
+  color: var(--color-vscode-link);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.session-search-continue:hover:not(:disabled) {
+  background: var(--color-vscode-list-hover);
+}
+
+.session-search-continue:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
 .session-list-sections {
   display: flex;
   flex-direction: column;

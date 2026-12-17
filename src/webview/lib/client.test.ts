@@ -57,6 +57,41 @@ it('reads scope availability separately from the saved selection', async () => {
   );
 });
 
+it('round trips unknown scopes and scoped search continuations without accepting backend cursors', async () => {
+  const { client } = await loadClient();
+  const signal = new AbortController().signal;
+  const page = { items: [], hasMore: false, continuation: 42 };
+  bridgeMocks.apiCall
+    .mockResolvedValueOnce({ nested: null, worktree: true })
+    .mockResolvedValueOnce(page)
+    .mockResolvedValueOnce({ ...page, continuation: 'opaque' });
+  await expect(
+    client.varro.sessionHistoryScope.options('/repo', { older: true, signal })
+  ).resolves.toEqual({ nested: null, worktree: true });
+  expect(bridgeMocks.apiCall).toHaveBeenLastCalledWith(
+    'GET',
+    '/varro/session-history-scope?directory=%2Frepo&options=true&older=true',
+    undefined,
+    { signal }
+  );
+  const query = {
+    limit: 30,
+    search: '*',
+    roots: true,
+    directory: '/repo',
+    continuation: 41,
+    signal,
+  };
+  await expect(client.session.list(query)).resolves.toEqual(page);
+  expect(bridgeMocks.apiCall).toHaveBeenLastCalledWith(
+    'GET',
+    '/session?limit=30&search=*&roots=true&directory=%2Frepo&continuation=41',
+    undefined,
+    { signal }
+  );
+  await expect(client.session.list(query)).rejects.toThrow('continuation');
+});
+
 it('normalizes V1 and V2 skills and only exposes file paths that can be opened', async () => {
   const { client } = await loadClient();
   bridgeMocks.apiCall.mockResolvedValueOnce([

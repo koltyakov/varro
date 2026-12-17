@@ -45,6 +45,9 @@ export type OpenCodeResponseMetadata = {
 export type OpenCodeRequestOptions = {
   captureNextCursor?: boolean;
   sessionDirectoriesOnly?: boolean;
+  sessionProjectID?: string;
+  /** Shared across sequential reads, charged before projection. */
+  responseBudget?: { bytes: number };
   /** Skip annotation reads outside an explicit history search. The catalog rechecks membership. */
   sessionDirectoryFilter?: (directory: string, projectID: string) => boolean;
   maxResponseBytes?: number;
@@ -307,7 +310,7 @@ export class OpenCodeTransport {
     if (this.testServerUrl && new URL(scoped.url).origin !== this.testServerUrl) {
       throw new Error('AI test transport refused a request outside its verified server');
     }
-    const budget = options?.stepFilesBudget;
+    const budget = options?.responseBudget ?? options?.stepFilesBudget;
     const maxResponseBytes = Math.min(
       options?.maxResponseBytes ?? OpenCodeTransport.RESPONSE_MAX_BYTES,
       budget?.bytes ?? Infinity

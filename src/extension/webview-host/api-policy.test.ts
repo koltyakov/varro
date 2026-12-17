@@ -1,6 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { isAllowedApiRequest } from './api-policy';
 describe('API route policy', () => {
+  it('allows continuation only for scoped wildcard searches and older checks only for discovery', () => {
+    const search = '/session?limit=30&roots=true&search=*&directory=%2Frepo';
+    const options = '/varro/session-history-scope?directory=%2Frepo&options=true';
+    expect(isAllowedApiRequest('GET', `${search}&continuation=7`)).toBe(true);
+    expect(isAllowedApiRequest('GET', `${options}&older=true`)).toBe(true);
+    for (const path of [
+      `${search}&cursor=token`,
+      `${search}&continuation=0`,
+      `${search}&continuation=1&continuation=2`,
+      `${search.replace('*', 'hello')}&continuation=1`,
+      '/session?limit=30&roots=true&search=*&continuation=1',
+      `${options}&older=true&older=true`,
+      `${options}&older=false`,
+      '/varro/session-history-scope?directory=%2Frepo&older=true',
+    ])
+      expect(isAllowedApiRequest('GET', path)).toBe(false);
+    expect(isAllowedApiRequest('POST', `${options}&older=true`)).toBe(false);
+  });
   it('accepts known API routes used by the webview client', () => {
     expect(isAllowedApiRequest('POST', '/varro/prompt-completion/test')).toBe(true);
     expect(isAllowedApiRequest('POST', '/varro/session/s/followups')).toBe(true);

@@ -101,6 +101,11 @@ const filteredSessionQuery = (url: URL) =>
   url.searchParams.get('roots') === 'true' &&
   ((queryWithOptionalDirectory(url, 'limit', 'search', 'roots') &&
     singleRequiredQuery(url, 'search')) ||
+    (onlyQuery(url, 'limit', 'search', 'roots', 'directory', 'continuation') &&
+      singleRequiredQuery(url, 'directory') &&
+      singleRequiredQuery(url, 'search') &&
+      url.searchParams.get('search') === '*' &&
+      positiveIntegerQuery(url, 'continuation')) ||
     (queryWithOptionalDirectory(url, 'limit', 'archivedOnly', 'roots') &&
       url.searchParams.getAll('archivedOnly').length === 1 &&
       url.searchParams.get('archivedOnly') === 'true'));
@@ -208,7 +213,9 @@ const API_ROUTES: ApiRoute[] = [
       singleRequiredQuery(url, 'directory') &&
       (onlyQuery(url, 'directory') ||
         (method === 'GET' &&
-          onlyQuery(url, 'directory', 'options') &&
+          onlyQuery(url, 'directory', 'options', 'older') &&
+          (!url.searchParams.has('older') ||
+            (singleRequiredQuery(url, 'older') && url.searchParams.get('older') === 'true')) &&
           url.searchParams.getAll('options').length === 1 &&
           url.searchParams.get('options') === 'true'))
   ),

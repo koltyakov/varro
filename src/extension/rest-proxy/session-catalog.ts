@@ -64,12 +64,12 @@ import {
   buildScopedSessionPath,
 } from './request-parsers';
 import type { RequestScope } from './request-context';
+import { HistoryBudget, SessionHistoryBatch, type HistoryStream } from './session-history-batch';
 
 const SESSION_VISIBILITY_LOOKUP_CONCURRENCY = 4;
 
 const CURRENT_PROJECT_CACHE_TTL_MS = 2_000;
 const SCOPE_OPTIONS_CACHE_TTL_MS = 30_000;
-const SCOPE_OPTIONS_MAX_PAGES = 4;
 
 const SESSION_EVENT_CATALOG_REFRESH_MS = 1_000;
 
@@ -107,7 +107,26 @@ type SessionCatalogProject = {
 
 type SessionHistoryInventory = {
   options: SessionHistoryOptions;
+  stream?: HistoryStream;
   directories?: { descendants: Set<string>; project: Set<string> };
+};
+
+type InventoryEntry = {
+  expiresAt: number;
+  value?: SessionHistoryInventory;
+  pending?: {
+    controller: AbortController;
+    readers: number;
+    request: Promise<SessionHistoryInventory>;
+  };
+};
+
+type SearchStream = HistoryStream & { buffered: WorkspaceSession[] };
+type HistorySearch = {
+  continuation: number;
+  // The metadata lookup can use up the first batch before a stream opens.
+  projectID?: string;
+  streams?: SearchStream[];
 };
 
 type AuthorizedSessionDirectory = {
@@ -182,10 +201,10 @@ export class SessionCatalog {
 
   private sessionCatalogGeneration = 0;
 
-  private readonly scopeOptions = new Map<
-    string,
-    { expiresAt: number; request: Promise<SessionHistoryInventory> }
-  >();
+  private readonly scopeOptions = new Map<string, InventoryEntry>();
+  private readonly historySearches = new Map<string, HistorySearch>();
+  private readonly activeSearches = new Map<string, AbortController>();
+  private nextContinuation = 0;
 
   private readonly projectGitWorktrees = new Map<
     string,
@@ -243,8 +262,20 @@ export class SessionCatalog {
     return this.sessionDirectories.get(sessionID);
   }
   clearStatusCatalogs() {
-    this.scopeOptions.clear();
+    this.clearHistoryProgress();
     this.workspaceSessionStatusCoordinator.clearCatalogs();
+  }
+
+  clearHistoryProgress(scopeChanged = false) {
+    for (const controller of this.activeSearches.values()) controller.abort();
+    this.activeSearches.clear();
+    this.historySearches.clear();
+    for (const entry of this.scopeOptions.values()) {
+      entry.pending?.controller.abort();
+      entry.pending = undefined;
+    }
+    // A scope switch changes authorization but leaves completed directory reads valid.
+    if (!scopeChanged) this.scopeOptions.clear();
   }
 
   /**
@@ -254,8 +285,7 @@ export class SessionCatalog {
   invalidateSessionCatalog(options: { movedSessionID?: string; scopeChanged?: boolean } = {}) {
     this.sessionCatalogGeneration++;
     this.workspaceSessionStatusCoordinator.clearCatalogs();
-    // Selecting a scope changes authorization, not which directories have sessions.
-    if (!options.scopeChanged) this.scopeOptions.clear();
+    this.clearHistoryProgress(options.scopeChanged);
     this.currentProjects.clear();
     this.sessionEventCatalogRefreshes.clear();
     this.authorizedSessionDirectories.clear();
@@ -822,15 +852,23 @@ export class SessionCatalog {
     // A list loaded across an invalidation, such as a narrower history scope, must not
     // republish the authorization that invalidation revoked.
     const catalogGeneration = this.sessionCatalogGeneration;
+    const continuation = url.searchParams.get('continuation');
+    if (requestedDirectory && requestedLimit && url.searchParams.get('search') === '*') {
+      const root = roots[0]!;
+      const mode = this.callbacks.getSessionHistoryScope?.(root) ?? 'directory';
+      if (mode !== 'directory')
+        return this.searchSessionScope(
+          root,
+          requestedLimit,
+          catalogGeneration,
+          continuation,
+          signal
+        );
+    }
+    if (continuation !== null) throw new Error('The session search scope has changed');
     const scopeRequests = new Map(
       roots.map((root) => [root, this.resolveSessionCatalogScope(root, signal)] as const)
     );
-    if (requestedDirectory && requestedLimit && url.searchParams.get('search') === '*') {
-      const scope = await scopeRequests.get(roots[0]!)!;
-      if (scope.kind !== 'exact') {
-        return this.searchSessionScope(scope, requestedLimit, catalogGeneration, signal);
-      }
-    }
     let perRootLimit = requestedLimit ?? FULL_SESSION_LIST_LIMIT;
     while (true) {
       signal?.throwIfAborted();
@@ -1528,7 +1566,8 @@ export class SessionCatalog {
 
   async loadSessionCatalogProject(
     root: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    budget?: HistoryBudget
   ): Promise<SessionCatalogProject> {
     const identity = normalizeWorkspaceIdentity(root);
     if (!identity) throw new Error('Invalid project root');
@@ -1538,8 +1577,13 @@ export class SessionCatalog {
       const entry = {
         expiresAt: Number.POSITIVE_INFINITY,
         request: Promise.resolve().then(async () => {
+          const options: OpenCodeRequestOptions = { directory: root };
+          if (budget) {
+            options.responseBudget = budget;
+            options.signal = budget.deadline;
+          }
           const value = asRecord(
-            await this.scope.request('GET', '/project/current', undefined, { directory: root })
+            await this.scope.request('GET', '/project/current', undefined, options)
           );
           if (typeof value?.id !== 'string' || typeof value.worktree !== 'string') {
             throw new Error('Malformed current project response');
@@ -1552,7 +1596,7 @@ export class SessionCatalog {
           if (typeof value.vcs === 'string') project.vcs = value.vcs;
           if (typeof project.vcs !== 'string') {
             const projects = await this.scope
-              .request('GET', '/project', undefined, { directory: root })
+              .request('GET', '/project', undefined, options)
               .catch(() => null);
             const match = Array.isArray(projects)
               ? projects.map(asRecord).find((item) => item?.id === project.id)
@@ -1583,35 +1627,63 @@ export class SessionCatalog {
     return `directory:${normalizeWorkspaceIdentity(root) ?? root}`;
   }
 
-  private sessionHistoryInventory(
+  private async sessionHistoryInventory(
     root: string,
     project: SessionCatalogProject,
-    signal?: AbortSignal
+    budget: HistoryBudget,
+    signal?: AbortSignal,
+    older = false
   ) {
+    signal?.throwIfAborted();
     const key = `${normalizeWorkspaceIdentity(root)}\0${this.getSessionHistoryScopeKey(project, root)}`;
-    const cached = this.scopeOptions.get(key);
-    if (cached && cached.expiresAt > Date.now()) return raceAgainstAbort(cached.request, signal);
-    const entry = {
-      expiresAt: Date.now() + SCOPE_OPTIONS_CACHE_TTL_MS,
-      request: this.findSessionHistoryInventory(root, project),
-    };
-    this.scopeOptions.set(key, entry);
-    void entry.request.catch(() => {
-      if (this.scopeOptions.get(key) === entry) this.scopeOptions.delete(key);
-    });
-    return raceAgainstAbort(entry.request, signal);
+    const entry: InventoryEntry = this.scopeOptions.get(key) ?? { expiresAt: 0 };
+    if (!entry.pending) {
+      if (entry.value && entry.expiresAt > Date.now() && (!older || !entry.value.stream))
+        return entry.value;
+      const controller = new AbortController();
+      const previous = older ? entry.value : undefined;
+      const batch = new SessionHistoryBatch(
+        this.callbacks.server,
+        controller.signal,
+        older ? 10 : 4,
+        budget
+      );
+      const request = this.findSessionHistoryInventory(root, project, batch, previous)
+        .then((value) => {
+          controller.signal.throwIfAborted();
+          entry.value = value;
+          entry.expiresAt = Date.now() + SCOPE_OPTIONS_CACHE_TTL_MS;
+          return value;
+        })
+        .finally(() => {
+          if (entry.pending?.controller === controller) entry.pending = undefined;
+        });
+      entry.pending = { controller, readers: 0, request };
+      this.scopeOptions.set(key, entry);
+    }
+    const pending = entry.pending;
+    pending.readers++;
+    try {
+      return await raceAgainstAbort(pending.request, signal);
+    } finally {
+      if (--pending.readers === 0 && entry.pending === pending) {
+        entry.pending = undefined;
+        pending.controller.abort();
+      }
+    }
   }
 
   // The picker and "*" search use the same definition of another checkout.
   private async sessionScopeMatcher(
     root: string,
     project: SessionCatalogProject,
-    signal?: AbortSignal
+    batch: SessionHistoryBatch
   ) {
+    const { signal, budget } = batch;
     const projectID = project.vcs === 'git' ? project.id : undefined;
     const worktrees =
       projectID && this.callbacks.server.apiVersion === 2
-        ? await this.readProjectGitWorktrees(projectID, root, signal).catch(() => {
+        ? await this.readProjectGitWorktrees(projectID, root, signal, budget).catch(() => {
             signal?.throwIfAborted();
             // Older servers expose only the main project directory.
             return undefined;
@@ -1647,19 +1719,23 @@ export class SessionCatalog {
       }
       return relative !== null ? 'descendants' : undefined;
     };
-    return { projectID, classify, canHaveWorktrees, hiddenTransfers };
+    return { projectID, classify, canHaveWorktrees, hiddenTransfers, worktrees };
   }
 
   // Discovery must not authorize, remember or return sessions outside the selected scope.
   private async findSessionHistoryInventory(
     root: string,
-    project: SessionCatalogProject
+    project: SessionCatalogProject,
+    batch: SessionHistoryBatch,
+    previous?: SessionHistoryInventory
   ): Promise<SessionHistoryInventory> {
     const server = this.callbacks.server;
-    const signal = AbortSignal.timeout(5_000);
-    const options = { nested: false, worktree: false };
+    const options: SessionHistoryOptions = {
+      nested: previous?.options.nested === true,
+      worktree: previous?.options.worktree === true,
+    };
     const { projectID, classify, canHaveWorktrees, hiddenTransfers } =
-      await this.sessionScopeMatcher(root, project, signal);
+      await this.sessionScopeMatcher(root, project, batch);
     const inspect = (rows: unknown[], directories?: SessionHistoryInventory['directories']) => {
       for (const row of rows) {
         const session = asRecord(row);
@@ -1688,18 +1764,17 @@ export class SessionCatalog {
       return false;
     };
 
-    if (server.isAttachOnly === false) {
+    if (!previous?.stream && server.isAttachOnly === false) {
       const hiddenIDs = [
         ...hiddenTransfers,
         ...this.callbacks.hiddenSessions.hiddenSessionIds(),
         ...this.callbacks.sessionTrash.hiddenSessionIds(),
       ];
-      const local = await readLocalSessionDirectories(
-        root,
-        projectID,
-        server.apiVersion,
-        hiddenIDs
+      const local = await raceAgainstAbort(
+        readLocalSessionDirectories(root, projectID, server.apiVersion, hiddenIDs),
+        batch.signal
       ).catch((error: unknown) => {
+        batch.signal.throwIfAborted();
         logger.warn(
           `Using the session API for scope options: ${error instanceof Error ? error.message : String(error)}`
         );
@@ -1712,110 +1787,164 @@ export class SessionCatalog {
       }
     }
 
-    let pages = 0;
-    for await (const rows of this.scopeSessionPages({
-      signal,
-      sessionDirectoriesOnly: true,
-      maxResponseBytes: 4 * 1024 * 1024,
-    })) {
-      if (inspect(rows) || ++pages >= SCOPE_OPTIONS_MAX_PAGES) break;
+    // Global pages also cover repositories nested under the workspace. Once only
+    // Worktree remains, start a separate project cursor: v2 cursors bind their filters.
+    const stream: HistoryStream =
+      previous?.stream &&
+      !previous.stream.projectID &&
+      options.nested &&
+      server.apiVersion === 2 &&
+      projectID
+        ? { projectID }
+        : { ...previous?.stream };
+    while (!stream.done) {
+      const rows = await batch.read(stream);
+      if (!rows) {
+        if (!options.nested) options.nested = null;
+        if (canHaveWorktrees && !options.worktree) options.worktree = null;
+        return { options, stream };
+      }
+      if (inspect(rows)) break;
     }
     return { options };
   }
 
-  // Search only after an explicit request. Stream root pages until the result
-  // limit is filled, even if the newest pages are all from the current folder.
   private async searchSessionScope(
-    scope: Exclude<ResolvedSessionCatalogScope, { kind: 'exact' }>,
+    root: string,
     limit: number,
     generation: number,
-    signal?: AbortSignal
+    continuation: string | null,
+    caller?: AbortSignal
   ) {
-    const project = await this.loadSessionCatalogProject(scope.root, signal);
-    const { classify, hiddenTransfers } = await this.sessionScopeMatcher(
-      scope.root,
-      project,
-      signal
-    );
-    const matches = (directory: string, projectID: unknown) =>
-      classify(directory, projectID) === scope.kind;
-    // Native v2 can query a directory without opening a project there. For a
-    // small local inventory this skips every page of unrelated session history.
-    const server = this.callbacks.server;
-    const directories =
-      server.apiVersion === 2 && server.isAttachOnly === false
-        ? (await this.sessionHistoryInventory(scope.root, project, signal)).directories?.[
-            scope.kind
-          ]
-        : undefined;
-    const targets = directories && directories.size <= 8 ? [...directories] : [undefined];
-    const results = await mapWithConcurrency(targets, 4, async (directory) => {
-      const sessions: WorkspaceSession[] = [];
-      for await (const rows of this.scopeSessionPages(
-        { signal, directory, sessionDirectoryFilter: matches },
-        directory ? Math.min(limit + 1, 250) : 250
-      )) {
-        const candidates = rows.filter((row) => {
-          const session = asRecord(row);
-          return (
-            session &&
-            !session.parentID &&
-            typeof session.id === 'string' &&
-            !hiddenTransfers.has(session.id) &&
-            typeof session.directory === 'string' &&
-            matches(session.directory, session.projectID)
-          );
-        });
-        const scoped = this.readSessionCatalog(candidates, scope).filter(
-          (session) =>
-            !this.isDedicatedWorkspaceDirectory(scope.root) ||
-            this.getSessionWorkspaceScope(session.id) === 'workspace'
-        );
-        sessions.push(...this.filterWorkspaceVisibleSessions(scoped));
-        if (sessions.length > limit) break;
+    const key = this.getSessionCatalogIdentity(root)!;
+    const previous = continuation === null ? undefined : this.historySearches.get(key);
+    if (continuation !== null && (!previous || String(previous.continuation) !== continuation))
+      throw new Error('Session history changed. Clear the search and try again.');
+    if (!previous) this.historySearches.delete(key);
+    this.activeSearches.get(key)?.abort();
+    const controller = new AbortController();
+    this.activeSearches.set(key, controller);
+    const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal;
+    const batch = new SessionHistoryBatch(this.callbacks.server, signal, 10, new HistoryBudget());
+    try {
+      const project = await this.loadSessionCatalogProject(root, batch.signal, batch.budget);
+      const scope = await this.resolveSessionCatalogScope(root, batch.signal);
+      if (scope.kind === 'exact' || this.getSessionCatalogIdentity(root) !== key)
+        throw new Error('The session search scope has changed');
+      if (previous?.projectID !== undefined && previous.projectID !== project.id)
+        throw new Error('The session search project has changed');
+      const { classify, hiddenTransfers, worktrees } = await this.sessionScopeMatcher(
+        scope.root,
+        project,
+        batch
+      );
+      const matches = (directory: string, projectID: unknown) =>
+        classify(directory, projectID) === scope.kind;
+      const visible = (session: WorkspaceSession) =>
+        !hiddenTransfers.has(session.id) && matches(session.directory, session.projectID);
+      // Advance a copy. Cancellation or a failed read leaves the previous page retryable.
+      const streams = previous?.streams
+        ? previous.streams.map((stream) => ({
+            ...stream,
+            buffered: this.filterWorkspaceVisibleSessions(stream.buffered.filter(visible)),
+          }))
+        : await this.startHistorySearch(scope, project, limit, batch);
+      const page: WorkspaceSession[] = [];
+      const dedicated = this.isDedicatedWorkspaceDirectory(scope.root);
+      // Local exact-directory streams are individually ordered. Only emit a row
+      // once every other stream has a head or is known to be exhausted.
+      search: while (page.length < limit) {
+        let newest: SearchStream | undefined;
+        for (const stream of streams) {
+          while (!stream.buffered.length && !stream.done) {
+            const rows = await batch.read(stream, matches);
+            if (!rows) break search;
+            const candidates = rows.filter((row) => {
+              const session = asRecord(row);
+              return (
+                session &&
+                !session.parentID &&
+                typeof session.id === 'string' &&
+                !hiddenTransfers.has(session.id) &&
+                typeof session.directory === 'string' &&
+                matches(session.directory, session.projectID)
+              );
+            });
+            const scoped = this.readSessionCatalog(candidates, scope).filter(
+              (session) => !dedicated || this.getSessionWorkspaceScope(session.id) === 'workspace'
+            );
+            stream.buffered = this.mergeWorkspaceSessions(
+              this.filterWorkspaceVisibleSessions(scoped)
+            );
+          }
+          const head = stream.buffered[0];
+          if (
+            head &&
+            (!newest || getSessionActivityTime(head) > getSessionActivityTime(newest.buffered[0]!))
+          )
+            newest = stream;
+        }
+        if (!newest) break;
+        page.push(newest.buffered.shift()!);
       }
-      return sessions;
-    });
-    const sessions = this.mergeWorkspaceSessions(results.flat());
-    signal?.throwIfAborted();
-    if (generation !== this.sessionCatalogGeneration)
-      throw new Error('Session scope changed during search');
-    const page = sessions.slice(0, limit);
-    this.rememberAuthorizedSessionCatalog(scope.root, scope, page, false);
-    const items = page.map((session) => this.projectWorkspaceCatalogSession(session));
-    this.rememberSessionPage(items, false, true, page);
-    return { items, hasMore: sessions.length > limit };
+      signal.throwIfAborted();
+      this.assertSessionCatalogGeneration(generation);
+      this.rememberAuthorizedSessionCatalog(scope.root, scope, page, false);
+      const items = page.map((session) => {
+        const projected = this.projectWorkspaceCatalogSession(session);
+        return worktrees && session.projectID === project.id
+          ? {
+              ...projected,
+              isGitWorktree: worktrees.has(normalizeWorkspaceIdentity(session.directory)!),
+            }
+          : projected;
+      });
+      this.rememberSessionPage(items, false, true, page);
+      if (!streams.some((stream) => stream.buffered.length || !stream.done)) {
+        this.historySearches.delete(key);
+        return { items, hasMore: false };
+      }
+      const next = ++this.nextContinuation;
+      this.historySearches.set(key, { continuation: next, streams, projectID: project.id });
+      return { items, hasMore: page.length === limit, continuation: next };
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!batch.budget.deadline.aborted) throw error;
+      // No page was committed. Retain any buffered rows and retry setup on demand.
+      const paused = previous ?? { continuation: ++this.nextContinuation };
+      this.historySearches.set(key, paused);
+      return { items: [], hasMore: false, continuation: paused.continuation };
+    } finally {
+      if (this.activeSearches.get(key) === controller) this.activeSearches.delete(key);
+    }
   }
 
-  // Nested repositories can have a different project ID. Read the same global
-  // root pages as Nested. The matcher rejects unrelated directories.
-  private async *scopeSessionPages(options: OpenCodeRequestOptions, limit = 250) {
-    const query = new URLSearchParams({ roots: 'true', archived: 'true', limit: String(limit) });
-    const endpoint = options.directory ? '/session' : '/experimental/session';
-    const cursors = new Set<string>();
-    for (;;) {
-      options.signal?.throwIfAborted();
-      const response = await this.callbacks.server.request(
-        'GET',
-        `${endpoint}?${query}`,
-        undefined,
-        {
-          ...options,
-          unscoped: !options.directory,
-          captureNextCursor: true,
-        }
+  private async startHistorySearch(
+    scope: Exclude<ResolvedSessionCatalogScope, { kind: 'exact' }>,
+    project: SessionCatalogProject,
+    limit: number,
+    batch: SessionHistoryBatch
+  ): Promise<SearchStream[]> {
+    const server = this.callbacks.server;
+    if (server.apiVersion === 2 && server.isAttachOnly === false) {
+      const inventory = await this.sessionHistoryInventory(
+        scope.root,
+        project,
+        batch.budget,
+        batch.signal
       );
-      options.signal?.throwIfAborted();
-      const page = asRecord(response);
-      const rows = Array.isArray(response) ? response : page?.data;
-      if (!Array.isArray(rows)) throw new Error('Malformed scope session inventory');
-      yield rows;
-      if (!page?.nextCursor) return;
-      if (typeof page.nextCursor !== 'string' || cursors.has(page.nextCursor))
-        throw new Error('Invalid scope inventory cursor');
-      cursors.add(page.nextCursor);
-      query.set('cursor', page.nextCursor);
+      const directories = inventory.directories?.[scope.kind];
+      if (directories && directories.size <= 8)
+        return [...directories].map((directory) => ({
+          directory,
+          pageSize: Math.min(limit + 1, 250),
+          buffered: [],
+        }));
     }
+    // A nested repository can have a different project ID.
+    const projectID =
+      server.apiVersion === 2 && scope.kind === 'project' ? scope.projectID : undefined;
+    return [{ projectID, buffered: [] }];
   }
 
   async handleSessionHistoryScopeRequest(
@@ -1823,8 +1952,20 @@ export class SessionCatalog {
     signal?: AbortSignal
   ) {
     const root = this.requireOpenWorkspaceRoot(request.directory);
+    if (request.options) {
+      const budget = new HistoryBudget();
+      const stop = signal ? AbortSignal.any([signal, budget.deadline]) : budget.deadline;
+      try {
+        const project = await this.loadSessionCatalogProject(root, stop, budget);
+        return (await this.sessionHistoryInventory(root, project, budget, signal, request.older))
+          .options;
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!budget.deadline.aborted) throw error;
+        return { nested: null, worktree: null };
+      }
+    }
     const project = await this.loadSessionCatalogProject(root, signal);
-    if (request.options) return (await this.sessionHistoryInventory(root, project, signal)).options;
     const key = this.getSessionHistoryScopeKey(project, request.directory);
     await this.callbacks.associateSessionHistoryScope?.(request.directory, key);
     if (request.scope) {
@@ -2089,7 +2230,8 @@ export class SessionCatalog {
   readProjectGitWorktrees(
     projectID: string,
     root: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    budget?: HistoryBudget
   ): Promise<ReadonlySet<string>> {
     let cached = this.projectGitWorktrees.get(projectID);
     if (!cached || cached.expiresAt <= Date.now()) {
@@ -2100,7 +2242,11 @@ export class SessionCatalog {
             'GET',
             `/experimental/worktree?projectID=${encodeURIComponent(projectID)}`,
             undefined,
-            { directory: root, signal: AbortSignal.timeout(5_000) }
+            {
+              directory: root,
+              signal: budget?.deadline ?? AbortSignal.timeout(5_000),
+              responseBudget: budget,
+            }
           )
           .then((value) => {
             if (!Array.isArray(value)) throw new Error('Malformed project worktree inventory');
@@ -2136,6 +2282,14 @@ export class SessionCatalog {
     const items = Array.isArray(data) ? data : Array.isArray(page?.items) ? page.items : null;
     const root = getExplicitWorkspaceDirectory(path) ?? this.getOpenWorkspaceRoots()[0];
     if (!items || !root) return data;
+    // Wildcard results already use the matcher's inventory. Avoid a second
+    // worktree request for every nested repository after the batch ends.
+    if (
+      new URL(path, 'http://localhost').searchParams.get('search') === '*' &&
+      getExplicitWorkspaceDirectory(path) &&
+      (this.callbacks.getSessionHistoryScope?.(root) ?? 'directory') !== 'directory'
+    )
+      return data;
     const projectIDs = [
       ...new Set(
         items.flatMap((item) => {
@@ -2837,7 +2991,7 @@ export class SessionCatalog {
           request.rootID,
           entry.root.directory
         );
-        if (restored) this.scopeOptions.clear();
+        if (restored) this.clearHistoryProgress();
         return Boolean(restored);
       }
       case 'delete': {
@@ -2930,7 +3084,7 @@ export class SessionCatalog {
     if (!entry) {
       throw new Error('404 Session not found');
     }
-    this.scopeOptions.clear();
+    this.clearHistoryProgress();
     const sessionIds = entry.sessions.map((session) => session.id);
     await this.callbacks.removeSessionImages(sessionIds);
     this.callbacks.sessionState.removeSessions(sessionIds);
@@ -2946,7 +3100,7 @@ export class SessionCatalog {
       throw new Error('404 Session not found');
     }
     await this.deleteSessionForDirectory({ id: sessionID, directory: sessionDirectory });
-    this.scopeOptions.clear();
+    this.clearHistoryProgress();
     this.callbacks.sessionState.removeSessions([sessionID]);
     while (this.permanentlyDeletedSessionIds.size >= PERMANENT_DELETION_TOMBSTONE_LIMIT) {
       const oldest = this.permanentlyDeletedSessionIds.values().next().value;

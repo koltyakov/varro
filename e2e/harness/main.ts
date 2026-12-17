@@ -6092,6 +6092,17 @@ async function handleApiRequest(
 
   if (method === 'GET' && path === '/session') {
     const search = url.searchParams.get('search')?.toLowerCase();
+    if (startupOptions.has('sparseHistory') && search === '*') {
+      const continuation = url.searchParams.get('continuation');
+      if (!continuation) return { items: [], hasMore: false, continuation: 1 };
+      const item = {
+        ...makeSession(`older-${continuation}`, `Older session ${continuation}`, Date.now()),
+        directory: `${WORKSPACE_PATH}/src`,
+      };
+      return continuation === '1'
+        ? { items: [item], hasMore: true, continuation: 2 }
+        : { items: [item], hasMore: false };
+    }
     const rootsOnly = url.searchParams.get('roots') === 'true';
     const archivedOnly = url.searchParams.get('archivedOnly') === 'true';
     const limit = Number(url.searchParams.get('limit'));
@@ -6167,6 +6178,11 @@ async function handleApiRequest(
     };
   }
 
+  if (startupOptions.has('sparseHistory') && path === '/varro/session-history-scope') {
+    if (url.searchParams.has('options'))
+      return { nested: url.searchParams.has('older') ? true : null, worktree: false };
+    return { scope: method === 'POST' ? asRecord(body)?.scope : 'directory', git: true };
+  }
   if (method === 'GET' && path === '/varro/session-history-scope') {
     if (url.searchParams.get('options') === 'true') return { nested: false, worktree: false };
     return { scope: 'directory', git: true };

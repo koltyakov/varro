@@ -193,11 +193,14 @@ function SessionHistoryScopePicker(props: {
 }) {
   const [scope, setScope] = createSignal<SessionHistoryScope>('directory');
   const [available, setAvailable] = createSignal<SessionHistoryOptions>();
+  const [checkingOlder, setCheckingOlder] = createSignal(false);
+  const unchecked = () => available()?.nested === null || available()?.worktree === null;
   const [open, setOpen] = createSignal(false);
   let root: HTMLDivElement | undefined;
   let requestKey = 0;
   let saveKey = 0;
   let optionsKey = 0;
+  let optionsController: AbortController | undefined;
   let scopeLoaded = false;
 
   const options = createMemo(() =>
@@ -211,19 +214,38 @@ function SessionHistoryScopePicker(props: {
   );
 
   // Discovery never delays restoring the saved scope or reloading its rows.
-  const refreshOptions = () => {
+  const cancelOptions = () => {
+    optionsKey++;
+    optionsController?.abort();
+    optionsController = undefined;
+    setCheckingOlder(false);
+  };
+  const refreshOptions = (older = false) => {
     if (!scopeLoaded) return;
-    const key = ++optionsKey;
-    void client.varro.sessionHistoryScope.options(props.directory).then(
-      (value) => {
-        if (key === optionsKey) setAvailable(value);
-      },
-      () => {
-        // Keep the last known options on a transient failure.
-        if (key === optionsKey)
-          setAvailable((previous) => previous ?? { nested: false, worktree: false });
-      }
-    );
+    cancelOptions();
+    const key = optionsKey;
+    const controller = new AbortController();
+    optionsController = controller;
+    setCheckingOlder(older);
+    void client.varro.sessionHistoryScope
+      .options(props.directory, { older, signal: controller.signal })
+      .then(
+        (value) => {
+          if (key === optionsKey) setAvailable(value);
+        },
+        (error) => {
+          // Keep the last known options on a transient failure.
+          if (key !== optionsKey) return;
+          setAvailable((previous) => previous ?? { nested: null, worktree: null });
+          if (older) setError(error instanceof Error ? error.message : String(error));
+        }
+      )
+      .finally(() => {
+        if (key === optionsKey) {
+          optionsController = undefined;
+          setCheckingOlder(false);
+        }
+      });
   };
   onCleanup(
     onMessage((message) => {
@@ -235,13 +257,16 @@ function SessionHistoryScopePicker(props: {
       }
     })
   );
-  createEffect(() => state.recycleBinEntries?.length, refreshOptions);
+  createEffect(
+    () => state.recycleBinEntries?.length,
+    () => refreshOptions()
+  );
 
   createEffect(
     () => props.directory,
     (directory) => {
       const key = ++requestKey;
-      optionsKey += 1;
+      cancelOptions();
       scopeLoaded = false;
       saveKey += 1;
       setOpen(false);
@@ -269,7 +294,10 @@ function SessionHistoryScopePicker(props: {
   createEffect(
     () => props.hidden,
     (hidden) => {
-      if (hidden) setOpen(false);
+      if (hidden) {
+        setOpen(false);
+        if (untrack(checkingOlder)) cancelOptions();
+      }
     }
   );
 
@@ -280,11 +308,13 @@ function SessionHistoryScopePicker(props: {
   onCleanup(() => {
     requestKey += 1;
     optionsKey += 1;
+    optionsController?.abort();
     saveKey += 1;
     document.removeEventListener('pointerdown', dismiss);
   });
 
   const selectScope = async (next: SessionHistoryScope) => {
+    if (checkingOlder()) cancelOptions();
     if (next === scope()) {
       setOpen(false);
       return;
@@ -311,7 +341,13 @@ function SessionHistoryScopePicker(props: {
   };
 
   return (
-    <Show when={!props.hidden && available() && (options().length > 1 || scope() !== 'directory')}>
+    <Show
+      when={
+        !props.hidden &&
+        available() &&
+        (unchecked() || options().length > 1 || scope() !== 'directory')
+      }
+    >
       <div
         ref={(element) => {
           root = element;
@@ -353,6 +389,17 @@ function SessionHistoryScopePicker(props: {
                 </Tooltip>
               )}
             </For>
+            <Show when={unchecked()}>
+              <button
+                type="button"
+                role="menuitem"
+                class="session-history-scope-option"
+                disabled={checkingOlder()}
+                onClick={() => refreshOptions(true)}
+              >
+                {checkingOlder() ? 'Checking older sessions…' : 'Check older sessions'}
+              </button>
+            </Show>
           </div>
         </Show>
       </div>
@@ -1586,14 +1633,67 @@ export function SessionListView(props: {
   let searchRequestKey = 0;
   let searchAbortController: AbortController | undefined;
   let searchDebounceTimer: ReturnType<typeof setTimeout> | undefined;
+  const [searchGeneration, setSearchGeneration] = createSignal(0);
+  const [nextSearch, setNextSearch] = createSignal<{ continuation: number; hasMore: boolean }>();
+  const wildcardDirectory = createMemo(() =>
+    trimmedSearchQuery() === '*' && sessionHistoryScope() !== 'directory'
+      ? sessionHistoryDirectory()
+      : null
+  );
+  onCleanup(
+    onMessage((message) => {
+      if (message.type === 'session/transferred' || message.type === 'session/catalog-invalidated')
+        setSearchGeneration((value) => value + 1);
+    })
+  );
+  const searchPage = async (
+    query: string,
+    directory: string | undefined,
+    continuation?: number
+  ) => {
+    const requestKey = searchRequestKey;
+    const controller = new AbortController();
+    searchAbortController = controller;
+    setIsSearchingAllSessions(true);
+    try {
+      const page = await listCompleteSessionPage({
+        limit: SESSION_SEARCH_LIMIT,
+        search: query,
+        roots: true,
+        directory,
+        continuation,
+        signal: controller.signal,
+      });
+      if (requestKey !== searchRequestKey || controller.signal.aborted) return;
+      setNativeSearchResults((previous) => {
+        if (!previous || continuation === undefined) return page.items;
+        const merged = new Map(previous.map((item) => [item.id, item]));
+        for (const item of page.items) merged.set(item.id, item);
+        return [...merged.values()];
+      });
+      setNextSearch(
+        page.continuation === undefined
+          ? undefined
+          : {
+              continuation: page.continuation,
+              hasMore: page.hasMore,
+            }
+      );
+    } catch (error) {
+      if (requestKey !== searchRequestKey || controller.signal.aborted) return;
+      setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (requestKey === searchRequestKey) setIsSearchingAllSessions(false);
+    }
+  };
   createEffect(
     () => ({
       query: trimmedSearchQuery(),
       showSearch: shouldShowSearch(),
-      directory:
-        trimmedSearchQuery() === '*' && sessionHistoryScope() !== 'directory'
-          ? (sessionHistoryDirectory() ?? undefined)
-          : (folderFilter() ?? undefined),
+      directory: wildcardDirectory() ?? folderFilter() ?? undefined,
+      generation: wildcardDirectory() && searchGeneration(),
+      scope: wildcardDirectory() && sessionHistoryScope(),
+      trash: wildcardDirectory() && state.recycleBinEntries?.length,
     }),
     ({ query, showSearch, directory }) => {
       if (searchDebounceTimer !== undefined) clearTimeout(searchDebounceTimer);
@@ -1602,35 +1702,16 @@ export function SessionListView(props: {
       searchAbortController = undefined;
       searchRequestKey += 1;
       setNativeSearchResults(null);
+      setNextSearch(undefined);
       if (!showSearch || !query) {
         setIsSearchingAllSessions(false);
         return;
       }
 
-      const requestKey = searchRequestKey;
-      const controller = new AbortController();
-      searchAbortController = controller;
       setIsSearchingAllSessions(true);
       searchDebounceTimer = setTimeout(() => {
         searchDebounceTimer = undefined;
-        void listCompleteSessionPage({
-          limit: SESSION_SEARCH_LIMIT,
-          search: query,
-          roots: true,
-          directory,
-          signal: controller.signal,
-        })
-          .then((page) => {
-            if (requestKey !== searchRequestKey || controller.signal.aborted) return;
-            setNativeSearchResults(page.items);
-          })
-          .catch((error) => {
-            if (requestKey !== searchRequestKey || controller.signal.aborted) return;
-            setError(error instanceof Error ? error.message : String(error));
-          })
-          .finally(() => {
-            if (requestKey === searchRequestKey) setIsSearchingAllSessions(false);
-          });
+        void searchPage(query, directory);
       }, SESSION_SEARCH_DEBOUNCE_MS);
     }
   );
@@ -1780,10 +1861,11 @@ export function SessionListView(props: {
       .filter(
         (session) =>
           isVisibleSession(session) &&
-          matchesFolderFilter(
-            session.transfer?.originDirectory ?? session.directory,
-            session.transfer ? undefined : session.workspaceScope
-          )
+          (wildcardDirectory() ||
+            matchesFolderFilter(
+              session.transfer?.originDirectory ?? session.directory,
+              session.transfer ? undefined : session.workspaceScope
+            ))
       );
   });
   const filteredSessions = createMemo(() =>
@@ -2929,10 +3011,33 @@ export function SessionListView(props: {
               debounce={SESSION_SEARCH_DEBOUNCE_MS}
             />
           </Match>
+          <Match when={nextSearch()}>
+            <div class="session-empty" role="status">
+              No matches in the sessions checked so far.
+            </div>
+          </Match>
           <Match when={isResolvingSubagents()}>
             <SessionListSkeleton empty label="Loading sub-agent sessions" />
           </Match>
         </Switch>
+        <Show when={nextSearch()}>
+          {(next) => (
+            <button
+              type="button"
+              class="session-search-continue"
+              disabled={isSearchingAllSessions()}
+              onClick={() =>
+                void searchPage('*', wildcardDirectory() ?? undefined, next().continuation)
+              }
+            >
+              {isSearchingAllSessions()
+                ? 'Searching…'
+                : next().hasMore
+                  ? 'Load more'
+                  : 'Search older sessions'}
+            </button>
+          )}
+        </Show>
         <Show when={notice()}>
           {(item) => (
             <div class="session-selection-notice" role="status">

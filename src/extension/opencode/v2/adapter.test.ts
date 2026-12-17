@@ -126,6 +126,30 @@ describe('configured permission ordering', () => {
 });
 
 describe('project-scoped session catalog', () => {
+  it('filters Worktree history on the server without resolving a location per page', async () => {
+    const wire = vi.fn(async () => ({ data: [], cursor: { next: 'next' } }));
+    const adapter = new OpenCodeV2Adapter(wire);
+    const responseBudget = { bytes: 12345 };
+    await expect(
+      adapter.request(
+        'GET',
+        '/experimental/session?roots=true&limit=250&archived=true',
+        undefined,
+        {
+          unscoped: true,
+          sessionProjectID: 'project/1',
+          captureNextCursor: true,
+          responseBudget,
+        }
+      )
+    ).resolves.toEqual({ data: [], nextCursor: 'next' });
+    expect(wire).toHaveBeenCalledExactlyOnceWith(
+      'GET',
+      '/api/session?limit=250&project=project%2F1&parentID=null',
+      undefined,
+      expect.objectContaining({ unscoped: true, responseBudget })
+    );
+  });
   it('projects directory pages without looking up annotations or locations', async () => {
     const wire = vi.fn(async () => ({
       data: [

@@ -205,6 +205,29 @@ test('filters sessions through the session search input', async ({ page }) => {
   ]);
 });
 
+test('checks older scopes and continues a sparse wildcard search in a narrow sidebar', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 280, height: 800 });
+  await page.goto('/e2e/harness/index.html?scenario=session-search&sparseHistory');
+  await page.getByRole('button', { name: 'Session history: Folder' }).click();
+  const nested = page.getByRole('menuitemradio', { name: 'Nested' });
+  await expect(nested).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'Check older sessions' }).click();
+  await nested.click();
+  await page.getByLabel('Search sessions').fill('*');
+  await page.getByRole('button', { name: 'Search older sessions' }).click();
+  await expect(page.locator('.session-item-title-text')).toHaveText(['Older session 1']);
+  await page.getByRole('button', { name: 'Load more' }).click();
+  await expect(page.locator('.session-item-title-text')).toHaveText([
+    'Older session 1',
+    'Older session 2',
+  ]);
+  await expect(page.locator('.session-search-continue')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Clear search' }).click();
+  await expect(page.getByRole('button', { name: 'Session history: Nested' })).toBeVisible();
+});
+
 test('opens a filtered session with keyboard navigation', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=session-search');
 

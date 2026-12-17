@@ -922,7 +922,9 @@ export class OpenCodeV2Adapter {
         (await this.capabilities(options)).sessionArchiving
       )
         target.searchParams.set('archived', 'true');
-      if (url.searchParams.get('scope') === 'project' && directory) {
+      if (options.sessionProjectID) {
+        target.searchParams.set('project', options.sessionProjectID);
+      } else if (url.searchParams.get('scope') === 'project' && directory) {
         const location = asRecord(await raw('GET', query('/api/location', true)));
         const projectID = asRecord(location?.project)?.id;
         if (isString(projectID)) target.searchParams.set('project', projectID);

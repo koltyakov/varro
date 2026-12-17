@@ -175,6 +175,7 @@ export class RestProxy {
   }
 
   cancelAllRequests(reason = 'Workspace changed') {
+    this.catalog.clearHistoryProgress();
     for (const request of this.workspaceRequests) {
       request.controller.abort(new Error(reason));
     }

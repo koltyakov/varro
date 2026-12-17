@@ -61,6 +61,7 @@ export type SessionHistoryScopeRequest = {
   directory: string;
   scope?: SessionHistoryScope;
   options?: boolean;
+  older?: boolean;
 };
 
 export interface RestProxyCallbacks {

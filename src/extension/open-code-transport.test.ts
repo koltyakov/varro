@@ -538,6 +538,23 @@ describe('credential recovery', () => {
   });
 });
 
+it('charges actual response bytes across history requests and stops when exhausted', async () => {
+  const transport = createTransport();
+  const fetchMock = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => Response.json(['é']));
+  const bytes = Buffer.byteLength(JSON.stringify(['é']));
+  const responseBudget = { bytes: bytes * 2 };
+  const read = () =>
+    transport.request('GET', '/experimental/session?roots=true', undefined, { responseBudget });
+  await read();
+  expect(responseBudget.bytes).toBe(bytes);
+  await read();
+  expect(responseBudget.bytes).toBe(0);
+  await expect(read()).rejects.toThrow('safety limit');
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
 describe('v1 session compatibility', () => {
   it.each(['/session?limit=100', '/session/parent/children'])(
     'hides v2 headers in %s without hiding empty or older sessions',

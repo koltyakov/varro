@@ -21,6 +21,8 @@ import {
 import { describe, expect, it, vi, type Mock } from 'vitest';
 
 import type { RestProxyCallbacks } from './types';
+import type { OpenCodeRequestOptions } from '../open-code-transport';
+import { OpenCodeResponseTooLargeError } from '../opencode-response-error';
 import * as localDirectories from '../local-session-directories';
 
 describe('RestProxy session-catalog', () => {
@@ -1184,6 +1186,12 @@ describe('RestProxy session-catalog', () => {
       expect(proxy.isSessionCatalogInventoryAuthorized(expected[0])).toBe(true);
       expect(proxy.isSessionCatalogInventoryAuthorized('unrelated')).toBe(false);
       expect(proxy.isSessionCatalogInventoryAuthorized('root')).toBe(false);
+      expect(serverRequest).toHaveBeenCalledWith(
+        'GET',
+        expect.stringContaining('cursor=older'),
+        undefined,
+        expect.objectContaining({ sessionProjectID: scope === 'project' ? 'project' : undefined })
+      );
     }
   );
 
@@ -1192,8 +1200,14 @@ describe('RestProxy session-catalog', () => {
     const serverRequest = vi.fn(async (_method: string, path: string) => {
       if (path === '/project/current') return { id: 'project', worktree: '/repo', vcs: 'git' };
       if (path.startsWith('/experimental/worktree')) return [];
-      if (path.startsWith('/experimental/session?') && pages < 5)
-        return { data: [], nextCursor: `next-${++pages}` };
+      if (path.startsWith('/experimental/session?')) {
+        const query = new URL(path, 'http://localhost').searchParams;
+        expect(query.get('cursor')).toBe(pages ? `next-${pages}` : null);
+        expect(query.get('limit')).toBe('250');
+        if (++pages === 15)
+          return { data: [{ id: 'deep', directory: '/repo/sub', projectID: 'other' }] };
+        return { data: [], nextCursor: `next-${pages}` };
+      }
       throw new Error(`Unexpected request: ${path}`);
     });
     const { proxy, callbacks } = createProxy({
@@ -1202,8 +1216,273 @@ describe('RestProxy session-catalog', () => {
     await proxy.handleRequest(
       makePayload(814, 'GET', '/varro/session-history-scope?directory=%2Frepo&options=true')
     );
-    expectApiResponse(callbacks, { id: 814, data: { nested: false, worktree: false } });
+    expectApiResponse(callbacks, { id: 814, data: { nested: null, worktree: false } });
     expect(pages).toBe(4);
+    const older = '/varro/session-history-scope?directory=%2Frepo&options=true&older=true';
+    await Promise.all([817, 818].map((id) => proxy.handleRequest(makePayload(id, 'GET', older))));
+    expectApiResponse(callbacks, { id: 817, data: { nested: null, worktree: false } });
+    expect(pages).toBe(14);
+    await proxy.handleRequest(makePayload(819, 'GET', older));
+    expectApiResponse(callbacks, { id: 819, data: { nested: true, worktree: false } });
+    expect(pages).toBe(15);
+    expect(proxy.isSessionCatalogInventoryAuthorized('deep')).toBe(false);
+  });
+
+  it('checks only the Git project when Worktree is still unknown, with an independent cursor', async () => {
+    let globalPages = 0;
+    const request = vi.fn(
+      async (_method: string, path: string, _body?: unknown, options?: OpenCodeRequestOptions) => {
+        if (path === '/project/current') return { id: 'p', vcs: 'git', worktree: '/repo' };
+        if (path.startsWith('/experimental/worktree'))
+          return [{ strategy: 'git', directory: '/linked' }];
+        if (!options?.sessionProjectID)
+          return {
+            data: [{ id: 'nested', directory: '/repo/sub' }],
+            nextCursor: `global-${++globalPages}`,
+          };
+        expect(options.sessionProjectID).toBe('p');
+        expect(path).not.toContain('global-');
+        if (!path.includes('cursor=')) return { data: [], nextCursor: 'project-next' };
+        return { data: [{ id: 'old', directory: '/linked/src', projectID: 'p' }] };
+      }
+    );
+    const { proxy, callbacks } = createProxy({
+      server: callbackPart('server', { apiVersion: 2, isAttachOnly: true, request }),
+    });
+    const path = '/varro/session-history-scope?directory=%2Frepo&options=true';
+    await proxy.handleRequest(makePayload(820, 'GET', path));
+    expectApiResponse(callbacks, { id: 820, data: { nested: true, worktree: null } });
+    await proxy.handleRequest(makePayload(821, 'GET', `${path}&older=true`));
+    expectApiResponse(callbacks, { id: 821, data: { nested: true, worktree: true } });
+    expect(globalPages).toBe(4);
+    expect(proxy.isSessionCatalogInventoryAuthorized('old')).toBe(false);
+  });
+
+  it('resumes sparse wildcard searches and drains overflow without skipping rows or authorizing them early', async () => {
+    const cursors: (string | null)[] = [];
+    const request = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') return { id: 'global', vcs: 'none', worktree: '/' };
+      const cursor = new URL(path, 'http://localhost').searchParams.get('cursor');
+      cursors.push(cursor);
+      if (cursor === 'c10')
+        return {
+          data: ['a', 'b', 'c'].map((id) => ({ id, directory: '/repo/sub' })),
+          nextCursor: 'last',
+        };
+      if (cursor === 'last') return { data: [{ id: 'd', directory: '/repo/sub' }] };
+      return {
+        data: cursors.length === 1 ? [{ id: 'recent', directory: '/repo/sub' }] : [],
+        nextCursor: `c${cursors.length}`,
+      };
+    });
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(request),
+      getSessionHistoryScope: () => 'descendants',
+    });
+    const path = '/session?directory=%2Frepo&search=*&roots=true&limit=2';
+    await proxy.handleRequest(makePayload(822, 'GET', path));
+    expect(cursors).toHaveLength(10);
+    expectApiResponse(callbacks, {
+      id: 822,
+      data: { items: [{ id: 'recent', directory: '/repo/sub' }], hasMore: false, continuation: 1 },
+    });
+    await proxy.handleRequest(makePayload(823, 'GET', `${path}&continuation=1`));
+    expectApiResponse(callbacks, {
+      id: 823,
+      data: {
+        items: ['a', 'b'].map((id) => ({ id, directory: '/repo/sub' })),
+        hasMore: true,
+        continuation: 2,
+      },
+    });
+    expect(proxy.isSessionCatalogInventoryAuthorized('c')).toBe(false);
+    await proxy.handleRequest(makePayload(824, 'GET', `${path}&continuation=2`));
+    expectApiResponse(callbacks, {
+      id: 824,
+      data: { items: ['c', 'd'].map((id) => ({ id, directory: '/repo/sub' })), hasMore: false },
+    });
+    expect(cursors).toEqual([null, ...Array.from({ length: 10 }, (_, i) => `c${i + 1}`), 'last']);
+  });
+
+  it('preserves the last complete cursor when the wire budget is spent and rejects invalidated continuations', async () => {
+    let pages = 0;
+    const request = vi.fn(
+      async (_method: string, path: string, _body?: unknown, options?: OpenCodeRequestOptions) => {
+        if (path === '/project/current') return { id: 'global', vcs: 'none', worktree: '/' };
+        const budget = options!.responseBudget!;
+        expect(options?.maxResponseBytes).toBe(4 * 1024 * 1024);
+        expect(budget.bytes).toBe((16 - (pages % 4) * 4) * 1024 * 1024);
+        budget.bytes -= 4 * 1024 * 1024;
+        return { data: [], nextCursor: `page-${++pages}` };
+      }
+    );
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(request),
+      getSessionHistoryScope: () => 'descendants',
+    });
+    const path = '/session?directory=%2Frepo&search=*&roots=true&limit=30';
+    await proxy.handleRequest(makePayload(825, 'GET', path));
+    expectApiResponse(callbacks, { id: 825, data: { items: [], hasMore: false, continuation: 1 } });
+    expect(pages).toBe(4);
+    await proxy.handleRequest(makePayload(826, 'GET', `${path}&continuation=1`));
+    expect(request.mock.calls[5]?.[1]).toContain('cursor=page-4');
+    expect(pages).toBe(8);
+    proxy.invalidateSessionCatalog({ movedSessionID: 'moved' });
+    await proxy.handleRequest(makePayload(827, 'GET', `${path}&continuation=2`));
+    expectApiResponse(callbacks, {
+      id: 827,
+      error: expect.stringContaining('Session history changed'),
+    });
+    expect(pages).toBe(8);
+  });
+
+  it('pauses instead of reporting absence when project resolution spends the deadline', async () => {
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
+    const project = deferred<unknown>();
+    const request = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') return project.promise;
+      return { data: [{ id: 'older', directory: '/repo/sub' }] };
+    });
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(request),
+      getSessionHistoryScope: () => 'descendants',
+    });
+    const path = '/session?directory=%2Frepo&search=*&roots=true&limit=30';
+    const search = proxy.handleRequest(makePayload(831, 'GET', path));
+    await settle(() => expect(request).toHaveBeenCalledOnce());
+    timeout.mockRestore();
+    deadline.abort();
+    await search;
+    expectApiResponse(callbacks, { id: 831, data: { items: [], hasMore: false, continuation: 1 } });
+    project.resolve({ id: 'global', worktree: '/', vcs: 'none' });
+    await proxy.handleRequest(makePayload(832, 'GET', `${path}&continuation=1`));
+    expectApiResponse(callbacks, {
+      id: 832,
+      data: { items: [{ id: 'older', directory: '/repo/sub' }], hasMore: false },
+    });
+  });
+
+  it('charges fallback discovery and wildcard pages to one batch when local SQLite is unavailable', async () => {
+    const read = vi
+      .spyOn(localDirectories, 'readLocalSessionDirectories')
+      .mockRejectedValue(new Error('unavailable'));
+    let pages = 0;
+    const request = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') return { id: 'global', worktree: '/', vcs: 'none' };
+      return { data: [], nextCursor: `page-${++pages}` };
+    });
+    const { proxy, callbacks } = createProxy({
+      server: callbackPart('server', { apiVersion: 2, isAttachOnly: false, request }),
+      getSessionHistoryScope: () => 'descendants',
+    });
+    await proxy.handleRequest(
+      makePayload(833, 'GET', '/session?directory=%2Frepo&search=*&roots=true&limit=30')
+    );
+    expectApiResponse(callbacks, { id: 833, data: { items: [], hasMore: false, continuation: 1 } });
+    expect(pages).toBe(10);
+    read.mockRestore();
+  });
+
+  it('merges local directory results in order across continuations without re-reading buffered pages', async () => {
+    const read = vi.spyOn(localDirectories, 'readLocalSessionDirectories').mockResolvedValue([
+      { id: 'new', directory: '/repo/a' },
+      { id: 'middle', directory: '/repo/b' },
+    ]);
+    const request = vi.fn(
+      async (_method: string, path: string, _body?: unknown, options?: OpenCodeRequestOptions) => {
+        if (path === '/project/current') return { id: 'global', worktree: '/', vcs: 'none' };
+        const directory = options?.directory;
+        return {
+          data:
+            directory === '/repo/a'
+              ? [
+                  { id: 'new', directory, time: { updated: 3 } },
+                  { id: 'old', directory, time: { updated: 1 } },
+                ]
+              : [{ id: 'middle', directory, time: { updated: 2 } }],
+        };
+      }
+    );
+    const { proxy, callbacks } = createProxy({
+      server: callbackPart('server', { apiVersion: 2, isAttachOnly: false, request }),
+      getSessionHistoryScope: () => 'descendants',
+    });
+    const path = '/session?directory=%2Frepo&search=*&roots=true&limit=2';
+    await proxy.handleRequest(makePayload(834, 'GET', path));
+    expectApiResponse(callbacks, {
+      id: 834,
+      data: {
+        items: ['new', 'middle'].map((id) => expect.objectContaining({ id })),
+        hasMore: true,
+        continuation: 1,
+      },
+    });
+    await proxy.handleRequest(makePayload(835, 'GET', `${path}&continuation=1`));
+    expectApiResponse(callbacks, {
+      id: 835,
+      data: { items: [expect.objectContaining({ id: 'old' })], hasMore: false },
+    });
+    expect(request).toHaveBeenCalledTimes(3);
+    read.mockRestore();
+  });
+
+  it('retries oversized pages at the same cursor and resumes a timed out read', async () => {
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
+    const pending = deferred<unknown>();
+    const request = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') return { id: 'global', vcs: 'none', worktree: '/' };
+      if (!path.includes('cursor=')) return { data: [], nextCursor: 'retry' };
+      if (path.includes('limit=250')) throw new OpenCodeResponseTooLargeError(4 * 1024 * 1024);
+      if (!deadline.signal.aborted) return pending.promise;
+      return { data: [{ id: 'found', directory: '/repo/sub' }] };
+    });
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(request),
+      getSessionHistoryScope: () => 'descendants',
+    });
+    const path = '/session?directory=%2Frepo&search=*&roots=true&limit=30';
+    const search = proxy.handleRequest(makePayload(828, 'GET', path));
+    await settle(() => expect(request).toHaveBeenCalledTimes(4));
+    expect(timeout).toHaveBeenCalledWith(5000);
+    timeout.mockRestore();
+    deadline.abort();
+    await search;
+    expectApiResponse(callbacks, { id: 828, data: { items: [], hasMore: false, continuation: 1 } });
+    await proxy.handleRequest(makePayload(829, 'GET', `${path}&continuation=1`));
+    expect(request.mock.calls[4]?.[1]).toContain('limit=125&cursor=retry');
+    expectApiResponse(callbacks, {
+      id: 829,
+      data: { items: [{ id: 'found', directory: '/repo/sub' }], hasMore: false },
+    });
+    pending.resolve({ data: [] });
+  });
+
+  it.each([
+    '/varro/session-history-scope?directory=%2Frepo&options=true',
+    '/session?directory=%2Frepo&search=*&roots=true&limit=30',
+  ])('aborts pending history reads for %s', async (path) => {
+    const pending = deferred<unknown>();
+    let signal: AbortSignal | undefined;
+    const request = vi.fn(
+      async (_method: string, route: string, _body?: unknown, options?: OpenCodeRequestOptions) => {
+        if (route === '/project/current') return { id: 'global', vcs: 'none', worktree: '/' };
+        signal = options?.signal;
+        return pending.promise;
+      }
+    );
+    const { proxy } = createProxy({
+      server: serverWith(request),
+      getSessionHistoryScope: () => 'descendants',
+    });
+    const task = proxy.handleRequest({ ...makePayload(830, 'GET', path), cancelKey: 'history' });
+    await settle(() => expect(signal).toBeDefined());
+    proxy.cancelRequest({ id: 830, cancelKey: 'history' });
+    await task;
+    expect(signal?.aborted).toBe(true);
+    pending.resolve({ data: [{ id: 'late', directory: '/repo/sub' }] });
+    expect(proxy.isSessionCatalogInventoryAuthorized('late')).toBe(false);
   });
 
   it('pages past unrelated non-Git folders and stops at the first visible descendant', async () => {
