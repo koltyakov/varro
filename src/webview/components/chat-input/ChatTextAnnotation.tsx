@@ -5,6 +5,7 @@ import type { DroppedFile } from '../../../shared/protocol';
 import { observePopupViewport } from '../../lib/popup-position';
 import { selectionMarkdown } from '../../lib/selection-markdown';
 import { writeClipboard } from '../../lib/write-clipboard';
+import { markdownCitationSelection } from '../markdown-citation-selection';
 import { selectionText } from '../markdown-path-truncation';
 
 type AnnotationSelection = {
@@ -36,6 +37,7 @@ export function ChatTextAnnotation(props: {
       globalThis.CSS?.highlights?.get(SELECTION_HIGHLIGHT) === selectionHighlight
     ) {
       CSS.highlights.delete(SELECTION_HIGHLIGHT);
+      markdownCitationSelection.setAnnotationRange(undefined);
     }
     selectionHighlight = undefined;
   };
@@ -81,8 +83,10 @@ export function ChatTextAnnotation(props: {
     setEditing(false);
     clearHighlight();
     if (globalThis.CSS?.highlights && globalThis.Highlight) {
-      selectionHighlight = new Highlight(range.cloneRange());
+      const annotationRange = range.cloneRange();
+      selectionHighlight = new Highlight(annotationRange);
       CSS.highlights.set(SELECTION_HIGHLIGHT, selectionHighlight);
+      markdownCitationSelection.setAnnotationRange(annotationRange);
     }
     const bounds = range.getBoundingClientRect?.();
     const markdown = selectionMarkdown(range);
@@ -207,6 +211,9 @@ export function ChatTextAnnotation(props: {
             .interactive-list ::highlight(${SELECTION_HIGHLIGHT}) {
               background-color: var(--vscode-editor-selectionBackground, color-mix(in srgb, var(--color-vscode-accent) 30%, transparent));
               color: var(--color-vscode-fg);
+            }
+            .interactive-list .link-leading-content > img::highlight(${SELECTION_HIGHLIGHT}) {
+              background-color: transparent;
             }
           `}</style>
           <div

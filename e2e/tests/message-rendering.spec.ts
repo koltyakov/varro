@@ -1,7 +1,7 @@
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: These E2E callbacks mutate protocol-shaped messages owned by the controlled harness fixture. */
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { getE2EState, postWebviewMessage } from './helpers';
+import { getE2EState, postWebviewMessage, waitForHarnessStartup } from './helpers';
 
 async function expectSelectionEdgeContinuity(
   page: Page,
@@ -591,6 +591,58 @@ test('keeps PDF icons visible before and after exact-path validation', async ({ 
     await expect(icon).toBeVisible();
 });
 
+for (const [role, content] of [
+  [
+    'assistant',
+    'Check [WAF #5475](https://example.test/5475) as its changes are absent from `main`.',
+  ],
+  ['user', 'Check whether https://example.test/5475 has merged.'],
+] as const) {
+  test(`keeps the ${role} URL icon highlighted while selecting and annotating text`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 454, height: 600 });
+    await page.goto('/e2e/harness/index.html?scenario=blank');
+    await waitForHarnessStartup(page);
+    const composer = page.getByRole('textbox', { name: 'Message composer' });
+    await composer.fill(content);
+    await composer.press('Enter');
+    // The link appears mid-stream. Later chunks replace its paragraph until the final period.
+    await expect(page.locator('.chat-turn-assistant p')).toHaveText(/5475.*\.$/);
+    await expect(page.getByLabel('Send (Enter)')).toBeVisible();
+    const passage = page.locator(`.chat-turn-${role} p`).filter({ hasText: '5475' });
+    const leading = passage.locator('.external-link .link-leading-content');
+    const unselected = await leading.screenshot();
+    const { columns, lineEdges, textEdges } = await passage.evaluate((element) => {
+      const wrapper = element.querySelector('.link-leading-content')!.getBoundingClientRect();
+      const label = element.querySelector('.link-leading-label')!.getBoundingClientRect();
+      const box = element.getBoundingClientRect();
+      const edges = (rect: DOMRect) => [
+        Math.round(rect.top - box.top) + 1,
+        Math.round(rect.bottom - box.top) - 2,
+      ];
+      const left = Math.round(wrapper.left - box.left);
+      const text = Math.round(label.left - box.left);
+      window.getSelection()?.selectAllChildren(element);
+      return {
+        columns: [left - 2, left + 1, text - 1, text + 1],
+        lineEdges: edges(wrapper),
+        textEdges: edges(label),
+      };
+    });
+    const native = await passage.screenshot({ path: testInfo.outputPath('url-selected.png') });
+    await expectSelectionEdgeContinuity(page, native, columns, lineEdges);
+    await passage.click({ button: 'right', position: { x: 10, y: 10 } });
+    await page.getByRole('menuitem', { name: 'Annotate', exact: true }).click();
+    const note = page.getByRole('textbox', { name: 'Annotation', exact: true });
+    await note.fill('Check the merge.');
+    const annotated = await passage.screenshot({ path: testInfo.outputPath('url-annotated.png') });
+    await expectSelectionEdgeContinuity(page, annotated, columns, [...lineEdges, ...textEdges]);
+    await note.press('Escape');
+    expect(await leading.screenshot()).toEqual(unselected);
+  });
+}
+
 for (const [kind, selector, label] of [
   ['validated', 'a.file-path-link', 'README.md'],
   ['missing', 'code.citation-path', 'missing-file.ts'],
@@ -660,7 +712,7 @@ for (const [kind, selector, label] of [
         ? `dev ${label} using the server credentials. Verified its SHA-256 matches the original.`
         : label
     );
-    await expect(leading).toHaveClass(/file-icon-selected/);
+    await expect(leading).toHaveClass(/link-icon-selected/);
     const selected = await icon.screenshot();
     const geometry = await leading.evaluate((element) => {
       const labelElement = element.querySelector('.link-leading-label');
@@ -751,7 +803,7 @@ for (const [kind, selector, label] of [
         return window.getSelection()?.toString();
       }, backward);
       expect(firstCharacter).toBe(label[0]);
-      await expect(leading).toHaveClass(/file-icon-selected/);
+      await expect(leading).toHaveClass(/link-icon-selected/);
       await expectSelectionEdgeContinuity(
         page,
         await leading.screenshot(),
@@ -770,16 +822,16 @@ for (const [kind, selector, label] of [
       if (!last) throw new Error('Expected citation text');
       window.getSelection()?.setBaseAndExtent(last, last.length - 1, last, last.length);
     });
-    await expect(leading).not.toHaveClass(/file-icon-selected/);
+    await expect(leading).not.toHaveClass(/link-icon-selected/);
     await reference.evaluate((element) => {
       const range = document.createRange();
       range.selectNodeContents(element);
       window.getSelection()?.removeAllRanges();
       window.getSelection()?.addRange(range);
     });
-    await expect(leading).toHaveClass(/file-icon-selected/);
+    await expect(leading).toHaveClass(/link-icon-selected/);
     await page.evaluate(() => window.getSelection()?.removeAllRanges());
-    await expect(leading).not.toHaveClass(/file-icon-selected/);
+    await expect(leading).not.toHaveClass(/link-icon-selected/);
     expect(await leading.getAttribute('style')).toBe('');
   });
 }

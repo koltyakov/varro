@@ -1,4 +1,13 @@
-import { createEffect, For, Show, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
+import {
+  createEffect,
+  For,
+  Show,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onSettled,
+  untrack,
+} from 'solid-js';
 import { formatExtensionContext } from '../../../shared/extension-context';
 import { showAttachmentDetails } from '../../host/extensions';
 import { Portal } from '@solidjs/web';
@@ -51,6 +60,7 @@ import { AttachmentLabel } from '../AttachmentLabel';
 import { ImagePreviewOverlay, createImagePreviewEffect } from '../ImagePreview';
 import type { PreviewImage } from '../ImagePreview';
 import { MarkdownRenderer, renderCodeBlockHtml } from '../MarkdownRenderer';
+import { markdownCitationSelection } from '../markdown-citation-selection';
 import { CodeHighlightBinding } from '../../lib/code-highlight-binding';
 import type { MarkdownInlineSlot } from '../MarkdownRenderer';
 import { getPdfDataUrlSize } from '../../../shared/native-pdf';
@@ -1395,6 +1405,13 @@ function buildInlineTextSegments(
 }
 
 function ExternalLink(props: { link: Extract<InlineTextSegment, { type: 'external-link' }> }) {
+  let anchor: HTMLAnchorElement | undefined;
+  onSettled(() => {
+    // Plain user text bypasses MarkdownRenderer, which already owns its inline slots.
+    if (!anchor || anchor.closest('.user-message-markdown')) return;
+    return markdownCitationSelection.bind(anchor);
+  });
+
   const openExternal = (event: MouseEvent) => {
     event.preventDefault();
     // Keep VS Code's webview host from opening the same link a second time.
@@ -1405,6 +1422,7 @@ function ExternalLink(props: { link: Extract<InlineTextSegment, { type: 'externa
 
   return (
     <a
+      ref={(element) => (anchor = element)}
       class="external-link"
       href={props.link.target}
       data-external="true"

@@ -57,8 +57,8 @@ describe('markdown citation selection', () => {
     expect(first.readWrapperBox).toHaveBeenCalledTimes(1);
     expect(second.readWrapperBox).not.toHaveBeenCalled();
     expect(second.readLabelBox).not.toHaveBeenCalled();
-    expect(first.wrapper.classList).toContain('file-icon-selected');
-    expect(first.wrapper.style.getPropertyValue('--file-selection-width')).toBe('15px');
+    expect(first.wrapper.classList).toContain('link-icon-selected');
+    expect(first.wrapper.style.getPropertyValue('--link-selection-width')).toBe('15px');
     expect(window.getSelection()?.toString()).toBe('README.md');
 
     const writeStyle = vi.spyOn(first.wrapper.style, 'setProperty');
@@ -70,14 +70,14 @@ describe('markdown citation selection', () => {
   it('includes the first character in either direction but excludes suffixes and carets', () => {
     const { text, wrapper, readLabelBox } = fixture();
     select(text, 0, 1);
-    expect(wrapper.classList).toContain('file-icon-selected');
+    expect(wrapper.classList).toContain('link-icon-selected');
     select(text, 1, 0);
-    expect(wrapper.classList).toContain('file-icon-selected');
+    expect(wrapper.classList).toContain('link-icon-selected');
     select(text, 1, text.length);
-    expect(wrapper.classList).not.toContain('file-icon-selected');
+    expect(wrapper.classList).not.toContain('link-icon-selected');
     expect(wrapper.style.cssText).toBe('');
     select(text, 0, 0);
-    expect(wrapper.classList).not.toContain('file-icon-selected');
+    expect(wrapper.classList).not.toContain('link-icon-selected');
     expect(readLabelBox).toHaveBeenCalledTimes(2);
   });
 
@@ -113,7 +113,7 @@ describe('markdown citation selection', () => {
     readLabelBox.mockReturnValue(new DOMRect(27, 24, 83, 16));
     window.dispatchEvent(new Event('resize'));
     vi.advanceTimersToNextFrame();
-    expect(wrapper.style.getPropertyValue('--file-selection-width')).toBe('17px');
+    expect(wrapper.style.getPropertyValue('--link-selection-width')).toBe('17px');
     expect(readWrapperBox).toHaveBeenCalledTimes(2);
     select(text, 0, 0);
     window.dispatchEvent(new Event('resize'));
@@ -127,7 +127,7 @@ describe('markdown citation selection', () => {
     root.replaceChildren();
     document.dispatchEvent(new Event('selectionchange'));
     vi.advanceTimersToNextFrame();
-    expect(wrapper.classList).not.toContain('file-icon-selected');
+    expect(wrapper.classList).not.toContain('link-icon-selected');
     expect(wrapper.style.cssText).toBe('');
 
     const removeListener = vi.spyOn(document, 'removeEventListener');
@@ -148,9 +148,9 @@ describe('markdown citation selection', () => {
     const second = fixture('missing.ts');
     select(first.text, 0, first.text.length);
     first.dispose();
-    expect(first.wrapper.classList).not.toContain('file-icon-selected');
+    expect(first.wrapper.classList).not.toContain('link-icon-selected');
     expect(first.wrapper.style.cssText).toBe('');
     select(second.text, 0, second.text.length);
-    expect(second.wrapper.classList).toContain('file-icon-selected');
+    expect(second.wrapper.classList).toContain('link-icon-selected');
   });
 });

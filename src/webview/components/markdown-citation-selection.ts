@@ -1,10 +1,11 @@
 const roots = new Set<HTMLElement>();
 const painted = new Set<HTMLElement>();
+let annotationRange: Range | undefined;
 let pendingFrame: number | undefined;
 
 function clearHighlight(element: HTMLElement): void {
-  element.classList.remove('file-icon-selected');
-  element.style.removeProperty('--file-selection-width');
+  element.classList.remove('link-icon-selected', 'link-icon-annotated');
+  element.style.removeProperty('--link-selection-width');
   painted.delete(element);
 }
 
@@ -15,40 +16,45 @@ function update(): void {
     selection && !selection.isCollapsed
       ? Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index))
       : [];
-  const highlights = new Map<HTMLElement, number>();
+  const highlights = new Map<
+    HTMLElement,
+    { width: number; selected: boolean; annotated: boolean }
+  >();
 
   // Read every selected label before writing styles. Unselected roots need no geometry reads.
   for (const root of roots) {
-    if (!root.isConnected || !ranges.some((range) => range.intersectsNode(root))) continue;
-    for (const icon of root.querySelectorAll('.link-leading-content > img.file-path-icon')) {
-      const wrapper = icon.parentElement;
-      const label = wrapper?.querySelector('.link-leading-label');
+    if (!root.isConnected) continue;
+    if (
+      !annotationRange?.intersectsNode(root) &&
+      !ranges.some((range) => range.intersectsNode(root))
+    )
+      continue;
+    for (const wrapper of root.querySelectorAll<HTMLElement>('.link-leading-content')) {
+      const label = wrapper.querySelector('.link-leading-label');
       const text = label?.firstChild;
-      if (!wrapper || !label || !(text instanceof Text) || !text.length) continue;
+      if (!label || !(text instanceof Text) || !text.length) continue;
       const firstCharacterLength = Array.from(text.data)[0]?.length ?? 1;
-      if (
-        !ranges.some(
-          (range) =>
-            range.comparePoint(text, 0) === 0 &&
-            range.comparePoint(text, firstCharacterLength) === 0
-        )
-      )
-        continue;
+      const includesFirstCharacter = (range: Range) =>
+        range.comparePoint(text, 0) === 0 && range.comparePoint(text, firstCharacterLength) === 0;
+      const selected = ranges.some(includesFirstCharacter);
+      const annotated = !!annotationRange && includesFirstCharacter(annotationRange);
+      if (!selected && !annotated) continue;
 
       const labelBox = label.getBoundingClientRect();
       const wrapperBox = wrapper.getBoundingClientRect();
-      highlights.set(wrapper, labelBox.left - wrapperBox.left);
+      highlights.set(wrapper, { width: labelBox.left - wrapperBox.left, selected, annotated });
     }
   }
 
   for (const element of painted) {
     if (!highlights.has(element)) clearHighlight(element);
   }
-  for (const [element, width] of highlights) {
+  for (const [element, { width, selected, annotated }] of highlights) {
     const pixels = `${width}px`;
-    if (element.style.getPropertyValue('--file-selection-width') !== pixels)
-      element.style.setProperty('--file-selection-width', pixels);
-    if (!painted.has(element)) element.classList.add('file-icon-selected');
+    if (element.style.getPropertyValue('--link-selection-width') !== pixels)
+      element.style.setProperty('--link-selection-width', pixels);
+    element.classList.toggle('link-icon-selected', selected);
+    element.classList.toggle('link-icon-annotated', annotated);
     painted.add(element);
   }
 }
@@ -59,13 +65,18 @@ function schedule(): void {
 
 // All mounted renderers share one listener and one read/write pass per selection frame.
 export const markdownCitationSelection = {
+  // The annotation editor takes focus, leaving only the cloned CSS highlight range.
+  setAnnotationRange(range: Range | undefined): void {
+    annotationRange = range;
+    if (roots.size) schedule();
+  },
   bind(root: HTMLElement): () => void {
     if (!roots.size) {
       document.addEventListener('selectionchange', schedule);
       window.addEventListener('resize', schedule);
     }
     roots.add(root);
-    if (window.getSelection()?.rangeCount) schedule();
+    if (annotationRange || window.getSelection()?.rangeCount) schedule();
     return () => {
       roots.delete(root);
       for (const element of painted) {

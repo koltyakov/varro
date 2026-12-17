@@ -2472,25 +2472,37 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
   text-decoration: inherit;
 }
 
-.rendered-markdown .link-leading-content.file-icon-selected {
+.rendered-markdown .link-leading-content:is(.link-icon-selected, .link-icon-annotated) {
   position: relative;
   isolation: isolate;
 }
 
-/* Native selection fills the line box, which is taller than text-range glyph bounds. */
-.rendered-markdown .file-icon-selected::before {
+/* Native selection fills the line box. A CSS highlight follows the inline label's glyph box. */
+.rendered-markdown .link-icon-annotated > .link-leading-label {
+  position: relative;
+}
+
+.rendered-markdown .link-icon-selected::before,
+.rendered-markdown .link-icon-annotated > .link-leading-label::before {
   content: '';
   position: absolute;
   z-index: -1;
   pointer-events: none;
-  left: 0;
   top: 0;
   bottom: 0;
-  width: var(--file-selection-width);
+  width: var(--link-selection-width);
   background: var(
     --vscode-editor-selectionBackground,
     color-mix(in srgb, var(--color-vscode-accent) 30%, transparent)
   );
+}
+
+.rendered-markdown .link-icon-selected::before {
+  left: 0;
+}
+
+.rendered-markdown .link-icon-annotated > .link-leading-label::before {
+  right: 100%;
 }
 
 .rendered-markdown a:not(.file-path-link):hover .link-leading-label,
