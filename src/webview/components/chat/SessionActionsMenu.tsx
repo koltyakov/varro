@@ -265,6 +265,21 @@ export function SessionActionsMenu(props: {
                 directory={props.session.directory}
                 onComplete={() => props.state.close()}
               />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const sessionId = props.session.id;
+                  const directory = props.session.directory;
+                  props.state.close();
+                  postMessage({
+                    type: 'session/open-in-opencode',
+                    payload: { sessionId, directory },
+                  });
+                }}
+              >
+                Open in Terminal
+              </button>
               <Show
                 when={
                   props.session.id === state.activeSessionId &&
@@ -272,6 +287,7 @@ export function SessionActionsMenu(props: {
                   state.serverStatus.apiVersion === 2
                 }
               >
+                <div class="session-item-actions-separator" role="separator" />
                 <button
                   type="button"
                   role="menuitem"
@@ -288,21 +304,6 @@ export function SessionActionsMenu(props: {
                   Ask side-question
                 </button>
               </Show>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  const sessionId = props.session.id;
-                  const directory = props.session.directory;
-                  props.state.close();
-                  postMessage({
-                    type: 'session/open-in-opencode',
-                    payload: { sessionId, directory },
-                  });
-                }}
-              >
-                Open in Terminal
-              </button>
               <Show when={!props.session.parentID}>
                 <div class="session-item-actions-separator" role="separator" />
                 <button
