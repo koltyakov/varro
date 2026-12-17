@@ -407,6 +407,11 @@ function nextBackgroundReviewAt(startedAt: number, now: number): number {
   return startedAt + nextMinute * 60_000;
 }
 
+/** A native persistent shell outlives the turn unless the user chose to wait for it. */
+function isShellService(saved: UnknownRecord | undefined, id: string, persistent = false): boolean {
+  return saved?.[id] === true || (persistent && saved?.[`manual:${id}`] !== true);
+}
+
 function parseBackgroundJobs(value: unknown): JobInfo[] {
   if (!Array.isArray(value)) throw new Error('Invalid OpenCode v2 background-job list');
   for (const item of value) {
@@ -422,7 +427,9 @@ function parseBackgroundJobs(value: unknown): JobInfo[] {
       !Number.isFinite(time.started) ||
       (job.title !== undefined && !isString(job.title)) ||
       !(job.kind === 'shell'
-        ? isString(job.shellID) && isString(job.command)
+        ? isString(job.shellID) &&
+          isString(job.command) &&
+          (job.persistent === undefined || isBoolean(job.persistent))
         : job.kind === 'subagent'
           ? isString(job.childSessionID) && isString(job.agent) && isString(job.description)
           : job.kind === 'image'
@@ -807,18 +814,20 @@ export class OpenCodeV2Adapter {
       options.signal?.throwIfAborted();
       if (generation !== this.taskControlsGeneration)
         throw new Error('OpenCode background status was reset');
-      const serviceIDs = new Set([
-        ...shells
-          .filter(
-            (shell) =>
-              isString(shell.metadata.sessionID) &&
-              choices.get(shell.metadata.sessionID)?.[shell.id] === true
-          )
-          .map((shell) => shell.id),
-        ...nativeShells
-          .filter((job) => choices.get(job.sessionID)?.[job.shellID] === true)
-          .map((job) => job.shellID),
-      ]);
+      const persistentIDs = new Set<string>();
+      const serviceIDs = new Set<string>();
+      for (const job of nativeShells) {
+        if (job.persistent) persistentIDs.add(job.shellID);
+        if (isShellService(choices.get(job.sessionID), job.shellID, job.persistent))
+          serviceIDs.add(job.shellID);
+      }
+      for (const shell of shells) {
+        const sessionID = shell.metadata.sessionID;
+        if (!isString(sessionID)) continue;
+        if (shell.metadata.persistent === true) persistentIDs.add(shell.id);
+        if (isShellService(choices.get(sessionID), shell.id, persistentIDs.has(shell.id)))
+          serviceIDs.add(shell.id);
+      }
       const waiting = this.backgroundWork.reconcile(
         shells,
         new Set(Object.keys(active)),
@@ -836,6 +845,7 @@ export class OpenCodeV2Adapter {
         const manual = saved[`manual:${shell.id}`] === true;
         // An explicit service is never reviewed. Explicit waits are reviewed only for stuck evidence.
         if (
+          (persistentIDs.has(shell.id) && !manual) ||
           (manual && saved[shell.id] !== false) ||
           (!manual && isBoolean(saved[shell.id]) && !review)
         ) {
@@ -1237,7 +1247,7 @@ export class OpenCodeV2Adapter {
         return shells
           .filter((shell) => shell.metadata.sessionID === sessionID)
           .map((shell): BackgroundProcess => {
-            const service = services[shell.id] === true;
+            const service = isShellService(services, shell.id, shell.metadata.persistent === true);
             const stuck = asRecord(services[`stuck:${shell.id}`])?.reason;
             return {
               id: shell.id,
@@ -1904,11 +1914,11 @@ export class OpenCodeV2Adapter {
       }
       if (action === 'abort') {
         if (this.backgroundWork.isWaiting(sessionID)) {
-          const cancelledShells = await this.cancelBackgroundJobs(sessionID, raw);
+          const handledShells = await this.cancelBackgroundJobs(sessionID, raw);
           await Promise.all(
             this.backgroundWork
               .shellIDs(sessionID)
-              .filter((id) => !cancelledShells.has(id))
+              .filter((id) => !handledShells.has(id))
               .map((id) => raw('DELETE', query(`/api/shell/${encodeURIComponent(id)}`, true)))
           );
           this.backgroundWork.clearSession(sessionID);
@@ -2257,6 +2267,7 @@ export class OpenCodeV2Adapter {
       if (isNotFoundError(error)) return new Set();
       throw error;
     }
+    const handled = new Set<string>();
     if (shellID !== undefined) {
       // An explicit process stop includes services but never other jobs or descendants.
       jobs = jobs.filter(
@@ -2267,15 +2278,21 @@ export class OpenCodeV2Adapter {
         [],
         jobs.filter((job) => job.kind === 'shell').map((job) => job.sessionID)
       );
-      jobs = jobs.filter(
-        (job) => job.kind !== 'shell' || services.get(job.sessionID)?.[job.shellID] !== true
-      );
+      jobs = jobs.filter((job) => {
+        if (
+          job.kind !== 'shell' ||
+          !isShellService(services.get(job.sessionID), job.shellID, job.persistent)
+        )
+          return true;
+        // Keep the shell-only fallback from deleting a service learned about during Stop.
+        handled.add(job.shellID);
+        return false;
+      });
     }
-    const cancelled = new Set<string>();
     const results = await Promise.allSettled(
       jobs.map(async (job) => {
         await raw('POST', `/api/experimental/job/${encodeURIComponent(job.id)}/cancel`, {});
-        if (job.kind === 'shell') cancelled.add(job.shellID);
+        if (job.kind === 'shell') handled.add(job.shellID);
       })
     );
     const failure = results.find(
@@ -2283,7 +2300,7 @@ export class OpenCodeV2Adapter {
         result.status === 'rejected' && !isNotFoundError(result.reason)
     );
     if (failure) throw failure.reason;
-    return cancelled;
+    return handled;
   }
 
   private scheduleBackgroundJudgment(

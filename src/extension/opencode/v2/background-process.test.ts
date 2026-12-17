@@ -47,6 +47,34 @@ function shell(id: string, sessionID: string): ShellInfo {
 }
 
 describe('v2 background process inspection', () => {
+  it('treats persistent shells as services on creation and reload without judging them', async () => {
+    const own = shell('own', 'ses_own');
+    own.metadata.persistent = true;
+    const wire = vi.fn(async (_method: string, path: string) => ({
+      data: path === '/api/session/active' ? {} : [own],
+    }));
+    const classify = vi.fn(async () => ({ service: false }));
+    const adapter = new OpenCodeV2Adapter(wire, undefined, undefined, undefined, classify);
+    try {
+      adapter.observe('shell.created', { info: own });
+      adapter.observe('session.execution.succeeded', { sessionID: 'ses_own' });
+      expect(adapter.eventContext('ses_own')).toMatchObject({
+        backgroundPending: false,
+        backgroundServices: 1,
+      });
+      adapter.reset();
+      expect(await adapter.request('GET', '/session/status', undefined)).toEqual({
+        ses_own: { type: 'idle', backgroundServices: 1 },
+      });
+      expect(
+        await adapter.request('GET', '/session/ses_own/background-process', undefined)
+      ).toMatchObject([{ id: 'own', service: true }]);
+      expect(classify).not.toHaveBeenCalled();
+    } finally {
+      adapter.reset();
+    }
+  });
+
   it.each(['active', 'waiting'])(
     'omits absent service counts from %s status snapshots',
     async (mode) => {

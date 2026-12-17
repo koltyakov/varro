@@ -7,46 +7,53 @@ async function moveToRecycleBin(page: Page, row: Locator) {
   await page.getByRole('menuitem', { name: 'Move to Recycle Bin' }).click();
 }
 
-async function openArchive(page: Page, deepArchive: boolean) {
+async function openPaginatedHistory(page: Page, deepArchive: boolean) {
   await page.setViewportSize({ width: 459, height: 680 });
   await page.goto(
     `/e2e/harness/index.html?scenario=session-list-load&olderSessions=1${deepArchive ? '&deepArchive=1' : ''}`
   );
   const older = page.locator('.session-list-section-toggle').filter({ hasText: 'Older' });
   await expect(older).toContainText('75+');
-  await page.getByLabel('Expand Archive').click();
-  await expect(
-    page.locator('.session-list-section.expanded .session-list-section-count')
-  ).toHaveText(deepArchive ? '1' : '0');
+  await expect
+    .poll(() => sessionListRequests(page))
+    .toEqual(['/session?limit=100', '/session?limit=1&roots=true&archivedOnly=true']);
   await expect(older).toContainText('75+');
-  const lists = await getE2EState(page, () =>
+  return older;
+}
+
+function sessionListRequests(page: Page) {
+  return getE2EState(page, () =>
     (window as typeof window & { __varroE2E: { requests: { path: string }[] } }).__varroE2E.requests
       .map(({ path }) => path)
       .filter((path) => path === '/session' || path.startsWith('/session?'))
   );
-  expect(lists).toEqual(['/session?limit=100', '/session?limit=100&roots=true&archivedOnly=true']);
-  return older;
 }
 
-test('opens an empty Archive without paginating Older', async ({ page }) => {
-  await openArchive(page, false);
-  await expect(page.getByText('No archived sessions')).toBeVisible();
+test('hides an empty Archive without paginating Older', async ({ page }) => {
+  await openPaginatedHistory(page, false);
+  await expect(page.locator('.session-list-section-title')).toHaveText(['Recent', 'Older']);
   await expect(page.locator('.session-list-continuation')).toHaveCount(0);
 });
 
 test('opens a deep archive without paginating Older and can unarchive its result', async ({
   page,
 }) => {
-  const older = await openArchive(page, true);
+  const older = await openPaginatedHistory(page, true);
+  const archive = page.locator('.session-list-section-toggle').filter({ hasText: 'Archive' });
+  await expect(archive).toHaveText('Archive1');
+  await archive.click();
   const recent = page.locator('.session-list-section-toggle').filter({ hasText: 'Recent' });
   const archived = page.locator('[data-session-id="load-2499"]');
   await expect(archived).toBeVisible();
+  expect(await sessionListRequests(page)).toHaveLength(2);
   await archived.click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Unarchive' }).click();
-  await expect(page.getByText('No archived sessions')).toBeVisible();
+  await expect(archive).toHaveCount(0);
+  await expect(recent).toHaveAttribute('aria-expanded', 'true');
   await expect(recent).toContainText('26');
   await expect(older).toContainText('75+');
   await page.locator('.session-selection-notice').getByRole('button', { name: 'Undo' }).click();
+  await expect(archive).toHaveText('Archive1');
   await expect(archived).toBeVisible();
   await expect(recent).toContainText('25');
   await expect(older).toContainText('75+');

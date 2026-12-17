@@ -1103,6 +1103,17 @@ function SessionListSkeleton(props: { empty: boolean; label: string; debounce?: 
   );
 }
 
+function SessionListPageError(props: { message: string; onRetry: () => void }) {
+  return (
+    <div class="session-list-continuation-error" role="alert">
+      <span>{props.message}</span>
+      <button type="button" onClick={props.onRetry}>
+        Retry
+      </button>
+    </div>
+  );
+}
+
 function SessionListContinuation(props: {
   empty: boolean;
   hasMore: boolean;
@@ -1171,14 +1182,7 @@ function SessionListContinuation(props: {
           <SessionListSkeleton empty={props.empty} label="Loading more sessions" />
         </Show>
         <Show when={props.error}>
-          {(message) => (
-            <div class="session-list-continuation-error" role="alert">
-              <span>{message()}</span>
-              <button type="button" onClick={loadNextPage}>
-                Retry
-              </button>
-            </div>
-          )}
+          {(message) => <SessionListPageError message={message()} onRetry={loadNextPage} />}
         </Show>
       </div>
     </Show>
@@ -1698,7 +1702,7 @@ export function SessionListView(props: {
     const sections: SessionListGroupedSection[] = [];
     if (surfacedSessions().length > 0) sections.push('recent');
     if (olderSessions().length > 0 || state.sessionsHasMore) sections.push('older');
-    if (archivedSessions().length > 0 || state.sessionsHasMore) sections.push('archive');
+    if (archivedSessions().length > 0) sections.push('archive');
     if (recycleBinEntries().length > 0) sections.push('recycle-bin');
     return sections;
   });
@@ -1758,9 +1762,11 @@ export function SessionListView(props: {
     }
   );
   createEffect(
-    () => isDefaultGroupedView() && expandedGroupedSection() === 'archive',
-    (open) => {
-      if (!open) cancelArchiveRequest();
+    () =>
+      isDefaultGroupedView() &&
+      (archivedSessions().length === 0 || expandedGroupedSection() === 'archive'),
+    (needed) => {
+      if (!needed) cancelArchiveRequest();
     }
   );
   onCleanup(() => archiveRequest?.abort());
@@ -1770,10 +1776,8 @@ export function SessionListView(props: {
     archiveRequest = controller;
     setArchiveLoading(true);
     setArchiveError(null);
-    const limit = Math.min(
-      Math.max(archiveLimit, archivedSessions().length) + SESSION_PAGE_SIZE,
-      MAX_SESSION_LIST_LIMIT
-    );
+    const loaded = Math.max(archiveLimit, archivedSessions().length);
+    const limit = loaded === 0 ? 1 : Math.min(loaded + SESSION_PAGE_SIZE, MAX_SESSION_LIST_LIMIT);
     // A local unarchive or deletion during the request must win over this page.
     const known = new Set(state.sessions.map((session) => session.id));
     try {
@@ -1813,6 +1817,22 @@ export function SessionListView(props: {
       }
     }
   };
+  // The ordinary history window can end before the first archived root. Once
+  // preloading settles, look for one without advancing the Older window.
+  createEffect(
+    () =>
+      isDefaultGroupedView() &&
+      state.sessionsHasMore &&
+      !state.sessionsLoadingMore &&
+      !shouldPreloadHistory() &&
+      archivedSessions().length === 0 &&
+      !archiveComplete() &&
+      !archiveLoading() &&
+      !archiveError(),
+    (checkArchive) => {
+      if (checkArchive) void untrack(loadMoreArchivedSessions);
+    }
+  );
   const directSessions = createMemo(() => {
     if (props.subagentParentId) return arrangedSubagentSessions().sessions;
     if (props.sessionFilter) return filteredSessions();
@@ -1886,6 +1906,11 @@ export function SessionListView(props: {
       });
       if (disposed || !completed) return;
       if (fromSelection) exitSelection();
+      // Removing the last archive row resets the section. Undo should reveal
+      // that row again unless the user has since picked a different section.
+      if (undoing && action === 'archive' && isDefaultGroupedView() && !activeGroupedSection()) {
+        setActiveGroupedSection('archive');
+      }
       const inverse =
         action === 'archive'
           ? 'unarchive'
@@ -2334,9 +2359,6 @@ export function SessionListView(props: {
             <Show when={expanded()}>
               <div class="session-list-scroll session-list-section-scroll">
                 {renderSessionItems(items, 0, recent, recent)}
-                <Show when={archive && archiveComplete() && items().length === 0}>
-                  <SessionListEmpty view="archive" />
-                </Show>
                 <Show when={!recent}>
                   <SessionListContinuation
                     empty={items().length === 0}
@@ -2387,6 +2409,14 @@ export function SessionListView(props: {
   const renderGroupedSections = () => (
     <div class="session-list-sections">
       <For each={availableGroupedSections()}>{(section) => renderGroupedSection(section)}</For>
+      <Show when={archivedSessions().length === 0 && archiveError()}>
+        {(message) => (
+          <SessionListPageError
+            message={`Could not check archived sessions: ${message()}`}
+            onRetry={() => void loadMoreArchivedSessions()}
+          />
+        )}
+      </Show>
     </div>
   );
 

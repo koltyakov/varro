@@ -3859,13 +3859,51 @@ describe('SessionListView load errors', () => {
     };
   }
 
-  it('retries only Archive when an earlier history preload finishes with too few Older rows', async () => {
-    const intersect = observeSessionContinuation();
+  it('keeps Archive hidden during discovery and retries its lookup independently of Older', async () => {
+    const now = Date.now();
     const list = vi
       .spyOn(client.session, 'list')
       .mockRejectedValueOnce(new Error('Archive unavailable'))
-      .mockResolvedValueOnce({ items: [], hasMore: false });
-    applyState(storePath('sessions', [session('recent', Date.now())]));
+      .mockResolvedValueOnce({ items: [archivedSession('deep', now)], hasMore: true });
+    seedSessions([
+      session('recent', now),
+      ...Array.from({ length: 50 }, (_, index) => session(`old-${index}`, now - 8 * 86_400_000)),
+    ]);
+    applyState(storePath('sessionsHasMore', true));
+    renderSessionList();
+    const archive = () => container.querySelector('[aria-label="Expand Archive"]');
+    expect(archive()).toBeNull();
+    await vi.waitFor(() => {
+      flushSolid();
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Archive unavailable'
+      );
+    });
+    expect(archive()).toBeNull();
+    click(container.querySelector<HTMLButtonElement>('.session-list-continuation-error button')!);
+    await vi.waitFor(() => {
+      flushSolid();
+      expect(archive()).not.toBeNull();
+    });
+    expect(container.textContent).toContain('Archive1+');
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenLastCalledWith({
+      limit: 1,
+      archivedOnly: true,
+      roots: true,
+      signal: expect.any(AbortSignal),
+    });
+    expect(loadMoreSessionsMock).not.toHaveBeenCalled();
+  });
+
+  it('retries only Archive when an earlier history preload finishes with too few Older rows', async () => {
+    const intersect = observeSessionContinuation();
+    const archived = archivedSession('archived', Date.now());
+    const list = vi
+      .spyOn(client.session, 'list')
+      .mockRejectedValueOnce(new Error('Archive unavailable'))
+      .mockResolvedValueOnce({ items: [archived], hasMore: false });
+    applyState(storePath('sessions', [session('recent', Date.now()), archived]));
     applyState(storePath('sessionsHasMore', true));
     applyState(storePath('sessionsLoadingMore', true));
     renderSessionList();
@@ -3882,7 +3920,8 @@ describe('SessionListView load errors', () => {
     click(container.querySelector<HTMLButtonElement>('.session-list-continuation-error button')!);
     await vi.waitFor(() => {
       flushSolid();
-      expect(container.textContent).toContain('No archived sessions');
+      expect(container.querySelector('.session-list-continuation')).toBeNull();
+      expect(container.querySelector('[data-session-id="archived"]')).not.toBeNull();
     });
     expect(list.mock.calls.map(([options]) => options?.archivedOnly)).toEqual([true, true]);
     expect(loadMoreSessionsMock).not.toHaveBeenCalled();

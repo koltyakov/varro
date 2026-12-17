@@ -364,6 +364,25 @@ describe('native v2 background jobs', () => {
     expect(adapter.eventContext('ses_child')?.backgroundPending).toBe(false);
   });
 
+  it('does not wait for a persistent descendant job without a local shell', async () => {
+    const { state, status } = fixture([{ ...shellJob, sessionID: 'ses_child', persistent: true }]);
+    state.shells = [];
+    expect(await status()).toEqual({});
+  });
+
+  it('restores an explicit wait choice over the native persistent marker', async () => {
+    const { state, adapter, status } = fixture([{ ...shellJob, persistent: true }]);
+    state.shells = [{ ...shell, metadata: { ...shell.metadata, persistent: true } }];
+    expect(await status()).toEqual({ ses_root: { type: 'idle', backgroundServices: 1 } });
+    await markService(adapter, false);
+    adapter.reset();
+    adapter.setServerVersion('2.6.1');
+    expect(await status()).toMatchObject({ ses_root: { background: true } });
+    expect(
+      await adapter.request('GET', '/session/ses_root/background-process', undefined)
+    ).toMatchObject([{ service: undefined }]);
+  });
+
   it.each(['2.0.5', '2.2.5', undefined])(
     'keeps the shell fallback for server version %s',
     async (version) => {
@@ -402,19 +421,21 @@ describe('native v2 background jobs', () => {
     }
   );
 
-  it.each([{}, [{ kind: 'image' }], [{ ...videoJob, path: undefined }]])(
-    'rejects malformed native snapshots: %j',
-    async (response) => {
-      const { wire, status } = fixture();
-      const original = wire.getMockImplementation()!;
-      wire.mockImplementation((method, path) =>
-        path === '/api/experimental/job'
-          ? Promise.resolve({ data: response })
-          : original(method, path)
-      );
-      await expect(status()).rejects.toThrow('Invalid OpenCode v2 background');
-    }
-  );
+  it.each([
+    {},
+    [{ kind: 'image' }],
+    [{ ...videoJob, path: undefined }],
+    [{ ...shellJob, persistent: 'false' }],
+  ])('rejects malformed native snapshots: %j', async (response) => {
+    const { wire, status } = fixture();
+    const original = wire.getMockImplementation()!;
+    wire.mockImplementation((method, path) =>
+      path === '/api/experimental/job'
+        ? Promise.resolve({ data: response })
+        : original(method, path)
+    );
+    await expect(status()).rejects.toThrow('Invalid OpenCode v2 background');
+  });
 
   it('preserves waiting when ancestry cannot be loaded instead of guessing ownership', async () => {
     const { adapter, wire, status } = fixture([imageJob]);
@@ -596,6 +617,27 @@ describe('native v2 background job cancellation', () => {
     expect(calls).not.toContainEqual(['POST', '/api/experimental/job/job_shell/cancel']);
     expect(calls.some(([method]) => method === 'DELETE')).toBe(false);
     expect(adapter.eventContext('ses_root')?.backgroundServices).toBe(1);
+  });
+
+  it('protects a shell first identified as persistent during chat Stop but allows a process stop', async () => {
+    const { state, wire, adapter, status } = fixture([shellJob, videoJob]);
+    adapter.setServerVersion('2.6.1');
+    await status();
+    state.jobs = [{ ...shellJob, persistent: true }, videoJob];
+    const from = wire.mock.calls.length;
+    await stop(adapter);
+    expect(stopCalls(wire, from)).toEqual([
+      ['GET', '/api/experimental/job?sessionID=ses_root&descendants=true&status=running'],
+      ['POST', '/api/experimental/job/job_video/cancel'],
+      ['POST', '/api/session/ses_root/interrupt?resume=false'],
+    ]);
+    const processStart = wire.mock.calls.length;
+    await stopProcess(adapter);
+    expect(stopCalls(wire, processStart)).toEqual([
+      ['GET', shellPath],
+      ['GET', shellJobsPath],
+      ['POST', '/api/experimental/job/job_shell/cancel'],
+    ]);
   });
 
   it.each(['2.2.6', '2.3.2'])(

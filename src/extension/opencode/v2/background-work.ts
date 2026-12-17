@@ -46,7 +46,8 @@ export class OpenCodeV2BackgroundWork {
   observe(type: string, data: UnknownRecord, directory?: string): void {
     if (type === 'shell.created') {
       const info = asRecord(data.info);
-      const sessionID = asRecord(info?.metadata)?.sessionID;
+      const metadata = asRecord(info?.metadata);
+      const sessionID = metadata?.sessionID;
       if (isString(info?.id) && isString(sessionID) && info.status === 'running') {
         const startedAt = asRecord(info.time)?.started;
         this.shells.set(info.id, {
@@ -54,7 +55,7 @@ export class OpenCodeV2BackgroundWork {
           directory,
           startedAt: isNumber(startedAt) && Number.isFinite(startedAt) ? startedAt : undefined,
           command: isString(info.command) ? summarizeCommand(info.command) : undefined,
-          service: this.shells.get(info.id)?.service,
+          service: this.shells.get(info.id)?.service ?? metadata?.persistent === true,
         });
         this.mutations.set(info.id, ++this.revision);
         this.sessionMutations.set(sessionID, this.revision);

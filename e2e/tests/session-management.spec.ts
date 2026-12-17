@@ -64,12 +64,13 @@ test('opens session actions above a bottom row without scrolling', async ({ page
   await page.setViewportSize({ width: 460, height: 800 });
   await page.goto('/e2e/harness/index.html?scenario=session-list-load');
   await page.getByRole('textbox', { name: 'Search sessions' }).press('ArrowUp');
-  const row = page.locator('.session-item[data-session-id="load-249"]');
-  await expect(row).toBeInViewport({ ratio: 1 });
-  await row.click({ button: 'right' });
+  // At maximum scroll, Chromium can clip a fraction of the row's bottom padding.
+  const target = page.locator('.session-item[data-session-id="load-249"] .session-item-main');
+  await expect(target).toBeInViewport({ ratio: 1 });
+  await target.click({ button: 'right' });
 
   const menu = page.getByRole('menu', { name: 'Session actions' });
-  const clickY = await row.evaluate((el) => {
+  const clickY = await target.evaluate((el) => {
     const rect = el.getBoundingClientRect();
     return rect.top + rect.height / 2;
   });
