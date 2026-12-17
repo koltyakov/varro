@@ -15,6 +15,7 @@ import {
   mapArray,
 } from 'solid-js';
 import { storePath } from '@solidjs/signals';
+import { Portal } from '@solidjs/web';
 import { createRecordSnapshots } from '../../lib/record-snapshots';
 import {
   getModelDisplayName,
@@ -59,7 +60,7 @@ import {
 } from '../../hooks/useOpenCode';
 import type { SessionListAction } from '../../hooks/session/session-management';
 import { normalizeSessionTitle } from '../../../shared/session-title';
-import { isSameWorkspacePath } from '../../../shared/workspace-path';
+import { isSameWorkspacePath, normalizeWorkspaceIdentity } from '../../../shared/workspace-path';
 import type {
   RecycleBinEntry,
   SessionDiffSummary,
@@ -121,7 +122,9 @@ import {
   WorkspacePicker,
 } from '../chat-input/ToolbarPickers';
 import { Tooltip } from '../Tooltip';
+import { clampPopupToViewport } from '../../lib/popup-position';
 import { sessionDiffSummaries } from './session-diff-summaries';
+import { copySessionFolderPath } from './session-location-actions';
 import { sessionStore } from '../../lib/stores/session-store';
 import { sessionGoalStore } from '../../lib/stores/session-goal-store';
 import { isSessionTransferHidden } from '../../lib/session-transfer';
@@ -169,8 +172,8 @@ const SESSION_HISTORY_SCOPE_OPTIONS = [
   },
   {
     scope: 'project',
-    label: 'Project',
-    description: 'All sessions in this Git project',
+    label: 'Worktrees',
+    description: 'All sessions in this Git project, grouped by worktree',
     icon: gitIcon,
   },
 ] as const;
@@ -514,6 +517,18 @@ export function isSessionFailureUnread(sessionId: string): boolean {
 
 type SessionListGroupedSection = 'recent' | 'older' | 'archive' | 'recycle-bin';
 type SessionRowSelection = 'selected' | 'unselected' | 'excluded';
+
+type WorktreeSessionGroup = {
+  key: string;
+  directory: string;
+  isWorktree: boolean;
+  isMain: boolean;
+  sessions: Session[];
+};
+
+type SessionListRowData =
+  | { kind: 'session'; key: string; session: Session }
+  | { kind: 'worktree'; key: string; group: WorktreeSessionGroup };
 
 const actionResults = {
   archive: 'archived',
@@ -1299,6 +1314,15 @@ export function SessionListView(props: {
   const [activeGroupedSection, setActiveGroupedSection] = createSignal<
     SessionListGroupedSection | 'collapsed' | null
   >(null);
+  const [collapsedWorktreeGroups, setCollapsedWorktreeGroups] = createSignal<ReadonlySet<string>>(
+    new Set()
+  );
+  const [worktreeMenu, setWorktreeMenu] = createSignal<{
+    x: number;
+    y: number;
+    group: WorktreeSessionGroup;
+  } | null>(null);
+  let worktreeMenuRef: HTMLDivElement | undefined;
   const [searchQuery, setSearchQuery] = createSignal('');
   const [folderFilter, setFolderFilter] = createSignal<string | null>(null);
   const [sessionHistoryScope, setSessionHistoryScope] =
@@ -1342,6 +1366,27 @@ export function SessionListView(props: {
     },
   });
 
+  createEffect(worktreeMenu, (menu) => {
+    if (!menu) return;
+    const closeOutside = (event: Event) => {
+      if (event.target instanceof Node && worktreeMenuRef?.contains(event.target)) return;
+      setWorktreeMenu(null);
+    };
+    window.addEventListener('pointerdown', closeOutside, true);
+    window.addEventListener('contextmenu', closeOutside, true);
+    window.addEventListener('focusin', closeOutside);
+    queueMicrotask(() => {
+      if (!worktreeMenuRef) return;
+      clampPopupToViewport(worktreeMenuRef);
+      worktreeMenuRef.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    });
+    return () => {
+      window.removeEventListener('pointerdown', closeOutside, true);
+      window.removeEventListener('contextmenu', closeOutside, true);
+      window.removeEventListener('focusin', closeOutside);
+    };
+  });
+
   const trimmedSearchQuery = createMemo(() => searchQuery().trim());
   const shouldShowSearch = createMemo(() => !props.subagentParentId && !props.sessionFilter);
   const sessionHistoryDirectory = createMemo(() => {
@@ -1363,6 +1408,69 @@ export function SessionListView(props: {
     }
     return [...folders.values()];
   });
+  const worktreeGrouped = createMemo(() => sessionHistoryScope() === 'project');
+  const arrangeWorktreeRows = (
+    sessions: readonly Session[],
+    collapsed: ReadonlySet<string>
+  ): { rows: SessionListRowData[]; visibleSessions: Session[] } => {
+    const mainDirectory = sessionHistoryDirectory() ?? state.editorContext.workspacePath ?? null;
+    const pinnedIds = new Set(state.pinnedSessionIds);
+    const pinnedSessions: Session[] = [];
+    const groups = new Map<string, WorktreeSessionGroup>();
+    for (const session of sessions) {
+      if (pinnedIds.has(session.id)) {
+        pinnedSessions.push(session);
+        continue;
+      }
+      const key = normalizeWorkspaceIdentity(session.directory) ?? session.directory;
+      const existing = groups.get(key);
+      if (existing) {
+        existing.sessions.push(session);
+        if (session.isGitWorktree) existing.isWorktree = true;
+        continue;
+      }
+      groups.set(key, {
+        key,
+        directory: session.directory,
+        isWorktree: session.isGitWorktree === true,
+        isMain: isSameWorkspacePath(session.directory, mainDirectory),
+        sessions: [session],
+      });
+    }
+    const orderedGroups = [...groups.values()].toSorted((left, right) => {
+      if (left.isMain !== right.isMain) return left.isMain ? -1 : 1;
+      const leftUpdated = Math.max(...left.sessions.map((session) => session.time.updated));
+      const rightUpdated = Math.max(...right.sessions.map((session) => session.time.updated));
+      if (leftUpdated !== rightUpdated) return rightUpdated - leftUpdated;
+      return left.directory.localeCompare(right.directory);
+    });
+    const rows: SessionListRowData[] = pinnedSessions.map((session) => ({
+      kind: 'session',
+      key: session.id,
+      session,
+    }));
+    const visibleSessions = [...pinnedSessions];
+    for (const group of orderedGroups) {
+      rows.push({ kind: 'worktree', key: `worktree:${group.key}`, group });
+      if (collapsed.has(group.key)) continue;
+      for (const session of group.sessions) {
+        rows.push({ kind: 'session', key: session.id, session });
+        visibleSessions.push(session);
+      }
+    }
+    return { rows, visibleSessions };
+  };
+  const toggleWorktreeGroup = (key: string) =>
+    setCollapsedWorktreeGroups((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const arrangeSection = (sessions: Session[]) =>
+    worktreeGrouped()
+      ? arrangeWorktreeRows(sessions, collapsedWorktreeGroups()).visibleSessions
+      : sessions;
   const getSessionFolderLabel = (session: Session): string | null => {
     if (session.isGitWorktree)
       return (
@@ -1843,11 +1951,11 @@ export function SessionListView(props: {
 
     switch (expandedGroupedSection()) {
       case 'recent':
-        return surfacedSessions();
+        return arrangeSection(surfacedSessions());
       case 'older':
-        return olderSessions();
+        return arrangeSection(olderSessions());
       case 'archive':
-        return archivedSessions();
+        return arrangeSection(archivedSessions());
       case 'recycle-bin':
         return [];
       default:
@@ -2085,6 +2193,13 @@ export function SessionListView(props: {
   });
 
   createEffect(
+    () => [sessionHistoryDirectory(), worktreeGrouped()],
+    () => {
+      setCollapsedWorktreeGroups(new Set<string>());
+    }
+  );
+
+  createEffect(
     () => {
       const selected = folderFilter();
       return (
@@ -2142,7 +2257,8 @@ export function SessionListView(props: {
     sessions: () => typeof state.sessions,
     indexOffset = 0,
     separatePinnedSessions = false,
-    reorderPinnedSessions = false
+    reorderPinnedSessions = false,
+    grouped = false
   ) => {
     const orderedSessions = createMemo(() => {
       const items = sessions();
@@ -2155,23 +2271,69 @@ export function SessionListView(props: {
         return aPosition - bPosition;
       });
     });
-    const sessionsById = createMemo(
-      () => new Map(orderedSessions().map((session) => [session.id, session]))
+    const rows = createMemo<SessionListRowData[]>(() =>
+      grouped
+        ? arrangeWorktreeRows(orderedSessions(), collapsedWorktreeGroups()).rows
+        : orderedSessions().map((session) => ({
+            kind: 'session' as const,
+            key: session.id,
+            session,
+          }))
+    );
+    const rowsByKey = createMemo(() => new Map(rows().map((row) => [row.key, row])));
+    const visibleOrderedSessions = createMemo(() =>
+      rows().flatMap((row) => (row.kind === 'session' ? [row.session] : []))
     );
     const visiblePinnedSessionIds = createMemo(() =>
-      orderedSessions()
+      visibleOrderedSessions()
         .filter((item) => state.pinnedSessionIds.includes(item.id))
         .map((item) => item.id)
     );
 
     return (
       <WindowedSessionItems
-        ids={orderedSessions().map((session) => session.id)}
+        items={rows().map((row) => ({
+          key: row.key,
+          sessionId: row.kind === 'session' ? row.session.id : undefined,
+        }))}
         focusedIndex={focusedIndex() - indexOffset}
         retainedIds={[sessionActions.sessionId(), draggedPinnedSessionId()]}
       >
-        {(sessionId, index, observe) => {
-          const session = () => sessionsById().get(sessionId)!;
+        {(rowKey, index, observe) => {
+          const initial = untrack(() => rowsByKey().get(rowKey));
+          if (initial?.kind === 'worktree') {
+            return (
+              <SessionWorktreeGroupHeader
+                rowKey={rowKey}
+                observe={observe}
+                group={() => {
+                  const current = rowsByKey().get(rowKey);
+                  return current?.kind === 'worktree' ? current.group : initial.group;
+                }}
+                collapsed={() => {
+                  const current = rowsByKey().get(rowKey);
+                  return current?.kind === 'worktree'
+                    ? collapsedWorktreeGroups().has(current.group.key)
+                    : false;
+                }}
+                onToggle={() => {
+                  const current = rowsByKey().get(rowKey);
+                  if (current?.kind === 'worktree') toggleWorktreeGroup(current.group.key);
+                }}
+                onContextMenu={(event, group) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setWorktreeMenu({ x: event.clientX, y: event.clientY, group });
+                }}
+              />
+            );
+          }
+          const sessionId = rowKey;
+          const fallbackSession = initial?.kind === 'session' ? initial.session : undefined;
+          const session = () => {
+            const current = rowsByKey().get(rowKey);
+            return current?.kind === 'session' ? current.session : fallbackSession!;
+          };
           const diffSummary = createMemo(() => sessionDiffSummaryCache()[sessionId]);
           const canReorderPinned = () =>
             reorderPinnedSessions &&
@@ -2180,7 +2342,7 @@ export function SessionListView(props: {
             visiblePinnedSessionIds().length > 1;
           const startsUnpinnedGroup = () => {
             if (!separatePinnedSessions || index() === 0) return false;
-            const previousSession = orderedSessions()[index() - 1];
+            const previousSession = visibleOrderedSessions()[index() - 1];
             return (
               !state.pinnedSessionIds.includes(sessionId) &&
               !!previousSession &&
@@ -2244,7 +2406,11 @@ export function SessionListView(props: {
               isDraggingPinned={draggedPinnedSessionId() === sessionId}
               isDragOverPinned={dragOverPinnedSessionId() === sessionId}
               startsUnpinnedGroup={startsUnpinnedGroup()}
-              folderLabel={getSessionFolderLabel(session())}
+              folderLabel={
+                grouped && !state.pinnedSessionIds.includes(sessionId)
+                  ? null
+                  : getSessionFolderLabel(session())
+              }
               onHide={
                 session().transfer &&
                 !isSameWorkspacePath(session().directory, sessionHistoryDirectory())
@@ -2358,7 +2524,13 @@ export function SessionListView(props: {
             />
             <Show when={expanded()}>
               <div class="session-list-scroll session-list-section-scroll">
-                {renderSessionItems(items, 0, recent, recent)}
+                {renderSessionItems(
+                  items,
+                  0,
+                  recent && !worktreeGrouped(),
+                  recent,
+                  worktreeGrouped()
+                )}
                 <Show when={!recent}>
                   <SessionListContinuation
                     empty={items().length === 0}
@@ -2469,7 +2641,7 @@ export function SessionListView(props: {
     if (
       e.target instanceof Element &&
       e.target.closest(
-        '.session-list-selection, .session-list-section-header, .session-selection-notice'
+        '.session-list-selection, .session-list-section-header, .session-worktree-group-header, .session-selection-notice'
       )
     )
       return;
@@ -2746,6 +2918,99 @@ export function SessionListView(props: {
           )}
         </Show>
       </div>
+      <Show when={worktreeMenu()}>
+        {(menu) => (
+          <Portal>
+            <div
+              ref={(element) => {
+                worktreeMenuRef = element;
+              }}
+              class="session-item-actions-menu"
+              role="menu"
+              aria-label="Worktree actions"
+              style={{ left: `${menu().x}px`, top: `${menu().y}px` }}
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape') return;
+                event.preventDefault();
+                setWorktreeMenu(null);
+              }}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const current = menu();
+                  setWorktreeMenu(null);
+                  postMessage({
+                    type: 'vscode/open-folder',
+                    payload: {
+                      sessionId: current.group.sessions[0]!.id,
+                      directory: current.group.directory,
+                    },
+                  });
+                }}
+              >
+                {menu().group.isWorktree
+                  ? 'Open worktree in new window'
+                  : 'Open folder in new window'}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const directory = menu().group.directory;
+                  setWorktreeMenu(null);
+                  void copySessionFolderPath(directory);
+                }}
+              >
+                {menu().group.isWorktree ? 'Copy worktree path' : 'Copy folder path'}
+              </button>
+            </div>
+          </Portal>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+function SessionWorktreeGroupHeader(props: {
+  rowKey: string;
+  observe: (element: HTMLElement) => void;
+  group: () => WorktreeSessionGroup;
+  collapsed: () => boolean;
+  onToggle: () => void;
+  onContextMenu: (event: MouseEvent, group: WorktreeSessionGroup) => void;
+}) {
+  return (
+    <div
+      ref={(element) => props.observe(element)}
+      class="session-worktree-group-header"
+      data-session-list-row={props.rowKey}
+      onContextMenu={(event) => props.onContextMenu(event, props.group())}
+    >
+      <button
+        type="button"
+        class="session-worktree-group-toggle"
+        aria-expanded={ariaBoolean(!props.collapsed())}
+        onClick={props.onToggle}
+      >
+        <UiIcon
+          source={navArrowRightIcon}
+          class={`session-list-section-chevron ${props.collapsed() ? '' : 'expanded'}`}
+          width={12}
+          height={12}
+        />
+        <UiIcon
+          source={props.group().isWorktree ? gitIcon : folderIcon}
+          class="session-worktree-group-icon"
+          width={14}
+          height={14}
+        />
+        <span class="session-worktree-group-name" title={props.group().directory}>
+          {getDirectoryName(props.group().directory)}
+        </span>
+        <span class="session-worktree-group-count">{props.group().sessions.length}</span>
+      </button>
     </div>
   );
 }
