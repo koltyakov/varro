@@ -80,6 +80,11 @@ export type WorkspaceSession = Record<string, unknown> & {
   directory: string;
 };
 
+function isArchivedRoot(value: unknown) {
+  const session = asRecord(value);
+  return !session?.parentID && typeof asRecord(session?.time)?.archived === 'number';
+}
+
 type ResolvedSessionCatalogScope =
   | { kind: 'exact'; root: string }
   | { kind: 'descendants'; root: string }
@@ -783,41 +788,55 @@ export class SessionCatalog {
   async requestWorkspaceSessions(path: string, signal?: AbortSignal): Promise<unknown> {
     const url = new URL(path, 'http://localhost');
     const requestedLimit = parseSessionPageLimit('GET', path);
+    const archivedOnly = url.searchParams.get('archivedOnly') === 'true';
+    const legacyArchive = archivedOnly && this.callbacks.server.apiVersion !== 2;
+    if (legacyArchive) url.searchParams.delete('archivedOnly');
     const requestedDirectory = url.searchParams.get('directory');
     url.searchParams.delete('directory');
     const roots = requestedDirectory
       ? [this.requireOpenWorkspaceRoot(requestedDirectory)]
       : this.getOpenWorkspaceRoots();
-    if (roots.length === 0) {
-      const response = await this.scope.request(
-        'GET',
-        `${url.pathname}${url.search}`,
-        undefined,
-        signal ? { signal } : {}
-      );
-      if (requestedLimit === null) return this.filterApiResponse('GET', path, response);
-      return this.formatPaginatedSessionsResponse(
-        response,
-        requestedLimit,
-        isConstrainedSessionListRequest('GET', path)
-      );
-    }
+    const constrained = isConstrainedSessionListRequest('GET', path);
 
-    let perRootLimit = requestedLimit === null ? FULL_SESSION_LIST_LIMIT : requestedLimit;
     // A list loaded across an invalidation, such as a narrower history scope, must not
     // republish the authorization that invalidation revoked.
     const catalogGeneration = this.sessionCatalogGeneration;
     const scopeRequests = new Map(
       roots.map((root) => [root, this.resolveSessionCatalogScope(root, signal)] as const)
     );
+    let perRootLimit = requestedLimit ?? FULL_SESSION_LIST_LIMIT;
     while (true) {
       signal?.throwIfAborted();
+      const catalogLimit = Math.min(perRootLimit + 1, FULL_SESSION_LIST_LIMIT);
+      if (roots.length === 0) {
+        if (archivedOnly) url.searchParams.set('limit', String(catalogLimit));
+        const response = await this.scope.request(
+          'GET',
+          `${url.pathname}${url.search}`,
+          undefined,
+          signal ? { signal } : {}
+        );
+        if (requestedLimit === null) return this.filterApiResponse('GET', path, response);
+        if (!Array.isArray(response)) throw new Error('Malformed session list response');
+        const sessions = archivedOnly ? response.filter(isArchivedRoot) : response;
+        if (
+          archivedOnly &&
+          sessions.length <= requestedLimit &&
+          response.length >= catalogLimit &&
+          catalogLimit < FULL_SESSION_LIST_LIMIT
+        ) {
+          perRootLimit = Math.min(perRootLimit * 2, FULL_SESSION_LIST_LIMIT);
+          continue;
+        }
+        return this.formatPaginatedSessionsResponse(sessions, requestedLimit, constrained);
+      }
       const settledRootResults = await Promise.allSettled(
         roots.map(async (root) => {
           const rootUrl = new URL(url.toString());
           const scope = await scopeRequests.get(root)!;
           this.applySessionCatalogScope(rootUrl, scope);
-          const catalogLimit = Math.min(perRootLimit + 1, FULL_SESSION_LIST_LIMIT);
+          if (legacyArchive && scope.kind === 'descendants')
+            rootUrl.searchParams.set('archived', 'true');
           rootUrl.searchParams.set('limit', String(catalogLimit));
           const response = await this.requestSessionCatalog(
             `${rootUrl.pathname}${rootUrl.search}`,
@@ -827,9 +846,15 @@ export class SessionCatalog {
           );
           if (!Array.isArray(response)) throw new Error('Malformed session list response');
           let catalogValid = true;
-          const scopedSessions = this.readSessionCatalog(response, scope, () => {
-            catalogValid = false;
-          }).filter(
+          // Legacy servers and local V2 annotations need filtering here, before
+          // pagination. Only archived roots can enter the webview's archive page.
+          const scopedSessions = this.readSessionCatalog(
+            archivedOnly ? response.filter(isArchivedRoot) : response,
+            scope,
+            () => {
+              catalogValid = false;
+            }
+          ).filter(
             (session) =>
               !this.isDedicatedWorkspaceDirectory(root) ||
               this.getSessionWorkspaceScope(session.id) === 'workspace'
@@ -838,7 +863,7 @@ export class SessionCatalog {
             catalogLimit === FULL_SESSION_LIST_LIMIT && response.length >= catalogLimit;
           const catalogMayHaveMore = response.length >= catalogLimit;
           return {
-            catalogComplete: catalogValid && response.length < catalogLimit,
+            catalogComplete: !archivedOnly && catalogValid && response.length < catalogLimit,
             hasMore: scopedSessions.length > perRootLimit || reachedHardCap,
             incomplete: reachedHardCap,
             needsLargerCatalog:
@@ -910,8 +935,8 @@ export class SessionCatalog {
         rootResults.some((result) => result.hasMore || result.needsLargerCatalog);
       this.rememberSessionPage(
         catalogSessions,
-        !hasUnfetchedSessions && !isConstrainedSessionListRequest('GET', path),
-        isConstrainedSessionListRequest('GET', path),
+        !hasUnfetchedSessions && !constrained,
+        constrained,
         sessions
       );
       const visible = this.filterWorkspaceVisibleSessions(catalogSessions);
@@ -1874,6 +1899,7 @@ export class SessionCatalog {
 
   includeTransferredSessions(data: unknown, path: string): unknown {
     const url = new URL(path, 'http://localhost');
+    const archivedOnly = url.searchParams.get('archivedOnly') === 'true';
     const directory = getExplicitWorkspaceDirectory(path);
     const roots = directory ? [directory] : this.getOpenWorkspaceRoots();
     // Keep hidden link metadata in snapshots so pagination and active-session
@@ -1892,6 +1918,7 @@ export class SessionCatalog {
     const byId = new Map(items.map((item) => [asRecord(item)?.id, item]));
     for (const session of aliases) {
       const existing = asRecord(byId.get(session.id));
+      if (archivedOnly && !existing && !isArchivedRoot(session)) continue;
       byId.set(session.id, existing ? { ...existing, transfer: session.transfer } : session);
     }
     const merged = [...byId.values()];

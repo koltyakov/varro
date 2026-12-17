@@ -2682,13 +2682,19 @@ function createScenarioState(name: ScenarioName): ScenarioState {
   }
 
   if (name === 'session-list-load') {
-    state.sessions = Array.from({ length: 1_000 }, (_, index) => {
+    const params = new URLSearchParams(window.location.search);
+    const older = params.has('olderSessions');
+    const length = older ? 2_500 : 1_000;
+    state.sessions = Array.from({ length }, (_, index) => {
       const session = makeSession(
         `load-${index}`,
         `Load session ${String(index).padStart(4, '0')}`,
-        BASE_TIME - index * 10_000
+        BASE_TIME - index * 10_000 - (older && index >= 25 ? 8 * 86_400_000 : 0)
       );
-      if (index >= 250) session.parentID = `load-${index % 250}`;
+      // Two pages of subagents leave the end of Older visible across consecutive requests.
+      if (older && index >= 100 && index < 300) session.parentID = 'load-0';
+      if (index === length - 1 && params.has('deepArchive')) session.time.archived = BASE_TIME;
+      if (!older && index >= 250) session.parentID = `load-${index % 250}`;
       const user = makeUserMessage(
         session.id,
         `load-user-${index}`,
@@ -6087,13 +6093,17 @@ async function handleApiRequest(
   if (method === 'GET' && path === '/session') {
     const search = url.searchParams.get('search')?.toLowerCase();
     const rootsOnly = url.searchParams.get('roots') === 'true';
+    const archivedOnly = url.searchParams.get('archivedOnly') === 'true';
     const limit = Number(url.searchParams.get('limit'));
     const sessions = state.sessions.filter(
       (session) =>
         (!rootsOnly || !session.parentID) &&
+        (!archivedOnly || session.time.archived != null) &&
         (!search || session.title.toLowerCase().includes(search))
     );
     if (Number.isSafeInteger(limit) && limit > 0) {
+      if (startupOptions.has('olderSessions') && !archivedOnly && limit > 100)
+        await new Promise<void>((resolve) => deferredHistoryRequestResolves.push(resolve));
       return {
         items: sessions.slice(0, limit),
         hasMore: sessions.length > limit,
@@ -7074,6 +7084,9 @@ async function handleApiRequest(
     const sessionId = decodeURIComponent(updateSessionMatch[1]!);
     const payload = asRecord(body);
     const session = getSession(state, sessionId);
+    const { archived } = asRecord(payload.time);
+    if (typeof archived === 'number') session.time.archived = archived;
+    if (archived === null) delete session.time.archived;
     if (typeof payload.title === 'string') {
       session.title = payload.title;
     }

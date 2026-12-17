@@ -295,6 +295,7 @@ export function ChatWorkspace(props: {
         class="session-list-view-sidebar"
         sessionFilter={props.showSessionPicker ? props.sessionFilter : null}
         subagentParentId={sidebarSubagentParentId()}
+        onClearFilter={props.onOpenTopLevelSidebarSessions}
         onOpenSubagents={props.onOpenSidebarSubagentSessions}
         onActiveSessionReselect={showActiveSessionCue}
         onPrimarySessionsCountChange={setVisiblePrimarySessionsCount}
@@ -507,6 +508,7 @@ export function ChatWorkspace(props: {
               rawSessionIndicators={props.rawSessionIndicators}
               sessionFilter={props.sessionFilter}
               subagentParentId={props.subagentParentId}
+              onClearFilter={props.onClearSessionListView}
               onOpenSubagents={props.onOpenSubagentSessions}
               onPrimarySessionsCountChange={setVisiblePrimarySessionsCount}
               onMarkAllReadChange={updateMarkAllRead}

@@ -3,6 +3,8 @@ import { ariaBoolean } from '../../lib/aria';
 import {
   Show,
   For,
+  Match,
+  Switch,
   createSignal,
   onCleanup,
   onSettled,
@@ -23,6 +25,8 @@ import {
   getPinnedSessionsSyncRevision,
   getSessionTreeUpdated,
   hasActiveUsageLimit,
+  hydrateSessionSelectedAgents,
+  inputText,
   isLoading,
   isSessionAwaitingInput,
   isSessionCompacting,
@@ -32,6 +36,8 @@ import {
   getSessionPlanUpdatedAt,
   isSkippedPlanSession,
   markSessionSeen,
+  readLatestDraftText,
+  requestComposerFocus,
   setPersistentShowSessionPicker as setShowSessionPicker,
   setError,
   setState,
@@ -39,8 +45,10 @@ import {
   state,
 } from '../../lib/state';
 import { WindowedSessionItems } from './WindowedSessionItems';
+import { SessionListEmpty } from './SessionListEmpty';
 import { setHostDragImage } from '../../host/extensions';
 import {
+  applySessionListAction,
   selectSession,
   deleteSession,
   restoreSession,
@@ -49,6 +57,7 @@ import {
   loadMoreSessions,
   reloadSessions,
 } from '../../hooks/useOpenCode';
+import type { SessionListAction } from '../../hooks/session/session-management';
 import { normalizeSessionTitle } from '../../../shared/session-title';
 import { isSameWorkspacePath } from '../../../shared/workspace-path';
 import type {
@@ -76,6 +85,8 @@ import { getProviderIcon } from '../../lib/provider-icons';
 import { compareSessionsByActivity, compareSessionsForDisplay } from '../../lib/session-order';
 import {
   archiveIcon,
+  checkCircleIcon,
+  checkIcon,
   clipboardCheckIcon,
   forwardMessageIcon,
   pasteClipboardIcon,
@@ -91,6 +102,7 @@ import {
   navArrowDownIcon,
   pinIcon,
   trashIcon,
+  undoIcon,
   terminalIcon,
   warningCircleIcon,
   xmarkIcon,
@@ -138,6 +150,7 @@ type SessionGroups = {
   attention: (typeof state.sessions)[number][];
   surfacedOther: (typeof state.sessions)[number][];
   overflowOther: (typeof state.sessions)[number][];
+  archived: Session[];
   subagents: (typeof state.sessions)[number][];
 };
 
@@ -454,11 +467,10 @@ export type SessionStatusIndicatorKind =
   | 'plan-ready'
   | 'completed';
 
-const SESSION_SHOW_MORE_AGE_MS = 24 * 60 * 60 * 1000;
-const MIN_RECENT_SESSIONS = 50;
-const SESSION_ARCHIVE_PRELOAD_TARGET = 50;
-const SUBAGENT_SESSION_PAGE_SIZE = 100;
-const MAX_SUBAGENT_SESSION_LIMIT = 1_000_000;
+const RECENT_SESSION_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_HISTORY_PRELOAD_TARGET = 50;
+const SESSION_PAGE_SIZE = 100;
+const MAX_SESSION_LIST_LIMIT = 1_000_000;
 // Deeper sub-agent levels share the last indent so titles keep usable width.
 const MAX_SESSION_TREE_INDENT = 6;
 const SESSION_SEARCH_LIMIT = 30;
@@ -500,7 +512,16 @@ export function isSessionFailureUnread(sessionId: string): boolean {
   );
 }
 
-type SessionListGroupedSection = 'recent' | 'archive' | 'recycle-bin';
+type SessionListGroupedSection = 'recent' | 'older' | 'archive' | 'recycle-bin';
+type SessionRowSelection = 'selected' | 'unselected' | 'excluded';
+
+const actionResults = {
+  archive: 'archived',
+  unarchive: 'unarchived',
+  delete: 'moved to Recycle Bin',
+  restore: 'restored',
+  'delete-permanently': 'permanently deleted',
+} satisfies Record<SessionListAction, string>;
 
 export function getSessionListFilterLabel(filter: SessionListFilter | null) {
   switch (filter) {
@@ -806,9 +827,14 @@ export function groupSessions(
   const newlyCompleted: SessionGroups['newlyCompleted'] = [];
   const surfacedOther: SessionGroups['surfacedOther'] = [];
   const overflowOther: SessionGroups['overflowOther'] = [];
-  const recentSessionCutoff = now - SESSION_SHOW_MORE_AGE_MS;
+  const archived: Session[] = [];
+  const recentSessionCutoff = now - RECENT_SESSION_AGE_MS;
 
-  for (const [index, session] of primaries.entries()) {
+  for (const session of primaries) {
+    if (isNumber(session.time.archived)) {
+      archived.push(session);
+      continue;
+    }
     if (isPinned(session.id)) {
       pinned.push(session);
       continue;
@@ -839,8 +865,7 @@ export function groupSessions(
         newlyCompleted.push(session);
         break;
       default:
-        if (index < MIN_RECENT_SESSIONS || session.time.updated >= recentSessionCutoff)
-          surfacedOther.push(session);
+        if (session.time.updated >= recentSessionCutoff) surfacedOther.push(session);
         else overflowOther.push(session);
         break;
     }
@@ -857,6 +882,7 @@ export function groupSessions(
     attention,
     surfacedOther,
     overflowOther,
+    archived,
     subagents,
   };
 }
@@ -983,7 +1009,12 @@ export function SessionListSectionHeader(props: {
 
   return (
     <div ref={(el) => props.ref?.(el)} class="session-list-section-header">
-      <button type="button" class="session-list-section-toggle" onClick={props.onToggle}>
+      <button
+        type="button"
+        class="session-list-section-toggle"
+        aria-expanded={ariaBoolean(props.expanded)}
+        onClick={props.onToggle}
+      >
         <span class="session-list-section-title">{props.title}</span>
         <Show when={props.count > 0 || !props.incomplete}>
           <span class="session-list-section-count">
@@ -1053,23 +1084,38 @@ export function SessionListSectionHeader(props: {
   );
 }
 
-function SessionListContinuation() {
+function SessionListSkeleton(props: { empty: boolean; label: string; debounce?: number }) {
+  const [visible, setVisible] = createSignal(false);
+  const timer = setTimeout(() => setVisible(true), 150 + (props.debounce ?? 0));
+  onCleanup(() => clearTimeout(timer));
+  return (
+    <Show when={visible()}>
+      <div class="session-list-continuation-status" role="status" aria-label={props.label}>
+        <For each={props.empty ? [1, 2, 3] : [1]}>
+          {() => (
+            <div class="session-list-skeleton-row" aria-hidden="true">
+              <span class="session-list-skeleton-age" />
+            </div>
+          )}
+        </For>
+      </div>
+    </Show>
+  );
+}
+
+function SessionListContinuation(props: {
+  empty: boolean;
+  hasMore: boolean;
+  loading: boolean;
+  error: string | null;
+  onLoadMore: () => Promise<void>;
+}) {
   let sentinelRef: HTMLDivElement | undefined;
   let observer: IntersectionObserver | undefined;
-  let requestInFlight = false;
+  const [nearEnd, setNearEnd] = createSignal(false);
 
-  const loadNextPage = async () => {
-    if (requestInFlight || state.sessionsLoadingMore || !state.sessionsHasMore) return;
-    requestInFlight = true;
-    try {
-      await loadMoreSessions();
-    } finally {
-      requestInFlight = false;
-      if (sentinelRef && observer && state.sessionsHasMore && !state.sessionsPaginationError) {
-        observer.unobserve(sentinelRef);
-        observer.observe(sentinelRef);
-      }
-    }
+  const loadNextPage = () => {
+    if (!props.loading && props.hasMore) void props.onLoadMore();
   };
 
   const disconnectObserver = () => {
@@ -1084,7 +1130,10 @@ function SessionListContinuation() {
     if (globalThis.IntersectionObserver === undefined) return;
     observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) void loadNextPage();
+        const entry = entries.at(-1);
+        if (!entry || entry.target !== sentinelRef) return;
+        setNearEnd(entry.isIntersecting);
+        if (entry.isIntersecting && !props.error) loadNextPage();
       },
       {
         root: sentinelRef.closest('.session-list-scroll'),
@@ -1094,30 +1143,38 @@ function SessionListContinuation() {
     observer.observe(element);
   };
 
+  // A page of subagents can leave the sentinel in place. Recheck after each
+  // request (including a preload) without clearing the current intersection.
   createEffect(
-    () => state.sessionsHasMore || state.sessionsPaginationError,
+    () => props.hasMore && !props.loading && !props.error,
+    (ready) => {
+      if (!ready || !observer || !sentinelRef) return;
+      observer.unobserve(sentinelRef);
+      observer.observe(sentinelRef);
+    },
+    { defer: true }
+  );
+  createEffect(
+    () => props.hasMore || props.error,
     (hasContinuation) => {
-      if (!hasContinuation) disconnectObserver();
+      if (hasContinuation) return;
+      disconnectObserver();
+      setNearEnd(false);
     }
   );
   onCleanup(disconnectObserver);
 
   return (
-    <Show when={state.sessionsHasMore || state.sessionsPaginationError}>
-      <div
-        ref={observeSentinel}
-        class={`session-list-continuation ${state.sessionsLoadingMore || state.sessionsPaginationError ? 'visible' : ''}`}
-      >
-        <Show when={state.sessionsLoadingMore}>
-          <span class="session-list-continuation-status" role="status">
-            Loading…
-          </span>
+    <Show when={props.hasMore || props.error}>
+      <div ref={observeSentinel} class="session-list-continuation">
+        <Show when={!props.error && (nearEnd() || props.loading)}>
+          <SessionListSkeleton empty={props.empty} label="Loading more sessions" />
         </Show>
-        <Show when={state.sessionsPaginationError}>
+        <Show when={props.error}>
           {(message) => (
             <div class="session-list-continuation-error" role="alert">
               <span>{message()}</span>
-              <button type="button" onClick={() => void loadNextPage()}>
+              <button type="button" onClick={loadNextPage}>
                 Retry
               </button>
             </div>
@@ -1195,6 +1252,7 @@ export function SessionListView(props: {
   rawSessionIndicators?: SessionIndicatorSets;
   sessionFilter?: SessionListFilter | null;
   subagentParentId?: string | null;
+  onClearFilter?: () => void;
   onOpenSubagents?: (parentSessionId: string) => void;
   onActiveSessionReselect?: () => void;
   onPrimarySessionsCountChange?: (count: number) => void;
@@ -1218,8 +1276,25 @@ export function SessionListView(props: {
   const ageNow = useMinuteClock(visible);
 
   const [focusedIndex, setFocusedIndex] = createSignal(-1);
-  const [activeGroupedSection, setActiveGroupedSection] =
-    createSignal<SessionListGroupedSection | null>(null);
+  const [selectedIds, setSelectedIds] = createSignal<ReadonlyMap<string, 'manual' | 'auto'> | null>(
+    null
+  );
+  const selecting = createMemo(() => selectedIds() !== null);
+  const [actionPending, setActionPending] = createSignal(false);
+  const [confirmingDelete, setConfirmingDelete] = createSignal(false);
+  const [notice, setNotice] = createSignal<{ message: string; undo?: () => void } | null>(null);
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+  });
+  createEffect(notice, (current) => {
+    if (!current) return;
+    const timer = setTimeout(() => setNotice(null), 6_000);
+    return () => clearTimeout(timer);
+  });
+  const [activeGroupedSection, setActiveGroupedSection] = createSignal<
+    SessionListGroupedSection | 'collapsed' | null
+  >(null);
   const [searchQuery, setSearchQuery] = createSignal('');
   const [folderFilter, setFolderFilter] = createSignal<string | null>(null);
   const [sessionHistoryScope, setSessionHistoryScope] =
@@ -1334,7 +1409,7 @@ export function SessionListView(props: {
       resolutionAbortController = controller;
       setIsResolvingSubagents(true);
       void (async () => {
-        let limit = SUBAGENT_SESSION_PAGE_SIZE;
+        let limit = SESSION_PAGE_SIZE;
         while (true) {
           if (requestKey !== resolutionRequestKey) return;
           const page = await listCompleteSessionPage({ limit, signal: controller.signal });
@@ -1342,7 +1417,7 @@ export function SessionListView(props: {
           setAllSessionsForSubagent(page.items);
           if (!page.hasMore) return;
 
-          const nextLimit = Math.min(limit * 2, MAX_SUBAGENT_SESSION_LIMIT);
+          const nextLimit = Math.min(limit * 2, MAX_SESSION_LIST_LIMIT);
           if (nextLimit === limit) throw new Error('Session lookup exceeded the supported limit');
           limit = nextLimit;
         }
@@ -1503,7 +1578,8 @@ export function SessionListView(props: {
       state.pinnedSessionIds
     )
   );
-  const overflowOtherSessions = () => groupedSessions().overflowOther;
+  const olderSessions = () => groupedSessions().overflowOther;
+  const archivedSessions = () => groupedSessions().archived;
   const recentSessions = createMemo(() => getRecentSessions(groupedSessions()));
   const resolvedSubagentSessions = createMemo(() => {
     const resolvedSessions = allSessionsForSubagent();
@@ -1617,25 +1693,19 @@ export function SessionListView(props: {
       );
     }
   );
-  const defaultSurfacedSessions = createMemo(() =>
-    sortSessionsForDisplay(recentSessions(), ageNow())
-  );
-  const surfacedSessions = createMemo(() => {
-    const sessions = defaultSurfacedSessions();
-    return sessions.length > 0 ? sessions : overflowOtherSessions();
-  });
+  const surfacedSessions = createMemo(() => sortSessionsForDisplay(recentSessions(), ageNow()));
   const availableGroupedSections = createMemo(() => {
     const sections: SessionListGroupedSection[] = [];
-    if (defaultSurfacedSessions().length > 0) sections.push('recent');
-    if (overflowOtherSessions().length > 0 || state.sessionsHasMore) {
-      sections.push('archive');
-    }
+    if (surfacedSessions().length > 0) sections.push('recent');
+    if (olderSessions().length > 0 || state.sessionsHasMore) sections.push('older');
+    if (archivedSessions().length > 0 || state.sessionsHasMore) sections.push('archive');
     if (recycleBinEntries().length > 0) sections.push('recycle-bin');
     return sections;
   });
   const expandedGroupedSection = createMemo<SessionListGroupedSection | null>(() => {
     const sections = availableGroupedSections();
     const active = activeGroupedSection();
+    if (active === 'collapsed') return null;
     if (active && sections.includes(active)) return active;
     return sections.includes('recent') ? 'recent' : (sections[0] ?? null);
   });
@@ -1646,17 +1716,103 @@ export function SessionListView(props: {
     () =>
       isDefaultGroupedView() && availableGroupedSections().some((section) => section !== 'recent')
   );
-  const shouldPreloadArchive = createMemo(
+  const shouldPreloadHistory = createMemo(
     () =>
       isDefaultGroupedView() &&
-      overflowOtherSessions().length < SESSION_ARCHIVE_PRELOAD_TARGET &&
+      expandedGroupedSection() !== 'archive' &&
+      olderSessions().length + archivedSessions().length < SESSION_HISTORY_PRELOAD_TARGET &&
       state.sessionsHasMore &&
       !state.sessionsLoadingMore &&
       !state.sessionsPaginationError
   );
-  createEffect(shouldPreloadArchive, (shouldPreload) => {
+  createEffect(shouldPreloadHistory, (shouldPreload) => {
     if (shouldPreload) void loadMoreSessions();
   });
+  const [archiveComplete, setArchiveComplete] = createSignal(false);
+  const [archiveLoading, setArchiveLoading] = createSignal(false);
+  const [archiveError, setArchiveError] = createSignal<string | null>(null);
+  let archiveLimit = 0;
+  let archiveRequest: AbortController | undefined;
+  const cancelArchiveRequest = () => {
+    archiveRequest?.abort();
+    archiveRequest = undefined;
+    setArchiveLoading(false);
+    setArchiveError(null);
+  };
+  createEffect(
+    // Editor selections also replace editorContext. Only a change of catalog
+    // should discard a finished page or abort an in-flight archive request.
+    () =>
+      JSON.stringify([
+        folderFilter(),
+        sessionHistoryScope(),
+        state.editorContext.workspacePath,
+        state.editorContext.workspaceDirectory,
+        state.editorContext.workspaceFolders?.map((folder) => folder.path),
+        state.sessionsHasMore,
+      ]),
+    () => {
+      cancelArchiveRequest();
+      archiveLimit = 0;
+      setArchiveComplete(false);
+    }
+  );
+  createEffect(
+    () => isDefaultGroupedView() && expandedGroupedSection() === 'archive',
+    (open) => {
+      if (!open) cancelArchiveRequest();
+    }
+  );
+  onCleanup(() => archiveRequest?.abort());
+  const loadMoreArchivedSessions = async () => {
+    if (archiveRequest || archiveComplete() || !state.sessionsHasMore) return;
+    const controller = new AbortController();
+    archiveRequest = controller;
+    setArchiveLoading(true);
+    setArchiveError(null);
+    const limit = Math.min(
+      Math.max(archiveLimit, archivedSessions().length) + SESSION_PAGE_SIZE,
+      MAX_SESSION_LIST_LIMIT
+    );
+    // A local unarchive or deletion during the request must win over this page.
+    const known = new Set(state.sessions.map((session) => session.id));
+    try {
+      const page = await listCompleteSessionPage({
+        limit,
+        roots: true,
+        archivedOnly: true,
+        directory: folderFilter() ?? undefined,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      for (const session of state.sessions) known.add(session.id);
+      const additions = page.items.filter(
+        (session) => !session.parentID && isNumber(session.time.archived) && !known.has(session.id)
+      );
+      // Archive actions need canonical session rows, but this filtered result
+      // cannot replace the catalog or advance its Older pagination window.
+      if (additions.length) {
+        hydrateSessionSelectedAgents(
+          Object.fromEntries(
+            additions.flatMap(({ id, agent }) => (agent ? [[id, agent] as const] : []))
+          )
+        );
+        sessionStore.setSessions([...state.sessions, ...additions]);
+      }
+      archiveLimit = limit;
+      setArchiveComplete(!page.hasMore || limit === MAX_SESSION_LIST_LIMIT);
+    } catch (error) {
+      if (!controller.signal.aborted)
+        setArchiveError(
+          error instanceof Error ? error.message : 'Failed to load archived sessions'
+        );
+    } finally {
+      if (archiveRequest === controller) {
+        archiveRequest = undefined;
+        setArchiveLoading(false);
+      }
+    }
+  };
   const directSessions = createMemo(() => {
     if (props.subagentParentId) return arrangedSubagentSessions().sessions;
     if (props.sessionFilter) return filteredSessions();
@@ -1668,18 +1824,140 @@ export function SessionListView(props: {
     switch (expandedGroupedSection()) {
       case 'recent':
         return surfacedSessions();
+      case 'older':
+        return olderSessions();
       case 'archive':
-        return overflowOtherSessions();
+        return archivedSessions();
       case 'recycle-bin':
         return [];
       default:
-        return surfacedSessions();
+        return [];
     }
   });
   const visibleSessions = createMemo(() => {
     if (shouldShowSearch() && trimmedSearchQuery()) return searchResultSessions();
     return baseVisibleSessions();
   });
+  const selectionSection = () => (isDefaultGroupedView() ? expandedGroupedSection() : 'recent');
+  const canSelect = (session: Session) =>
+    session.transfer?.available !== false && !sessionIndicators().runningIds.has(session.id);
+  // Use the whole loaded section, including rows outside the virtual window.
+  const selectionCandidates = createMemo(() => {
+    const sessions =
+      selectionSection() === 'recycle-bin'
+        ? recycleBinEntries().map((entry) => entry.root)
+        : visibleSessions();
+    return new Set(sessions.filter(canSelect).map((session) => session.id));
+  });
+  const automaticIds = createMemo(() => {
+    const pinned = new Set(state.pinnedSessionIds);
+    return [...selectionCandidates()].filter((id) => !pinned.has(id));
+  });
+  const allSelected = () => {
+    const selected = selectedIds();
+    return !!selected?.size && automaticIds().every((id) => selected.has(id));
+  };
+  const focusList = () => containerRef?.focus({ preventScroll: true });
+  const exitSelection = () => {
+    setSelectedIds(null);
+    queueMicrotask(() => {
+      if (!disposed)
+        (shouldShowSearch() ? searchInputRef : containerRef)?.focus({ preventScroll: true });
+    });
+  };
+  const runAction = async (action: SessionListAction, ids: string[], undoing = false) => {
+    if (actionPending() || !ids.length) return;
+    const fromSelection = selecting();
+    setNotice(null);
+    setConfirmingDelete(false);
+    if (fromSelection) focusList();
+    setActionPending(true);
+    try {
+      const completed = await applySessionListAction(action, ids, (id) => {
+        if (disposed) return false;
+        if (fromSelection) return !!selectedIds()?.has(id) && selectionCandidates().has(id);
+        if (action === 'restore') return recycleBinEntries().some((entry) => entry.rootID === id);
+        const session = state.sessions.find((item) => item.id === id);
+        return (
+          !!session &&
+          canSelect(session) &&
+          isNumber(session.time.archived) === (action === 'unarchive')
+        );
+      });
+      if (disposed || !completed) return;
+      if (fromSelection) exitSelection();
+      const inverse =
+        action === 'archive'
+          ? 'unarchive'
+          : action === 'unarchive'
+            ? 'archive'
+            : action === 'delete'
+              ? 'restore'
+              : undefined;
+      setNotice({
+        message: `${ids.length} session${ids.length === 1 ? '' : 's'} ${actionResults[action]}`,
+        undo: inverse && !undoing ? () => void runAction(inverse, ids, true) : undefined,
+      });
+    } catch (error) {
+      if (!disposed) setError(error instanceof Error ? error.message : 'Failed to update sessions');
+    } finally {
+      if (!disposed) setActionPending(false);
+    }
+  };
+  const runSelected = (action: SessionListAction) => {
+    const ids = selectedIds();
+    if (ids?.size) void runAction(action, [...ids.keys()]);
+  };
+  const rowSelection = (id: string): SessionRowSelection | undefined => {
+    const selected = selectedIds();
+    if (!selected) return undefined;
+    if (!selectionCandidates().has(id)) return 'excluded';
+    return selected.has(id) ? 'selected' : 'unselected';
+  };
+  const toggleSelection = (id: string) => {
+    if (actionPending() || !selectionCandidates().has(id)) return;
+    if (!containerRef?.contains(document.activeElement)) focusList();
+    setSelectedIds((current) => {
+      if (!current) return null;
+      const next = new Map(current);
+      if (!next.delete(id)) next.set(id, 'manual');
+      return next;
+    });
+  };
+  createEffect(selectedIds, () => {
+    setConfirmingDelete(false);
+  });
+  createEffect(
+    () => [
+      expandedGroupedSection(),
+      folderFilter(),
+      sessionHistoryScope(),
+      props.sessionFilter,
+      props.subagentParentId,
+    ],
+    () => {
+      setSelectedIds(null);
+    },
+    { defer: true }
+  );
+  createEffect(
+    () =>
+      selecting() && !inputText() && !searchQuery()
+        ? { candidates: selectionCandidates(), automatic: new Set(automaticIds()) }
+        : null,
+    (scope) => {
+      // Only an explicit click can include a pinned session.
+      setSelectedIds((current) => {
+        if (!current || !scope?.candidates.size) return null;
+        const retained = new Map(
+          [...current].filter(([id, source]) =>
+            source === 'manual' ? scope.candidates.has(id) : scope.automatic.has(id)
+          )
+        );
+        return retained.size === current.size ? current : retained;
+      });
+    }
+  );
   const activeNow = useSecondClock(
     () =>
       visible() &&
@@ -1799,7 +2077,11 @@ export function SessionListView(props: {
   createEffect(
     () => {
       const activeSection = activeGroupedSection();
-      return activeSection && !availableGroupedSections().includes(activeSection);
+      return (
+        activeSection &&
+        activeSection !== 'collapsed' &&
+        !availableGroupedSections().includes(activeSection)
+      );
     },
     (missing) => {
       if (missing) setActiveGroupedSection(null);
@@ -1828,12 +2110,7 @@ export function SessionListView(props: {
   );
 
   const toggleGroupedSection = (section: SessionListGroupedSection) => {
-    if (section === 'recent') {
-      setActiveGroupedSection(null);
-      return;
-    }
-
-    setActiveGroupedSection((current) => (current === section ? null : section));
+    setActiveGroupedSection(expandedGroupedSection() === section ? 'collapsed' : section);
   };
 
   const renderSessionItems = (
@@ -1873,6 +2150,7 @@ export function SessionListView(props: {
           const diffSummary = createMemo(() => sessionDiffSummaryCache()[sessionId]);
           const canReorderPinned = () =>
             reorderPinnedSessions &&
+            !selecting() &&
             state.pinnedSessionIds.includes(sessionId) &&
             visiblePinnedSessionIds().length > 1;
           const startsUnpinnedGroup = () => {
@@ -1911,6 +2189,16 @@ export function SessionListView(props: {
               itemIndex={() => indexOffset + index()}
               focusedIndex={focusedIndex}
               setFocusedIndex={setFocusedIndex}
+              selection={rowSelection(sessionId)}
+              onToggleSelection={toggleSelection}
+              onToggleArchive={
+                !actionPending() && canSelect(session()) && !trimmedSearchQuery()
+                  ? () =>
+                      void runAction(isNumber(session().time.archived) ? 'unarchive' : 'archive', [
+                        sessionId,
+                      ])
+                  : undefined
+              }
               actions={sessionActions}
               ageNow={ageNow}
               activeNow={activeNow}
@@ -2016,12 +2304,7 @@ export function SessionListView(props: {
   };
 
   const renderScrollableContent = () => (
-    <div class="session-list-scroll">
-      {renderSessionItems(visibleSessions)}
-      <Show when={!trimmedSearchQuery() && !props.subagentParentId && !props.sessionFilter}>
-        <SessionListContinuation />
-      </Show>
-    </div>
+    <div class="session-list-scroll">{renderSessionItems(visibleSessions)}</div>
   );
 
   const renderGroupedSection = (section: SessionListGroupedSection) => {
@@ -2029,41 +2312,45 @@ export function SessionListView(props: {
 
     switch (section) {
       case 'recent':
-        return (
-          <div class={`session-list-section ${expanded() ? 'expanded' : ''}`}>
-            <Show when={!expanded()}>
-              <SessionListSectionHeader
-                title="Recent"
-                count={surfacedSessions().length}
-                expanded={false}
-                onToggle={() => toggleGroupedSection('recent')}
-              />
-            </Show>
-            <Show when={expanded()}>
-              <div class="session-list-scroll session-list-section-scroll">
-                {renderSessionItems(surfacedSessions, 0, true, true)}
-              </div>
-            </Show>
-          </div>
-        );
-      case 'archive':
+      case 'older':
+      case 'archive': {
+        const recent = section === 'recent';
+        const archive = section === 'archive';
+        const hasMore = () => !recent && state.sessionsHasMore && !(archive && archiveComplete());
+        const items = recent
+          ? surfacedSessions
+          : section === 'older'
+            ? olderSessions
+            : archivedSessions;
         return (
           <div class={`session-list-section ${expanded() ? 'expanded' : ''}`}>
             <SessionListSectionHeader
-              title="Archive"
-              count={overflowOtherSessions().length}
-              incomplete={state.sessionsHasMore}
+              title={recent ? 'Recent' : section === 'older' ? 'Older' : 'Archive'}
+              count={items().length}
+              incomplete={hasMore()}
               expanded={expanded()}
-              onToggle={() => toggleGroupedSection('archive')}
+              onToggle={() => toggleGroupedSection(section)}
             />
             <Show when={expanded()}>
               <div class="session-list-scroll session-list-section-scroll">
-                {renderSessionItems(overflowOtherSessions)}
-                <SessionListContinuation />
+                {renderSessionItems(items, 0, recent, recent)}
+                <Show when={archive && archiveComplete() && items().length === 0}>
+                  <SessionListEmpty view="archive" />
+                </Show>
+                <Show when={!recent}>
+                  <SessionListContinuation
+                    empty={items().length === 0}
+                    hasMore={hasMore()}
+                    loading={archive ? archiveLoading() : state.sessionsLoadingMore}
+                    error={archive ? archiveError() : state.sessionsPaginationError}
+                    onLoadMore={archive ? loadMoreArchivedSessions : loadMoreSessions}
+                  />
+                </Show>
               </div>
             </Show>
           </div>
         );
+      }
       case 'recycle-bin':
         return (
           <div class={`session-list-section ${expanded() ? 'expanded' : ''}`}>
@@ -2072,7 +2359,7 @@ export function SessionListView(props: {
               count={recycleBinEntries().length}
               expanded={expanded()}
               onToggle={() => toggleGroupedSection('recycle-bin')}
-              onArchive={() => void emptyRecycleBin()}
+              onArchive={selecting() ? undefined : () => void emptyRecycleBin()}
               archiveLabel="Empty"
             />
             <Show when={expanded()}>
@@ -2081,6 +2368,8 @@ export function SessionListView(props: {
                   {(entry) => (
                     <RecycleBinListItem
                       entry={entry}
+                      selection={rowSelection(entry.rootID)}
+                      onToggleSelection={toggleSelection}
                       now={ageNow}
                       showFolder={
                         !folderFilter() && (state.editorContext.workspaceFolders?.length ?? 0) > 1
@@ -2101,12 +2390,59 @@ export function SessionListView(props: {
     </div>
   );
 
+  function selectAllSessions(event: KeyboardEvent) {
+    const focus = document.activeElement;
+    if (!focus || focus !== event.target || !containerRef?.contains(focus)) return;
+    const inList =
+      focus === containerRef ||
+      focus.matches(
+        '.session-item-main, .recycle-bin-item, .session-list-scroll, .session-list-section-toggle, .session-list-section-chevron-button'
+      );
+    if (focus !== searchInputRef && !inList && !focus.closest('.session-list-selection')) return;
+    if (props.subagentParentId || actionPending()) return;
+    if (sessionActions.sessionId() || searchQuery() || readLatestDraftText()) return;
+    if (shouldShowSearch() && searchInputRef?.value) return;
+
+    if (!selectionCandidates().size) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    window.getSelection()?.removeAllRanges();
+    setNotice(null);
+    focusList();
+    setSelectedIds((current) => {
+      const next = new Map(current);
+      if (current) {
+        for (const id of automaticIds()) {
+          if (!next.has(id)) next.set(id, 'auto');
+        }
+      }
+      return next;
+    });
+  }
+
   function handleKeydown(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.isComposing) return;
+    if (e.key.toLowerCase() === 'a' && e.ctrlKey !== e.metaKey && !e.altKey && !e.shiftKey) {
+      selectAllSessions(e);
+      return;
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
+      if (selecting()) {
+        exitSelection();
+        return;
+      }
       if (!props.embedded) setShowSessionPicker(false);
       return;
     }
+    if (
+      e.target instanceof Element &&
+      e.target.closest(
+        '.session-list-selection, .session-list-section-header, .session-selection-notice'
+      )
+    )
+      return;
     const sessions = visibleSessions();
     if (sessions.length === 0) return;
 
@@ -2145,6 +2481,10 @@ export function SessionListView(props: {
       const idx = focusedIndex();
       if (idx >= 0 && idx < sessions.length) {
         const session = sessions[idx]!;
+        if (selecting()) {
+          toggleSelection(session.id);
+          return;
+        }
         openSessionWithDisplayedModel(
           session,
           sessionDiffSummaryCache()[session.id]?.stats ?? null
@@ -2156,31 +2496,30 @@ export function SessionListView(props: {
   }
 
   onSettled(() => {
-    const cleanups: Array<() => void> = [];
-
-    if (props.embedded)
-      return () => {
-        for (const cleanup of cleanups.toReversed()) cleanup();
-      };
+    if (props.embedded) return;
     const focusFrame = requestAnimationFrame(() => {
-      if (hasPointerInteraction) return;
-      if (shouldShowSearch()) {
+      if (hasPointerInteraction || document.activeElement === searchInputRef) return;
+      if (!shouldShowSearch()) {
+        focusList();
+      } else if (
+        !sessionSearchFocusKey() &&
+        !trimmedSearchQuery() &&
+        !hasVisibleContent() &&
+        !loadErrorMessage()
+      ) {
+        requestComposerFocus();
+      } else {
         searchInputRef?.focus();
-        return;
       }
-      containerRef?.focus();
     });
-    cleanups.push(() => cancelAnimationFrame(focusFrame));
-
-    return () => {
-      for (const cleanup of cleanups.toReversed()) cleanup();
-    };
+    return () => cancelAnimationFrame(focusFrame);
   });
 
   createEffect(
     sessionSearchFocusKey,
     (key) => {
       if (key === 0) return;
+      setSelectedIds(null);
       queueMicrotask(() => {
         if (shouldShowSearch()) searchInputRef?.focus();
       });
@@ -2188,13 +2527,14 @@ export function SessionListView(props: {
     { defer: true }
   );
 
-  const emptyMessage = () => {
-    if (props.subagentParentId && isResolvingSubagents()) return 'Loading sub-agent sessions…';
-    if (props.subagentParentId) return 'No sub-agent sessions';
-    if (trimmedSearchQuery() && isSearchingAllSessions()) return 'Searching sessions…';
-    if (trimmedSearchQuery()) return 'No matching sessions';
-    const label = getSessionListFilterLabel(props.sessionFilter ?? null);
-    return label ? `No ${label.toLowerCase()} sessions` : 'No sessions yet';
+  const emptyView = () => {
+    if (props.subagentParentId) return 'subagents';
+    if (trimmedSearchQuery()) return 'search';
+    return props.sessionFilter ?? (folderFilter() ? 'folder' : 'sessions');
+  };
+  const showAllSessions = () => {
+    focusList();
+    props.onClearFilter?.();
   };
   const loadErrorMessage = () =>
     props.subagentParentId || props.sessionFilter || trimmedSearchQuery()
@@ -2214,8 +2554,7 @@ export function SessionListView(props: {
     if (trimmedSearchQuery()) return visibleSessions().length > 0;
     if (props.subagentParentId) return subagentSessions().length > 0;
     if (props.sessionFilter) return filteredSessions().length > 0;
-    if (state.sessionsHasMore) return true;
-    return visibleSessionsForList().length > 0 || recycleBinEntries().length > 0;
+    return availableGroupedSections().length > 0;
   });
 
   return (
@@ -2240,8 +2579,29 @@ export function SessionListView(props: {
           );
         }}
       />
-      <Show when={shouldShowSearch()}>
+      <Show when={selecting()}>
         <div class="session-list-search">
+          <SessionSelectionToolbar
+            section={selectionSection()}
+            count={selectedIds()?.size ?? 0}
+            allSelected={allSelected()}
+            pending={actionPending()}
+            confirmingDelete={confirmingDelete()}
+            onClear={() => {
+              focusList();
+              setSelectedIds(new Map());
+            }}
+            onConfirmChange={(confirm) => {
+              focusList();
+              setConfirmingDelete(confirm);
+            }}
+            onAction={runSelected}
+            onExit={exitSelection}
+          />
+        </div>
+      </Show>
+      <Show when={shouldShowSearch()}>
+        <div class="session-list-search" hidden={selecting()}>
           <input
             ref={(el) => {
               searchInputRef = el;
@@ -2266,7 +2626,7 @@ export function SessionListView(props: {
             {(directory) => (
               <SessionHistoryScopePicker
                 directory={directory}
-                hidden={searchQuery().length > 0}
+                hidden={selecting() || searchQuery().length > 0}
                 onScopeChange={setSessionHistoryScope}
               />
             )}
@@ -2293,32 +2653,67 @@ export function SessionListView(props: {
         </div>
       </Show>
       <div class="session-list-content">
-        <Show
-          when={hasVisibleContent()}
+        <Switch
           fallback={
-            <Show
-              when={loadErrorMessage()}
-              fallback={<div class="session-empty">{emptyMessage()}</div>}
-            >
-              {(message) => (
-                <div class="session-empty session-load-error" role="alert">
-                  <span>{message()}</span>
-                  <button
-                    type="button"
-                    class="session-load-error-retry"
-                    disabled={isRetryingLoad()}
-                    onClick={() => void retryLoadSessions()}
-                  >
-                    {isRetryingLoad() ? 'Retrying…' : 'Retry'}
-                  </button>
-                </div>
-              )}
-            </Show>
+            <SessionListEmpty
+              view={emptyView()}
+              onFocusComposer={
+                !props.embedded && isDefaultGroupedView() ? requestComposerFocus : undefined
+              }
+              onClearFilter={
+                props.onClearFilter && (props.sessionFilter || props.subagentParentId)
+                  ? showAllSessions
+                  : undefined
+              }
+            />
           }
         >
-          <Show when={isDefaultGroupedView()} fallback={renderScrollableContent()}>
-            {renderGroupedSections()}
-          </Show>
+          <Match when={hasVisibleContent()}>
+            <Show when={isDefaultGroupedView()} fallback={renderScrollableContent()}>
+              {renderGroupedSections()}
+            </Show>
+          </Match>
+          <Match when={loadErrorMessage()}>
+            {(message) => (
+              <div class="session-empty session-load-error" role="alert">
+                <span>{message()}</span>
+                <button
+                  type="button"
+                  class="session-load-error-retry"
+                  disabled={isRetryingLoad()}
+                  onClick={() => void retryLoadSessions()}
+                >
+                  {isRetryingLoad() ? 'Retrying…' : 'Retry'}
+                </button>
+              </div>
+            )}
+          </Match>
+          <Match when={isSearchingAllSessions()}>
+            <SessionListSkeleton
+              empty
+              label="Searching sessions"
+              debounce={SESSION_SEARCH_DEBOUNCE_MS}
+            />
+          </Match>
+          <Match when={isResolvingSubagents()}>
+            <SessionListSkeleton empty label="Loading sub-agent sessions" />
+          </Match>
+        </Switch>
+        <Show when={notice()}>
+          {(item) => (
+            <div class="session-selection-notice" role="status">
+              <UiIcon source={checkCircleIcon} width={16} height={16} />
+              <span>{item().message}</span>
+              <Show when={item().undo}>
+                <button type="button" onClick={() => item().undo?.()}>
+                  Undo
+                </button>
+              </Show>
+              <button type="button" aria-label="Dismiss" onClick={() => setNotice(null)}>
+                <UiIcon source={xmarkIcon} width={14} height={14} />
+              </button>
+            </div>
+          )}
         </Show>
       </div>
     </div>
@@ -2343,8 +2738,121 @@ function SessionFolderIcon(props: { session: Session }) {
   );
 }
 
+function SessionSelectionToolbar(props: {
+  section: SessionListGroupedSection | null;
+  count: number;
+  allSelected: boolean;
+  pending: boolean;
+  confirmingDelete: boolean;
+  onClear: () => void;
+  onConfirmChange: (confirm: boolean) => void;
+  onAction: (action: SessionListAction) => void;
+  onExit: () => void;
+}) {
+  const inBin = () => props.section === 'recycle-bin';
+  const primary = () =>
+    inBin() ? 'restore' : props.section === 'archive' ? 'unarchive' : 'archive';
+  const label = () => (inBin() ? 'Restore' : props.section === 'archive' ? 'Unarchive' : 'Archive');
+  const deleteLabel = () => (inBin() ? 'Delete permanently' : 'Delete');
+  const disabled = () => props.pending || props.count === 0;
+  return (
+    <div
+      class="session-list-selection"
+      role="group"
+      aria-label="Session selection"
+      aria-busy={ariaBoolean(props.pending)}
+    >
+      <Show
+        when={!props.confirmingDelete}
+        fallback={
+          <>
+            <span>Delete {props.count} permanently?</span>
+            <button
+              type="button"
+              class="session-list-section-confirm"
+              onClick={() => props.onAction('delete-permanently')}
+              disabled={disabled()}
+            >
+              Confirm
+            </button>
+            <button
+              type="button"
+              class="session-list-section-cancel"
+              onClick={() => props.onConfirmChange(false)}
+            >
+              Cancel
+            </button>
+          </>
+        }
+      >
+        <button
+          type="button"
+          class="session-selection-all"
+          aria-label="Clear selection"
+          title="Clear selection"
+          data-state={props.allSelected ? 'all' : props.count ? 'mixed' : 'none'}
+          disabled={disabled()}
+          onClick={props.onClear}
+        >
+          <SessionSelectionMark selection={props.allSelected ? 'selected' : 'unselected'} />
+          <span aria-live="polite">{props.count} selected</span>
+        </button>
+        <button
+          type="button"
+          class="session-selection-primary"
+          disabled={disabled()}
+          aria-label={label()}
+          title={label()}
+          onClick={() => props.onAction(primary())}
+        >
+          <UiIcon
+            source={primary() === 'archive' ? archiveIcon : undoIcon}
+            width={16}
+            height={16}
+          />
+          <span>{label()}</span>
+        </button>
+        <button
+          type="button"
+          class="session-selection-delete"
+          disabled={disabled()}
+          aria-label={deleteLabel()}
+          title={inBin() ? deleteLabel() : 'Move to Recycle Bin'}
+          onClick={() => (inBin() ? props.onConfirmChange(true) : props.onAction('delete'))}
+        >
+          <UiIcon source={trashIcon} width={16} height={16} />
+        </button>
+        <span class="session-selection-divider" aria-hidden="true" />
+        <button
+          type="button"
+          class="session-selection-exit"
+          aria-label="Exit selection mode"
+          title="Exit selection mode (Esc)"
+          onClick={props.onExit}
+        >
+          <UiIcon source={xmarkIcon} width={16} height={16} />
+        </button>
+      </Show>
+    </div>
+  );
+}
+
+function SessionSelectionMark(props: { selection?: SessionRowSelection }) {
+  return (
+    <Show when={props.selection && props.selection !== 'excluded'}>
+      <span class="session-selection-mark" aria-hidden="true">
+        <Show when={props.selection === 'selected'}>
+          <UiIcon source={checkIcon} width={14} height={14} />
+        </Show>
+      </span>
+    </Show>
+  );
+}
+
 function RecycleBinListItem(props: {
   entry: RecycleBinEntry;
+  selection?: SessionRowSelection;
+  onToggleSelection: (id: string) => void;
   now: () => number;
   showFolder: boolean;
 }) {
@@ -2372,7 +2880,24 @@ function RecycleBinListItem(props: {
   };
 
   return (
-    <div class="session-item recycle-bin-item">
+    <div
+      class="session-item recycle-bin-item"
+      data-selection={props.selection}
+      role={props.selection ? 'checkbox' : undefined}
+      aria-checked={ariaBoolean(props.selection && props.selection === 'selected')}
+      aria-disabled={props.selection === 'excluded' ? 'true' : undefined}
+      tabindex={props.selection ? 0 : undefined}
+      onClick={() => {
+        if (props.selection) props.onToggleSelection(props.entry.rootID);
+      }}
+      onKeyDown={(e) => {
+        if (props.selection && (e.key === ' ' || e.key === 'Enter')) {
+          e.preventDefault();
+          props.onToggleSelection(props.entry.rootID);
+        }
+      }}
+    >
+      <SessionSelectionMark selection={props.selection} />
       <div class="session-item-main recycle-bin-item-main">
         <span class="session-item-indicator-spacer" />
         <div class="session-item-content">
@@ -2402,7 +2927,7 @@ function RecycleBinListItem(props: {
           </span>
         </div>
       </div>
-      <div class="session-item-trailing">
+      <div class="session-item-trailing" hidden={!!props.selection}>
         <Show
           when={isConfirmingDelete()}
           fallback={
@@ -2471,6 +2996,9 @@ function SessionListItem(props: {
   itemIndex: () => number;
   focusedIndex: () => number;
   setFocusedIndex: (index: number) => void;
+  selection?: SessionRowSelection;
+  onToggleSelection: (id: string) => void;
+  onToggleArchive?: () => void;
   actions: SessionActionsState;
   ageNow: () => number;
   activeNow: () => number;
@@ -2620,6 +3148,10 @@ function SessionListItem(props: {
     return getSessionStatusIndicatorTitle(kind, { retrying: status()?.type === 'retry' });
   };
   const openActions = (event: MouseEvent) => {
+    if (props.selection) {
+      event.preventDefault();
+      return;
+    }
     props.actions.open(props.session.id, event);
     queueMicrotask(() =>
       actionsMenuRef?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
@@ -2659,10 +3191,14 @@ function SessionListItem(props: {
     if (!(target instanceof Element)) return;
     const interactive = target.closest('button, a, input, textarea, select');
     if (interactive && !interactive.classList.contains('session-item-main')) return;
+    if (props.selection) {
+      props.onToggleSelection(props.session.id);
+      return;
+    }
     openSession(event.altKey);
   };
   const handleRowPointerDown = (event: PointerEvent) => {
-    if (event.button !== 0 || props.actions.sessionId()) return;
+    if (event.button !== 0 || props.actions.sessionId() || props.selection) return;
     const target = event.target;
     if (!(target instanceof Element)) return;
     const interactive = target.closest('button, a, input, textarea, select');
@@ -2800,6 +3336,7 @@ function SessionListItem(props: {
       }}
       class={`session-item ${isActive() ? 'active' : ''} ${props.isPinned ? 'is-pinned' : ''} ${props.isDraggingPinned ? 'is-dragging-pinned' : ''} ${props.isDragOverPinned ? 'is-drag-over-pinned' : ''} ${props.startsUnpinnedGroup ? 'starts-unpinned-group' : ''} ${showActions() ? 'is-context-selected' : ''} ${props.actions.sessionId() && !showActions() ? 'is-context-obscured' : ''} ${isFocused() ? 'keyboard-focus' : ''} ${modelDetails() ? 'has-model-details' : ''}`}
       data-session-id={props.session.id}
+      data-selection={props.selection}
       data-tree-depth={props.treeGuides.length > 0 ? props.treeGuides.length : undefined}
       inert={props.actions.sessionId() ? true : undefined}
       onMouseMove={() => {
@@ -2826,6 +3363,7 @@ function SessionListItem(props: {
       }}
       onDrop={props.onPinnedDrop}
     >
+      <SessionSelectionMark selection={props.selection} />
       <span
         class={[
           `session-item-leading ${indicatorKind() || isTodo() ? 'has-status' : ''}`,
@@ -2902,6 +3440,8 @@ function SessionListItem(props: {
         type="button"
         class="session-item-main"
         aria-current={isActive() ? 'page' : undefined}
+        aria-pressed={ariaBoolean(props.selection && props.selection === 'selected')}
+        aria-disabled={props.selection === 'excluded' ? 'true' : undefined}
         aria-describedby={props.queuedMessageCount > 0 ? queuedMessageDescriptionId : undefined}
         onFocus={() => {
           if (!props.actions.sessionId()) props.setFocusedIndex(props.itemIndex());
@@ -3101,7 +3641,7 @@ function SessionListItem(props: {
             <span class="session-item-subagents-count">{backgroundServices()}</span>
           </span>
         </Show>
-        <Show when={hasSubagents()}>
+        <Show when={hasSubagents() && !props.selection}>
           <button
             type="button"
             class="session-item-subagents session-item-subagents-counter"
@@ -3138,6 +3678,7 @@ function SessionListItem(props: {
           }}
           onEscape={() => sessionButtonRef?.focus()}
           onTogglePinned={() => props.onTogglePinned()}
+          onToggleArchive={props.onToggleArchive}
           onDelete={(sessionId) => deleteSession(sessionId)}
           onHide={props.onHide}
         />

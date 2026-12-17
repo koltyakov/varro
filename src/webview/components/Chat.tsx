@@ -20,6 +20,7 @@ import {
   openAttentionSessionsKey,
   openCompletedSessionsKey,
   sessionSearchFocusKey,
+  setSessionSearchFocusKey,
   isLoading,
   isSessionAwaitingInput,
   isSessionUnread,
@@ -410,7 +411,11 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
         !shouldHideSessionFromList(session, indicators)
     );
   });
-  const primarySessions = createMemo(() => visibleSessions().filter(isPrimarySession));
+  const primarySessions = createMemo(() =>
+    visibleSessions().filter(
+      (session) => isPrimarySession(session) && session.time.archived == null
+    )
+  );
   const recentSessions = createMemo(() => {
     const indicators = sessionIndicators();
     return getRecentSessions(
@@ -863,6 +868,8 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
   createEffect(showSessionPicker, (show) => {
     if (!show) {
       coveredListDraft = null;
+      // A Search Sessions command only overrides autofocus for the list it opened.
+      setSessionSearchFocusKey(0);
       setSessionFilter(null);
       setSubagentParentId(null);
     }

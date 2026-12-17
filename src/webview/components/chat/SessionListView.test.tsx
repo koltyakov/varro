@@ -13,12 +13,13 @@ import {
   markSessionSeen,
   setSessions,
   setError,
+  setInputText,
   setShowSessionPicker,
   setState,
   showSessionPicker,
   state as appState,
 } from '../../lib/state';
-import { selectSession } from '../../hooks/useOpenCode';
+import { applySessionListAction, selectSession } from '../../hooks/useOpenCode';
 import {
   getSessionDiffSummaryStateForTests,
   resetSessionDiffSummaryStateForTests,
@@ -76,6 +77,7 @@ const loadMoreSessionsMock = vi.hoisted(() => vi.fn());
 
 /* oxlint-disable anti-slop/no-module-mocking -- These tests exercise SessionListView's useOpenCode module integration. */
 vi.mock('../../hooks/useOpenCode', () => ({
+  applySessionListAction: vi.fn(),
   deleteSession: vi.fn(),
   deleteSessionPermanently: vi.fn(),
   emptyRecycleBin: vi.fn(),
@@ -101,6 +103,12 @@ function session(id: string, updated: number, overrides: Partial<Session> = {}):
     summary: { files: 0, additions: 0, deletions: 0 },
     ...overrides,
   };
+}
+
+function archivedSession(id: string, updated: number) {
+  const item = session(id, updated);
+  item.time.archived = updated;
+  return item;
 }
 
 function deferred<T>() {
@@ -131,7 +139,11 @@ function applyState(setter: Parameters<typeof setState>[0]) {
 }
 
 function clearStateRecord(
-  key: 'sessionSelectedModels' | 'completedSessionResponses' | 'interruptedSessionResponses'
+  key:
+    | 'sessionSelectedModels'
+    | 'completedSessionResponses'
+    | 'interruptedSessionResponses'
+    | 'sessionStatus'
 ) {
   applyState((draft) => {
     const current = draft[key];
@@ -355,7 +367,7 @@ beforeEach(() => {
   applyState(storePath('editorTabsOpen', false));
   applyState(storePath('editorSessionIds', []));
   applyState(storePath('openEditorSessionIds', []));
-  applyState(storePath('sessionStatus', {}));
+  clearStateRecord('sessionStatus');
   applyState(storePath('compactingSessionIds', []));
   applyState(storePath('queuedMessages', []));
   applyState(
@@ -2523,6 +2535,229 @@ describe('SessionListView pins', () => {
   });
 });
 
+describe('SessionListView multi-selection', () => {
+  function press(key: string, modifiers: KeyboardEventInit = {}) {
+    const event = new KeyboardEvent('keydown', {
+      key,
+      bubbles: true,
+      cancelable: true,
+      ...modifiers,
+    });
+    document.activeElement!.dispatchEvent(event);
+    flushSolid();
+    return event.defaultPrevented;
+  }
+
+  const row = (id: string) =>
+    container.querySelector<HTMLButtonElement>(`[data-session-id="${id}"] .session-item-main`)!;
+  const count = () => container.querySelector('.session-selection-all [aria-live]')?.textContent;
+  const toolbarAction = (label: string) =>
+    container.querySelector<HTMLButtonElement>(`.session-list-selection [aria-label="${label}"]`)!;
+
+  afterEach(() => {
+    setInputText('');
+    setShowSessionPicker(false);
+    applyState(storePath('recycleBinEntries', []));
+  });
+
+  it('enters empty on the first Cmd+A, ignores key repeat and selects eligible rows on the second press', async () => {
+    const now = Date.now();
+    seedSessions(['pinned', 'busy', 'one', 'two'].map((id) => session(id, now)));
+    applyState(storePath('pinnedSessionIds', ['pinned']));
+    applyState(storePath('sessionStatus', { busy: { type: 'busy' } }));
+    setShowSessionPicker(true);
+    vi.mocked(selectSession).mockClear();
+    renderSessionList();
+    const search = container.querySelector<HTMLInputElement>('.session-list-search-input')!;
+    search.focus();
+    expect(press('a', { metaKey: true })).toBe(true);
+    expect(count()).toBe('0 selected');
+    expect(toolbarAction('Archive').disabled).toBe(true);
+    expect(toolbarAction('Delete').disabled).toBe(true);
+    expect(press('a', { metaKey: true, repeat: true })).toBe(true);
+    expect(count()).toBe('0 selected');
+    click(row('one'));
+    expect(count()).toBe('1 selected');
+    expect(toolbarAction('Archive').disabled).toBe(false);
+    expect(toolbarAction('Clear selection').dataset.state).toBe('mixed');
+    expect(press('a', { metaKey: true })).toBe(true);
+    expect(count()).toBe('2 selected');
+    expect(row('one').getAttribute('aria-pressed')).toBe('true');
+    expect(row('two').getAttribute('aria-pressed')).toBe('true');
+    expect(row('pinned').getAttribute('aria-pressed')).toBe('false');
+    click(row('pinned'));
+    expect(count()).toBe('3 selected');
+    click(row('pinned'));
+    click(row('busy'));
+    expect(row('busy').getAttribute('aria-pressed')).toBe('false');
+
+    row('one').dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' })
+    );
+    click(row('one'));
+    expect(count()).toBe('1 selected');
+    expect(row('one').getAttribute('aria-pressed')).toBe('false');
+    click(row('one'));
+    expect(count()).toBe('2 selected');
+    click(toolbarAction('Clear selection'));
+    expect(count()).toBe('0 selected');
+    expect(toolbarAction('Clear selection').disabled).toBe(true);
+    expect(press('a', { metaKey: true })).toBe(true);
+    expect(count()).toBe('2 selected');
+    expect(selectSession).not.toHaveBeenCalled();
+    expect(press('Escape')).toBe(true);
+    await Promise.resolve();
+    expect(showSessionPicker()).toBe(true);
+    expect(document.activeElement).toBe(search);
+    expect(row('one').hasAttribute('aria-pressed')).toBe(false);
+    click(row('one'));
+    expect(selectSession).toHaveBeenCalledWith('one', { directory: '/repo' });
+  });
+
+  it('scopes Ctrl+A to the expanded section, including rows outside the virtual window', () => {
+    const now = Date.now();
+    const recent = Array.from({ length: 120 }, (_, i) => session(`recent-${i}`, now - i));
+    const deleted = session('deleted', now);
+    seedSessions([
+      ...recent,
+      session('old', now - 8 * 86_400_000),
+      archivedSession('archived', now),
+    ]);
+    applyState(
+      storePath('recycleBinEntries', [
+        {
+          rootID: deleted.id,
+          root: deleted,
+          sessions: [deleted],
+          deletedAt: now,
+          expiresAt: now + 60_000,
+        },
+      ])
+    );
+    cleanup = render(() => <SessionListView embedded />, container);
+    flushSolid();
+    const list = container.querySelector<HTMLElement>('.session-list-view')!;
+    list.focus();
+    expect(press('a', { ctrlKey: true })).toBe(true);
+    expect(count()).toBe('0 selected');
+    expect(press('a', { ctrlKey: true })).toBe(true);
+    expect(count()).toBe('120 selected');
+    click(container.querySelector<HTMLElement>('[aria-label="Expand Older"]')!);
+    expect(count()).toBeUndefined();
+    row('old').focus();
+    expect(press('a', { ctrlKey: true })).toBe(true);
+    expect(count()).toBe('0 selected');
+    expect(press('a', { ctrlKey: true })).toBe(true);
+    expect(count()).toBe('1 selected');
+    expect(row('old').getAttribute('aria-pressed')).toBe('true');
+    expect(toolbarAction('Archive').disabled).toBe(false);
+    expect(toolbarAction('Delete').disabled).toBe(false);
+    click(container.querySelector<HTMLElement>('[aria-label="Expand Archive"]')!);
+    expect(count()).toBeUndefined();
+    row('archived').focus();
+    expect(press('a', { ctrlKey: true })).toBe(true);
+    click(row('archived'));
+    expect(toolbarAction('Unarchive').disabled).toBe(false);
+    expect(toolbarAction('Delete').disabled).toBe(false);
+    const bin = container.querySelector<HTMLElement>('[aria-label="Expand Recycle Bin"]')!;
+    click(bin);
+    expect(count()).toBeUndefined();
+    bin.focus();
+    expect(press('a', { ctrlKey: true })).toBe(true);
+    expect(count()).toBe('0 selected');
+    expect(press('a', { ctrlKey: true })).toBe(true);
+    expect(count()).toBe('1 selected');
+    expect(toolbarAction('Restore').disabled).toBe(false);
+    click(toolbarAction('Delete permanently'));
+    expect(applySessionListAction).not.toHaveBeenCalled();
+    click(
+      container.querySelector<HTMLButtonElement>(
+        '.session-list-selection .session-list-section-cancel'
+      )!
+    );
+    click(container.querySelector<HTMLElement>('.recycle-bin-item-main')!);
+    expect(count()).toBe('0 selected');
+    click(toolbarAction('Exit selection mode'));
+    expect(count()).toBeUndefined();
+  });
+
+  it('drops newly running or pinned automatic picks and supports manual picks of pins', () => {
+    seedSessions([session('one', Date.now()), session('two', Date.now())]);
+    renderSessionList();
+    row('one').focus();
+    expect(press('a', { ctrlKey: true })).toBe(true);
+    expect(press('a', { ctrlKey: true })).toBe(true);
+    applyState(storePath('sessionStatus', { one: { type: 'busy' } }));
+    expect(count()).toBe('1 selected');
+    expect(row('one').getAttribute('aria-pressed')).toBe('false');
+    applyState(storePath('pinnedSessionIds', ['two']));
+    expect(count()).toBe('0 selected');
+    click(row('two'));
+    expect(count()).toBe('1 selected');
+    applyState(storePath('sessionStatus', { one: { type: 'busy' }, two: { type: 'busy' } }));
+    expect(count()).toBeUndefined();
+    row('one').focus();
+    expect(press('a', { ctrlKey: true })).toBe(false);
+  });
+
+  it('does not open or select hidden sessions after collapsing Recent', () => {
+    seedSessions([session('one', Date.now())]);
+    renderSessionList();
+    const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Collapse Recent"]')!;
+    click(toggle);
+    toggle.focus();
+    expect(row('one')).toBeNull();
+    expect(press('a', { ctrlKey: true })).toBe(false);
+    click(toggle);
+    expect(row('one')).toBeInstanceOf(HTMLButtonElement);
+  });
+
+  it('preserves native shortcuts for text, modified chords, composition and other controls', () => {
+    seedSessions([session('one', Date.now())]);
+    renderSessionList();
+    const search = container.querySelector<HTMLInputElement>('.session-list-search-input')!;
+    search.focus();
+    for (const extra of [
+      { shiftKey: true },
+      { altKey: true },
+      { metaKey: true },
+      { isComposing: true },
+    ]) {
+      expect(press('a', { ctrlKey: true, ...extra })).toBe(false);
+    }
+    search.value = ' ';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSolid();
+    expect(press('a', { metaKey: true })).toBe(false);
+    row('one').focus();
+    expect(press('a', { ctrlKey: true })).toBe(false);
+    click(container.querySelector<HTMLElement>('.session-list-search-clear')!);
+    setInputText(' ');
+    expect(press('a', { ctrlKey: true })).toBe(false);
+    row('one').focus();
+    expect(press('a', { metaKey: true })).toBe(false);
+    setInputText('');
+    const other = document.createElement('input');
+    container.querySelector('.session-list-view')!.append(other);
+    other.focus();
+    expect(press('a', { ctrlKey: true })).toBe(false);
+    expect(count()).toBeUndefined();
+  });
+
+  it.each([{ ctrlKey: true }, { metaKey: true }])(
+    'keeps ordinary row navigation for %o clicks',
+    (modifier) => {
+      vi.mocked(selectSession).mockClear();
+      seedSessions([session('one', Date.now())]);
+      renderSessionList();
+      row('one').dispatchEvent(new MouseEvent('click', { bubbles: true, ...modifier }));
+      flushSolid();
+      expect(selectSession).toHaveBeenCalledWith('one', { directory: '/repo' });
+      expect(count()).toBeUndefined();
+    }
+  );
+});
+
 describe('SessionListView selection', () => {
   it('does not steal focus after pointer interaction during mount', () => {
     let focusCallback: FrameRequestCallback | undefined;
@@ -3455,7 +3690,7 @@ describe('SessionListView load errors', () => {
     applyState(
       storePath('sessions', [
         ...Array.from({ length: 50 }, (_, index) => session(`recent-${index}`, now - index)),
-        session('archived', now - 2 * 86_400_000),
+        archivedSession('archived', now),
       ])
     );
     await Promise.resolve();
@@ -3468,7 +3703,7 @@ describe('SessionListView load errors', () => {
     const recent = Array.from({ length: 50 }, (_, index) =>
       session(`recent-${index}`, now - index)
     );
-    const archived = session('archived', now - 2 * 86_400_000);
+    const archived = archivedSession('archived', now);
     loadMoreSessionsMock.mockImplementationOnce(async () => {
       setState(storePath('sessions', [...recent, archived]));
       setState(storePath('sessionsHasMore', false));
@@ -3496,6 +3731,41 @@ describe('SessionListView load errors', () => {
     expect(container.textContent).not.toContain('No sessions yet');
     expect(container.querySelector('.session-list-continuation')).not.toBeNull();
     expect(container.textContent).not.toContain('Load more');
+  });
+
+  it('skips the skeleton for quick loads and replaces it with retry on failure', () => {
+    vi.useFakeTimers();
+    try {
+      applyState(storePath('sessionsHasMore', true));
+      applyState(storePath('sessionsLoadingMore', true));
+      renderSessionList();
+      const rows = () => container.querySelectorAll('.session-list-skeleton-row');
+      vi.advanceTimersByTime(80);
+      applyState(storePath('sessionsLoadingMore', false));
+      vi.advanceTimersByTime(200);
+      flushSolid();
+      expect(rows()).toHaveLength(0);
+
+      applyState(storePath('sessionsLoadingMore', true));
+      vi.advanceTimersByTime(200);
+      flushSolid();
+      expect(rows()).toHaveLength(3);
+      applyState(storePath('sessions', [session('older', Date.now() - 8 * 86_400_000)]));
+      expect(rows()).toHaveLength(1);
+
+      applyState(storePath('sessionsPaginationError', 'Failed to load more sessions'));
+      applyState(storePath('sessionsLoadingMore', false));
+      expect(rows()).toHaveLength(0);
+      const retry = container.querySelector<HTMLButtonElement>(
+        '.session-list-continuation-error button'
+      )!;
+      loadMoreSessionsMock.mockClear();
+      click(retry);
+      expect(loadMoreSessionsMock).toHaveBeenCalledOnce();
+    } finally {
+      unmount();
+      restoreRealTimers();
+    }
   });
 
   it('observes a continuation sentinel that appears after mount and disconnects on disposal', async () => {
@@ -3565,7 +3835,7 @@ describe('SessionListView load errors', () => {
     expect(loadMoreSessionsMock).not.toHaveBeenCalled();
   });
 
-  it('shows a lower-bound archive count and loads another session window', async () => {
+  function observeSessionContinuation() {
     const callbacks = new Map<Element, IntersectionObserverCallback>();
     class TestIntersectionObserver {
       constructor(private readonly callback: IntersectionObserverCallback) {}
@@ -3577,13 +3847,56 @@ describe('SessionListView load errors', () => {
       }
       disconnect() {}
     }
-    // SAFETY: The fixture provides the unknown fields read by this statement.
     globalThis.IntersectionObserver =
       fixture<typeof IntersectionObserver>(TestIntersectionObserver);
+    return () => {
+      const continuation = container.querySelector('.session-list-continuation')!;
+      callbacks.get(continuation)!(
+        [fixture<IntersectionObserverEntry>({ target: continuation, isIntersecting: true })],
+        fixture<IntersectionObserver>({})
+      );
+      flushSolid();
+    };
+  }
+
+  it('retries only Archive when an earlier history preload finishes with too few Older rows', async () => {
+    const intersect = observeSessionContinuation();
+    const list = vi
+      .spyOn(client.session, 'list')
+      .mockRejectedValueOnce(new Error('Archive unavailable'))
+      .mockResolvedValueOnce({ items: [], hasMore: false });
+    applyState(storePath('sessions', [session('recent', Date.now())]));
+    applyState(storePath('sessionsHasMore', true));
+    applyState(storePath('sessionsLoadingMore', true));
+    renderSessionList();
+    click(container.querySelector<HTMLButtonElement>('[aria-label="Expand Archive"]')!);
+    intersect();
+    applyState(storePath('sessionsLoadingMore', false));
+    await vi.waitFor(() => {
+      flushSolid();
+      expect(container.querySelector('.session-list-continuation-error')?.textContent).toContain(
+        'Archive unavailable'
+      );
+    });
+    expect(appState.sessionsPaginationError).toBeNull();
+    click(container.querySelector<HTMLButtonElement>('.session-list-continuation-error button')!);
+    await vi.waitFor(() => {
+      flushSolid();
+      expect(container.textContent).toContain('No archived sessions');
+    });
+    expect(list.mock.calls.map(([options]) => options?.archivedOnly)).toEqual([true, true]);
+    expect(loadMoreSessionsMock).not.toHaveBeenCalled();
+    expect(appState.sessionsHasMore).toBe(true);
+  });
+
+  it('resolves the archive count without loading Older or resurrecting an unarchived session', async () => {
+    const intersect = observeSessionContinuation();
     const now = Date.now();
     const archivedSessions = Array.from({ length: 50 }, (_, index) =>
-      session(`archived-${index}`, now - (index + 2) * 86_400_000)
+      archivedSession(`archived-${index}`, now - (index + 2) * 86_400_000)
     );
+    const pending = deferred<{ items: Session[]; hasMore: boolean }>();
+    const list = vi.spyOn(client.session, 'list').mockReturnValueOnce(pending.promise);
     applyState(
       storePath('sessions', [
         ...Array.from({ length: 50 }, (_, index) => session(`recent-${index}`, now - index)),
@@ -3600,22 +3913,34 @@ describe('SessionListView load errors', () => {
     expect(loadMoreSessionsMock).not.toHaveBeenCalled();
 
     click(archive!);
-    const continuation = container.querySelector('.session-list-continuation')!;
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    callbacks.get(continuation)?.(
-      [{ target: continuation, isIntersecting: true } as IntersectionObserverEntry],
-      {} as IntersectionObserver
-    );
+    intersect();
 
-    await vi.waitFor(() => expect(loadMoreSessionsMock).toHaveBeenCalledOnce());
+    expect(list).toHaveBeenCalledWith({
+      limit: 150,
+      roots: true,
+      archivedOnly: true,
+      signal: expect.any(AbortSignal),
+    });
+    applyState(storePath('sessions', 50, 'time', 'archived', undefined));
+    pending.resolve({
+      items: [...archivedSessions, archivedSession('deep-archive', now), session('unrelated', 1)],
+      hasMore: false,
+    });
+    await vi.waitFor(() => {
+      flushSolid();
+      expect(container.querySelector('[data-session-id="deep-archive"]')).not.toBeNull();
+    });
+    expect(archive?.textContent).toBe('Archive50');
+    expect(appState.sessions.some((row) => row.id === 'unrelated')).toBe(false);
+    expect(appState.sessionsHasMore).toBe(true);
+    expect(container.querySelector('.session-list-continuation')).toBeNull();
+    expect(loadMoreSessionsMock).not.toHaveBeenCalled();
     flushSolid();
   });
 
-  it('loads another session window by default while Archive has fewer than 50 sessions', async () => {
+  it('loads another session window while fewer than 50 history sessions are loaded', async () => {
     const now = Date.now();
-    applyState(
-      storePath('sessions', [session('recent', now), session('archived', now - 2 * 86_400_000)])
-    );
+    applyState(storePath('sessions', [session('recent', now), archivedSession('archived', now)]));
     applyState(storePath('sessionsHasMore', true));
 
     renderSessionList();
@@ -3628,7 +3953,7 @@ describe('SessionListView load errors', () => {
     const now = Date.now();
     const loadedSessions = [
       ...Array.from({ length: 50 }, (_, index) => session(`recent-${index}`, now - index)),
-      session('archived', now - 2 * 86_400_000),
+      archivedSession('archived', now),
     ];
     const searchOnlySession = session('deep-archive', now - 30 * 86_400_000, {
       title: 'Flick through old notes',

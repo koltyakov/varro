@@ -346,7 +346,12 @@ export function isSessionListRequest(method: string, path: string) {
 export function isConstrainedSessionListRequest(method: string, path: string) {
   if (!isSessionListRequest(method, path)) return false;
   const params = new URL(path, 'http://localhost').searchParams;
-  return params.has('search') || params.has('roots') || params.has('directory');
+  return (
+    params.has('search') ||
+    params.has('roots') ||
+    params.has('archivedOnly') ||
+    params.has('directory')
+  );
 }
 
 export function parseSessionCreationScope(

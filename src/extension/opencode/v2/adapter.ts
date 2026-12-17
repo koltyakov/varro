@@ -907,6 +907,11 @@ export class OpenCodeV2Adapter {
       }
       // Legacy archived=true includes both states. Native true means archived-only,
       // so do not forward it: usage reports and global history need both states.
+      if (
+        url.searchParams.get('archivedOnly') === 'true' &&
+        (await this.capabilities(options)).sessionArchiving
+      )
+        target.searchParams.set('archived', 'true');
       if (route === '/session' && directory) target.searchParams.set('directory', directory);
       if (url.searchParams.get('roots') === 'true') target.searchParams.set('parentID', 'null');
       const result = (await raw('GET', target.pathname + target.search)) as SessionsResponse;

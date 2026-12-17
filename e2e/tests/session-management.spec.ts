@@ -2,6 +2,28 @@
 import { expect, test } from '@playwright/test';
 import { getE2EState } from './helpers';
 
+test('typing in an empty session list starts a draft without clicking the composer', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 430, height: 846 });
+  await page.goto('/e2e/harness/index.html?scenario=blank');
+  await page.getByRole('button', { name: 'Back to sessions' }).click();
+  await expect(page.getByRole('heading', { name: 'No sessions yet' })).toBeVisible();
+  const composer = page.getByRole('textbox', { name: 'Message composer' });
+  await expect(composer).toBeFocused();
+  await page.keyboard.type('Start a new chat');
+  await expect(composer).toHaveText('Start a new chat');
+
+  const search = page.getByLabel('Search sessions');
+  await search.click();
+  await expect(search).toBeFocused();
+  await page.locator('.session-empty').click({ position: { x: 80, y: 280 } });
+  await expect(composer).toBeFocused();
+  await page.keyboard.type(' here');
+  await expect(composer).toHaveText('Start a new chat here');
+  await expect(search).toHaveValue('');
+});
+
 for (const width of [800, 280]) {
   test(`unsent input follows session navigation and clears after sending at ${width}px`, async ({
     page,
@@ -145,6 +167,7 @@ test('filters sessions through the session search input', async ({ page }) => {
 
   const search = page.getByLabel('Search sessions');
   await expect(search).toBeVisible();
+  await expect(search).toBeFocused();
 
   await search.fill('beta');
   await expect(page.locator('.session-item-title')).toContainText(['Beta rollout notes']);
@@ -173,6 +196,7 @@ test('filters sessions through the session search input', async ({ page }) => {
 
   await search.fill('zzz');
   await expect(page.getByText('No matching sessions', { exact: true })).toBeVisible();
+  await expect(search).toBeFocused();
   await page.getByRole('button', { name: 'Clear search' }).click();
   await expect(page.locator('.session-item-title')).toContainText([
     'Beta rollout notes',

@@ -95,6 +95,9 @@ export async function deleteSession(id: string) {
   await getCurrentOpenCodeRuntime().deleteSession(id);
 }
 
+export const applySessionListAction: OpenCodeRuntime['applySessionListAction'] = (...args) =>
+  getCurrentOpenCodeRuntime().applySessionListAction(...args);
+
 export async function deleteSessionImmediately(id: string, options?: { directory?: string }) {
   const runtime = getCurrentOpenCodeRuntime();
   if (options) await runtime.deleteSessionImmediately(id, options);

@@ -5,6 +5,14 @@ import type {
 } from '../../../shared/protocol';
 import type { SelectedModel } from '../../lib/app-state-types';
 import type { PermissionRule, Session, SessionStatus } from '../../types';
+import { isNumber } from '../../lib/runtime-values';
+
+export type SessionListAction =
+  | 'archive'
+  | 'unarchive'
+  | 'delete'
+  | 'restore'
+  | 'delete-permanently';
 
 type SessionManagementDependencies = Parameters<typeof createSessionWithDependencies>[0] &
   Parameters<typeof forkSessionWithDependencies>[0] &
@@ -12,7 +20,10 @@ type SessionManagementDependencies = Parameters<typeof createSessionWithDependen
   Parameters<typeof deleteSessionWithDependencies>[0] &
   Parameters<typeof restoreSessionWithDependencies>[0] &
   Parameters<typeof deleteSessionPermanentlyWithDependencies>[0] &
-  Parameters<typeof emptyRecycleBinWithDependencies>[0];
+  Parameters<typeof emptyRecycleBinWithDependencies>[0] & {
+    setArchived(id: string, archived: boolean): Promise<Session>;
+    forgetSession(id: string): void;
+  };
 
 export class SessionManagementOperations {
   private readonly renameGenerations = new Map<string, number>();
@@ -92,6 +103,89 @@ export class SessionManagementOperations {
 
   readonly emptyRecycleBin = async () => {
     await emptyRecycleBinWithDependencies(this.deps);
+  };
+
+  // Revalidate each target just before writing. Refresh the catalog once per batch,
+  // including after partial success, rather than once per recycled session.
+  readonly applySessionListAction = async (
+    action: SessionListAction,
+    ids: readonly string[],
+    canApply: (id: string) => boolean
+  ): Promise<boolean> => {
+    const deps = this.deps;
+    const workspace = deps.getWorkspaceGeneration?.();
+    const currentWorkspace = () => workspace === deps.getWorkspaceGeneration?.();
+    const active = deps.getActiveSessionId();
+    const selection = deps.getSessionSelectionGeneration?.();
+    const draft = deps.getNewChatDraftGeneration();
+    let deletedActive = false;
+    let completed = 0;
+    try {
+      for (const id of ids) {
+        if (!currentWorkspace()) return false;
+        if (!canApply(id)) throw new Error('A selected session is no longer eligible.');
+        if (action === 'archive' || action === 'unarchive') {
+          const archived = action === 'archive';
+          const updated = await deps.setArchived(id, archived);
+          if (!currentWorkspace()) return false;
+          if (updated.id !== id || isNumber(updated.time.archived) !== archived) {
+            throw new Error(`OpenCode did not confirm ${action} for ${id}.`);
+          }
+          if (deps.getSessions().some((item) => item.id === id)) deps.upsertSession(updated);
+        } else if (action === 'delete') {
+          const tree = deps.getDeletedSessionTreeIds(id, deps.getSessions());
+          if ((await deps.deleteRemoteSession(id)) === false)
+            throw new Error(`Could not delete ${id}.`);
+          if (!currentWorkspace()) return false;
+          if (active && tree.has(active)) deletedActive = true;
+          deps.hideDeletedSessionTree(id);
+          for (const child of tree) deps.forgetSession(child);
+        } else {
+          const entry = deps.getRecycleBinEntries().find((item) => item.rootID === id);
+          if (!entry) throw new Error('A selected session is no longer in the Recycle Bin.');
+          if (action === 'restore') {
+            if ((await deps.restoreRecycleBinEntry(id)) === false)
+              throw new Error(`Could not restore ${id}.`);
+          } else {
+            if ((await deps.deleteRecycleBinEntry(id)) === false)
+              throw new Error(`Could not permanently delete ${id}.`);
+            if (!currentWorkspace()) return false;
+            for (const session of entry.sessions.length ? entry.sessions : [entry.root]) {
+              deps.clearDeletedSessionState(session.id);
+              deps.forgetSession(session.id);
+            }
+          }
+        }
+        completed++;
+      }
+    } catch (error) {
+      if (!currentWorkspace()) return false;
+      const message = error instanceof Error ? error.message : 'Session update failed.';
+      throw new Error(completed ? `${completed} of ${ids.length} updated. ${message}` : message, {
+        cause: error,
+      });
+    } finally {
+      if (currentWorkspace() && action === 'restore') {
+        await Promise.all([
+          deps.loadSessions(),
+          deps.loadRecycleBin(),
+          deps.hydrateSessionStatuses(),
+        ]);
+      } else if (currentWorkspace() && (action === 'delete' || action === 'delete-permanently')) {
+        await deps.loadRecycleBin();
+        if (
+          currentWorkspace() &&
+          deletedActive &&
+          !deps.getActiveSessionId() &&
+          selection === deps.getSessionSelectionGeneration?.() &&
+          draft === deps.getNewChatDraftGeneration()
+        ) {
+          const next = deps.getNextSessionIdAfterDeletion(deps.getSessions());
+          if (next) await deps.selectSession(next, { markSeen: false });
+        }
+      }
+    }
+    return currentWorkspace();
   };
 }
 

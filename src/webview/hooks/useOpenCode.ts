@@ -5,6 +5,7 @@ export {
   abortSession,
   manageChildTask,
   applySessionMcps,
+  applySessionListAction,
   compactSession,
   continueInterruptedSession,
   resumeSteering,

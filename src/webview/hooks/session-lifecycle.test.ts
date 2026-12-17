@@ -306,7 +306,7 @@ describe('session-lifecycle helpers', () => {
     expect(setup.deps.clearActiveSessionState).not.toHaveBeenCalled();
   });
 
-  it('filters sessions archived by OpenCode', () => {
+  it('retains sessions archived by OpenCode without closing the active conversation', () => {
     const archived = session('archived', '/repo', 2);
     archived.time.archived = 3;
     const setup = createDeps({
@@ -316,8 +316,8 @@ describe('session-lifecycle helpers', () => {
 
     applySessions(setup.deps, setup.current.sessions);
 
-    expect(setup.current.sessions.map((item) => item.id)).toEqual(['active']);
-    expect(setup.deps.clearActiveSessionState).toHaveBeenCalledOnce();
+    expect(setup.current.sessions.map((item) => item.id)).toEqual(['archived', 'active']);
+    expect(setup.deps.clearActiveSessionState).not.toHaveBeenCalled();
   });
 
   it('keeps a scoped catalog with Windows path variants', () => {
@@ -482,7 +482,7 @@ describe('session-lifecycle helpers', () => {
     expect(setup.deps.markSessionSeen).not.toHaveBeenCalled();
   });
 
-  it('removes an existing session tree when OpenCode archives its root', () => {
+  it('archives and unarchives a root without deleting its tree or clearing conversation state', () => {
     const archived = session('root', '/repo', 3);
     archived.time.archived = 4;
     const setup = createDeps({
@@ -492,9 +492,12 @@ describe('session-lifecycle helpers', () => {
 
     upsertSession(setup.deps, archived);
 
-    expect(setup.current.sessions.map((item) => item.id)).toEqual(['other']);
-    expect(setup.deps.clearPendingAbort).toHaveBeenCalledWith('root');
-    expect(setup.deps.clearPendingAbort).toHaveBeenCalledWith('child');
+    expect(setup.current.sessions.map((item) => item.id)).toEqual(['root', 'child', 'other']);
+    expect(setup.current.sessions[0]?.time.archived).toBe(4);
+    expect(setup.deps.clearPendingAbort).not.toHaveBeenCalled();
+    upsertSession(setup.deps, session('root', '/repo', 3));
+    expect(setup.current.sessions[0]?.time.archived).toBeUndefined();
+    expect(setup.current.activeSessionId).toBe('root');
   });
 
   it('keeps newer session metadata when an older snapshot arrives later', () => {
@@ -625,6 +628,14 @@ describe('session-lifecycle helpers', () => {
 
   it('getNextSessionIdAfterDeletion returns null for empty array', () => {
     expect(getNextSessionIdAfterDeletion([])).toBeNull();
+  });
+
+  it('never falls back to an archived conversation or its subagent after deletion', () => {
+    const archived = session('archived');
+    archived.time.archived = 10;
+    const tree = [archived, session('child', '/repo', 2, archived.id)];
+    expect(getNextSessionIdAfterDeletion(tree)).toBeNull();
+    expect(getNextSessionIdAfterDeletion([...tree, session('available')])).toBe('available');
   });
 
   it('getNextSessionIdAfterDeletion returns first session when only child sessions exist', () => {

@@ -7,7 +7,54 @@ async function moveToRecycleBin(page: Page, row: Locator) {
   await page.getByRole('menuitem', { name: 'Move to Recycle Bin' }).click();
 }
 
-test('archives an overflow completed session', async ({ page }) => {
+async function openArchive(page: Page, deepArchive: boolean) {
+  await page.setViewportSize({ width: 459, height: 680 });
+  await page.goto(
+    `/e2e/harness/index.html?scenario=session-list-load&olderSessions=1${deepArchive ? '&deepArchive=1' : ''}`
+  );
+  const older = page.locator('.session-list-section-toggle').filter({ hasText: 'Older' });
+  await expect(older).toContainText('75+');
+  await page.getByLabel('Expand Archive').click();
+  await expect(
+    page.locator('.session-list-section.expanded .session-list-section-count')
+  ).toHaveText(deepArchive ? '1' : '0');
+  await expect(older).toContainText('75+');
+  const lists = await getE2EState(page, () =>
+    (window as typeof window & { __varroE2E: { requests: { path: string }[] } }).__varroE2E.requests
+      .map(({ path }) => path)
+      .filter((path) => path === '/session' || path.startsWith('/session?'))
+  );
+  expect(lists).toEqual(['/session?limit=100', '/session?limit=100&roots=true&archivedOnly=true']);
+  return older;
+}
+
+test('opens an empty Archive without paginating Older', async ({ page }) => {
+  await openArchive(page, false);
+  await expect(page.getByText('No archived sessions')).toBeVisible();
+  await expect(page.locator('.session-list-continuation')).toHaveCount(0);
+});
+
+test('opens a deep archive without paginating Older and can unarchive its result', async ({
+  page,
+}) => {
+  const older = await openArchive(page, true);
+  const recent = page.locator('.session-list-section-toggle').filter({ hasText: 'Recent' });
+  const archived = page.locator('[data-session-id="load-2499"]');
+  await expect(archived).toBeVisible();
+  await archived.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Unarchive' }).click();
+  await expect(page.getByText('No archived sessions')).toBeVisible();
+  await expect(recent).toContainText('26');
+  await expect(older).toContainText('75+');
+  await page.locator('.session-selection-notice').getByRole('button', { name: 'Undo' }).click();
+  await expect(archived).toBeVisible();
+  await expect(recent).toContainText('25');
+  await expect(older).toContainText('75+');
+  await archived.click();
+  await expect(page.getByText('Response 2499', { exact: true })).toBeVisible();
+});
+
+test('moves a completed session to the Recycle Bin from the row menu', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=archive-overflow');
 
   const firstRow = page.locator('.session-item').filter({ hasText: 'Archive candidate 1' });
@@ -29,6 +76,77 @@ test('archives an overflow completed session', async ({ page }) => {
   expect(deleteCount).toBeGreaterThan(0);
   await expect(page.locator('.session-item-title')).not.toContainText(['Archive candidate 1']);
   await expect.poll(() => page.locator('.session-item').count()).toBeLessThan(6);
+});
+
+async function enterSelection(page: Page) {
+  await page.locator('.session-list-view').press('ControlOrMeta+a');
+  const toolbar = page.getByRole('group', { name: 'Session selection' });
+  await expect(toolbar).toContainText('0 selected');
+  return toolbar;
+}
+
+test('archives selected sessions, unarchives from the row menu and undoes the change', async ({
+  page,
+}) => {
+  await page.goto('/e2e/harness/index.html?scenario=archive-overflow');
+  const toolbar = await enterSelection(page);
+  const first = page.locator('.session-item').filter({ hasText: 'Archive candidate 1' });
+  const second = page.locator('.session-item').filter({ hasText: 'Archive candidate 2' });
+  await first.click();
+  await second.click();
+  await toolbar.getByRole('button', { name: 'Archive' }).click();
+  await expect(page.locator('.session-selection-notice')).toContainText('2 sessions archived');
+  await expect(first).toHaveCount(0);
+  await expect(second).toHaveCount(0);
+  await expect(page.getByLabel('Expand Recycle Bin')).toHaveCount(0);
+  await moveToRecycleBin(
+    page,
+    page.locator('.session-item').filter({ hasText: 'Archive candidate 3' })
+  );
+  await expect(page.getByLabel('Expand Recycle Bin')).toBeVisible();
+  await page.getByLabel('Expand Archive').click();
+  await expect(page.locator('.session-item')).toHaveCount(2);
+  await first.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Unarchive' }).click();
+  await expect(first).toHaveCount(0);
+  await page.locator('.session-selection-notice').getByRole('button', { name: 'Undo' }).click();
+  await expect(first).toBeVisible();
+  await enterSelection(page);
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect(toolbar).toContainText('2 selected');
+  await toolbar.getByRole('button', { name: 'Unarchive' }).click();
+  await expect(page.getByLabel('Expand Archive')).toHaveCount(0);
+  await expect(first).toBeVisible();
+  await expect(second).toBeVisible();
+  await expect(page.locator('.session-selection-notice')).toContainText('2 sessions unarchived');
+});
+
+test('deletes selected sessions, restores one and confirms permanent deletion of the other', async ({
+  page,
+}) => {
+  await page.goto('/e2e/harness/index.html?scenario=row-archive');
+  const toolbar = await enterSelection(page);
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect(toolbar).toContainText('2 selected');
+  await toolbar.getByRole('button', { name: 'Delete' }).click();
+  await expect(page.locator('.recycle-bin-item')).toHaveCount(2);
+  await enterSelection(page);
+  await page.locator('.recycle-bin-item').filter({ hasText: 'Keep me' }).click();
+  await toolbar.getByRole('button', { name: 'Restore' }).click();
+  await expect(page.locator('.session-selection-notice')).toContainText('1 session restored');
+  const expand = page.getByLabel('Expand Recycle Bin');
+  if (await expand.isVisible()) await expand.click();
+  await expect(page.locator('.recycle-bin-item')).toHaveCount(1);
+  await enterSelection(page);
+  await page.keyboard.press('ControlOrMeta+a');
+  await toolbar.getByRole('button', { name: 'Delete permanently' }).click();
+  await expect(page.locator('.recycle-bin-item')).toHaveCount(1);
+  await toolbar.getByRole('button', { name: 'Confirm' }).click();
+  await expect(page.locator('.session-selection-notice')).toContainText(
+    '1 session permanently deleted'
+  );
+  await expect(page.locator('.recycle-bin-item')).toHaveCount(0);
+  await expect(page.locator('.session-item-title')).toHaveText(['Keep me']);
 });
 
 test('restores a recycle-bin session back into the list', async ({ page }) => {

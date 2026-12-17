@@ -255,6 +255,7 @@ export const client = {
       limit?: number;
       search?: string;
       roots?: boolean;
+      archivedOnly?: boolean;
       directory?: string;
       signal?: AbortSignal;
     }): Promise<Session[] | SessionListPage> {
@@ -262,6 +263,7 @@ export const client = {
       if (options?.limit) params.set('limit', String(options.limit));
       if (options?.search) params.set('search', options.search);
       if (options?.roots) params.set('roots', 'true');
+      if (options?.archivedOnly) params.set('archivedOnly', 'true');
       if (options?.directory) params.set('directory', options.directory);
       const query = params.size > 0 ? `?${params.toString()}` : '';
       const path = `/session${query}`;

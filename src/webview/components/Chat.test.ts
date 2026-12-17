@@ -635,13 +635,13 @@ describe('groupSessions', () => {
     expect(groups.subagents.map((item) => item.id)).toEqual(['subagent-newer', 'subagent-older']);
   });
 
-  it('keeps fewer than 50 primary sessions recent regardless of age without affecting sub-agent ordering', () => {
+  it('places old sessions in Older even in small catalogs without affecting sub-agent ordering', () => {
     const sessions = [
       session('other-recent-1', now - 1_000),
       session('subagent-1', now - 2_000, { parentID: 'parent-1' }),
       session('other-recent-2', now - 12 * 60 * 60 * 1_000),
       session('subagent-2', now - 3_000, { parentID: 'parent-2' }),
-      session('other-old', now - (24 * 60 * 60 * 1_000 + 1)),
+      session('other-old', now - 7 * 86_400_000 - 1),
     ];
 
     const groups = groupSessions(
@@ -657,9 +657,8 @@ describe('groupSessions', () => {
     expect(groups.surfacedOther.map((item) => item.id)).toEqual([
       'other-recent-1',
       'other-recent-2',
-      'other-old',
     ]);
-    expect(groups.overflowOther).toEqual([]);
+    expect(groups.overflowOther.map((item) => item.id)).toEqual(['other-old']);
     expect(groups.subagents.map((item) => item.id)).toEqual(['subagent-1', 'subagent-2']);
   });
 
@@ -722,10 +721,7 @@ describe('groupSessions', () => {
   });
 
   it('surfaces pinned sessions regardless of age', () => {
-    const sessions = [
-      session('recent', now - 1_000),
-      session('pinned-old', now - 48 * 60 * 60 * 1_000),
-    ];
+    const sessions = [session('recent', now - 1_000), session('pinned-old', now - 8 * 86_400_000)];
 
     const groups = groupSessions(
       sessions,
@@ -743,12 +739,14 @@ describe('groupSessions', () => {
     expect(groups.overflowOther).toEqual([]);
   });
 
-  it('keeps the top 50 old primary sessions recent and archives only the remainder', () => {
+  it('uses seven days rather than a row limit and reserves Archive for explicit timestamps', () => {
     const primaries = Array.from({ length: 52 }, (_, index) =>
       session(`old-${index}`, now - (index + 2) * 86_400_000)
     );
+    const archived = session('archived', now);
+    archived.time.archived = now;
     const groups = groupSessions(
-      [session('subagent', now, { parentID: 'old-0' }), ...primaries.toReversed()],
+      [archived, session('subagent', now, { parentID: 'old-0' }), ...primaries.toReversed()],
       () => false,
       () => false,
       () => false,
@@ -757,11 +755,12 @@ describe('groupSessions', () => {
       now
     );
 
-    expect(groups.surfacedOther).toEqual(primaries.slice(0, 50));
-    expect(groups.overflowOther).toEqual(primaries.slice(50));
+    expect(groups.surfacedOther).toEqual(primaries.slice(0, 6));
+    expect(groups.overflowOther).toEqual(primaries.slice(6));
+    expect(groups.archived).toEqual([archived]);
   });
 
-  it('keeps sessions updated within one day recent beyond the top 50', () => {
+  it('keeps more than 50 recent sessions together', () => {
     const sessions = Array.from({ length: 51 }, (_, index) =>
       session(`recent-${index}`, now - index * 1_000)
     );
@@ -800,6 +799,13 @@ describe('empty session pruning', () => {
     const indicators = emptySessionIndicators();
 
     expect(shouldAutoDeleteEmptySession(empty, null, indicators)).toBe(true);
+    expect(
+      shouldAutoDeleteEmptySession(
+        { ...empty, time: { ...empty.time, archived: now } },
+        null,
+        indicators
+      )
+    ).toBe(false);
     expect(shouldAutoDeleteEmptySession(empty, 'empty', indicators)).toBe(false);
     expect(
       shouldAutoDeleteEmptySession(empty, null, {
@@ -1548,7 +1554,7 @@ describe('header status badges', () => {
   });
   it('derives quick statuses from Recent sessions and excludes recycled sessions', () => {
     const now = Date.now();
-    const oldUpdatedAt = now - 3 * 24 * 60 * 60 * 1_000;
+    const oldUpdatedAt = now - 8 * 24 * 60 * 60 * 1_000;
     applyState(
       storePath('sessions', [
         session('active', now),
@@ -1610,7 +1616,7 @@ describe('header status badges', () => {
     expect(recentTitles).not.toContain('deleted-running');
   });
 
-  it('opens the session list and focuses search when requested by the host', async () => {
+  it('honors an explicit search request only for the current visit to an empty list', async () => {
     renderChat();
 
     requestSessionSearchFocus();
@@ -1622,6 +1628,14 @@ describe('header status badges', () => {
     const search = container?.querySelector<HTMLInputElement>('[aria-label="Search sessions"]');
     expect(search).toBeInstanceOf(HTMLInputElement);
     expect(document.activeElement).toBe(search);
+
+    setShowSessionPicker(false);
+    flushSolid();
+    openSessionPicker();
+    await runNextFrame();
+    expect(document.activeElement).toBe(
+      container?.querySelector('.session-list-new-session .rich-composer')
+    );
   });
 
   it('does not show the reconnect banner for brief event stream degradation', () => {
@@ -3505,6 +3519,14 @@ describe('header status badges', () => {
         sessionStore.markSessionSeen('completed-1', future + 1_000);
         flushSolid();
         expect(container?.querySelector('[aria-label="Mark all as read"]')).toBeNull();
+        sessionStore.markSessionSeen('completed-2', future + 1_000);
+        flushSolid();
+        const showAll = queryButton('.session-empty button');
+        expect(showAll?.textContent).toBe('Show all sessions');
+        click(showAll);
+        expect(container?.querySelector('.chat-header-filter-chip')).toBeNull();
+        expect(container?.querySelector('.session-item')).not.toBeNull();
+        expect(document.activeElement).toBe(container?.querySelector('.session-list-view'));
         expect(warn).not.toHaveBeenCalled();
       } finally {
         bridgeWindow.__sendToExtension = previousSend;
@@ -4187,11 +4209,12 @@ describe('header status badges', () => {
     input!.value = 'missing';
     input!.dispatchEvent(new Event('input', { bubbles: true }));
     flushSolid();
+    expect(container?.querySelector('.session-empty')).toBeNull();
     // Run the 200 ms search debounce on the fake clock instead of polling through it.
     await vi.advanceTimersByTimeAsync(200);
 
     await waitFor(() => {
-      expect(container?.querySelector('.session-empty')?.textContent?.trim()).toBe(
+      expect(container?.querySelector('.session-empty h3')?.textContent).toBe(
         'No matching sessions'
       );
     });
@@ -4204,14 +4227,14 @@ describe('header status badges', () => {
       storePath('sessions', [
         session('recent-session', now - 1_000, { title: 'Recent session' }),
         ...Array.from({ length: 49 }, (_, index) => session(`recent-${index}`, now - 2_000)),
-        session('older-session', now - (24 * 60 * 60 * 1_000 + 1), { title: 'Older session' }),
+        session('older-session', now - 8 * 86_400_000, { title: 'Older session' }),
       ])
     );
     applyState(storePath('activeSessionId', 'recent-session'));
     applyState(
       storePath('lastSeenSessions', {
         'recent-session': now - 1_000,
-        'older-session': now - (24 * 60 * 60 * 1_000 + 1),
+        'older-session': now - 8 * 86_400_000,
       })
     );
     openSessionPicker();
@@ -4231,16 +4254,16 @@ describe('header status badges', () => {
       'Recent session',
       ...Array.from({ length: 49 }, (_, index) => `recent-${index}`),
     ]);
-    expect(trimmedTexts('.session-list-section-title', sections)).toEqual(['Archive']);
+    expect(trimmedTexts('.session-list-section-title', sections)).toEqual(['Recent', 'Older']);
     expect(scrollRegion?.querySelector('.session-list-section-header')).toBeNull();
   });
 
-  it('keeps showing sessions in the default list when all are older than one day', () => {
+  it('opens Older by default when there are no recent sessions', () => {
     const now = Date.now();
     applyState(
       storePath('sessions', [
-        session('older-session-a', now - (24 * 60 * 60 * 1_000 + 1), { title: 'Older session A' }),
-        session('older-session-b', now - (2 * 24 * 60 * 60 * 1_000 + 1), {
+        session('older-session-a', now - 8 * 86_400_000, { title: 'Older session A' }),
+        session('older-session-b', now - 9 * 86_400_000, {
           title: 'Older session B',
         }),
       ])
@@ -4248,8 +4271,8 @@ describe('header status badges', () => {
     applyState(storePath('activeSessionId', 'older-session-a'));
     applyState(
       storePath('lastSeenSessions', {
-        'older-session-a': now - (24 * 60 * 60 * 1_000 + 1),
-        'older-session-b': now - (2 * 24 * 60 * 60 * 1_000 + 1),
+        'older-session-a': now - 8 * 86_400_000,
+        'older-session-b': now - 9 * 86_400_000,
       })
     );
     openSessionPicker();
@@ -4257,7 +4280,7 @@ describe('header status badges', () => {
     renderChat();
 
     expect(trimmedTexts('.session-item-title')).toEqual(['Older session A', 'Older session B']);
-    expect(container?.querySelector('.session-list-bottom-groups')).toBeNull();
+    expect(trimmedTexts('.session-list-section-title')).toEqual(['Older']);
   });
 
   it('keeps group headers visible when archive is expanded', async () => {
@@ -4266,14 +4289,16 @@ describe('header status badges', () => {
       storePath('sessions', [
         session('recent-session', now - 1_000),
         ...Array.from({ length: 49 }, (_, index) => session(`recent-${index}`, now - 2_000)),
-        session('older-session', now - (24 * 60 * 60 * 1_000 + 1)),
+        session('archived-session', now, {
+          time: { created: now - 1_000, updated: now, archived: now },
+        }),
       ])
     );
     applyState(storePath('activeSessionId', 'recent-session'));
     applyState(
       storePath('lastSeenSessions', {
         'recent-session': now - 1_000,
-        'older-session': now - (24 * 60 * 60 * 1_000 + 1),
+        'archived-session': now,
       })
     );
     openSessionPicker();
@@ -4293,40 +4318,40 @@ describe('header status badges', () => {
     const sessionTitles = trimmedTexts('.session-item-title');
 
     expect(sectionTitles).toEqual(['Recent', 'Archive']);
-    expect(sessionTitles).toEqual(['older-session']);
+    expect(sessionTitles).toEqual(['archived-session']);
   });
 
-  it('shows recent sessions in an ephemeral group when archive is open', async () => {
+  it('keeps the Recent and Older headers visible while switching sections', async () => {
     const now = Date.now();
     applyState(
       storePath('sessions', [
         session('recent-session', now - 1_000, { title: 'Recent session' }),
         ...Array.from({ length: 49 }, (_, index) => session(`recent-${index}`, now - 2_000)),
-        session('older-session', now - (24 * 60 * 60 * 1_000 + 1), { title: 'Older session' }),
+        session('older-session', now - 8 * 86_400_000, { title: 'Older session' }),
       ])
     );
     applyState(storePath('activeSessionId', 'recent-session'));
     applyState(
       storePath('lastSeenSessions', {
         'recent-session': now - 1_000,
-        'older-session': now - (24 * 60 * 60 * 1_000 + 1),
+        'older-session': now - 8 * 86_400_000,
       })
     );
     openSessionPicker();
 
     renderChat();
 
-    const archiveToggle = sectionToggle('Archive');
-    expect(archiveToggle).toBeInstanceOf(HTMLButtonElement);
+    const olderToggle = sectionToggle('Older');
+    expect(olderToggle).toBeInstanceOf(HTMLButtonElement);
 
-    click(archiveToggle);
+    click(olderToggle);
     await Promise.resolve();
     flushSolid();
 
     const sectionTitles = trimmedTexts('.session-list-section-title');
     const sessionTitles = trimmedTexts('.session-item-title');
 
-    expect(sectionTitles).toEqual(['Recent', 'Archive']);
+    expect(sectionTitles).toEqual(['Recent', 'Older']);
     expect(sessionTitles).toEqual(['Older session']);
 
     const recentToggle = sectionToggle('Recent');
@@ -4339,7 +4364,7 @@ describe('header status badges', () => {
     const expandedSectionTitles = trimmedTexts('.session-list-section-title');
     const expandedSessionTitles = trimmedTexts('.session-item-title');
 
-    expect(expandedSectionTitles).toEqual(['Archive']);
+    expect(expandedSectionTitles).toEqual(['Recent', 'Older']);
     expect(expandedSessionTitles).toEqual([
       'Recent session',
       ...Array.from({ length: 49 }, (_, index) => `recent-${index}`),

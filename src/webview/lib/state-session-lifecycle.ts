@@ -364,7 +364,9 @@ export function setSessions(nextSessions: Session[], complete = false) {
     const previous = new Map(draft.sessions.map((session) => [session.id, session]));
     draft.sessions = nextSessions.map((session) => {
       const retained = previous.get(session.id);
-      if (!retained) return session;
+      // A filtered catalog can already contain this live proxy. Reconciling it
+      // against itself can restore its original snapshot over newer metadata.
+      if (!retained || retained === session) return session;
       reconcile(session)(retained);
       return retained;
     });

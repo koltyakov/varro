@@ -227,6 +227,8 @@ function mergeFreshSession(existing: Session | undefined, incoming: Session) {
     ...incoming,
     time: { ...existing.time, ...incoming.time },
   };
+  // A full snapshot can clear the archive flag without advancing the activity clock.
+  if (!isNumber(incoming.time.archived)) delete merged.time.archived;
   if (!isPlaceholderSessionTitle(existing.title) && isPlaceholderSessionTitle(incoming.title)) {
     merged.title = existing.title;
   }
@@ -250,9 +252,7 @@ export function applySessions(deps: LifecycleDependencies, sessions: Session[], 
     ),
   ];
   const nextSessions = sortSessions(
-    retainedSessions
-      .filter((session) => !isNumber(session.time.archived))
-      .map((session) => mergeFreshSession(existingById.get(session.id), session))
+    retainedSessions.map((session) => mergeFreshSession(existingById.get(session.id), session))
   );
   deps.setSessions(nextSessions, complete);
   deps.reconcileTransferredSessions?.(nextSessions);
@@ -309,7 +309,11 @@ export function getDeletedSessionTreeIds(rootId: string, sessions: Session[]) {
 }
 
 export function getNextSessionIdAfterDeletion(sessions: Session[]) {
-  return sessions.find((session) => !session.parentID)?.id || sessions[0]?.id || null;
+  const root = sessions.find((session) => !session.parentID && !isNumber(session.time.archived));
+  if (root) return root.id;
+  // An archived root's children can still be present in the catalog.
+  if (sessions.some((session) => !session.parentID)) return null;
+  return sessions.find((session) => !isNumber(session.time.archived))?.id ?? null;
 }
 
 export const removeDeletedSessionTree = hideDeletedSessionTree;
@@ -317,12 +321,6 @@ export const removeDeletedSessionTree = hideDeletedSessionTree;
 export function upsertSession(deps: LifecycleDependencies, session: Session) {
   const { activeSessionId, sessions, sessionListOwnsComposer } = deps.getState();
   const existing = sessions.find((item) => item.id === session.id);
-  if (isNumber(session.time.archived)) {
-    if (existing) {
-      removeDeletedSessionTree(deps, session.id, sessions);
-    }
-    return;
-  }
   if (!existing && !isNewSessionAdmitted(deps, session, sessions)) return;
 
   applySessions(deps, [session, ...sessions.filter((item) => item.id !== session.id)]);
@@ -354,14 +352,13 @@ function isNewSessionAdmitted(
 
 /**
  * Upserts an ancestor-first chain of fetched sessions in one store update, so each subagent is
- * admitted against the parent added just before it. Archived sessions are not added.
+ * admitted against the parent added just before it.
  */
 export function upsertSessionChain(deps: LifecycleDependencies, chain: readonly Session[]) {
   const { sessions } = deps.getState();
   const known = [...sessions];
   const admitted = new Map<string, Session>();
   for (const session of chain) {
-    if (isNumber(session.time.archived)) continue;
     const existing = known.some((item) => item.id === session.id);
     if (!existing && !isNewSessionAdmitted(deps, session, known)) continue;
     admitted.set(session.id, session);

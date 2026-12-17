@@ -16,6 +16,7 @@ import {
   expectLastApiResponse,
   makePayload,
   requestsTo,
+  transferredToOutside,
 } from '../rest-proxy.test-support';
 import { describe, expect, it, vi, type Mock } from 'vitest';
 
@@ -116,6 +117,46 @@ describe('RestProxy session-catalog', () => {
       withSignal({ directory: '/repo' })
     );
     expectApiResponse(callbacks, { id: 1511, data: { items: sessions, hasMore: false } });
+  });
+
+  it('requests just the selected folder archive without adding ordinary transfer links', async () => {
+    const archived = { id: 'archived', directory: '/repo-b', time: { archived: 5 } };
+    const request = vi.fn(async () => [archived]);
+    const { proxy, callbacks } = createProxy({
+      server: callbackPart('server', { apiVersion: 2, request }),
+      getTransferredSessions: () => [transferredToOutside()],
+    });
+    openUnsavedSiblingWorkspace(callbacks);
+    await proxy.handleRequest(
+      makePayload(1, 'GET', '/session?limit=100&roots=true&archivedOnly=true&directory=%2Frepo-b')
+    );
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      'GET',
+      '/session?limit=101&roots=true&archivedOnly=true',
+      undefined,
+      withSignal({ directory: '/repo-b' })
+    );
+    expectApiResponse(callbacks, { id: 1, data: { items: [archived], hasMore: false } });
+  });
+
+  it('filters sparse legacy archive pages before pagination and preserves ordinary session access', async () => {
+    const older = { id: 'older', directory: '/repo', time: { updated: 10 } };
+    const archived = { id: 'archived', directory: '/repo', time: { updated: 1, archived: 5 } };
+    const rows = [older, { ...older, id: 'other' }, archived];
+    const serverRequest = vi.fn((_method: string, path: string) => {
+      const params = new URL(path, 'http://localhost').searchParams;
+      expect(params.has('archivedOnly')).toBe(false);
+      return Promise.resolve(rows.slice(0, Number(params.get('limit'))));
+    });
+    const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+    await proxy.handleRequest(makePayload(1, 'GET', '/session?limit=1'));
+    await proxy.handleRequest(
+      makePayload(2, 'GET', '/session?limit=1&roots=true&archivedOnly=true')
+    );
+    expectLastApiResponse(callbacks, { id: 2, data: { items: [archived], hasMore: false } });
+    expect(proxy.isSessionCatalogInventoryAuthorized(older.id, older.directory)).toBe(true);
+    expect(proxy.isSessionCatalogInventoryAuthorized('other', older.directory)).toBe(false);
+    expect(proxy.isSessionCatalogInventoryAuthorized(archived.id, archived.directory)).toBe(true);
   });
 
   it('does not treat an exhausted native search as an authoritative directory snapshot', async () => {

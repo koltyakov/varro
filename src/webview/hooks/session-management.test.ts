@@ -11,7 +11,7 @@ import {
   restoreSessionWithDependencies,
   SessionManagementOperations,
 } from './session/session-management';
-import { deferred } from '../test-fixtures';
+import { deferred, fixture } from '../test-fixtures';
 import { waitFor } from './wait-for.test-support';
 
 function session(id = 'session-1', overrides?: Partial<Session>): Session {
@@ -27,6 +27,59 @@ function session(id = 'session-1', overrides?: Partial<Session>): Session {
 }
 
 type OperationsDependencies = ConstructorParameters<typeof SessionManagementOperations>[0];
+
+describe('session list actions', () => {
+  it('reports partial success and stops before writing a session that started running', async () => {
+    const deleteRemoteSession = vi.fn().mockResolvedValue(true);
+    const hideDeletedSessionTree = vi.fn();
+    const loadRecycleBin = vi.fn();
+    const forgetSession = vi.fn();
+    const deps = {
+      getSessions: () => [session('one'), session('two')],
+      getActiveSessionId: () => null,
+      getNewChatDraftGeneration: () => 0,
+      getDeletedSessionTreeIds: (id: string) => new Set([id, `${id}-child`]),
+      deleteRemoteSession,
+      hideDeletedSessionTree,
+      forgetSession,
+      loadRecycleBin,
+    };
+    const operations = new SessionManagementOperations(fixture<OperationsDependencies>(deps));
+    await expect(
+      operations.applySessionListAction('delete', ['one', 'two'], (id) => id !== 'two')
+    ).rejects.toThrow('1 of 2 updated. A selected session is no longer eligible.');
+    expect(deleteRemoteSession).toHaveBeenCalledExactlyOnceWith('one');
+    expect(hideDeletedSessionTree).toHaveBeenCalledExactlyOnceWith('one');
+    expect(forgetSession.mock.calls).toEqual([['one'], ['one-child']]);
+    expect(loadRecycleBin).toHaveBeenCalledOnce();
+  });
+
+  it('requires an archive acknowledgement and discards replies after a workspace change', async () => {
+    let workspace = 1;
+    const pending = deferred<Session>();
+    const deps = {
+      getWorkspaceGeneration: () => workspace,
+      getNewChatDraftGeneration: () => 0,
+      getActiveSessionId: () => null,
+      getSessions: () => [session('one'), session('two')],
+      setArchived: vi.fn().mockResolvedValueOnce(session('one')).mockReturnValue(pending.promise),
+      upsertSession: vi.fn(),
+    };
+    const operations = new SessionManagementOperations(fixture<OperationsDependencies>(deps));
+    await expect(operations.applySessionListAction('archive', ['one'], () => true)).rejects.toThrow(
+      'OpenCode did not confirm archive'
+    );
+    const request = operations.applySessionListAction('archive', ['one', 'two'], () => true);
+    workspace++;
+    pending.resolve(session('one', { time: { created: 0, updated: 1, archived: 1 } }));
+    await expect(request).resolves.toBe(false);
+    expect(deps.setArchived.mock.calls).toEqual([
+      ['one', true],
+      ['one', true],
+    ]);
+    expect(deps.upsertSession).not.toHaveBeenCalled();
+  });
+});
 
 function renameOperations(
   deps: Pick<

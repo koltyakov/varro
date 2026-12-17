@@ -3,6 +3,59 @@ import type { ServerEvent } from '../../src/shared/protocol';
 import type { MessageEntry } from '../../src/webview/types';
 import { waitForAnimationFrames } from './helpers';
 
+test('Select All edits text normally and selects sessions only when both fields are empty', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 650, height: 900 });
+  await page.goto('/e2e/harness/index.html?scenario=status-filters');
+  const search = page.getByRole('textbox', { name: 'Search sessions' });
+  const composer = page.locator('[contenteditable="true"][role="textbox"]');
+  const row = page.locator('[data-session-id="session-plan-filter"] .session-item-main');
+  await expect(row).toBeVisible();
+  // A native page Select All outside the shortcut scope must not paint list chrome.
+  const scope = page.getByRole('button', { name: 'Session history: Folder' });
+  await scope.press('ControlOrMeta+a');
+  await expect(scope).toBeFocused();
+  await expect(page.locator('.session-list-selection')).toHaveCount(0);
+  await expect(page.locator('.chat-header-title-count').first()).toHaveCSS('user-select', 'none');
+  await expect(scope).toHaveCSS('user-select', 'none');
+  await expect(search).toHaveCSS('user-select', 'none');
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('');
+  await search.fill('Plan');
+  await search.press('ControlOrMeta+a');
+  await page.keyboard.press('Backspace');
+  await expect(search).toHaveValue('');
+
+  await composer.fill('Unsent draft');
+  await search.press('ControlOrMeta+a');
+  await expect(search).toBeFocused();
+  await composer.press('ControlOrMeta+a');
+  await page.keyboard.press('Backspace');
+  await expect(composer).toHaveText('');
+  await composer.press('ControlOrMeta+a');
+  await expect(composer).toBeFocused();
+
+  await search.press('ControlOrMeta+a');
+  const toolbar = page.getByRole('group', { name: 'Session selection' });
+  await expect(toolbar).toContainText('0 selected');
+  await expect(toolbar.getByRole('button', { name: 'Archive' })).toBeDisabled();
+  await expect(page.locator('[data-selection="selected"]')).toHaveCount(0);
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('');
+  await page.locator('[data-session-id="session-plan-filter"] .session-selection-mark').click();
+  await expect(toolbar).toContainText('1 selected');
+  await toolbar.getByRole('button', { name: 'Clear selection' }).click();
+  await expect(toolbar).toContainText('0 selected');
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect(row).toHaveAttribute('aria-pressed', 'true');
+  await expect(toolbar.getByRole('button', { name: 'Archive' })).toBeEnabled();
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('');
+  await row.click();
+  await expect(row).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('Escape');
+  await expect(search).toBeFocused();
+  await expect(row).not.toHaveAttribute('aria-pressed');
+});
+
 for (const source of ['metadata', 'events'] as const) {
   test(`shows idle session compaction as running with a static compress icon via ${source}`, async ({
     page,
@@ -324,6 +377,37 @@ test('keeps large-list search, status filtering, and session switching working',
   await search.press('ArrowDown');
   await search.press('Enter');
   await expect(page.getByText('Response 18', { exact: true })).toBeVisible();
+});
+
+test('keeps one Older skeleton visible across pages with no new top-level sessions', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 459, height: 680 });
+  await page.goto('/e2e/harness/index.html?scenario=session-list-load&olderSessions=1');
+  await page.getByLabel('Expand Older').click();
+  const section = page.locator('.session-list-section.expanded');
+  await section.locator('.session-list-scroll').evaluate((list) => {
+    list.scrollTop = list.scrollHeight;
+  });
+
+  const status = section.getByRole('status', { name: 'Loading more sessions' });
+  const loading = await status.evaluateHandle((element) => {
+    // SAFETY: The session-list fixture defers each continuation until the test releases it.
+    const { __varroE2E } = window as typeof window & {
+      __varroE2E: { pendingHistoryRequestCount(): number; releaseNextHistoryRequest(): boolean };
+    };
+    return { element, harness: __varroE2E };
+  });
+  for (let request = 0; request < 3; request++) {
+    await expect
+      .poll(() => loading.evaluate(({ harness }) => harness.pendingHistoryRequestCount()))
+      .toBe(1);
+    expect(await loading.evaluate(({ element }) => element.isConnected)).toBe(true);
+    await expect(status).toBeInViewport({ ratio: 0.98 });
+    expect(await loading.evaluate(({ harness }) => harness.releaseNextHistoryRequest())).toBe(true);
+  }
+  await expect(section.locator('.session-list-section-count')).toHaveText('175+');
+  await expect(status).toHaveCount(0);
 });
 
 test('windows a large session list while preserving keyboard wrap and visible coverage', async ({

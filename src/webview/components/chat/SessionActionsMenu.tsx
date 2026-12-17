@@ -93,6 +93,7 @@ export function SessionActionsMenu(props: {
   onEscape: () => void;
   onOpenAsEditor?: (sessionId: string) => void;
   onTogglePinned: (sessionId: string) => void | Promise<void>;
+  onToggleArchive?: () => void;
   onDelete: (sessionId: string) => void | Promise<void>;
   onHide?: (sessionId: string) => void | Promise<void>;
 }) {
@@ -418,6 +419,19 @@ export function SessionActionsMenu(props: {
               </Show>
               <Show when={!props.session.parentID}>
                 <div class="session-item-actions-separator" role="separator" />
+                <Show when={props.onToggleArchive}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const toggle = props.onToggleArchive;
+                      props.state.close();
+                      toggle?.();
+                    }}
+                  >
+                    {props.session.time.archived != null ? 'Unarchive' : 'Archive'}
+                  </button>
+                </Show>
                 <Show when={props.onHide}>
                   <button
                     type="button"

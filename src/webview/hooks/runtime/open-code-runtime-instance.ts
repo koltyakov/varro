@@ -233,6 +233,7 @@ export interface OpenCodeRuntime {
     options?: { select?: boolean }
   ): Promise<string | null>;
   deleteSession(id: string): Promise<void>;
+  applySessionListAction: SessionManagementOperations['applySessionListAction'];
   deleteSessionImmediately(id: string, options?: { directory?: string }): Promise<void>;
   restoreSession(rootID: string): Promise<void>;
   deleteSessionPermanently(rootID: string): Promise<void>;
@@ -3422,6 +3423,13 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     },
     updateRemoteSession: (sessionId, body) =>
       client.session.update(sessionId, body, { directory: getSessionDirectory(sessionId) }),
+    setArchived: (id, archived) =>
+      client.session.update(
+        id,
+        { time: { archived: archived ? Date.now() : null } },
+        { directory: getSessionDirectory(id) }
+      ),
+    forgetSession: (id) => sessionMessageSyncCoordinator.forget(id),
     forkRemoteSession: (sessionId, messageID) =>
       client.session.fork(sessionId, messageID, { directory: getSessionDirectory(sessionId) }),
     getPermissionModeForSession: permissionsStore.getPermissionModeForSession,
@@ -4093,6 +4101,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     createSession,
     renameSession,
     forkSession,
+    applySessionListAction: sessionManagementOperations.applySessionListAction,
     deleteSession,
     deleteSessionImmediately,
     restoreSession,

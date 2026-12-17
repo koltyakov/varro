@@ -25,6 +25,9 @@ describe('API route policy', () => {
     expect(isAllowedApiRequest('GET', '/session')).toBe(true);
     expect(isAllowedApiRequest('GET', '/session?limit=100')).toBe(true);
     expect(isAllowedApiRequest('GET', '/session?limit=30&search=dark+mode&roots=true')).toBe(true);
+    expect(isAllowedApiRequest('GET', '/session?limit=100&roots=true&archivedOnly=true')).toBe(
+      true
+    );
     expect(isAllowedApiRequest('POST', '/session?directory=%2Frepo-a')).toBe(true);
     expect(isAllowedApiRequest('POST', '/session/abc/init')).toBe(true);
     expect(isAllowedApiRequest('POST', '/session/abc/prompt_async')).toBe(true);
@@ -171,6 +174,13 @@ describe('API route policy', () => {
     expect(isAllowedApiRequest('GET', '/session?limit=30&search=&roots=true')).toBe(false);
     expect(isAllowedApiRequest('GET', '/session?limit=30&search=dark')).toBe(false);
     expect(isAllowedApiRequest('GET', '/session?limit=30&search=dark&roots=false')).toBe(false);
+    expect(isAllowedApiRequest('GET', '/session?limit=100&archivedOnly=true')).toBe(false);
+    expect(isAllowedApiRequest('GET', '/session?limit=100&roots=true&archivedOnly=false')).toBe(
+      false
+    );
+    expect(
+      isAllowedApiRequest('GET', '/session?limit=100&roots=true&archivedOnly=true&search=a')
+    ).toBe(false);
     expect(isAllowedApiRequest('GET', '/session?limit=30&search=dark&roots=true&roots=true')).toBe(
       false
     );

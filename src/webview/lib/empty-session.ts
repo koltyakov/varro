@@ -19,7 +19,8 @@ type EmptySessionPruneOptions = EmptySessionStateOptions & {
 };
 
 export function isEmptySession(session: Session) {
-  return session.time.created === session.time.updated;
+  // Archived conversations are retained explicitly, even with a placeholder title.
+  return session.time.archived == null && session.time.created === session.time.updated;
 }
 
 export function shouldHideEmptySessionFromList(

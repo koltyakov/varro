@@ -22,6 +22,7 @@ function createRuntimeMock(label: string) {
     forkSession: vi.fn().mockResolvedValue(`${label}-fork`),
     renameSession: vi.fn().mockResolvedValue(true),
     deleteSession: vi.fn().mockResolvedValue(undefined),
+    applySessionListAction: vi.fn().mockResolvedValue(true),
     deleteSessionImmediately: vi.fn().mockResolvedValue(undefined),
     restoreSession: vi.fn().mockResolvedValue(undefined),
     deleteSessionPermanently: vi.fn().mockResolvedValue(undefined),

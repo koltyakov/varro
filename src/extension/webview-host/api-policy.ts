@@ -95,12 +95,15 @@ const queryWithOptionalDirectory = (url: URL, ...keys: string[]) => {
   );
 };
 
-const sessionSearchQuery = (url: URL) =>
-  queryWithOptionalDirectory(url, 'limit', 'search', 'roots') &&
+const filteredSessionQuery = (url: URL) =>
   positiveIntegerQuery(url, 'limit') &&
-  singleRequiredQuery(url, 'search') &&
   url.searchParams.getAll('roots').length === 1 &&
-  url.searchParams.get('roots') === 'true';
+  url.searchParams.get('roots') === 'true' &&
+  ((queryWithOptionalDirectory(url, 'limit', 'search', 'roots') &&
+    singleRequiredQuery(url, 'search')) ||
+    (queryWithOptionalDirectory(url, 'limit', 'archivedOnly', 'roots') &&
+      url.searchParams.getAll('archivedOnly').length === 1 &&
+      url.searchParams.get('archivedOnly') === 'true'));
 
 const methodsNoQuery =
   (...methods: string[]) =>
@@ -159,7 +162,7 @@ const API_ROUTES: ApiRoute[] = [
       (method === 'GET' &&
         (noQuery(url) ||
           (queryWithOptionalDirectory(url, 'limit') && positiveIntegerQuery(url, 'limit')) ||
-          sessionSearchQuery(url))) ||
+          filteredSessionQuery(url))) ||
       (method === 'POST' && optionalDirectoryQuery(url))
   ),
   route('/session/status', methodsNoQuery('GET')),

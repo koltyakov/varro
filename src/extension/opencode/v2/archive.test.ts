@@ -198,6 +198,43 @@ describe('backward-compatible native session archiving', () => {
     );
   });
 
+  it('requests archived roots directly on native servers', async () => {
+    const archived = { ...session, time: { ...session.time, archived: 10 } };
+    const wire = vi.fn(async (_method: string, path: string) =>
+      path === '/openapi.json' ? nativeApi : { data: [archived] }
+    );
+    const adapter = new OpenCodeV2Adapter(wire, annotations);
+    const result = await adapter.request(
+      'GET',
+      '/session?limit=101&roots=true&archivedOnly=true',
+      undefined,
+      { directory: '/repo' }
+    );
+    expect(wire.mock.calls.map(([, path]) => path)).toEqual([
+      '/openapi.json',
+      '/api/session?limit=101&archived=true&directory=%2Frepo&parentID=null',
+    ]);
+    expect(result).toMatchObject([{ id: session.id, time: { archived: 10 } }]);
+  });
+
+  it('projects local archive annotations without sending unsupported filters to older servers', async () => {
+    await annotations.update(session.id, { time: { archived: 10 } });
+    const wire = vi.fn(async (_method: string, path: string) =>
+      path === '/openapi.json' ? { paths: {} } : { data: [session] }
+    );
+    const adapter = new OpenCodeV2Adapter(wire, annotations);
+    const result = await adapter.request(
+      'GET',
+      '/session?limit=101&roots=true&archivedOnly=true',
+      undefined
+    );
+    expect(wire.mock.calls.map(([, path]) => path)).toEqual([
+      '/openapi.json',
+      '/api/session?limit=101&parentID=null',
+    ]);
+    expect(result).toMatchObject([{ id: session.id, time: { archived: 10 } }]);
+  });
+
   it('preserves include-archived list semantics without forwarding the native archived-only filter', async () => {
     const archived = { ...session, id: 'ses_other', time: { ...session.time, archived: 10 } };
     const wire = vi.fn(async () => ({ data: [session, archived] }));
