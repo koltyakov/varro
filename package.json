@@ -102,7 +102,7 @@
   "dependencies": {
     "@imagemagick/magick-wasm": "0.0.47",
     "@opencode-ai/sdk": "^1.19.6",
-    "@opencode/client": "^2.6.1",
+    "@opencode/client": "^2.6.3",
     "@solidjs/signals": "2.0.5",
     "@solidjs/web": "2.0.5",
     "cross-spawn": "8.0.0",
@@ -146,7 +146,7 @@
       "cross-spawn": "7.1.2"
     },
     "@vscode/vsce": {
-      "minimatch": "11.0.13"
+      "minimatch": "11.0.15"
     }
   },
   "contributes": {

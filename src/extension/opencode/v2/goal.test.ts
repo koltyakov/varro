@@ -1,3 +1,4 @@
+import type { SessionMessageInfo } from '@opencode/client';
 import { describe, expect, it, vi } from 'vitest';
 import { OpenCodeV2Adapter } from './adapter';
 import { projectV2Event } from './events';
@@ -22,6 +23,14 @@ const kickoff = {
   text: 'A goal is now active.\n<untrusted_objective>\nWait for 1 minute\n</untrusted_objective>\nStart now.',
   metadata: { source: 'goal', goalID: goal.id },
   time: { created: 1 },
+};
+const reply: SessionMessageInfo = {
+  id: 'msg_assistant',
+  type: 'assistant',
+  model: { providerID: 'openai', id: 'test-model' },
+  agent: 'build',
+  content: [{ type: 'text', text: 'Done' }],
+  time: { created: 4 },
 };
 
 describe('native session goals', () => {
@@ -106,6 +115,35 @@ describe('native session goals', () => {
     expect(adapter.eventContext('ses_one')?.parentID).toBe(kickoff.id);
   });
 
+  it('hides the saved reminder and finds the kickoff across pages after compaction', async () => {
+    const compaction: SessionMessageInfo = {
+      id: 'msg_compact',
+      type: 'compaction',
+      status: 'completed',
+      reason: 'auto',
+      summary: 'Waiting',
+      time: { created: 2 },
+    };
+    const reminder: SessionMessageInfo = {
+      id: 'msg_reminder',
+      type: 'synthetic',
+      text: '<untrusted_objective>\nWait for 1 minute\n</untrusted_objective>',
+      metadata: { ...kickoff.metadata, reminder: true },
+      time: { created: 3 },
+    };
+    const adapter = new OpenCodeV2Adapter(async (_method, path) => {
+      if (path.endsWith('/inbox')) return { data: [] };
+      if (path.includes('cursor=older')) return { data: [compaction, kickoff] };
+      return { data: [reply, reminder], cursor: { next: 'older' } };
+    });
+    expect(
+      await adapter.request('GET', '/session/ses_one/message?limit=2', undefined)
+    ).toMatchObject([
+      { info: { id: reminder.id }, parts: [] },
+      { info: { id: reply.id, parentID: kickoff.id } },
+    ]);
+  });
+
   it('preserves the full multiline objective and decodes escaped text exactly once', () => {
     const objective = 'Check <tag> & keep &lt; literal\nThen verify';
     const escaped = objective
@@ -154,21 +192,7 @@ describe('native session goals', () => {
             ? []
             : [{ id: kickoff.id, type: 'synthetic', payload: kickoff, time: kickoff.time }],
         };
-      return {
-        data: delivered
-          ? [
-              {
-                id: 'msg_assistant',
-                type: 'assistant',
-                model: { providerID: 'openai', id: 'test-model' },
-                agent: 'build',
-                content: [{ type: 'text', text: 'Done' }],
-                time: { created: 2 },
-              },
-              kickoff,
-            ]
-          : [],
-      };
+      return { data: delivered ? [reply, kickoff] : [] };
     });
     const adapter = new OpenCodeV2Adapter(wire);
     const read = () => adapter.request('GET', '/session/ses_one/message?limit=10', undefined);
