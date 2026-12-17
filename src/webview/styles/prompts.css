@@ -160,13 +160,16 @@
   padding: 3px 12px 8px;
 }
 
-.question-prompt .rendered-markdown {
+:is(.question-prompt, .question-summary-question) .rendered-markdown {
   font: inherit;
   color: inherit;
   overflow-wrap: anywhere;
 }
 
-.question-prompt .rendered-markdown > [data-markdown-segment] > :last-child {
+:is(.question-prompt, .question-summary-question)
+  .rendered-markdown
+  > [data-markdown-segment]
+  > :last-child {
   margin-bottom: 0;
 }
 

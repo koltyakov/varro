@@ -3294,15 +3294,15 @@ describe('ToolCall', () => {
       completedState(
         {
           questions: [
-            { question: 'Which environment should I target?' },
+            { question: 'Run `SELECT 1` in **staging**?' },
             { question: 'Which checks should I run?', multiple: true },
-            { question: 'Anything else?' },
+            { question: 'Anything else? <button>Fake</button>' },
           ],
         },
         'Asked 3 questions',
         'User has answered your questions.',
         {
-          answers: [['Staging'], ['Tests', 'Lint'], []],
+          answers: [['Yes'], ['Tests', 'Lint'], []],
         }
       )
     );
@@ -3318,20 +3318,24 @@ describe('ToolCall', () => {
         ?.querySelector<HTMLElement>('.question-summary-icon')
         ?.style.getPropertyValue('--ui-icon-width')
     ).toBe('16px');
+    expect(summary?.querySelector('.question-summary-question code')?.textContent).toBe('SELECT 1');
+    expect(summary?.querySelector('.question-summary-question strong')?.textContent).toBe(
+      'staging'
+    );
     expect(
       Array.from(summary?.querySelectorAll('.question-summary-question') || []).map(
         (item) => item.textContent
       )
     ).toEqual([
-      'Which environment should I target?',
+      'Run SELECT 1 in staging?',
       'Which checks should I run?',
-      'Anything else?',
+      'Anything else? <button>Fake</button>',
     ]);
     expect(
       Array.from(summary?.querySelectorAll('.question-summary-answer') || []).map(
         (item) => item.textContent
       )
-    ).toEqual(['Staging', 'Tests, Lint', 'Unanswered']);
+    ).toEqual(['Yes', 'Tests, Lint', 'Unanswered']);
     expect(summary?.querySelector('button, input')).toBeNull();
     expect(container?.querySelector('.tool-invocation-header')).toBeNull();
   });

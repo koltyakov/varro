@@ -82,6 +82,7 @@ import {
 import type { ToolKind } from '../lib/tool-normalization';
 import { rememberDirectSessionReturn } from '../lib/session-navigation';
 import { selectSession } from '../hooks/useOpenCode';
+import { MarkdownRenderer } from './MarkdownRenderer';
 import { QuestionPrompt } from './QuestionPrompt';
 import { PermissionPrompt } from './PermissionPrompt';
 import { DiffView } from './DiffView';
@@ -769,14 +770,17 @@ export function ToolCall(props: {
   });
   const toolContent = () => {
     const kind = toolContentKind();
-    if (kind === 'skipped-question') {
+    if (kind === 'question' || kind === 'skipped-question') {
+      const skipped = kind === 'skipped-question';
       return (
-        <QuestionToolSummary title="Question skipped" items={questionSummaryItems()} skipped />
+        <QuestionToolSummary
+          title={skipped ? 'Question skipped' : title()}
+          items={questionSummaryItems()}
+          sessionID={tool().sessionID}
+          lightweight={props.lightweight}
+          skipped={skipped}
+        />
       );
-    }
-
-    if (kind === 'question') {
-      return <QuestionToolSummary title={title()} items={questionSummaryItems()} />;
     }
 
     if (kind === 'step-files') {
@@ -956,7 +960,9 @@ function StepOtherFiles(props: {
 function QuestionToolSummary(props: {
   title: string;
   items: QuestionSummaryItem[];
-  skipped?: boolean;
+  sessionID: string;
+  lightweight?: boolean;
+  skipped: boolean;
 }) {
   return (
     <div
@@ -975,7 +981,15 @@ function QuestionToolSummary(props: {
         <For each={props.items}>
           {(item) => (
             <div class="question-summary-item">
-              <span class="question-summary-question">{item.question}</span>
+              <div class="question-summary-question">
+                <MarkdownRenderer
+                  content={item.question}
+                  sessionID={props.sessionID}
+                  lightweight={props.lightweight}
+                  cacheByContent
+                  escapeHtml
+                />
+              </div>
               <span
                 class={`question-summary-answer ${props.skipped ? 'is-skipped' : item.answers.length === 0 ? 'is-unanswered' : ''}`}
               >
