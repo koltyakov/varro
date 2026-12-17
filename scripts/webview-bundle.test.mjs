@@ -10,8 +10,8 @@ await test('bundles diagram helpers within the VSIX file budget and keeps render
   const jsFileCount = chunks.filter((chunk) => chunk.fileName.endsWith('.js')).length + 1;
   assert.ok(jsFileCount <= 100, `Expected at most 100 JavaScript files, got ${jsFileCount}`);
   assert.equal(chunks.filter((chunk) => chunk.name === 'diagram-utils').length, 1);
-  assert.ok(chunks.some((chunk) => chunk.name.startsWith('flowDiagram-')));
-  assert.ok(chunks.some((chunk) => chunk.name.startsWith('sequenceDiagram-')));
+  assert.ok(chunks.some((chunk) => chunk.name === 'diagram-flowchart'));
+  assert.ok(chunks.some((chunk) => chunk.name === 'diagram-sequence'));
 
   const entry = chunks.find((chunk) => chunk.isEntry);
   assert.ok(entry);
@@ -39,7 +39,7 @@ await test('bundles diagram helpers within the VSIX file budget and keeps render
   for (const chunk of chunks) {
     if (
       Object.keys(chunk.modules).some((id) =>
-        /node_modules[\\/](?:mermaid|@mermaid-js[\\/]parser|d3-[^\\/]+)[\\/]/.test(id)
+        /node_modules[\\/](?:mermaid|@mermaid-js)[\\/]/.test(id)
       )
     ) {
       assert.ok(!initialChunks.has(chunk.fileName), `${chunk.name} must remain lazy`);

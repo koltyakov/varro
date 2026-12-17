@@ -75,19 +75,19 @@ export default defineConfig(({ mode }) => ({
         entryFileNames: 'webview.mjs',
         chunkFileNames: 'chunks/[name]-[hash].js',
         assetFileNames: 'webview.[ext]',
-        // Share diagram helpers without combining the lazy diagram renderers.
         codeSplitting: {
           groups: [
+            // Share Mermaid helpers but keep optional layout engines lazy.
             {
               name: 'diagram-utils',
-              test: /node_modules[\\/](?:d3(?:-|[\\/])|mermaid[\\/]dist[\\/]chunks[\\/]mermaid\.core[\\/]chunk-)/,
+              test: /node_modules[\\/]@mermaid-js[\\/](?:shared|core)[\\/](?!dist[\\/]layout[\\/])/,
               includeDependenciesRecursively: false,
             },
-            // Combine the parser's small grammar chunks without pulling the shared
-            // preload helper into this lazy bundle.
+            // One lazy chunk per diagram package keeps the VSIX under its file budget.
             {
-              name: 'diagram-parser',
-              test: /node_modules[\\/]@mermaid-js[\\/]parser[\\/]/,
+              debugName: 'mermaid-diagrams',
+              name: (id) =>
+                id.match(/node_modules[\\/]@mermaid-js[\\/](diagram-[^\\/]+)[\\/]/)?.[1],
               includeDependenciesRecursively: false,
             },
             // Only the lazy agent-icon catalog query, so static status icons stay in their importer.

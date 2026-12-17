@@ -1190,7 +1190,6 @@ $$`,
     const config = getMermaidThemeConfigForTests();
 
     expect(config.darkMode).toBe(true);
-    expect(config.htmlLabels).toBe(false);
     expect(config.themeVariables).toMatchObject({
       background: '#202020',
       primaryColor: 'rgb(59, 59, 59)',

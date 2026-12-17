@@ -2304,7 +2304,6 @@ export function getMermaidThemeConfigForTests(
     securityLevel: 'strict',
     theme: 'base',
     darkMode: dark,
-    htmlLabels: false,
     themeVariables: {
       background,
       mainBkg: primaryFill,

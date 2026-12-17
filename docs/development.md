@@ -154,8 +154,8 @@ This produces:
 - `dist/extension/extension.js` for the extension host bundle
 - `dist/webview/webview.mjs`, `dist/webview/webview.css`, and lazy chunks for the sidebar UI
 
-The webview build groups D3 diagram helpers into one shared chunk while keeping Mermaid
-renderers lazy-loaded. A build regression test checks the VSCE JavaScript file budget and
+The webview build groups Mermaid helpers into one shared chunk and loads each diagram
+renderer on demand. A build regression test checks the VSCE JavaScript file budget and
 verifies that diagram helpers and Mermaid stay out of the initial import graph. VSIX packaging
 uses the `package.json` file allowlist; do not add a `.vscodeignore` alongside it.
 

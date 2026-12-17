@@ -111,7 +111,7 @@
     "jsonc-parser": "3.3.1",
     "katex": "0.19.1",
     "marked": "18.4.2",
-    "mermaid": "^12.4.1",
+    "mermaid": "^13.0.0",
     "solid-js": "2.0.5"
   },
   "devDependencies": {
@@ -147,9 +147,6 @@
     },
     "@vscode/vsce": {
       "minimatch": "11.0.13"
-    },
-    "mermaid": {
-      "katex": "0.19.1"
     }
   },
   "contributes": {

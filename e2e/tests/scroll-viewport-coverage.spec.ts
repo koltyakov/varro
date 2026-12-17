@@ -604,6 +604,7 @@ test.describe('viewport content coverage', () => {
 
     const sourceRow = page.locator(`[data-msg-id="${setup.sourceId}"]`);
     const firstDiagram = sourceRow.locator('.mermaid-diagram').first();
+    await expect(firstDiagram.locator('svg text').filter({ hasText: /^N0$/ })).toBeVisible();
     const inlineGeometry = await firstDiagram.evaluate((element) => {
       const output = element.querySelector<HTMLElement>('.mermaid-diagram-output');
       const svg = output?.querySelector<SVGSVGElement>('svg');
