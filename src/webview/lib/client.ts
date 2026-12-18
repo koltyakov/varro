@@ -873,6 +873,12 @@ export const client = {
         if (isString(value.projectDirectory)) location.projectDirectory = value.projectDirectory;
         return location;
       },
+      async deleteWorktree(sessionID: string, options?: { directory?: string }): Promise<boolean> {
+        return apiCall(
+          'DELETE',
+          withDirectory(buildVarroSessionEndpoint(sessionID, 'worktree'), options?.directory)
+        );
+      },
       async hideTransfer(sessionID: string, options?: { directory?: string }): Promise<boolean> {
         return apiCall(
           'POST',

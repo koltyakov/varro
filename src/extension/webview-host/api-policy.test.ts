@@ -123,6 +123,11 @@ describe('API route policy', () => {
         '/varro/permission/judge/model?providerID=openai&modelID=gpt-5.6&variant=low'
       )
     ).toBe(true);
+    expect(isAllowedApiRequest('DELETE', '/varro/session/session-1/worktree')).toBe(true);
+    expect(
+      isAllowedApiRequest('DELETE', '/varro/session/session-1/worktree?directory=%2Frepo')
+    ).toBe(true);
+    expect(isAllowedApiRequest('GET', '/varro/session/session-1/worktree')).toBe(false);
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/diff-summary')).toBe(true);
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/followup-usage')).toBe(true);
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/step-files')).toBe(true);

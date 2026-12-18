@@ -280,6 +280,10 @@ const API_ROUTES: ApiRoute[] = [
     ({ method, url }) => method === 'GET' && optionalDirectoryQuery(url)
   ),
   route(
+    `${VARRO_API_ENDPOINTS.session}/:id/worktree`,
+    ({ method, url }) => method === 'DELETE' && optionalDirectoryQuery(url)
+  ),
+  route(
     `${VARRO_API_ENDPOINTS.session}/:id/followups`,
     ({ method, url }) => method === 'POST' && optionalDirectoryQuery(url)
   ),

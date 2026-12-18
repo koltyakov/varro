@@ -2271,6 +2271,10 @@ export class SessionCatalog {
     return isSameWorkspacePath(target, directory) ? {} : { projectDirectory: target };
   }
 
+  invalidateProjectGitWorktrees(projectID: string): void {
+    this.projectGitWorktrees.delete(projectID);
+  }
+
   readProjectGitWorktrees(
     projectID: string,
     root: string,
@@ -2283,14 +2287,27 @@ export class SessionCatalog {
         expiresAt: Date.now() + CURRENT_PROJECT_CACHE_TTL_MS,
         request: this.scope
           .request(
-            'GET',
-            `/experimental/worktree?projectID=${encodeURIComponent(projectID)}`,
-            undefined,
-            {
-              directory: root,
-              signal: budget?.deadline ?? AbortSignal.timeout(5_000),
-              responseBudget: budget,
-            }
+            'POST',
+            `/experimental/worktree/refresh?projectID=${encodeURIComponent(projectID)}`,
+            { projectID },
+            { directory: root, signal: budget?.deadline ?? AbortSignal.timeout(5_000) }
+          )
+          .catch((error) => {
+            logger.warn(
+              `Could not refresh project worktree inventory: ${error instanceof Error ? error.message : String(error)}`
+            );
+          })
+          .then(() =>
+            this.scope.request(
+              'GET',
+              `/experimental/worktree?projectID=${encodeURIComponent(projectID)}`,
+              undefined,
+              {
+                directory: root,
+                signal: budget?.deadline ?? AbortSignal.timeout(5_000),
+                responseBudget: budget,
+              }
+            )
           )
           .then((value) => {
             if (!Array.isArray(value)) throw new Error('Malformed project worktree inventory');
