@@ -19,6 +19,36 @@ type AnnotationSelection = {
 
 const SELECTION_HIGHLIGHT = 'varro-chat-annotation-selection';
 
+/**
+ * A triple-click selection ends at offset 0 of the next selectable block, which can be outside
+ * the message rows after the last response. Trim boundaries that add no text; reject selections
+ * that include text outside message rows.
+ */
+function trimToMessages(range: Range, inMessage: (node: Node) => boolean): Range | null {
+  const startInMessage = inMessage(range.startContainer);
+  const endInMessage = inMessage(range.endContainer);
+  if (startInMessage && endInMessage) return range;
+  const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+  let first: Text | null = null;
+  let last: Text | null = null;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!(node instanceof Text)) continue;
+    if (range.comparePoint(node, 0) > 0) break;
+    if (!range.intersectsNode(node)) continue;
+    const start = node === range.startContainer ? range.startOffset : 0;
+    const end = node === range.endContainer ? range.endOffset : node.length;
+    if (!node.data.slice(start, end).trim()) continue;
+    if (!inMessage(node)) return null;
+    first ??= node;
+    last = node;
+  }
+  if (!first || !last) return null;
+  const trimmed = range.cloneRange();
+  if (!startInMessage) trimmed.setStart(first, 0);
+  if (!endInMessage) trimmed.setEnd(last, last.length);
+  return trimmed;
+}
+
 export function ChatTextAnnotation(props: {
   chatRoot: () => HTMLElement | null;
   sessionId: string | null;
@@ -63,7 +93,6 @@ export function ChatTextAnnotation(props: {
       return;
     const selected = window.getSelection();
     if (!selected || selected.isCollapsed || selected.rangeCount === 0) return;
-    const range = selected.getRangeAt(0);
     const inMessage = (node: Node) => {
       const element = node instanceof Element ? node : node.parentElement;
       return (
@@ -72,8 +101,8 @@ export function ChatTextAnnotation(props: {
         !element?.closest('input, textarea, [contenteditable="true"], .chat-input-container')
       );
     };
-    if (!inMessage(range.startContainer) || !inMessage(range.endContainer)) return;
-    if (!range.intersectsNode(event.target)) return;
+    const range = trimToMessages(selected.getRangeAt(0), inMessage);
+    if (!range || !range.intersectsNode(event.target)) return;
     const text = selectionText(selected).trim();
     if (!text) return;
     event.preventDefault();

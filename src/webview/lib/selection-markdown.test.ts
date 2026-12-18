@@ -28,6 +28,23 @@ describe('selection markdown', () => {
     );
   });
 
+  it('omits the unselectable turn summary when a selection spans it', () => {
+    const markdown = setup('<p>Last answer line.</p>');
+    const row = markdown.closest('.interactive-item-container')!;
+    row.insertAdjacentHTML(
+      'beforeend',
+      '<div class="model-change-indicator assistant-dialog-summary"><time>4:16 PM</time><span>6s</span></div>'
+    );
+    row.insertAdjacentHTML(
+      'afterend',
+      '<div class="interactive-item-container"><p>Next prompt</p></div>'
+    );
+    const range = document.createRange();
+    range.setStart(markdown.querySelector('p')!.firstChild!, 0);
+    range.setEnd(root!.querySelectorAll('p')[1]!.firstChild!, 4);
+    expect(selectionMarkdown(range)).toBe('Last answer line.\n\nNext');
+  });
+
   it('preserves the formatting around a partially selected text node', () => {
     const markdown = setup('<p>Before <strong>selected words</strong> after</p>');
     const text = markdown.querySelector('strong')!.firstChild!;

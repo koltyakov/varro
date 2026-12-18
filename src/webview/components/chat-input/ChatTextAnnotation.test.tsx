@@ -288,6 +288,44 @@ describe('chat text annotation', () => {
     expect(contextMenu(passage).defaultPrevented).toBe(false);
   });
 
+  it('trims a triple-click selection that ends at the start of a row outside messages', () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    mount();
+    flushSolid();
+    const passage = root.querySelector('p')!;
+    const followups = document.createElement('div');
+    followups.innerHTML = '<p>Suggested follow-up</p>';
+    root.querySelector('.interactive-list')!.append(followups);
+    // Chromium ends a paragraph selection at offset 0 of the next selectable block.
+    const range = document.createRange();
+    range.setStart(passage.firstChild!, 0);
+    range.setEnd(followups.querySelector('p')!.firstChild!, 0);
+    window.getSelection()?.addRange(range);
+    flushSolid();
+    expect(contextMenu(passage).defaultPrevented).toBe(true);
+    const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    expect(buttons.map((button) => button.textContent)).toEqual(['Annotate', 'Copy']);
+    buttons.find((button) => button.textContent === 'Copy')!.click();
+    flushSolid();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('Selected chat passage');
+  });
+
+  it('rejects a selection that includes text outside message rows', () => {
+    mount();
+    flushSolid();
+    const passage = root.querySelector('p')!;
+    const followups = document.createElement('div');
+    followups.innerHTML = '<p>Suggested follow-up</p>';
+    root.querySelector('.interactive-list')!.append(followups);
+    const range = document.createRange();
+    range.setStart(passage.firstChild!, 0);
+    range.setEnd(followups.querySelector('p')!.firstChild!, 9);
+    window.getSelection()?.addRange(range);
+    flushSolid();
+    expect(contextMenu(passage).defaultPrevented).toBe(false);
+  });
+
   it.each(['Cancel', 'Escape', 'outside'])(
     'dismisses with %s without adding an attachment',
     async (action) => {

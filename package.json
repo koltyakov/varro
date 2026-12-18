@@ -1,7 +1,7 @@
 {
   "name": "varro",
   "displayName": "Varro: OpenCode Workbench",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "OpenCode agent workbench with project-aware chat, parallel sessions, plan and change review, model and permission controls, commit messages, and usage insights.",
   "categories": [
     "AI",
@@ -102,7 +102,7 @@
   "dependencies": {
     "@imagemagick/magick-wasm": "0.0.47",
     "@opencode-ai/sdk": "^1.19.6",
-    "@opencode/client": "^2.6.3",
+    "@opencode/client": "^2.6.4",
     "@solidjs/signals": "2.0.5",
     "@solidjs/web": "2.0.5",
     "cross-spawn": "8.0.0",
@@ -140,13 +140,13 @@
   },
   "overrides": {
     "@azure/identity": {
-      "@azure/msal-node": "7.2.4"
+      "@azure/msal-node": "7.2.5"
     },
     "@opencode-ai/sdk": {
       "cross-spawn": "7.1.2"
     },
     "@vscode/vsce": {
-      "minimatch": "11.0.17"
+      "minimatch": "11.0.18"
     }
   },
   "contributes": {

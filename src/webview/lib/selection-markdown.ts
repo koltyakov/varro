@@ -35,7 +35,13 @@ function toMarkdown(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE)
     return escapeText((node.textContent ?? '').replace(/\s+/g, ' '));
   if (!(node instanceof Element)) return children(node);
-  if (node.matches('button, svg, [hidden], [aria-hidden="true"], .code-block-header')) return '';
+  // Turn summaries are unselectable chrome, so plain-text selection omits them too.
+  if (
+    node.matches(
+      'button, svg, [hidden], [aria-hidden="true"], .code-block-header, .assistant-dialog-summary'
+    )
+  )
+    return '';
   if (node.matches('.markdown-task-checkbox')) {
     return node.classList.contains('markdown-task-checkbox-checked') ? '[x] ' : '[ ] ';
   }

@@ -2,7 +2,8 @@ import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import type { ServerEvent } from '../../src/shared/protocol';
 import type { UserMessage } from '../../src/shared/opencode-types';
-import { waitForHarnessStartup } from './helpers';
+import type { MessageEntry } from '../../src/webview/types';
+import { installPlaybackCapture, waitForHarnessStartup } from './helpers';
 
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
 
@@ -303,6 +304,162 @@ test('shows bracketed comment text in the queue and restores the annotation chip
   await expect(pending.locator('.chat-queue-label .ui-icon')).toHaveCount(0);
   await expect(pending).not.toContainText('@annotation-');
 });
+
+const tripleClickSessionId = 'triple-click-annotation';
+const tripleClickCreated = 1_780_000_000_000;
+const tripleClickLastLine = 'Run the **focused** checks before merging.';
+
+function tripleClickTurn(index: number): MessageEntry[] {
+  const userId = `prompt-${index}`;
+  const answerId = `answer-${index}`;
+  const created = tripleClickCreated + index * 60_000;
+  return [
+    {
+      info: {
+        id: userId,
+        sessionID: tripleClickSessionId,
+        role: 'user',
+        agent: 'build',
+        model: { providerID: 'test', modelID: 'test' },
+        time: { created },
+      },
+      parts: [
+        {
+          id: `text-${userId}`,
+          messageID: userId,
+          sessionID: tripleClickSessionId,
+          type: 'text',
+          text: `Review change ${index}.`,
+        },
+      ],
+    },
+    {
+      info: {
+        id: answerId,
+        parentID: userId,
+        sessionID: tripleClickSessionId,
+        role: 'assistant',
+        mode: 'build',
+        agent: 'build',
+        providerID: 'test',
+        modelID: 'test',
+        time: { created: created + 1_000, completed: created + 7_000 },
+        finish: 'stop',
+        path: { cwd: '/workspace', root: '/workspace' },
+        cost: 0,
+        tokens: { input: 1_222, output: 173, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+      parts: [
+        {
+          id: `text-${answerId}`,
+          messageID: answerId,
+          sessionID: tripleClickSessionId,
+          type: 'text',
+          text: `Change ${index} looks correct.\n\n${tripleClickLastLine}`,
+        },
+      ],
+    },
+  ];
+}
+
+// Triple-click ends a paragraph selection at the start of the next selectable block. Below the
+// latest reply, that block is past the unselectable turn summary and outside message rows.
+for (const layout of ['latest reply', 'follow-ups below', 'next prompt below'] as const) {
+  test(`triple-clicking the last line of a reply opens the menu with ${layout}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 900, height: 900 });
+    await installPlaybackCapture(page, {
+      session: {
+        id: tripleClickSessionId,
+        projectID: 'test',
+        directory: '/workspace',
+        title: 'Triple-click annotation',
+        version: '1',
+        time: { created: tripleClickCreated, updated: tripleClickCreated },
+      },
+      initialMessages: [...tripleClickTurn(1), ...tripleClickTurn(2)],
+      followups:
+        layout === 'follow-ups below'
+          ? {
+              cached: {
+                summary: 'The focused checks remain to be run.',
+                actions: [{ title: 'Run the checks', prompt: 'Run the focused checks.' }],
+              },
+              cacheDelayMs: 0,
+            }
+          : undefined,
+    });
+    await page.addInitScript(() => {
+      // Record writes in this page; parallel workers can share the system clipboard.
+      const copied: string[] = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            copied.push(text);
+            document.documentElement.dataset.copiedText = JSON.stringify(copied);
+          },
+        },
+      });
+    });
+    await page.goto('/e2e/harness/index.html?scenario=session-playback');
+
+    const answer = page.locator(
+      `[data-msg-id="${layout === 'next prompt below' ? 'answer-1' : 'answer-2'}"]`
+    );
+    const summary =
+      layout === 'next prompt below'
+        ? answer.locator('.assistant-dialog-summary')
+        : page.locator('.trailing-assistant-summary-row .assistant-dialog-summary');
+    const stats =
+      (await summary.locator('.assistant-dialog-summary-token-budget').textContent())?.trim() ?? '';
+    expect(stats).toContain('173');
+    if (layout === 'follow-ups below') {
+      await expect(page.locator('.followup-suggestions')).toContainText(
+        'The focused checks remain to be run.'
+      );
+    }
+    const line = answer.locator('p').last();
+    await expect(line).toHaveText('Run the focused checks before merging.');
+    await expect(line).toBeInViewport({ ratio: 1 });
+
+    await line.click({ clickCount: 3, position: { x: 10, y: 5 } });
+    await expect
+      .poll(() => page.evaluate(() => window.getSelection()?.toString().trim()))
+      .toBe('Run the focused checks before merging.');
+    if (layout !== 'next prompt below') {
+      const boundary = await line.evaluate((paragraph) => {
+        const range = window.getSelection()!.getRangeAt(0);
+        const node = range.endContainer;
+        const end = node instanceof Element ? node : node.parentElement;
+        return {
+          startsInLine: paragraph.contains(range.startContainer),
+          endsAfterLine:
+            !paragraph.contains(node) &&
+            !!(paragraph.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING),
+          endsInMessageRow: !!end?.closest('.interactive-item-container'),
+          end: `${node.nodeName} at ${range.endOffset} in ${end?.tagName.toLowerCase()}.${Array.from(end?.classList ?? []).join('.')}`,
+        };
+      });
+      expect(
+        boundary,
+        'Chromium must end the triple-click selection outside message rows after the latest reply. ' +
+          `Otherwise this test no longer reproduces the original native-menu bug. Ended at: ${boundary.end}`
+      ).toMatchObject({ startsInLine: true, endsAfterLine: true, endsInMessageRow: false });
+    }
+    await line.click({ button: 'right', position: { x: 10, y: 5 } });
+    const menu = page.getByRole('menu', { name: 'Selected text actions' });
+    await expect(menu.getByRole('menuitem')).toHaveText(['Annotate', 'Copy', 'Copy markdown']);
+    await menu.getByRole('menuitem', { name: 'Copy markdown', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-copied-text', /./);
+    const copied: unknown = JSON.parse(
+      (await page.locator('html').getAttribute('data-copied-text')) ?? '[]'
+    );
+    expect(copied).toEqual([tripleClickLastLine]);
+    expect(JSON.stringify(copied)).not.toContain(stats);
+  });
+}
 
 for (const theme of ['dark', 'light']) {
   test(`${theme} annotation popup has an integrated editor and distinct save states`, async ({
