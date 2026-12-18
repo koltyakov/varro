@@ -134,6 +134,12 @@ export class RestProxy {
   invalidateHistoryOptionsForCreation(directory: string, projectID?: string) {
     return this.catalog.invalidateHistoryOptionsForCreation(directory, projectID);
   }
+  invalidateProjectGitWorktrees(projectID: string) {
+    return this.catalog.invalidateProjectGitWorktrees(projectID);
+  }
+  refreshOpenProjectWorktrees() {
+    return this.catalog.refreshOpenProjectWorktrees();
+  }
   loadPermissionModeRecoveryCatalog(): Promise<{
     complete: boolean;
     sessions: WorkspaceSession[];

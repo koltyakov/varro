@@ -3824,6 +3824,7 @@ describe('SessionListView actions', () => {
       .spyOn(locationActions, 'deleteSessionWorktree')
       .mockResolvedValue(true);
     openRepoWorkspace();
+    applyState(storePath('serverStatus', { state: 'running', apiVersion: 2 }));
     const now = Date.now();
     applyState(storePath('pinnedSessionIds', ['pinned-worktree']));
     seedSessions([
@@ -3959,6 +3960,48 @@ describe('SessionListView actions', () => {
     ]);
   });
 
+  it('keeps bulk actions off the main group and worktree removal off v1 servers', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+    });
+    openRepoWorkspace();
+    applyState(storePath('serverStatus', { state: 'running', apiVersion: 1 }));
+    const now = Date.now();
+    seedSessions([
+      session('main-session', now, { directory: '/repo' }),
+      session('worktree-session', now - 1, {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      }),
+    ]);
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(2)
+    );
+    const openGroupMenu = (name: string) => {
+      Array.from(container.querySelectorAll<HTMLElement>('.session-worktree-group-header'))
+        .find((element) => element.textContent?.includes(name))!
+        .dispatchEvent(
+          new MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+            clientX: 40,
+            clientY: 50,
+          })
+        );
+      flushSolid();
+      return document.querySelector<HTMLElement>('[aria-label="Worktree actions"]')!.textContent;
+    };
+    const mainMenu = openGroupMenu('repo');
+    expect(mainMenu).toContain('Copy folder path');
+    expect(mainMenu).not.toContain('Archive sessions');
+    expect(mainMenu).not.toContain('Move sessions to Recycle Bin');
+    const worktreeMenu = openGroupMenu('feature');
+    expect(worktreeMenu).toContain('Archive sessions');
+    expect(worktreeMenu).not.toContain('Remove worktree');
+  });
+
   it('restores archived sessions when removing a worktree fails', async () => {
     vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
       scope: 'project',
@@ -3969,6 +4012,7 @@ describe('SessionListView actions', () => {
       .spyOn(locationActions, 'deleteSessionWorktree')
       .mockResolvedValue(false);
     openRepoWorkspace();
+    applyState(storePath('serverStatus', { state: 'running', apiVersion: 2 }));
     const now = Date.now();
     seedSessions([
       session('main-session', now, { directory: '/repo' }),

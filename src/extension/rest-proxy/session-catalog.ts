@@ -70,7 +70,16 @@ import { HistoryBudget, SessionHistoryBatch, type HistoryStream } from './sessio
 const SESSION_VISIBILITY_LOOKUP_CONCURRENCY = 4;
 
 const CURRENT_PROJECT_CACHE_TTL_MS = 2_000;
+// Reconciling worktrees runs discovery in OpenCode, so focus changes share one attempt.
+const WORKTREE_REFRESH_INTERVAL_MS = 30_000;
 const SCOPE_OPTIONS_CACHE_TTL_MS = 30_000;
+
+// Remote servers cannot reconcile worktrees, so failures stay informational.
+function logWorktreeRefreshFailure(error: unknown) {
+  logger.info(
+    `Could not refresh project worktree inventory: ${error instanceof Error ? error.message : String(error)}`
+  );
+}
 
 const SESSION_EVENT_CATALOG_REFRESH_MS = 1_000;
 
@@ -213,6 +222,7 @@ export class SessionCatalog {
     string,
     { expiresAt: number; request: Promise<ReadonlySet<string>> }
   >();
+  private readonly worktreeRefreshAttempts = new Map<string, number>();
 
   private authorizedSessionCatalogs = new Map<
     string,
@@ -2271,8 +2281,59 @@ export class SessionCatalog {
     return isSameWorkspacePath(target, directory) ? {} : { projectDirectory: target };
   }
 
-  invalidateProjectGitWorktrees(projectID: string): void {
-    this.projectGitWorktrees.delete(projectID);
+  /** Returns whether this catalog had read the project's inventory. */
+  invalidateProjectGitWorktrees(projectID: string): boolean {
+    return this.projectGitWorktrees.delete(projectID);
+  }
+
+  /**
+   * Asks OpenCode to reconcile the open projects' saved worktrees, at most once per interval.
+   * OpenCode announces changes with `worktree.updated`, which invalidates the inventory, so
+   * list reads never mutate it.
+   */
+  async refreshOpenProjectWorktrees(): Promise<void> {
+    if (this.callbacks.server.apiVersion !== 2) return;
+    await Promise.all(
+      this.getOpenWorkspaceRoots().map(async (root) => {
+        try {
+          const project = await this.loadSessionCatalogProject(root, AbortSignal.timeout(5_000));
+          if (project.vcs !== 'git') return;
+          const attemptedAt = this.worktreeRefreshAttempts.get(project.id);
+          if (attemptedAt !== undefined && Date.now() - attemptedAt < WORKTREE_REFRESH_INTERVAL_MS)
+            return;
+          this.worktreeRefreshAttempts.set(project.id, Date.now());
+          // Keep the cached inventory: its `worktree.updated` invalidation reloads affected lists.
+          await this.requestWorktreeRefresh(project.id, root);
+        } catch (error) {
+          logWorktreeRefreshFailure(error);
+        }
+      })
+    );
+  }
+
+  /** Prunes OpenCode's saved inventory before a destructive check; list reads stay read-only. */
+  async refreshProjectGitWorktrees(
+    projectID: string,
+    root: string,
+    signal?: AbortSignal
+  ): Promise<void> {
+    try {
+      await this.requestWorktreeRefresh(projectID, root, signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      logWorktreeRefreshFailure(error);
+    } finally {
+      this.invalidateProjectGitWorktrees(projectID);
+    }
+  }
+
+  private requestWorktreeRefresh(projectID: string, root: string, signal?: AbortSignal) {
+    return this.scope.request(
+      'POST',
+      `/experimental/worktree/refresh?projectID=${encodeURIComponent(projectID)}`,
+      { projectID },
+      { directory: root, signal: signal ?? AbortSignal.timeout(5_000) }
+    );
   }
 
   readProjectGitWorktrees(
@@ -2287,27 +2348,14 @@ export class SessionCatalog {
         expiresAt: Date.now() + CURRENT_PROJECT_CACHE_TTL_MS,
         request: this.scope
           .request(
-            'POST',
-            `/experimental/worktree/refresh?projectID=${encodeURIComponent(projectID)}`,
-            { projectID },
-            { directory: root, signal: budget?.deadline ?? AbortSignal.timeout(5_000) }
-          )
-          .catch((error) => {
-            logger.warn(
-              `Could not refresh project worktree inventory: ${error instanceof Error ? error.message : String(error)}`
-            );
-          })
-          .then(() =>
-            this.scope.request(
-              'GET',
-              `/experimental/worktree?projectID=${encodeURIComponent(projectID)}`,
-              undefined,
-              {
-                directory: root,
-                signal: budget?.deadline ?? AbortSignal.timeout(5_000),
-                responseBudget: budget,
-              }
-            )
+            'GET',
+            `/experimental/worktree?projectID=${encodeURIComponent(projectID)}`,
+            undefined,
+            {
+              directory: root,
+              signal: budget?.deadline ?? AbortSignal.timeout(5_000),
+              responseBudget: budget,
+            }
           )
           .then((value) => {
             if (!Array.isArray(value)) throw new Error('Malformed project worktree inventory');

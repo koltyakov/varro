@@ -2188,8 +2188,17 @@ export function SessionListView(props: {
         (normalizeWorkspaceIdentity(session.directory) ?? session.directory) === group.key &&
         sessionIndicators().runningIds.has(session.id)
     );
+  // The main group holds the workspace's own sessions, so it never offers bulk actions.
+  const canArchiveGroup = (group: WorktreeSessionGroup) =>
+    !group.isMain && actionableGroupSessionIds(group).length > 0;
+  // V1 servers force-remove worktrees and delete their branches, so removal is V2-only.
+  const canRemoveWorktree = (group: WorktreeSessionGroup) =>
+    group.isWorktree &&
+    !group.isMain &&
+    state.serverStatus.state === 'running' &&
+    state.serverStatus.apiVersion === 2;
   const deleteWorktreeGroup = async (group: WorktreeSessionGroup) => {
-    if (actionPending() || isWorktreeRunning(group)) return;
+    if (actionPending() || !canRemoveWorktree(group) || isWorktreeRunning(group)) return;
     const ids = actionableGroupSessionIds(group);
     setNotice(null);
     setActionPending(true);
@@ -3167,14 +3176,9 @@ export function SessionListView(props: {
                     >
                       {menu().group.isWorktree ? 'Copy worktree path' : 'Copy folder path'}
                     </button>
-                    <Show
-                      when={
-                        actionableGroupSessionIds(menu().group).length > 0 ||
-                        menu().group.isWorktree
-                      }
-                    >
+                    <Show when={canArchiveGroup(menu().group) || canRemoveWorktree(menu().group)}>
                       <div class="session-item-actions-separator" role="separator" />
-                      <Show when={actionableGroupSessionIds(menu().group).length > 0}>
+                      <Show when={canArchiveGroup(menu().group)}>
                         <button
                           type="button"
                           role="menuitem"
@@ -3188,7 +3192,7 @@ export function SessionListView(props: {
                           Archive sessions
                         </button>
                       </Show>
-                      <Show when={menu().group.isWorktree}>
+                      <Show when={canRemoveWorktree(menu().group)}>
                         <button
                           type="button"
                           role="menuitem"
@@ -3204,7 +3208,7 @@ export function SessionListView(props: {
                           Remove worktree…
                         </button>
                       </Show>
-                      <Show when={!menu().group.isWorktree}>
+                      <Show when={!menu().group.isWorktree && canArchiveGroup(menu().group)}>
                         <button
                           type="button"
                           role="menuitem"

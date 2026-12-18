@@ -794,6 +794,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       this.quotaContinuations.wake();
       this.updateStatusBarItem();
       this.attentionNotifications.update();
+      // Worktrees removed outside OpenCode are reconciled when the user returns.
+      if (vscode.window.state.focused)
+        for (const endpoint of this.endpoints)
+          void endpoint.restProxy.refreshOpenProjectWorktrees();
     });
     this.configDisposable = vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('varro.vscodeMcp.enableIntegration'))
@@ -1401,6 +1405,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           }
           this.providerFileRefresh.postStatus();
           void this.recoverPendingPermissionModeFallbacks();
+          void endpointRef.restProxy?.refreshOpenProjectWorktrees();
         },
         handleDroppedPaths: (paths) =>
           contextFilesState.handleDroppedPaths(paths, (message) => post(message)),
@@ -2611,6 +2616,12 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           // Discovery can change before the session is authorized for this view.
           endpoint.bridge.post({ type: 'session/history-options-invalidated' });
         }
+      }
+      if (msg.type === 'server/event' && msg.payload.type === 'worktree.updated') {
+        const projectID = msg.payload.properties?.projectID;
+        // Reload only lists that showed this project's worktree labels.
+        if (projectID && endpoint.restProxy.invalidateProjectGitWorktrees(projectID))
+          endpoint.bridge.post({ type: 'session/catalog-invalidated' });
       }
       if (
         msg.type === 'server/event' &&

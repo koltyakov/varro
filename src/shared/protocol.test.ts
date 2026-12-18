@@ -135,6 +135,13 @@ describe('protocol parsers', () => {
     ).toEqual({ type: 'server.connected', properties: {} });
   });
 
+  it('parses OpenCode V2 worktree inventory updates', () => {
+    expect(parseServerEvent({ type: 'worktree.updated', data: { projectID: 'git' } })).toEqual({
+      type: 'worktree.updated',
+      properties: { projectID: 'git' },
+    });
+  });
+
   it('preserves the workspace from direct event locations', () => {
     expect(
       parseServerEvent({

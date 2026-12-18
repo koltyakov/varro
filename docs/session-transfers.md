@@ -56,10 +56,14 @@ explanation.
   right-clicking the icon offers "Open folder"; the host rechecks the session before opening a new
   VS Code window. This action does not move the conversation.
 - V2 session lists carry presentation-only worktree metadata, read once per project inventory rather
-  than once per row. Varro refreshes OpenCode's saved worktree inventory before reading it so worktrees
-  deleted outside OpenCode stop being shown as Git worktrees. Worktree paths use the same Git icon and
-  just the directory name in the list, without `Moved to` or `Worktree:` prefixes. This metadata never
-  grants execution or filesystem access.
+  than once per row. Worktree paths use the same Git icon and just the directory name in the list, without
+  `Moved to` or `Worktree:` prefixes. This metadata never grants
+  execution or filesystem access.
+- List reads never refresh OpenCode's saved worktree inventory. When a view loads or the VS Code
+  window regains focus, the host asks OpenCode to reconcile each open Git project's worktrees, at
+  most once every 30 seconds per project. OpenCode reports changes with `worktree.updated`; the host
+  then drops that project's cached inventory and reloads lists that showed it, so worktrees deleted
+  outside OpenCode lose their Git worktree label.
 - Location menus offer "Copy folder path" for both moved folders and worktrees. Writable worktrees
   also offer "Merge changes", which sends a follow-up-style prompt to that conversation without
   consuming the composer draft. The full instructions revalidate the target project's current branch,
@@ -73,11 +77,14 @@ explanation.
   leaving tracked changes unstaged and new files untracked. It must not change the target's branch,
   HEAD, or index, integrate commits, or overwrite existing changes. Source-only snapshot commits may
   retain a recovery copy before verified cleanup; target commits are forbidden.
-- Group menus offer "Archive sessions" for their root sessions. Folder group menus also offer "Move
-  sessions to Recycle Bin". Worktree group menus offer "Remove worktree…", which archives the
-  worktree's root sessions, removes the clean worktree through OpenCode's worktree API without
-  forcing, and restores the archive flags if removal fails. Sessions still running in that worktree
-  block removal.
+- Group menus other than the workspace's own group offer "Archive sessions" for their root sessions.
+  Folder group menus also offer "Move sessions to Recycle Bin". On OpenCode V2, worktree group menus
+  offer "Remove worktree…", which archives the worktree's root sessions, removes the clean worktree
+  through OpenCode's worktree API without forcing, and restores the archive flags if removal fails.
+  The host refreshes OpenCode's saved worktree inventory and verifies the Git worktree before
+  removing it. Sessions still running in that worktree, or the worktree being open in VS Code, block
+  removal. V1 servers do not offer removal because their worktree API force-removes the folder and
+  deletes its branch.
 - Varro saves a bounded, server-scoped link in the originating workspace's local state. The session
   remains in that project's list after selection changes and editor reloads, with a destination label
   using the same layout as workspace labels. This does not move or copy the OpenCode session.

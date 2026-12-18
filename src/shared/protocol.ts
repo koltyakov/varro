@@ -822,6 +822,7 @@ export const SERVER_EVENT_NAMES = [
   'workspace.status',
   'worktree.ready',
   'worktree.failed',
+  'worktree.updated',
   'session.next.agent.switched',
   'session.next.model.switched',
   'session.next.moved',
