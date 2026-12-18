@@ -40,33 +40,6 @@ for (const width of [280, 320]) {
     expect(feedbackBox!.x + feedbackBox!.width).toBeLessThanOrEqual(width);
   });
 
-  test(`clicking a long error reveals the full message at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto('/e2e/harness/index.html?scenario=blank');
-    await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toBeVisible();
-    const message =
-      'Unexpected server error: keep this detail and show the full message instead of cutting it to one line.';
-    await page.evaluate(async (nextMessage) => {
-      const path = '/src/webview/lib/state.ts';
-      // SAFETY: Vite serves this state module from the isolated E2E harness.
-      const { setError } = (await import(path)) as { setError(value: string): void };
-      setError(nextMessage);
-    }, message);
-
-    const feedback = page.locator('.session-action-feedback');
-    const text = feedback.locator('.session-action-feedback-message');
-    await text.click();
-    await expect(feedback).toHaveClass(/is-wrapped/);
-    const geometry = await text.evaluate((element) => ({
-      clientWidth: element.clientWidth,
-      scrollWidth: element.scrollWidth,
-      clientHeight: element.clientHeight,
-      scrollHeight: element.scrollHeight,
-    }));
-    expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth);
-    expect(geometry.scrollHeight).toBeLessThanOrEqual(geometry.clientHeight);
-  });
-
   for (const retry of [false, true]) {
     test(`compact toast copy fits at ${width}px with retry=${retry}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
@@ -115,4 +88,76 @@ for (const width of [280, 320]) {
       }
     });
   }
+}
+
+for (const width of [280, 320, 1280]) {
+  test(`error details disclose the full message at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/e2e/harness/index.html?scenario=blank');
+    await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toBeVisible();
+    const message = [
+      'Unexpected server error: the provider returned HTTP 500 after 3 retries.',
+      'Check the API key, base URL, and model configuration, then try again.',
+      '',
+      `Request ID: ${'req_'.padEnd(120, '0123456789')}`,
+      ...Array.from({ length: 12 }, (_, index) => `  at frame ${index} (provider.ts:${index})`),
+    ].join('\n');
+    await page.evaluate(async (nextMessage) => {
+      const path = '/src/webview/lib/state.ts';
+      // SAFETY: Vite serves this state module from the isolated E2E harness.
+      const { setError, setErrorRetry } = (await import(path)) as {
+        setError(value: string): void;
+        setErrorRetry(action: (() => void) | null): void;
+      };
+      setError(nextMessage);
+      setErrorRetry(() => {});
+    }, message);
+
+    const feedback = page.locator('.session-action-feedback.is-error');
+    await expect(feedback).toBeVisible();
+    await feedback.evaluate(async (element) => {
+      await Promise.all(element.getAnimations().map((animation) => animation.finished));
+    });
+    const collapsedBox = await feedback.boundingBox();
+    expect(collapsedBox!.width).toBeLessThanOrEqual(width > 600 ? 420 : width);
+    const toggle = feedback.locator('.session-action-feedback-toggle');
+    await expect(toggle).toHaveAttribute('aria-label', 'Show error details');
+    await toggle.focus();
+    await page.keyboard.press('Enter');
+
+    await expect(feedback).toHaveClass(/is-expanded/);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const detail = feedback.locator('.session-action-feedback-detail');
+    await expect(detail).toHaveText(message, { useInnerText: true });
+    await expect(feedback.getByRole('button', { name: 'Copy error' })).toBeVisible();
+
+    const box = await feedback.boundingBox();
+    expect(box).not.toBeNull();
+    // The card keeps the toast's top anchor and stays inside the viewport.
+    expect(box!.y).toBeCloseTo(collapsedBox!.y, 0);
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+    expect(box!.width).toBeLessThanOrEqual(width > 600 ? 520 : width);
+    const geometry = await detail.evaluate((element) => ({
+      clientWidth: element.clientWidth,
+      scrollWidth: element.scrollWidth,
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+    }));
+    expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth);
+    expect(geometry.scrollHeight).toBeGreaterThan(geometry.clientHeight);
+
+    // Focus uses the button background, never an outline.
+    const focusOutline = await page.evaluate(() => {
+      const active = document.activeElement;
+      return active ? getComputedStyle(active).outlineStyle : null;
+    });
+    expect(focusOutline).toBe('none');
+
+    await page.keyboard.press('Escape');
+    await expect(feedback).not.toHaveClass(/is-expanded/);
+    await expect(detail).toHaveCount(0);
+    await expect(toggle).toHaveAttribute('aria-label', 'Show error details');
+    await expect(toggle).toBeFocused();
+  });
 }

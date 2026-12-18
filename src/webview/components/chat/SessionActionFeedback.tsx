@@ -1,7 +1,22 @@
-import { Show, createEffect, createSignal, onCleanup, type Accessor } from 'solid-js';
+import {
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  type Accessor,
+} from 'solid-js';
 
 import { Portal } from '@solidjs/web';
-import { checkIcon, xmarkIcon } from '../../lib/ui-icons';
+import { ariaBoolean } from '../../lib/aria';
+import {
+  checkIcon,
+  copyIcon,
+  navArrowDownIcon,
+  navArrowUpIcon,
+  xmarkIcon,
+} from '../../lib/ui-icons';
+import { writeClipboard } from '../../lib/write-clipboard';
 import { UiIcon } from '../UiIcon';
 
 const SUCCESS_VISIBLE_MS = 1_600;
@@ -85,7 +100,25 @@ interface SessionActionFeedbackProps {
 }
 
 export function SessionActionFeedback(props: SessionActionFeedbackProps = {}) {
+  const detailsId = createUniqueId();
   const [expanded, setExpanded] = createSignal(false);
+  const [clipped, setClipped] = createSignal(false);
+  const [copyState, setCopyState] = createSignal<'idle' | 'copied' | 'failed'>('idle');
+  let messageElement: HTMLElement | undefined;
+  let toggleElement: HTMLButtonElement | undefined;
+  // Mirrors the collapsed state for the observer; the open card shows a fixed heading.
+  let measuresSummary = true;
+  const measureClipping = () => {
+    if (!measuresSummary) return;
+    setClipped(!!messageElement && messageElement.scrollWidth > messageElement.clientWidth);
+  };
+  const resizeObserver =
+    typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measureClipping);
+  const observeMessage = (element: HTMLElement) => {
+    if (messageElement) resizeObserver?.unobserve(messageElement);
+    messageElement = element;
+    resizeObserver?.observe(element);
+  };
   const currentError = () => props.error?.() ?? null;
   const currentStatus = () => props.status?.() ?? null;
   const currentMessage = () => currentError() ?? message() ?? currentStatus()?.message ?? null;
@@ -95,13 +128,36 @@ export function SessionActionFeedback(props: SessionActionFeedbackProps = {}) {
   const isWarning = () => !currentError() && message() !== null && kind() === 'warning';
   const hasWarningTone = () =>
     isWarning() || (!currentError() && message() === null && currentStatus()?.tone === 'warning');
-  const isWrapped = () => expanded() || (!currentError() && message() !== null && wrapped());
+  // The open card shows the full error below, so the heading does not repeat it.
+  const summary = (full: string) =>
+    COMPACT_MESSAGES.get(full) ?? (isExpanded() ? 'Error details' : full);
+  // Offer details only when the single summary line is clipped, so compact copy keeps its
+  // width. Keep the toggle while open so it can close.
+  const hasErrorDetails = () => !!currentError() && (expanded() || clipped());
+  const isExpanded = () => !!currentError() && expanded();
+  const collapse = () => {
+    setExpanded(false);
+    setCopyState('idle');
+  };
+  const copyError = async (error: string) => {
+    const copied = await writeClipboard(error);
+    if (currentError() === error) setCopyState(copied ? 'copied' : 'failed');
+  };
 
   createEffect(currentMessage, () => {
-    setExpanded(false);
+    collapse();
   });
 
+  createEffect(
+    () => ({ message: currentMessage(), open: isExpanded() }),
+    ({ open }) => {
+      measuresSummary = !open;
+      measureClipping();
+    }
+  );
+
   onCleanup(() => {
+    resizeObserver?.disconnect();
     reset();
     setMessage(null);
     setAnchor(undefined);
@@ -113,9 +169,16 @@ export function SessionActionFeedback(props: SessionActionFeedbackProps = {}) {
       {(visibleMessage) => (
         <Portal mount={currentAnchor()}>
           <div
-            class={`session-action-feedback ${currentAnchor() ? 'is-input-anchored' : ''} ${currentError() ? 'is-error' : hasWarningTone() ? 'is-warning' : ''} ${isWrapped() ? 'is-wrapped' : ''} ${!currentError() && leaving() ? 'is-leaving' : ''}`.trim()}
+            class={`session-action-feedback ${currentAnchor() ? 'is-input-anchored' : ''} ${currentError() ? 'is-error' : hasWarningTone() ? 'is-warning' : ''} ${!currentError() && message() !== null && wrapped() ? 'is-wrapped' : ''} ${isExpanded() ? 'is-expanded' : ''} ${!currentError() && leaving() ? 'is-leaving' : ''}`.trim()}
             role={currentError() ? 'alert' : 'status'}
             aria-live={currentError() ? 'assertive' : 'polite'}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape' || !isExpanded()) return;
+              event.preventDefault();
+              event.stopPropagation();
+              collapse();
+              toggleElement?.focus();
+            }}
           >
             <span class="session-action-feedback-icon" aria-hidden="true">
               <Show
@@ -133,27 +196,36 @@ export function SessionActionFeedback(props: SessionActionFeedbackProps = {}) {
               </Show>
             </span>
             <span
+              ref={observeMessage}
               class="session-action-feedback-message"
               title={visibleMessage()}
               aria-label={visibleMessage()}
-              role={currentError() ? 'button' : undefined}
-              tabIndex={currentError() ? 0 : undefined}
-              aria-expanded={currentError() ? expanded() : undefined}
-              onClick={() => {
-                if (currentError()) setExpanded((open) => !open);
-              }}
-              onKeyDown={(event) => {
-                if (!currentError() || (event.key !== 'Enter' && event.key !== ' ')) return;
-                event.preventDefault();
-                setExpanded((open) => !open);
-              }}
             >
-              {expanded()
-                ? visibleMessage()
-                : (COMPACT_MESSAGES.get(visibleMessage()) ?? visibleMessage())}
+              {summary(visibleMessage())}
             </span>
             <Show when={currentError()}>
               <span class="session-action-feedback-actions">
+                <Show when={hasErrorDetails()}>
+                  <button
+                    ref={(element) => {
+                      toggleElement = element;
+                    }}
+                    type="button"
+                    class="session-action-feedback-toggle"
+                    aria-expanded={ariaBoolean(isExpanded())}
+                    aria-controls={isExpanded() ? detailsId : undefined}
+                    aria-label={isExpanded() ? 'Hide error details' : 'Show error details'}
+                    title={isExpanded() ? 'Hide details' : 'Show details'}
+                    onClick={() => (isExpanded() ? collapse() : setExpanded(true))}
+                  >
+                    <UiIcon
+                      source={isExpanded() ? navArrowUpIcon : navArrowDownIcon}
+                      class="session-action-feedback-toggle-icon"
+                      width={13}
+                      height={13}
+                    />
+                  </button>
+                </Show>
                 <Show when={props.errorRetry?.()}>
                   {(retry) => (
                     <button type="button" onClick={() => retry()()}>
@@ -176,6 +248,33 @@ export function SessionActionFeedback(props: SessionActionFeedbackProps = {}) {
                   />
                 </button>
               </span>
+            </Show>
+            <Show when={isExpanded() ? currentError() : null}>
+              {(error) => (
+                // The toast is already announced; opening details must not re-announce it.
+                <div id={detailsId} class="session-action-feedback-details" aria-live="off">
+                  <div class="session-action-feedback-detail">{error()}</div>
+                  <button
+                    type="button"
+                    class="session-action-feedback-copy"
+                    onClick={() => void copyError(error())}
+                  >
+                    <UiIcon
+                      source={copyState() === 'copied' ? checkIcon : copyIcon}
+                      class="session-action-feedback-copy-icon"
+                      width={13}
+                      height={13}
+                    />
+                    <span>
+                      {copyState() === 'copied'
+                        ? 'Copied'
+                        : copyState() === 'failed'
+                          ? 'Copy failed'
+                          : 'Copy error'}
+                    </span>
+                  </button>
+                </div>
+              )}
             </Show>
           </div>
         </Portal>
