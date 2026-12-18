@@ -171,7 +171,11 @@ Package the extension:
 npm run package
 ```
 
-This produces `varro-*.vsix` in the project root.
+This produces `varro-*.vsix` in the project root. Publish this VSIX with `vsce publish --packagePath`
+and the exact filename. GitHub displays `assets/mindmap.svg` directly. The Marketplace
+restricts embedded SVGs, so the packaging script links a PNG preview to the animation in the
+staged README. Refresh `assets/mindmap.png` with reduced motion enabled after editing
+the SVG. Both files must be on `main` before publishing because the Marketplace loads them from GitHub.
 
 To install manually, pass the exact generated VSIX path to `code --install-extension`. Do not use a wildcard, because Windows command shells do not expand it consistently.
 

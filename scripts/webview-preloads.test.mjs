@@ -26,7 +26,7 @@ test('webview preload hints contain transitive static chunks but no lazy chunks'
     logLevel: 'silent',
     build: {
       outDir: output,
-      rollupOptions: {
+      rolldownOptions: {
         input: path.join(root, 'entry.js'),
         output: {
           codeSplitting: {

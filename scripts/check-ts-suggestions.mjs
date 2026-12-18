@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { API } from 'typescript/unstable/sync';
+import { API } from 'typescript/sync';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const configPath = path.join(projectRoot, 'tsconfig.json');
@@ -28,12 +28,8 @@ export function checkTypeScriptSuggestions() {
   const api = new API({ cwd: projectRoot });
   let snapshot;
   try {
-    snapshot = api.updateSnapshot({ openProjects: [configPath] });
-    const project =
-      snapshot.getProject(configPath) ??
-      snapshot
-        .getProjects()
-        .find((candidate) => path.resolve(candidate.configFileName) === configPath);
+    snapshot = api.createSnapshot({ openProjects: [configPath] });
+    const project = snapshot.getConfiguredProject(configPath);
     if (!project) throw new Error(`TypeScript project was not loaded from ${configPath}`);
 
     const diagnostics = project.program

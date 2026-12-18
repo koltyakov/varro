@@ -156,7 +156,7 @@ export class RemoteImages {
 
   constructor(dependencies?: RemoteImageDependencies) {
     this.dependencies = dependencies ?? {
-      resolve: (hostname) => lookup(hostname, { all: true, verbatim: true }),
+      resolve: (hostname) => lookup(hostname, { all: true, order: 'verbatim' }),
       download: downloadRemoteImage,
       thumbnails: new ImageThumbnails(),
     };

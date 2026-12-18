@@ -69,7 +69,7 @@ export default defineConfig(({ mode }) => ({
   build: {
     outDir: resolve(projectRoot, 'dist/webview'),
     emptyOutDir: true,
-    rollupOptions: {
+    rolldownOptions: {
       input: resolve(projectRoot, 'src/webview/index.tsx'),
       output: {
         entryFileNames: 'webview.mjs',

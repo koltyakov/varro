@@ -1,6 +1,6 @@
 // @ts-check
 import { spawn } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +24,19 @@ try {
     const destination = join(stagingRoot, relativePath);
     await mkdir(dirname(destination), { recursive: true });
     await cp(join(projectRoot, relativePath), destination, { recursive: true });
+  }
+
+  // Marketplace restricts embedded SVGs. Link the PNG to the animation only in the VSIX.
+  const readmePath = join(stagingRoot, 'README.md');
+  const readme = await readFile(readmePath, 'utf8');
+  const marketplaceReadme = readme.replace(
+    /^(!\[[^\]\r\n]*\])\((https:\/\/\S+\/assets\/mindmap)\.svg\?raw=true\)$/m,
+    '[$1($2.png?raw=true)]($2.svg?raw=true)'
+  );
+  if (marketplaceReadme !== readme) {
+    await access(join(projectRoot, 'assets/mindmap.svg'));
+    await access(join(projectRoot, 'assets/mindmap.png'));
+    await writeFile(readmePath, marketplaceReadme);
   }
 
   await smokeThumbnailWorker(join(stagingRoot, 'dist/extension'));

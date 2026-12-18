@@ -27,7 +27,7 @@ afterAll(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-// These listeners must occupy the client's first deterministic port. Windows can exclude
+// These tests need the client's first deterministic port to be available. Windows can exclude
 // entire port ranges, so choose a fresh account identity if that port cannot be bound.
 async function bindFirstPort(server: Server, account: string) {
   const service = await readFile(servicePath);
@@ -127,7 +127,10 @@ describe('cross-process thumbnail service', () => {
   }, 20_000);
 
   it('arbitrates concurrent starts from independent extension hosts and survives their exits', async () => {
-    const stateDirectory = join(directory, 'shared-account');
+    // Retrying an excluded first port would outlast the service's short idle timeout on reconnect.
+    const probe = createServer();
+    const { stateDirectory } = await bindFirstPort(probe, 'shared-account');
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
     const options = { servicePath, stateDirectory, idleMs: 1500 };
     const script = `
       const { SharedThumbnailClient } = require(${JSON.stringify(servicePath)});
