@@ -326,6 +326,12 @@ The `vision` agent must be visible, have subagent or all mode, and have an expli
 
 Unsent composer text and explicit file or folder attachments are restored after webview or window reloads. Images, PDFs, terminal selections, and diagnostic attachments are persisted when they are queued, not as part of an ordinary unsent draft.
 
+### Dictation with Handy or Hex
+
+Install and configure [Handy](https://github.com/cjpais/Handy) or [Hex](https://github.com/anomalyco/hex) to enable the microphone button. Start the app yourself, then click the mic to start or finish dictation; right-click to cancel. The app inserts the text into the focused composer. Varro never launches either app or changes its settings.
+
+Varro automatically uses the running app, preferring Hex when both are running. Both apps are detected in standard installation locations and on `PATH`. Handy needs CLI remote-control support; Hex needs `hex status --json` and `hex dictation start|stop|cancel --json`. Disable Handy's Auto Submit to review text before sending. Both integrations require a local desktop extension host, not SSH, WSL, or containers.
+
 ### Side questions
 
 With an OpenCode V2 conversation open, type `/btw Why did that test fail?`
@@ -586,6 +592,36 @@ External edits to project-level OpenCode configuration may not be detected. If a
 - In the Models view, right-click a model and choose **Use as small model** on OpenCode v1 (`small_model`) or **Use for session titles** on v2 (`agents.title.model`). V2 shows one `title` badge even when it reads a v1-format `small_model` setting. The same menu offers assignments for available subagents, commit messages, and auto-approval. Small-model, title, and ordinary agent assignments update the project OpenCode configuration after checking for unsaved or concurrent changes. The vision-agent assignment writes to global OpenCode configuration and is available across workspaces; its menu entry is available even before the agent is configured. Only image-capable models can be assigned to vision. Commit-message and auto-approve assignments update their VS Code user settings instead. Model tags include inherited global assignments, with project overrides taking precedence. Open Models views refresh their tags when shared configuration changes.
 
 The Models view also shows whether a model exposes tools, variants, vision support, and a known context-window size. A lightning marker identifies GPT model names containing `Fast`; its tooltip notes that fast models can be more expensive.
+
+### MCP and skill defaults
+
+Select **Manage** at the top of the MCP picker, or run `Varro: Manage MCPs`, to open MCP settings. Use the **Global** and **This project** tabs to choose which servers connect automatically. Unchecked servers stay available on demand. These settings update OpenCode configuration, including the startup connection setting.
+
+- A project setting takes priority over Global, and **Use global** removes it.
+- Choosing the global value writes no project entry.
+- A project entry with its own connection settings is kept until you edit it in the config file.
+- Project-only servers must be added to global OpenCode configuration before their global setting can be changed.
+- Defaults are editable when sessions are idle and file-based configuration is available. Attached servers must be configured on their host.
+
+The MCP picker keeps its own session selection without changing defaults. On-demand servers stay visible and connect when selected. Connections are shared, so a server needed by a running session or child task remains connected until that work finishes. Selection is not per-session tool isolation.
+
+Use **Manage Skills** in the Varro view's `...` menu, or run `Varro: Manage Skills`, to see the skills OpenCode discovered and turn them on or off with the same **Global** and **This project** tabs. Turning a skill off adds a `skill` deny rule to OpenCode permission configuration, and **Use global** removes the project rule. **Open** shows a local skill's `SKILL.md`.
+
+### Follow-up suggestions
+
+Follow-ups suggest optional next actions after a completed Build response. They require OpenCode V2 and are enabled by default, using the session's model and reasoning. Override the model with **Use for follow-ups** in a model's context menu or `varro.followups.model`. Opt out with `varro.followups.enabled: false`.
+
+Generating suggestions sends the current request and answer for extra inference that may consume tokens or subscription quota. Varro does not backfill history or create helper chats.
+
+Hover a suggestion to preview its prompt. Click to send it, preserving your agent, permissions, draft, and attachments. When two or more suggestions are compatible, an **All** button (also **Send all follow-ups** in an action's context menu) sends them as one combined request.
+
+### Inline prompt completion
+
+Inline prompt completion is off by default and requires v2 with a supported direct API-key connection. Right-click an eligible model in the Models view and choose **Use for prompt completion**, or set `varro.promptCompletion.model`. Choose **Don't use for prompt completion** to disable it.
+
+After a typing pause, Varro sends the draft, up to ten recent user prompts, and the latest agent reply from that chat directly to the model. Credentials stay in the extension host. `Tab` accepts a suggestion, `Escape` dismisses it, and `Enter` sends only typed or accepted text.
+
+**Test prompt completion** makes a sample API call that may consume usage but sends no conversation history.
 
 ### Web search
 
@@ -1112,6 +1148,12 @@ Hold `Option`/`Alt` to show turn numbers and message timestamps. While the chat 
 Hold `Alt` or `Option` while viewing a sufficiently long final answer to reveal its read-mode action. Read mode opens the rendered answer in a focused dialog; close it with `Escape`, the close button, or a click outside the content.
 
 Editable user messages expose an edit action. Sending the replacement removes that user message and the later conversation history before resending, but it does not restore files changed in the workspace. Use session `/undo` or `/revert` when you need OpenCode's revert workflow instead.
+
+### Remote images
+
+Remote images in responses default to `ask`, with **Load image** and **Load all** controls. Load all applies to the current response. Set `varro.chat.remoteImages` to `on` in user settings to load nearby images automatically, or `off` to show only alt text. Workspace settings cannot enable automatic loading.
+
+Downloads accept bounded public HTTPS raster images and send no cookies or authorization headers, but disclose the requested URL and extension host's IP to the image server.
 
 ### Shell Edits In Claude Agent Chats
 

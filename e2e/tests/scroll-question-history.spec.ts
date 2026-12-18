@@ -78,15 +78,23 @@ test('keeps a child question still while a parent command appears and finishes',
   await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
   const probe = await submit.evaluateHandle((button) => {
     const state = { running: true, tops: [button.getBoundingClientRect().top] };
-    // Sample after resize delivery so a correction before paint does not count as a jump.
-    const channel = new MessageChannel();
-    channel.port1.addEventListener('message', () => {
+    // A late ResizeObserver reads each frame after the list's resize corrections, just before
+    // paint. A task-based sampler can instead run after the batched part update mutates the DOM
+    // and before the next frame corrects it, recording a layout that is never painted.
+    const pinger = document.body.appendChild(document.createElement('div'));
+    pinger.style.cssText = 'position: fixed; width: 1px; height: 1px; visibility: hidden';
+    const observer = new ResizeObserver(() => {
+      if (!state.running) {
+        observer.disconnect();
+        pinger.remove();
+        return;
+      }
       state.tops.push(button.getBoundingClientRect().top);
-      if (state.running) requestAnimationFrame(() => channel.port2.postMessage(null));
-      else channel.port1.close();
+      requestAnimationFrame(() => {
+        pinger.style.width = pinger.style.width === '1px' ? '2px' : '1px';
+      });
     });
-    channel.port1.start();
-    requestAnimationFrame(() => channel.port2.postMessage(null));
+    observer.observe(pinger);
     return state;
   });
   const tool = {

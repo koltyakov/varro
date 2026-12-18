@@ -1526,7 +1526,8 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
   min-height: calc(1lh + 14px);
   max-height: calc(4lh + 14px);
   overflow-y: auto;
-  overscroll-behavior: contain;
+  /* Chromium applies `contain` even without overflow, which would trap transcript wheel scrolling. */
+  overscroll-behavior: auto;
   resize: none;
   font-family: inherit;
 }

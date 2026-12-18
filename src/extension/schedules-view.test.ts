@@ -304,6 +304,36 @@ describe('Schedules page', () => {
     expect(view.page.querySelector<HTMLButtonElement>('.actions button')?.disabled).toBe(false);
   });
 
+  it('shows an instant Run now as running for a minimum time', () => {
+    const view = openPage();
+    view.show(buildSchedulesViewState(snapshot([schedule()]), []));
+    const badge = () => view.page.querySelector('.title .badge')!;
+    const run = () => view.page.querySelector<HTMLButtonElement>('.actions button.run')!;
+
+    run().click();
+    expect(badge().textContent).toBe('Running');
+    expect(badge().className).toBe('badge running');
+    expect(run().classList.contains('pulsing')).toBe(true);
+
+    // The job finished at once; polling and the answer arrive before the minimum elapses.
+    view.advance(50);
+    view.show(buildSchedulesViewState(snapshot([schedule()]), []));
+    view.receive({ type: 'control-result', id: 'aut_1' });
+    expect(badge().textContent).toBe('Running');
+    expect(run().disabled).toBe(true);
+
+    view.advance(1150);
+    expect(badge().textContent).toBe('Active');
+    expect(run().disabled).toBe(false);
+    expect(run().classList.contains('pulsing')).toBe(false);
+
+    // A failed request shows its error at once.
+    run().click();
+    view.receive({ type: 'control-result', id: 'aut_1', error: 'Server unavailable' });
+    expect(badge().textContent).toBe('Active');
+    expect(view.page.querySelector('.row-error')?.textContent).toBe('Server unavailable');
+  });
+
   it('keeps focus on the same schedule control through polling and row changes', () => {
     // A detached HTMLDocument has no focusable browsing context.
     const frame = document.createElement('iframe');

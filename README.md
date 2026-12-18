@@ -73,7 +73,7 @@ The composer includes the active file and selection by default; use its context 
 
 PDF attachments require advertised PDF input support and are limited to 20 MiB in total. Varro does not silently substitute file references or convert pages. Provider delivery is not universally verified; see [PDF compatibility and tested versions](https://github.com/koltyakov/varro/blob/main/docs/pdf-compatibility.md).
 
-Remote images default to `ask`, with **Load image** and **Load all** controls. Load all applies to the current response. Set `varro.chat.remoteImages` to `on` in user settings to load nearby images automatically, or `off` to show only alt text. Downloads accept bounded public HTTPS raster images and send no cookies or authorization headers, but disclose the requested URL and extension host's IP to the image server. Workspace settings cannot enable automatic loading.
+Remote images default to `ask`, with **Load image** and **Load all** controls. Loading discloses the requested URL and the extension host's IP to the image server. Change the behavior with `varro.chat.remoteImages`; see [remote images](https://github.com/koltyakov/varro/blob/main/docs/usage.md#remote-images).
 
 Queue follow-ups, steer a run, or stop it and send a replacement. Queued prompts can be reordered, paused, edited, retried, or removed. The transcript keeps failures, questions, approvals, edits, and final responses visible while grouping routine work into expandable summaries.
 
@@ -87,7 +87,7 @@ On v2, `/pause` interrupts the run and pauses its queue in the current view. Res
 
 Install and configure [Handy](https://github.com/cjpais/Handy) or [Hex](https://github.com/anomalyco/hex) to enable the microphone button. Start the app yourself, then click the mic to start or finish dictation; right-click to cancel. The app inserts the text into the focused composer. Varro never launches either app or changes its settings.
 
-Varro automatically uses the running app, preferring Hex when both are running. Both apps are detected in standard installation locations and on `PATH`. Handy needs CLI remote-control support; Hex needs `hex status --json` and `hex dictation start|stop|cancel --json`. Disable Handy's Auto Submit to review text before sending. Both integrations require a local desktop extension host, not SSH, WSL, or containers.
+Both integrations require a local desktop extension host, not SSH, WSL, or containers. See [dictation setup](https://github.com/koltyakov/varro/blob/main/docs/usage.md#dictation-with-handy-or-hex) for app detection and CLI requirements.
 
 ## Permissions
 
@@ -103,21 +103,17 @@ Varro starts in `Auto` unless overridden by `varro.permissions.defaultMode` or a
 
 ## Models, providers, and MCP
 
-Connect or reauthenticate supported API-key and OAuth providers in the Models view. The picker shows known model capabilities and lets you pin, hide, or rename models locally. MCP servers come from OpenCode configuration and can be toggled per session.
+Connect or reauthenticate supported API-key and OAuth providers in the Models view. The picker shows known model capabilities and lets you pin, hide, or rename models locally.
 
-For web search on Varro-launched OpenCode V2 servers, Varro defaults to automatic provider selection (`"random"`) when no preference exists, avoiding the first-search setup prompt. Configured providers and saved choices, including disabled search, are preserved. Search queries go to external providers. See [web search settings and opt-out](https://github.com/koltyakov/varro/blob/main/docs/usage.md#web-search) and [OpenCode's web search guide](https://opencode.ai/docs/websearch).
+MCP servers come from OpenCode configuration and can be toggled per session without changing defaults. To choose which servers connect automatically, select **Manage** at the top of the MCP picker and set them globally or per project. **Manage Skills** in the Varro view's `...` menu turns discovered skills on or off the same way. See [MCP and skill defaults](https://github.com/koltyakov/varro/blob/main/docs/usage.md#mcp-and-skill-defaults).
 
-Select **Manage** at the top of the MCP picker to open MCP settings. Use the **Global** and **This project** tabs to choose which servers connect automatically; unchecked servers stay available on demand. These settings update OpenCode configuration, including the startup connection setting. A project setting takes priority over Global, and **Use global** removes it. Choosing the global value writes no project entry, and a project entry with its own connection settings is kept until you edit it in the config file. Project-only servers must be added to global OpenCode configuration before their global setting can be changed. Defaults are editable when sessions are idle and file-based configuration is available; attached servers must be configured on their host.
+Web search on Varro-launched v2 servers selects a provider automatically when no preference exists, so the first search does not stop for setup. Search queries go to external providers. See [web search settings and opt-out](https://github.com/koltyakov/varro/blob/main/docs/usage.md#web-search) and [OpenCode's web search guide](https://opencode.ai/docs/websearch).
 
-Use **Manage Skills** in the view's `...` menu to see the skills OpenCode discovered and turn them on or off with the same **Global** and **This project** tabs. Turning a skill off adds a `skill` deny rule to OpenCode permission configuration, and **Use global** removes the project rule. **Open** shows a local skill's `SKILL.md`.
+Follow-ups suggest next actions after a reply. They are on by default on v2 and send the current request and answer for extra inference, which may consume tokens or subscription quota. Opt out with `varro.followups.enabled: false`. See [follow-up suggestions](https://github.com/koltyakov/varro/blob/main/docs/usage.md#follow-up-suggestions).
 
-The MCP picker keeps its own session selection without changing defaults. On-demand servers stay visible and connect when selected. Connections are shared, so a server needed by a running session or child task remains connected until that work finishes. Selection is not per-session tool isolation.
-
-Follow-ups are enabled by default using the session's model and reasoning. Override with **Use for follow-ups** in a model's context menu or `varro.followups.model`; opt out with `varro.followups.enabled: false`. Requires OpenCode V2; sends the current request and answer for extra inference that may consume tokens or subscription quota. Hover to preview prompts; click to send, preserving your agent, permissions, draft, and attachments. When two or more suggestions are compatible, an **All** button (also **Send all follow-ups** in an action's context menu) sends them as one combined request. No history backfill or helper chats.
+Inline prompt completion is off by default and requires v2 with a supported direct API-key connection. Once you assign a model, Varro sends the draft and recent chat context to it after a typing pause. See [inline prompt completion](https://github.com/koltyakov/varro/blob/main/docs/usage.md#inline-prompt-completion).
 
 For proxy accounting, opt in to `varro.promptTracing.enabled` in user settings to add purpose and source attribution to auxiliary inference prompts. A compatible proxy hook must extract and strip the marker. See [prompt tracing and gateway integration](https://github.com/koltyakov/varro/blob/main/docs/prompt-tracing.md) for covered routes, metadata, and limitations.
-
-Inline prompt completion is off by default and requires v2 with a supported direct API-key connection. Right-click an eligible model and choose **Use for prompt completion**, or set `varro.promptCompletion.model`. After a typing pause, Varro sends the draft, up to ten recent user prompts, and the latest agent reply from that chat directly to the model. Credentials stay in the extension host. Tab accepts a suggestion; Escape dismisses it; Enter sends only typed or accepted text. Choose **Don't use for prompt completion** to disable it. **Test prompt completion** makes a sample API call that may consume usage but sends no conversation history.
 
 For image analysis with a text-only model, configure an image-capable `vision` agent and mention `@vision`. For read-only investigation, configure an `ask` agent with read and search permissions. See [vision setup](https://github.com/koltyakov/varro/blob/main/docs/usage.md#add-vision-to-a-text-only-model) and [primary agents](https://github.com/koltyakov/varro/blob/main/docs/usage.md#configure-primary-agents).
 
@@ -129,9 +125,9 @@ The composer shows context-window fill; its popup breaks down tokens and reporte
 
 The context popup estimates when an idle session's prompt cache expires, and a warning above the chat input says when a large context will be re-sent uncached. See [prompt cache lifetimes](https://github.com/koltyakov/varro/blob/main/docs/usage.md#prompt-cache-lifetimes).
 
-Run `Varro: Export All-Time Usage to CSV` to save daily usage by provider, model, and recorded reasoning setting, with separate input, output, reasoning, and cache token columns. It includes the usage archive without double counting live copies. Dates are UTC; unavailable reasoning settings are marked `unknown`.
+Run `Varro: Export All-Time Usage to CSV` to save daily token usage by provider, model, and reasoning setting. See [CSV export](https://github.com/koltyakov/varro/blob/main/docs/usage.md#export-all-time-usage-as-csv) for columns and limits.
 
-Run `Varro: Delete Old OpenCode Sessions` from the Command Palette to choose how many months to keep across all projects and whether to preserve trimmed, non-resumable transcripts in a separate database. It uses last activity, always archives usage before deleting, and cleans session-owned temporary files without deleting original attachments or source files. Active sessions and parents with newer children stay. See [session cleanup](https://github.com/koltyakov/varro/blob/main/docs/session-cleanup.md) for recovery and archive details.
+Run `Varro: Delete Old OpenCode Sessions` to remove history older than a chosen number of months across all projects. It archives usage before deleting, can keep trimmed transcripts, and leaves active sessions and original attachments alone. See [session cleanup](https://github.com/koltyakov/varro/blob/main/docs/session-cleanup.md) for recovery and archive details.
 
 ![Context window and session token breakdown](https://github.com/koltyakov/varro/blob/main/assets/context.png?raw=true)
 

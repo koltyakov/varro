@@ -330,8 +330,10 @@ export function renderSchedulesHtml(cspSource: string): string {
     button.icon svg { width: 16px; height: 16px; }
     @keyframes schedules-spin { to { transform: rotate(360deg); } }
     button.icon.spinning svg { animation: schedules-spin .8s linear infinite; }
+    @keyframes schedules-pulse { 50% { opacity: .35; } }
+    button.icon.pulsing svg { animation: schedules-pulse 1s ease-in-out infinite; }
     @media (prefers-reduced-motion: reduce) {
-      button.icon.spinning svg { animation: none; opacity: .5; }
+      button.icon.spinning svg, button.icon.pulsing svg { animation: none; opacity: .5; }
     }
     button {
       font: inherit;
@@ -453,6 +455,10 @@ export function renderSchedulesHtml(cspSource: string): string {
       const expanded = new Set(Array.isArray(saved.expanded) ? saved.expanded : []);
       const rowErrors = new Map();
       const pending = new Set();
+      // Run now clicks by row id. An instant job would otherwise flash by unseen, so the row
+      // reads Running for at least MIN_RUN_FEEDBACK_MS after a successful request.
+      const runStartedAt = new Map();
+      const MIN_RUN_FEEDBACK_MS = 1200;
       let showDone = saved.showDone === true;
       // Starts on: the count that opens this tab is scoped to the chat's folder.
       let currentProject = saved.currentProject !== false;
@@ -519,6 +525,7 @@ export function renderSchedulesHtml(cspSource: string): string {
       const control = (row, action) => {
         pending.add(row.id);
         rowErrors.delete(row.id);
+        if (action === 'run') runStartedAt.set(row.id, Date.now());
         render();
         send(action === 'delete'
           ? { action: 'delete', id: row.id }
@@ -642,6 +649,10 @@ export function renderSchedulesHtml(cspSource: string): string {
         button.dataset.focus = action;
         button.type = 'button';
         button.disabled = busy;
+        if (action === 'run' && runStartedAt.has(row.id)) {
+          button.classList.add('pulsing');
+          button.setAttribute('aria-busy', 'true');
+        }
         button.title = label;
         button.setAttribute('aria-label', label + ': ' + row.name);
         const svg = document.createElementNS(SVG_NS, 'svg');
@@ -667,8 +678,9 @@ export function renderSchedulesHtml(cspSource: string): string {
         expand.setAttribute('aria-expanded', String(expanded.has(row.id)));
         expand.setAttribute('aria-controls', 'details-' + row.id);
         const title = el('span', 'title');
-        const statusClass = row.running ? 'running' : row.lastOutcome === 'failed' && row.status === 'paused' ? 'failed' : row.status;
-        title.append(el('span', '', row.name), el('span', 'badge ' + statusClass, row.statusLabel));
+        const running = row.running || runStartedAt.has(row.id);
+        const statusClass = running ? 'running' : row.lastOutcome === 'failed' && row.status === 'paused' ? 'failed' : row.status;
+        title.append(el('span', '', row.name), el('span', 'badge ' + statusClass, running ? 'Running' : row.statusLabel));
         const failed = row.lastOutcome === 'failed';
         if (failed && statusClass !== 'failed') title.append(el('span', 'run-error', 'Last run failed'));
         const meta = el('span', 'meta');
@@ -827,9 +839,16 @@ export function renderSchedulesHtml(cspSource: string): string {
           persist();
           render();
         } else if (message.type === 'control-result') {
-          pending.delete(message.id);
-          if (message.error) rowErrors.set(message.id, message.error); else rowErrors.delete(message.id);
-          render();
+          const id = message.id;
+          const settle = () => {
+            pending.delete(id);
+            runStartedAt.delete(id);
+            if (message.error) rowErrors.set(id, message.error); else rowErrors.delete(id);
+            render();
+          };
+          const startedAt = runStartedAt.get(id);
+          const wait = startedAt === undefined || message.error ? 0 : MIN_RUN_FEEDBACK_MS - (Date.now() - startedAt);
+          if (wait > 0) setTimeout(settle, wait); else settle();
         }
       });
       // Relative times drift while the tab stays open.
