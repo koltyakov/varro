@@ -1242,7 +1242,9 @@ body:is(.vscode-light, .vscode-high-contrast-light) .session-item[data-selection
   bottom: calc(100% + 25px);
 }
 
+/* Errors may carry diagnostics, so wide views show more of the summary line. */
 .session-action-feedback.is-error {
+  max-width: min(420px, calc(100vw - 24px));
   padding-right: 3px;
   border-color: color-mix(in srgb, var(--color-vscode-error) 45%, var(--color-vscode-widget-bg));
   background: linear-gradient(
@@ -1315,14 +1317,45 @@ body:is(.vscode-light, .vscode-high-contrast-light) .session-item[data-selection
   white-space: normal;
 }
 
-.session-action-feedback.is-error .session-action-feedback-message {
-  cursor: pointer;
+/* Error details open into a card under the summary row. Keep the same anchor, and give
+   wide views a readable line length while narrow sidebars use their full width. */
+.session-action-feedback.is-expanded {
+  width: min(520px, calc(100vw - 24px));
+  max-width: none;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  border-radius: var(--radius-card);
 }
 
-.session-action-feedback.is-error .session-action-feedback-message:focus-visible {
-  outline: 1px solid var(--color-vscode-focus-border);
-  outline-offset: 2px;
-  border-radius: 3px;
+.session-action-feedback.is-expanded .session-action-feedback-message {
+  flex: 1 1 0;
+}
+
+.session-action-feedback-details {
+  display: flex;
+  min-width: 0;
+  flex: 1 0 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 0 3px 1px 2px;
+}
+
+.session-action-feedback-detail {
+  max-height: min(30vh, 12rem);
+  align-self: stretch;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .session-action-feedback-actions {
@@ -1333,7 +1366,8 @@ body:is(.vscode-light, .vscode-high-contrast-light) .session-item[data-selection
   margin-left: 3px;
 }
 
-.session-action-feedback-actions button {
+.session-action-feedback-actions button,
+.session-action-feedback-copy {
   display: flex;
   min-height: 22px;
   align-items: center;
@@ -1347,13 +1381,41 @@ body:is(.vscode-light, .vscode-high-contrast-light) .session-item[data-selection
 }
 
 .session-action-feedback-actions button:hover,
-.session-action-feedback-actions button:focus-visible {
+.session-action-feedback-actions button:focus-visible,
+.session-action-feedback-copy:hover,
+.session-action-feedback-copy:focus-visible {
   outline: none;
   background: color-mix(in srgb, var(--color-vscode-error) 18%, var(--color-vscode-widget-bg));
 }
 
 .session-action-feedback-actions button:not(.session-action-feedback-dismiss) {
   padding: 0 6px;
+}
+
+.session-action-feedback-actions .session-action-feedback-toggle {
+  width: 20px;
+  flex: 0 0 20px;
+  padding: 0;
+  color: var(--color-vscode-muted);
+}
+
+.session-action-feedback-toggle .session-action-feedback-toggle-icon,
+.session-action-feedback-copy .session-action-feedback-copy-icon {
+  display: block;
+  flex-shrink: 0;
+}
+
+.session-action-feedback-copy {
+  gap: 5px;
+  padding: 0 6px 0 4px;
+  color: var(--color-vscode-muted);
+}
+
+.session-action-feedback-actions .session-action-feedback-toggle:hover,
+.session-action-feedback-actions .session-action-feedback-toggle:focus-visible,
+.session-action-feedback-copy:hover,
+.session-action-feedback-copy:focus-visible {
+  color: var(--color-vscode-fg);
 }
 
 .session-action-feedback-actions .session-action-feedback-dismiss {
