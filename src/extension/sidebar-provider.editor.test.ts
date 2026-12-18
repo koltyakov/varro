@@ -327,6 +327,63 @@ describe('SidebarProvider editor panels', () => {
     }
   });
 
+  it('refreshes worktrees on window focus and reloads lists when OpenCode reports a change', async () => {
+    const request = vi.fn(async (method: string, path: string) => {
+      if (path === '/project/current') return { id: 'git', vcs: 'git', worktree: '/repo' };
+      if (method === 'POST' && path.startsWith('/experimental/worktree/refresh')) return true;
+      if (path.startsWith('/experimental/worktree?'))
+        return [{ strategy: 'git', directory: '/linked' }];
+      if (path.startsWith('/experimental/session?'))
+        return { data: [{ id: 's1', directory: '/linked', projectID: 'git' }] };
+      return [];
+    });
+    const server = createServer({ apiVersion: 2, isAttachOnly: true, request });
+    const { provider } = await createSidebarProviderInstance({ server });
+    const { posted } = attachTestView(provider);
+    const vscode = getVscodeMock();
+    const refreshes = () =>
+      request.mock.calls.filter(
+        ([method, path]) => method === 'POST' && path.startsWith('/experimental/worktree/refresh')
+      );
+    const worktreeUpdated = (projectID: string) =>
+      provider.post({
+        type: 'server/event',
+        payload: { type: 'worktree.updated', properties: { projectID } },
+      });
+    try {
+      await provider.handleMessage({
+        type: 'api/request',
+        payload: {
+          id: 9153,
+          method: 'GET',
+          path: '/varro/session-history-scope?directory=%2Frepo&options=true',
+        },
+      });
+      expect(refreshes()).toHaveLength(0);
+
+      const onWindowState = vscode.window.onDidChangeWindowState.mock.calls.at(-1)?.[0];
+      if (!onWindowState) throw new Error('Missing window state listener');
+      vscode.window.state.focused = false;
+      onWindowState();
+      vscode.window.state.focused = true;
+      onWindowState();
+      await waitFor(() => expect(refreshes()).toHaveLength(1));
+
+      posted.length = 0;
+      worktreeUpdated('other');
+      expect(posted).not.toContainEqual({ type: 'session/catalog-invalidated' });
+      worktreeUpdated('git');
+      expect(posted).toEqual([{ type: 'session/catalog-invalidated' }]);
+      // The dropped inventory is read again before another change can reload the list.
+      posted.length = 0;
+      worktreeUpdated('git');
+      expect(posted).toEqual([]);
+    } finally {
+      vscode.window.state.focused = true;
+      await provider.dispose();
+    }
+  });
+
   it('persists hiding a moved link and invalidates lists without changing the conversation', async () => {
     const workspaceState = createWorkspaceState();
     const moved = {

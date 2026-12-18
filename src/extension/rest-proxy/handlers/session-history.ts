@@ -40,6 +40,7 @@ export function matchSessionHistory(
     | 'getAuthorizedSession'
     | 'getOpenWorkspaceRoots'
     | 'readProjectGitWorktrees'
+    | 'refreshProjectGitWorktrees'
     | 'invalidateProjectGitWorktrees'
     | 'loadSessionCatalogProject'
     | 'readWorktreeProjectDirectory'
@@ -189,17 +190,23 @@ export function matchSessionHistory(
     method === 'DELETE' && requestPathname.match(/^\/varro\/session\/([^/]+)\/worktree$/);
   if (deleteWorktreeMatch)
     return async () => {
+      // V1 servers force-remove worktrees and delete their branches, which can discard work.
+      if (callbacks.server.apiVersion !== 2)
+        throw new Error('Removing worktrees requires OpenCode V2');
       const sessionID = decodeURIComponent(deleteWorktreeMatch[1]!);
       const { sessionDirectory, projectID, root } = await readSessionLocation(sessionID);
-      catalog.invalidateProjectGitWorktrees(projectID);
+      if (!root) throw new Error('The worktree could not be verified. Refresh before removing it.');
+      if (
+        catalog.getOpenWorkspaceRoots().some((open) => isSameWorkspacePath(open, sessionDirectory))
+      )
+        throw new Error('This worktree is open in VS Code. Close it before removing it.');
+      await catalog.refreshProjectGitWorktrees(projectID, root, requestSignal);
       if (!(await detectGitWorktree(projectID, sessionDirectory, root))) {
         throw new Error('The worktree could not be verified. Refresh before removing it.');
       }
       await scope.request(
         'DELETE',
-        callbacks.server.apiVersion === 2
-          ? `/experimental/worktree?projectID=${encodeURIComponent(projectID)}`
-          : '/experimental/worktree',
+        `/experimental/worktree?projectID=${encodeURIComponent(projectID)}`,
         { directory: sessionDirectory },
         { directory: root, signal: requestSignal }
       );

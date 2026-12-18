@@ -991,6 +991,7 @@ export type ServerEventPropertiesByName = {
   'workspace.status': WorkspaceStatusEntry;
   'worktree.ready': UnknownRecord;
   'worktree.failed': UnknownRecord;
+  'worktree.updated': { projectID?: string };
   'session.next.agent.switched': {
     timestamp?: number;
     sessionID: string;

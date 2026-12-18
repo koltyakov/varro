@@ -461,29 +461,50 @@ describe('transferred session authorization', () => {
     }
   );
 
-  it.each([1, 2] as const)(
-    'deletes a verified Git worktree through OpenCode on v%s',
-    async (apiVersion) => {
-      const { proxy, callbacks, serverRequest, moved } = createWorktreeProxy(apiVersion);
-      await proxy.handleRequest(
-        makePayload(
-          9045,
-          'DELETE',
-          '/varro/session/moved/worktree?directory=%2Fworktrees%2Ffeature'
-        )
-      );
-      expectApiResponse(callbacks, { id: 9045, data: true });
-      expect(serverRequest).toHaveBeenCalledWith(
-        'DELETE',
-        apiVersion === 2 ? '/experimental/worktree?projectID=project-1' : '/experimental/worktree',
-        { directory: moved.directory },
-        { directory: '/repo', signal: expect.any(AbortSignal) }
-      );
-    }
-  );
+  it('deletes a verified Git worktree through OpenCode without forcing', async () => {
+    const { proxy, callbacks, serverRequest, moved } = createWorktreeProxy();
+    await proxy.handleRequest(
+      makePayload(9045, 'DELETE', '/varro/session/moved/worktree?directory=%2Fworktrees%2Ffeature')
+    );
+    expectApiResponse(callbacks, { id: 9045, data: true });
+    expect(serverRequest).toHaveBeenCalledWith(
+      'DELETE',
+      '/experimental/worktree?projectID=project-1',
+      { directory: moved.directory },
+      { directory: '/repo', signal: expect.any(AbortSignal) }
+    );
+  });
 
-  it('refreshes saved worktrees before reporting them in session metadata', async () => {
+  it('refuses to delete worktrees on v1, which force-removes them and deletes their branch', async () => {
+    const { proxy, callbacks, serverRequest } = createWorktreeProxy(1);
+    await proxy.handleRequest(
+      makePayload(9048, 'DELETE', '/varro/session/moved/worktree?directory=%2Fworktrees%2Ffeature')
+    );
+    expectApiResponse(callbacks, { id: 9048, error: 'Removing worktrees requires OpenCode V2' });
+    expect(
+      serverRequest.mock.calls.filter(([, path]) => path.startsWith('/experimental/worktree'))
+    ).toHaveLength(0);
+  });
+
+  it('refuses to delete a worktree that is open in VS Code', async () => {
     const { proxy, callbacks, serverRequest, state, moved } = createWorktreeProxy();
+    callbacks.contextProvider.context.workspaceFolders = [
+      { name: 'repo', path: '/repo' },
+      { name: 'feature', path: moved.directory },
+    ];
+    state.roots = ['/repo', moved.directory];
+    await proxy.handleRequest(
+      makePayload(9049, 'DELETE', '/varro/session/moved/worktree?directory=%2Fworktrees%2Ffeature')
+    );
+    expectApiResponse(callbacks, {
+      id: 9049,
+      error: 'This worktree is open in VS Code. Close it before removing it.',
+    });
+    expect(serverRequest.mock.calls.filter(([method]) => method !== 'GET')).toHaveLength(0);
+  });
+
+  it('refreshes saved worktrees before verifying a removal', async () => {
+    const { proxy, callbacks, serverRequest, state } = createWorktreeProxy();
     const original = serverRequest.getMockImplementation()!;
     let refreshed = false;
     serverRequest.mockImplementation((method, path, body, options) => {
@@ -500,12 +521,13 @@ describe('transferred session authorization', () => {
       return original(method, path, body, options);
     });
     await proxy.handleRequest(
-      makePayload(9047, 'GET', '/varro/session/moved/location?directory=%2Fworktrees%2Ffeature')
+      makePayload(9047, 'DELETE', '/varro/session/moved/worktree?directory=%2Fworktrees%2Ffeature')
     );
     expectApiResponse(callbacks, {
       id: 9047,
-      data: { directory: moved.directory, isGitWorktree: false },
+      error: 'The worktree could not be verified. Refresh before removing it.',
     });
+    expect(serverRequest.mock.calls.filter(([method]) => method === 'DELETE')).toHaveLength(0);
   });
 
   it('refuses to delete a directory that is not a verified Git worktree', async () => {
@@ -557,16 +579,77 @@ describe('transferred session authorization', () => {
       });
     }
     expect(
-      serverRequest.mock.calls.filter(
-        ([method, path]) => method === 'POST' && path.startsWith('/experimental/worktree/refresh')
-      )
-    ).toHaveLength(1);
-    expect(
-      serverRequest.mock.calls.filter(
-        ([method, path]) => method === 'GET' && path.startsWith('/experimental/worktree?')
-      )
+      serverRequest.mock.calls.filter(([, path]) => path.startsWith('/experimental/worktree'))
     ).toHaveLength(1);
     expect(proxy.isSessionCatalogEventAuthorized(moved.id, moved.directory)).toBe(false);
+  });
+
+  it('relabels a worktree removed outside OpenCode after its inventory changes', async () => {
+    const { proxy, callbacks, serverRequest, state, moved } = createWorktreeProxy();
+    const original = serverRequest.getMockImplementation()!;
+    serverRequest.mockImplementation((method, path, body, options) =>
+      new URL(path, 'http://localhost').pathname === '/session'
+        ? Promise.resolve([])
+        : original(method, path, body, options)
+    );
+    const readLabel = async (id: number, isGitWorktree: boolean) => {
+      await proxy.handleRequest(makePayload(id, 'GET', '/session?limit=300'));
+      expectApiResponse(callbacks, {
+        id,
+        data: expect.objectContaining({
+          items: [expect.objectContaining({ id: moved.id, isGitWorktree })],
+        }),
+      });
+    };
+    await readLabel(9050, true);
+    // OpenCode pruned the deleted worktree; the cached inventory still lists it.
+    state.worktrees = [];
+    await readLabel(9051, true);
+    expect(proxy.invalidateProjectGitWorktrees('project-other')).toBe(false);
+    expect(proxy.invalidateProjectGitWorktrees('project-1')).toBe(true);
+    await readLabel(9052, false);
+    expect(serverRequest.mock.calls.filter(([method]) => method !== 'GET')).toHaveLength(0);
+  });
+
+  it('refreshes open project worktrees outside list reads at most once per interval', async () => {
+    const { proxy, serverRequest } = createWorktreeProxy();
+    const refreshes = () =>
+      serverRequest.mock.calls.filter(
+        ([method, path]) => method === 'POST' && path.startsWith('/experimental/worktree/refresh')
+      );
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      await proxy.refreshOpenProjectWorktrees();
+      await proxy.refreshOpenProjectWorktrees();
+      expect(refreshes()).toEqual([
+        [
+          'POST',
+          '/experimental/worktree/refresh?projectID=project-1',
+          { projectID: 'project-1' },
+          { directory: '/repo', signal: expect.any(AbortSignal) },
+        ],
+      ]);
+      now.mockReturnValue(1_030_000);
+      await proxy.refreshOpenProjectWorktrees();
+      expect(refreshes()).toHaveLength(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('skips worktree refreshes on v1 and tolerates servers that cannot refresh', async () => {
+    const legacy = createWorktreeProxy(1);
+    await legacy.proxy.refreshOpenProjectWorktrees();
+    expect(legacy.serverRequest).not.toHaveBeenCalled();
+
+    const { proxy, serverRequest } = createWorktreeProxy();
+    const original = serverRequest.getMockImplementation()!;
+    serverRequest.mockImplementation((method, path, body, options) =>
+      path.startsWith('/experimental/worktree/refresh')
+        ? Promise.reject(new Error('Worktrees require a local environment'))
+        : original(method, path, body, options)
+    );
+    await expect(proxy.refreshOpenProjectWorktrees()).resolves.toBeUndefined();
   });
 
   it.each(['invalidation', 'closed root', 'unavailable session'])(
