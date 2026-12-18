@@ -3814,6 +3814,189 @@ describe('SessionListView actions', () => {
     expect(document.querySelector('[aria-label="Worktree actions"]')).toBeNull();
   });
 
+  it('deletes a worktree and archives its sessions from its group header menu', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+    });
+    vi.mocked(applySessionListAction).mockReset().mockResolvedValue(true);
+    const deleteWorktree = vi
+      .spyOn(locationActions, 'deleteSessionWorktree')
+      .mockResolvedValue(true);
+    openRepoWorkspace();
+    const now = Date.now();
+    applyState(storePath('pinnedSessionIds', ['pinned-worktree']));
+    seedSessions([
+      session('main-session', now, { directory: '/repo' }),
+      session('pinned-worktree', now - 1, {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      }),
+      session('worktree-session', now - 2, {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      }),
+      session('worktree-other', now - 3, {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      }),
+      session('archived-worktree', now - 4, {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+        time: { created: now - 5, updated: now - 4, archived: now - 4 },
+      }),
+    ]);
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(2)
+    );
+    const header = Array.from(
+      container.querySelectorAll<HTMLElement>('.session-worktree-group-header')
+    ).find((element) => element.textContent?.includes('feature'))!;
+    header.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })
+    );
+    flushSolid();
+    const worktreeMenu = document.querySelector<HTMLElement>('[aria-label="Worktree actions"]');
+    expect(worktreeMenu?.textContent).toContain('Archive sessions');
+    expect(worktreeMenu?.textContent).toContain('Remove worktree…');
+    clickMenuItem('Remove worktree…');
+    expect(document.querySelector('[aria-label="Worktree actions"]')?.textContent).toContain(
+      'Remove worktree'
+    );
+    clickMenuItem('Remove worktree');
+
+    await vi.waitFor(() =>
+      expect(deleteWorktree).toHaveBeenCalledWith(expect.any(String), '/worktrees/feature')
+    );
+    const [action, ids] = vi.mocked(applySessionListAction).mock.calls[0]!;
+    expect(action).toBe('archive');
+    expect(ids).toHaveLength(3);
+    expect(ids).toEqual(
+      expect.arrayContaining(['pinned-worktree', 'worktree-session', 'worktree-other'])
+    );
+    await vi.waitFor(() =>
+      expect(container.querySelector('.session-selection-notice')?.textContent).toContain(
+        'Worktree removed, 3 sessions archived'
+      )
+    );
+    expect(document.querySelector('[aria-label="Worktree actions"]')).toBeNull();
+  });
+
+  it('archives sessions from a non-worktree group header menu', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+    });
+    vi.mocked(applySessionListAction).mockReset().mockResolvedValue(true);
+    openRepoWorkspace();
+    const now = Date.now();
+    seedSessions([
+      session('main-session', now, { directory: '/repo' }),
+      session('deleted-worktree-session', now - 1, {
+        directory: '/worktrees/deleted',
+      }),
+      session('deleted-worktree-other', now - 2, {
+        directory: '/worktrees/deleted',
+      }),
+    ]);
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(2)
+    );
+    const header = Array.from(
+      container.querySelectorAll<HTMLElement>('.session-worktree-group-header')
+    ).find((element) => element.textContent?.includes('deleted'))!;
+    header.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })
+    );
+    flushSolid();
+    const menu = document.querySelector<HTMLElement>('[aria-label="Worktree actions"]');
+    expect(menu?.textContent).not.toContain('Remove worktree');
+    expect(menu?.textContent).toContain('Move sessions to Recycle Bin');
+    clickMenuItem('Archive sessions');
+
+    await vi.waitFor(() => expect(vi.mocked(applySessionListAction)).toHaveBeenCalled());
+    const [action, ids] = vi.mocked(applySessionListAction).mock.calls[0]!;
+    expect(action).toBe('archive');
+    expect(ids).toEqual(
+      expect.arrayContaining(['deleted-worktree-session', 'deleted-worktree-other'])
+    );
+    expect(ids).toHaveLength(2);
+  });
+
+  it('moves sessions from a non-worktree group to the Recycle Bin', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+    });
+    vi.mocked(applySessionListAction).mockReset().mockResolvedValue(true);
+    openRepoWorkspace();
+    const now = Date.now();
+    seedSessions([
+      session('main-session', now, { directory: '/repo' }),
+      session('deleted-worktree-session', now - 1, {
+        directory: '/worktrees/deleted',
+      }),
+    ]);
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(2)
+    );
+    const header = Array.from(
+      container.querySelectorAll<HTMLElement>('.session-worktree-group-header')
+    ).find((element) => element.textContent?.includes('deleted'))!;
+    header.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })
+    );
+    flushSolid();
+    clickMenuItem('Move sessions to Recycle Bin');
+
+    await vi.waitFor(() => expect(vi.mocked(applySessionListAction)).toHaveBeenCalled());
+    expect(vi.mocked(applySessionListAction).mock.calls[0]?.[0]).toBe('delete');
+    expect(vi.mocked(applySessionListAction).mock.calls[0]?.[1]).toEqual([
+      'deleted-worktree-session',
+    ]);
+  });
+
+  it('restores archived sessions when removing a worktree fails', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+    });
+    vi.mocked(applySessionListAction).mockReset().mockResolvedValue(true);
+    const deleteWorktree = vi
+      .spyOn(locationActions, 'deleteSessionWorktree')
+      .mockResolvedValue(false);
+    openRepoWorkspace();
+    const now = Date.now();
+    seedSessions([
+      session('main-session', now, { directory: '/repo' }),
+      session('worktree-session', now - 1, {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      }),
+    ]);
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(2)
+    );
+    const header = Array.from(
+      container.querySelectorAll<HTMLElement>('.session-worktree-group-header')
+    ).find((element) => element.textContent?.includes('feature'))!;
+    header.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })
+    );
+    flushSolid();
+    clickMenuItem('Remove worktree…');
+    clickMenuItem('Remove worktree');
+
+    await vi.waitFor(() => expect(deleteWorktree).toHaveBeenCalled());
+    await vi.waitFor(() => expect(vi.mocked(applySessionListAction)).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(applySessionListAction).mock.calls[1]?.[0]).toBe('unarchive');
+    expect(vi.mocked(applySessionListAction).mock.calls[1]?.[1]).toEqual(['worktree-session']);
+  });
+
   it('clears an existing v1 share link and copies the session ID from its row menu', async () => {
     const activityUpdatedAt = Date.now() - 60_000;
     const shareUpdatedAt = Date.now();

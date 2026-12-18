@@ -13,6 +13,18 @@ export async function copySessionFolderPath(directory: string): Promise<void> {
   showSessionActionFeedback('Folder path copied');
 }
 
+export async function deleteSessionWorktree(
+  sessionId: string,
+  directory: string
+): Promise<boolean> {
+  try {
+    return await client.varro.session.deleteWorktree(sessionId, { directory });
+  } catch (error) {
+    setError(error instanceof Error ? error.message : 'Failed to remove worktree');
+    return false;
+  }
+}
+
 export function mergeSessionWorktree(sessionId: string, directory: string): Promise<boolean> {
   return requestWorktreeAction(sessionId, directory, 'merge');
 }

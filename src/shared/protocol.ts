@@ -728,6 +728,7 @@ export interface ModelPricing {
 
 export type VarroSessionEndpointAction =
   | 'location'
+  | 'worktree'
   | 'reference'
   | 'activate'
   | 'delete'

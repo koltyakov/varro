@@ -800,6 +800,7 @@ export class OpenCodeServer extends EventEmitter {
       body.prompt.includes('required string "subject"')
     )
       return { data: { text: JSON.stringify({ subject: edition.commitSubject }) } };
+    if (method === 'POST' && route === '/experimental/worktree/refresh') return true;
     if (method === 'POST' && route === '/api/experimental/generate/text')
       return {
         data: {

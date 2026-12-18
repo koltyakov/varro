@@ -260,6 +260,44 @@ describe('saved project worktree inventory', () => {
     );
     expect(wire).not.toHaveBeenCalled();
   });
+
+  it('removes a saved worktree without forcing through the native worktree API', async () => {
+    const wire = vi.fn(async () => undefined);
+    const adapter = new OpenCodeV2Adapter(wire);
+    await expect(
+      adapter.request(
+        'DELETE',
+        '/experimental/worktree?projectID=project%2F1',
+        { directory: '/worktrees/feature' },
+        { directory: '/repo' }
+      )
+    ).resolves.toBe(true);
+    expect(wire).toHaveBeenCalledExactlyOnceWith(
+      'DELETE',
+      '/api/worktree',
+      { projectID: 'project/1', directory: '/worktrees/feature', force: false },
+      expect.objectContaining({ unscoped: true })
+    );
+  });
+
+  it('refreshes saved worktrees through the native worktree API', async () => {
+    const wire = vi.fn(async () => undefined);
+    const adapter = new OpenCodeV2Adapter(wire);
+    await expect(
+      adapter.request(
+        'POST',
+        '/experimental/worktree/refresh?projectID=project%2F1',
+        { projectID: 'project/1' },
+        { directory: '/repo' }
+      )
+    ).resolves.toBe(true);
+    expect(wire).toHaveBeenCalledExactlyOnceWith(
+      'POST',
+      '/api/worktree/refresh',
+      { projectID: 'project/1' },
+      expect.objectContaining({ unscoped: true })
+    );
+  });
 });
 
 describe('native session forms', () => {

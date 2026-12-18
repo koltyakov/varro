@@ -129,7 +129,7 @@ import {
 import { Tooltip } from '../Tooltip';
 import { clampPopupToViewport } from '../../lib/popup-position';
 import { sessionDiffSummaries } from './session-diff-summaries';
-import { copySessionFolderPath } from './session-location-actions';
+import { copySessionFolderPath, deleteSessionWorktree } from './session-location-actions';
 import { sessionStore } from '../../lib/stores/session-store';
 import { sessionGoalStore } from '../../lib/stores/session-goal-store';
 import { isSessionTransferHidden } from '../../lib/session-transfer';
@@ -1419,6 +1419,7 @@ export function SessionListView(props: {
     x: number;
     y: number;
     group: WorktreeSessionGroup;
+    confirming?: boolean;
   } | null>(null);
   let worktreeMenuRef: HTMLDivElement | undefined;
   const [searchQuery, setSearchQuery] = createSignal('');
@@ -2116,6 +2117,21 @@ export function SessionListView(props: {
         (shouldShowSearch() ? searchInputRef : containerRef)?.focus({ preventScroll: true });
     });
   };
+  const canApplySessionListAction = (
+    action: SessionListAction,
+    id: string,
+    fromSelection = false
+  ) => {
+    if (disposed) return false;
+    if (fromSelection) return !!selectedIds()?.has(id) && selectionCandidates().has(id);
+    if (action === 'restore') return recycleBinEntries().some((entry) => entry.rootID === id);
+    const session = state.sessions.find((item) => item.id === id);
+    return (
+      !!session &&
+      canSelect(session) &&
+      isNumber(session.time.archived) === (action === 'unarchive')
+    );
+  };
   const runAction = async (action: SessionListAction, ids: string[], undoing = false) => {
     if (actionPending() || !ids.length) return;
     const fromSelection = selecting();
@@ -2124,17 +2140,9 @@ export function SessionListView(props: {
     if (fromSelection) focusList();
     setActionPending(true);
     try {
-      const completed = await applySessionListAction(action, ids, (id) => {
-        if (disposed) return false;
-        if (fromSelection) return !!selectedIds()?.has(id) && selectionCandidates().has(id);
-        if (action === 'restore') return recycleBinEntries().some((entry) => entry.rootID === id);
-        const session = state.sessions.find((item) => item.id === id);
-        return (
-          !!session &&
-          canSelect(session) &&
-          isNumber(session.time.archived) === (action === 'unarchive')
-        );
-      });
+      const completed = await applySessionListAction(action, ids, (id) =>
+        canApplySessionListAction(action, id, fromSelection)
+      );
       if (disposed || !completed) return;
       if (fromSelection) exitSelection();
       // Removing the last archive row resets the section. Undo should reveal
@@ -2163,6 +2171,54 @@ export function SessionListView(props: {
   const runSelected = (action: SessionListAction) => {
     const ids = selectedIds();
     if (ids?.size) void runAction(action, [...ids.keys()]);
+  };
+  const actionableGroupSessionIds = (group: WorktreeSessionGroup) =>
+    state.sessions
+      .filter(
+        (session) =>
+          (normalizeWorkspaceIdentity(session.directory) ?? session.directory) === group.key &&
+          !session.parentID &&
+          !isNumber(session.time.archived) &&
+          canSelect(session)
+      )
+      .map((session) => session.id);
+  const isWorktreeRunning = (group: WorktreeSessionGroup) =>
+    state.sessions.some(
+      (session) =>
+        (normalizeWorkspaceIdentity(session.directory) ?? session.directory) === group.key &&
+        sessionIndicators().runningIds.has(session.id)
+    );
+  const deleteWorktreeGroup = async (group: WorktreeSessionGroup) => {
+    if (actionPending() || isWorktreeRunning(group)) return;
+    const ids = actionableGroupSessionIds(group);
+    setNotice(null);
+    setActionPending(true);
+    try {
+      if (ids.length) {
+        const archived = await applySessionListAction('archive', ids, (id) =>
+          canApplySessionListAction('archive', id)
+        );
+        if (disposed || !archived) return;
+      }
+      const deleted = await deleteSessionWorktree(group.sessions[0]!.id, group.directory);
+      if (disposed) return;
+      if (!deleted) {
+        if (ids.length)
+          await applySessionListAction('unarchive', ids, (id) =>
+            canApplySessionListAction('unarchive', id)
+          ).catch(() => false);
+        return;
+      }
+      setNotice({
+        message: ids.length
+          ? `Worktree removed, ${ids.length} session${ids.length === 1 ? '' : 's'} archived`
+          : 'Worktree removed',
+      });
+    } catch (error) {
+      if (!disposed) setError(error instanceof Error ? error.message : 'Failed to remove worktree');
+    } finally {
+      if (!disposed) setActionPending(false);
+    }
   };
   const rowSelection = (id: string): SessionRowSelection | undefined => {
     const selected = selectedIds();
@@ -3077,36 +3133,117 @@ export function SessionListView(props: {
                 setWorktreeMenu(null);
               }}
             >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  const current = menu();
-                  setWorktreeMenu(null);
-                  postMessage({
-                    type: 'vscode/open-folder',
-                    payload: {
-                      sessionId: current.group.sessions[0]!.id,
-                      directory: current.group.directory,
-                    },
-                  });
-                }}
+              <Show
+                when={menu().confirming}
+                fallback={
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const current = menu();
+                        setWorktreeMenu(null);
+                        postMessage({
+                          type: 'vscode/open-folder',
+                          payload: {
+                            sessionId: current.group.sessions[0]!.id,
+                            directory: current.group.directory,
+                          },
+                        });
+                      }}
+                    >
+                      {menu().group.isWorktree
+                        ? 'Open worktree in new window'
+                        : 'Open folder in new window'}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const directory = menu().group.directory;
+                        setWorktreeMenu(null);
+                        void copySessionFolderPath(directory);
+                      }}
+                    >
+                      {menu().group.isWorktree ? 'Copy worktree path' : 'Copy folder path'}
+                    </button>
+                    <Show
+                      when={
+                        actionableGroupSessionIds(menu().group).length > 0 ||
+                        menu().group.isWorktree
+                      }
+                    >
+                      <div class="session-item-actions-separator" role="separator" />
+                      <Show when={actionableGroupSessionIds(menu().group).length > 0}>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={actionPending()}
+                          onClick={() => {
+                            const current = menu();
+                            setWorktreeMenu(null);
+                            void runAction('archive', actionableGroupSessionIds(current.group));
+                          }}
+                        >
+                          Archive sessions
+                        </button>
+                      </Show>
+                      <Show when={menu().group.isWorktree}>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          class="is-destructive"
+                          disabled={actionPending() || isWorktreeRunning(menu().group)}
+                          title={
+                            isWorktreeRunning(menu().group)
+                              ? 'Stop running sessions to remove this worktree'
+                              : undefined
+                          }
+                          onClick={() => setWorktreeMenu({ ...menu(), confirming: true })}
+                        >
+                          Remove worktree…
+                        </button>
+                      </Show>
+                      <Show when={!menu().group.isWorktree}>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          class="is-destructive"
+                          disabled={actionPending()}
+                          onClick={() => {
+                            const current = menu();
+                            setWorktreeMenu(null);
+                            void runAction('delete', actionableGroupSessionIds(current.group));
+                          }}
+                        >
+                          Move sessions to Recycle Bin
+                        </button>
+                      </Show>
+                    </Show>
+                  </>
+                }
               >
-                {menu().group.isWorktree
-                  ? 'Open worktree in new window'
-                  : 'Open folder in new window'}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  const directory = menu().group.directory;
-                  setWorktreeMenu(null);
-                  void copySessionFolderPath(directory);
-                }}
-              >
-                {menu().group.isWorktree ? 'Copy worktree path' : 'Copy folder path'}
-              </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="is-destructive"
+                  disabled={actionPending()}
+                  onClick={() => {
+                    const current = menu();
+                    setWorktreeMenu(null);
+                    void deleteWorktreeGroup(current.group);
+                  }}
+                >
+                  Remove worktree
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => setWorktreeMenu({ ...menu(), confirming: false })}
+                >
+                  Cancel
+                </button>
+              </Show>
             </div>
           </Portal>
         )}

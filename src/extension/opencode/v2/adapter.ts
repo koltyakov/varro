@@ -2115,6 +2115,23 @@ export class OpenCodeV2Adapter {
       if (!projectID) throw new Error('Worktree inventory requires a project ID');
       return raw('GET', `/api/worktree?projectID=${encodeURIComponent(projectID)}`);
     }
+    if (route === '/experimental/worktree' && method === 'DELETE') {
+      const projectID = url.searchParams.get('projectID');
+      if (!projectID) throw new Error('Worktree removal requires a project ID');
+      if (!isString(input.directory)) throw new Error('Worktree removal requires a directory');
+      await raw('DELETE', '/api/worktree', {
+        projectID,
+        directory: input.directory,
+        force: false,
+      });
+      return true;
+    }
+    if (route === '/experimental/worktree/refresh' && method === 'POST') {
+      const projectID = url.searchParams.get('projectID');
+      if (!projectID) throw new Error('Worktree refresh requires a project ID');
+      await raw('POST', '/api/worktree/refresh', { projectID });
+      return true;
+    }
     if (route === '/project' && method === 'GET') return raw('GET', '/api/project');
     if (['/skill', '/vcs', '/vcs/status'].includes(route) && method === 'GET')
       return data('GET', query(`/api${route}`, true));

@@ -7,6 +7,7 @@ import { writeClipboard } from '../../lib/write-clipboard';
 import { showSessionActionFeedback } from './SessionActionFeedback';
 import {
   copySessionFolderPath,
+  deleteSessionWorktree,
   mergeSessionWorktree,
   moveSessionWorktreeResults,
 } from './session-location-actions';
@@ -122,6 +123,17 @@ describe('worktree location actions', () => {
     expect(prompt).toContain('source-only snapshot commit');
     expect(prompt).toContain('move this same conversation');
     expect(prompt).not.toContain('fast-forward-only merge');
+  });
+
+  it('deletes a worktree and reports server failures', async () => {
+    const deleteWorktree = vi
+      .spyOn(client.varro.session, 'deleteWorktree')
+      .mockResolvedValueOnce(true);
+    expect(await deleteSessionWorktree('session-1', '/worktrees/feature')).toBe(true);
+    expect(deleteWorktree).toHaveBeenCalledWith('session-1', { directory: '/worktrees/feature' });
+    deleteWorktree.mockRejectedValueOnce(new Error('Worktree has modified or untracked files'));
+    expect(await deleteSessionWorktree('session-1', '/worktrees/feature')).toBe(false);
+    expect(error()).toContain('modified or untracked files');
   });
 
   it('copies full paths for moved folders as well as worktrees', async () => {

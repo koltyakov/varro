@@ -40,6 +40,7 @@ export function matchSessionHistory(
     | 'getAuthorizedSession'
     | 'getOpenWorkspaceRoots'
     | 'readProjectGitWorktrees'
+    | 'invalidateProjectGitWorktrees'
     | 'loadSessionCatalogProject'
     | 'readWorktreeProjectDirectory'
     | 'getCurrentWorkspaceResolutionRoot'
@@ -101,62 +102,69 @@ export function matchSessionHistory(
       callbacks.postApiResponse(requestGeneration, { id: payload.id, data });
     };
 
+  const readSessionLocation = async (sessionID: string) => {
+    if (catalog.isHiddenSession(sessionID)) throw new Error('404 Session not found');
+    const root =
+      catalog.getAuthorizedSession(sessionID)?.catalogRoot ?? catalog.getOpenWorkspaceRoots()[0];
+    const session = asRecord(
+      await scope.request('GET', `/session/${encodeURIComponent(sessionID)}`, undefined, {
+        directory: root,
+        signal: requestSignal,
+      })
+    );
+    if (
+      session?.id !== sessionID ||
+      typeof session.directory !== 'string' ||
+      typeof session.projectID !== 'string'
+    ) {
+      throw new Error('Malformed session location');
+    }
+    if (
+      explicitWorkspaceDirectory &&
+      !isSameWorkspacePath(session.directory, explicitWorkspaceDirectory)
+    ) {
+      throw new Error('Conversation location changed. Refresh before opening its folder.');
+    }
+    return { sessionDirectory: session.directory, projectID: session.projectID, root };
+  };
+  const detectGitWorktree = async (
+    projectID: string,
+    sessionDirectory: string,
+    root: string | undefined
+  ) => {
+    if (callbacks.server.apiVersion === 2 && root) {
+      return (await catalog.readProjectGitWorktrees(projectID, root, requestSignal)).has(
+        normalizeWorkspaceIdentity(sessionDirectory)!
+      );
+    }
+    const worktrees = await scope.request(
+      'GET',
+      `/experimental/worktree?projectID=${encodeURIComponent(projectID)}`,
+      undefined,
+      { directory: root, signal: requestSignal }
+    );
+    const match = Array.isArray(worktrees)
+      ? worktrees.find((value) => {
+          const directory = typeof value === 'string' ? value : asRecord(value)?.directory;
+          return typeof directory === 'string' && isSameWorkspacePath(directory, sessionDirectory);
+        })
+      : undefined;
+    if (typeof match === 'string' && root) {
+      const project = await catalog.loadSessionCatalogProject(root, requestSignal);
+      return project.vcs === 'git' && !isSameWorkspacePath(project.worktree, match);
+    }
+    return asRecord(match)?.strategy === 'git';
+  };
+
   const locationMatch =
     method === 'GET' && requestPathname.match(/^\/varro\/session\/([^/]+)\/location$/);
   if (locationMatch)
     return async () => {
       const sessionID = decodeURIComponent(locationMatch[1]!);
-      if (catalog.isHiddenSession(sessionID)) throw new Error('404 Session not found');
-      const root =
-        catalog.getAuthorizedSession(sessionID)?.catalogRoot ?? catalog.getOpenWorkspaceRoots()[0];
-      const session = asRecord(
-        await scope.request('GET', `/session/${encodeURIComponent(sessionID)}`, undefined, {
-          directory: root,
-          signal: requestSignal,
-        })
-      );
-      if (
-        session?.id !== sessionID ||
-        typeof session.directory !== 'string' ||
-        typeof session.projectID !== 'string'
-      ) {
-        throw new Error('Malformed session location');
-      }
-      const sessionDirectory = session.directory;
-      if (
-        explicitWorkspaceDirectory &&
-        !isSameWorkspacePath(session.directory, explicitWorkspaceDirectory)
-      ) {
-        throw new Error('Conversation location changed. Refresh before opening its folder.');
-      }
+      const { sessionDirectory, projectID, root } = await readSessionLocation(sessionID);
       let isGitWorktree = false;
       try {
-        if (callbacks.server.apiVersion === 2 && root) {
-          isGitWorktree = (
-            await catalog.readProjectGitWorktrees(session.projectID, root, requestSignal)
-          ).has(normalizeWorkspaceIdentity(sessionDirectory)!);
-        } else {
-          const worktrees = await scope.request(
-            'GET',
-            `/experimental/worktree?projectID=${encodeURIComponent(session.projectID)}`,
-            undefined,
-            { directory: root, signal: requestSignal }
-          );
-          const match = Array.isArray(worktrees)
-            ? worktrees.find((value) => {
-                const directory = typeof value === 'string' ? value : asRecord(value)?.directory;
-                return (
-                  typeof directory === 'string' && isSameWorkspacePath(directory, sessionDirectory)
-                );
-              })
-            : undefined;
-          if (typeof match === 'string' && root) {
-            const project = await catalog.loadSessionCatalogProject(root, requestSignal);
-            isGitWorktree = project.vcs === 'git' && !isSameWorkspacePath(project.worktree, match);
-          } else {
-            isGitWorktree = asRecord(match)?.strategy === 'git';
-          }
-        }
+        isGitWorktree = await detectGitWorktree(projectID, sessionDirectory, root);
       } catch (error) {
         requestSignal?.throwIfAborted();
         logger.warn(
@@ -166,7 +174,7 @@ export function matchSessionHistory(
       const location: SessionLocation = { directory: sessionDirectory, isGitWorktree };
       if (isGitWorktree && root) {
         const projectLocation = await catalog.readWorktreeProjectDirectory(
-          session.projectID,
+          projectID,
           sessionDirectory,
           root,
           requestSignal
@@ -175,6 +183,28 @@ export function matchSessionHistory(
           location.projectDirectory = projectLocation.projectDirectory;
       }
       callbacks.postApiResponse(requestGeneration, { id: payload.id, data: location });
+    };
+
+  const deleteWorktreeMatch =
+    method === 'DELETE' && requestPathname.match(/^\/varro\/session\/([^/]+)\/worktree$/);
+  if (deleteWorktreeMatch)
+    return async () => {
+      const sessionID = decodeURIComponent(deleteWorktreeMatch[1]!);
+      const { sessionDirectory, projectID, root } = await readSessionLocation(sessionID);
+      catalog.invalidateProjectGitWorktrees(projectID);
+      if (!(await detectGitWorktree(projectID, sessionDirectory, root))) {
+        throw new Error('The worktree could not be verified. Refresh before removing it.');
+      }
+      await scope.request(
+        'DELETE',
+        callbacks.server.apiVersion === 2
+          ? `/experimental/worktree?projectID=${encodeURIComponent(projectID)}`
+          : '/experimental/worktree',
+        { directory: sessionDirectory },
+        { directory: root, signal: requestSignal }
+      );
+      catalog.invalidateProjectGitWorktrees(projectID);
+      callbacks.postApiResponse(requestGeneration, { id: payload.id, data: true });
     };
 
   const diffSummaryRequest = parseSessionDiffSummaryRequest(method, payload.path);

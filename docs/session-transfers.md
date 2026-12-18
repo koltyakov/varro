@@ -56,9 +56,10 @@ explanation.
   right-clicking the icon offers "Open folder"; the host rechecks the session before opening a new
   VS Code window. This action does not move the conversation.
 - V2 session lists carry presentation-only worktree metadata, read once per project inventory rather
-  than once per row. Worktree paths use the same Git icon and just the directory name in the list, without
-  `Moved to` or `Worktree:` prefixes. This metadata never grants
-  execution or filesystem access.
+  than once per row. Varro refreshes OpenCode's saved worktree inventory before reading it so worktrees
+  deleted outside OpenCode stop being shown as Git worktrees. Worktree paths use the same Git icon and
+  just the directory name in the list, without `Moved to` or `Worktree:` prefixes. This metadata never
+  grants execution or filesystem access.
 - Location menus offer "Copy folder path" for both moved folders and worktrees. Writable worktrees
   also offer "Merge changes", which sends a follow-up-style prompt to that conversation without
   consuming the composer draft. The full instructions revalidate the target project's current branch,
@@ -72,6 +73,11 @@ explanation.
   leaving tracked changes unstaged and new files untracked. It must not change the target's branch,
   HEAD, or index, integrate commits, or overwrite existing changes. Source-only snapshot commits may
   retain a recovery copy before verified cleanup; target commits are forbidden.
+- Group menus offer "Archive sessions" for their root sessions. Folder group menus also offer "Move
+  sessions to Recycle Bin". Worktree group menus offer "Remove worktree…", which archives the
+  worktree's root sessions, removes the clean worktree through OpenCode's worktree API without
+  forcing, and restores the archive flags if removal fails. Sessions still running in that worktree
+  block removal.
 - Varro saves a bounded, server-scoped link in the originating workspace's local state. The session
   remains in that project's list after selection changes and editor reloads, with a destination label
   using the same layout as workspace labels. This does not move or copy the OpenCode session.

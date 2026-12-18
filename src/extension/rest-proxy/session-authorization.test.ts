@@ -144,9 +144,12 @@ describe('transferred session authorization', () => {
     const serverRequest = vi.fn<RestProxyCallbacks['server']['request']>(
       async (method, path, body) => {
         const url = new URL(path, 'http://localhost');
-        if (url.pathname === '/project/current') return { id: state.projectID, worktree: '/repo' };
+        if (url.pathname === '/project/current')
+          return { id: state.projectID, worktree: '/repo', vcs: 'git' };
         if (url.pathname === '/project') return state.projects;
-        if (url.pathname === '/experimental/worktree') return state.worktrees;
+        if (url.pathname === '/experimental/worktree/refresh' && method === 'POST') return true;
+        if (url.pathname === '/experimental/worktree')
+          return method === 'DELETE' ? true : state.worktrees;
         if (url.pathname === '/session/moved') return { ...state.canonical, ...asRecord(body) };
         if (url.pathname === '/session/moved/prompt_async' && method === 'POST') return true;
         if (url.pathname === '/session') return [];
@@ -458,6 +461,66 @@ describe('transferred session authorization', () => {
     }
   );
 
+  it.each([1, 2] as const)(
+    'deletes a verified Git worktree through OpenCode on v%s',
+    async (apiVersion) => {
+      const { proxy, callbacks, serverRequest, moved } = createWorktreeProxy(apiVersion);
+      await proxy.handleRequest(
+        makePayload(
+          9045,
+          'DELETE',
+          '/varro/session/moved/worktree?directory=%2Fworktrees%2Ffeature'
+        )
+      );
+      expectApiResponse(callbacks, { id: 9045, data: true });
+      expect(serverRequest).toHaveBeenCalledWith(
+        'DELETE',
+        apiVersion === 2 ? '/experimental/worktree?projectID=project-1' : '/experimental/worktree',
+        { directory: moved.directory },
+        { directory: '/repo', signal: expect.any(AbortSignal) }
+      );
+    }
+  );
+
+  it('refreshes saved worktrees before reporting them in session metadata', async () => {
+    const { proxy, callbacks, serverRequest, state, moved } = createWorktreeProxy();
+    const original = serverRequest.getMockImplementation()!;
+    let refreshed = false;
+    serverRequest.mockImplementation((method, path, body, options) => {
+      const url = new URL(path, 'http://localhost');
+      if (method === 'POST' && url.pathname === '/experimental/worktree/refresh') {
+        refreshed = true;
+        state.worktrees = [];
+        return Promise.resolve(true);
+      }
+      if (method === 'GET' && url.pathname === '/experimental/worktree') {
+        expect(refreshed).toBe(true);
+        return Promise.resolve(state.worktrees);
+      }
+      return original(method, path, body, options);
+    });
+    await proxy.handleRequest(
+      makePayload(9047, 'GET', '/varro/session/moved/location?directory=%2Fworktrees%2Ffeature')
+    );
+    expectApiResponse(callbacks, {
+      id: 9047,
+      data: { directory: moved.directory, isGitWorktree: false },
+    });
+  });
+
+  it('refuses to delete a directory that is not a verified Git worktree', async () => {
+    const { proxy, callbacks, serverRequest, state } = createWorktreeProxy();
+    state.worktrees = [{ directory: '/worktrees/feature', strategy: 'copy' }];
+    await proxy.handleRequest(
+      makePayload(9046, 'DELETE', '/varro/session/moved/worktree?directory=%2Fworktrees%2Ffeature')
+    );
+    expectApiResponse(callbacks, {
+      id: 9046,
+      error: 'The worktree could not be verified. Refresh before removing it.',
+    });
+    expect(serverRequest.mock.calls.filter(([method]) => method === 'DELETE')).toHaveLength(0);
+  });
+
   it('does not read metadata for an unrelated transfer directory', async () => {
     const { proxy, callbacks, serverRequest } = createWorktreeProxy();
     await proxy.handleRequest(
@@ -494,7 +557,14 @@ describe('transferred session authorization', () => {
       });
     }
     expect(
-      serverRequest.mock.calls.filter(([, path]) => path.startsWith('/experimental/worktree'))
+      serverRequest.mock.calls.filter(
+        ([method, path]) => method === 'POST' && path.startsWith('/experimental/worktree/refresh')
+      )
+    ).toHaveLength(1);
+    expect(
+      serverRequest.mock.calls.filter(
+        ([method, path]) => method === 'GET' && path.startsWith('/experimental/worktree?')
+      )
     ).toHaveLength(1);
     expect(proxy.isSessionCatalogEventAuthorized(moved.id, moved.directory)).toBe(false);
   });
