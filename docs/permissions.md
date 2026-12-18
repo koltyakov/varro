@@ -20,8 +20,8 @@ Changing modes affects pending requests as well as later actions. Switching to `
 
 When OpenCode asks for permission, Varro places the request beside the action that needs it. A standalone prompt appears if that action is not currently visible.
 
-- `Once` approves only the current request.
-- `Always` opens a scope menu. `For this session` adds a session rule and approves the request once.
+- `Allow once` approves only the current request.
+- `Allow always` opens a scope menu. `For this session` adds a session rule and approves the request once.
   `For this project` saves an allow rule in the project OpenCode config. On v1, `Until server restart`
   sends OpenCode's always reply, which the server keeps in memory; `For this project` also sends that
   reply. On v2, `Global` saves the rule in the global OpenCode config, and each choice first opens a
@@ -44,7 +44,7 @@ finished to load the new default.
 V2 does not use `experimental.continue_loop_on_deny`; that legacy setting is ignored. Rejection and
 continuation follow the v2 server's behavior and the agent's instructions.
 
-Read the command, path, URL, or tool details before responding. `Always` can cover later matching actions, so use `Once` when the scope is unclear. Child-session requests appear in the parent conversation, but the permission still belongs to the child.
+Read the command, path, URL, or tool details before responding. `Allow always` can cover later matching actions, so use `Allow once` when the scope is unclear. Child-session requests appear in the parent conversation, but the permission still belongs to the child.
 
 ## How automatic review works
 
@@ -68,7 +68,7 @@ In `Auto approve`, OpenCode runs file reads and searches, subagent launches, tod
 
    Outside this step, Auto approve's session rules take precedence over agent rules, so an agent's `deny` does not block a request on its own: OpenCode runs the actions listed above without asking, and the later steps decide the rest.
 3. Local rules approve web searches, workspace edits in a Git repository that delete no files and leave Git metadata alone, and some read-only shell commands. Shell commands that may expose data outside the workspace ask you.
-4. External-directory access is decided locally. It is approved only when scopes you previously approved with `Always` cover every requested path, and asks you otherwise. It is never sent to a reviewer.
+4. External-directory access is decided locally. It is approved only when scopes you previously approved with `Allow always` cover every requested path, and asks you otherwise. It is never sent to a reviewer.
 5. A request without enough detail to judge asks you.
 
 If none of these steps decides, a decision model reviews the request when `varro.permissions.decisionModel` selects one: TypeSafe's Jev (turned on with its toggle in the Models view, which sets `typesafe/jev-latest`) or an OpenCode-hosted decision model. There is no separate Jev setting. When no decision model is set, or it fails or times out, Varro creates a temporary hidden OpenCode session with the chat model judge. Every reviewer receives the action details and relevant prior permission decisions, including the instructions you gave when you rejected an earlier request. The chat judge cannot use tools other than structured output. The result has three possible effects:
@@ -79,7 +79,7 @@ If none of these steps decides, a decision model reviews the request when `varro
 
 A rejection blocks retrying the same action, not a different approach. If you reject an action and ask for another way, that alternative is reviewed on its own merits: it is approved only if it would be approved anyway, and when it is unclear whether you want it you are asked instead of it being rejected. Your rejection instructions can show what you want, but they never approve an action by themselves, so destructive, external, credential, or publishing actions still ask you. Reviewers apply this rule whatever `varro.permissions.onReject` is set to.
 
-An error or timeout of the chat judge falls back to a manual prompt. Automatic approval never creates an `Always` rule.
+An error or timeout of the chat judge falls back to a manual prompt. Automatic approval never creates an `Allow always` rule.
 
 You can choose the chat reviewer model with `varro.permissions.approveModel` or from the Models view. If you do not choose one, Varro follows its model fallback order, starting with the project's OpenCode `small_model` when configured and then compatible helper or session models.
 

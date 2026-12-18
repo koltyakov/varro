@@ -526,7 +526,7 @@ reopen its new location. Varro does not recreate folders, relocate conversations
 automatically. Incomplete status and pending-decision snapshots are rejected so existing state is not
 cleared by a failed read.
 
-- Start a fresh session with `Varro: New Session` or the new chat button. Right-click the button to choose `New Chat` or `New Chat in Editor`. Crafted composer text is kept for the new session, while file, image, terminal, and message-edit context is cleared.
+- Start a fresh session with `Varro: New Session` or the new chat button. Right-click the button to choose `New Chat`, `New Chat Editor`, or `New Chat Window`. Crafted composer text is kept for the new session, while file, image, terminal, and message-edit context is cleared.
 - Open the session list from the back button in the header.
 - Search uses OpenCode's native root-session search across loaded and older history and returns up to 30 results. Matching fields depend on the installed OpenCode version. Run `Varro: Search Sessions` to open and focus search directly.
 - Filter or jump to `Running`, `Needs attention`, `Failed`, `Plan ready`, and `Completed` sessions from the header badges.
@@ -603,9 +603,11 @@ Select **Manage** at the top of the MCP picker, or run `Varro: Manage MCPs`, to 
 - Project-only servers must be added to global OpenCode configuration before their global setting can be changed.
 - Defaults are editable when sessions are idle and file-based configuration is available. Attached servers must be configured on their host.
 
+Select **Add** in MCP settings to add a server to the selected tab's scope. **Describe** starts a setup chat: describe the server or paste a link to its docs or repository, and **Start setup chat** opens a new Build chat with the selected model that guides you through installing it. **Paste JSON** adds one or more server entries directly; existing entries stay unchanged.
+
 The MCP picker keeps its own session selection without changing defaults. On-demand servers stay visible and connect when selected. Connections are shared, so a server needed by a running session or child task remains connected until that work finishes. Selection is not per-session tool isolation.
 
-Use **Manage Skills** in the Varro view's `...` menu, or run `Varro: Manage Skills`, to see the skills OpenCode discovered and turn them on or off with the same **Global** and **This project** tabs. Turning a skill off adds a `skill` deny rule to OpenCode permission configuration, and **Use global** removes the project rule. **Open** shows a local skill's `SKILL.md`.
+Use **Manage Skills** in the Varro view's `...` menu, or run `Varro: Manage Skills`, to see the skills OpenCode discovered and turn them on or off with the same **Global** and **This project** tabs. Turning a skill off adds a `skill` deny rule to OpenCode permission configuration, and **Use global** removes the project rule. **Open** shows a local skill's `SKILL.md`. Select **Add** to install a skill the same way: describe what it should do or paste a link to an existing skill, then **Start setup chat**.
 
 ### Follow-up suggestions
 
@@ -828,6 +830,7 @@ The composer can show model and session metadata:
 - Available OpenAI/Codex and Z.ai usage-limit resets and their expiration times. Varro displays these resets and links to the provider's usage page, but does not redeem them.
 - Context usage, based on token totals from assistant messages and the selected model's context window.
 - Reported session cost in the context popup, when OpenCode supplies cost data.
+- A **Report** button in the context popup, once the session has used tokens. It opens a Markdown report of the session and its nested sessions, with token use and duration by model and by session.
 - A prompt-cache estimate in the context popup, when the latest completed response read or wrote the provider's prompt cache. It counts down that model's cache lifetime from when the response's request was sent, since providers count from the request, not from the end of a long response, and then shows **Likely expired**. It is an estimate, not a provider timer. See [Prompt cache lifetimes](#prompt-cache-lifetimes). In sessions whose context reaches `varro.chat.cacheWarningTokens` (300,000 by default; `0` turns it off), a closable warning above the composer also appears once the estimate runs out while the session is idle, showing how many tokens the next message will re-send uncached. Closing it hides it until a later response uses the cache again. Varro does not send keep-alive requests to keep a cache warm.
 
 When an applicable provider quota has 25% or less remaining, a warning above the composer shows the percentage left in each low window and its reset time. The warning becomes critical at 10% remaining. A low weekly or monthly allowance appears even when the 5-hour allowance is healthy. **View usage** opens the provider's usage page in your browser and is hidden when its URL is unknown.
@@ -935,7 +938,9 @@ This allows a flow where the main agent orchestrates work across different model
 - it invokes a stronger analysis model for review or planning
 - it invokes a cheaper documentation-oriented model for docs or summaries
 
-In OpenCode, this is configured by assigning `model` per agent or subagent. If a subagent does not define its own model, it inherits the model of the primary agent that invoked it.
+You don't need a dedicated subagent for every model. On OpenCode v2 you can name the model and reasoning in the prompt, such as "Ask Opus on High to review the change", and the main agent can launch a built-in subagent such as `general` or `explore` with that model. The subagent's activity in the parent chat shows the model and reasoning it ran with.
+
+In OpenCode, a fixed routing is configured by assigning `model` per agent or subagent. If a subagent does not define its own model, it inherits the model of the primary agent that invoked it.
 
 The following example uses the supported v1 format for compatibility with both versions. For native v2 configuration, use `agents` instead of `agent`, `agents.title.model` instead of `small_model`, and `request.body.temperature` instead of `temperature`. See the [v2 migration reference](https://opencode.ai/v2/docs/migrate-v1/#agents-and-modes).
 
@@ -998,7 +1003,7 @@ Additional recommendations:
 
 OpenCode approval flows stay inside the chat UI.
 
-- Permission requests appear inline and can be answered with `Reject`, `Once`, or `Always`.
+- Permission requests appear inline and can be answered with `Reject`, `Allow once`, or `Allow always`.
 - Follow-up questions appear inline with selectable options and optional custom input.
 - Each session can run in `Default`, `Auto`, or `Full access` permission mode.
 - Use the permission control in the composer toolbar to switch the active session between those modes.

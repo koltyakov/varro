@@ -32,7 +32,7 @@ switching an existing session to default clears Varro's prior mode rules. OpenCo
 and agent configuration determines whether an action is allowed, denied, or asked. If OpenCode asks
 about `todowrite` or `question`, Varro replies once without installing a broader session rule.
 
-Ordinary sends in Default mode preserve existing session rules, including session-scoped `Always`
+Ordinary sends in Default mode preserve existing session rules, including session-scoped `Allow always`
 approvals. Only an explicit mode change resets those rules. Sending an empty rule set is a no-op on
 v1's append-style API but clears saved approvals on v2's replacement API.
 
@@ -301,7 +301,7 @@ hidden retry phase into default or auto mode.
 
 ## Manual Approval
 
-Default mode presents `Reject`, `Once`, and an `Always` scope menu.
+Default mode presents `Reject`, `Allow once`, and an `Allow always` scope menu.
 The `Allow always` button only opens the menu; it has no default or remembered scope.
 On V1, choosing a scope immediately submits that approval. On V2, session, project, and global
 choices open a resource-pattern review prefilled from the request's `always` suggestions. V2 WebFetch
@@ -422,7 +422,7 @@ retain the draft and do not replace project/session rules or resolve pending ask
 Equivalent pending requests may be grouped for display. Group identity includes type, pattern,
 session ID, title, metadata, and standing approval patterns.
 
-- `Once` removes only the answered group member and leaves later members actionable.
+- `Allow once` removes only the answered group member and leaves later members actionable.
 - `Reject` explicitly responds to every member represented by the grouped prompt.
 - Server-memory and V1 project scopes send `always` for the displayed group leader, then remove the
   matching group after OpenCode accepts the standing response. They do not explicitly reply to every
@@ -498,7 +498,7 @@ The extension host first applies narrow deterministic rules. The current local p
 - Strict read-only shell commands, including workspace-contained file inspection, exact tool-version
   probes, safe Git inspection, and basic identity or environment checks
 - External-directory access only when every canonicalized requested path is contained by an exact
-  external-directory scope that the user previously approved with `Always` in the same conversation
+  external-directory scope that the user previously approved with `Allow always` in the same conversation
   tree
 
 The workspace used for local rules and verdict caching comes from the permission-owning session, not
@@ -514,7 +514,7 @@ matches the local policy. Expand local rules only with adversarial tests for pat
 command composition, options, and side effects.
 
 External-directory requests are never delegated to the model judge. Ambiguous paths, sibling paths,
-mixed approved and unapproved path sets, and approvals made with `Once` must ask the user. This keeps
+mixed approved and unapproved path sets, and approvals made with `Allow once` must ask the user. This keeps
 prior approvals from being generalized to unrelated or sensitive directories.
 
 ### Decision Reviewer

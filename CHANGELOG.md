@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.x - December 2026
+
+- Group chats by Git worktree, search subfolders, and archive chats in bulk.
+- Set up OpenCode in Varro and start chats with suggestions based on your project.
+- Inspect context usage and optionally [let agents look up VS Code diagnostics and references](docs/usage.md#models-agents-reasoning-and-mcps).
+- Jump to either end of an answer with Ctrl+scroll (Cmd+scroll on macOS).
+- On OpenCode v2, **Auto approve** now checks both project and agent permission rules.
+
 ## 1.0.0 - December 2026
 
 Varro has reached 1.0! Thank you to everyone who has used Varro, reported issues, and helped shape how OpenCode works in VS Code.

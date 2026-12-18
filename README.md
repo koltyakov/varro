@@ -91,7 +91,7 @@ Both integrations require a local desktop extension host, not SSH, WSL, or conta
 
 ## Permissions
 
-Answer requests with `Reject`, `Once`, or `Always`. Choose a permission mode per session:
+Answer requests with `Reject`, `Allow once`, or `Allow always`. Choose a permission mode per session:
 
 - `Default` follows OpenCode and agent permission rules.
 - `Auto` uses local rules and an optional model, leaving undecided requests for manual approval.
