@@ -60,6 +60,7 @@ const mocks = vi.hoisted(() => {
     createWebviewPanel,
     showErrorMessage: vi.fn(),
     showWarningMessage: vi.fn<(...args: unknown[]) => Promise<string | undefined>>(),
+    writeText: vi.fn<(text: string) => Promise<void>>(() => Promise.resolve()),
   };
 });
 
@@ -71,7 +72,7 @@ vi.mock('vscode', () => ({
   },
   ViewColumn: { Active: -1 },
   Uri: { joinPath: (_base: unknown, ...parts: string[]) => ({ fsPath: parts.join('/') }) },
-  env: { language: 'en-US' },
+  env: { language: 'en-US', clipboard: { writeText: mocks.writeText } },
 }));
 vi.mock('./logger', () => ({ logger: { warn: vi.fn() } }));
 
@@ -132,6 +133,7 @@ describe('SchedulesPanel', () => {
     mocks.panels.length = 0;
     mocks.createWebviewPanel.mockClear();
     mocks.showErrorMessage.mockClear();
+    mocks.writeText.mockClear();
     mocks.showWarningMessage.mockReset();
   });
   afterEach(() => {
@@ -323,6 +325,22 @@ describe('SchedulesPanel', () => {
       ['ses_1', undefined],
       ['ses_2', '/repo'],
     ]);
+  });
+
+  it('copies schedule text to the clipboard and reports failures', async () => {
+    const { panel } = setup();
+    panel.open();
+    const tab = mocks.panels[0]!;
+
+    tab.webview.receive({ action: 'copy', text: 42 });
+    tab.webview.receive({ action: 'copy', text: 'npm test' });
+    expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith('npm test');
+
+    mocks.writeText.mockRejectedValueOnce(new Error('clipboard unavailable'));
+    tab.webview.receive({ action: 'copy', text: 'npm test' });
+    await waitFor(() =>
+      expect(mocks.showErrorMessage).toHaveBeenCalledWith('Could not copy: clipboard unavailable')
+    );
   });
 
   it('stops the fast cadence when the tab is hidden or closed', async () => {

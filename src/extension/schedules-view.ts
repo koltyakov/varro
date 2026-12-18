@@ -403,6 +403,9 @@ export function renderSchedulesHtml(cspSource: string): string {
     dt { color: var(--vscode-descriptionForeground); }
     dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
     h2 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--vscode-descriptionForeground); }
+    .text-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+    .text-head h2 { margin: 0; }
+    .text-head button.link { font-size: 12px; }
     pre {
       margin: 0;
       max-height: 320px;
@@ -458,6 +461,9 @@ export function renderSchedulesHtml(cspSource: string): string {
       // to the bottom; loading the tab, revisiting it, or pressing Refresh adopts the sorted order.
       let order = null;
       let reorderOnLoad = false;
+      // The "row:field" whose Copy link briefly reads Copied.
+      let copied = null;
+      let copiedTimer;
       const content = document.getElementById('content');
       const notice = document.getElementById('notice');
       const summary = document.getElementById('summary');
@@ -548,16 +554,79 @@ export function renderSchedulesHtml(cspSource: string): string {
         add('Runs', String(row.runCount));
         if (row.expires) add('Expires', absolute(row.expires, row.timeZone));
         details.append(list);
-        const action = el('div');
-        action.append(el('h2', '', row.actionLabel), el('pre', '', row.actionText));
-        details.append(action);
-        const output = el('div');
-        output.append(el('h2', '', 'Last output'));
-        output.append(row.lastOutput
-          ? el('pre', 'last-output', row.lastOutput)
-          : el('div', 'meta', row.lastRunAt ? 'The last run produced no output.' : 'Not run yet.'));
-        details.append(output);
+        details.append(textBlock(row, 'action', row.actionLabel, row.actionText));
+        if (row.lastOutput) details.append(textBlock(row, 'output', 'Last output', row.lastOutput, 'last-output'));
+        else {
+          const output = el('div');
+          output.append(
+            el('h2', '', 'Last output'),
+            el('div', 'meta', row.lastRunAt ? 'The last run produced no output.' : 'Not run yet.')
+          );
+          details.append(output);
+        }
         return details;
+      };
+
+      // A focusable block, so Cmd/Ctrl+A can select just its text, with a Copy link.
+      const textBlock = (row, field, label, text, className) => {
+        const block = el('div');
+        const head = el('div', 'text-head');
+        const key = row.id + ':' + field;
+        const copy = el('button', 'link', copied === key ? 'Copied' : 'Copy');
+        copy.type = 'button';
+        copy.dataset.focus = 'copy-' + field;
+        copy.setAttribute('aria-label', 'Copy ' + label);
+        copy.addEventListener('click', () => {
+          send({ action: 'copy', text });
+          copied = key;
+          clearTimeout(copiedTimer);
+          copiedTimer = setTimeout(() => {
+            copied = null;
+            render();
+          }, 1500);
+          render();
+        });
+        head.append(el('h2', '', label), copy);
+        const pre = el('pre', className, text);
+        pre.tabIndex = 0;
+        pre.dataset.focus = 'text-' + field;
+        pre.dataset.block = field;
+        pre.setAttribute('aria-label', label);
+        block.append(head, pre);
+        return block;
+      };
+      const blockOf = (node) =>
+        (node && (node.nodeType === 1 ? node : node.parentElement))?.closest('pre[data-block]') || null;
+      // Text offset of a selection boundary inside a block.
+      const offsetIn = (block, node, offset) => {
+        const range = document.createRange();
+        range.selectNodeContents(block);
+        range.setEnd(node, offset);
+        return range.toString().length;
+      };
+      // Rendering rebuilds the rows, so a selection inside a block is saved and restored.
+      const saveBlockSelection = () => {
+        const selection = document.getSelection();
+        if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
+        const block = blockOf(selection.anchorNode);
+        if (!block || blockOf(selection.focusNode) !== block) return null;
+        return {
+          id: block.closest('.schedule')?.dataset.id,
+          field: block.dataset.block,
+          text: block.textContent,
+          anchor: offsetIn(block, selection.anchorNode, selection.anchorOffset),
+          focus: offsetIn(block, selection.focusNode, selection.focusOffset),
+        };
+      };
+      const restoreBlockSelection = (list, saved) => {
+        if (!saved) return;
+        const item = [...list.children].find((node) => node.dataset.id === saved.id);
+        const block = item && [...item.querySelectorAll('pre[data-block]')].find(
+          (node) => node.dataset.block === saved.field
+        );
+        const text = block?.firstChild;
+        if (!text || block.textContent !== saved.text) return;
+        document.getSelection()?.setBaseAndExtent(text, saved.anchor, text, saved.focus);
       };
 
       // iconoir 7 regular icons: pause, play, flash, and trash.
@@ -670,18 +739,41 @@ export function renderSchedulesHtml(cspSource: string): string {
         }
         const focused = document.activeElement;
         const focusedId = focused?.closest('.schedule')?.dataset.id;
+        const selection = saveBlockSelection();
         const list = el('ul');
         list.setAttribute('aria-label', 'Schedules');
         list.append(...rows.map(renderRow));
         content.replaceChildren(list);
         if (focusedId !== undefined) {
           const item = [...list.children].find((node) => node.dataset.id === focusedId);
-          const control = item && [...item.querySelectorAll('button')].find(
-            (button) => !button.disabled && button.dataset.focus === focused.dataset.focus
+          const control = item && [...item.querySelectorAll('[data-focus]')].find(
+            (node) => !node.disabled && node.dataset.focus === focused.dataset.focus
           );
           (control || item?.querySelector('.expand'))?.focus({ preventScroll: true });
         }
+        restoreBlockSelection(list, selection);
       }
+
+      // Cmd/Ctrl+A in a command or output block selects only that block. Stopping the event
+      // keeps VS Code from running its own Select All on the whole page.
+      document.addEventListener('keydown', (event) => {
+        if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+        if (event.key !== 'a' && event.key !== 'A' && event.code !== 'KeyA') return;
+        const current = document.getSelection();
+        const block = blockOf(document.activeElement) || blockOf(current?.anchorNode);
+        if (!block?.firstChild) return;
+        // A selection already reaching past the block stays page-wide. VS Code's own Select All
+        // focuses the last focused element first, which can be this block.
+        if (
+          current && !current.isCollapsed && current.rangeCount > 0 &&
+          current.getRangeAt(0).intersectsNode(block) &&
+          !(block.contains(current.anchorNode) && block.contains(current.focusNode))
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        document.getSelection()?.selectAllChildren(block);
+      });
 
       projectInput.addEventListener('change', () => {
         currentProject = projectInput.checked;

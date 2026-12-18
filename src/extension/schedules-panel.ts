@@ -183,6 +183,16 @@ export class SchedulesPanel {
         });
         return;
       }
+      case 'copy': {
+        const { text } = record;
+        if (!isString(text)) return;
+        void Promise.resolve(vscode.env.clipboard.writeText(text)).catch((error: unknown) => {
+          const detail = error instanceof Error ? error.message : String(error);
+          logger.warn(`Could not copy schedule text: ${detail}`);
+          void vscode.window.showErrorMessage(`Could not copy: ${detail}`);
+        });
+        return;
+      }
       default:
         return;
     }

@@ -340,7 +340,9 @@ describe('Schedules page', () => {
     expect(view.page.querySelector('.expand')?.getAttribute('aria-expanded')).toBe('true');
     expect(details.textContent).toContain('Summarize issues');
     expect(details.querySelector('.last-output')?.textContent).toBe('All quiet');
-    const links = [...details.querySelectorAll<HTMLButtonElement>('button.link')];
+    const links = [
+      ...details.querySelectorAll<HTMLButtonElement>('button.link:not([data-focus^="copy-"])'),
+    ];
     expect(links).toHaveLength(2);
     links[0]!.click();
     expect(view.postMessage).toHaveBeenLastCalledWith({
@@ -348,6 +350,122 @@ describe('Schedules page', () => {
       sessionId: 'ses_target',
       directory: '/repo/packages/app',
     });
+  });
+
+  /** An expanded schedule in a focusable frame, with Cmd+A dispatch and host-forwarding spy. */
+  function openSelectablePage() {
+    // A detached HTMLDocument has no focusable browsing context.
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    onTestFinished(() => frame.remove());
+    const view = openPage(frame.contentDocument!);
+    const show = () => view.show(buildSchedulesViewState(snapshot([schedule()]), []));
+    show();
+    view.page.querySelector<HTMLButtonElement>('.expand')!.click();
+    // VS Code forwards keydowns that reach the window to its own keybindings.
+    const forwarded = vi.fn();
+    frame.contentWindow!.addEventListener('keydown', forwarded);
+    return {
+      view,
+      show,
+      forwarded,
+      block: (field: string) =>
+        view.page.querySelector<HTMLPreElement>(`pre[data-block="${field}"]`)!,
+      selected: () => view.page.getSelection()!.toString(),
+      selectAll: (target: Element, init: KeyboardEventInit = { metaKey: true }) => {
+        const event = new KeyboardEvent('keydown', {
+          key: 'a',
+          code: 'KeyA',
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        target.dispatchEvent(event);
+        return event;
+      },
+    };
+  }
+
+  it('selects only the focused text block on Cmd+A and keeps the selection through updates', () => {
+    const { view, show, forwarded, block, selected, selectAll } = openSelectablePage();
+
+    block('action').focus();
+    const event = selectAll(block('action'));
+    expect(event.defaultPrevented).toBe(true);
+    expect(forwarded).not.toHaveBeenCalled();
+    expect(selected()).toBe('Summarize issues');
+
+    show();
+    expect(view.page.activeElement).toBe(block('action'));
+    expect(selected()).toBe('Summarize issues');
+
+    // A partial, backward selection keeps its range and direction.
+    const text = block('output').firstChild!;
+    view.page.getSelection()!.setBaseAndExtent(text, 7, text, 2);
+    show();
+    expect(selected()).toBe('l qui');
+    expect(view.page.getSelection()!.anchorOffset).toBe(7);
+
+    // Outside a block, Cmd+A keeps the default page selection.
+    const button = view.page.querySelector<HTMLButtonElement>('.expand')!;
+    button.focus();
+    view.page.getSelection()!.removeAllRanges();
+    expect(selectAll(button, { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(forwarded).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a page-wide selection when Cmd+A repeats with a block refocused', () => {
+    const { view, show, forwarded, block, selected, selectAll } = openSelectablePage();
+    // VS Code's Select All refocuses the last focused element, here the output block, then
+    // selects the whole page.
+    block('output').focus();
+    view.page.getSelection()!.selectAllChildren(view.page.body);
+    const page = selected();
+    expect(page).toContain('Schedules');
+    expect(page).toContain('Summarize issues');
+
+    const repeat = selectAll(block('output'));
+    expect(repeat.defaultPrevented).toBe(false);
+    expect(forwarded).toHaveBeenCalledOnce();
+    expect(selected()).toBe(page);
+
+    // A selection partly inside the block also reaches past it.
+    const heading = view.page.querySelector('h1')!.firstChild!;
+    const output = block('output').firstChild!;
+    view.page.getSelection()!.setBaseAndExtent(heading, 0, output, 3);
+    expect(selectAll(block('output')).defaultPrevented).toBe(false);
+    expect(forwarded).toHaveBeenCalledTimes(2);
+
+    // A selection that does not touch the block still gives way to box-local Select All.
+    view.page.getSelection()!.setBaseAndExtent(heading, 0, heading, 5);
+    expect(selectAll(block('output')).defaultPrevented).toBe(true);
+    expect(selected()).toBe('All quiet');
+    // So does a selection inside the block.
+    view.page.getSelection()!.setBaseAndExtent(output, 1, output, 4);
+    expect(selectAll(block('output')).defaultPrevented).toBe(true);
+    expect(selected()).toBe('All quiet');
+    expect(forwarded).toHaveBeenCalledTimes(2);
+
+    // The box-local selection still survives an unchanged refresh.
+    show();
+    expect(view.page.activeElement).toBe(block('output'));
+    expect(selected()).toBe('All quiet');
+  });
+
+  it('copies the action and output through the extension', () => {
+    const view = openPage();
+    view.show(buildSchedulesViewState(snapshot([schedule()]), []));
+    view.page.querySelector<HTMLButtonElement>('.expand')!.click();
+    const copy = (field: string) =>
+      view.page.querySelector<HTMLButtonElement>(`[data-focus="copy-${field}"]`)!;
+
+    expect(copy('action').getAttribute('aria-label')).toBe('Copy Prompt');
+    copy('output').click();
+    expect(view.postMessage).toHaveBeenLastCalledWith({ action: 'copy', text: 'All quiet' });
+    expect(copy('output').textContent).toBe('Copied');
+    expect(copy('action').textContent).toBe('Copy');
+    view.advance(1500);
+    expect(copy('output').textContent).toBe('Copy');
   });
 
   it('hides completed schedules until asked and offers Resume for paused ones', () => {
