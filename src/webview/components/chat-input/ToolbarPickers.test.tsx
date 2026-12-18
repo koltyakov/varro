@@ -1411,6 +1411,33 @@ describe('ToolbarPickers', () => {
     expect(document.querySelector('[role="tooltip"] [role="separator"]')).toBeNull();
   });
 
+  it('warns about the duration and usage of Persistent reasoning', async () => {
+    vi.useFakeTimers();
+    renderAndFlush(() => (
+      <VariantPicker
+        variants={['max', 'persistent']}
+        selectedVariant="persistent"
+        selectedLabel="Persistent"
+        showPicker={false}
+        getLabel={(value) => value}
+        onToggle={vi.fn()}
+        onSelect={vi.fn()}
+      />
+    ));
+
+    const toggleButton = container?.querySelector<HTMLButtonElement>('.toolbar-picker');
+    expect(toggleButton?.classList.contains('maximum-reasoning-selected')).toBe(true);
+
+    toggleButton?.dispatchEvent(new MouseEvent('mouseenter'));
+    flushSolid();
+    await vi.advanceTimersByTimeAsync(1500);
+    flushSolid();
+
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+      'Persistent reasoning can keep working for up to 24 hours per task and may use a large share of usage limits.'
+    );
+  });
+
   it.each(['high', 'xhigh'])(
     'explains why active-turn %s reasoning requires queueing',
     async (variant) => {

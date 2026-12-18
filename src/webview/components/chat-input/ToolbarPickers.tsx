@@ -1118,13 +1118,20 @@ export function VariantPicker(props: {
   onSelect: (variant: string | null) => void;
 }) {
   let popupEl: HTMLDivElement | undefined;
+  const selectedVariant = () => props.selectedVariant?.trim().toLowerCase();
   const hasReasoningWarning = () => {
-    const variant = props.selectedVariant?.trim().toLowerCase();
-    return variant === 'max' || variant === 'ultra' || variant === 'xhigh';
+    const variant = selectedVariant();
+    return (
+      variant === 'max' || variant === 'ultra' || variant === 'xhigh' || variant === 'persistent'
+    );
   };
   const reasoningTooltipText = () => {
     if (!hasReasoningWarning()) return 'Thinking level';
-    const variant = props.selectedVariant?.trim().toLowerCase();
+    const variant = selectedVariant();
+    // OpenCode gives Persistent turns a 24-hour deadline and asks the model to use it fully.
+    if (variant === 'persistent') {
+      return 'Persistent reasoning can keep working for up to 24 hours per task and may use a large share of usage limits.';
+    }
     const level = variant === 'xhigh' ? 'Extra-high' : variant === 'ultra' ? 'Ultra' : 'Maximum';
     return `${level} reasoning may be more expensive and can sometimes produce worse results.`;
   };
