@@ -155,6 +155,11 @@ export class OpenCodeTransport {
     return this.pathAliases.toServerDirectory(directory) ?? directory;
   }
 
+  /** Reverses `editorDirectory` for paths read outside API responses. */
+  workspaceDirectory(directory: string) {
+    return this.pathAliases.fromServerDirectory(directory);
+  }
+
   constructor(options: OpenCodeTransportOptions) {
     const testServerUrl = this.testServerUrl;
     this.options = {

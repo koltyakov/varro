@@ -228,6 +228,33 @@ test('checks older scopes and continues a sparse wildcard search in a narrow sid
   await expect(page.getByRole('button', { name: 'Session history: Nested' })).toBeVisible();
 });
 
+test('activates scope and search controls with Enter while sessions are visible', async ({
+  page,
+}) => {
+  await page.goto('/e2e/harness/index.html?scenario=session-search&sparseHistory');
+  await expect(page.locator('.session-item').first()).toBeVisible();
+  const trigger = page.getByRole('button', { name: 'Session history: Folder' });
+  await trigger.press('Enter');
+  await page.getByRole('menuitem', { name: 'Check older sessions' }).press('Escape');
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  await trigger.press('Enter');
+  await page.getByRole('menuitem', { name: 'Check older sessions' }).press('Enter');
+  await page.getByRole('menuitemradio', { name: 'Nested' }).press('Enter');
+  const search = page.getByLabel('Search sessions');
+  await search.fill('*');
+  await page.getByRole('button', { name: 'Search older sessions' }).press('Enter');
+  await expect(page.locator('.session-item-title-text')).toHaveText(['Older session 1']);
+  await search.press('ArrowDown');
+  await page.getByRole('button', { name: 'Load more' }).press('Enter');
+  await expect(page.locator('.session-item-title-text')).toHaveText([
+    'Older session 1',
+    'Older session 2',
+  ]);
+  await page.getByRole('button', { name: 'Clear search' }).press('Enter');
+  await expect(search).toHaveValue('');
+});
+
 test('opens a filtered session with keyboard navigation', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=session-search');
 

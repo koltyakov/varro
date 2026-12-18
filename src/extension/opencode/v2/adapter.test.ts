@@ -171,7 +171,7 @@ describe('project-scoped session catalog', () => {
       })
     ).toEqual({
       data: [{ id: 'ses_1', projectID: 'project', directory: '/repo/app' }],
-      nextCursor: 'more',
+      nextCursor: undefined,
     });
     expect(wire).toHaveBeenCalledExactlyOnceWith(
       'GET',
@@ -179,6 +179,21 @@ describe('project-scoped session catalog', () => {
       undefined,
       expect.objectContaining({ unscoped: true })
     );
+  });
+
+  it('ends a short scope page but keeps the cursor when filtering empties a full page', async () => {
+    const adapter = new OpenCodeV2Adapter(async () => ({
+      data: [{ id: 'ses_1', location: { directory: '/elsewhere' } }],
+      cursor: { next: 'last-row' },
+    }));
+    const page = (limit: number) =>
+      adapter.request('GET', `/experimental/session?limit=${limit}`, undefined, {
+        unscoped: true,
+        sessionDirectoryFilter: () => false,
+        captureNextCursor: true,
+      });
+    await expect(page(1)).resolves.toEqual({ data: [], nextCursor: 'last-row' });
+    await expect(page(2)).resolves.toEqual({ data: [], nextCursor: undefined });
   });
 
   it('loads sessions from the Git project across its worktrees', async () => {

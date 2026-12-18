@@ -2601,6 +2601,17 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 
   private postToEndpoints(msg: ExtensionMessage) {
     for (const endpoint of this.endpoints) {
+      if (msg.type === 'server/event' && msg.payload.type === 'session.created') {
+        const info = msg.payload.properties?.info;
+        if (
+          info?.directory &&
+          !info.parentID &&
+          endpoint.restProxy.invalidateHistoryOptionsForCreation(info.directory, info.projectID)
+        ) {
+          // Discovery can change before the session is authorized for this view.
+          endpoint.bridge.post({ type: 'session/history-options-invalidated' });
+        }
+      }
       if (
         msg.type === 'server/event' &&
         msg.payload.seq === undefined &&

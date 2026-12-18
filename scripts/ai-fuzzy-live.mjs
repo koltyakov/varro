@@ -1619,12 +1619,15 @@ export class CdpController {
           const list = document.querySelector('.interactive-list');
           if (!list) return { held: false, visible: false };
           const viewport = list.getBoundingClientRect();
+          const first = [...list.querySelectorAll('[data-msg-id]')].find(row => {
+            const rect = row.getBoundingClientRect();
+            return rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom;
+          });
           return {
             held: list.hasAttribute('data-pointer-scroll-owned'),
-            visible: [...list.querySelectorAll('[data-msg-id]')].some(row => {
-              const rect = row.getBoundingClientRect();
-              return rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom;
-            }),
+            visible: !!first,
+            messageId: first?.getAttribute('data-msg-id'),
+            rowTop: first ? first.getBoundingClientRect().top - viewport.top : null,
             top: list.scrollTop,
             range: list.scrollHeight - list.clientHeight,
           };
@@ -1706,6 +1709,7 @@ export class CdpController {
       // A cold release can replace provisional heights. Judge a fractional grab at its
       // last painted held sample if release kept that destination in the shorter range.
       const lastHeld = samples.at(-1);
+      const firstAfter = after.transcript?.visibleRows?.[0];
       const heldArrivalPreserved =
         fractional &&
         held &&
@@ -1713,7 +1717,10 @@ export class CdpController {
         lastHeld.range - range > 1.5 &&
         Math.abs(lastHeld.top - fraction * lastHeld.range) <=
           lastHeld.range / geometry.travel + 1.5 &&
-        Math.abs(after.transcript.scrollTop - lastHeld.top) <= 1.5;
+        (lastHeld.messageId
+          ? firstAfter?.messageId === lastHeld.messageId &&
+            Math.abs(firstAfter.top - lastHeld.rowTop) <= 1.5
+          : Math.abs(after.transcript.scrollTop - lastHeld.top) <= 1.5);
       const reached =
         visible &&
         (heldArrivalPreserved ||

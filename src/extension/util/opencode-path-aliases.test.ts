@@ -44,6 +44,22 @@ describe.skipIf(process.platform === 'win32')('OpenCodePathAliases', () => {
     });
   });
 
+  it('restores the editor spelling of stored directories only while aliasing is enabled', () => {
+    const aliases = new OpenCodePathAliases();
+    expect(aliases.fromServerDirectory(join(physical, 'sub'))).toBe(join(physical, 'sub'));
+    aliases.toServerDirectory(logical);
+
+    expect(aliases.fromServerDirectory(physical)).toBe(logical);
+    expect(aliases.fromServerDirectory(join(physical, 'sub'))).toBe(join(logical, 'sub'));
+    expect(aliases.fromServerDirectory(`${physical}-other`)).toBe(`${physical}-other`);
+
+    let enabled = true;
+    const attachOnly = new OpenCodePathAliases(() => enabled);
+    attachOnly.toServerDirectory(logical);
+    enabled = false;
+    expect(attachOnly.fromServerDirectory(physical)).toBe(physical);
+  });
+
   it('rewrites request directories in query parameters and bodies', () => {
     const aliases = new OpenCodePathAliases();
     const query = `?location%5Bdirectory%5D=${encodeURIComponent(logical)}&limit=5`;

@@ -7,7 +7,7 @@ test('Select All edits text normally and selects sessions only when both fields 
   page,
 }) => {
   await page.setViewportSize({ width: 650, height: 900 });
-  await page.goto('/e2e/harness/index.html?scenario=status-filters');
+  await page.goto('/e2e/harness/index.html?scenario=status-filters&sparseHistory');
   const search = page.getByRole('textbox', { name: 'Search sessions' });
   const composer = page.locator('[contenteditable="true"][role="textbox"]');
   const row = page.locator('[data-session-id="session-plan-filter"] .session-item-main');
@@ -700,7 +700,7 @@ test('shows queued message counts in the desktop session list', async ({ page })
 
 test('centers the session history scope in the desktop search field', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/e2e/harness/index.html?scenario=todo-queue');
+  await page.goto('/e2e/harness/index.html?scenario=todo-queue&sparseHistory');
 
   const sessionsPane = page.getByRole('complementary', { name: 'Sessions' });
   const search = sessionsPane.getByLabel('Search sessions');

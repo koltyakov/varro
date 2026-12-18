@@ -60,7 +60,11 @@ import {
 } from '../../hooks/useOpenCode';
 import type { SessionListAction } from '../../hooks/session/session-management';
 import { normalizeSessionTitle } from '../../../shared/session-title';
-import { isSameWorkspacePath, normalizeWorkspaceIdentity } from '../../../shared/workspace-path';
+import {
+  getRelativePathWithinWorkspace,
+  isSameWorkspacePath,
+  normalizeWorkspaceIdentity,
+} from '../../../shared/workspace-path';
 import type {
   RecycleBinEntry,
   SessionDiffSummary,
@@ -189,7 +193,7 @@ function getDirectoryName(directory: string) {
 function SessionHistoryScopePicker(props: {
   directory: string;
   hidden: boolean;
-  onScopeChange: (scope: SessionHistoryScope) => void;
+  onScopeChange: (scope: SessionHistoryScope, projectID?: string) => void;
 }) {
   const [scope, setScope] = createSignal<SessionHistoryScope>('directory');
   const [available, setAvailable] = createSignal<SessionHistoryOptions>();
@@ -202,6 +206,7 @@ function SessionHistoryScopePicker(props: {
   let optionsKey = 0;
   let optionsController: AbortController | undefined;
   let scopeLoaded = false;
+  let projectID: string | undefined;
 
   const options = createMemo(() =>
     SESSION_HISTORY_SCOPE_OPTIONS.filter((option) => {
@@ -251,9 +256,15 @@ function SessionHistoryScopePicker(props: {
     onMessage((message) => {
       if (
         message.type === 'session/transferred' ||
+        message.type === 'session/history-options-invalidated' ||
         message.type === 'session/catalog-invalidated'
       ) {
         refreshOptions();
+        // Only the scoped catalog can admit new sessions outside the open folder.
+        // Leave any active search and its continuation intact.
+        if (message.type === 'session/history-options-invalidated' && scope() !== 'directory') {
+          void reloadSessions({ fresh: true });
+        }
       }
     })
   );
@@ -278,7 +289,8 @@ function SessionHistoryScopePicker(props: {
           const result = await client.varro.sessionHistoryScope.get(directory);
           if (key !== requestKey || directory !== props.directory) return;
           setScope(result.scope);
-          props.onScopeChange(result.scope);
+          projectID = result.projectID;
+          props.onScopeChange(result.scope, projectID);
           scopeLoaded = true;
           refreshOptions();
           if (result.scope !== 'directory') await reloadSessions();
@@ -324,18 +336,19 @@ function SessionHistoryScopePicker(props: {
     const key = ++saveKey;
     requestKey += 1;
     setScope(next);
-    props.onScopeChange(next);
+    props.onScopeChange(next, projectID);
     setOpen(false);
     try {
       const result = await client.varro.sessionHistoryScope.set(directory, next);
       if (key !== saveKey || directory !== props.directory) return;
       setScope(result.scope);
-      props.onScopeChange(result.scope);
+      projectID = result.projectID;
+      props.onScopeChange(result.scope, projectID);
       void reloadSessions();
     } catch (error: unknown) {
       if (key !== saveKey || directory !== props.directory) return;
       setScope(previous);
-      props.onScopeChange(previous);
+      props.onScopeChange(previous, projectID);
       setError(error instanceof Error ? error.message : String(error));
     }
   };
@@ -354,7 +367,10 @@ function SessionHistoryScopePicker(props: {
         }}
         class="session-history-scope-picker"
         onKeyDown={(event) => {
-          if (event.key === 'Escape') setOpen(false);
+          if (event.key !== 'Escape' || !open()) return;
+          event.preventDefault();
+          setOpen(false);
+          root?.querySelector<HTMLButtonElement>('.session-history-scope-trigger')?.focus();
         }}
       >
         <Tooltip content={selected().description} placement="left" disabled={open()}>
@@ -1409,6 +1425,7 @@ export function SessionListView(props: {
   const [folderFilter, setFolderFilter] = createSignal<string | null>(null);
   const [sessionHistoryScope, setSessionHistoryScope] =
     createSignal<SessionHistoryScope>('directory');
+  const [historyProjectID, setHistoryProjectID] = createSignal<string>();
   const [allSessionsForSubagent, setAllSessionsForSubagent] = createSignal<Session[] | null>(null);
   const [isResolvingSubagents, setIsResolvingSubagents] = createSignal(false);
   const [nativeSearchResults, setNativeSearchResults] = createSignal<Session[] | null>(null);
@@ -1747,18 +1764,20 @@ export function SessionListView(props: {
     return counts;
   });
   const matchesFolderFilter = (
-    directory: string | null | undefined,
-    workspaceScope?: Session['workspaceScope']
+    session: Pick<Session, 'directory' | 'workspaceScope' | 'projectID' | 'transfer'>
   ) => {
     const selected = folderFilter();
-    return (
-      !selected || (workspaceScope !== 'workspace' && isSameWorkspacePath(directory, selected))
-    );
+    if (!selected) return true;
+    if (session.transfer) return isSameWorkspacePath(session.transfer.originDirectory, selected);
+    if (session.workspaceScope === 'workspace') return false;
+    if (sessionHistoryScope() === 'descendants')
+      return getRelativePathWithinWorkspace(session.directory, selected) !== null;
+    if (sessionHistoryScope() === 'project' && historyProjectID())
+      return session.projectID === historyProjectID();
+    return isSameWorkspacePath(session.directory, selected);
   };
   const recycleBinEntries = createMemo(() =>
-    (state.recycleBinEntries || []).filter((entry) =>
-      matchesFolderFilter(entry.root?.directory, entry.root?.workspaceScope)
-    )
+    (state.recycleBinEntries || []).filter((entry) => matchesFolderFilter(entry.root))
   );
   const recycleBinSessionIds = createMemo(() => getRecycleBinSessionIds(recycleBinEntries()));
   const isVisibleSession = (session: Session) => {
@@ -1776,14 +1795,7 @@ export function SessionListView(props: {
     });
   };
   const visibleSessionsForList = createMemo(() =>
-    state.sessions.filter(
-      (session) =>
-        isVisibleSession(session) &&
-        matchesFolderFilter(
-          session.transfer?.originDirectory ?? session.directory,
-          session.transfer ? undefined : session.workspaceScope
-        )
-    )
+    state.sessions.filter((session) => isVisibleSession(session) && matchesFolderFilter(session))
   );
   createEffect(
     () =>
@@ -1820,12 +1832,7 @@ export function SessionListView(props: {
     const mergedSessions = new Map(resolvedSessions.map((session) => [session.id, session]));
     for (const session of state.sessions) mergedSessions.set(session.id, session);
     return [...mergedSessions.values()].filter(
-      (session) =>
-        isVisibleSession(session) &&
-        matchesFolderFilter(
-          session.transfer?.originDirectory ?? session.directory,
-          session.transfer ? undefined : session.workspaceScope
-        )
+      (session) => isVisibleSession(session) && matchesFolderFilter(session)
     );
   });
   const subagentSessions = createMemo(() =>
@@ -1860,12 +1867,7 @@ export function SessionListView(props: {
       .map((session) => loadedSessions.get(session.id) ?? session)
       .filter(
         (session) =>
-          isVisibleSession(session) &&
-          (wildcardDirectory() ||
-            matchesFolderFilter(
-              session.transfer?.originDirectory ?? session.directory,
-              session.transfer ? undefined : session.workspaceScope
-            ))
+          isVisibleSession(session) && (wildcardDirectory() || matchesFolderFilter(session))
       );
   });
   const filteredSessions = createMemo(() =>
@@ -2762,7 +2764,7 @@ export function SessionListView(props: {
     if (
       e.target instanceof Element &&
       e.target.closest(
-        '.session-list-selection, .session-list-section-header, .session-worktree-group-header, .session-selection-notice'
+        '.session-list-search button, .session-search-continue, .session-list-selection, .session-list-section-header, .session-worktree-group-header, .session-selection-notice'
       )
     )
       return;
@@ -2943,7 +2945,10 @@ export function SessionListView(props: {
               <SessionHistoryScopePicker
                 directory={directory}
                 hidden={selecting() || searchQuery().length > 0}
-                onScopeChange={setSessionHistoryScope}
+                onScopeChange={(scope, projectID) => {
+                  setHistoryProjectID(projectID);
+                  setSessionHistoryScope(scope);
+                }}
               />
             )}
           </Show>

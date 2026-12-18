@@ -238,7 +238,7 @@ export interface OpenCodeRuntime {
   restoreSession(rootID: string): Promise<void>;
   deleteSessionPermanently(rootID: string): Promise<void>;
   emptyRecycleBin(): Promise<void>;
-  reloadSessions(): Promise<void>;
+  reloadSessions(options?: { fresh?: boolean }): Promise<void>;
   loadMoreSessions(): Promise<void>;
   sendMessage(text: string, options?: SendMessageOptions): Promise<boolean>;
   retryMessage(messageId: string, sessionId?: string | null): Promise<void>;
@@ -3818,8 +3818,8 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     await sessionManagementOperations.emptyRecycleBin();
   }
 
-  async function reloadSessions() {
-    await Promise.all([loadSessions(), loadRecycleBin()]);
+  async function reloadSessions(options?: { fresh?: boolean }) {
+    await Promise.all([loadSessions(options), loadRecycleBin()]);
   }
 
   function loadOlderSessionPromptsForCurrentWorkspace(

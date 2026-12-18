@@ -10,6 +10,7 @@ import { resolveOpenCodeDataDirectory } from './opencode-data-directory';
 
 // Limit the result to candidate root sessions. The host still checks visibility,
 // path boundaries and worktree membership before reporting either option.
+// `root` and the returned directories use OpenCode's stored (physical) spelling.
 export function readLocalSessionDirectories(
   root: string,
   projectID: string | undefined,

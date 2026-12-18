@@ -63,6 +63,11 @@ export class OpenCodePathAliases {
     return mapStrings(value, (text) => this.replaceRoot(text, false));
   }
 
+  /** The workspace spelling of a directory OpenCode stored, such as a database row. */
+  fromServerDirectory(directory: string): string {
+    return this.enabled() ? this.replaceRoot(directory, false) : directory;
+  }
+
   private enabled() {
     return process.platform !== 'win32' && this.isEnabled();
   }

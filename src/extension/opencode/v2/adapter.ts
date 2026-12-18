@@ -935,6 +935,14 @@ export class OpenCodeV2Adapter {
       if (url.searchParams.get('roots') === 'true') target.searchParams.set('parentID', 'null');
       const result = (await raw('GET', target.pathname + target.search)) as SessionsResponse;
       if (!Array.isArray(result?.data)) throw new Error('Invalid OpenCode v2 session list');
+      // V2 supplies a cursor for every nonempty page, even the last one. Count
+      // raw rows before filtering so sparse scope searches keep scanning full pages.
+      const filter = options.sessionDirectoryFilter;
+      const nextCursor =
+        (options.sessionDirectoriesOnly || filter) &&
+        result.data.length < Number(target.searchParams.get('limit'))
+          ? undefined
+          : (result.cursor?.next ?? undefined);
       if (options.sessionDirectoriesOnly) {
         return {
           data: result.data.map(({ id, parentID, projectID, location, metadata }) => ({
@@ -944,17 +952,14 @@ export class OpenCodeV2Adapter {
             directory: location.directory,
             metadata,
           })),
-          nextCursor: result.cursor?.next ?? undefined,
+          nextCursor,
         };
       }
-      const filter = options.sessionDirectoryFilter;
       const rows = filter
         ? result.data.filter((session) => filter(session.location.directory, session.projectID))
         : result.data;
       const sessions = await Promise.all(rows.map((session) => this.session(session, options)));
-      return options.captureNextCursor
-        ? { data: sessions, nextCursor: result.cursor?.next ?? undefined }
-        : sessions;
+      return options.captureNextCursor ? { data: sessions, nextCursor } : sessions;
     }
     if (route === '/session' && method === 'POST') {
       const session = await data<SessionInfo>('POST', '/api/session', {

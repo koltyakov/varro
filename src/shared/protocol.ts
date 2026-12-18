@@ -1013,6 +1013,12 @@ export type DesktopSessionPaneSide = 'left' | 'right';
 /** How plain Enter delivers a message while the session is busy; Cmd/Ctrl+Enter uses the other. */
 export type BusySendMode = 'queue' | 'steer';
 export type SessionHistoryScope = 'directory' | 'descendants' | 'project';
+export type SessionHistorySelection = {
+  scope: SessionHistoryScope;
+  git: boolean;
+  /** Identifies the selected Git project when filtering a combined workspace list. */
+  projectID?: string;
+};
 /** null means there may still be matches in unchecked history. */
 export type SessionHistoryOptions = { nested: boolean | null; worktree: boolean | null };
 
@@ -1238,6 +1244,7 @@ export type ExtensionMessage =
       payload: ExtensionConfigSnapshot;
     }
   | { type: 'session/catalog-invalidated' }
+  | { type: 'session/history-options-invalidated' }
   | {
       type: 'theme/update';
       payload: { theme: WebviewThemeKind; windowChatTheme?: WindowChatTheme };

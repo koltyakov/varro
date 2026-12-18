@@ -35,6 +35,7 @@ import type {
   SessionLookup,
   SessionHistoryOptions,
   SessionHistoryScope,
+  SessionHistorySelection,
   SessionTitleFallbackResponse,
   WorkspaceStatusEventSummary,
   WorkspaceFilePick,
@@ -817,26 +818,15 @@ export const client = {
         }
         return { nested: value.nested, worktree: value.worktree };
       },
-      async get(directory: string): Promise<{ scope: SessionHistoryScope; git: boolean }> {
+      async get(directory: string) {
         const params = new URLSearchParams({ directory });
         const path = `${VARRO_API_ENDPOINTS.sessionHistoryScope}?${params.toString()}`;
-        const value = asRecord(await apiCall('GET', path));
-        if (!isSessionHistoryScope(value?.scope) || !isBoolean(value.git)) {
-          throw new Error(`Malformed response from ${path}`);
-        }
-        return { scope: value.scope, git: value.git };
+        return parseHistoryScope(await apiCall('GET', path), path);
       },
-      async set(
-        directory: string,
-        scope: SessionHistoryScope
-      ): Promise<{ scope: SessionHistoryScope; git: boolean }> {
+      async set(directory: string, scope: SessionHistoryScope) {
         const params = new URLSearchParams({ directory });
         const path = `${VARRO_API_ENDPOINTS.sessionHistoryScope}?${params.toString()}`;
-        const value = asRecord(await apiCall('POST', path, { scope }));
-        if (!isSessionHistoryScope(value?.scope) || !isBoolean(value.git)) {
-          throw new Error(`Malformed response from ${path}`);
-        }
-        return { scope: value.scope, git: value.git };
+        return parseHistoryScope(await apiCall('POST', path, { scope }), path);
       },
     },
     session: {
@@ -1390,6 +1380,18 @@ async function readPendingSnapshot<T>(
   return {
     items: requireArray<T>(partial.items, path),
     unavailableSessionIDs: partial.unavailableSessionIDs,
+  };
+}
+
+function parseHistoryScope<T>(response: T, path: string): SessionHistorySelection {
+  const value = asRecord(response);
+  if (!isSessionHistoryScope(value?.scope) || !isBoolean(value.git)) {
+    throw new Error(`Malformed response from ${path}`);
+  }
+  return {
+    scope: value.scope,
+    git: value.git,
+    projectID: value.git && isString(value.projectID) ? value.projectID : undefined,
   };
 }
 

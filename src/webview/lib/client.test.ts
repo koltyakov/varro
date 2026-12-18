@@ -43,6 +43,15 @@ async function loadClient() {
 
 type ClientApi = Awaited<ReturnType<typeof loadClient>>['client'];
 
+it('keeps the selected Git project when reading and changing the history scope', async () => {
+  const { client } = await loadClient();
+  const folder = { scope: 'directory', git: true, projectID: 'project-a' };
+  const worktree = { ...folder, scope: 'project' };
+  bridgeMocks.apiCall.mockResolvedValueOnce(folder).mockResolvedValueOnce(worktree);
+  await expect(client.varro.sessionHistoryScope.get('/a')).resolves.toEqual(folder);
+  await expect(client.varro.sessionHistoryScope.set('/a', 'project')).resolves.toEqual(worktree);
+});
+
 it('reads scope availability separately from the saved selection', async () => {
   const { client } = await loadClient();
   const options = { nested: false, worktree: true };

@@ -179,7 +179,7 @@ type EventHandlerDependencies = {
   permissionReplied?(permissionId: string): void;
   permissionVisible?(permissionId: string): void;
   fullAccessReplyFailed?(permission: Permission, cause: unknown): void;
-  syncPendingPermissions?(): Promise<void | boolean | object>;
+  syncPendingPermissions?(options?: { fresh: boolean }): Promise<void | boolean | object>;
   reconcileServerState?(): Promise<void | boolean | object>;
   invalidateMessageSync?(sessionId: string): void;
   respondPermission(
@@ -745,6 +745,13 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
       uiStore.stopLoading();
     }
     if (alreadySettled) return;
+    // OpenCode can decline parallel calls but publish only the first reply.
+    // Only a snapshot started after settlement can confirm which asks remain.
+    if (appStore.state.permissions.some((permission) => permission.sessionID === sessionId)) {
+      void deps
+        .syncPendingPermissions?.({ fresh: true })
+        .catch((err) => deps.logError('syncPendingPermissions after idle', err));
+    }
     deps
       .syncSession(sessionId)
       .catch((err) => logWarn('session-event syncSession after session.idle', err));

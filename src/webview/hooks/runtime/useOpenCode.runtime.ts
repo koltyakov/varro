@@ -116,8 +116,8 @@ export async function emptyRecycleBin() {
   await getCurrentOpenCodeRuntime().emptyRecycleBin();
 }
 
-export async function reloadSessions() {
-  await getCurrentOpenCodeRuntime().reloadSessions();
+export async function reloadSessions(options?: { fresh?: boolean }) {
+  await getCurrentOpenCodeRuntime().reloadSessions(options);
 }
 
 export async function loadMoreSessions() {

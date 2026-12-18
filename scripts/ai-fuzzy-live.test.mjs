@@ -719,6 +719,7 @@ test('native fractional grabs use distinct thumb endpoints and verify fractional
       clientWidth: 490,
       getBoundingClientRect: () => ({ top: 100, bottom: 900, right: 500, height: 800 }),
       hasAttribute: () => true,
+      getAttribute: () => 'visible',
       querySelectorAll: () => [list],
     };
     controller.evaluate = async (expression) =>
@@ -806,6 +807,31 @@ test('fractional targeting checks the held destination when release shrinks the 
     const result = await withFakeClock(t, () => controller.dragTranscriptScrollbar(0.25));
     assert.equal(result.attempts.length, 1);
     assert.equal(result.attempts[0].reached, drift === 0);
+  }
+});
+
+test('a shorter range can move scrollTop while keeping the held message in place', async (t) => {
+  const controller = Object.create(CdpController.prototype);
+  controller.evaluate = async (expression) =>
+    expression.includes('hasAttribute')
+      ? { held: true, visible: true, top: 7684, range: 30842, messageId: 'm', rowTop: -8 }
+      : { x: 491, start: 636, end: 194, range: 30842, travel: 590 };
+  controller.call = async () => {};
+  for (const [messageId, top, expected] of [
+    ['m', -8, true],
+    ['other', -8, false],
+    ['m', -12, false],
+  ]) {
+    controller.captureActionState = async () => ({
+      transcript: {
+        scrollTop: 6901,
+        scrollHeight: 23476,
+        clientHeight: 610,
+        visibleRows: [{ messageId, top }],
+      },
+    });
+    const result = await withFakeClock(t, () => controller.dragTranscriptScrollbar(0.25));
+    assert.equal(result.attempts[0].reached, expected);
   }
 });
 

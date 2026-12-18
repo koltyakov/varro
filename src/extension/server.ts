@@ -419,6 +419,11 @@ export class OpenCodeServer extends EventEmitter {
       .replace(/^[a-z]:[\\/]/, (drive) => drive.toUpperCase());
   }
 
+  /** The workspace spelling of a directory read from OpenCode's own storage. */
+  workspaceDirectory(directory: string) {
+    return this.transport.workspaceDirectory(directory);
+  }
+
   get url(): string {
     return this.processManager.url;
   }

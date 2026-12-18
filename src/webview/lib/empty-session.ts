@@ -23,16 +23,20 @@ export function isEmptySession(session: Session) {
   return session.time.archived == null && session.time.created === session.time.updated;
 }
 
+export function isUntouchedDraft(session: Session) {
+  return isEmptySession(session) && isPlaceholderSessionTitle(session.title);
+}
+
 export function shouldHideEmptySessionFromList(
   session: Session,
   options: EmptySessionStateOptions
 ) {
-  if (!isEmptySession(session) || !isPlaceholderSessionTitle(session.title)) return false;
+  if (!isUntouchedDraft(session)) return false;
   return !hasEmptySessionKeepReason(session, options);
 }
 
 export function shouldPruneEmptySession(session: Session, options: EmptySessionPruneOptions) {
-  if (!isEmptySession(session) || !isPlaceholderSessionTitle(session.title)) return false;
+  if (!isUntouchedDraft(session)) return false;
   if (Date.now() - session.time.updated < EMPTY_SESSION_PRUNE_GRACE_MS) return false;
   return !hasEmptySessionKeepReason(session, options);
 }

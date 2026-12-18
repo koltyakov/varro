@@ -1258,6 +1258,33 @@ describe('RestProxy session-catalog', () => {
     expect(proxy.isSessionCatalogInventoryAuthorized('old')).toBe(false);
   });
 
+  it('keeps an older wildcard page available when a new session is created', async () => {
+    const request = vi.fn(async (method: string, path: string) => {
+      if (path === '/project/current') return { id: 'global', vcs: 'none', worktree: '/' };
+      if (method === 'POST' && path === '/session') return { id: 'new', directory: '/repo' };
+      if (path.startsWith('/experimental/session?'))
+        return { data: ['first', 'second'].map((id) => ({ id, directory: '/repo/sub' })) };
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(request),
+      getSessionHistoryScope: () => 'descendants',
+    });
+    const path = '/session?directory=%2Frepo&search=*&roots=true&limit=1';
+    await proxy.handleRequest(makePayload(1, 'GET', path));
+    expectApiResponse(callbacks, {
+      id: 1,
+      data: { items: [{ id: 'first', directory: '/repo/sub' }], hasMore: true, continuation: 1 },
+    });
+    await proxy.handleRequest(makePayload(2, 'POST', '/session', {}));
+    expectApiResponse(callbacks, { id: 2, data: expect.objectContaining({ id: 'new' }) });
+    await proxy.handleRequest(makePayload(3, 'GET', `${path}&continuation=1`));
+    expectApiResponse(callbacks, {
+      id: 3,
+      data: { items: [{ id: 'second', directory: '/repo/sub' }], hasMore: false },
+    });
+  });
+
   it('resumes sparse wildcard searches and drains overflow without skipping rows or authorizing them early', async () => {
     const cursors: (string | null)[] = [];
     const request = vi.fn(async (_method: string, path: string) => {
@@ -1529,7 +1556,10 @@ describe('RestProxy session-catalog', () => {
     );
 
     expect(updateSessionHistoryScope).toHaveBeenCalledWith('project:project-1', 'project');
-    expectApiResponse(callbacks, { id: 2247, data: { scope: 'project', git: true } });
+    expectApiResponse(callbacks, {
+      id: 2247,
+      data: { scope: 'project', git: true, projectID: 'project-1' },
+    });
   });
 
   it('resolves project VCS from the project list when the current project omits it', async () => {
@@ -1548,7 +1578,10 @@ describe('RestProxy session-catalog', () => {
       makePayload(2248, 'GET', '/varro/session-history-scope?directory=%2Frepo')
     );
 
-    expectApiResponse(callbacks, { id: 2248, data: { scope: 'directory', git: true } });
+    expectApiResponse(callbacks, {
+      id: 2248,
+      data: { scope: 'directory', git: true, projectID: 'project-1' },
+    });
   });
 
   it('deduplicates normalized current-project requests and invalidates the cache safely', async () => {

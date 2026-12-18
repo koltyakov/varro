@@ -252,6 +252,81 @@ describe('SidebarProvider editor panels', () => {
     }
   });
 
+  it('refreshes cached history options without forwarding unlisted session details', async () => {
+    const rows: { id: string; directory: string; projectID: string }[] = [];
+    const server = createServer({
+      apiVersion: 2,
+      isAttachOnly: true,
+      request: vi.fn(async (_method: string, path: string) => {
+        if (path === '/project/current') return { id: 'git', vcs: 'git', worktree: '/repo' };
+        if (path.startsWith('/experimental/worktree?'))
+          return rows.some((row) => row.directory === '/linked')
+            ? [{ strategy: 'git', directory: '/linked' }]
+            : [];
+        if (path.startsWith('/experimental/session?')) return { data: [...rows] };
+        return [];
+      }),
+    });
+    const { provider } = await createSidebarProviderInstance({ server });
+    const { posted } = attachTestView(provider);
+    const readOptions = (id: number) =>
+      provider.handleMessage({
+        type: 'api/request',
+        payload: {
+          id,
+          method: 'GET',
+          path: '/varro/session-history-scope?directory=%2Frepo&options=true',
+        },
+      });
+    const notify = (directory: string, projectID: string, parentID?: string) => {
+      const info = { id: `s${rows.length}`, directory, projectID, parentID };
+      rows.push(info);
+      provider.post({
+        type: 'server/event',
+        payload: { type: 'session.created', properties: { info } },
+      });
+    };
+    try {
+      await readOptions(9150);
+      expect(posted).toContainEqual({
+        type: 'api/response',
+        payload: { id: 9150, data: { nested: false, worktree: false } },
+      });
+      posted.length = 0;
+      notify('/repo-other', 'other');
+      notify('/repo/sub', 'other', 'parent');
+      notify('/repo', 'git');
+      expect(posted).not.toContainEqual({ type: 'session/history-options-invalidated' });
+      posted.length = 0;
+      notify('/linked', 'git');
+      expect(posted).toContainEqual({ type: 'session/history-options-invalidated' });
+      posted.length = 0;
+      notify('/linked', 'git');
+      expect(posted).toContainEqual({ type: 'session/history-options-invalidated' });
+      await readOptions(9151);
+      expect(posted).toContainEqual({
+        type: 'api/response',
+        payload: { id: 9151, data: { nested: false, worktree: true } },
+      });
+      expect(posted).not.toContainEqual(
+        expect.objectContaining({
+          type: 'server/event',
+          payload: expect.objectContaining({ type: 'session.created' }),
+        })
+      );
+      posted.length = 0;
+      notify('/repo/sub', 'other');
+      expect(posted).toContainEqual({ type: 'session/history-options-invalidated' });
+      await readOptions(9152);
+      expect(posted).toContainEqual({
+        type: 'api/response',
+        payload: { id: 9152, data: { nested: true, worktree: true } },
+      });
+    } finally {
+      await provider.dispose();
+    }
+  });
+
   it('persists hiding a moved link and invalidates lists without changing the conversation', async () => {
     const workspaceState = createWorkspaceState();
     const moved = {

@@ -950,6 +950,66 @@ describe('SessionListView model details', () => {
     expect(reloadSessionsMock).not.toHaveBeenCalled();
   });
 
+  it('reveals a newly populated worktree without reloading sessions or changing scope', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'directory',
+      git: true,
+    });
+    const options = vi
+      .mocked(client.varro.sessionHistoryScope.options)
+      .mockResolvedValueOnce({ nested: false, worktree: false })
+      .mockResolvedValue({ nested: false, worktree: true });
+    openRepoWorkspace();
+    renderSessionList();
+    await vi.waitFor(() => expect(options).toHaveBeenCalledOnce());
+    flushSolid();
+    expect(container.querySelector('.session-history-scope-trigger')).toBeNull();
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'session/history-options-invalidated' },
+      })
+    );
+    await vi.waitFor(() => expect(options).toHaveBeenCalledTimes(2));
+    flushSolid();
+    click(container.querySelector<HTMLButtonElement>('.session-history-scope-trigger')!);
+    expect(container.querySelector('.session-history-scope-menu')?.textContent).toContain(
+      'Worktree'
+    );
+    expect(reloadSessionsMock).not.toHaveBeenCalled();
+  });
+
+  it('refreshes open worktree groups and counts after external sessions are created', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+      projectID: 'project-1',
+    });
+    openRepoWorkspace();
+    const feature = session('feature-1', Date.now(), { directory: '/worktrees/feature' });
+    seedSessions([feature]);
+    renderSessionList();
+    await vi.waitFor(() => expect(reloadSessionsMock).toHaveBeenCalledOnce());
+    reloadSessionsMock.mockImplementationOnce(async () =>
+      seedSessions([
+        feature,
+        session('feature-2', Date.now(), { directory: '/worktrees/feature' }),
+        session('other', Date.now(), { directory: '/worktrees/other' }),
+      ])
+    );
+    window.dispatchEvent(
+      new MessageEvent('message', { data: { type: 'session/history-options-invalidated' } })
+    );
+    flushSolid();
+    expect(reloadSessionsMock).toHaveBeenCalledTimes(2);
+    expect(reloadSessionsMock).toHaveBeenLastCalledWith({ fresh: true });
+    expect(
+      Array.from(
+        container.querySelectorAll('.session-worktree-group-count'),
+        (el) => el.textContent
+      ).toSorted()
+    ).toEqual(['1', '2']);
+  });
+
   it('refreshes after a move and ignores an older inventory response', async () => {
     const pending = deferred<{ nested: boolean; worktree: boolean }>();
     vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
@@ -1440,6 +1500,52 @@ describe('SessionListView model details', () => {
           ?.querySelector('.session-item-title-text')?.textContent
       ).toBe('nested-session');
       flushSolid();
+    }
+  );
+
+  it.each(['descendants', 'project'] as const)(
+    'respects %s in a selected workspace folder and its title search',
+    async (scope) => {
+      const saved = { scope, git: true, projectID: 'project-1' };
+      vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue(saved);
+      openRepoWorkspace();
+      applyState(
+        storePath('editorContext', 'workspaceFolders', [
+          { name: 'Repo', path: '/repo' },
+          { name: 'Other', path: '/repo-other' },
+        ])
+      );
+      const matching = session('matching', 4, {
+        directory: scope === 'project' ? '/branch' : '/repo/sub',
+        projectID: scope === 'project' ? 'project-1' : 'subrepo',
+      });
+      const rows = [
+        matching,
+        session('other', 3, { directory: '/repo-other', projectID: 'other' }),
+        session('workspace', 2, { directory: '/repo/sub', workspaceScope: 'workspace' }),
+      ];
+      seedSessions(rows);
+      vi.spyOn(client.session, 'list').mockResolvedValue({ items: [matching], hasMore: false });
+      renderSessionList();
+      click(container.querySelector<HTMLButtonElement>('.workspace-picker-button')!);
+      click(container.querySelector<HTMLButtonElement>('[data-workspace-path="/repo"]')!);
+      await vi.waitFor(() => expect(reloadSessionsMock).toHaveBeenCalled());
+      flushSolid();
+      if (scope === 'project') {
+        const groups = container.querySelectorAll<HTMLElement>('.session-worktree-group-toggle');
+        expect(groups).toHaveLength(1);
+        click(groups[0]!);
+      }
+      const titles = () =>
+        Array.from(container.querySelectorAll('.session-item-title-text'), (el) => el.textContent);
+      expect(titles()).toEqual(['matching']);
+      const search = container.querySelector<HTMLInputElement>('.session-list-search-input')!;
+      search.value = 'match';
+      search.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      flushSolid();
+      await vi.waitFor(() => expect(client.session.list).toHaveBeenCalled());
+      flushSolid();
+      expect(titles()).toEqual(['matching']);
     }
   );
 

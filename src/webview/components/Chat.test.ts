@@ -3366,6 +3366,20 @@ describe('header status badges', () => {
     ).toBeNull();
   });
 
+  it('keeps a titled empty session when returning to the sessions list', async () => {
+    const deleteImmediatelySpy = spyOnDeleteImmediately();
+    applyState(storePath('sessions', [untouchedSession('external', Date.now(), 'Release notes')]));
+    applyState(storePath('activeSessionId', 'external'));
+    renderChat();
+
+    click(queryButton('.chat-header .chat-header-btn[aria-label="Back to sessions"]'));
+    await Promise.resolve();
+    flushSolid();
+
+    expect(deleteImmediatelySpy).not.toHaveBeenCalled();
+    expect(trimmedTexts('.session-item-title')).toContain('Release notes');
+  });
+
   it('deletes an untouched active session when returning to the sessions list', async () => {
     const deleteImmediatelySpy = spyOnDeleteImmediately();
 

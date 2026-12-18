@@ -81,6 +81,40 @@ async function loadWithSession1InAutoMode() {
 }
 
 describe('useOpenCode permission and config flows', () => {
+  it('rechecks parallel asks on idle when only one rejection was published', async () => {
+    const handlers = captureServerEventHandlers();
+    configureReconciliationMocks();
+    const snapshot = deferred<ReturnType<typeof permissionListItem>[]>();
+    clientMocks.permissionList.mockReturnValue(snapshot.promise);
+    const { stateModule, hookModule } = await loadModules();
+    const dispose = mountUseOpenCode(hookModule);
+    try {
+      for (const id of ['first', 'second']) {
+        stateModule.addPermission({ ...permission(id), pattern: id });
+      }
+      flushSolid();
+      handlers.get('permission.replied')?.({
+        properties: { requestID: 'first', sessionID: 'session-1', reply: 'reject' },
+      });
+      const idle = (sessionID: string) =>
+        handlers.get('session.status')?.({ properties: { sessionID, status: { type: 'idle' } } });
+      idle('other');
+      expect(clientMocks.permissionList).not.toHaveBeenCalled();
+      idle('session-1');
+      flushSolid();
+      expect(clientMocks.permissionList).toHaveBeenCalledTimes(1);
+      expect(stateModule.state.permissions.map((p) => p.id)).toEqual(['second']);
+      stateModule.addPermission({ ...permission('late'), pattern: 'late' });
+      flushSolid();
+      snapshot.resolve([]);
+      await waitFor(() => expect(stateModule.state.permissions.map((p) => p.id)).toEqual(['late']));
+      expect(clientMocks.sessionRespondPermission).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
+
   it('keeps a matching ask that arrived after the rejection was submitted', async () => {
     const { stateModule, hookModule } = await loadModules();
     for (const id of ['first', 'second']) stateModule.addPermission(permission(id));

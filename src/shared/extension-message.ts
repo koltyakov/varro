@@ -53,6 +53,7 @@ const KNOWN_TYPES = new Set<string>([
   'database/attached',
   'config/update',
   'session/catalog-invalidated',
+  'session/history-options-invalidated',
   'session/transferred',
   'theme/update',
   'vscode/open-result',
@@ -479,6 +480,7 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
     }
 
     case 'session/catalog-invalidated':
+    case 'session/history-options-invalidated':
       return { type };
 
     case 'theme/update': {

@@ -16,6 +16,7 @@ import {
 import type {
   PendingAttentionSnapshot,
   SessionHistoryOptions,
+  SessionHistorySelection,
   SessionWorkspaceScope,
 } from '../../shared/protocol';
 import {
@@ -112,6 +113,8 @@ type SessionHistoryInventory = {
 };
 
 type InventoryEntry = {
+  root: string;
+  projectID?: string;
   expiresAt: number;
   value?: SessionHistoryInventory;
   pending?: {
@@ -262,8 +265,29 @@ export class SessionCatalog {
     return this.sessionDirectories.get(sessionID);
   }
   clearStatusCatalogs() {
-    this.clearHistoryProgress();
+    // A new session or fork can populate another scope, but it does not
+    // invalidate an existing search's older rows or its continuation.
+    for (const [key, { root, projectID }] of this.scopeOptions) {
+      // Keep the root for a later creation event, but isolate any in-flight response.
+      this.scopeOptions.set(key, { root, projectID, expiresAt: 0 });
+    }
     this.workspaceSessionStatusCoordinator.clearCatalogs();
+  }
+
+  invalidateHistoryOptionsForCreation(directory: string, projectID?: string) {
+    let changed = false;
+    for (const [key, entry] of this.scopeOptions) {
+      const relative = getRelativePathWithinWorkspace(directory, entry.root);
+      if (relative === '.') continue;
+      const sameProject = entry.projectID && entry.projectID === projectID;
+      if (relative === null && !sameProject) continue;
+      // The first session in a new checkout can arrive before the worktree cache expires.
+      if (sameProject && projectID) this.projectGitWorktrees.delete(projectID);
+      // Keep watching this root if another creation arrives before the view reads again.
+      this.scopeOptions.set(key, { root: entry.root, projectID: entry.projectID, expiresAt: 0 });
+      changed = true;
+    }
+    return changed;
   }
 
   clearHistoryProgress(scopeChanged = false) {
@@ -1636,7 +1660,11 @@ export class SessionCatalog {
   ) {
     signal?.throwIfAborted();
     const key = `${normalizeWorkspaceIdentity(root)}\0${this.getSessionHistoryScopeKey(project, root)}`;
-    const entry: InventoryEntry = this.scopeOptions.get(key) ?? { expiresAt: 0 };
+    const entry: InventoryEntry = this.scopeOptions.get(key) ?? {
+      root,
+      projectID: project.vcs === 'git' ? project.id : undefined,
+      expiresAt: 0,
+    };
     if (!entry.pending) {
       if (entry.value && entry.expiresAt > Date.now() && (!older || !entry.value.stream))
         return entry.value;
@@ -1755,8 +1783,14 @@ export class SessionCatalog {
           })
         )
           continue;
-        const kind = classify(session.directory, session.projectID);
-        if (kind) directories?.[kind].add(session.directory);
+        // Local inventory rows use OpenCode's physical paths. API rows already
+        // use the spelling of the open workspace, including any symlink.
+        const directory =
+          directories && server.workspaceDirectory
+            ? server.workspaceDirectory(session.directory)
+            : session.directory;
+        const kind = classify(directory, session.projectID);
+        if (kind) directories?.[kind].add(directory);
         if (kind === 'project') options.worktree = true;
         if (kind === 'descendants') options.nested = true;
         if (!directories && options.nested && (!canHaveWorktrees || options.worktree)) return true;
@@ -1771,7 +1805,12 @@ export class SessionCatalog {
         ...this.callbacks.sessionTrash.hiddenSessionIds(),
       ];
       const local = await raceAgainstAbort(
-        readLocalSessionDirectories(root, projectID, server.apiVersion, hiddenIDs),
+        readLocalSessionDirectories(
+          server.editorDirectory?.(root) ?? root,
+          projectID,
+          server.apiVersion,
+          hiddenIDs
+        ),
         batch.signal
       ).catch((error: unknown) => {
         batch.signal.throwIfAborted();
@@ -1978,7 +2017,12 @@ export class SessionCatalog {
     }
     const stored = this.callbacks.getSessionHistoryScopeByKey?.(key) ?? 'directory';
     const scope = stored === 'project' && project.vcs !== 'git' ? 'descendants' : stored;
-    return { scope, git: project.vcs === 'git' };
+    const git = project.vcs === 'git';
+    return {
+      scope,
+      git,
+      projectID: git ? project.id : undefined,
+    } satisfies SessionHistorySelection;
   }
 
   private applySessionCatalogScope(url: URL, scope: ResolvedSessionCatalogScope) {

@@ -24,7 +24,7 @@ import {
   state,
   stopLoading,
 } from './state';
-import { isEmptySession } from './empty-session';
+import { isUntouchedDraft } from './empty-session';
 import { resetMessageEditState } from './message-edit-state';
 import { resetToolCallExpansionState } from './tool-call-expansion-state';
 
@@ -75,7 +75,7 @@ export function getDiscardableActiveBlankSessionId(): string | false {
   const sessionId = state.activeSessionId;
   if (!sessionId || state.messagesLoading || state.messages.length > 0) return false;
   const session = state.sessions.find((item) => item.id === sessionId);
-  if (!session || !isEmptySession(session)) return false;
+  if (!session || !isUntouchedDraft(session)) return false;
   if (state.queuedMessages.some((item) => item.sessionId === sessionId)) return false;
   if (isSessionAwaitingInput(sessionId)) return false;
   const statusType = state.sessionStatus[sessionId]?.type;

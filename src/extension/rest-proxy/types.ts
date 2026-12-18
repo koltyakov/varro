@@ -73,7 +73,9 @@ export interface RestProxyCallbacks {
     parts: Record<string, unknown>[]
   ): Record<string, unknown>[];
   server: Pick<OpenCodeServer, 'apiVersion' | 'getWorkspaceCwd' | 'request'> &
-    Partial<Pick<OpenCodeServer, 'isAttachOnly' | 'url'>>;
+    Partial<
+      Pick<OpenCodeServer, 'isAttachOnly' | 'url' | 'editorDirectory' | 'workspaceDirectory'>
+    >;
   contextProvider: Pick<
     ContextProvider,
     | 'context'

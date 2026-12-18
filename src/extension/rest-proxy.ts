@@ -131,6 +131,9 @@ export class RestProxy {
   invalidateSessionCatalog(options: { movedSessionID?: string; scopeChanged?: boolean } = {}) {
     return this.catalog.invalidateSessionCatalog(options);
   }
+  invalidateHistoryOptionsForCreation(directory: string, projectID?: string) {
+    return this.catalog.invalidateHistoryOptionsForCreation(directory, projectID);
+  }
   loadPermissionModeRecoveryCatalog(): Promise<{
     complete: boolean;
     sessions: WorkspaceSession[];
