@@ -3,6 +3,8 @@ import { expect, it } from 'vitest';
 import {
   clearSelectedAgentForSession,
   clearSelectedModelForSession,
+  getModelDisplayName,
+  setModelDisplayName,
   setSelectedAgent,
   setSelectedModel,
 } from './state-model-selection';
@@ -23,6 +25,19 @@ it('persists per-session model and agent clears in the same turn as selection', 
   flush();
   expect(state.sessionSelectedAgents).toEqual({ keep: 'build' });
   expect(state.sessionSelectedModels).toEqual({ keep: model });
+});
+
+it('drops the redundant Claude prefix only for claude-agent model names', () => {
+  expect(getModelDisplayName('claude-agent', 'opus', 'Claude Opus 5.5')).toBe('Opus 5.5');
+  expect(getModelDisplayName('claude-agent', 'claude', 'Claude')).toBe('Claude');
+  expect(getModelDisplayName('anthropic', 'claude-opus-5-5', 'Claude Opus 5.5')).toBe(
+    'Claude Opus 5.5'
+  );
+  setModelDisplayName('claude-agent', 'opus', 'Claude Big');
+  flush();
+  expect(getModelDisplayName('claude-agent', 'opus', 'Claude Opus 5.5')).toBe('Claude Big');
+  setModelDisplayName('claude-agent', 'opus', '');
+  flush();
 });
 
 it('can reselect a cleared session choice before the next render', () => {

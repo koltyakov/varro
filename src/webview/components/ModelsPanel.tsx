@@ -20,6 +20,7 @@ import {
   isModelPinned,
   isProviderLimitPinned,
   getListedProviderModels,
+  getDefaultModelDisplayName,
   getModelDisplayName,
   hasManagedModelCatalog,
   isLargeModelCatalog,
@@ -569,8 +570,12 @@ export function ModelsPanel() {
     ) {
       return;
     }
-    const name =
-      renameInputRef?.value.trim() === rename.originalName ? '' : renameInputRef?.value || '';
+    const value = renameInputRef?.value.trim() || '';
+    const isDefault =
+      value === rename.originalName ||
+      (!!rename.modelID &&
+        value === getDefaultModelDisplayName(rename.providerID, rename.originalName));
+    const name = isDefault ? '' : renameInputRef?.value || '';
     if (rename.modelID) setModelDisplayName(rename.providerID, rename.modelID, name);
     else setProviderLimitPin(rename.providerID, name);
     setRenameDialog(null);
@@ -1661,7 +1666,10 @@ function ModelCatalogDialog(props: { provider: ModelProvider; onClose: () => voi
                           onChange={(event) => toggleModel(model.id, event.currentTarget.checked)}
                         />
                         <span class="models-model-catalog-name">
-                          <FormattedModelName name={model.name} showSpeedLabel />
+                          <FormattedModelName
+                            name={getDefaultModelDisplayName(props.provider.id, model.name)}
+                            showSpeedLabel
+                          />
                           <span class="models-model-catalog-id">({model.id})</span>
                         </span>
                       </label>

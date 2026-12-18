@@ -377,8 +377,21 @@ export function modelVisibilityKey(providerID: string, modelID: string) {
   return `${providerID}:${modelID}`;
 }
 
+const CLAUDE_AGENT_PROVIDER_ID = 'claude-agent';
+const CLAUDE_MODEL_NAME_PREFIX = /^claude\s+/i;
+
+/** Catalog model name without a prefix that repeats its provider, such as `Claude Opus 5.5`. */
+export function getDefaultModelDisplayName(providerID: string, name: string) {
+  if (providerID !== CLAUDE_AGENT_PROVIDER_ID) return name;
+  const stripped = name.replace(CLAUDE_MODEL_NAME_PREFIX, '');
+  return stripped.trim() ? stripped : name;
+}
+
 export function getModelDisplayName(providerID: string, modelID: string, fallbackName: string) {
-  return state.modelDisplayNames[modelVisibilityKey(providerID, modelID)] || fallbackName;
+  return (
+    state.modelDisplayNames[modelVisibilityKey(providerID, modelID)] ||
+    getDefaultModelDisplayName(providerID, fallbackName)
+  );
 }
 
 /** Provider and model names for a permission reviewer route, including TypeSafe Jev. */
