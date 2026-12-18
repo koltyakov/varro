@@ -188,11 +188,13 @@ export class OpenCodeTransport {
       new OpenCodeV2GenerationTiming(annotations),
       (shell, directory, signal, evidence) =>
         backgroundJudge.classify(shell, directory, signal, evidence),
-      async (sessionID, directory) => {
-        const statuses = asRecord(
-          await this.request('GET', '/session/status', undefined, { directory })
-        );
-        const current = asRecord(statuses?.[sessionID]) ?? { type: 'idle' };
+      async (sessionID, directory, status) => {
+        const current = status ??
+          asRecord(
+            asRecord(await this.request('GET', '/session/status', undefined, { directory }))?.[
+              sessionID
+            ]
+          ) ?? { type: 'idle' };
         const event = {
           type: 'session.status',
           workspaceDirectory: directory,

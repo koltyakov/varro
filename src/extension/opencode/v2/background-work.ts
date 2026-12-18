@@ -28,8 +28,18 @@ export class OpenCodeV2BackgroundWork {
   private readonly sessionMutations = new Map<string, number>();
   private readonly waiting = new Map<
     string,
-    { directory?: string; endedAt: number | null; work?: BackgroundWorkSummary }
+    {
+      directory?: string;
+      endedAt: number | null;
+      work?: BackgroundWorkSummary;
+      /** Set when Waiting relied on a job snapshot older than the turn; a newer one decides. */
+      verifyAfter?: number;
+    }
   >();
+  /** Revision of each session's latest execution start. */
+  private readonly turnStarts = new Map<string, number>();
+  /** Stale waits whose status must be re-read; a woken turn can consume the job it waited on. */
+  private readonly verifications = new Map<string, string | undefined>();
   private readonly stoppedSessions = new Set<string>();
   private readonly jobs = new Map<
     string,
@@ -79,6 +89,7 @@ export class OpenCodeV2BackgroundWork {
     if (!isString(data.sessionID)) return;
     if (type.startsWith('session.execution.') || type.startsWith('session.step.'))
       this.sessionMutations.set(data.sessionID, ++this.revision);
+    if (type === 'session.execution.started') this.turnStarts.set(data.sessionID, this.revision);
     if (
       (type === 'session.step.ended' && data.finish === 'stop') ||
       type === 'session.execution.succeeded'
@@ -91,6 +102,17 @@ export class OpenCodeV2BackgroundWork {
           work: this.leadWork(data.sessionID),
         });
     }
+    if (type === 'session.execution.succeeded') {
+      // The job snapshot predates this turn, so it can still list the job whose result
+      // started the turn. Keep Waiting until a fresh snapshot confirms or clears it.
+      const waiting = this.waiting.get(data.sessionID);
+      const native = this.jobs.get(data.sessionID);
+      const turnStart = this.turnStarts.get(data.sessionID);
+      if (waiting && native && turnStart !== undefined && native.version < turnStart) {
+        waiting.verifyAfter = this.revision;
+        this.verifications.set(data.sessionID, waiting.directory);
+      }
+    }
     if (type === 'session.execution.started' || type === 'session.step.started')
       this.stoppedSessions.delete(data.sessionID);
     if (
@@ -100,12 +122,26 @@ export class OpenCodeV2BackgroundWork {
       type === 'session.deleted'
     ) {
       this.waiting.delete(data.sessionID);
+      this.verifications.delete(data.sessionID);
       if (type !== 'session.step.started') this.stoppedSessions.add(data.sessionID);
     }
+    if (type === 'session.deleted') this.turnStarts.delete(data.sessionID);
   }
 
   isWaiting(sessionID: string): boolean {
     return this.waiting.has(sessionID);
+  }
+
+  waitingIDs(): string[] {
+    return [...this.waiting.keys()];
+  }
+
+  /** Returns, once, the directory to re-read when a session's Waiting needs verification. */
+  takeVerification(sessionID: string): { directory?: string } | undefined {
+    if (!this.verifications.has(sessionID)) return undefined;
+    const directory = this.verifications.get(sessionID);
+    this.verifications.delete(sessionID);
+    return { directory };
   }
   hasShell(id: string): boolean {
     return this.shells.has(id);
@@ -242,13 +278,19 @@ export class OpenCodeV2BackgroundWork {
     for (const [sessionID, waiting] of this.waiting) {
       if (waiting.directory !== directory) continue;
       if ((this.sessionMutations.get(sessionID) ?? 0) > version) continue;
+      // A native snapshot taken after the stale wait lists every undelivered job.
+      const verified =
+        jobs !== undefined && waiting.verifyAfter !== undefined && version > waiting.verifyAfter;
       if (activeSessionIDs.has(sessionID)) {
         this.waiting.delete(sessionID);
       } else if (this.pending(sessionID).length === 0) {
         // Recover missed continuation events and server restarts without flashing Worked
         // during the normal shell-exit -> notification -> execution-start handoff.
-        if (waiting.endedAt === null) waiting.endedAt = Date.now();
+        if (verified) this.waiting.delete(sessionID);
+        else if (waiting.endedAt === null) waiting.endedAt = Date.now();
         else if (Date.now() - waiting.endedAt >= 2_000) this.waiting.delete(sessionID);
+      } else if (verified) {
+        waiting.verifyAfter = undefined;
       }
     }
     return [...this.waiting.keys()];
@@ -303,6 +345,7 @@ export class OpenCodeV2BackgroundWork {
   clearSession(sessionID: string): void {
     this.sessionMutations.set(sessionID, ++this.revision);
     this.waiting.delete(sessionID);
+    this.verifications.delete(sessionID);
     this.stoppedSessions.add(sessionID);
   }
 
@@ -311,6 +354,8 @@ export class OpenCodeV2BackgroundWork {
     this.mutations.clear();
     this.sessionMutations.clear();
     this.waiting.clear();
+    this.turnStarts.clear();
+    this.verifications.clear();
     this.stoppedSessions.clear();
     this.jobs.clear();
     this.snapshots.clear();

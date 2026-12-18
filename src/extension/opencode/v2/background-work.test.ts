@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ShellInfo } from '@opencode/client';
+import type { JobInfo, ShellInfo } from '@opencode/client';
+import { asRecord } from '../../../shared/type-utils';
 import { OpenCodeV2Adapter } from './adapter';
 import { projectV2Event } from './events';
 
@@ -317,6 +318,162 @@ describe('v2 background completion', () => {
     adapter.observe('session.execution.succeeded', { sessionID: 'ses_one' });
     resolveShells({ data: [] });
     expect(await pending).toEqual(WAITING_ON_SHELL);
+  });
+
+  describe('a turn woken by a completed subagent', () => {
+    /** The session lives in /site while the editor window's folder is /window. */
+    const SITE = '/site';
+    const WINDOW = '/window';
+    const sessionID = 'ses_site';
+    const subagent: JobInfo = {
+      kind: 'subagent',
+      id: 'job_design',
+      sessionID,
+      childSessionID: 'ses_design',
+      agent: 'general',
+      description: 'Redesign the home page',
+      status: 'running',
+      time: { started: 5 },
+    };
+    const otherSubagent: JobInfo = {
+      ...subagent,
+      id: 'job_review',
+      childSessionID: 'ses_review',
+      description: 'Review the copy',
+    };
+    type Published = { sessionID: string; directory?: string; status: unknown };
+
+    /** A native-jobs server and a publisher that, like the transport, re-reads status on demand. */
+    function wokenTurnFixture(jobs: JobInfo[]) {
+      const server = { jobs };
+      const wire = vi.fn(async (_method: string, path: string) => {
+        const url = new URL(path, 'http://localhost');
+        if (path === '/api/session/active') return { data: {} };
+        if (url.pathname === '/api/shell') return { data: [] };
+        if (url.pathname === '/api/experimental/job') return { data: server.jobs };
+        if (url.pathname.startsWith('/api/session/')) {
+          const id = decodeURIComponent(url.pathname.slice('/api/session/'.length));
+          return { data: { id, location: { directory: SITE } } };
+        }
+        throw new Error(`Unexpected request ${path}`);
+      });
+      const published: Published[] = [];
+      let releaseRefresh!: () => void;
+      const refreshGate = new Promise<void>((resolve) => {
+        releaseRefresh = resolve;
+      });
+      const adapter: OpenCodeV2Adapter = new OpenCodeV2Adapter(
+        wire,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        async (id, directory, known) => {
+          if (known) {
+            published.push({ sessionID: id, directory, status: known });
+            return;
+          }
+          await refreshGate;
+          const statuses = asRecord(
+            await adapter.request('GET', '/session/status', undefined, { directory })
+          );
+          published.push({ sessionID: id, directory, status: statuses?.[id] ?? { type: 'idle' } });
+        }
+      );
+      adapter.setServerVersion('2.2.6');
+      const readStatus = (directory: string) =>
+        adapter.request('GET', '/session/status', undefined, { directory });
+      const observe = (type: string, data: { finish?: string } = {}) =>
+        adapter.observe(type, { sessionID, ...data }, undefined, SITE);
+      return { server, adapter, published, releaseRefresh, readStatus, observe };
+    }
+
+    /** The first turn starts the subagent; its result later wakes a second turn that ends. */
+    async function wakeAfterDelivery(fixture: ReturnType<typeof wokenTurnFixture>) {
+      const { readStatus, observe } = fixture;
+      observe('session.execution.started');
+      observe('session.step.started');
+      observe('session.step.ended', { finish: 'stop' });
+      observe('session.execution.succeeded');
+      // A status read while the subagent runs caches the job snapshot.
+      expect(await readStatus(SITE)).toMatchObject({
+        [sessionID]: { type: 'busy', background: true, backgroundKind: 'subagent' },
+      });
+      fixture.server.jobs = fixture.server.jobs.filter((job) => job.id !== subagent.id);
+      observe('session.execution.started');
+      observe('session.step.started');
+      observe('session.step.ended', { finish: 'stop' });
+      observe('session.execution.succeeded');
+    }
+
+    it('reproduces the stale wait: the cached snapshot keeps the finished turn busy', async () => {
+      const fixture = wokenTurnFixture([subagent]);
+      await wakeAfterDelivery(fixture);
+      // The projected end of the woken turn still says busy, waiting on the delivered job.
+      expect(
+        projectV2Event(
+          { type: 'session.execution.succeeded', data: { sessionID } },
+          fixture.adapter.eventContext(sessionID)
+        )
+      ).toMatchObject([
+        {
+          properties: {
+            status: { type: 'busy', background: true, backgroundSessionID: 'ses_design' },
+          },
+        },
+      ]);
+      // Status reads for the window's folder never reconcile a session in another directory.
+      await fixture.readStatus(WINDOW);
+      expect(fixture.adapter.eventContext(sessionID)?.backgroundPending).toBe(true);
+      expect(fixture.published).toEqual([]);
+    });
+
+    it('re-reads the session directory and publishes idle once the turn ends', async () => {
+      const fixture = wokenTurnFixture([subagent]);
+      await wakeAfterDelivery(fixture);
+      fixture.releaseRefresh();
+      await vi.waitFor(() =>
+        expect(fixture.published).toEqual([
+          { sessionID, directory: SITE, status: { type: 'idle' } },
+        ])
+      );
+      expect(fixture.adapter.eventContext(sessionID)?.backgroundPending).toBe(false);
+      expect(await fixture.readStatus(SITE)).toEqual({});
+    });
+
+    it('keeps waiting when the fresh snapshot still lists other work', async () => {
+      const fixture = wokenTurnFixture([subagent, otherSubagent]);
+      await wakeAfterDelivery(fixture);
+      fixture.releaseRefresh();
+      await vi.waitFor(() =>
+        expect(fixture.published).toMatchObject([
+          {
+            sessionID,
+            directory: SITE,
+            status: {
+              type: 'busy',
+              background: true,
+              backgroundCommand: otherSubagent.description,
+              backgroundSessionID: 'ses_review',
+            },
+          },
+        ])
+      );
+      expect(fixture.adapter.eventContext(sessionID)?.backgroundPending).toBe(true);
+    });
+
+    it('publishes idle to open views when a status read ends a wait', async () => {
+      vi.useFakeTimers();
+      const fixture = wokenTurnFixture([subagent]);
+      expect(await fixture.readStatus(SITE)).toMatchObject({ [sessionID]: { background: true } });
+      // The job is delivered but no turn events reach this window.
+      fixture.server.jobs = [];
+      expect(await fixture.readStatus(SITE)).toMatchObject({ [sessionID]: { background: true } });
+      expect(fixture.published).toEqual([]);
+      vi.advanceTimersByTime(2_000);
+      expect(await fixture.readStatus(SITE)).toEqual({});
+      expect(fixture.published).toEqual([{ sessionID, directory: SITE, status: { type: 'idle' } }]);
+    });
   });
 
   it('stops only the waiting session shells when Stop is requested', async () => {

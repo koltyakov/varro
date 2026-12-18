@@ -454,6 +454,8 @@ export class OpenCodeV2Adapter {
   private readonly stuckProcesses = new Map<string, { sessionID: string; reason: string }>();
   /** Processes this window has seen; the first sighting of a long job reviews it at once. */
   private readonly seenBackgroundProcesses = new Set<string>();
+  /** In-flight stale-wait refreshes per session; their own publication reports the result. */
+  private readonly verifyingWaits = new Map<string, number>();
   private readonly permissions = new Map<string, string>();
   private readonly forms = new Map<string, FormInfo>();
   private readonly formResponses = new Set<string>();
@@ -485,7 +487,12 @@ export class OpenCodeV2Adapter {
     private readonly openExternal: (url: string) => Promise<boolean> = async () => false,
     private readonly generationTiming = new OpenCodeV2GenerationTiming(),
     private readonly classifyBackgroundProcess?: ClassifyBackgroundProcess,
-    private readonly backgroundChanged?: (sessionID: string, directory?: string) => Promise<void>,
+    /** Publishes a session's status, reading `/session/status` unless `status` is given. */
+    private readonly backgroundChanged?: (
+      sessionID: string,
+      directory?: string,
+      status?: SessionStatus
+    ) => Promise<void>,
     /** Local process-tree sampling; stuck detection is off without it. */
     private readonly sampleProcessTree?: (pid: number) => Promise<ProcessTreeSample | null>
   ) {
@@ -511,6 +518,11 @@ export class OpenCodeV2Adapter {
     if ((type === 'shell.exited' || type === 'shell.deleted') && isString(data.id))
       this.forgetBackgroundProcess(data.id);
     this.backgroundWork.observe(type, data, eventDirectory);
+    const verification = isString(data.sessionID)
+      ? this.backgroundWork.takeVerification(data.sessionID)
+      : undefined;
+    if (verification && isString(data.sessionID))
+      this.verifyBackgroundWait(data.sessionID, verification.directory ?? eventDirectory);
     if (isString(data.sessionID) && isString(data.assistantMessageID) && isString(data.id)) {
       const key = `${data.sessionID}:${data.assistantMessageID}:${data.id}`;
       if (type === 'session.tool.progress') {
@@ -828,6 +840,7 @@ export class OpenCodeV2Adapter {
         if (isShellService(choices.get(sessionID), shell.id, persistentIDs.has(shell.id)))
           serviceIDs.add(shell.id);
       }
+      const previouslyWaiting = this.backgroundWork.waitingIDs();
       const waiting = this.backgroundWork.reconcile(
         shells,
         new Set(Object.keys(active)),
@@ -836,6 +849,14 @@ export class OpenCodeV2Adapter {
         serviceIDs,
         jobs
       );
+      // No server event announces that a wait ended, so publish it to views other than this caller.
+      for (const id of previouslyWaiting) {
+        if (waiting.includes(id) || active[id] || this.verifyingWaits.has(id)) continue;
+        const ended: SessionStatus = { type: 'idle' };
+        const backgroundServices = this.backgroundWork.serviceCount(id);
+        if (backgroundServices > 0) ended.backgroundServices = backgroundServices;
+        this.notifyBackgroundChange(id, directory, ended);
+      }
       for (const shell of shells) {
         const sessionID = shell.metadata.sessionID;
         if (shell.status !== 'running' || !isString(sessionID)) continue;
@@ -2616,12 +2637,36 @@ export class OpenCodeV2Adapter {
     this.backgroundJudgments.get(shellID)?.abort();
   }
 
-  private notifyBackgroundChange(sessionID: string, directory?: string): void {
-    void this.backgroundChanged?.(sessionID, directory).catch((error: unknown) =>
+  private notifyBackgroundChange(
+    sessionID: string,
+    directory?: string,
+    status?: SessionStatus
+  ): void {
+    void this.backgroundChanged?.(sessionID, directory, status).catch((error: unknown) =>
       logger.warn(
         `Could not publish background process status: ${error instanceof Error ? error.message : String(error)}`
       )
     );
+  }
+
+  /** Re-reads a wait that relied on a job snapshot older than the turn that just ended. */
+  private verifyBackgroundWait(sessionID: string, directory: string | undefined): void {
+    this.verifyingWaits.set(sessionID, (this.verifyingWaits.get(sessionID) ?? 0) + 1);
+    // The published refresh carries this session's result, so the transition notice skips it.
+    const refresh = this.backgroundChanged
+      ? this.backgroundChanged(sessionID, directory)
+      : this.request('GET', '/session/status', undefined, { directory });
+    void refresh
+      .catch((error: unknown) =>
+        logger.warn(
+          `Could not verify background work after the turn ended: ${error instanceof Error ? error.message : String(error)}`
+        )
+      )
+      .finally(() => {
+        const count = (this.verifyingWaits.get(sessionID) ?? 1) - 1;
+        if (count > 0) this.verifyingWaits.set(sessionID, count);
+        else this.verifyingWaits.delete(sessionID);
+      });
   }
 
   private async capabilities(options: OpenCodeRequestOptions) {
