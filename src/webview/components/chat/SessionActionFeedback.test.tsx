@@ -45,6 +45,41 @@ describe('SessionActionFeedback compact copy', () => {
     expect(wrapped()).toBe(false);
   });
 
+  it('reveals the full error message on click and resets for the next error', () => {
+    const original = 'Wait for the permission mode update to finish before forking';
+    const [error, setError] = createSignal(original);
+    cleanup = render(() => <SessionActionFeedback error={error} />, document.body);
+    flushSolid();
+
+    const feedback = document.body.querySelector('.session-action-feedback')!;
+    const text = feedback.querySelector<HTMLElement>('.session-action-feedback-message')!;
+    expect(text.textContent).toBe('Wait for mode update');
+    text.click();
+    flushSolid();
+    expect(text.textContent).toBe(original);
+    expect(feedback.classList).toContain('is-wrapped');
+
+    setError('Failed to update permissions');
+    flushSolid();
+    expect(text.textContent).toBe('Permission update failed');
+    expect(feedback.classList).not.toContain('is-wrapped');
+  });
+
+  it('reveals a long unknown error message on click', () => {
+    const original =
+      'Unexpected server error: keep this detail and show the full message instead of cutting it to one line.';
+    cleanup = render(() => <SessionActionFeedback error={() => original} />, document.body);
+    flushSolid();
+
+    const feedback = document.body.querySelector('.session-action-feedback')!;
+    const text = feedback.querySelector<HTMLElement>('.session-action-feedback-message')!;
+    text.click();
+    flushSolid();
+    expect(text.textContent).toBe(original);
+    expect(feedback.classList).toContain('is-wrapped');
+    expect(text.getAttribute('title')).toBe(original);
+  });
+
   it('updates compact copy without losing retry or dismissal', () => {
     const [error, setError] = createSignal('Permission automation ownership changed');
     const retry = vi.fn();
