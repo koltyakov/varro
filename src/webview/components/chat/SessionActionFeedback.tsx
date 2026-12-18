@@ -1,4 +1,4 @@
-import { Show, createSignal, onCleanup, type Accessor } from 'solid-js';
+import { Show, createEffect, createSignal, onCleanup, type Accessor } from 'solid-js';
 
 import { Portal } from '@solidjs/web';
 import { checkIcon, xmarkIcon } from '../../lib/ui-icons';
@@ -85,6 +85,7 @@ interface SessionActionFeedbackProps {
 }
 
 export function SessionActionFeedback(props: SessionActionFeedbackProps = {}) {
+  const [expanded, setExpanded] = createSignal(false);
   const currentError = () => props.error?.() ?? null;
   const currentStatus = () => props.status?.() ?? null;
   const currentMessage = () => currentError() ?? message() ?? currentStatus()?.message ?? null;
@@ -94,6 +95,11 @@ export function SessionActionFeedback(props: SessionActionFeedbackProps = {}) {
   const isWarning = () => !currentError() && message() !== null && kind() === 'warning';
   const hasWarningTone = () =>
     isWarning() || (!currentError() && message() === null && currentStatus()?.tone === 'warning');
+  const isWrapped = () => expanded() || (!currentError() && message() !== null && wrapped());
+
+  createEffect(currentMessage, () => {
+    setExpanded(false);
+  });
 
   onCleanup(() => {
     reset();
@@ -107,7 +113,7 @@ export function SessionActionFeedback(props: SessionActionFeedbackProps = {}) {
       {(visibleMessage) => (
         <Portal mount={currentAnchor()}>
           <div
-            class={`session-action-feedback ${currentAnchor() ? 'is-input-anchored' : ''} ${currentError() ? 'is-error' : hasWarningTone() ? 'is-warning' : ''} ${!currentError() && message() !== null && wrapped() ? 'is-wrapped' : ''} ${!currentError() && leaving() ? 'is-leaving' : ''}`.trim()}
+            class={`session-action-feedback ${currentAnchor() ? 'is-input-anchored' : ''} ${currentError() ? 'is-error' : hasWarningTone() ? 'is-warning' : ''} ${isWrapped() ? 'is-wrapped' : ''} ${!currentError() && leaving() ? 'is-leaving' : ''}`.trim()}
             role={currentError() ? 'alert' : 'status'}
             aria-live={currentError() ? 'assertive' : 'polite'}
           >
@@ -130,8 +136,21 @@ export function SessionActionFeedback(props: SessionActionFeedbackProps = {}) {
               class="session-action-feedback-message"
               title={visibleMessage()}
               aria-label={visibleMessage()}
+              role={currentError() ? 'button' : undefined}
+              tabIndex={currentError() ? 0 : undefined}
+              aria-expanded={currentError() ? expanded() : undefined}
+              onClick={() => {
+                if (currentError()) setExpanded((open) => !open);
+              }}
+              onKeyDown={(event) => {
+                if (!currentError() || (event.key !== 'Enter' && event.key !== ' ')) return;
+                event.preventDefault();
+                setExpanded((open) => !open);
+              }}
             >
-              {COMPACT_MESSAGES.get(visibleMessage()) ?? visibleMessage()}
+              {expanded()
+                ? visibleMessage()
+                : (COMPACT_MESSAGES.get(visibleMessage()) ?? visibleMessage())}
             </span>
             <Show when={currentError()}>
               <span class="session-action-feedback-actions">

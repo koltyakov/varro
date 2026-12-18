@@ -40,6 +40,33 @@ for (const width of [280, 320]) {
     expect(feedbackBox!.x + feedbackBox!.width).toBeLessThanOrEqual(width);
   });
 
+  test(`clicking a long error reveals the full message at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/e2e/harness/index.html?scenario=blank');
+    await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toBeVisible();
+    const message =
+      'Unexpected server error: keep this detail and show the full message instead of cutting it to one line.';
+    await page.evaluate(async (nextMessage) => {
+      const path = '/src/webview/lib/state.ts';
+      // SAFETY: Vite serves this state module from the isolated E2E harness.
+      const { setError } = (await import(path)) as { setError(value: string): void };
+      setError(nextMessage);
+    }, message);
+
+    const feedback = page.locator('.session-action-feedback');
+    const text = feedback.locator('.session-action-feedback-message');
+    await text.click();
+    await expect(feedback).toHaveClass(/is-wrapped/);
+    const geometry = await text.evaluate((element) => ({
+      clientWidth: element.clientWidth,
+      scrollWidth: element.scrollWidth,
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+    }));
+    expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth);
+    expect(geometry.scrollHeight).toBeLessThanOrEqual(geometry.clientHeight);
+  });
+
   for (const retry of [false, true]) {
     test(`compact toast copy fits at ${width}px with retry=${retry}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
