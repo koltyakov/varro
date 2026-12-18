@@ -258,7 +258,12 @@ export class FollowupService {
     signal: AbortSignal
   ): Promise<boolean> {
     const path = `/session/${encodeURIComponent(input.sessionId)}`;
-    const options = { directory: input.directory, signal, maxResponseBytes: 512 * 1024 };
+    const options = {
+      directory: input.directory,
+      signal,
+      maxResponseBytes: 512 * 1024,
+      quietFailures: true,
+    };
     const [messages, user, statuses] = await Promise.all([
       this.server.request('GET', `${path}/message?limit=2`, undefined, options),
       this.server.request(
@@ -373,6 +378,8 @@ export class FollowupService {
         directory: input.directory,
         signal,
         maxResponseBytes: 16 * 1024,
+        // Optional inference reports its own outcome below. Cancellations and timeouts are not warnings.
+        quietFailures: true,
         retryModelAdmission: {
           baseDirectory: getOpenCodeConfigDirectory(),
           isCurrent: async () =>
@@ -414,6 +421,7 @@ export class FollowupService {
           directory: input.directory,
           signal,
           maxResponseBytes: 512 * 1024,
+          quietFailures: true,
         })
       );
       const status = asRecord(statuses?.[input.sessionId]);

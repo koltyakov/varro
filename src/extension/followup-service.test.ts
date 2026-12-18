@@ -138,6 +138,9 @@ describe('FollowupService', () => {
         }),
         expect.any(Object)
       );
+      // Optional inference logs its own outcome. Its request failures are not transport warnings.
+      for (const [, , , options] of request.mock.calls)
+        expect(options).toEqual(expect.objectContaining({ quietFailures: true }));
       expect(
         request.mock.calls.filter(
           ([, path]) => /^\/session\/[^/]+$/.test(path) && path !== '/session/status'

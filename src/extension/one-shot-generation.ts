@@ -13,7 +13,8 @@ async function waitForBaseModel(
   server: GenerationServer,
   directory: string,
   model: ChatModelSelection,
-  signal: AbortSignal
+  signal: AbortSignal,
+  quietFailures?: boolean
 ): Promise<boolean> {
   const timeout = AbortSignal.timeout(5_000);
   const probe = AbortSignal.any([signal, timeout]);
@@ -25,6 +26,7 @@ async function waitForBaseModel(
           directory,
           signal: probe,
           maxResponseBytes: 4 * 1024 * 1024,
+          quietFailures,
         })
       );
       probe.throwIfAborted();
@@ -58,6 +60,8 @@ export async function tryGenerateOneShot(
     signal: AbortSignal;
     maxResponseBytes?: number;
     trace?: PromptTraceContext;
+    /** The caller logs its own outcome. Expected failures do not log transport warnings. */
+    quietFailures?: boolean;
     /** Recheck ownership before one more admission attempt for the same model and prompt. */
     retryModelAdmission?: { baseDirectory: string; isCurrent: () => Promise<boolean> };
   }
@@ -69,6 +73,7 @@ export async function tryGenerateOneShot(
     specification = await server.request('GET', '/openapi.json', undefined, {
       signal: input.signal,
       maxResponseBytes: 4 * 1024 * 1024,
+      quietFailures: input.quietFailures,
     });
   } catch (error) {
     if (error instanceof Error && /^404\b/.test(error.message)) return null;
@@ -82,6 +87,7 @@ export async function tryGenerateOneShot(
     directory: input.directory,
     signal: input.signal,
   };
+  if (input.quietFailures) options.quietFailures = true;
   if (input.maxResponseBytes) options.maxResponseBytes = input.maxResponseBytes;
   const prompt = input.trace
     ? await tracePrompt(server, {
@@ -114,7 +120,13 @@ export async function tryGenerateOneShot(
         throw error;
       if (
         !retry ||
-        !(await waitForBaseModel(server, retry.baseDirectory, input.model, input.signal)) ||
+        !(await waitForBaseModel(
+          server,
+          retry.baseDirectory,
+          input.model,
+          input.signal,
+          input.quietFailures
+        )) ||
         !(await retry.isCurrent())
       )
         return null;

@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 
-const { warnMock, updateEventStreamStateMock, emitEventMock } = vi.hoisted(() => ({
+const { infoMock, warnMock, updateEventStreamStateMock, emitEventMock } = vi.hoisted(() => ({
+  infoMock: vi.fn(),
   warnMock: vi.fn(),
   updateEventStreamStateMock: vi.fn(),
   emitEventMock: vi.fn(),
@@ -12,7 +13,7 @@ const { warnMock, updateEventStreamStateMock, emitEventMock } = vi.hoisted(() =>
 
 vi.mock('./logger', () => ({
   logger: {
-    info: vi.fn(),
+    info: infoMock,
     warn: warnMock,
     error: vi.fn(),
   },
@@ -93,6 +94,27 @@ describe('server process identity from health', () => {
     );
     await transport.readHealthInfo();
     expect(transport.serverPid).toBeNull();
+  });
+});
+
+describe('request failure logging', () => {
+  it.each([
+    [false, warnMock, infoMock],
+    [true, infoMock, warnMock],
+  ])('logs a failed request when quietFailures is %s', async (quietFailures, logged, silent) => {
+    infoMock.mockClear();
+    warnMock.mockClear();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('', { status: 503 }))
+    );
+    await expect(
+      createTransport().request('GET', '/session/status', undefined, { quietFailures })
+    ).rejects.toThrow('503');
+    expect(logged).toHaveBeenCalledWith(
+      expect.stringMatching(/^OpenCode request failed \(request-\d+\): GET \/session\/status$/)
+    );
+    expect(silent).not.toHaveBeenCalledWith(expect.stringMatching(/^OpenCode request failed/));
   });
 });
 

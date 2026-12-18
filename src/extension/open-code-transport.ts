@@ -58,6 +58,8 @@ export type OpenCodeRequestOptions = {
   unscoped?: boolean;
   directory?: string;
   signal?: AbortSignal;
+  /** Optional work that logs its own outcome. Failures are recorded at info, not warn. */
+  quietFailures?: boolean;
   /** Limits the response and is charged for every byte of it that was received. */
   stepFilesBudget?: StepFilesBudget;
 };
@@ -403,7 +405,9 @@ export class OpenCodeTransport {
               ? 'response-error'
               : 'network-error',
       });
-      logger.warn(`OpenCode request failed (${operationId}): ${method} ${diagnosticRoute(path)}`);
+      const failure = `OpenCode request failed (${operationId}): ${method} ${diagnosticRoute(path)}`;
+      if (options?.quietFailures) logger.info(failure);
+      else logger.warn(failure);
       if (timeoutSignal.aborted && !controller.signal.aborted) {
         throw new Error(`OpenCode request timed out: ${method} ${path}`, { cause: err });
       }

@@ -75,6 +75,32 @@ describe('one-shot generation dispatch', () => {
     ).rejects.toThrow();
     expect(request.mock.calls.map(([method]) => method)).toEqual(['GET', 'POST', 'GET']);
   });
+  it('marks discovery, admission retry and generation requests as quiet failures', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(specification)
+      .mockRejectedValueOnce(new Error('404 Model not found: test/small'))
+      .mockResolvedValueOnce({ data: [{ providerID: 'test', id: 'small' }] })
+      .mockResolvedValueOnce({ data: { text: 'Done' } });
+    expect(
+      await tryGenerateOneShot(
+        { apiVersion: 2, request },
+        {
+          ...input(),
+          quietFailures: true,
+          retryModelAdmission: { baseDirectory: '/base', isCurrent: async () => true },
+        }
+      )
+    ).toEqual({ text: 'Done' });
+    expect(request.mock.calls.map(([method, path]) => `${method} ${path}`)).toEqual([
+      'GET /openapi.json',
+      'POST /api/experimental/generate',
+      'GET /api/model?types=chat',
+      'POST /api/experimental/generate',
+    ]);
+    for (const call of request.mock.calls)
+      expect(call[3]).toEqual(expect.objectContaining({ quietFailures: true }));
+  });
   it('rejects malformed output without offering another generation', async () => {
     const request = vi
       .fn()

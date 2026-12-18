@@ -13,7 +13,7 @@ import {
 } from '../../../shared/followups';
 import { client } from '../../lib/client';
 import type { ChatModelSelection } from '../../../shared/protocol';
-import { logWarn } from '../../lib/log';
+import { logInfo, logWarn } from '../../lib/log';
 import {
   enqueueMessage,
   getSelectedModelForSession,
@@ -463,7 +463,7 @@ export function FollowupSuggestions(props: {
       void load().catch(() => {
         // Optional inference must not change chat completion or log conversation text.
         if (!controller.signal.aborted)
-          logWarn('Follow-ups request failed; check Varro output for generation diagnostics');
+          logInfo('Follow-ups request failed; check Varro output for generation diagnostics');
       });
 
       return () => {
