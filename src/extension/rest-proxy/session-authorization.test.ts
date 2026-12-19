@@ -605,8 +605,8 @@ describe('transferred session authorization', () => {
     // OpenCode pruned the deleted worktree; the cached inventory still lists it.
     state.worktrees = [];
     await readLabel(9051, true);
-    expect(proxy.invalidateProjectGitWorktrees('project-other')).toBe(false);
-    expect(proxy.invalidateProjectGitWorktrees('project-1')).toBe(true);
+    expect(proxy.invalidateProjectWorktreeLabels('project-other')).toBe(false);
+    expect(proxy.invalidateProjectWorktreeLabels('project-1')).toBe(true);
     await readLabel(9052, false);
     expect(serverRequest.mock.calls.filter(([method]) => method !== 'GET')).toHaveLength(0);
   });

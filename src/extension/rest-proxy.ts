@@ -134,8 +134,8 @@ export class RestProxy {
   invalidateHistoryOptionsForCreation(directory: string, projectID?: string) {
     return this.catalog.invalidateHistoryOptionsForCreation(directory, projectID);
   }
-  invalidateProjectGitWorktrees(projectID: string) {
-    return this.catalog.invalidateProjectGitWorktrees(projectID);
+  invalidateProjectWorktreeLabels(projectID: string) {
+    return this.catalog.invalidateProjectWorktreeLabels(projectID);
   }
   refreshOpenProjectWorktrees() {
     return this.catalog.refreshOpenProjectWorktrees();

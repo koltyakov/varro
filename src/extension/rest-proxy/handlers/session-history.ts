@@ -42,6 +42,7 @@ export function matchSessionHistory(
     | 'readProjectGitWorktrees'
     | 'refreshProjectGitWorktrees'
     | 'invalidateProjectGitWorktrees'
+    | 'rememberWorktreeLabels'
     | 'loadSessionCatalogProject'
     | 'readWorktreeProjectDirectory'
     | 'getCurrentWorkspaceResolutionRoot'
@@ -166,6 +167,7 @@ export function matchSessionHistory(
       let isGitWorktree = false;
       try {
         isGitWorktree = await detectGitWorktree(projectID, sessionDirectory, root);
+        catalog.rememberWorktreeLabels(projectID);
       } catch (error) {
         requestSignal?.throwIfAborted();
         logger.warn(

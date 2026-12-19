@@ -2620,7 +2620,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       if (msg.type === 'server/event' && msg.payload.type === 'worktree.updated') {
         const projectID = msg.payload.properties?.projectID;
         // Reload only lists that showed this project's worktree labels.
-        if (projectID && endpoint.restProxy.invalidateProjectGitWorktrees(projectID))
+        if (projectID && endpoint.restProxy.invalidateProjectWorktreeLabels(projectID))
           endpoint.bridge.post({ type: 'session/catalog-invalidated' });
       }
       if (

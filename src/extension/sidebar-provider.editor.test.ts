@@ -19,6 +19,7 @@ import type {
 } from '../shared/protocol';
 import type { SessionStateManager } from './session-state-manager';
 import { parseExtensionMessage } from '../shared/extension-message';
+import { projectV2Event } from './opencode/v2/events';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -380,6 +381,104 @@ describe('SidebarProvider editor panels', () => {
       expect(posted).toEqual([]);
     } finally {
       vscode.window.state.focused = true;
+      await provider.dispose();
+    }
+  });
+
+  it('reloads worktree labels for an external removal after removing another worktree', async () => {
+    let worktrees = ['/linked-a', '/linked-b'];
+    const sessions = [
+      { id: 's-a', directory: '/linked-a', projectID: 'git', title: 'A' },
+      { id: 's-b', directory: '/linked-b', projectID: 'git', title: 'B' },
+    ];
+    const request = vi.fn(async (method: string, path: string, body?: unknown) => {
+      const pathname = new URL(path, 'http://localhost').pathname;
+      if (path === '/project/current') return { id: 'git', vcs: 'git', worktree: '/repo' };
+      if (method === 'POST' && path.startsWith('/experimental/worktree/refresh')) return true;
+      if (method === 'DELETE' && path.startsWith('/experimental/worktree?')) {
+        const directory = (body as { directory?: string } | undefined)?.directory;
+        worktrees = worktrees.filter((value) => value !== directory);
+        return true;
+      }
+      if (path.startsWith('/experimental/worktree?'))
+        return worktrees.map((directory) => ({ strategy: 'git', directory }));
+      if (pathname.startsWith('/session/'))
+        return sessions.find((session) => pathname === `/session/${session.id}`);
+      if (pathname === '/session' || path.startsWith('/experimental/session?')) return sessions;
+      return [];
+    });
+    const server = createServer({ apiVersion: 2, isAttachOnly: true, request });
+    const contextProvider = createContextProvider();
+    // Only the main checkout is open, so its linked worktrees can be removed.
+    contextProvider.context.workspaceDirectory = '/repo';
+    const { provider } = await createSidebarProviderInstance({ server, contextProvider });
+    const { posted } = attachTestView(provider);
+    const eventHandler = server.on.mock.calls.find(([type]) => type === 'event')?.[1] as
+      | ((event: unknown) => void)
+      | undefined;
+    if (!eventHandler) throw new Error('Missing server event listener');
+    // OpenCode V2 streams this shape; the transport projects it before the bridge parses it.
+    const nativeWorktreeUpdated = (id: string) => {
+      for (const event of projectV2Event({
+        id,
+        created: Date.now(),
+        type: 'worktree.updated',
+        data: { projectID: 'git' },
+      }))
+        eventHandler(event);
+    };
+    const apiResponse = (id: number) =>
+      posted.find(
+        (message) =>
+          (message as { type?: string; payload?: { id?: number } }).type === 'api/response' &&
+          (message as { payload: { id: number } }).payload.id === id
+      ) as { payload: { data?: unknown; error?: unknown } } | undefined;
+    try {
+      await provider.handleMessage({
+        type: 'api/request',
+        payload: {
+          id: 9159,
+          method: 'POST',
+          path: '/varro/session-history-scope?directory=%2Frepo',
+          body: { scope: 'project' },
+        },
+      });
+      await provider.handleMessage({
+        type: 'api/request',
+        payload: {
+          id: 9160,
+          method: 'GET',
+          path: '/session?limit=300&directory=%2Frepo',
+        },
+      });
+      await waitFor(() =>
+        expect(apiResponse(9160)?.payload.data).toEqual(
+          expect.objectContaining({
+            items: [
+              expect.objectContaining({ id: 's-a', isGitWorktree: true }),
+              expect.objectContaining({ id: 's-b', isGitWorktree: true }),
+            ],
+          })
+        )
+      );
+
+      await provider.handleMessage({
+        type: 'api/request',
+        payload: {
+          id: 9161,
+          method: 'DELETE',
+          path: '/varro/session/s-a/worktree?directory=%2Flinked-a',
+        },
+      });
+      await waitFor(() => expect(apiResponse(9161)?.payload).toEqual({ id: 9161, data: true }));
+      expect(worktrees).toEqual(['/linked-b']);
+
+      // B is removed outside VS Code. The view still shows the labels it read before.
+      worktrees = [];
+      posted.length = 0;
+      nativeWorktreeUpdated('evt_worktree_b');
+      expect(posted).toContainEqual({ type: 'session/catalog-invalidated' });
+    } finally {
       await provider.dispose();
     }
   });

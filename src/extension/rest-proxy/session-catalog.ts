@@ -222,6 +222,9 @@ export class SessionCatalog {
     string,
     { expiresAt: number; request: Promise<ReadonlySet<string>> }
   >();
+  // Projects whose worktree labels or scope options this view received. Tracked apart from
+  // the inventory cache because removal drops that cache without reloading the list.
+  private readonly worktreeLabelProjects = new Set<string>();
   private readonly worktreeRefreshAttempts = new Map<string, number>();
 
   private authorizedSessionCatalogs = new Map<
@@ -1727,6 +1730,8 @@ export class SessionCatalog {
             return undefined;
           })
         : undefined;
+    // Scope options and history results derive from this inventory.
+    if (projectID && worktrees) this.rememberWorktreeLabels(projectID);
     const checkout = (directory: string) => {
       let match: string | undefined;
       for (const path of worktrees ?? []) {
@@ -2281,9 +2286,21 @@ export class SessionCatalog {
     return isSameWorkspacePath(target, directory) ? {} : { projectDirectory: target };
   }
 
-  /** Returns whether this catalog had read the project's inventory. */
-  invalidateProjectGitWorktrees(projectID: string): boolean {
-    return this.projectGitWorktrees.delete(projectID);
+  invalidateProjectGitWorktrees(projectID: string): void {
+    this.projectGitWorktrees.delete(projectID);
+  }
+
+  rememberWorktreeLabels(projectID: string): void {
+    this.worktreeLabelProjects.add(projectID);
+  }
+
+  /**
+   * Drops the project's inventory and returns whether this view received labels derived from
+   * it. The next labeled read marks the project again.
+   */
+  invalidateProjectWorktreeLabels(projectID: string): boolean {
+    this.invalidateProjectGitWorktrees(projectID);
+    return this.worktreeLabelProjects.delete(projectID);
   }
 
   /**
@@ -2411,6 +2428,7 @@ export class SessionCatalog {
     await mapWithConcurrency(projectIDs, 4, async (projectID) => {
       try {
         inventories.set(projectID, await this.readProjectGitWorktrees(projectID, root, signal));
+        this.rememberWorktreeLabels(projectID);
       } catch (error) {
         signal?.throwIfAborted();
         logger.warn(
