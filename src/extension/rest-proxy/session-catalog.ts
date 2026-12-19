@@ -1722,6 +1722,9 @@ export class SessionCatalog {
   ) {
     const { signal, budget } = batch;
     const projectID = project.vcs === 'git' ? project.id : undefined;
+    // Scope options and history results derive from this inventory. Mark before the read so
+    // a change while it is pending still reloads, and again after a change consumed the mark.
+    if (projectID && this.callbacks.server.apiVersion === 2) this.rememberWorktreeLabels(projectID);
     const worktrees =
       projectID && this.callbacks.server.apiVersion === 2
         ? await this.readProjectGitWorktrees(projectID, root, signal, budget).catch(() => {
@@ -1730,7 +1733,6 @@ export class SessionCatalog {
             return undefined;
           })
         : undefined;
-    // Scope options and history results derive from this inventory.
     if (projectID && worktrees) this.rememberWorktreeLabels(projectID);
     const checkout = (directory: string) => {
       let match: string | undefined;
@@ -2427,6 +2429,8 @@ export class SessionCatalog {
     const inventories = new Map<string, ReadonlySet<string>>();
     await mapWithConcurrency(projectIDs, 4, async (projectID) => {
       try {
+        // Mark before and after the read, as in `sessionScopeMatcher`.
+        this.rememberWorktreeLabels(projectID);
         inventories.set(projectID, await this.readProjectGitWorktrees(projectID, root, signal));
         this.rememberWorktreeLabels(projectID);
       } catch (error) {

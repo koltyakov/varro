@@ -165,6 +165,8 @@ export function matchSessionHistory(
       const sessionID = decodeURIComponent(locationMatch[1]!);
       const { sessionDirectory, projectID, root } = await readSessionLocation(sessionID);
       let isGitWorktree = false;
+      // Mark before and after the read, as in the catalog's labeled reads.
+      catalog.rememberWorktreeLabels(projectID);
       try {
         isGitWorktree = await detectGitWorktree(projectID, sessionDirectory, root);
         catalog.rememberWorktreeLabels(projectID);

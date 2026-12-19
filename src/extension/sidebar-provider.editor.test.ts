@@ -29,6 +29,89 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+const LABELED_WORKTREE_READS = [
+  ['session list', '/session?limit=300'],
+  ['scope options', '/varro/session-history-scope?directory=%2Frepo&options=true'],
+  ['session location', '/varro/session/s-main/location'],
+] as const;
+
+/**
+ * A V2 sidebar whose labeled reads use project `git`. `inventory` answers each worktree
+ * inventory read, so a test can hold one open or fail it.
+ */
+type WorktreeInventory = Array<{ strategy: string; directory: string }>;
+
+async function createWorktreeLabelProvider(
+  inventory: () => Promise<WorktreeInventory> = async () => [
+    { strategy: 'git', directory: '/linked' },
+  ]
+) {
+  const session = { id: 's-main', directory: '/repo', projectID: 'git', title: 'Main' };
+  const request = vi.fn(async (_method: string, path: string) => {
+    const pathname = new URL(path, 'http://localhost').pathname;
+    if (path === '/project/current') return { id: 'git', vcs: 'git', worktree: '/repo' };
+    if (path.startsWith('/experimental/worktree?')) return inventory();
+    if (path.startsWith('/experimental/session?')) return { data: [session] };
+    if (pathname === `/session/${session.id}`) return session;
+    if (pathname === '/session') return [session];
+    return [];
+  });
+  const server = createServer({ apiVersion: 2, isAttachOnly: true, request });
+  const created = await createSidebarProviderInstance({ server });
+  const { posted } = attachTestView(created.provider);
+  const eventHandler = server.on.mock.calls.find(([type]) => type === 'event')?.[1] as
+    | ((event: unknown) => void)
+    | undefined;
+  if (!eventHandler) throw new Error('Missing server event listener');
+  let nextEvent = 0;
+  return {
+    ...created,
+    posted,
+    inventoryReads: () =>
+      request.mock.calls.filter(([, path]) => path.startsWith('/experimental/worktree?')).length,
+    /** Sends OpenCode's V2 event through the transport projection and the bridge. */
+    worktreeUpdated: () => {
+      nextEvent += 1;
+      for (const event of projectV2Event({
+        id: `evt_worktree_${nextEvent}`,
+        created: Date.now(),
+        type: 'worktree.updated',
+        data: { projectID: 'git' },
+      }))
+        eventHandler(event);
+    },
+  };
+}
+
+function countCatalogInvalidations(messages: readonly unknown[]) {
+  return messages.filter(
+    (message) => (message as { type?: string }).type === 'session/catalog-invalidated'
+  ).length;
+}
+
+function findApiResponse(messages: readonly unknown[], id: number) {
+  return messages.find(
+    (message) =>
+      (message as { type?: string }).type === 'api/response' &&
+      (message as { payload: { id: number } }).payload.id === id
+  ) as { payload: { data?: unknown; error?: unknown } } | undefined;
+}
+
+/** Sends one API request from `receive` and waits for its successful answer in `messages`. */
+async function readThroughView(
+  receive: (message: unknown) => void | Promise<void>,
+  messages: () => readonly unknown[],
+  id: number,
+  path: string
+) {
+  await receive({ type: 'api/request', payload: { id, method: 'GET', path } });
+  await waitFor(() => {
+    const response = findApiResponse(messages(), id);
+    expect(response?.payload.error).toBeUndefined();
+    expect(response?.payload.data).toBeDefined();
+  });
+}
+
 it.each([undefined, { fsPath: '/private/lookup-state', scheme: 'file', authority: '' }])(
   'opens only the project window for a cross-project reference with storage %j',
   async (globalStorageUri) => {
@@ -482,6 +565,146 @@ describe('SidebarProvider editor panels', () => {
       await provider.dispose();
     }
   });
+
+  it('keeps worktree labels tracked across session catalog invalidations', async () => {
+    const { provider, posted, inventoryReads, worktreeUpdated } =
+      await createWorktreeLabelProvider();
+    const sidebar = (message: unknown) => provider.handleMessage(message as never);
+    try {
+      await readThroughView(sidebar, () => posted, 9170, '/session?limit=300');
+      const reads = inventoryReads();
+      // Each scope change invalidates the session catalog without reading labels again.
+      for (const [id, scope] of [
+        [9171, 'project'],
+        [9172, 'directory'],
+      ] as const) {
+        await provider.handleMessage({
+          type: 'api/request',
+          payload: {
+            id,
+            method: 'POST',
+            path: '/varro/session-history-scope?directory=%2Frepo',
+            body: { scope },
+          },
+        });
+        await waitFor(() =>
+          expect(findApiResponse(posted, id)?.payload.data).toEqual(
+            expect.objectContaining({ scope })
+          )
+        );
+      }
+      expect(countCatalogInvalidations(posted)).toBe(2);
+      expect(inventoryReads()).toBe(reads);
+
+      posted.length = 0;
+      worktreeUpdated();
+      expect(countCatalogInvalidations(posted)).toBe(1);
+    } finally {
+      await provider.dispose();
+    }
+  });
+
+  it('reloads once per labeled read when worktree events repeat', async () => {
+    const { provider, posted, worktreeUpdated } = await createWorktreeLabelProvider();
+    const sidebar = (message: unknown) => provider.handleMessage(message as never);
+    try {
+      await readThroughView(sidebar, () => posted, 9175, '/session?limit=300');
+      posted.length = 0;
+      worktreeUpdated();
+      worktreeUpdated();
+      worktreeUpdated();
+      expect(countCatalogInvalidations(posted)).toBe(1);
+
+      await readThroughView(sidebar, () => posted, 9176, '/session?limit=300');
+      posted.length = 0;
+      worktreeUpdated();
+      worktreeUpdated();
+      expect(countCatalogInvalidations(posted)).toBe(1);
+    } finally {
+      await provider.dispose();
+    }
+  });
+
+  it('posts a worktree reload to each view that read labels', async () => {
+    const { provider, posted, worktreeUpdated } = await createWorktreeLabelProvider();
+    const editor = await openNewEditorPanel(provider);
+    const sidebar = (message: unknown) => provider.handleMessage(message as never);
+    const editorMessages = () =>
+      editor.panel.webview.postMessage.mock.calls.map(([message]) => message);
+    try {
+      await readThroughView(sidebar, () => posted, 9180, '/session?limit=300');
+      await readThroughView(editor.receive, editorMessages, 9181, '/session?limit=300');
+      posted.length = 0;
+      editor.panel.webview.postMessage.mockClear();
+      worktreeUpdated();
+      expect(countCatalogInvalidations(posted)).toBe(1);
+      expect(countCatalogInvalidations(editorMessages())).toBe(1);
+
+      // Each view tracks its own labels, so only the view that read again reloads.
+      await readThroughView(sidebar, () => posted, 9182, '/session?limit=300');
+      posted.length = 0;
+      editor.panel.webview.postMessage.mockClear();
+      worktreeUpdated();
+      expect(countCatalogInvalidations(posted)).toBe(1);
+      expect(countCatalogInvalidations(editorMessages())).toBe(0);
+    } finally {
+      await provider.dispose();
+    }
+  });
+
+  it.each(LABELED_WORKTREE_READS)(
+    'reloads for a worktree change while a %s read awaits the inventory',
+    async (_name, path) => {
+      const inventory = deferred<WorktreeInventory>();
+      const { provider, posted, inventoryReads, worktreeUpdated } =
+        await createWorktreeLabelProvider(() => inventory.promise);
+      try {
+        const read = provider.handleMessage({
+          type: 'api/request',
+          payload: { id: 9185, method: 'GET', path },
+        });
+        await waitFor(() => expect(inventoryReads()).toBe(1));
+        posted.length = 0;
+        worktreeUpdated();
+        worktreeUpdated();
+        expect(countCatalogInvalidations(posted)).toBe(1);
+
+        inventory.resolve([{ strategy: 'git', directory: '/linked' }]);
+        await read;
+        await waitFor(() => expect(findApiResponse(posted, 9185)?.payload.data).toBeDefined());
+        // The completed read delivered labels again, so the next change reloads once more.
+        posted.length = 0;
+        worktreeUpdated();
+        worktreeUpdated();
+        expect(countCatalogInvalidations(posted)).toBe(1);
+      } finally {
+        await provider.dispose();
+      }
+    }
+  );
+
+  it.each(LABELED_WORKTREE_READS)(
+    'reloads at most once after a failed %s inventory read',
+    async (_name, path) => {
+      const { provider, posted, inventoryReads, worktreeUpdated } =
+        await createWorktreeLabelProvider(() =>
+          Promise.reject(new Error('Worktree inventory unavailable'))
+        );
+      const sidebar = (message: unknown) => provider.handleMessage(message as never);
+      try {
+        await readThroughView(sidebar, () => posted, 9190, path);
+        expect(inventoryReads()).toBe(1);
+        // The view may still show labels from an earlier read, so the failed read keeps its
+        // mark. A repeated change does not reload again.
+        posted.length = 0;
+        worktreeUpdated();
+        worktreeUpdated();
+        expect(countCatalogInvalidations(posted)).toBe(1);
+      } finally {
+        await provider.dispose();
+      }
+    }
+  );
 
   it('persists hiding a moved link and invalidates lists without changing the conversation', async () => {
     const workspaceState = createWorkspaceState();
