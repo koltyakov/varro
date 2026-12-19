@@ -15678,6 +15678,41 @@ describe('ChatInput agent model selection', () => {
     }
   );
 
+  it('keeps the latest manual model for New Chat after sending in a workspace session', async () => {
+    setupAgentModels();
+    setStateAndFlush('editorContext', multiRootEditorContext('/repo-a'));
+    setSelectedAgent('build');
+    flushSolid();
+    renderChatInput();
+    const modelButton = () => container?.querySelector('.model-picker-btn');
+    await pickFromModelDropdown(modelButton(), 'GPT-6 Luna Fast');
+    expect(state.selectedModel).toEqual(LUNA);
+
+    setStateAndFlush('sessions', [
+      session('session-1', 1_000, {
+        directory: '/repo-a',
+        title: 'New Chat',
+        workspaceScope: 'workspace',
+        time: { created: 1_000, updated: 1_000 },
+      }),
+    ]);
+    setStateAndFlush('activeSessionId', 'session-1');
+    await pickFromModelDropdown(modelButton(), 'GPT-4o');
+    expect(state.sessionSelectedModels['session-1']).toEqual(GPT_4O);
+    sendMessageMock.mockResolvedValueOnce(true);
+    setInputTextAndFlush('Check the workspace');
+    pressKey(container?.querySelector('.rich-composer'), { key: 'Enter' });
+    await settle();
+    expect(sendMessageMock).toHaveBeenCalledTimes(1);
+    setStateAndFlush('messages', [userMessageEntry(GPT_4O)]);
+
+    startNewChatDraft();
+    await settle();
+    expect(state.activeSessionId).toBeNull();
+    expect(state.selectedModel).toEqual(GPT_4O);
+    expect(modelButton()?.textContent).toContain('GPT-4o');
+  });
+
   it('applies the agent model in a new chat without changing the remembered model', () => {
     setupAgentModels();
     renderChatInput();

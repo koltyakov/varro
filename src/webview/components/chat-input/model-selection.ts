@@ -226,7 +226,11 @@ export function createModelSelection(deps: RoutingOptions) {
       rememberVariant,
       selectionId,
     });
-    if (!options?.fromAgent) rememberAgentModel(selectedSessionId, state.selectedAgent, nextModel);
+    if (!options?.fromAgent) {
+      // New Chat checks the agent's draft choice before the workspace default.
+      rememberAgentModel(null, state.selectedAgent, nextModel);
+      if (selectedSessionId) rememberAgentModel(selectedSessionId, state.selectedAgent, nextModel);
+    }
     if (selectedSessionId) postSessionModelSelection(selectedSessionId, nextModel, selectionId);
     syncActiveRalphModel(nextModel);
 
