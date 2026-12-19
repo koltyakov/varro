@@ -1000,6 +1000,24 @@ describe('SessionStateManager notifications', () => {
     manager.dispose();
   });
 
+  it('uses the V2 execution timestamp when idle arrives without an assistant event', () => {
+    const seenAt = Date.now();
+    const manager = new SessionStateManager(
+      fixedWorkspaceState() as never,
+      { onStatusChange: vi.fn(), sessionReadAt: () => seenAt },
+      { shouldShow: () => false }
+    );
+    const finish = (timestamp: number) => {
+      markBusy(manager, 'root');
+      emit(manager, 'session.status', { sessionID: 'root', status: { type: 'idle' }, timestamp });
+    };
+    finish(seenAt);
+    expect(manager.completed.has('root')).toBe(false);
+    finish(seenAt + 1);
+    expect(manager.completionMarkerFor('root')).toBe(seenAt + 1);
+    manager.dispose();
+  });
+
   it('lets a persisted seen marker clear a timestamp-less host completion', () => {
     const manager = createManager();
     markBusy(manager, 'session-1');

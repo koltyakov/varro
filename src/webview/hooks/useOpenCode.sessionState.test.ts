@@ -6,6 +6,7 @@ import {
   assistantMessage,
   captureBridgeHandler,
   captureServerEventHandlers,
+  getBridgeMocks,
   getClientMocks,
   loadAndMountUseOpenCode,
   loadModules,
@@ -682,6 +683,79 @@ describe('useOpenCode session state flows', () => {
       }
     }
   );
+
+  it('shares an already open chat read with a workspace that receives V2 idle later', async () => {
+    mockRuntimeBootstrap();
+    clientMocks.sessionGet.mockResolvedValue(session());
+    clientMocks.sessionMessages.mockResolvedValue([]);
+    const folderEvents = captureServerEventHandlers();
+    const folder = await loadAndMountUseOpenCode();
+    vi.resetModules();
+    const workspaceEvents = captureServerEventHandlers();
+    const workspaceBridge = captureBridgeHandler();
+    const workspace = await loadAndMountUseOpenCode();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const id = 'session-1';
+      folder.stateModule.setSessions([session()]);
+      folder.stateModule.setState(storePath('activeSessionId', id));
+      workspace.stateModule.syncSessionMarkersForWorkspace('/other', ['/other', '/repo']);
+      workspace.stateModule.setSessions([session()]);
+      workspace.stateModule.setShowSessionPicker(true);
+      flushSolid();
+      const busy = { properties: { sessionID: id, status: { type: 'busy' } } };
+      const idle = { properties: { sessionID: id, status: { type: 'idle' }, timestamp: 1_100 } };
+      folderEvents.get('session.status')!(busy);
+      workspaceEvents.get('session.status')!(busy);
+      flushSolid();
+      now.mockReturnValue(1_120);
+      folderEvents.get('session.status')!(idle);
+      flushSolid();
+      const seenAt = folder.stateModule.state.lastSeenSessions[id]!;
+      expect(seenAt).toBe(idle.properties.timestamp);
+      expect(getBridgeMocks().postMessage).toHaveBeenCalledWith({
+        type: 'session-read-state/update',
+        payload: { sessionId: id, seenAt },
+      });
+      workspaceBridge.send({
+        type: 'session-read-state/sync',
+        payload: { state: { [id]: seenAt } },
+      });
+      flushSolid();
+      now.mockReturnValue(4_000);
+      workspaceEvents.get('session.status')!(idle);
+      flushSolid();
+      expect(workspace.stateModule.isSessionCompletedResponseUnread(id)).toBe(false);
+      expect(workspace.stateModule.state.completedSessionResponses[id]).toBe(1_100);
+
+      // Reverse the delivery order for the next reply without leaving the chat.
+      folderEvents.get('session.status')!(busy);
+      workspaceEvents.get('session.status')!(busy);
+      flushSolid();
+      const nextIdle = { properties: { ...idle.properties, timestamp: 5_000 } };
+      workspaceEvents.get('session.status')!(nextIdle);
+      flushSolid();
+      expect(workspace.stateModule.isSessionCompletedResponseUnread(id)).toBe(true);
+      folderEvents.get('session.status')!(nextIdle);
+      flushSolid();
+      expect(getBridgeMocks().postMessage).toHaveBeenCalledWith({
+        type: 'session-read-state/update',
+        payload: { sessionId: id, seenAt: 5_000 },
+      });
+      workspaceBridge.send({
+        type: 'session-read-state/sync',
+        payload: { state: { [id]: 5_000 } },
+      });
+      flushSolid();
+      expect(workspace.stateModule.isSessionCompletedResponseUnread(id)).toBe(false);
+      expect(folder.stateModule.state.activeSessionId).toBe(id);
+    } finally {
+      now.mockRestore();
+      workspace.dispose();
+      folder.dispose();
+      flushSolid();
+    }
+  });
 
   it('keeps the active session marked seen when a later session update arrives', async () => {
     const handlers = captureServerEventHandlers();

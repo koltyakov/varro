@@ -1835,6 +1835,34 @@ describe('registerSessionEventHandlers', () => {
     flushSolid();
   });
 
+  it('acknowledges the completed reply in the open chat before an idle event or refetch', () => {
+    const handlers = installHandlers();
+    const cleanups = registerSessionEventHandlers(
+      createDefaultDeps({
+        getActiveSessionId: () => 'session-1',
+      })
+    );
+    markSessionSeen.mockClear();
+    try {
+      const info = createCompletedAssistantEntry(100, 200).info;
+      emitServerEvent(handlers, 'message.updated', { properties: { info } });
+      expect(markSessionSeen).toHaveBeenCalledWith('session-1', 200);
+      markSessionSeen.mockClear();
+      emitServerEvent(handlers, 'message.updated', {
+        properties: { info: { ...info, finish: 'tool-calls' } },
+      });
+      expect(markSessionSeen).not.toHaveBeenCalled();
+      setShowSessionPicker(true);
+      flushSolid();
+      emitServerEvent(handlers, 'message.updated', { properties: { info } });
+      expect(markSessionSeen).not.toHaveBeenCalled();
+    } finally {
+      setShowSessionPicker(false);
+      for (const cleanup of cleanups) cleanup();
+      flushSolid();
+    }
+  });
+
   it('keeps completed inactive assistant messages running until session idle', () => {
     const handlers = installHandlers();
     flushSolid();

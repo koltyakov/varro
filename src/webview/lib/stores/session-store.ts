@@ -290,7 +290,7 @@ export const sessionStore = {
     traceQueue('status.applied', undefined, { snapshotStartedAt });
     return reconciledStatuses;
   },
-  setSessionStatusEntry(sessionId: string, status: SessionStatus) {
+  setSessionStatusEntry(sessionId: string, status: SessionStatus, idleAt?: number) {
     const incomingServiceCount =
       status.type === 'idle' || status.type === 'busy' ? status.backgroundServices : undefined;
     const previousServiceCount = sessionStore.getBackgroundServiceCount(sessionId);
@@ -311,7 +311,7 @@ export const sessionStore = {
         }
       );
     }
-    recordStatusCompletionTransition(sessionId, prev, status);
+    recordStatusCompletionTransition(sessionId, prev, status, idleAt);
     const count = incomingServiceCount ?? retainedServiceCount;
     if (count !== undefined && Number.isSafeInteger(count) && count >= 0) {
       if (incomingServiceCount !== undefined)
@@ -396,7 +396,8 @@ function latestCompletion(sessionId: string) {
 function recordStatusCompletionTransition(
   sessionId: string,
   prev: SessionStatus | undefined,
-  next: SessionStatus
+  next: SessionStatus,
+  idleAt?: number
 ) {
   if (isRunningSessionStatus(next)) {
     if (!completionBeforeRun.has(sessionId))
@@ -413,9 +414,9 @@ function recordStatusCompletionTransition(
   const isActiveSessionVisible =
     state.activeSessionId === sessionId &&
     (readWebviewInstanceContext()?.surface === 'editor' || !sessionListOwnsComposer());
-  if (isActiveSessionVisible) markSessionSeen(sessionId);
-  // The same idle event can arrive later in a different window. Only use its
-  // local arrival time if no reply supplied a timestamp during this run.
+  // V2 can finish without a message update. Use the same server time in every
+  // window, even when one receives the idle event after another has read it.
+  if (isActiveSessionVisible) markSessionSeen(sessionId, idleAt);
   else if (latestCompletion(sessionId) === previousCompletion)
-    markSessionResponseCompleted(sessionId);
+    markSessionResponseCompleted(sessionId, idleAt);
 }

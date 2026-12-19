@@ -2940,7 +2940,7 @@ describe('v2 transcript and permission projection', () => {
     expect(idle).toMatchObject({
       type: 'session.status',
       seq: 8,
-      properties: { status: { type: 'idle' } },
+      properties: { status: { type: 'idle' }, timestamp: 51 },
     });
     const unknown = parseServerEvent(
       projectV2Event({

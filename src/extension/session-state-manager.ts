@@ -700,7 +700,7 @@ export class SessionStateManager {
           changed =
             this.finishBusySession(
               sessionID,
-              this.takeServerBusyTerminalEvidence(sessionID),
+              this.takeServerBusyTerminalEvidence(sessionID, getNumber(props?.timestamp)),
               false,
               true
             ) || changed;
@@ -1891,9 +1891,11 @@ export class SessionStateManager {
     });
   }
 
-  private takeServerBusyTerminalEvidence(sessionID: string): TerminalEvidence {
+  private takeServerBusyTerminalEvidence(sessionID: string, idleAt?: number): TerminalEvidence {
     const evidence = this.serverBusyTerminalEvidence.get(sessionID) ?? {};
     this.serverBusyTerminalEvidence.delete(sessionID);
+    if (evidence.completedAt === undefined && idleAt !== undefined && idleAt > 0)
+      return { ...evidence, completedAt: idleAt };
     return evidence;
   }
 

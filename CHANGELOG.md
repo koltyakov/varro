@@ -4,9 +4,12 @@
 
 - Group chats by Git worktree, search subfolders, and archive chats in bulk.
 - Set up OpenCode in Varro and start chats with suggestions based on your project.
+- **New Chat** remembers the last model you chose for each agent.
+- Reading a reply in one VS Code window clears its unread indicator in other windows.
 - Inspect context usage and optionally [let agents look up VS Code diagnostics and references](docs/usage.md#models-agents-reasoning-and-mcps).
 - Jump to either end of an answer with Ctrl+scroll (Cmd+scroll on macOS).
 - On OpenCode v2, **Auto approve** now checks both project and agent permission rules.
+- Fixed stale worktree labels in the session list.
 
 ## 1.0.0 - December 2026
 

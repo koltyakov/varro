@@ -41,9 +41,9 @@ export class SessionStatusOperations {
 
   constructor(private readonly deps: SessionStatusDependencies) {}
 
-  readonly setSessionStatusEntry = (sessionId: string, status: SessionStatus) => {
+  readonly setSessionStatusEntry = (sessionId: string, status: SessionStatus, idleAt?: number) => {
     const previousStatus = appStore.state.sessionStatus[sessionId];
-    sessionStore.setSessionStatusEntry(sessionId, status);
+    sessionStore.setSessionStatusEntry(sessionId, status, idleAt);
     if (
       isRunningSessionStatus(previousStatus) &&
       status.type === 'idle' &&

@@ -111,6 +111,7 @@ export function projectV2Event(value: unknown, context: V2MessageContext = {}): 
     if (event.type !== 'session.execution.failed')
       return emit('session.status', {
         sessionID,
+        timestamp: event.created,
         status: context.backgroundPending ? backgroundStatus : idleStatus,
       });
     // Record the failure before settling busy state, so an idle notification cannot report success.

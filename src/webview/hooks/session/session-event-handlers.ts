@@ -148,7 +148,7 @@ type EventHandlerDependencies = {
   hasPendingAbort(sessionId: string | null | undefined): boolean;
   markPendingAbort(sessionId: string): void;
   clearPendingAbort(sessionId: string | null | undefined): void;
-  setSessionStatusEntry(sessionId: string, status: SessionStatus): void;
+  setSessionStatusEntry(sessionId: string, status: SessionStatus, idleAt?: number): void;
   clearUsageLimitOnResumedProgress(sessionId: string, status?: SessionStatus | null): void;
   updateUsageLimitState(sessionId: string, status: SessionStatus | null | undefined): void;
   syncSession(
@@ -717,10 +717,14 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
       .recheckSessionStatus?.(sessionId)
       .catch((err) => deps.logError('streamedCompletionRecheck', err));
   };
+  const isActiveChatVisible = (sessionId: string) =>
+    sessionId === deps.getActiveSessionId() &&
+    (readWebviewInstanceContext()?.surface === 'editor' || !uiStore.sessionListOwnsComposer());
   const handleSessionIdle = (
     sessionId: string,
     abortedRetry: boolean,
-    status: Extract<SessionStatus, { type: 'idle' }> = { type: 'idle' }
+    status: Extract<SessionStatus, { type: 'idle' }> = { type: 'idle' },
+    idleAt?: number
   ) => {
     if (disposed) return;
     const alreadySettled = settledIdleSessions.has(sessionId);
@@ -733,10 +737,11 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
     }
     settledIdleSessions.add(sessionId);
     const hadActiveAssistantReply = hasActiveAssistantReply(deps.getMessages());
-    if (!alreadySettled) settleLatestAssistantOnIdle(sessionId, Date.now());
+    if (!alreadySettled) settleLatestAssistantOnIdle(sessionId, idleAt ?? Date.now());
     deps.clearPendingAbort(sessionId);
     sessionStore.setSessionCompacting(sessionId, false);
-    deps.setSessionStatusEntry(sessionId, status);
+    if (idleAt === undefined) deps.setSessionStatusEntry(sessionId, status);
+    else deps.setSessionStatusEntry(sessionId, status, idleAt);
     if (!abortedRetry) deps.updateUsageLimitState(sessionId, status);
     if (sessionId === deps.getActiveSessionId()) {
       if (isActiveTreeWorking()) uiStore.startLoading();
@@ -767,11 +772,9 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
         ) ||
         hadActiveAssistantReply ||
         hasActiveAssistantReply(activeMessages);
-      if (
-        readWebviewInstanceContext()?.surface === 'editor' ||
-        !uiStore.sessionListOwnsComposer()
-      ) {
-        sessionStore.markSessionSeen(sessionId);
+      if (isActiveChatVisible(sessionId)) {
+        if (idleAt === undefined) sessionStore.markSessionSeen(sessionId);
+        else sessionStore.markSessionSeen(sessionId, idleAt);
       }
       const handedOffTodos = deps.handoffTodosToMessages();
       refreshSettledTodos(sessionId);
@@ -954,10 +957,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
   };
   const recordSessionInterruption = (sessionId: string, interruptedAt?: number) => {
     sessionStore.markSessionResponseInterrupted(sessionId, interruptedAt);
-    if (
-      sessionId === deps.getActiveSessionId() &&
-      (readWebviewInstanceContext()?.surface === 'editor' || !uiStore.sessionListOwnsComposer())
-    ) {
+    if (isActiveChatVisible(sessionId)) {
       sessionStore.markSessionSeen(sessionId);
     }
   };
@@ -1439,7 +1439,13 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
           cancelTransientConnectionRetry(sessionID);
         }
         if (transientConnectionRetryTimers.has(sessionID)) return;
-        handleSessionIdle(sessionID, abortedRetry, status);
+        const timestamp = props.timestamp;
+        handleSessionIdle(
+          sessionID,
+          abortedRetry,
+          status,
+          isNumber(timestamp) && Number.isFinite(timestamp) && timestamp > 0 ? timestamp : undefined
+        );
         return;
       }
       // Message completion only closes a provider response. Execution can
@@ -1557,7 +1563,8 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
         syncSessionAgent({ id: sessionID, agent });
       }
 
-      if (assistantFinished && !isSessionInActiveTree(sessionID)) {
+      const activeTree = isSessionInActiveTree(sessionID);
+      if (assistantFinished && !activeTree) {
         if (assistantCompleted) {
           sessionStore.markSessionResponseCompleted(sessionID, partialMessage.time?.completed);
         }
@@ -1565,12 +1572,22 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
           .syncSession(sessionID)
           .catch((err) => logWarn('session-event syncSession after message.updated', err));
       } else if (assistantFinished) {
+        const completedAt = partialMessage.time?.completed;
+        if (
+          assistantCompleted &&
+          isActiveChatVisible(sessionID) &&
+          isNumber(completedAt) &&
+          Number.isFinite(completedAt) &&
+          !isContinuationStepFinish(getEventString(info, 'finish'))
+        ) {
+          sessionStore.markSessionSeen(sessionID, completedAt);
+        }
         deps
           .syncSession(sessionID)
           .catch((err) => logWarn('session-event syncSession after active message.updated', err));
       }
 
-      if (isSessionInActiveTree(sessionID)) {
+      if (activeTree) {
         if (!assistantFinished) markSessionProgress(sessionID);
         uiStore.markLoadingActivity();
         if (message) {

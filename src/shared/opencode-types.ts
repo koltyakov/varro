@@ -949,7 +949,7 @@ export type ServerEventPropertiesByName = {
   'session.archived': { sessionID: string };
   'session.unarchived': { sessionID: string };
   'session.deleted': { sessionID?: string; info: { id: string } };
-  'session.status': { sessionID: string; status: SessionStatus };
+  'session.status': { sessionID: string; status: SessionStatus; timestamp?: number };
   'session.goal.updated': { sessionID: string; goal: SessionGoal | null };
   'session.error': SessionErrorProperties;
   'session.idle': { sessionID: string };
