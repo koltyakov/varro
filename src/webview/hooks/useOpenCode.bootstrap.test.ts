@@ -71,6 +71,10 @@ describe('useOpenCode initialization', () => {
           payload: { state: 'running', url: 'http://127.0.0.1:4096' },
         });
       },
+      invalidateCatalog: () => {
+        if (!handle) throw new Error('Missing bridge handler');
+        handle({ type: 'session/catalog-invalidated' });
+      },
     };
   }
 
@@ -404,6 +408,39 @@ describe('useOpenCode initialization', () => {
       fixture.dispose();
       flushSolid();
       vi.useRealTimers();
+    }
+  });
+
+  it('replaces a startup session snapshot that predates a catalog invalidation', async () => {
+    const fixture = await startupFixture();
+    flushSolid();
+    const linked = (isGitWorktree: boolean) => ({ ...session('session-1'), isGitWorktree });
+    let finishStartupList!: (sessions: ReturnType<typeof session>[]) => void;
+    clientMocks.sessionList
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishStartupList = resolve;
+          })
+      )
+      .mockResolvedValue([linked(false)]);
+    try {
+      fixture.start();
+      flushSolid();
+      await waitFor(() => expect(clientMocks.sessionList).toHaveBeenCalledOnce());
+      fixture.invalidateCatalog();
+      flushSolid();
+      expect(clientMocks.sessionList).toHaveBeenCalledOnce();
+      finishStartupList([linked(true)]);
+      await waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
+      flushSolid();
+      expect(fixture.stateModule.error()).toBeNull();
+      await waitFor(() => expect(fixture.stateModule.state.sessions[0]?.isGitWorktree).toBe(false));
+      flushSolid();
+      expect(clientMocks.sessionList).toHaveBeenCalledTimes(2);
+    } finally {
+      fixture.dispose();
+      flushSolid();
     }
   });
 

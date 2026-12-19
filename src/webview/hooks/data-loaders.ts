@@ -265,6 +265,7 @@ export function createDataLoaderOperations(deps: {
   let inFlightMcpLoad: { sessionId: string | null; promise: Promise<boolean> } | null = null;
   let inFlightSessionPageLoad: Promise<void> | null = null;
   let inFlightSessionLoad: Promise<boolean | undefined> | null = null;
+  let queuedSessionLoad: Promise<boolean | undefined> | null = null;
   let inFlightQuestionLoad: Promise<boolean> | null = null;
   let inFlightCatalogReload: Promise<boolean> | null = null;
   let latestAgentLoad: Promise<boolean> | null = null;
@@ -732,6 +733,22 @@ export function createDataLoaderOperations(deps: {
     return request;
   };
 
+  // A load already in flight may have read the server before a change it was told about. Its
+  // callers still get its result, then one follow-up load replaces it for every such change.
+  const reloadSessionsAfterChange = () => {
+    const current = inFlightSessionLoad;
+    if (!current) return loadSessions();
+    if (queuedSessionLoad) return queuedSessionLoad;
+    const workspace = workspaceGeneration;
+    const settled = () => undefined;
+    const queued = current.then(settled, settled).then(() => {
+      if (queuedSessionLoad === queued) queuedSessionLoad = null;
+      return workspace === workspaceGeneration ? loadSessions() : undefined;
+    });
+    queuedSessionLoad = queued;
+    return queued;
+  };
+
   const loadEssentialSnapshots = async (options?: {
     onWaitingForPlugins?: (waiting: boolean) => void;
     onAddonWarning?: (warning: string | null) => void;
@@ -831,6 +848,7 @@ export function createDataLoaderOperations(deps: {
     inFlightMcpLoad = null;
     inFlightSessionPageLoad = null;
     inFlightSessionLoad = null;
+    queuedSessionLoad = null;
     inFlightQuestionLoad = null;
     inFlightCatalogReload = null;
     latestAgentLoad = null;
@@ -851,6 +869,7 @@ export function createDataLoaderOperations(deps: {
     refreshProviderLimit,
     loadCompatibilityState,
     loadSessions,
+    reloadSessionsAfterChange,
     loadEssentialSnapshots,
     loadMoreSessions,
     loadRecycleBin,

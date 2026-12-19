@@ -2086,6 +2086,123 @@ describe('data loaders', () => {
     expect(listSessions.mock.calls).toEqual([[200], [200]]);
   });
 
+  describe('session reloads after a server change', () => {
+    const labeled = (isGitWorktree: boolean): Session => ({
+      ...session('s-linked'),
+      directory: '/linked',
+      isGitWorktree,
+    });
+    const setup = () => {
+      const stale = deferred<Session[]>();
+      const latest = deferred<Session[]>();
+      let current: Session[] = [];
+      const listSessions = vi
+        .fn<() => Promise<Session[]>>()
+        .mockReturnValueOnce(stale.promise)
+        .mockReturnValueOnce(latest.promise);
+      const applySessions = vi.fn((sessions: Session[]) => {
+        current = sessions;
+      });
+      const operations = createDataLoaderOperations(
+        createLoaderDeps({ listSessions, applySessions, getSessions: () => current })
+      );
+      const settle = async (load: ReturnType<typeof deferred<Session[]>>, value: Session[]) => {
+        load.resolve(value);
+        flushSolid();
+        // Let the settled load and any queued follow-up run their promise chains.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        flushSolid();
+      };
+      return {
+        stale,
+        latest,
+        listSessions,
+        operations,
+        settle,
+        label: () => current[0]?.isGitWorktree,
+      };
+    };
+
+    it('replaces an in-flight snapshot that predates the change', async () => {
+      const { stale, latest, listSessions, operations, settle, label } = setup();
+      const first = operations.loadSessions();
+      const reload = operations.reloadSessionsAfterChange();
+      expect(listSessions).toHaveBeenCalledOnce();
+
+      await settle(stale, [labeled(true)]);
+      await expect(first).resolves.toBe(true);
+      expect(label()).toBe(true);
+      expect(listSessions).toHaveBeenCalledTimes(2);
+
+      await settle(latest, [labeled(false)]);
+      await expect(reload).resolves.toBe(true);
+      expect(label()).toBe(false);
+    });
+
+    it('keeps startup readiness when a change arrives during the startup load', async () => {
+      const { stale, latest, operations, settle, label } = setup();
+      const essential = operations.loadEssentialSnapshots();
+      const reload = operations.reloadSessionsAfterChange();
+
+      await settle(stale, [labeled(true)]);
+      await expect(essential).resolves.toEqual({ state: 'loaded', failed: [] });
+      await settle(latest, [labeled(false)]);
+      await reload;
+      expect(label()).toBe(false);
+    });
+
+    it('shares one follow-up load across a burst of changes', async () => {
+      const { stale, latest, listSessions, operations, settle, label } = setup();
+      void operations.loadSessions();
+      const reloads = [1, 2, 3].map(() => operations.reloadSessionsAfterChange());
+      expect(new Set(reloads).size).toBe(1);
+
+      await settle(stale, [labeled(true)]);
+      await settle(latest, [labeled(false)]);
+      await Promise.all(reloads);
+      expect(listSessions).toHaveBeenCalledTimes(2);
+      expect(label()).toBe(false);
+    });
+
+    it('queues another follow-up for a change during the follow-up load', async () => {
+      const { stale, latest, listSessions, operations, settle, label } = setup();
+      const third = deferred<Session[]>();
+      listSessions.mockReturnValueOnce(third.promise);
+      void operations.loadSessions();
+      const followUp = operations.reloadSessionsAfterChange();
+      await settle(stale, [labeled(true)]);
+      expect(listSessions).toHaveBeenCalledTimes(2);
+
+      const next = operations.reloadSessionsAfterChange();
+      expect(next).not.toBe(followUp);
+      await settle(latest, [labeled(true)]);
+      await followUp;
+      expect(listSessions).toHaveBeenCalledTimes(3);
+      await settle(third, [labeled(false)]);
+      await next;
+      expect(label()).toBe(false);
+    });
+
+    it('loads once when nothing is in flight', async () => {
+      const { stale, listSessions, operations, settle, label } = setup();
+      const reload = operations.reloadSessionsAfterChange();
+      await settle(stale, [labeled(false)]);
+      await expect(reload).resolves.toBe(true);
+      expect(listSessions).toHaveBeenCalledOnce();
+      expect(label()).toBe(false);
+    });
+
+    it('drops a queued follow-up after a workspace change', async () => {
+      const { stale, listSessions, operations, settle } = setup();
+      void operations.loadSessions();
+      const reload = operations.reloadSessionsAfterChange();
+      operations.invalidateWorkspace();
+      await settle(stale, [labeled(true)]);
+      await expect(reload).resolves.toBeUndefined();
+      expect(listSessions).toHaveBeenCalledOnce();
+    });
+  });
+
   it('applies only the latest overlapping session snapshot', async () => {
     const first = deferred<Session[]>();
     const second = deferred<Session[]>();

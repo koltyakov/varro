@@ -1615,7 +1615,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
 
       const mountBridgeOperations = createMountBridgeOperations({
         ensureConnectionInitialized,
-        reloadSessionCatalog: reloadSessions,
+        reloadSessionCatalog,
         getServerState: () => appStore.state.serverStatus.state,
         invalidateConnection,
         getCurrentWorkspacePath: () => currentWorkspacePath,
@@ -3820,6 +3820,10 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
 
   async function reloadSessions(options?: { fresh?: boolean }) {
     await Promise.all([loadSessions(options), loadRecycleBin()]);
+  }
+
+  async function reloadSessionCatalog() {
+    await Promise.all([dataLoaders.reloadSessionsAfterChange(), loadRecycleBin()]);
   }
 
   function loadOlderSessionPromptsForCurrentWorkspace(
