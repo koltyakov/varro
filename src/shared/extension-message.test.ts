@@ -259,6 +259,21 @@ describe('parseExtensionMessage', () => {
     expectRejected({ type: 'workspace/select-failed', payload });
   });
 
+  it('accepts only safe session IDs and valid timestamps for shared reads', () => {
+    const type = 'session-read-state/sync';
+    expectAccepted({ type, payload: { state: { chat: 0, other: 200 } } });
+    for (const state of [
+      null,
+      [],
+      { constructor: 1 },
+      { chat: -1 },
+      { chat: Infinity },
+      { chat: '2' },
+    ]) {
+      expectRejected({ type, payload: { state } });
+    }
+  });
+
   it('parses persisted session plan and agent state', () => {
     expectAccepted({
       type: 'session-plan-state/sync',

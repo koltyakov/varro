@@ -970,6 +970,36 @@ describe('SessionStateManager notifications', () => {
     expect(manager.isPlanSession('session-1')).toBe(false);
   });
 
+  it('settles late completion events without announcing a reply read in another window', () => {
+    const onSessionCompleted = vi.fn();
+    const seenAt = Date.now() + 100;
+    const manager = new SessionStateManager(
+      fixedWorkspaceState() as never,
+      { onStatusChange: vi.fn(), onSessionCompleted, sessionReadAt: () => seenAt },
+      { shouldShow: () => false }
+    );
+    const finish = (completed: number) => {
+      markBusy(manager, 'root');
+      emit(manager, 'message.updated', {
+        info: {
+          id: `msg-${completed}`,
+          sessionID: 'root',
+          role: 'assistant',
+          time: { created: completed - 1, completed },
+        },
+      });
+      markIdle(manager, 'root');
+    };
+    finish(seenAt);
+    expect(manager.busy.has('root')).toBe(false);
+    expect(manager.completed.has('root')).toBe(false);
+    expect(onSessionCompleted).not.toHaveBeenCalled();
+    finish(seenAt + 1);
+    expect(manager.completed.has('root')).toBe(true);
+    expect(onSessionCompleted).toHaveBeenCalledOnce();
+    manager.dispose();
+  });
+
   it('lets a persisted seen marker clear a timestamp-less host completion', () => {
     const manager = createManager();
     markBusy(manager, 'session-1');

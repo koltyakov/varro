@@ -156,6 +156,33 @@ describe('catalog marker restoration', () => {
     }
   });
 
+  it('applies live folder reads to an open multi-root catalog without echoing or hiding later replies', async () => {
+    const state = await import('./state');
+    const post = vi.spyOn(await import('./bridge'), 'postMessage');
+    state.syncSessionMarkersForWorkspace('/other', ['/other', '/repo']);
+    state.setSessions([session('chat', '/repo'), session('other', '/other')], false);
+    state.markSessionResponseCompleted('chat', 200);
+    state.markSessionResponseCompleted('other', 100);
+    flushSolid();
+    expect(state.isSessionCompletedResponseUnread('chat')).toBe(true);
+
+    state.applySessionReadState({ chat: 200, later: 300 });
+    state.applySessionReadState({ chat: 100 });
+    flushSolid();
+    expect(state.isSessionCompletedResponseUnread('chat')).toBe(false);
+    expect(state.isSessionCompletedResponseUnread('other')).toBe(true);
+    expect(state.state.lastSeenSessions.later).toBeUndefined();
+    expect(JSON.parse(localStorage.getItem('varro.lastSeenSessions')!)).toEqual({
+      '/repo': { chat: 200 },
+    });
+    state.setSessions([session('chat', '/repo'), session('later', '/repo')]);
+    state.markSessionResponseCompleted('chat', 201);
+    flushSolid();
+    expect(state.state.lastSeenSessions.later).toBe(300);
+    expect(state.isSessionCompletedResponseUnread('chat')).toBe(true);
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it('keeps newer local reads when the shared snapshot is older', async () => {
     Object.assign(window, { __initialWebviewState: { sessionReadState: { chat: 100 } } });
     window.localStorage.setItem(

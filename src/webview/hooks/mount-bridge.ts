@@ -25,6 +25,7 @@ import {
   applyModelPreferencesSnapshot,
   applySessionSelectedAgentUpdate,
   applySessionPlanStateUpdate,
+  applySessionReadState,
   applySessionPermissionModesSnapshot,
   applySessionSelectedModelsSnapshot,
   syncSessionMarkersForWorkspace,
@@ -499,6 +500,9 @@ export function handleExtensionMessageWithDependencies(
       break;
     case 'session-models/sync':
       applySessionSelectedModelsSnapshot(msg.payload.models, msg.payload.acknowledgement);
+      break;
+    case 'session-read-state/sync':
+      applySessionReadState(msg.payload.state);
       break;
     case 'session-plan-state/sync':
       for (const [sessionId, skippedAt] of Object.entries(msg.payload.state)) {

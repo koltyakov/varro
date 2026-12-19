@@ -41,6 +41,7 @@ import { EMPTY_SESSION_PRUNE_GRACE_MS } from '../lib/empty-session';
 import {
   requestOpenAttentionSessions,
   requestOpenCompletedSessions,
+  applySessionReadState,
   applySessionSelectedModelsSnapshot,
   requestSessionSearchFocus,
   startLoading,
@@ -3427,6 +3428,28 @@ describe('header status badges', () => {
     );
     const titles = trimmedTexts('.session-item-title');
     expect(titles).toEqual(['completed-1', 'completed-2']);
+  });
+
+  it('removes only the reply read in another window from the open Completed filter', async () => {
+    sessionStore.setSessions([
+      session('folder-read', 200, { directory: '/repo' }),
+      session('workspace-unread', 100, { directory: '/other' }),
+    ]);
+    applyState(
+      storePath('completedSessionResponses', { 'folder-read': 200, 'workspace-unread': 100 })
+    );
+    openSessionPicker();
+    renderChat();
+    requestOpenCompletedSessions();
+    await Promise.resolve();
+    flushSolid();
+    expect(trimmedTexts('.session-item-title')).toEqual(['folder-read', 'workspace-unread']);
+
+    applySessionReadState({ 'folder-read': 200 });
+    flushSolid();
+    expect(trimmedTexts('.session-item-title')).toEqual(['workspace-unread']);
+    expect(container?.querySelector('[aria-label="Mark all as read"]')).toBeNull();
+    expect(state.activeSessionId).toBeNull();
   });
 
   it('keeps the active completed session out of the chat header but shows it in the sessions list', () => {

@@ -62,6 +62,7 @@ export type SessionStatusSnapshotOptions = {
 };
 
 const sessionStatusLocalUpdatedAt = new Map<string, number>();
+const completionBeforeRun = new Map<string, number | undefined>();
 const backgroundServicesUpdatedAt = new Map<string, number>();
 const scheduledProviderRetries = new Map<string, Extract<SessionStatus, { type: 'retry' }>>();
 const providerRetryCancellations = new Map<string, () => void>();
@@ -74,6 +75,7 @@ export function captureSessionStatusSnapshotTime() {
 
 export function resetSessionStatusSnapshotTracking() {
   sessionStatusLocalUpdatedAt.clear();
+  completionBeforeRun.clear();
   backgroundServicesUpdatedAt.clear();
   scheduledProviderRetries.clear();
   providerRetryCancellations.clear();
@@ -272,6 +274,13 @@ export const sessionStore = {
         return reconciledStatuses;
       })
     );
+    for (const id of completionBeforeRun.keys()) {
+      if (!isRunningSessionStatus(reconciledStatuses[id])) completionBeforeRun.delete(id);
+    }
+    for (const [id, status] of Object.entries(reconciledStatuses)) {
+      if (isRunningSessionStatus(status) && !completionBeforeRun.has(id))
+        completionBeforeRun.set(id, latestCompletion(id));
+    }
     for (let index = state.questionResponsePendingSessionIds.length - 1; index >= 0; index -= 1) {
       clearQuestionResponsePending(
         state.questionResponsePendingSessionIds[index]!,
@@ -320,6 +329,7 @@ export const sessionStore = {
     clearQuestionResponsePending(sessionId);
   },
   clearSessionStatusEntry(sessionId: string) {
+    completionBeforeRun.delete(sessionId);
     sessionStore.cancelProviderRetry(sessionId);
     scheduledProviderRetries.delete(sessionId);
     sessionStatusLocalUpdatedAt.set(sessionId, captureSessionStatusSnapshotTime());
@@ -374,11 +384,27 @@ function areEqualSessionStatusRecords(
   return true;
 }
 
+// Message and idle events can arrive before Solid commits the pending reply marker.
+function latestCompletion(sessionId: string) {
+  let timestamp: number | undefined;
+  setState((draft) => {
+    timestamp = draft.completedSessionResponses[sessionId];
+  });
+  return timestamp;
+}
+
 function recordStatusCompletionTransition(
   sessionId: string,
   prev: SessionStatus | undefined,
   next: SessionStatus
 ) {
+  if (isRunningSessionStatus(next)) {
+    if (!completionBeforeRun.has(sessionId))
+      completionBeforeRun.set(sessionId, latestCompletion(sessionId));
+    return;
+  }
+  const previousCompletion = completionBeforeRun.get(sessionId);
+  completionBeforeRun.delete(sessionId);
   if (!isRunningSessionStatus(prev) || next.type !== 'idle') return;
   if (state.failedSessionIds.includes(sessionId)) return;
   if (hasActiveUsageLimit(sessionId)) return;
@@ -388,5 +414,8 @@ function recordStatusCompletionTransition(
     state.activeSessionId === sessionId &&
     (readWebviewInstanceContext()?.surface === 'editor' || !sessionListOwnsComposer());
   if (isActiveSessionVisible) markSessionSeen(sessionId);
-  else markSessionResponseCompleted(sessionId);
+  // The same idle event can arrive later in a different window. Only use its
+  // local arrival time if no reply supplied a timestamp during this run.
+  else if (latestCompletion(sessionId) === previousCompletion)
+    markSessionResponseCompleted(sessionId);
 }

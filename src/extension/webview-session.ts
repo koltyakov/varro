@@ -80,6 +80,7 @@ export class WebviewSession {
   public interruptedSessionsForWebview: InterruptedSessionSnapshot[] = [];
   public blockingRequestsForWebview: BlockingRequestSnapshot[] = [];
   private embeddedBlockingRequests: BlockingRequestSnapshot[] = [];
+  private embeddedReads: InitialWebviewState['sessionReadState'];
   private embeddedWorkspacePath: string | null = null;
   /** Embedded requests that only catalog visibility (worktrees, moved conversations) admitted. */
   private embeddedThroughCatalog = new Set<string>();
@@ -559,6 +560,7 @@ export class WebviewSession {
       (item) => !this.isHiddenSession(item.sessionID) && isSessionInWorkspace(item.sessionID)
     );
     this.embeddedWorkspacePath = editorContext.workspacePath ?? null;
+    this.embeddedReads = this.deps.sessionReadState();
     this.embeddedThroughCatalog = new Set(
       this.embeddedBlockingRequests
         .filter(
@@ -612,7 +614,7 @@ export class WebviewSession {
       permissionModeRecoverySessionIds: this.deps.permissionModeRecoverySessionIds(),
       sessionSelectedModels: this.deps.sessionSelectedModels(),
       sessionPlanState: this.deps.sessionPlanState(),
-      sessionReadState: this.deps.sessionReadState(),
+      sessionReadState: this.embeddedReads,
       sessionModelMigrationPending: this.deps.sessionModelMigrationPending(),
       modelPreferences: this.deps.modelPreferences(),
       modelPreferencesMigrationPending: this.deps.modelPreferencesMigrationPending(),
@@ -682,6 +684,15 @@ export class WebviewSession {
         payload: { models: this.deps.sessionSelectedModels() ?? {} },
       });
     }
+    // A read in another window may have landed since this view's HTML was generated.
+    const reads = Object.entries(this.deps.sessionReadState() ?? {}).filter(
+      ([id, seenAt]) => seenAt > (this.embeddedReads?.[id] ?? -1)
+    );
+    if (reads.length)
+      this.bridge.post({
+        type: 'session-read-state/sync',
+        payload: { state: Object.fromEntries(reads) },
+      });
     this.bridge.post({
       type: 'session-plan-state/sync',
       payload: {

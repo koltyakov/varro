@@ -473,7 +473,24 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       this.providerLimitService,
       () => this.modelPreferences.get()
     );
-    this.sessionReadState = new SessionReadStateStore(globalPersistence);
+    this.sessionReadState = new SessionReadStateStore(
+      globalPersistence,
+      globalStorageUri?.scheme === 'file' || globalStorageUri?.scheme === 'vscode-userdata'
+        ? globalStorageUri.fsPath
+        : undefined,
+      (state) => {
+        if (this.disposing) return;
+        for (const id of this.sessionState.completed) {
+          const seenAt = state[id];
+          if (seenAt === undefined) continue;
+          if (this.sessionState.isPlanSession(id))
+            this.sessionState.acknowledgePlanSession(id, seenAt);
+          else this.sessionState.acknowledgeCompletedSession(id, seenAt);
+        }
+        this.post({ type: 'session-read-state/sync', payload: { state } });
+        this.macOSTray?.update();
+      }
+    );
     this.draftImages = new DraftImageStore(persistence);
     this.hiddenSessions = new HiddenSessionManager();
     const nativeDecisions = new NativeDecisions(server, () => readAutoApproveDecisionModel());
@@ -506,6 +523,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         },
         onSessionCompleted: (sessionID, kind) =>
           this.attentionNotifications.complete(sessionID, kind),
+        sessionReadAt: (sessionID) => this.sessionReadState.seenAt(sessionID),
         onSessionMetadata: (session) => {
           if (typeof session.id !== 'string' || this.permissionModeQueues.has(session.id)) return;
           if (this.sessionPermissionModes.restoreSessionMetadata(session))
@@ -790,14 +808,17 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         this.quotaContinuations.cancelSession(parsed.properties.info.id);
     };
 
+    void this.sessionReadState.refresh();
     this.windowStateDisposable = vscode.window.onDidChangeWindowState(() => {
       this.quotaContinuations.wake();
       this.updateStatusBarItem();
       this.attentionNotifications.update();
       // Worktrees removed outside OpenCode are reconciled when the user returns.
-      if (vscode.window.state.focused)
+      if (vscode.window.state.focused) {
+        void this.sessionReadState.refresh();
         for (const endpoint of this.endpoints)
           void endpoint.restProxy.refreshOpenProjectWorktrees();
+      }
     });
     this.configDisposable = vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('varro.vscodeMcp.enableIntegration'))
@@ -1313,7 +1334,6 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           this.sessionState.acknowledgeCompletedSession(sessionId, seenAt);
           this.sessionState.acknowledgePlanSession(sessionId, seenAt);
           await this.sessionReadState.set(sessionId, seenAt);
-          this.macOSTray?.update();
         },
         setWebviewFocus: (focused) => {
           if (focused) this.lastFocusedContextViewId = webviewContext.viewId;

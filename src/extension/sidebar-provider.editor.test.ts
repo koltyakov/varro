@@ -1330,6 +1330,44 @@ describe('SidebarProvider editor panels', () => {
     expect(editor.panel.webview.html).toContain('"sessionReadState":{"project-chat":200}');
   });
 
+  it('reconciles folder reads on focus in an already open workspace and ignores stale unread reports', async () => {
+    const globalState = createStoredWorkspaceState(new Map());
+    const folder = await createSidebarProviderInstance({ globalState });
+    const contextProvider = createContextProvider();
+    contextProvider.context.workspaceFolders = [
+      { name: 'Repo', path: '/repo' },
+      { name: 'Other', path: '/other' },
+    ];
+    const workspace = await createSidebarProviderInstance({ globalState, contextProvider });
+    const { posted } = attachTestView(workspace.provider);
+    const focus = getVscodeMock().window.onDidChangeWindowState.mock.calls.at(-1)![0];
+    const state = (workspace.provider as unknown as { sessionState: SessionStateManager })
+      .sessionState;
+    try {
+      await workspace.provider.handleMessage({ type: 'ready' });
+      state.setSessionUnreadState('chat', 'completed', true, '/repo', 200);
+      state.setSessionUnreadState('other', 'plan-ready', true, '/other', 400);
+      await folder.provider.handleMessage({
+        type: 'session-read-state/update',
+        payload: { sessionId: 'chat', seenAt: 200 },
+      });
+      focus();
+      await waitFor(() =>
+        expect(posted).toContainEqual({
+          type: 'session-read-state/sync',
+          payload: { state: { chat: 200 } },
+        })
+      );
+      expect([...state.completed]).toEqual(['other']);
+      state.setSessionUnreadState('chat', 'completed', true, '/repo', 200);
+      expect(state.completed.has('chat')).toBe(false);
+      state.setSessionUnreadState('chat', 'completed', true, '/repo', 201);
+      expect(state.completed.has('chat')).toBe(true);
+    } finally {
+      await Promise.all([folder.provider.dispose(), workspace.provider.dispose()]);
+    }
+  });
+
   it('sets chat focus context keys for the focused sidebar or editor chat', async () => {
     const { provider } = await createSidebarProviderInstance();
     attachTestView(provider);

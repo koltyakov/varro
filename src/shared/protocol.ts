@@ -1300,6 +1300,7 @@ export type ExtensionMessage =
         acknowledgement?: { sessionId: string; selectionId: string };
       };
     }
+  | { type: 'session-read-state/sync'; payload: { state: Record<string, number> } }
   | {
       type: 'session-plan-state/sync';
       payload: { state: Record<string, number | null>; agents: Record<string, string> };

@@ -699,6 +699,24 @@ describe('sessionStore', () => {
     expect(state.lastSeenSessions['session-1']).toBeUndefined();
   });
 
+  it('does not mark a read reply unread again when this window receives idle later', () => {
+    sessionStore.setActiveSessionId('other-session');
+    sessionStore.setSessionStatusEntry('session-1', { type: 'busy' });
+    flushSolid();
+    sessionStore.markSessionResponseCompleted('session-1', 200);
+    sessionStore.markSessionSeen('session-1', 201);
+    sessionStore.setSessionStatusEntry('session-1', { type: 'idle' });
+    flushSolid();
+    expect(state.completedSessionResponses['session-1']).toBe(200);
+
+    // Another turn with no message timestamp still needs an idle fallback.
+    sessionStore.setSessionStatusEntry('session-1', { type: 'busy' });
+    flushSolid();
+    sessionStore.setSessionStatusEntry('session-1', { type: 'idle' });
+    flushSolid();
+    expect(state.completedSessionResponses['session-1']).toBeGreaterThan(201);
+  });
+
   it('marks active running sessions completed when the session list is open', () => {
     sessionStore.setActiveSessionId('session-1');
     flushSolid();

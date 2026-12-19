@@ -39,6 +39,7 @@ import { reconcileStoreField } from './store-reconcile';
 const EMPTY_SESSION_TREE_IDS: string[] = [];
 const markerStorage = { readStored, writeStored };
 const restoredMarkerDirectories = new Map<string, string>();
+const sharedReads = new Map(Object.entries(readInitialWebviewState().sessionReadState ?? {}));
 const CATALOG_MARKER_FIELDS = [
   'lastSeenSessions',
   'skippedPlanSessions',
@@ -47,6 +48,21 @@ const CATALOG_MARKER_FIELDS = [
 ] as const;
 
 type MarkerSession = Pick<Session, 'id' | 'directory'>;
+
+// A read can arrive before a later page of the catalog. Keep it for restoration,
+// but only write local markers for sessions this view has actually loaded.
+export function applySessionReadState(reads: Record<string, number>) {
+  setState((draft) => {
+    for (const [id, seenAt] of Object.entries(reads)) {
+      if ((sharedReads.get(id) ?? -1) >= seenAt) continue;
+      sharedReads.set(id, seenAt);
+      const directory = restoredMarkerDirectories.get(id);
+      if (directory === undefined || (draft.lastSeenSessions[id] ?? -1) >= seenAt) continue;
+      draft.lastSeenSessions[id] = seenAt;
+      writeMarkerForSession(STORAGE_KEYS.lastSeenSessions, id, seenAt, directory);
+    }
+  });
+}
 
 function restoreCatalogSessionMarkers(sessions: readonly MarkerSession[]) {
   const unrestored = sessions.filter(
@@ -63,11 +79,10 @@ function restoreCatalogSessionMarkers(sessions: readonly MarkerSession[]) {
     });
   }
   for (const session of unrestored) restoredMarkerDirectories.set(session.id, session.directory);
-  const shared = readInitialWebviewState().sessionReadState ?? {};
   const updates: { sessionId: string; seenAt: number }[] = [];
   setState((draft) => {
     for (const session of unrestored) {
-      const sharedSeenAt = shared[session.id];
+      const sharedSeenAt = sharedReads.get(session.id);
       const localSeenAt = draft.lastSeenSessions[session.id];
       if (sharedSeenAt !== undefined && (localSeenAt === undefined || sharedSeenAt > localSeenAt)) {
         draft.lastSeenSessions[session.id] = sharedSeenAt;

@@ -1007,6 +1007,7 @@ describe('WebviewSession', () => {
     );
 
     session.interruptedSessionsForWebview = [{ id: 'session-1', title: 'Needs attention' }];
+    deps.sessionReadState.mockReturnValue({ 'other-window': 200 });
     // A request the HTML did not embed is not cleared by boot replay.
     session.blockingRequestsForWebview = [
       embedded,
@@ -1031,6 +1032,10 @@ describe('WebviewSession', () => {
       ([message]) => (message as { type: string }).type
     );
     expect(postedTypes).toContain('context/update');
+    expect(bridge.post).toHaveBeenCalledWith({
+      type: 'session-read-state/sync',
+      payload: { state: { 'other-window': 200 } },
+    });
     expect(bridge.post).toHaveBeenCalledWith({
       type: 'composer/images-sync',
       payload: { images: [draftImage] },

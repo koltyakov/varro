@@ -65,6 +65,7 @@ const KNOWN_TYPES = new Set<string>([
   'todo-sessions/sync',
   'permission-modes/sync',
   'session-models/sync',
+  'session-read-state/sync',
   'session-plan-state/sync',
   'session-plan-state/update',
   'model-preferences/sync',
@@ -722,6 +723,23 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
           models: Object.fromEntries(entries),
         },
       };
+    }
+
+    case 'session-read-state/sync': {
+      const state = asRecord(asRecord(record.payload)?.state);
+      if (!state) return null;
+      const entries: Array<[string, number]> = [];
+      for (const [sessionId, seenAt] of Object.entries(state)) {
+        if (
+          !isSafePersistedSessionId(sessionId) ||
+          !isNumber(seenAt) ||
+          !Number.isFinite(seenAt) ||
+          seenAt < 0
+        )
+          return null;
+        entries.push([sessionId, seenAt]);
+      }
+      return { type, payload: { state: Object.fromEntries(entries) } };
     }
 
     case 'session-plan-state/sync': {

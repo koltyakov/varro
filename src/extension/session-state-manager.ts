@@ -125,6 +125,8 @@ export interface SessionStateListener {
   onStatusChange(): void;
   /** A live root turn finished, after continuation, failure, and pending-request checks. */
   onSessionCompleted?(sessionID: string, kind: CompletionAlertKind): void;
+  /** A different window can read the reply before this host receives its terminal event. */
+  sessionReadAt?(sessionID: string): number | undefined;
   /** Called when routing learns or changes a session's workspace directory. */
   onSessionDirectoryChange?(): void;
   onSessionMetadata?(session: Record<string, unknown>): void;
@@ -374,6 +376,8 @@ export class SessionStateManager {
     }
     const rootSessionID = this.rootSessionIdFor(sessionID);
     const acknowledgedAt = this.acknowledgedCompletedRoots.get(rootSessionID)?.[kind];
+    if (markerAt !== undefined && markerAt <= (this.listener.sessionReadAt?.(sessionID) ?? -1))
+      return;
     if (acknowledgedAt !== undefined && markerAt !== undefined && markerAt <= acknowledgedAt) {
       return;
     }
@@ -1823,6 +1827,13 @@ export class SessionStateManager {
 
     this.clearBusy(sessionID);
     const previous = this.lastAnnouncedCompletions.get(sessionID);
+    const seenAt = this.listener.sessionReadAt?.(sessionID);
+    if (
+      seenAt !== undefined &&
+      evidence.completedAt !== undefined &&
+      evidence.completedAt <= seenAt
+    )
+      return true;
     const hasDistinctAssistant =
       evidence.messageID !== undefined &&
       previous?.messageID !== undefined &&
@@ -1837,6 +1848,12 @@ export class SessionStateManager {
       (evidence.messageID === undefined || evidence.messageID !== previous.messageID);
     if (previous && !hasDistinctAssistant && !hasNewerCompletion) {
       // A status-only resume still updates the UI. It doesn't announce the same turn again.
+      if (
+        seenAt !== undefined &&
+        previous.completedAt !== undefined &&
+        previous.completedAt <= seenAt
+      )
+        return true;
       this.addCompletedSession(sessionID, previous.completedAt);
       this.setSessionMetadata(this.lastAnnouncedCompletions, sessionID, {
         messageID: previous.messageID ?? evidence.messageID,
