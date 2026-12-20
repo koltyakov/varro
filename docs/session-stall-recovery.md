@@ -64,10 +64,15 @@ consumes nor removes pending input and does not automatically resume it. Parked
 steering now exposes **Resume steering** when the session is idle and no approval
 blocks it. The host checks authoritative status/attention and normal prompt
 admission, then confirms the inbox still holds a pending steering message before
-calling the native steer-scoped `interrupt?resume=true` wake. It does not
-re-admit the prompt, because a prompt wake also drains queued input. The existing
-content and attachments are retained, no new user message is added, and queued
-prompts stay parked. Failed resumes leave the prompt available for retry.
+calling `interrupt?resume=true`. This resumes the original prompt with its
+attachments without adding another user message.
+
+Through v2.6.4, OpenCode keeps queued prompts parked on this request. Starting
+with v2.6.5, it runs them after steering finishes. When Varro detects a queued
+user prompt alongside steering on v2.6.5 or later, or cannot determine the
+server version, it leaves both pending and asks the user to clear the server
+queue before retrying. This check only covers the inbox at the time of the
+read. Other clients can still enqueue work after that check.
 
 ## Regression verification
 
@@ -78,6 +83,8 @@ Unit coverage lives in `open-code-process.test.ts`, `server.test.ts`,
 one accepts a WebSocket then sends no frames, exercising a 200 ms test policy
 applied by reloading a backend that started without that timeout;
 another holds a provider request while steering is enqueued and cancellation
-preserves both interruption history and the pending prompt, then resumes that
-same prompt without duplicating it or consuming parked queued input. These are backend
+preserves both interruption history and the pending prompt. On v2.6.5 and later
+the fixture checks that both prompts stay pending, removes the queued fixture
+prompt, and retries. Older servers resume steering with the queued item still
+pending. Both paths check for duplicate user messages. These are backend
 and reconciliation checks, not a real-editor visual verdict.

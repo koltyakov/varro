@@ -717,7 +717,7 @@ describe('v2 prompt delivery', () => {
     );
   });
 
-  it('resumes existing steering without admitting another prompt or touching queued input', async () => {
+  it('resumes existing steering without touching queued input on 2.6.4', async () => {
     const wire = vi.fn(async (method: string) =>
       method === 'GET'
         ? {
@@ -729,6 +729,7 @@ describe('v2 prompt delivery', () => {
         : undefined
     );
     const adapter = new OpenCodeV2Adapter(wire);
+    adapter.setServerVersion('2.6.4');
     await expect(
       adapter.request('POST', '/session/ses_resume/resume-steering', undefined)
     ).resolves.toBe(true);
@@ -748,6 +749,29 @@ describe('v2 prompt delivery', () => {
       expect.anything()
     );
   });
+
+  it.each(['2.6.5', '2.7.0', undefined])(
+    'leaves steering and queued prompts pending when separate resume is unsafe on %s',
+    async (version) => {
+      const wire = vi.fn(async () => ({
+        data: [
+          { id: 'msg_steer', type: 'user', delivery: 'steer' },
+          { id: 'msg_queue', type: 'user', delivery: 'queue' },
+        ],
+      }));
+      const adapter = new OpenCodeV2Adapter(wire);
+      adapter.setServerVersion(version);
+      await expect(
+        adapter.request('POST', '/session/ses_resume/resume-steering', undefined)
+      ).rejects.toThrow('Cannot resume steering separately');
+      expect(wire).toHaveBeenCalledExactlyOnceWith(
+        'GET',
+        '/api/session/ses_resume/inbox',
+        undefined,
+        expect.anything()
+      );
+    }
+  );
 
   it('does not resume queued input when steering was already delivered', async () => {
     const wire = vi.fn(async () => ({

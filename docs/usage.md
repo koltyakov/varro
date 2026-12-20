@@ -75,7 +75,7 @@ For WSL, open the project in a VS Code WSL window, then install and authenticate
 
 | Version | Minimum supported | Tested with this release | npm package |
 | --- | --- | --- | --- |
-| v2, recommended | 2.0.6 | 2.6.4 | `@opencode/cli` |
+| v2, recommended | 2.0.6 | 2.6.5 | `@opencode/cli` |
 | v1, still supported | 1.16.0 | 1.19.6 | `opencode-ai` |
 
 OpenCode v2.0.5 lacks the API Varro uses to reload global configuration. If you're still using it, let active sessions finish and update OpenCode before reconnecting.
@@ -421,6 +421,11 @@ Queued messages belong to the session where they were created and dispatch from 
 - Successfully dispatched and explicitly removed messages leave the queue. Failed messages remain available for retry.
 
 Pending steering messages stay visible above the composer tabs until OpenCode applies them to the current turn. The **Queue** count includes only queued follow-ups.
+
+On OpenCode v2.6.5 and later, **Resume steering** would also run prompts queued
+on the server. If Varro finds both kinds of prompt in the server inbox, it
+leaves them pending. Review and clear the queued prompts in OpenCode before
+retrying. Follow-ups still in Varro's local queue do not block steering.
 
 Commands offered in slash-command completion include:
 
@@ -1343,7 +1348,7 @@ Other settings were renamed or removed without backward compatibility. Varro no 
 ## Troubleshooting
 
 - OpenCode CLI missing: follow [First Run And Connection](#first-run-and-connection) for v2 or [Choose And Update OpenCode](#choose-and-update-opencode) for v1.
-- OpenCode CLI incompatible: Varro supports the v1 API from `1.16.0` and the v2 API from `2.0.6`. This release was tested with v1 `1.19.6` and v2 `2.6.4`. Varro selects the API automatically, including when `varro.server.command` points to a custom binary such as `opencode2`. Updates use the installed CLI's package family.
+- OpenCode CLI incompatible: Varro supports the v1 API from `1.16.0` and the v2 API from `2.0.6`. This release was tested with v1 `1.19.6` and v2 `2.6.5`. Varro selects the API automatically, including when `varro.server.command` points to a custom binary such as `opencode2`. Updates use the installed CLI's package family.
 - OpenCode v2 authentication: Varro captures managed-server credentials automatically and redacts them from output. Existing local services use their registered credentials. An externally managed server can also use `OPENCODE_SERVER_PASSWORD` and `OPENCODE_SERVER_USERNAME` from the extension host's environment.
 - OpenCode v2 session settings: Varro stores mutable session annotations locally because the released v2 API cannot update session metadata. Session sharing is unavailable through this API, so its menu action is disabled. Existing v1-format configuration remains supported.
 - CLI not on `PATH`: set `varro.server.command` to the executable path.

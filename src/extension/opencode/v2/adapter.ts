@@ -1980,8 +1980,16 @@ export class OpenCodeV2Adapter {
         if (!Array.isArray(inbox)) throw new Error('Invalid OpenCode v2 session inbox');
         const pending = inbox.find((item) => item.type === 'user' && item.delivery === 'steer');
         if (!pending) return false;
-        // A prompt wake drains queued input too. Interrupt's steer-scoped wake
-        // resumes existing steering without admitting input or unpausing queues.
+        // Since 2.6.5, interrupt?resume=true also runs queued prompts after steering.
+        // Only resume a mixed inbox on servers known to keep those prompts parked.
+        if (
+          (!this.serverVersion || compareVersions(this.serverVersion, '2.6.5') >= 0) &&
+          inbox.some((item) => item.type === 'user' && item.delivery === 'queue')
+        ) {
+          throw new Error(
+            'Cannot resume steering separately while OpenCode has queued prompts. Review and clear the queue in OpenCode, then retry.'
+          );
+        }
         await raw('POST', `${endpoint}/interrupt?resume=true`, {});
         return true;
       }

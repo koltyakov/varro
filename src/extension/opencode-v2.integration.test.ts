@@ -2488,6 +2488,23 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
           delivery: 'queue',
           resume: false,
         });
+        const separateResume =
+          compareVersions((await transport.readHealthInfo()).version ?? '0', '2.6.5') < 0;
+        if (!separateResume) {
+          await expect(transport.request('POST', `/session/${id}/resume-steering`)).rejects.toThrow(
+            'Cannot resume steering separately'
+          );
+          await new Promise<void>((done) => setTimeout(done, samplingDelay));
+          const inbox = `/api/session/${id}/inbox`;
+          expect(asRecord(await transport.request('GET', inbox))?.data).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ id: 'msg_pending_steer', delivery: 'steer' }),
+              expect.objectContaining({ id: 'msg_still_queued', delivery: 'queue' }),
+            ])
+          );
+          // Simulate the user clearing the conflicting prompt in OpenCode before retrying.
+          await transport.request('DELETE', `${inbox}/msg_still_queued`);
+        }
         expect(await transport.request('POST', `/session/${id}/resume-steering`)).toBe(true);
         await vi.waitFor(
           async () => {
@@ -2520,10 +2537,9 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
                 (message) => message.info.role === 'user' && !message.info.pendingDelivery
               )
             ).toHaveLength(2);
-            expect(
-              messages.find((message) => message.info.id === 'msg_still_queued')?.info
-                .pendingDelivery
-            ).toBe('queue');
+            const queued = messages.find((message) => message.info.id === 'msg_still_queued');
+            if (separateResume) expect(queued?.info.pendingDelivery).toBe('queue');
+            else expect(queued).toBeUndefined();
             expect(
               messages.some((message) =>
                 message.parts.some((part) => part.text === 'Adapter stream verified.')
