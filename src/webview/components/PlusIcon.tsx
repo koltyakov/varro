@@ -1,4 +1,4 @@
-export function PlusIcon(props: { class?: string; size?: number }) {
+export function PlusIcon(props: { class?: string; size?: number; strokeWidth?: number }) {
   const size = () => props.size ?? 14;
   return (
     <svg
@@ -6,10 +6,12 @@ export function PlusIcon(props: { class?: string; size?: number }) {
       width={size()}
       height={size()}
       viewBox="0 0 14 14"
-      fill="currentColor"
+      fill="none"
+      stroke="currentColor"
+      stroke-width={props.strokeWidth ?? 2}
       aria-hidden="true"
     >
-      <path d="M6 2h2v4h4v2H8v4H6V8H2V6h4z" />
+      <path d="M2 7h10M7 2v10" />
     </svg>
   );
 }

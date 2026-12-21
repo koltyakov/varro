@@ -48,6 +48,7 @@ export const STORAGE_KEYS = {
   workspacePath: 'varro.workspacePath',
   manualWorkspaceSelection: 'varro.manualWorkspaceSelection',
   showThinking: 'varro.showThinking',
+  expandedWorktreeGroups: 'varro.expandedWorktreeGroups',
   todoListCollapsed: 'varro.todoListCollapsed',
   skillSettingsHideDisabled: 'varro.skillSettingsHideDisabled',
   mcpSettingsHideDisabled: 'varro.mcpSettingsHideDisabled',

@@ -82,6 +82,8 @@ import {
 } from '../../lib/background-session-status';
 import { onMessage, postMessage } from '../../lib/bridge';
 import { setManualWorkspaceSelection } from '../../lib/app-state';
+import { STORAGE_KEYS, writeStored } from '../../lib/state-storage';
+import { readStoredStringArray } from '../../lib/state-stored-values';
 import { startNewChatDraft } from '../../lib/new-chat-draft';
 import { requestWorkspaceSelection } from '../../lib/workspace-selection';
 import { ralphStore } from '../../lib/stores/ralph-store';
@@ -1414,9 +1416,6 @@ export function SessionListView(props: {
   const [activeGroupedSection, setActiveGroupedSection] = createSignal<
     SessionListGroupedSection | 'collapsed' | null
   >(null);
-  const [expandedWorktreeGroups, setExpandedWorktreeGroups] = createSignal<
-    ReadonlyMap<string, boolean>
-  >(new Map());
   const [worktreeMenu, setWorktreeMenu] = createSignal<{
     x: number;
     y: number;
@@ -1511,12 +1510,20 @@ export function SessionListView(props: {
     return [...folders.values()];
   });
   const worktreeGrouped = createMemo(() => sessionHistoryScope() === 'project');
+  const worktreeExpansionKey = createMemo(() => {
+    const directory = normalizeWorkspaceIdentity(sessionHistoryDirectory());
+    if (directory) return `${STORAGE_KEYS.expandedWorktreeGroups}:${directory}`;
+    const roots = (state.editorContext.workspaceFolders ?? []).map((folder) =>
+      normalizeWorkspaceIdentity(folder.path)
+    );
+    return `${STORAGE_KEYS.expandedWorktreeGroups}:${JSON.stringify(roots.toSorted())}`;
+  });
+  const [expandedWorktreeGroups, setExpandedWorktreeGroups] = createSignal<ReadonlySet<string>>(
+    () => new Set(worktreeGrouped() ? readStoredStringArray(worktreeExpansionKey()) : [])
+  );
   const isWorktreeGroupExpanded = (group: WorktreeSessionGroup) =>
-    expandedWorktreeGroups().get(group.key) ?? group.isMain;
-  const arrangeWorktreeRows = (
-    sessions: readonly Session[],
-    expandedGroups: ReadonlyMap<string, boolean>
-  ) => {
+    expandedWorktreeGroups().has(group.key);
+  const arrangeWorktreeRows = (sessions: readonly Session[]) => {
     const mainDirectory = sessionHistoryDirectory() ?? state.editorContext.workspacePath ?? null;
     const pinnedIds = new Set(state.pinnedSessionIds);
     const pinnedSessions: Session[] = [];
@@ -1556,7 +1563,7 @@ export function SessionListView(props: {
     const visibleSessions = [...pinnedSessions];
     for (const group of orderedGroups) {
       rows.push({ kind: 'worktree', key: `worktree:${group.key}`, group });
-      if (!(expandedGroups.get(group.key) ?? group.isMain)) continue;
+      if (!isWorktreeGroupExpanded(group)) continue;
       for (const session of group.sessions) {
         rows.push({ kind: 'session', key: session.id, session });
         visibleSessions.push(session);
@@ -1566,14 +1573,14 @@ export function SessionListView(props: {
   };
   const toggleWorktreeGroup = (group: WorktreeSessionGroup) =>
     setExpandedWorktreeGroups((current) => {
-      const next = new Map(current);
-      next.set(group.key, !(current.get(group.key) ?? group.isMain));
+      const next = new Set(current);
+      if (next.has(group.key)) next.delete(group.key);
+      else next.add(group.key);
+      writeStored(worktreeExpansionKey(), next.size ? [...next] : null);
       return next;
     });
   const arrangeSection = (sessions: Session[]) =>
-    worktreeGrouped()
-      ? arrangeWorktreeRows(sessions, expandedWorktreeGroups()).visibleSessions
-      : sessions;
+    worktreeGrouped() ? arrangeWorktreeRows(sessions).visibleSessions : sessions;
   const getSessionFolderLabel = (session: Session): string | null => {
     if (session.isGitWorktree)
       return (
@@ -2383,13 +2390,6 @@ export function SessionListView(props: {
   });
 
   createEffect(
-    () => [sessionHistoryDirectory(), worktreeGrouped()],
-    () => {
-      setExpandedWorktreeGroups(new Map());
-    }
-  );
-
-  createEffect(
     () => {
       const selected = folderFilter();
       return (
@@ -2463,7 +2463,7 @@ export function SessionListView(props: {
     });
     const rows = createMemo<SessionListRowData[]>(() =>
       grouped
-        ? arrangeWorktreeRows(orderedSessions(), expandedWorktreeGroups()).rows
+        ? arrangeWorktreeRows(orderedSessions()).rows
         : orderedSessions().map((session) => ({
             kind: 'session' as const,
             key: session.id,
@@ -3297,20 +3297,23 @@ function SessionWorktreeGroupHeader(props: {
           width={14}
           height={14}
         />
-        <span class="session-worktree-group-name" title={props.group().directory}>
-          {getDirectoryName(props.group().directory)}
+        <span class="session-worktree-group-label">
+          <span class="session-worktree-group-name" title={props.group().directory}>
+            {getDirectoryName(props.group().directory)}
+          </span>{' '}
+          <span class="session-worktree-group-count">({props.group().sessions.length})</span>
         </span>
-        <span class="session-worktree-group-count">{props.group().sessions.length}</span>
       </button>
-      <button
-        type="button"
-        class="session-worktree-group-new"
-        title={newSessionLabel()}
-        aria-label={newSessionLabel()}
-        onClick={props.onNewSession}
-      >
-        <PlusIcon class="session-worktree-group-new-icon" />
-      </button>
+      <Tooltip content={newSessionLabel()} delay={500}>
+        <button
+          type="button"
+          class="session-worktree-group-new"
+          aria-label={newSessionLabel()}
+          onClick={props.onNewSession}
+        >
+          <PlusIcon class="session-worktree-group-new-icon" strokeWidth={1} />
+        </button>
+      </Tooltip>
     </div>
   );
 }

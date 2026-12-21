@@ -1274,7 +1274,7 @@ Chat:
 
 The chat input shows elapsed time during active turns. When three or more panels are visible above the input, Varro groups them into tabs.
 
-Use the scope picker in the session search field to choose which sessions appear. **Folder** shows sessions in the current folder and keeps links to sessions you moved elsewhere until you hide them. **Nested** also includes sessions in subfolders. **Worktree** groups sessions across the Git project by working directory. Only the current folder starts expanded. Pinned sessions appear above the groups.
+Use the scope picker in the session search field to choose which sessions appear. **Folder** shows sessions in the current folder and keeps links to sessions you moved elsewhere until you hide them. **Nested** also includes sessions in subfolders. **Worktree** groups sessions across the Git project by working directory. Groups start collapsed, including the current folder. Varro remembers which groups you expand when you switch scopes or reopen the list. Pinned sessions appear above the groups.
 
 Varro offers **Nested** when a subfolder has sessions and **Worktree** when another Git worktree has sessions. On attached servers, Varro checks up to 1,000 recent top-level sessions first. If older history could contain another scope, choose **Check older sessions** in the picker to continue. When Varro confirms that **Folder** is the only choice and it is already selected, the picker stays hidden. Varro remembers the scope per Git project and per folder outside Git.
 

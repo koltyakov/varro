@@ -398,6 +398,7 @@ beforeEach(() => {
 
 afterEach(() => {
   unmount();
+  window.localStorage.clear();
   container.remove();
   flushSolid();
   applyState(storePath('sessions', []));
@@ -1008,7 +1009,7 @@ describe('SessionListView model details', () => {
         container.querySelectorAll('.session-worktree-group-count'),
         (el) => el.textContent
       ).toSorted()
-    ).toEqual(['1', '2']);
+    ).toEqual(['(1)', '(2)']);
   });
 
   it('refreshes after a move and ignores an older inventory response', async () => {
@@ -1060,6 +1061,9 @@ describe('SessionListView model details', () => {
       await vi.waitFor(() =>
         expect(container.querySelector('.session-history-scope-trigger')).not.toBeNull()
       );
+      if (scope === 'project') {
+        click(container.querySelector<HTMLButtonElement>('.session-worktree-group-toggle')!);
+      }
       const search = container.querySelector<HTMLInputElement>('.session-list-search-input')!;
       search.value = '  *  ';
       search.dispatchEvent(new InputEvent('input', { bubbles: true }));
@@ -1344,7 +1348,7 @@ describe('SessionListView model details', () => {
     expect(reloadSessionsMock).not.toHaveBeenCalled();
   });
 
-  it('groups sessions under Worktree and expands only the current folder by default', async () => {
+  it('starts all groups collapsed on the first switch to Worktree', async () => {
     vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
       scope: 'directory',
       git: true,
@@ -1392,16 +1396,21 @@ describe('SessionListView model details', () => {
       ).toEqual(['repo', 'feature', 'other'])
     );
     flushSolid();
+    const groups = container.querySelectorAll<HTMLButtonElement>('.session-worktree-group-toggle');
+    expect(Array.from(groups, (button) => button.getAttribute('aria-expanded'))).toEqual([
+      'false',
+      'false',
+      'false',
+    ]);
+    expect(container.querySelectorAll('.session-item-title-text')).toHaveLength(0);
+
+    click(groups[0]!);
+    expect(groups[0]!.getAttribute('aria-expanded')).toBe('true');
     expect(
       Array.from(container.querySelectorAll('.session-item-title-text')).map(
         (element) => element.textContent
       )
     ).toEqual(['main-session']);
-    expect(
-      Array.from(container.querySelectorAll('.session-worktree-group-toggle'), (button) =>
-        button.getAttribute('aria-expanded')
-      )
-    ).toEqual(['true', 'false', 'false']);
     expect(container.querySelector('.session-item-folder')).toBeNull();
 
     const featureHeader = Array.from(
@@ -1413,9 +1422,50 @@ describe('SessionListView model details', () => {
         (element) => element.textContent
       )
     ).toEqual(['main-session', 'worktree-feature']);
-    expect(featureHeader.textContent).toContain('1');
+    expect(featureHeader.textContent).toContain('feature (1)');
     click(featureHeader);
     expect(container.querySelectorAll('.session-item-title-text')).toHaveLength(1);
+  });
+
+  it('remembers expanded and collapsed groups by directory when reopening the list', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+    });
+    openRepoWorkspace();
+    const now = Date.now();
+    const main = session('main', now);
+    const feature = session('feature', now - 1_000, {
+      directory: '/worktrees/feature',
+      isGitWorktree: true,
+    });
+    const groups = () =>
+      container.querySelectorAll<HTMLButtonElement>('.session-worktree-group-toggle');
+    const titles = () =>
+      Array.from(container.querySelectorAll('.session-item-title-text'), (el) => el.textContent);
+
+    seedSessions([main, feature]);
+    renderSessionList();
+    await vi.waitFor(() => expect(groups()).toHaveLength(2));
+    click(groups()[0]!);
+    click(groups()[1]!);
+    unmount();
+
+    renderSessionList();
+    await vi.waitFor(() => expect(groups()).toHaveLength(2));
+    expect(titles()).toEqual(['main', 'feature']);
+    click(groups()[0]!);
+    unmount();
+
+    seedSessions([main, feature, session('other', now, { directory: '/other/feature' })]);
+    renderSessionList();
+    await vi.waitFor(() => expect(groups()).toHaveLength(3));
+    expect(titles()).toEqual(['feature']);
+    expect(Array.from(groups(), (button) => button.getAttribute('aria-expanded'))).toEqual([
+      'false',
+      'false',
+      'true',
+    ]);
   });
 
   it('starts a new session from a worktree group header scoped to that worktree', async () => {
@@ -1478,7 +1528,7 @@ describe('SessionListView model details', () => {
       Array.from(container.querySelectorAll('.session-item-title-text')).map(
         (element) => element.textContent
       )
-    ).toEqual(['pinned-worktree', 'main-session']);
+    ).toEqual(['pinned-worktree']);
     expect(
       Array.from(container.querySelectorAll('.session-worktree-group-name')).map(
         (element) => element.textContent
@@ -1487,7 +1537,7 @@ describe('SessionListView model details', () => {
     const featureGroup = Array.from(
       container.querySelectorAll('.session-worktree-group-header')
     ).find((header) => header.textContent?.includes('feature'))!;
-    expect(featureGroup.querySelector('.session-worktree-group-count')?.textContent).toBe('1');
+    expect(featureGroup.querySelector('.session-worktree-group-count')?.textContent).toBe('(1)');
     expect(container.querySelector('.session-item-folder')?.textContent).toBe('feature');
   });
 
@@ -1648,6 +1698,9 @@ describe('SessionListView model details', () => {
     });
     expect(selector?.textContent).toContain('Repo B');
     expect(showSessionPicker()).toBe(false);
+    const group = container.querySelector<HTMLButtonElement>('.session-worktree-group-toggle')!;
+    expect(group.getAttribute('aria-expanded')).toBe('false');
+    click(group);
     expect(
       Array.from(container.querySelectorAll('.session-item-title-text')).map(
         (element) => element.textContent
@@ -1668,7 +1721,10 @@ describe('SessionListView model details', () => {
     expect(selector?.textContent).toContain('Workspace');
     expect(container.querySelector('.session-history-scope-picker')).toBeNull();
     expect(getScope).toHaveBeenCalledOnce();
-    expect(container.querySelectorAll('.session-item-title-text')).toHaveLength(1);
+    expect(
+      container.querySelectorAll('.session-worktree-group-toggle[aria-expanded="false"]')
+    ).toHaveLength(2);
+    expect(container.querySelectorAll('.session-item-title-text')).toHaveLength(0);
     expect(onPrimarySessionsCountChange).toHaveBeenLastCalledWith(2);
 
     send.mockClear();
@@ -1677,6 +1733,15 @@ describe('SessionListView model details', () => {
     selector?.querySelector<HTMLButtonElement>('.workspace-popover-all')?.click();
     flushSolid();
     expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'workspace/select' }));
+
+    click(selector!.querySelector<HTMLButtonElement>('.workspace-picker-button')!);
+    click(selector!.querySelector<HTMLButtonElement>('[data-workspace-path="/repo-b"]')!);
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector('.session-worktree-group-toggle')?.getAttribute('aria-expanded')
+      ).toBe('true')
+    );
+    expect(container.querySelector('.session-item-title-text')?.textContent).toBe('session-2');
   });
 
   it('shows the empty state when the selected folder has no sessions', () => {

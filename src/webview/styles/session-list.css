@@ -767,12 +767,15 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
   justify-content: center;
   width: 24px;
   height: 24px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.session-list-section-archive {
   border: none;
   border-radius: var(--radius-inset);
   background: none;
   color: inherit;
-  cursor: pointer;
-  flex-shrink: 0;
   opacity: 0.7;
   transition:
     opacity 0.1s,
@@ -845,11 +848,32 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
   cursor: pointer;
 }
 
-.session-worktree-group-new:hover,
+.session-worktree-group-new {
+  padding: 0;
+  color: var(--color-vscode-muted);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-inset);
+  transition:
+    opacity 120ms ease,
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+@media (hover: hover) {
+  .session-worktree-group-header:not(:hover) .session-worktree-group-new:not(:focus-visible) {
+    opacity: 0;
+  }
+
+  .session-worktree-group-new:hover {
+    color: var(--color-vscode-fg);
+    background: color-mix(in srgb, var(--color-vscode-toolbar-hover) 70%, transparent);
+  }
+}
+
 .session-worktree-group-new:focus-visible {
-  opacity: 1;
-  color: var(--color-vscode-fg);
-  background: var(--color-vscode-toolbar-hover);
+  outline: 2px solid var(--color-vscode-accent);
+  outline-offset: 1px;
 }
 
 .session-worktree-group-toggle:hover,
@@ -865,7 +889,7 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
   flex: 0 0 auto;
 }
 
-.session-worktree-group-name {
+.session-worktree-group-label {
   min-width: 0;
   overflow-wrap: anywhere;
   line-height: 1.3;
@@ -873,8 +897,9 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
 
 .session-worktree-group-count {
   color: var(--color-vscode-muted);
-  font-weight: 400;
+  font-weight: 200;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .session-item {
