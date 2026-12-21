@@ -1,6 +1,7 @@
 import { storePath } from '@solidjs/signals';
 import { createSignal } from 'solid-js';
 import type { SessionSetupGuide } from '../../shared/session-setup';
+import { isSameWorkspacePath } from '../../shared/workspace-path';
 import { getDefaultPrimaryAgentName } from '../hooks/routing-state';
 import {
   clearMessages,
@@ -54,6 +55,11 @@ export function firstSendPending() {
 }
 
 let newChatDraftSetup: { guide: SessionSetupGuide; generation: number } | null = null;
+let newChatDraftDirectory: string | null = null;
+
+export function clearNewChatDraftDirectory() {
+  newChatDraftDirectory = null;
+}
 
 export function getNewChatDraftGeneration() {
   return newChatDraftGeneration;
@@ -90,6 +96,7 @@ export function getComposerWorkspacePath(newSession = false): string | null {
     !session ||
     (getDiscardableActiveBlankSessionId() && manualWorkspaceSelection())
   ) {
+    if (newChatDraftDirectory) return newChatDraftDirectory;
     return manualWorkspaceSelection()
       ? (state.pendingWorkspaceSelectionPath ?? state.editorContext.workspacePath)
       : null;
@@ -134,12 +141,24 @@ export function restoreComposerSelectionForView(
  * the server; the session is created lazily when the first message is sent.
  * An untouched blank active session is reused instead of being abandoned.
  */
-export function startNewChatDraft() {
+export function startNewChatDraft(directory?: string | null) {
+  let blankSessionId = getDiscardableActiveBlankSessionId();
+  if (blankSessionId && directory) {
+    const blankSession = state.sessions.find((item) => item.id === blankSessionId);
+    if (
+      !blankSession ||
+      blankSession.workspaceScope === 'workspace' ||
+      !isSameWorkspacePath(blankSession.directory, directory)
+    ) {
+      detachDiscardableActiveBlankSession();
+      blankSessionId = false;
+    }
+  }
   setFirstSends([]);
   newChatDraftGeneration += 1;
   const draftGeneration = newChatDraftGeneration;
   setNewChatOpened(draftGeneration);
-  const blankSessionId = getDiscardableActiveBlankSessionId();
+  newChatDraftDirectory = directory ?? null;
   const deferTranscriptClear = !blankSessionId && state.messages.length > 0;
   const craftedText = readLatestDraftText();
   const sourceKey = currentDraftKey();

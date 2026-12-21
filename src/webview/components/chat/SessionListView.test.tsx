@@ -20,6 +20,7 @@ import {
   state as appState,
 } from '../../lib/state';
 import { applySessionListAction, selectSession } from '../../hooks/useOpenCode';
+import { clearNewChatDraftDirectory, getComposerWorkspacePath } from '../../lib/new-chat-draft';
 import {
   getSessionDiffSummaryStateForTests,
   resetSessionDiffSummaryStateForTests,
@@ -1415,6 +1416,36 @@ describe('SessionListView model details', () => {
     expect(featureHeader.textContent).toContain('1');
     click(featureHeader);
     expect(container.querySelectorAll('.session-item-title-text')).toHaveLength(1);
+  });
+
+  it('starts a new session from a worktree group header scoped to that worktree', async () => {
+    clearNewChatDraftDirectory();
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+    });
+    openRepoWorkspace();
+    setShowSessionPicker(true);
+    seedSessions([
+      session('feature-session', Date.now(), {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      }),
+    ]);
+
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(1)
+    );
+    flushSolid();
+    const button = container.querySelector<HTMLButtonElement>('.session-worktree-group-new')!;
+    expect(button.getAttribute('aria-label')).toBe('New session in feature');
+
+    click(button);
+
+    expect(showSessionPicker()).toBe(false);
+    expect(getComposerWorkspacePath()).toBe('/worktrees/feature');
+    clearNewChatDraftDirectory();
   });
 
   it('keeps pinned sessions above worktree groups and excludes them from group counts', async () => {

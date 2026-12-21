@@ -96,6 +96,7 @@ import {
 } from '../../lib/message-window';
 import {
   adoptFirstSend,
+  clearNewChatDraftDirectory,
   getNewChatDraftGeneration,
   startNewChatDraft,
   takeNewChatDraftSetup,
@@ -3520,6 +3521,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
   }
 
   async function selectSession(id: string, options?: SessionSelectionOptions) {
+    clearNewChatDraftDirectory();
     const draftGeneration = getNewChatDraftGeneration();
     const activation = ++sessionActivationGeneration;
     sessionActivationController?.abort();
@@ -3669,6 +3671,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       selectedModel
     );
     if (sessionId) {
+      clearNewChatDraftDirectory();
       const directory = getSessionDirectory(sessionId);
       sessionStore.persistLastOpenedView(
         directory ? { type: 'session', sessionId, directory } : { type: 'session', sessionId }

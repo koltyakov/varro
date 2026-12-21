@@ -428,6 +428,12 @@ export class SessionCatalog {
     return this.authorizeTransferredSession(sessionID, directory, generation);
   }
 
+  /** Records the caller-verified directory of a newly created session. */
+  rememberAuthorizedSessionDirectory(sessionID: string, directory: string, catalogRoot: string) {
+    if (isSafePersistedSessionId(sessionID))
+      this.authorizedSessionDirectories.set(sessionID, { directory, catalogRoot });
+  }
+
   /**
    * Verifies a retained moved-conversation link against the canonical session. Explicit access
    * may use a hidden link; automatic attention recovery passes `visibleOrigin`, the open folder

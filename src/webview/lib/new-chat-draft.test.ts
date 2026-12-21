@@ -6,6 +6,7 @@ import {
   adoptFirstSend,
   beginFirstSend,
   firstSendPending,
+  getComposerWorkspacePath,
   setNewChatDraftSetup,
   startNewChatDraft,
   takeNewChatDraftSetup,
@@ -472,6 +473,42 @@ describe('startNewChatDraft', () => {
 
     expect(state.activeSessionId).toBeNull();
     expect(state.messagesLoading).toBe(false);
+  });
+
+  it('scopes a new chat draft to the requested directory until a plain new chat', () => {
+    startNewChatDraft('/worktrees/feature');
+    flushSolid();
+
+    expect(getComposerWorkspacePath()).toBe('/worktrees/feature');
+
+    startNewChatDraft();
+    flushSolid();
+
+    expect(getComposerWorkspacePath()).toBeNull();
+  });
+
+  it('detaches an untouched blank session in another directory for a scoped draft', () => {
+    setState(
+      storePath('sessions', [
+        {
+          id: 'session-1',
+          projectID: 'project-1',
+          directory: '/repo',
+          title: 'New session',
+          version: '1',
+          time: { created: 1, updated: 1 },
+        },
+      ])
+    );
+    flushSolid();
+    setState(storePath('activeSessionId', 'session-1'));
+    flushSolid();
+
+    startNewChatDraft('/worktrees/feature');
+    flushSolid();
+
+    expect(state.activeSessionId).toBeNull();
+    expect(getComposerWorkspacePath()).toBe('/worktrees/feature');
   });
 
   it('focuses the composer and resets Ask when reusing an untouched blank session', () => {

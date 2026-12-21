@@ -457,6 +457,7 @@ export class RestProxy {
           ? this.catalog.getOwnedSessionReadGrant(directSessionID)
           : undefined;
       let explicitWorkspaceDirectory: string | null = null;
+      let sessionCreationCatalogRoot: string | null = null;
       if (transferRead && transfer) {
         explicitWorkspaceDirectory = transfer.directory;
       } else if (authorizedRead) {
@@ -472,6 +473,33 @@ export class RestProxy {
             throw new Error('404 Attention request not found');
           }
           explicitWorkspaceDirectory = attentionReplyDirectory;
+        } else if (sessionCreationScope) {
+          // Creating a session in an open workspace folder or in a registered
+          // Git worktree of an open project root using project history scope.
+          try {
+            explicitWorkspaceDirectory = this.catalog.requireOpenWorkspaceRoot(
+              requestedWorkspaceDirectory
+            );
+          } catch (error) {
+            const identity = normalizeWorkspaceIdentity(requestedWorkspaceDirectory);
+            if (this.callbacks.server.apiVersion !== 2 || !identity) throw error;
+            for (const root of this.catalog.getOpenWorkspaceRoots()) {
+              if ((this.callbacks.getSessionHistoryScope?.(root) ?? 'directory') !== 'project')
+                continue;
+              try {
+                const project = await this.catalog.loadSessionCatalogProject(root);
+                if (project.vcs !== 'git') continue;
+                const worktrees = await this.catalog.readProjectGitWorktrees(project.id, root);
+                if (!worktrees.has(identity)) continue;
+                explicitWorkspaceDirectory = requestedWorkspaceDirectory;
+                sessionCreationCatalogRoot = root;
+                break;
+              } catch {
+                // A server without project worktree inventory cannot authorize this directory.
+              }
+            }
+            if (!explicitWorkspaceDirectory) throw error;
+          }
         } else {
           explicitWorkspaceDirectory = this.catalog.requireOpenWorkspaceRoot(
             requestedWorkspaceDirectory
@@ -1069,6 +1097,13 @@ export class RestProxy {
         const session = asRecord(response);
         if (!isSafePersistedSessionId(session?.id)) {
           throw new Error('Malformed session creation response');
+        }
+        if (sessionCreationCatalogRoot && typeof session.directory === 'string') {
+          this.catalog.rememberAuthorizedSessionDirectory(
+            session.id,
+            session.directory,
+            sessionCreationCatalogRoot
+          );
         }
         if (!asRecord(payload.body)?.title && !session.parentID) {
           this.callbacks.sessionTitleFallback.trackUntitledCreation(session.id);

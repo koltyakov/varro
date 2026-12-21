@@ -2,11 +2,13 @@ import { storePath } from '@solidjs/signals';
 
 import type { ExtensionMessage } from '../../shared/protocol';
 import { postMessage } from './bridge';
+import { clearNewChatDraftDirectory } from './new-chat-draft';
 import { setError, setManualWorkspaceSelection, setState, state } from './state';
 
 let nextRequestId = 0;
 
 export function requestWorkspaceSelection(path: string | null) {
+  clearNewChatDraftDirectory();
   const requestId = path === null ? null : ++nextRequestId;
   setState(storePath('workspaceSelectionRequestId', requestId));
   setState(storePath('pendingWorkspaceSelectionPath', path));

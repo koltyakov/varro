@@ -734,6 +734,82 @@ describe('transferred session authorization', () => {
       expect.objectContaining({ directory: moved.directory })
     );
   });
+
+  it('creates a session in a verified project worktree and authorizes its follow-up requests', async () => {
+    const created = {
+      id: 'created',
+      projectID: 'project-1',
+      directory: '/worktrees/feature',
+      title: 'New session',
+      time: { created: 1, updated: 1 },
+    };
+    const serverRequest = vi.fn<RestProxyCallbacks['server']['request']>(async (method, path) => {
+      const url = new URL(path, 'http://localhost');
+      if (url.pathname === '/project/current')
+        return { id: 'project-1', worktree: '/repo', vcs: 'git' };
+      if (url.pathname === '/experimental/worktree')
+        return [{ directory: created.directory, strategy: 'git' }];
+      if (method === 'POST' && url.pathname === '/session') return created;
+      if (method === 'POST' && url.pathname === '/session/created/prompt_async') return true;
+      throw new Error(`Unexpected request: ${method} ${path}`);
+    });
+    const { proxy, callbacks } = createProxy({
+      getSessionHistoryScope: () => 'project',
+      server: callbackPart('server', { apiVersion: 2, request: serverRequest }),
+    });
+    vi.mocked(callbacks.contextProvider.getOpenWorkspaceRoot).mockImplementation((path) =>
+      path === '/repo' ? path : null
+    );
+
+    await proxy.handleRequest(
+      makePayload(9060, 'POST', `/session?directory=${encodeURIComponent(created.directory)}`, {})
+    );
+    expectApiResponse(callbacks, { id: 9060, data: created });
+
+    await proxy.handleRequest(
+      makePayload(
+        9061,
+        'POST',
+        `/session/created/prompt_async?directory=${encodeURIComponent(created.directory)}`,
+        { parts: [] }
+      )
+    );
+    expectApiResponse(callbacks, { id: 9061, data: true });
+    expect(proxy.isSessionCatalogEventAuthorized('created', created.directory)).toBe(true);
+  });
+
+  it('rejects session creation in an unverified worktree directory', async () => {
+    const serverRequest = vi.fn<RestProxyCallbacks['server']['request']>(async (_method, path) => {
+      const url = new URL(path, 'http://localhost');
+      if (url.pathname === '/project/current')
+        return { id: 'project-1', worktree: '/repo', vcs: 'git' };
+      if (url.pathname === '/experimental/worktree')
+        return [{ directory: '/worktrees/feature', strategy: 'git' }];
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const { proxy, callbacks } = createProxy({
+      getSessionHistoryScope: () => 'project',
+      server: callbackPart('server', { apiVersion: 2, request: serverRequest }),
+    });
+    vi.mocked(callbacks.contextProvider.getOpenWorkspaceRoot).mockImplementation((path) =>
+      path === '/repo' ? path : null
+    );
+
+    await proxy.handleRequest(
+      makePayload(9062, 'POST', '/session?directory=%2Fworktrees%2Fother', {})
+    );
+
+    expectApiResponse(callbacks, {
+      id: 9062,
+      error: 'Workspace directory is not an open workspace folder',
+    });
+    expect(serverRequest).not.toHaveBeenCalledWith(
+      'POST',
+      expect.stringContaining('/session?'),
+      expect.anything(),
+      expect.anything()
+    );
+  });
 });
 describe('RestProxy session-authorization', () => {
   it('keeps a transferred session link in the originating folder catalog without authorizing execution', async () => {
