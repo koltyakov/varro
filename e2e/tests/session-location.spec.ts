@@ -123,7 +123,12 @@ for (const [width, isGitWorktree] of [
       isGitWorktree ? 'varro' : '/workspace/varro'
     );
     await location.click({ button: 'right' });
-    await expect(page.getByRole('menuitem', { name: 'Open folder', exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('menuitem', {
+        name: isGitWorktree ? 'Open worktree in new window' : 'Open folder in new window',
+        exact: true,
+      })
+    ).toBeVisible();
     await expect(
       page.getByRole('menuitem', { name: 'Copy folder path', exact: true })
     ).toBeVisible();

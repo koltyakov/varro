@@ -51,10 +51,10 @@ explanation.
   When a fresh session snapshot confirms availability, the webview clears an older read-only marker
   for that same destination. A marker for a different, newer move remains blocked.
 - Only moved conversations and worktree chats show a location icon after the title. Ordinary unmoved
-  chats have no folder icon. The header uses the Git icon for a
-  server-confirmed Git worktree. Hover shows the full path in the custom tooltip. Clicking or
-  right-clicking the icon offers "Open folder"; the host rechecks the session before opening a new
-  VS Code window. This action does not move the conversation.
+  chats have no folder icon. Click or right-click the icon to open the location menu.
+  For a server-confirmed Git worktree, the Git icon's tooltip shows the worktree name and the
+  menu offers "Open worktree in new window". For a moved folder, the tooltip shows the full path
+  and the menu offers "Open folder in new window". Neither action moves the conversation.
 - V2 session lists carry presentation-only worktree metadata, read once per project inventory rather
   than once per row. Worktree paths use the same Git icon and just the directory name in the list, without
   `Moved to` or `Worktree:` prefixes. This metadata never grants
@@ -99,9 +99,10 @@ explanation.
 - A destination that cannot be verified keeps the last transcript and composer draft on screen, with
   a persistent "Conversation moved" notice. Sends are blocked rather than dispatched through the previous
   directory. The server execution itself is not cancelled.
-- "Open folder" is an explicit user action. The host rechecks the canonical destination and opens
-  that folder in a new VS Code window. The originating project can still open the conversation's history.
-  This action does not change the server session, permissions, messages, or timestamps.
+- When the user chooses to open a folder or worktree in a new VS Code window, the host rechecks
+  the canonical destination before opening it. The originating project can still open the
+  conversation's history. This action does not change the server session, permissions, messages,
+  or timestamps.
 - A known session read or activation which discovers directory drift reports a transfer rather than
   a missing conversation. Unrelated out-of-workspace sessions still receive the existing not-found
   response, and workspace authorization is not widened.

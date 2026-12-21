@@ -1,7 +1,7 @@
 {
   "name": "varro",
   "displayName": "Varro: OpenCode Workbench",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "OpenCode agent workbench with project-aware chat, parallel sessions, plan and change review, model and permission controls, commit messages, and usage insights.",
   "categories": [
     "AI",
@@ -128,8 +128,8 @@
     "iconoir": "7.12.2",
     "jsdom": "31.3.0",
     "material-icon-theme": "5.41.0",
-    "oxfmt": "0.83.0",
-    "oxlint": "1.98.0",
+    "oxfmt": "0.84.0",
+    "oxlint": "1.99.0",
     "oxlint-plugin-anti-slop": "github:dmmulroy/anti-slop#63dbb09",
     "oxlint-tsgolint": "7.1.2000",
     "tailwindcss": "4.3.5",
@@ -146,7 +146,7 @@
       "cross-spawn": "7.1.2"
     },
     "@vscode/vsce": {
-      "minimatch": "11.0.20"
+      "minimatch": "11.0.21"
     }
   },
   "contributes": {
