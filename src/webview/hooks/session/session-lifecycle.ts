@@ -148,7 +148,8 @@ export class SessionLifecycleOperations {
   readonly removeDeletedSessionTree = (id: string, sessions = appStore.state.sessions) =>
     removeDeletedSessionTree(this.lifecycleDeps, id, sessions);
 
-  readonly upsertSession = (session: Session) => upsertSession(this.lifecycleDeps, session);
+  readonly upsertSession = (session: Session, createdIn?: string) =>
+    upsertSession(this.lifecycleDeps, session, createdIn);
 
   readonly upsertSessionChain = (chain: readonly Session[]) =>
     upsertSessionChain(this.lifecycleDeps, chain);
@@ -318,10 +319,13 @@ export function getNextSessionIdAfterDeletion(sessions: Session[]) {
 
 export const removeDeletedSessionTree = hideDeletedSessionTree;
 
-export function upsertSession(deps: LifecycleDependencies, session: Session) {
+export function upsertSession(deps: LifecycleDependencies, session: Session, createdIn?: string) {
   const { activeSessionId, sessions, sessionListOwnsComposer } = deps.getState();
   const existing = sessions.find((item) => item.id === session.id);
-  if (!existing && !isNewSessionAdmitted(deps, session, sessions)) return;
+  // A host-confirmed creation can target a worktree outside the open folders.
+  // Keep its directory available to the first prompt before the catalog refreshes.
+  const matchesCreationTarget = createdIn && isSameWorkspacePath(session.directory, createdIn);
+  if (!existing && !matchesCreationTarget && !isNewSessionAdmitted(deps, session, sessions)) return;
 
   applySessions(deps, [session, ...sessions.filter((item) => item.id !== session.id)]);
 

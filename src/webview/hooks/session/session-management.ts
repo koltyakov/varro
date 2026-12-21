@@ -231,7 +231,7 @@ export async function createSessionWithDependencies(
       workspaceTarget?: SessionWorkspaceTarget
     ): Promise<Session>;
     buildCreatePermission(mode: PermissionMode): PermissionRule[];
-    upsertSession(session: Session): void;
+    upsertSession(session: Session, createdIn?: string): void;
     resetToolCallExpansionState(): void;
     setActiveSessionId(sessionId: string): void;
     clearDraftCurrentDocumentState(): void;
@@ -303,7 +303,11 @@ export async function createSessionWithDependencies(
       return null;
     }
 
-    deps.upsertSession(session);
+    if (workspaceTarget?.scope === 'folder' && workspaceTarget.directory) {
+      deps.upsertSession(session, workspaceTarget.directory);
+    } else {
+      deps.upsertSession(session);
+    }
     deps.setSessionStatusEntry(session.id, { type: 'idle' });
     deps.setSessionUsageLimit(session.id, null);
     if (initialMcpNames) deps.setSelectedMcpsForSession(session.id, initialMcpNames);
