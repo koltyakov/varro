@@ -572,6 +572,7 @@ describe('session-lifecycle helpers', () => {
     });
 
     upsertSession(setup.deps, session('session-new', '/other', 3));
+    upsertSession(setup.deps, session('mismatched', '/other', 4), '/worktrees/feature');
 
     expect(setup.current.sessions.map((item) => item.id)).toEqual(['session-1']);
   });

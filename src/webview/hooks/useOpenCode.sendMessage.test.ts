@@ -237,6 +237,40 @@ describe('sendMessage', () => {
     );
   });
 
+  it('sends the first prompt to the newly created worktree session outside the open folder', async () => {
+    const { stateModule, hookModule } = await loadModules();
+    const directory = '/worktrees/feature';
+    const created = { ...session('session-worktree'), directory };
+    stateModule.setState(
+      storePath('editorContext', {
+        workspacePath: '/repo',
+        workspaceFolders: [{ name: 'Repo', path: '/repo' }],
+        activeFile: null,
+        selection: null,
+        diagnostics: [],
+      })
+    );
+    stateModule.setState(storePath('providers', [gpt4oProvider()]));
+    flushSolid();
+    stateModule.setSelectedModel({ providerID: 'openai', modelID: 'gpt-4o' });
+    flushSolid();
+    clientMocks.sessionCreate.mockResolvedValue(created);
+    clientMocks.sessionGet.mockResolvedValue(created);
+    clientMocks.sessionSendAsync.mockResolvedValue(undefined);
+    serveAcceptedPrompts();
+
+    expect(
+      await hookModule.sendMessage('Review this worktree', {
+        newSessionWorkspace: { scope: 'folder', directory },
+      })
+    ).toBe(true);
+    flushSolid();
+    expect(clientMocks.sessionCreate).toHaveBeenCalledWith(expect.anything(), { directory });
+    expect(clientMocks.sessionSendAsync).toHaveBeenCalledWith(created.id, expect.anything(), {
+      directory,
+    });
+  });
+
   it('updates permissions in the new workspace session directory before sending', async () => {
     const { stateModule, hookModule } = await loadModules();
     flushSolid();
