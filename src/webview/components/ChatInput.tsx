@@ -709,6 +709,7 @@ export function ChatInput(
 
   const commands = createComposerCommands({
     props,
+    isPastedPath: history.isPastedPath,
     ownsQueuedMessage,
     setShowBusyMenu,
     setShowMcpPicker,
@@ -731,6 +732,7 @@ export function ChatInput(
   const completions = createComposerCompletions({
     attachments,
     commands,
+    isPastedPath: history.isPastedPath,
     get richEditorRef() {
       return richEditorRef;
     },
@@ -1157,6 +1159,7 @@ export function ChatInput(
     () => [composerSessionId(), state.draftScope, state.editorContext.workspacePath],
     () => {
       pastedFileChipText.clear();
+      history.setPastedPath(undefined);
       setHistoryIndex(null);
       setHistoryDraft('');
       setCompletionIndex(0);
@@ -1184,6 +1187,7 @@ export function ChatInput(
         pastedFileChipText.has(path)
       );
       if (history.applyingComposerHistory) return;
+      if (!snapshot.pastedPath) history.setPastedPath(undefined);
       untrack(() => composerHistory.record(snapshot));
     }
   );
@@ -2319,7 +2323,13 @@ export function ChatInput(
             onKeyDown={handleKeydown}
             onHistory={applyComposerHistoryAction}
             onPaste={handlePaste}
-            onPasteInsertion={handlePasteInsertion}
+            onPasteInsertion={(event, insertion) => {
+              if (insertion && !insertion.value.slice(0, insertion.start).trim()) {
+                const path = insertion.text.trimStart().match(/^\/[^\s/]+\/\S*/)?.[0];
+                if (path) history.setPastedPath(path);
+              }
+              return handlePasteInsertion(event, insertion);
+            }}
             onFocus={() => {
               setIsFocused(true);
             }}

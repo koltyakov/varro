@@ -413,6 +413,30 @@ describe('getActiveCompletion', () => {
     expect(getActiveCompletion(path, 2)).toBeNull();
   });
 
+  it('only allows a matching nested command at the end of the leading token', () => {
+    const names = ['greetings/christmas/grinch'];
+    for (const token of ['/gr/', '/gr/chrisgr', '/GR/CHRISGR']) {
+      expect(getActiveCompletion(token, token.length, names)).toEqual({
+        type: 'slash',
+        query: token.slice(1),
+        start: 0,
+        end: token.length,
+      });
+    }
+    for (const path of [
+      '/gr/README.md',
+      '/gr\\chrisgr',
+      '//gr',
+      '/gr//gr',
+      'Inspect /gr/chrisgr',
+    ]) {
+      expect(getActiveCompletion(path, path.length, names)).toBeNull();
+    }
+    const pasted = '/gr/chrisgr/file.md';
+    expect(getActiveCompletion(pasted, 2, names)).toBeNull();
+    expect(getActiveCompletion(pasted, '/gr/chrisgr'.length, names)).toBeNull();
+  });
+
   it('still offers explicit file and skill lookups containing path separators', () => {
     for (const [prefix, type] of [
       ['@', 'mention'],
@@ -547,10 +571,15 @@ describe('getSessionReferenceIds', () => {
 
 describe('getLeadingSlashCommand', () => {
   it('parses a leading slash command with optional arguments', () => {
-    expect(getLeadingSlashCommand('/test')).toEqual({ name: 'test', args: '' });
-    expect(getLeadingSlashCommand('/test --watch')).toEqual({ name: 'test', args: '--watch' });
+    expect(getLeadingSlashCommand('/test')).toEqual({ name: 'test', spelling: 'test', args: '' });
+    expect(getLeadingSlashCommand('/test --watch')).toEqual({
+      name: 'test',
+      spelling: 'test',
+      args: '--watch',
+    });
     expect(getLeadingSlashCommand('  /review branch  ')).toEqual({
       name: 'review',
+      spelling: 'review',
       args: 'branch',
     });
   });
@@ -567,7 +596,11 @@ describe('getLeadingSlashCommand', () => {
     ['  /FIND-SKILLS first\n\nsecond  ', 'first\n\nsecond'],
     ['/find-skills\r\nfirst\r\nsecond', 'first\r\nsecond'],
   ])('preserves multiline arguments in %j', (input, args) => {
-    expect(getLeadingSlashCommand(input)).toEqual({ name: 'find-skills', args });
+    expect(getLeadingSlashCommand(input)).toEqual({
+      name: 'find-skills',
+      spelling: input.includes('FIND-SKILLS') ? 'FIND-SKILLS' : 'find-skills',
+      args,
+    });
   });
 });
 

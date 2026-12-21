@@ -58,6 +58,12 @@ export function createDraftHistory(options: HistoryOptions) {
 
   // Keep the exact pasted text with history so undo restores partial-line selections too.
   const pastedFileChipText = new Map<string, { ranges: string | null; text: string }>();
+  const [pastedPath, setPastedPath] = createSignal<string>();
+  // Keep a pasted leading path literal while the user edits the rest of the draft.
+  function isPastedPath(text: string) {
+    const path = pastedPath();
+    return !!path && text.trimStart().split(/\s/, 1)[0] === path;
+  }
   const [pendingCopiedSelectionPaste, setPendingCopiedSelectionPaste] = createSignal<{
     sessionId: string | null;
     mutationVersion: number;
@@ -144,6 +150,7 @@ export function createDraftHistory(options: HistoryOptions) {
     return {
       text,
       caret,
+      pastedPath: isPastedPath(text) ? pastedPath() : undefined,
       files: source.droppedFiles.map((file) => ({
         ...file,
         ...(file.lineRanges && { lineRanges: file.lineRanges.map((range) => ({ ...range })) }),
@@ -215,6 +222,7 @@ export function createDraftHistory(options: HistoryOptions) {
         setHistoryIndex(null);
         setHistoryDraft('');
         setInputText(snapshot.text);
+        setPastedPath(snapshot.pastedPath);
         setCaretPosition(snapshot.caret);
         replaceContextFiles(snapshot.files);
         replaceClipboardImages(snapshot.images);
@@ -241,6 +249,8 @@ export function createDraftHistory(options: HistoryOptions) {
   }
   return {
     pastedFileChipText,
+    isPastedPath,
+    setPastedPath,
     pendingCopiedSelectionPaste,
     setPendingCopiedSelectionPaste,
     pendingPasteInsertion,

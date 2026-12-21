@@ -356,7 +356,7 @@ describe('FileSearchService', () => {
     }
   });
 
-  it('matches read as contiguous text instead of scattered letters in unrelated paths', async () => {
+  it('ranks contiguous read matches ahead of scattered letters before limiting results', async () => {
     vscodeMock.workspace.findFiles.mockResolvedValue([
       { fsPath: '/repo/README.md' },
       { fsPath: '/repo/src/session-read-state.ts' },
@@ -368,7 +368,7 @@ describe('FileSearchService', () => {
     const service = new FileSearchService();
     const onResult = vi.fn();
     try {
-      search(service, 1, 'ReAd', 12, onResult);
+      search(service, 1, 'ReAd', 4, onResult);
       await waitFor(() => expect(onResult).toHaveBeenCalledOnce());
       expect(onResult).toHaveBeenCalledWith({
         requestId: 1,
@@ -387,6 +387,43 @@ describe('FileSearchService', () => {
             type: 'file',
           },
         ],
+      });
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it.each([
+    {
+      query: 'grsl',
+      scenario: 'matches letters in order across directories',
+      paths: ['.agents/grill-me/SKILL.md', 'docs/knowledge/research/labubu.md'],
+      unrelated: 'docs/grill/s.md',
+    },
+    {
+      query: 'VaR',
+      scenario: 'ranks exact, prefix, contiguous and fuzzy filename matches in that order',
+      paths: ['src/Var', 'src/various.ts', 'src/myVar.ts', 'src/v-a-r.ts'],
+      unrelated: 'src/v-r-a.ts',
+    },
+  ])('@$query $scenario', async ({ query, paths, unrelated }) => {
+    vscodeMock.workspace.findFiles.mockResolvedValue(
+      [unrelated, ...paths.toReversed()].map((path) => ({ fsPath: `/repo/${path}` }))
+    );
+    const { FileSearchService } = await loadModule();
+    const service = new FileSearchService();
+    try {
+      const onResult = vi.fn();
+      search(service, 1, query, 12, onResult);
+      await waitFor(() => expect(onResult).toHaveBeenCalledOnce());
+      expect(onResult).toHaveBeenCalledWith({
+        requestId: 1,
+        query,
+        files: paths.map((relativePath) => ({
+          path: `/repo/${relativePath}`,
+          relativePath,
+          type: 'file',
+        })),
       });
     } finally {
       service.dispose();

@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { execFile } from 'child_process';
 import { basename, dirname, relative } from 'path';
+import { scoreCompletionMatch } from '../shared/completion-score';
 import type { DroppedFile } from '../shared/protocol';
 import { getWorkspaceFolderLabel } from '../shared/workspace-folders';
 import { isSameWorkspacePath, normalizeWorkspaceIdentity } from '../shared/workspace-path';
@@ -63,7 +64,7 @@ function getGitSearchablePaths(directory: string): Promise<Set<string> | undefin
 }
 
 /**
- * Owns workspace-file discovery and substring ranking for the `@file` picker.
+ * Owns workspace-file discovery and ranking for the `@file` picker.
  *
  * Why this is separate from SidebarProvider: the cache, in-flight
  * deduplication, and cancellation state form a cohesive unit that used
@@ -385,7 +386,7 @@ function rankWorkspaceFiles(
 
   for (const file of files) {
     const score = getFileSearchScore(file, query);
-    if (score === Number.NEGATIVE_INFINITY) continue;
+    if (!score) continue;
     insertRankedWorkspaceFile(ranked, { file, score }, limit);
   }
 
@@ -426,14 +427,9 @@ function getFileSearchScore(file: WorkspaceFileSearchEntry, query: string) {
     return 1 / Math.max(file.relativePath.length, 1);
   }
 
-  const haystack = file.relativePathLower;
-  const leaf = file.leafLower;
-  if (leaf === query) return 10_000;
-  if (haystack === query) return 9_000;
-  if (leaf.startsWith(query)) return 8_000 - leaf.length;
-  if (haystack.startsWith(query)) return 7_000 - haystack.length;
-  if (leaf.includes(query)) return 6_000 - leaf.indexOf(query) * 8 - leaf.length;
-  if (haystack.includes(query)) return 5_000 - haystack.indexOf(query) * 4 - haystack.length;
-
-  return Number.NEGATIVE_INFINITY;
+  const pathScore = scoreCompletionMatch(file.relativePathLower, query);
+  if (!pathScore) return 0;
+  if (file.leafLower === file.relativePathLower) return pathScore + 1;
+  const leafScore = scoreCompletionMatch(file.leafLower, query);
+  return Math.max(pathScore, leafScore + 1);
 }

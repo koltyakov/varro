@@ -7,6 +7,7 @@ import type {
   EditorDiagnostic,
   WorkspaceProblemsSnapshot,
 } from '../../../shared/protocol';
+import { scoreCompletionMatch } from '../../../shared/completion-score';
 import { normalizeSessionTitle } from '../../../shared/session-title';
 import { getWorkspaceFolderLabel } from '../../../shared/workspace-folders';
 import { formatSkillReference } from '../../lib/skill-reference';
@@ -109,7 +110,11 @@ export type CompletionSelection =
       table?: DatabaseTableReference;
     };
 
-export function getActiveCompletion(text: string, cursor: number) {
+export function getActiveCompletion(
+  text: string,
+  cursor: number,
+  nestedCommandNames?: readonly string[]
+) {
   if (cursor < 0 || cursor > text.length) return null;
 
   const prefix = text.slice(0, cursor);
@@ -146,14 +151,26 @@ export function getActiveCompletion(text: string, cursor: number) {
     };
   }
   if (token.startsWith('/')) {
-    // Inspect the whole token so a caret inside a pasted path cannot start a
-    // command/skill search for just the path's first component.
-    if (/^\/[^\s/\\]*[/\\]/.test(text.slice(tokenStart))) return null;
+    // A path is only a command candidate at the end of a leading token that
+    // matches a registered nested name. Never search just the part before the caret.
+    if (/^\/[^\s/\\]*[/\\]/.test(text.slice(tokenStart))) {
+      if (
+        tokenStart !== 0 ||
+        /\S/.test(text[cursor] ?? '') ||
+        token.includes('\\') ||
+        token.includes('//')
+      ) {
+        return null;
+      }
+      const query = token.slice(1).toLowerCase();
+      if (!nestedCommandNames?.some((name) => scoreCompletionMatch(name, query))) return null;
+    }
     return {
       type: 'slash' as const,
       query: token.slice(1),
       start: tokenStart,
       end: cursor,
+      ...(cursor < text.length && { hasSuffix: true }),
     };
   }
 
@@ -216,6 +233,10 @@ export function applySlashCompletion(
     return { value: nextValue, cursor: nextValue.length };
   }
 
+  if (value.includes('/', 1)) {
+    const suffix = text.slice(completion.end).replace(/^\S*/, '');
+    return { value: value + suffix, cursor: value.length };
+  }
   return { value, cursor: value.length };
 }
 
@@ -258,6 +279,7 @@ export function getLeadingSlashCommand(text: string) {
 
   return {
     name: match[1]!.toLowerCase(),
+    spelling: match[1]!,
     args: match[2]?.trim() || '',
   };
 }
@@ -298,7 +320,10 @@ export function getCompletionSelection(
       normalizedQuery === item.name.toLowerCase() ||
       item.aliases.some((alias) => normalizedQuery === alias.toLowerCase());
     return {
-      type: selectsExactCommand ? 'run-slash' : 'set-slash',
+      type:
+        selectsExactCommand && !(item.name.includes('/') && 'hasSuffix' in completion)
+          ? 'run-slash'
+          : 'set-slash',
       value: `/${item.name}`,
     };
   }

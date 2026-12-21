@@ -5277,10 +5277,182 @@ describe('ChatInput', () => {
     expect(sendMessageMock).not.toHaveBeenCalled();
   });
 
+  it('ranks exact, prefix, contiguous and fuzzy slash names ahead of description matches', async () => {
+    setStateAndFlush('commands', [
+      { name: 'a-helper', description: 'Find zzv', template: 'Run' },
+      { name: 'b-z-z-v', template: 'Run' },
+      { name: 'c-ZZV', template: 'Run' },
+      { name: 'zzv-test', template: 'Run' },
+      { name: 'zzv', template: 'Run' },
+      { name: 'z-v-z', template: 'Run' },
+    ]);
+    setInputTextAndFlush('/ZzV');
+    renderChatInput();
+    keyUpInDraft('V');
+    await settle();
+
+    const titles = Array.from(
+      container!.querySelectorAll('.composer-completion-title'),
+      (item) => item.textContent
+    );
+    expect(titles).toEqual(['/zzv', '/zzv-test', '/c-ZZV', '/b-z-z-v', '/a-helper']);
+  });
+
+  it.each([
+    { draft: '/stop', competing: 'setup-options', run: abortSessionMock },
+    { draft: '/abort', competing: 'a-better-report', run: abortSessionMock },
+    { draft: '/undo', competing: 'unload-docs', run: undoSessionMock },
+  ])(
+    'runs exact $draft instead of accepting /$competing on Enter',
+    async ({ draft, competing, run }) => {
+      setStateAndFlush('activeSessionId', 'session-1');
+      setStateAndFlush('commands', [{ name: competing, template: 'Run' }]);
+      setInputTextAndFlush(draft);
+      renderChatInput();
+      const editor = keyUpInDraft(draft.at(-1));
+      await settle();
+      expect(container?.querySelector('.composer-completion-menu')).toBeNull();
+      pressKey(editor, { key: 'Enter' });
+      await settle();
+      expect(run).toHaveBeenCalledOnce();
+      expect(runSlashCommandByNameMock).not.toHaveBeenCalled();
+      expect(sendMessageMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    { name: 'Deploy', other: 'deploy' },
+    { name: 'deploy', other: 'Deploy' },
+    { name: 'Build/Run', other: 'build/run' },
+  ])('prefers the exact spelling /$name in the picker and on dispatch', async ({ name, other }) => {
+    setStateAndFlush('commands', [
+      { name: other, template: 'Other' },
+      { name, template: 'Run' },
+    ]);
+    setInputTextAndFlush(`/${name}`);
+    renderChatInput();
+    const editor = keyUpInDraft(name.at(-1));
+    await settle();
+    expect(container?.querySelector('.composer-completion-title')?.textContent).toBe(`/${name}`);
+    pressKey(editor, { key: 'Enter' });
+    await settle();
+    expect(runSlashCommandByNameMock).toHaveBeenCalledExactlyOnceWith(name, '');
+  });
+
+  it.each(['/DEPLOY', '/DEPLOY --dry-run'])('keeps ambiguous %s in the draft', async (draft) => {
+    setStateAndFlush('commands', [
+      { name: 'Deploy', template: 'Run' },
+      { name: 'deploy', template: 'Other' },
+    ]);
+    setInputTextAndFlush(draft);
+    renderChatInput();
+    const editor = keyUpInDraft(draft.at(-1));
+    await settle();
+    pressKey(editor, { key: 'Enter' });
+    await settle();
+    expect(inputText()).toBe(draft);
+    expect(runSlashCommandByNameMock).not.toHaveBeenCalled();
+    expect(sendMessageMock).not.toHaveBeenCalled();
+    expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
+      expect.stringContaining('capitalization'),
+      'warning'
+    );
+  });
+
+  it('allows a unique case-insensitive command when submitting arguments', async () => {
+    setStateAndFlush('commands', [{ name: 'Deploy', template: 'Run' }]);
+    setInputTextAndFlush('/DEPLOY --dry-run');
+    renderChatInput();
+    clickSelectorAndFlush('[aria-label="Send (Enter)"]');
+    await settle();
+    expect(runSlashCommandByNameMock).toHaveBeenCalledExactlyOnceWith('Deploy', '--dry-run');
+  });
+
+  it('completes a fuzzy nested command before running it with its registered casing', async () => {
+    const name = 'greetings/Christmas/grinch';
+    setStateAndFlush('commands', [
+      { name, template: 'Run' },
+      { name: 'other', description: 'gr/chrisgr', template: 'Run' },
+    ]);
+    setInputTextAndFlush('/gr/chrisgr');
+    renderChatInput();
+    const editor = keyUpInDraft('r');
+    await settle();
+
+    expect(container!.querySelectorAll('.completion-slash')).toHaveLength(1);
+    pressKey(editor, { key: 'Enter' });
+    await settle();
+    expect(inputText()).toBe(`/${name}`);
+    expect(runSlashCommandByNameMock).not.toHaveBeenCalled();
+    pressKey(editor, { key: 'Enter' });
+    await settle();
+    expect(runSlashCommandByNameMock).toHaveBeenCalledExactlyOnceWith(name, '');
+    expect(sendMessageMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { token: '/gr/chrisgr', suffix: ' --dry-run' },
+    { token: '/gr/chrisgr', suffix: '\nfirst\n\nsecond' },
+    { token: '/greetings/Christmas/grinch', suffix: '  --dry-run\nsecond' },
+  ])('keeps the suffix when completing $token before "$suffix"', async ({ token, suffix }) => {
+    const name = 'greetings/Christmas/grinch';
+    setStateAndFlush('commands', [{ name, template: 'Run' }]);
+    setInputTextAndFlush(token + suffix);
+    renderChatInput();
+    const editor = keyUpInDraft('r', token.length);
+    await settle();
+    expect(container?.querySelector('.completion-slash')).not.toBeNull();
+    pressKey(editor, { key: 'Enter' });
+    await settle();
+    expect(inputText()).toBe(`/${name}${suffix}`);
+    expect(runSlashCommandByNameMock).not.toHaveBeenCalled();
+    pressKey(editor, { key: 'Enter' });
+    await settle();
+    expect(runSlashCommandByNameMock).toHaveBeenCalledExactlyOnceWith(name, suffix.trim());
+  });
+
+  it.each(['user/library', 'usr/lib', 'usr/Lib'])(
+    'keeps a pasted absolute path as text with /%s registered, including after redo',
+    async (name) => {
+      setStateAndFlush('commands', [{ name, template: 'Run' }]);
+      renderChatInput();
+      const editor = focusComposer();
+      dispatchTextPaste(editor, '/usr/lib');
+      await settle();
+
+      expect(inputText()).toBe('/usr/lib');
+      expect(container?.querySelector('.composer-completion-menu')).toBeNull();
+      pressKey(editor, { key: 'z', metaKey: true });
+      await settle();
+      expect(inputText()).toBe('');
+      pressKey(editor, { key: 'z', metaKey: true, shiftKey: true });
+      await settle();
+      expect(inputText()).toBe('/usr/lib');
+      expect(container?.querySelector('.composer-completion-menu')).toBeNull();
+      pressKey(editor, { key: 'Enter' });
+      await settle();
+      expect(runSlashCommandByNameMock).not.toHaveBeenCalled();
+      expect(sendMessageMock.mock.calls[0]?.[0]).toBe('/usr/lib');
+    }
+  );
+
+  it('sends a pasted path with trailing text literally through the send button', async () => {
+    setStateAndFlush('commands', [{ name: 'usr/Lib', template: 'Run' }]);
+    renderChatInput();
+    const editor = focusComposer();
+    dispatchTextPaste(editor, '/usr/lib\ncheck this');
+    await settle();
+    clickSelectorAndFlush('[aria-label="Send (Enter)"]');
+    await settle();
+    expect(runSlashCommandByNameMock).not.toHaveBeenCalled();
+    expect(sendMessageMock.mock.calls[0]?.[0]).toBe('/usr/lib\ncheck this');
+  });
+
   it.each(['click', 'Tab', 'Enter'])(
     'dismisses overlapping slash completions after %s so Enter runs the selected command',
     async (selection) => {
       setStateAndFlush('commands', [
+        { name: 'zzv', description: 'Run checks', template: 'Run checks' },
         { name: 'a-helper', description: 'Run zzvarrotest checks', template: 'Run checks' },
         { name: 'zzvarrotest', description: 'Run tests', template: 'Run tests' },
       ]);
@@ -5294,7 +5466,7 @@ describe('ChatInput', () => {
       const items = [...container!.querySelectorAll<HTMLButtonElement>('.completion-slash')];
       expect(
         items.map((item) => item.querySelector('.composer-completion-title')?.textContent)
-      ).toEqual(['/a-helper', '/zzvarrotest']);
+      ).toEqual(['/zzv', '/zzvarrotest', '/a-helper']);
       if (selection === 'click') items[1]!.click();
       else {
         pressKey(editor, { key: 'ArrowDown' });

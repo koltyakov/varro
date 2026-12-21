@@ -1,6 +1,7 @@
 import type { Accessor, Setter } from 'solid-js';
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
 import { storePath } from '@solidjs/signals';
+import { scoreCompletionMatch } from '../../../shared/completion-score';
 import type {
   EditorDiagnostic,
   WorkspaceProblemsSnapshot,
@@ -38,12 +39,28 @@ import type { createComposerAttachments } from './composer-attachments';
 import { getFileSearchScopeKey, createAttachmentID } from './composer-context';
 import type { createComposerCommands } from './composer-commands';
 
+// These built-ins can run on submission even when the picker has no entry for them.
+const DIRECT_COMMANDS = new Set([
+  'abort',
+  'stop',
+  'undo',
+  'revert',
+  'redo',
+  'fork',
+  'diagnostics',
+  'init',
+]);
+
 interface CompletionOptions {
   attachments: Pick<
     ReturnType<typeof createComposerAttachments>,
     'rememberSessionReference' | 'inlineChips'
   >;
-  commands: Pick<ReturnType<typeof createComposerCommands>, 'slashCommands' | 'runSlashCommand'>;
+  commands: Pick<
+    ReturnType<typeof createComposerCommands>,
+    'slashCommands' | 'runSlashCommand' | 'resolveCommandName'
+  >;
+  isPastedPath: (text: string) => boolean;
   readonly richEditorRef: HTMLDivElement | undefined;
   composerSessionId: () => string | null;
   isFocused: Accessor<boolean>;
@@ -91,7 +108,7 @@ export function createComposerCompletions(options: CompletionOptions) {
     skillCommands,
   } = options;
   const { rememberSessionReference, inlineChips } = options.attachments;
-  const { slashCommands, runSlashCommand } = options.commands;
+  const { slashCommands, runSlashCommand, resolveCommandName } = options.commands;
 
   const [workspaceProblems, setWorkspaceProblems] = createSignal<WorkspaceProblemsSnapshot | null>(
     null
@@ -125,16 +142,8 @@ export function createComposerCompletions(options: CompletionOptions) {
   const recognizedSlashCommandNames = createMemo(
     () =>
       new Set([
-        // These commands also support direct submission without a completion entry.
-        'abort',
-        'stop',
-        'undo',
-        'revert',
-        'redo',
-        'fork',
-        'diagnostics',
-        'init',
-        ...slashCommands().flatMap((command) => [command.name, ...command.aliases]),
+        ...DIRECT_COMMANDS,
+        ...slashCommands().flatMap((command) => [command.name.toLowerCase(), ...command.aliases]),
         ...skillSlashCompletionEntries().map((entry) => entry.name),
       ])
   );
@@ -147,18 +156,23 @@ export function createComposerCompletions(options: CompletionOptions) {
           key: `slash:${command.name}`,
           type: 'slash' as const,
         },
-        name: command.name,
-        aliases: command.aliases,
+        name: command.name.toLowerCase(),
         description: command.description.toLowerCase(),
       }))
+  );
+  const nestedCommandNames = createMemo(() =>
+    slashCompletionEntries()
+      .map((entry) => entry.name)
+      .filter((name) => name.includes('/'))
   );
 
   const commandArgumentHint = createMemo(() => {
     const match = /^[ \t]*\/(\S+)([ \t]*)$/.exec(inputText());
-    if (!match) return '';
-    const name = match[1]!.toLowerCase();
+    if (!match || options.isPastedPath(inputText())) return '';
+    const name = resolveCommandName(match[1]!);
+    if (!name) return '';
     const selectedCommand = slashCommands().find(
-      (command) => command.name.toLowerCase() === name || command.aliases.includes(name)
+      (command) => command.name === name || command.aliases.includes(name)
     );
     const hint = selectedCommand?.argumentHint;
     return hint ? `${match[2] ? '' : ' '}${hint}` : '';
@@ -167,7 +181,10 @@ export function createComposerCompletions(options: CompletionOptions) {
   const activeCompletion = createMemo(() => {
     const fallbackCursor = caretPosition();
     const text = inputText();
-    const completion = getActiveCompletion(text, fallbackCursor);
+    const completion = getActiveCompletion(text, fallbackCursor, nestedCommandNames());
+    if (completion?.type === 'slash' && completion.start === 0 && options.isPastedPath(text)) {
+      return null;
+    }
     if (
       completion?.type === 'mention' &&
       inlineChips().some(
@@ -379,34 +396,48 @@ export function createComposerCompletions(options: CompletionOptions) {
         .map((entry) => entry.item);
     }
 
-    const commandItems = slashCompletionEntries()
-      .filter(
-        (entry) =>
-          completion.start === 0 ||
-          entry.name === SKILLS_COMMAND_NAME ||
-          entry.name === PROBLEMS_COMMAND_NAME
-      )
-      .filter((entry) => {
-        if (!query) return true;
-        return (
-          entry.name.includes(query) ||
-          entry.aliases.some((alias) => alias.includes(query)) ||
-          entry.description.includes(query)
-        );
+    const commands = slashCompletionEntries().filter(
+      (entry) =>
+        completion.start === 0 ||
+        entry.name === SKILLS_COMMAND_NAME ||
+        entry.name === PROBLEMS_COMMAND_NAME
+    );
+    if (!query) return commands.map((entry) => entry.item);
+
+    if (completion.start === 0) {
+      if (DIRECT_COMMANDS.has(query) && !commands.some((entry) => entry.item.name === query)) {
+        return [];
+      }
+      if (resolveCommandName(completion.query) === null) return [];
+    }
+
+    const nested = query.includes('/');
+    const entries = nested ? commands : [...commands, ...skillSlashCompletionEntries()];
+    return entries
+      .map((entry) => {
+        let score = scoreCompletionMatch(entry.name, query);
+        if (!nested) {
+          for (const alias of entry.item.aliases) {
+            score = Math.max(score, scoreCompletionMatch(alias.toLowerCase(), query));
+          }
+          // Keep description and hint lookups literal and below all name matches.
+          if (
+            !score &&
+            (entry.description.includes(query) ||
+              ('hints' in entry && entry.hints.some((hint) => hint.includes(query))))
+          ) {
+            score = 1;
+          }
+        }
+        return { item: entry.item, score };
       })
-      .map((entry) => entry.item);
-
-    if (!query) return commandItems;
-
-    const skillItems = skillSlashCompletionEntries()
-      .filter(
-        (entry) =>
-          entry.name.includes(query) ||
-          entry.description.includes(query) ||
-          entry.hints.some((hint) => hint.includes(query))
+      .filter((match) => match.score > 0)
+      .toSorted(
+        (a, b) =>
+          b.score - a.score ||
+          Number(b.item.name === completion.query) - Number(a.item.name === completion.query)
       )
-      .map((entry) => entry.item);
-    return [...commandItems, ...skillItems];
+      .map((match) => match.item);
   });
 
   const composerCompletions = createMemo(() => {

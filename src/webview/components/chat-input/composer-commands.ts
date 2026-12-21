@@ -59,6 +59,7 @@ function attachCurrentDiagnostics() {
 }
 interface CommandsOptions {
   props: { newSession?: boolean };
+  isPastedPath: (text: string) => boolean;
   ownsQueuedMessage: (item: (typeof state.queuedMessages)[number]) => boolean;
   setShowBusyMenu: Setter<boolean>;
   setShowMcpPicker: Setter<boolean>;
@@ -134,6 +135,32 @@ export function createComposerCommands(deps: CommandsOptions) {
     })
   );
 
+  const commandSpellings = createMemo(() => {
+    const spellings = new Map<string, Set<string>>();
+    function add(name: string) {
+      const key = name.toLowerCase();
+      const names = spellings.get(key) ?? new Set<string>();
+      names.add(name);
+      spellings.set(key, names);
+    }
+    for (const command of slashCommands()) {
+      add(command.name);
+      for (const alias of command.aliases) add(alias);
+    }
+    for (const command of state.commands) {
+      if (command.source === 'skill') add(command.name);
+    }
+    return spellings;
+  });
+
+  // A missing name may still be a partial completion. A collision needs an explicit spelling.
+  function resolveCommandName(spelling: string): string | null | undefined {
+    const names = commandSpellings().get(spelling.toLowerCase());
+    if (!names) return undefined;
+    if (names.has(spelling)) return spelling;
+    return names.size === 1 ? names.values().next().value : null;
+  }
+
   function isPauseSlashCommand(text: string) {
     const command = getLeadingSlashCommand(text);
     return (
@@ -203,6 +230,7 @@ export function createComposerCommands(deps: CommandsOptions) {
   }
 
   async function runSlashCommand(raw: string, options?: SessionCommandOptions) {
+    if (deps.isPastedPath(raw)) return false;
     const sideQuestion = getSideQuestionText(raw);
     if (sideQuestion !== null) {
       // Completion supplies the full command while the editor can still contain /bt.
@@ -267,14 +295,24 @@ export function createComposerCommands(deps: CommandsOptions) {
     };
 
     const builtInCommand = runBuiltInSlashCommand();
-    const fallbackCommand =
-      builtInCommand === null
-        ? slashCommands().find((item) => item.name === name || item.aliases.includes(name))
-        : null;
+    const registeredName =
+      builtInCommand === null ? resolveCommandName(parsed.spelling) : undefined;
+    if (registeredName === null) {
+      showSessionActionFeedback(
+        'Multiple commands match. Use the exact capitalization.',
+        'warning'
+      );
+      return true;
+    }
+    const fallbackCommand = registeredName
+      ? slashCommands().find(
+          (item) => item.name === registeredName || item.aliases.includes(registeredName)
+        )
+      : null;
     const skillCommand =
-      builtInCommand === null && !fallbackCommand
+      registeredName && !fallbackCommand
         ? state.commands.find(
-            (command) => command.source === 'skill' && command.name.toLowerCase() === name
+            (command) => command.source === 'skill' && command.name === registeredName
           )
         : undefined;
     const serverCommandName = fallbackCommand?.serverCommand ?? skillCommand?.name;
@@ -315,6 +353,7 @@ export function createComposerCommands(deps: CommandsOptions) {
   }
   return {
     slashCommands,
+    resolveCommandName,
     isPauseSlashCommand,
     requestPauseSession,
     sideQuestionSendUnavailableReason,

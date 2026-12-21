@@ -5,6 +5,7 @@ import type { AttachedDiagnostics, ClipboardImage, NativePdfAttachment } from '.
 export type ComposerSnapshot = {
   text: string;
   caret: number;
+  pastedPath?: string;
   files: DroppedFile[];
   images: ClipboardImage[];
   pdfs?: NativePdfAttachment[];
@@ -55,6 +56,7 @@ function cloneSnapshot(snapshot: ComposerSnapshot): ComposerSnapshot {
   }));
   return {
     text: snapshot.text,
+    pastedPath: snapshot.pastedPath,
     inlineProblems: snapshot.inlineProblems?.length
       ? cloneInlineProblems(snapshot.inlineProblems)
       : undefined,
@@ -102,7 +104,8 @@ export function createComposerHistory(options?: {
       getAttachmentSignature(snapshot) !== getAttachmentSignature(current) ||
       snapshot.images.some((image, imageIndex) => image.url !== current.images[imageIndex]?.url);
 
-    if (snapshot.text === current.text && !attachmentsChanged) {
+    const pathChanged = snapshot.pastedPath !== current.pastedPath;
+    if (snapshot.text === current.text && !attachmentsChanged && !pathChanged) {
       // Caret-only movement: keep the entry but track the latest caret so
       // undo/redo restores where the user actually was.
       stack[index] = cloneSnapshot(snapshot);
@@ -130,6 +133,7 @@ export function createComposerHistory(options?: {
       (kind === 'insert' || kind === 'delete') &&
       kind === lastEditKind &&
       !attachmentsChanged &&
+      !pathChanged &&
       !breakNextCoalesce &&
       time - lastEditTime <= coalesceMs;
 
