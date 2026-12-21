@@ -25,6 +25,70 @@ test('typing in an empty session list starts a draft without clicking the compos
 });
 
 for (const width of [800, 280]) {
+  test(`per-session drafts isolate attachments and clear only the sending chat at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto('/e2e/harness/index.html?scenario=session-search');
+    const open = async (title: string) => {
+      await page.getByLabel('Back to sessions').first().click();
+      await page.locator('.session-item').filter({ hasText: title }).click();
+    };
+    const configure = async (draftScope: 'shared' | 'perSession') =>
+      page.evaluate(
+        (scope) =>
+          window.postMessage(
+            {
+              type: 'config/update',
+              payload: {
+                draftScope: scope,
+                desktopSessionPaneSide: 'right',
+                defaultPermissionMode: 'default',
+                chatFontSize: 13,
+                chatEditorFontSize: 12,
+                chatFontFamily: 'default',
+              },
+            },
+            '*'
+          ),
+        draftScope
+      );
+    await page.locator('.session-item').filter({ hasText: 'Beta rollout notes' }).click();
+    const composer = page.getByRole('textbox', { name: 'Message composer' });
+    await composer.fill('Shared draft');
+    await configure('perSession');
+    await expect(composer).toHaveText('');
+    await composer.fill('Beta draft');
+    await page.evaluate(() =>
+      window.postMessage(
+        {
+          type: 'files/dropped',
+          payload: [{ path: '/repo/beta.ts', relativePath: 'beta.ts', type: 'file' }],
+        },
+        '*'
+      )
+    );
+    const file = page.getByText('beta.ts', { exact: true }).first();
+    await expect(file).toBeVisible();
+    await open('Gamma cleanup pass');
+    await expect(composer).toHaveText('');
+    await expect(file).toBeHidden();
+    await composer.fill('Gamma draft');
+    await page.getByRole('button', { name: 'New chat', exact: true }).first().click();
+    await expect(composer).toHaveText('');
+    await open('Beta rollout notes');
+    await expect(composer).toHaveText('Beta draft');
+    await expect(file).toBeVisible();
+    await page.getByLabel('Send (Enter)').click();
+    await expect(page.locator('.chat-turn-user').last()).toContainText('Beta draft');
+    await open('Gamma cleanup pass');
+    await expect(composer).toHaveText('Gamma draft');
+    await open('Beta rollout notes');
+    await expect(composer).toHaveText('');
+    await configure('shared');
+    await expect(composer).toHaveText('Shared draft');
+  });
+
   test(`unsent input follows session navigation and clears after sending at ${width}px`, async ({
     page,
   }) => {

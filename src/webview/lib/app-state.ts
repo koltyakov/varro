@@ -38,6 +38,7 @@ import type {
   SchedulesSummary,
   QuotaContinuation,
   BusySendMode,
+  DraftScope,
   DesktopSessionPaneSide,
   EditorContext,
   InlineProblemAttachment,
@@ -72,10 +73,16 @@ import {
   resetAttachmentOrderState,
   seedClipboardImageAttachmentSequences,
   seedContextFileAttachmentSequences,
+  seedNativePdfAttachmentSequences,
 } from './attachment-order';
+import { postMessage } from './bridge';
 import { createMessageIndex } from './message-index';
 import {
   adoptSessionInputDraft,
+  attachmentDraftKey,
+  composerDraftKey,
+  draftFilesKey,
+  draftProblemsKey,
   inputDraftKey,
   parkDraftMarkers,
   readInputDraft,
@@ -103,6 +110,7 @@ import {
   readStoredBooleanRecord,
   normalizeStoredClipboardImage,
   readStoredDroppedFiles,
+  queuedEditKey,
   readStoredQueuedMessageEdit,
   readStoredQueuedMessages,
   readStoredNullableStringRecord,
@@ -148,6 +156,7 @@ export interface AppState {
   autoAttachProblems: boolean;
   autoAttachActiveFile: boolean;
   busySendMode: BusySendMode;
+  draftScope: DraftScope;
   promptCompletionModel: string;
   followupsEnabled: boolean;
   showAutoApproveDots: boolean;
@@ -295,8 +304,10 @@ export interface AppStateInstance {
   setInputText: (value: string | ((current: string) => string)) => string;
   inputTextMutationVersion: Accessor<number>;
   currentDraftKey: () => string;
+  parkedDraft: (key: string | null) => DraftAttachments | undefined;
   draftSessionId: Accessor<string | null>;
   writeOwnedDraft: (key: string, value: string) => void;
+  clearDraftForSend: (key: string) => (failedText?: string) => boolean;
   onBeforeDraftSwitch: (listener: () => void) => () => void;
   finishNewChatDraft: (sourceKey: string, craftedText: string) => void;
   nextPastedImageIndex: Accessor<number>;
@@ -366,10 +377,33 @@ export interface AppStateInstance {
   streamingDeltaQueue: StreamingDeltaQueue;
 }
 
+export type DraftAttachments = Pick<
+  AppState,
+  | 'droppedFiles'
+  | 'clipboardImages'
+  | 'nativePdfs'
+  | 'terminalSelection'
+  | 'attachedDiagnostics'
+  | 'inlineProblems'
+>;
+
+function readDraftAttachments(key: string | null): DraftAttachments {
+  const problems = readStored<unknown>(draftProblemsKey(key));
+  return {
+    droppedFiles: readStoredDroppedFiles(draftFilesKey(key)),
+    inlineProblems: Array.isArray(problems) ? problems.filter(isInlineProblem) : [],
+    clipboardImages: [],
+    nativePdfs: [],
+    attachedDiagnostics: null,
+    terminalSelection: null,
+  };
+}
+
 export function createAppState(): AppStateInstance {
   const initialWebviewState = readInitialWebviewState();
   let workspace = initialWebviewState.editorContext?.workspacePath ?? null;
   const context = initialWebviewState.webviewContext;
+  let scope: DraftScope = initialWebviewState.draftScope === 'perSession' ? 'perSession' : 'shared';
   const persistedRoute = asRecord(
     readStored<unknown>(
       context?.surface === 'sidebar' && workspace
@@ -380,7 +414,7 @@ export function createAppState(): AppStateInstance {
   // The sidebar's default New Chat route is not a restored user selection.
   const route = context?.surface === 'editor' ? context.initialRoute : persistedRoute;
   const initialQueuedMessages = readStoredQueuedMessages(initialWebviewState.queuedMessages);
-  const storedQueuedMessageEdit = readStoredQueuedMessageEdit();
+  const storedQueuedMessageEdit = readStoredQueuedMessageEdit(scope);
   const initialQueuedMessageEdit =
     storedQueuedMessageEdit &&
     (!route ||
@@ -389,20 +423,31 @@ export function createAppState(): AppStateInstance {
       ? storedQueuedMessageEdit
       : null;
   const discardQueuedEditDraft = storedQueuedMessageEdit !== null && !initialQueuedMessageEdit;
-  if (discardQueuedEditDraft) {
-    writeStored(STORAGE_KEYS.queuedMessageEdit, null);
-    writeInputDraft('');
-    writeStored(STORAGE_KEYS.inputDraftFiles, null);
-    writeStored(STORAGE_KEYS.inputDraftProblems, null);
+  let bootstrapId =
+    route?.type === 'session' && isString(route.sessionId)
+      ? route.sessionId
+      : route
+        ? null
+        : (initialQueuedMessageEdit?.sessionId ?? null);
+  let key = composerDraftKey(scope, workspace, bootstrapId);
+  if (discardQueuedEditDraft && storedQueuedMessageEdit) {
+    const discardedKey = composerDraftKey(scope, workspace, storedQueuedMessageEdit.sessionId);
+    writeStored(queuedEditKey(scope), null);
+    writeInputDraft('', discardedKey);
+    writeStored(draftFilesKey(discardedKey), null);
+    writeStored(draftProblemsKey(discardedKey), null);
+    if (scope === 'shared') {
+      writeInputDraft('');
+      writeInputDraft('', inputDraftKey(workspace, storedQueuedMessageEdit.sessionId));
+    }
   }
-  const storedInlineProblems = readStored<unknown>(STORAGE_KEYS.inputDraftProblems);
-  const initialDroppedFiles = discardQueuedEditDraft
-    ? []
-    : mergeInitialDroppedFiles(
-        readStoredDroppedFiles(STORAGE_KEYS.inputDraftFiles),
-        initialWebviewState.droppedFiles ?? []
-      );
-  const initialClipboardImages = discardQueuedEditDraft
+  const initialTray = readDraftAttachments(key);
+  const restoreHostTray = !discardQueuedEditDraft && scope === 'shared';
+  const initialDroppedFiles = mergeInitialDroppedFiles(
+    initialTray.droppedFiles,
+    restoreHostTray ? (initialWebviewState.droppedFiles ?? []) : []
+  );
+  const initialClipboardImages = !restoreHostTray
     ? []
     : (initialWebviewState.clipboardImages ?? [])
         .slice(0, 5)
@@ -417,10 +462,7 @@ export function createAppState(): AppStateInstance {
   resetAttachmentOrderState();
   seedContextFileAttachmentSequences(initialDroppedFiles);
   seedClipboardImageAttachmentSequences(initialClipboardImages);
-  writeStored(
-    STORAGE_KEYS.inputDraftFiles,
-    initialDroppedFiles.length > 0 ? initialDroppedFiles : null
-  );
+  writeStored(draftFilesKey(key), initialDroppedFiles.length > 0 ? initialDroppedFiles : null);
   const sessionMarkerWorkspaceScope = getSessionMarkerWorkspaceScope(
     initialWebviewState.editorContext?.workspacePath
   );
@@ -467,14 +509,10 @@ export function createAppState(): AppStateInstance {
       ...defaultEditorContext,
       diagnostics: [],
     },
-    terminalSelection: discardQueuedEditDraft
-      ? null
-      : (initialWebviewState.terminalSelection ?? null),
+    terminalSelection: restoreHostTray ? (initialWebviewState.terminalSelection ?? null) : null,
     attachedDiagnostics: null,
-    inlineProblems:
-      !discardQueuedEditDraft && Array.isArray(storedInlineProblems)
-        ? storedInlineProblems.filter(isInlineProblem)
-        : [],
+    inlineProblems: initialTray.inlineProblems,
+    draftScope: scope,
     autoAttachProblems: initialWebviewState.autoAttachProblems ?? false,
     autoAttachActiveFile: initialWebviewState.autoAttachActiveFile ?? true,
     busySendMode: initialWebviewState.busySendMode === 'steer' ? 'steer' : 'queue',
@@ -662,18 +700,11 @@ export function createAppState(): AppStateInstance {
   let listCovered = false;
   let pendingFolder: string | null = null;
   let typedForFolder: string | null = null;
-  let bootstrapId =
-    route?.type === 'session' && isString(route.sessionId)
-      ? route.sessionId
-      : route
-        ? null
-        : (initialQueuedMessageEdit?.sessionId ?? null);
   const [readDraftSession, publishDraftSession] = createSignal<string | null>(bootstrapId);
   let sessionId = bootstrapId;
-  let key = inputDraftKey(workspace, null);
   const legacy = readInputDraft();
   if (legacy) {
-    const legacyKey = key;
+    const legacyKey = inputDraftKey(workspace, null);
     if (!readInputDraft(legacyKey)) {
       writeInputDraft(legacy, legacyKey);
     } else if (readInputDraft(legacyKey) !== legacy) {
@@ -683,11 +714,10 @@ export function createAppState(): AppStateInstance {
     }
     writeInputDraft('');
   }
-  if (discardQueuedEditDraft && storedQueuedMessageEdit) {
-    writeInputDraft('', key);
-    writeInputDraft('', inputDraftKey(workspace, storedQueuedMessageEdit.sessionId));
-  }
-  let text = adoptSessionInputDraft(workspace, sessionId, key, restoreDraftText(key, state), state);
+  let text =
+    scope === 'shared'
+      ? adoptSessionInputDraft(workspace, sessionId, key, restoreDraftText(key, state), state)
+      : (readInputDraft(key) ?? '');
   const [publishedText, setPublishedText] = createSignal(text);
   let selection = 0;
   let restoredText = text;
@@ -715,9 +745,25 @@ export function createAppState(): AppStateInstance {
     }
     return next;
   }
+  const pendingSends = new Map<string, symbol>();
   function writeOwnedDraft(owner: string, next: string) {
+    pendingSends.delete(owner);
     if (owner === key) publishText(next);
     writeInputDraft(next, owner);
+  }
+  function clearDraftForSend(owner: string) {
+    writeOwnedDraft(owner, '');
+    const token = Symbol();
+    pendingSends.set(owner, token);
+    return (failedText?: string) => {
+      if (pendingSends.get(owner) !== token) return false;
+      pendingSends.delete(owner);
+      // A route change can publish a different draft without editing this one.
+      // A legacy draft may also have been adopted when returning to shared mode.
+      if (!failedText || readInputDraft(owner)) return false;
+      writeOwnedDraft(owner, failedText);
+      return owner === key;
+    };
   }
   const setInputText: AppStateInstance['setInputText'] = (value) => {
     const next = isFunction(value) ? value(text) : value;
@@ -726,29 +772,103 @@ export function createAppState(): AppStateInstance {
     return next;
   };
   const draftSwitchListeners = new Set<() => void>();
+  // A null entry remembers that this draft already requested its host attachments.
+  // Replaying on every visit could resurrect a file while its send is pending.
+  const parked = new Map<string | null, (DraftAttachments & { imageIndex: number }) | null>();
+  function parkedDraft(owner: string | null) {
+    const id = attachmentDraftKey(owner);
+    const saved = parked.get(id);
+    if (saved !== null) return saved;
+    const empty = { ...readDraftAttachments(id), imageIndex: 1 };
+    parked.set(id, empty);
+    return empty;
+  }
+  const [nextPastedImageIndex, setNextPastedImageIndex] = createSignal(1);
+  let switching = false;
   function selectDraft(nextId: string | null, nextWorkspace: string | null, tray: AppState) {
+    const workspaceChanged =
+      normalizeWorkspaceIdentity(workspace) !== normalizeWorkspaceIdentity(nextWorkspace);
+    if (workspaceChanged) pendingSends.delete(inputDraftKey(workspace, null));
     if (nextId !== activeId || nextWorkspace !== workspace || picker) bootstrapId = null;
     activeId = nextId;
     workspace = nextWorkspace;
     const nextSession = picker && !listCovered ? null : (activeId ?? bootstrapId);
-    const nextKey = inputDraftKey(workspace, null);
-    const workspaceChanged = key !== nextKey;
-    if (!workspaceChanged && sessionId === nextSession) return;
-    for (const listener of draftSwitchListeners) untrack(listener);
-    if (workspaceChanged) parkDraftMarkers(key, text, tray);
+    const nextKey = composerDraftKey(tray.draftScope, workspace, nextSession);
+    const keyChanged = key !== nextKey;
+    if (!keyChanged && sessionId === nextSession) return;
+    switching = true;
+    try {
+      for (const listener of draftSwitchListeners) untrack(listener);
+    } finally {
+      switching = false;
+    }
+    // Switching modes preserves the whole tray. Only workspace navigation can
+    // rebind shared file and image markers to unrelated attachments.
+    if (keyChanged && scope === 'shared' && workspaceChanged) parkDraftMarkers(key, text, tray);
+    const owner = attachmentDraftKey(key);
+    const nextOwner = attachmentDraftKey(nextKey);
+    if (owner !== nextOwner) {
+      // Retain the actual attachment identities for sends still waiting on admission.
+      const imageIndex = untrack(nextPastedImageIndex);
+      const hasAttachments =
+        tray.droppedFiles.length ||
+        tray.clipboardImages.length ||
+        tray.nativePdfs.length ||
+        tray.terminalSelection ||
+        tray.attachedDiagnostics ||
+        tray.inlineProblems.length ||
+        imageIndex !== 1;
+      parked.set(
+        owner,
+        hasAttachments
+          ? {
+              droppedFiles: [...tray.droppedFiles],
+              clipboardImages: [...tray.clipboardImages],
+              nativePdfs: [...tray.nativePdfs],
+              terminalSelection: tray.terminalSelection,
+              attachedDiagnostics: tray.attachedDiagnostics,
+              inlineProblems: [...tray.inlineProblems],
+              imageIndex,
+            }
+          : null
+      );
+      const saved = parked.get(nextOwner);
+      parked.delete(nextOwner);
+      const next = saved ?? readDraftAttachments(nextKey);
+      tray.droppedFiles = next.droppedFiles;
+      tray.clipboardImages = next.clipboardImages;
+      tray.nativePdfs = next.nativePdfs;
+      tray.terminalSelection = next.terminalSelection;
+      tray.attachedDiagnostics = next.attachedDiagnostics;
+      tray.inlineProblems = next.inlineProblems;
+      resetAttachmentOrderState();
+      seedContextFileAttachmentSequences(next.droppedFiles);
+      seedClipboardImageAttachmentSequences(next.clipboardImages);
+      seedNativePdfAttachmentSequences(next.nativePdfs);
+      setNextPastedImageIndex(saved?.imageIndex ?? 1);
+      postMessage({
+        type: 'composer/draft-select',
+        payload: { key: nextOwner, restore: saved === undefined },
+      });
+    }
+    scope = tray.draftScope;
     key = nextKey;
     sessionId = nextSession;
     publishDraftSession(nextSession);
-    restoredText = adoptSessionInputDraft(
-      workspace,
-      nextSession,
-      key,
-      workspaceChanged ? restoreDraftText(key, tray) : text,
-      tray
-    );
+    restoredText =
+      scope === 'perSession'
+        ? (readInputDraft(key) ?? '')
+        : adoptSessionInputDraft(
+            workspace,
+            nextSession,
+            key,
+            keyChanged ? restoreDraftText(key, tray) : text,
+            tray
+          );
     setPublishedSelection(++selection);
-    if (text !== restoredText) publishText(restoredText);
+    if (text !== restoredText || owner !== nextOwner) publishText(restoredText);
   }
+  const refreshDraft = () => updateState((draft) => selectDraft(activeId, workspace, draft));
   // Solid publishes store reads on flush. Switch the draft in the route-writing
   // transaction so input or Enter in this tick sees the destination composer.
   const setState: StoreSetter<AppState> = (change) =>
@@ -757,9 +877,15 @@ export function createAppState(): AppStateInstance {
       const next = replacement ?? draft;
       pendingFolder = next.pendingWorkspaceSelectionPath;
       const targetWorkspace = next.editorContext.workspacePath;
-      if (next.activeSessionId !== activeId || targetWorkspace !== workspace) {
+      if (
+        !switching &&
+        (next.activeSessionId !== activeId ||
+          targetWorkspace !== workspace ||
+          next.draftScope !== scope)
+      ) {
         const from = key;
         const transfer =
+          next.draftScope === scope &&
           next.activeSessionId === null &&
           sessionId === null &&
           isSameWorkspacePath(typedForFolder, targetWorkspace)
@@ -775,7 +901,6 @@ export function createAppState(): AppStateInstance {
       if (!pendingFolder) typedForFolder = null;
       return replacement;
     });
-  const [nextPastedImageIndex, setNextPastedImageIndex] = createSignal(1);
   const [isLoading, setIsLoading] = createSignal(false);
   const [loadingStartedAt, setLoadingStartedAt] = createSignal<number | null>(null);
   const [loadingLastActivityAt, setLoadingLastActivityAt] = createSignal<number | null>(null);
@@ -794,7 +919,7 @@ export function createAppState(): AppStateInstance {
   const [showSessionPicker, publishSessionPicker] = createSignal(false);
   const setShowSessionPicker: Setter<boolean> = (value) => {
     picker = isFunction(value) ? value(picker) : value;
-    selectDraft(activeId, workspace, state);
+    refreshDraft();
     return publishSessionPicker(picker);
   };
   const [readListCovered, publishListCovered] = createSignal(false);
@@ -806,7 +931,7 @@ export function createAppState(): AppStateInstance {
   const setSessionListCovered = (covered: boolean) => {
     if (listCovered === covered) return;
     listCovered = covered;
-    selectDraft(activeId, workspace, state);
+    refreshDraft();
     publishListCovered(covered);
   };
   const storedWorkspacePath = readStored<unknown>(STORAGE_KEYS.workspacePath);
@@ -893,16 +1018,18 @@ export function createAppState(): AppStateInstance {
     setInputText,
     inputTextMutationVersion,
     currentDraftKey: () => key,
+    parkedDraft,
     finishNewChatDraft: (sourceKey: string, craftedText: string) => {
       bootstrapId = null;
-      selectDraft(activeId, workspace, state);
-      if (craftedText && sourceKey !== key) {
+      refreshDraft();
+      if (scope === 'shared' && craftedText && sourceKey !== key) {
         writeOwnedDraft(sourceKey, '');
         setInputText(craftedText);
       }
     },
     draftSessionId,
     writeOwnedDraft,
+    clearDraftForSend,
     onBeforeDraftSwitch: (listener: () => void) => {
       draftSwitchListeners.add(listener);
       return () => draftSwitchListeners.delete(listener);
@@ -1041,6 +1168,7 @@ export const currentDraftKey = defaultAppState.currentDraftKey;
 export const finishNewChatDraft = defaultAppState.finishNewChatDraft;
 export const draftSessionId = defaultAppState.draftSessionId;
 export const writeOwnedDraft = defaultAppState.writeOwnedDraft;
+export const clearDraftForSend = defaultAppState.clearDraftForSend;
 export const onBeforeDraftSwitch = defaultAppState.onBeforeDraftSwitch;
 export const nextPastedImageIndex = defaultAppState.nextPastedImageIndex;
 export const setNextPastedImageIndex = defaultAppState.setNextPastedImageIndex;

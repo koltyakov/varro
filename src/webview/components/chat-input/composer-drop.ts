@@ -1,6 +1,7 @@
 import type { Setter } from 'solid-js';
 import type { InitialWebviewState } from '../../../shared/protocol';
 import { postMessage } from '../../lib/bridge';
+import { currentDraftKey } from '../../lib/app-state';
 import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
 import { QUEUED_MESSAGE_DRAG_TYPE } from './QueuedMessages';
 import {
@@ -48,6 +49,7 @@ export function setAttachmentDropEffect(transfer: DataTransfer | null) {
 
 export async function sendDroppedContent(droppedFiles: File[]) {
   if (droppedFiles.length === 0) return;
+  const owner = currentDraftKey();
 
   const acceptedFiles: File[] = [];
   let totalSize = 0;
@@ -67,6 +69,7 @@ export async function sendDroppedContent(droppedFiles: File[]) {
   for (const file of acceptedFiles) {
     try {
       const base64 = await readFileAsBase64(file);
+      if (owner !== currentDraftKey()) return;
       postMessage({
         type: 'files/drop-content',
         payload: { files: [{ name: file.name, content: base64, size: file.size }] },
@@ -106,6 +109,7 @@ export function createComposerDrop(options: DropOptions) {
 
   async function handleDrop(e: DragEvent) {
     if (isInternalDrag(e)) return;
+    const owner = currentDraftKey();
     e.preventDefault();
     e.stopPropagation();
     setIsDraggingOver(false);
@@ -140,13 +144,16 @@ export function createComposerDrop(options: DropOptions) {
       if (path) pdfPaths.add(path);
     }
     const paths = (await pathsPromise).filter((path) => !pdfPaths.has(path));
+    if (owner !== currentDraftKey()) return;
     if (paths.length > 0) {
       postMessage({ type: 'files/drop', payload: { paths } });
       return;
     }
     for (const directory of directoryEntries) {
       try {
-        postMessage({ type: 'files/drop-content', payload: await readDroppedDirectory(directory) });
+        const payload = await readDroppedDirectory(directory);
+        if (owner !== currentDraftKey()) return;
+        postMessage({ type: 'files/drop-content', payload });
       } catch (err) {
         showSessionActionFeedback(
           err instanceof Error ? err.message : 'The dropped folder could not be read.',
@@ -161,6 +168,7 @@ export function createComposerDrop(options: DropOptions) {
 
     // Async fallback: try reading items one by one via getAsString
     const uriList = await readItemByType(dataTransfer, 'text/uri-list');
+    if (owner !== currentDraftKey()) return;
     if (uriList) {
       const uris = parseDroppedText(uriList);
       if (uris.length > 0) {
@@ -173,6 +181,7 @@ export function createComposerDrop(options: DropOptions) {
     for (const type of Array.from(dataTransfer.types || [])) {
       if (type.startsWith('application/vnd.code.')) {
         const data = await readItemByType(dataTransfer, type);
+        if (owner !== currentDraftKey()) return;
         const uris = parseDroppedText(data);
         if (uris.length > 0) {
           postMessage({ type: 'files/drop', payload: { paths: uris } });
@@ -182,6 +191,7 @@ export function createComposerDrop(options: DropOptions) {
     }
 
     const plainText = await readItemByType(dataTransfer, 'text/plain');
+    if (owner !== currentDraftKey()) return;
     if (plainText) {
       const uris = parseDroppedText(plainText);
       if (uris.length > 0) {

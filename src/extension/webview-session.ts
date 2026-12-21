@@ -126,7 +126,8 @@ export class WebviewSession {
     private readonly contextFilesState: Pick<
       SidebarProviderContextFiles,
       'getContextFiles' | 'getTerminalSelection' | 'postContextFiles'
-    >,
+    > &
+      Partial<Pick<SidebarProviderContextFiles, 'selectDraft'>>,
     private readonly deps: {
       handleMessage(message: WebviewMessage): Promise<void>;
       ensureServerStarted(): Promise<unknown>;
@@ -543,6 +544,7 @@ export class WebviewSession {
 
   private buildInitialState(serverStatus: ServerStatus): InitialWebviewState {
     const config = this.deps.readConfig();
+    if (config.draftScope !== 'perSession') this.contextFilesState.selectDraft?.(null);
     const editorContext = this.getEditorContext();
     const workspaceDirectoryIsOpenRoot = (editorContext.workspaceFolders ?? []).some((folder) =>
       isSameWorkspacePath(folder.path, editorContext.workspaceDirectory)
@@ -584,8 +586,10 @@ export class WebviewSession {
         : undefined,
       serverStatus,
       editorContext,
-      terminalSelection: this.contextFilesState.getTerminalSelection(),
-      droppedFiles: this.contextFilesState.getContextFiles(),
+      terminalSelection:
+        config.draftScope === 'perSession' ? null : this.contextFilesState.getTerminalSelection(),
+      droppedFiles:
+        config.draftScope === 'perSession' ? [] : this.contextFilesState.getContextFiles(),
       clipboardImages: [],
       emptyStateLogoUri: this.bridge.emptyStateLogoUri() || '',
       remoteExtensionHost: Boolean(vscode.env?.remoteName),
@@ -596,6 +600,7 @@ export class WebviewSession {
       showChangedFiles: config.showChangedFiles,
       showAutoApproveDots: config.showAutoApproveDots,
       busySendMode: config.busySendMode,
+      draftScope: config.draftScope,
       remoteImages: config.remoteImages,
       promptCompletionModel: config.promptCompletionModel,
       followupsEnabled: config.followupsEnabled,
@@ -644,19 +649,26 @@ export class WebviewSession {
     const workspaceDirectoryIsOpenRoot = (editorContext.workspaceFolders ?? []).some((folder) =>
       isSameWorkspacePath(folder.path, editorContext.workspaceDirectory)
     );
-    this.bridge.post({
-      type: 'composer/images-sync',
-      payload: { images: this.deps.draftImages() ?? [] },
-    });
+    // In per-session mode the webview selects its restored route before requesting the tray.
+    const config = this.deps.readConfig();
+    if (config.draftScope !== 'perSession') {
+      this.contextFilesState.selectDraft?.(null);
+      this.bridge.post({
+        type: 'composer/images-sync',
+        payload: { images: this.deps.draftImages() ?? [] },
+      });
+    }
     this.bridge.post({ type: 'context/update', payload: editorContext });
-    this.bridge.post({
-      type: 'terminal-selection/update',
-      payload: this.contextFilesState.getTerminalSelection(),
-    });
-    this.contextFilesState.postContextFiles((message) => this.bridge.post(message));
+    if (config.draftScope !== 'perSession') {
+      this.bridge.post({
+        type: 'terminal-selection/update',
+        payload: this.contextFilesState.getTerminalSelection(),
+      });
+      this.contextFilesState.postContextFiles((message) => this.bridge.post(message));
+    }
     this.bridge.post({
       type: 'config/update',
-      payload: this.deps.readConfig(),
+      payload: config,
     });
     this.bridge.post({ type: 'server/status', payload: status });
     this.postThemeUpdate();

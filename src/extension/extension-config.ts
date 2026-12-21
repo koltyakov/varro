@@ -36,6 +36,7 @@ export function readExtensionConfigState(
     showChangedFiles: config.get<boolean>('chat.showChangedFiles', false),
     showAutoApproveDots: config.get<boolean>('permissions.showAutoApproveDots', false),
     busySendMode: readBusySendMode(config),
+    draftScope: config.get<unknown>('chat.draftScope') === 'perSession' ? 'perSession' : 'shared',
     // Never let a repository opt the user into network requests through workspace settings.
     remoteImages: parseRemoteImageMode(config.inspect?.('chat.remoteImages')?.globalValue),
     promptCompletionModel: readPromptCompletionModel(config),

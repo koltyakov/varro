@@ -1258,7 +1258,7 @@ export function resetWorkspaceDerivedState(options?: {
     persistGlobal: false,
   });
 
-  if (!options?.preserveTranscript) {
+  if (!options?.preserveTranscript && appStore.state.draftScope === 'shared') {
     composerStore.clearContextFiles();
     composerStore.clearClipboardImages();
     composerStore.clearTerminalSelection();
@@ -1706,6 +1706,12 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         mountBridgeOperations.handleExtensionMessage(msg);
       });
 
+      if (appStore.state.draftScope === 'perSession') {
+        postMessage({
+          type: 'composer/draft-select',
+          payload: { key: appStore.defaultAppState.currentDraftKey(), restore: true },
+        });
+      }
       postMessage(
         initialWebviewState.documentId === undefined
           ? { type: 'ready' }

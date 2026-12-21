@@ -28,6 +28,23 @@ function draftImage(id: string) {
 }
 
 describe('DraftImageStore', () => {
+  it('restores scoped images independently and removes every draft of a closed editor', async () => {
+    const { persistence } = createPersistence();
+    const store = new DraftImageStore(persistence);
+    const a = store.owner('editor', 'a');
+    const b = store.owner('editor', 'b');
+    await store.update([draftImage('shared')], 'editor');
+    await store.update([draftImage('a')], a);
+    await store.update([draftImage('b')], b);
+    await store.update([draftImage('other')], store.owner('editor2', 'a'));
+    const restored = new DraftImageStore(persistence);
+    expect(restored.list(a)).toEqual([draftImage('a')]);
+    expect(restored.list(b)).toEqual([draftImage('b')]);
+    expect(await restored.removeView('editor')).toHaveLength(3);
+    expect(new DraftImageStore(persistence).list(a)).toEqual([]);
+    expect(restored.list(store.owner('editor2', 'a'))).toEqual([draftImage('other')]);
+  });
+
   it('restores pasted images after the host is recreated', async () => {
     const { persistence } = createPersistence();
     const store = new DraftImageStore(persistence);

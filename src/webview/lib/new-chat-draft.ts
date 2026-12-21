@@ -143,7 +143,8 @@ export function startNewChatDraft() {
   const deferTranscriptClear = !blankSessionId && state.messages.length > 0;
   const craftedText = readLatestDraftText();
   const sourceKey = currentDraftKey();
-  resetMessageEditState();
+  // A scoped draft switch needs the edit backup to restore the departing chat.
+  if (state.draftScope === 'shared') resetMessageEditState();
   resetToolCallExpansionState();
   // Detach first so a live virtualized transcript can unmount before its
   // backing entries disappear. Clearing both in one reactive flush can leave
@@ -161,6 +162,7 @@ export function startNewChatDraft() {
   stopLoading();
   setPersistentShowSessionPicker(false);
   finishNewChatDraft(sourceKey, craftedText);
+  if (state.draftScope === 'perSession') resetMessageEditState();
   const agent = getDefaultPrimaryAgentName(state.agents, getPersistedSelectedAgent());
   setSelectedAgent(agent, { sessionId: blankSessionId || null, persistGlobal: false });
   // The new chat model follows the default agent, as in OpenCode.

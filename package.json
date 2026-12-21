@@ -1,7 +1,7 @@
 {
   "name": "varro",
   "displayName": "Varro: OpenCode Workbench",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "OpenCode agent workbench with project-aware chat, parallel sessions, plan and change review, model and permission controls, commit messages, and usage insights.",
   "categories": [
     "AI",
@@ -134,7 +134,7 @@
     "oxlint-tsgolint": "7.1.2000",
     "tailwindcss": "4.3.5",
     "typescript": "7.1.2",
-    "vite": "8.4.4",
+    "vite": "8.4.5",
     "vitest": "5.1.2",
     "ws": "8.23.4"
   },
@@ -146,7 +146,7 @@
       "cross-spawn": "7.1.2"
     },
     "@vscode/vsce": {
-      "minimatch": "11.0.19"
+      "minimatch": "11.0.20"
     }
   },
   "contributes": {
@@ -608,26 +608,44 @@
             "default": "queue",
             "markdownDescription": "While the agent is working, `Enter` uses the selected action and `Ctrl+Enter` uses the other. On macOS, use `⌃Enter` or `Cmd+Enter`. Both shortcuts queue when an approval is pending or your agent, model, or reasoning level differs from the running turn."
           },
-          "varro.chat.showFileDiffs": {
+          "varro.chat.draftScope": {
             "order": 4,
+            "type": "string",
+            "enum": [
+              "shared",
+              "perSession"
+            ],
+            "enumItemLabels": [
+              "Shared",
+              "Per session"
+            ],
+            "enumDescriptions": [
+              "Share one draft across chats. Save it as a paused message (Cmd+S/Ctrl+S) or open chats side by side.",
+              "Restore each chat's own draft when you return to it. New Chat has a separate draft."
+            ],
+            "default": "shared",
+            "description": "Choose how Varro keeps unsent text and attachments when you switch chats. Each mode keeps its own drafts."
+          },
+          "varro.chat.showFileDiffs": {
+            "order": 5,
             "type": "boolean",
             "default": false,
             "description": "Show line-by-line edits in file change cards."
           },
           "varro.chat.expandThinking": {
-            "order": 5,
+            "order": 6,
             "type": "boolean",
             "default": false,
             "description": "Expand the model's thinking while it reasons and keep it open until you reopen the chat."
           },
           "varro.chat.groupActiveEdits": {
-            "order": 6,
+            "order": 7,
             "type": "boolean",
             "default": false,
             "description": "Move file edits in the running turn into Explored groups as soon as they finish, instead of keeping them in place until you reopen the chat."
           },
           "varro.chat.remoteImages": {
-            "order": 7,
+            "order": 8,
             "type": "string",
             "scope": "application",
             "enum": [
@@ -649,13 +667,13 @@
             "markdownDescription": "How to show web images in chat responses. Images are downloaded without your cookies or credentials, but the image server can see your IP address."
           },
           "varro.chat.showChangedFiles": {
-            "order": 8,
+            "order": 9,
             "type": "boolean",
             "default": false,
             "description": "Show the changed files panel above the chat input."
           },
           "varro.chat.sessionsPaneSide": {
-            "order": 9,
+            "order": 10,
             "type": "string",
             "enum": [
               "left",
@@ -669,7 +687,7 @@
             "markdownDescription": "Which side of the Varro chat view shows the sessions pane on wide screens."
           },
           "varro.chat.fontSize": {
-            "order": 10,
+            "order": 11,
             "type": [
               "number",
               "null"
@@ -680,7 +698,7 @@
             "markdownDescription": "Font size for Varro chat text, for example `13.5`. Set to `null` to use VS Code's `chat.fontSize` setting."
           },
           "varro.chat.answerScrollGestures": {
-            "order": 11,
+            "order": 12,
             "type": "boolean",
             "default": true,
             "description": "Hold Ctrl (Cmd on macOS) and scroll over an answer to jump to its start or end. Disable this if you use the same gesture for zoom."

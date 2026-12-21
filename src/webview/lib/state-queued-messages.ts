@@ -3,11 +3,12 @@ import { snapshot } from 'solid-js';
 import { isFunction } from './runtime-values';
 import type { QueuedMessage } from './app-state-types';
 import { prepareForQueuedMessageRemoval } from './message-list-layout';
-import { setState } from './app-state';
+import { currentDraftKey, setState } from './app-state';
+import { attachmentDraftKey } from './input-draft-persistence';
 import { postMessage } from './bridge';
 import { traceQueue } from './queue-trace';
 import { STORAGE_KEYS, writeStored } from './state-storage';
-import { readWebviewInstanceContext } from './state-stored-values';
+import { queuedEditKey, readWebviewInstanceContext } from './state-stored-values';
 
 let nextQueueClaimRequestId = 0;
 let pendingQueueMutationId: string | undefined;
@@ -202,7 +203,7 @@ export function setQueuedMessageFailed(id: string, failed: boolean) {
 
 export function setQueuedMessageEdit(edit: { id: string; sessionId: string } | null) {
   setState(storePath('queuedMessageEdit', edit));
-  writeStored(STORAGE_KEYS.queuedMessageEdit, edit);
+  writeStored(queuedEditKey(attachmentDraftKey(currentDraftKey()) ? 'perSession' : 'shared'), edit);
 }
 
 export function enqueueMessage(message: QueuedMessage) {

@@ -78,6 +78,7 @@ describe('readExtensionConfigState', () => {
       groupActiveEdits: false,
       showAutoApproveDots: false,
       busySendMode: 'queue',
+      draftScope: 'shared',
       followupsEnabled: true,
       debugShowQuotaWarning: false,
       debugResetWarningDays: 5,
@@ -107,6 +108,13 @@ describe('readExtensionConfigState', () => {
   it('reads the auto-approve dots setting', () => {
     mocks.values.set('varro.permissions.showAutoApproveDots', true);
     expect(readExtensionConfigState().showAutoApproveDots).toBe(true);
+  });
+
+  it('only opts into per-session drafts for the explicit setting value', () => {
+    mocks.values.set('varro.chat.draftScope', 'perSession');
+    expect(readExtensionConfigState().draftScope).toBe('perSession');
+    mocks.values.set('varro.chat.draftScope', 'invalid');
+    expect(readExtensionConfigState().draftScope).toBe('shared');
   });
 
   it('reads the busy send mode and falls back to queue for unknown values', () => {

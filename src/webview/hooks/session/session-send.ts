@@ -56,6 +56,13 @@ import type {
   SelectedModel,
 } from '../../lib/app-state-types';
 import { postMessage } from '../../lib/bridge';
+import type { DraftAttachments } from '../../lib/app-state';
+import {
+  attachmentDraftKey,
+  draftFilesKey,
+  draftProblemsKey,
+} from '../../lib/input-draft-persistence';
+import { writeStored } from '../../lib/state-storage';
 import { getPromptTextForClipboardImages } from '../../lib/clipboard-images';
 import {
   getClipboardImageAttachmentSequence,
@@ -169,14 +176,7 @@ type CapturedComposerAttachments = {
   inlineProblemIdentities: Map<string, InlineProblemAttachment>;
 };
 
-type ClearedComposerAttachments = {
-  droppedFiles: DroppedFile[];
-  clipboardImages: ClipboardImage[];
-  nativePdfs: NativePdfAttachment[];
-  terminalSelection: { text: string; terminalName: string } | null;
-  attachedDiagnostics: AttachedDiagnostics | null;
-  inlineProblems: InlineProblemAttachment[];
-};
+type ClearedComposerAttachments = DraftAttachments;
 
 type StateBoundSendDependencies = {
   getWorkspaceGeneration?(): number;
@@ -730,9 +730,24 @@ function captureComposerAttachments(
   };
 }
 
+function persistParkedAttachments(key: string, tray: DraftAttachments, changed: DraftAttachments) {
+  if (changed.droppedFiles.length)
+    writeStored(draftFilesKey(key), tray.droppedFiles.length ? tray.droppedFiles : null);
+  if (changed.inlineProblems.length)
+    writeStored(draftProblemsKey(key), tray.inlineProblems.length ? tray.inlineProblems : null);
+  if (changed.clipboardImages.length)
+    postMessage({
+      type: 'composer/images-update',
+      payload: { key: attachmentDraftKey(key), images: tray.clipboardImages },
+    });
+}
+
 function clearCapturedComposerAttachments(
-  captured: CapturedComposerAttachments
+  captured: CapturedComposerAttachments,
+  key: string
 ): ClearedComposerAttachments {
+  const parked = appStore.defaultAppState.parkedDraft(key);
+  const tray = parked ?? appStore.state;
   const cleared: ClearedComposerAttachments = {
     droppedFiles: [],
     clipboardImages: [],
@@ -742,7 +757,7 @@ function clearCapturedComposerAttachments(
     inlineProblems: [],
   };
   for (const sent of captured.snapshot.droppedFiles) {
-    const current = appStore.state.droppedFiles.find((file) => file.path === sent.path);
+    const current = tray.droppedFiles.find((file) => file.path === sent.path);
     if (
       !current ||
       current !== captured.droppedFileIdentities.get(sent.path) ||
@@ -751,11 +766,12 @@ function clearCapturedComposerAttachments(
       continue;
     }
     cleared.droppedFiles.push(sent);
-    composerStore.removeContextFile(current.path);
+    if (parked) parked.droppedFiles = parked.droppedFiles.filter((file) => file !== current);
+    else composerStore.removeContextFile(current.path);
   }
 
   for (const sent of captured.snapshot.clipboardImages) {
-    const current = appStore.state.clipboardImages.find((image) => image.id === sent.id);
+    const current = tray.clipboardImages.find((image) => image.id === sent.id);
     // Storage can finish after capture without changing the attached image.
     const storedSnapshot = { ...sent, contextFile: sent.contextFile ?? current?.contextFile };
     if (
@@ -766,11 +782,13 @@ function clearCapturedComposerAttachments(
       continue;
     }
     cleared.clipboardImages.push(storedSnapshot);
-    composerStore.removeSentClipboardImage(current.id);
+    if (parked)
+      parked.clipboardImages = parked.clipboardImages.filter((image) => image !== current);
+    else composerStore.removeSentClipboardImage(current.id);
   }
 
   for (const sent of captured.snapshot.nativePdfs) {
-    const current = appStore.state.nativePdfs.find((pdf) => pdf.id === sent.id);
+    const current = tray.nativePdfs.find((pdf) => pdf.id === sent.id);
     if (
       !current ||
       current !== captured.nativePdfIdentities.get(sent.id) ||
@@ -779,12 +797,13 @@ function clearCapturedComposerAttachments(
       continue;
     }
     cleared.nativePdfs.push(sent);
-    composerStore.removeNativePdf(current.id);
+    if (parked) parked.nativePdfs = parked.nativePdfs.filter((pdf) => pdf !== current);
+    else composerStore.removeNativePdf(current.id);
   }
 
   const removedProblemIds = new Set<string>();
   for (const sent of captured.snapshot.inlineProblems) {
-    const current = appStore.state.inlineProblems.find((reference) => reference.id === sent.id);
+    const current = tray.inlineProblems.find((reference) => reference.id === sent.id);
     if (
       current &&
       current === captured.inlineProblemIdentities.get(sent.id) &&
@@ -794,42 +813,64 @@ function clearCapturedComposerAttachments(
       removedProblemIds.add(sent.id);
     }
   }
-  if (removedProblemIds.size > 0)
+  if (parked)
+    parked.inlineProblems = parked.inlineProblems.filter((ref) => !removedProblemIds.has(ref.id));
+  else if (removedProblemIds.size > 0)
     appStore.setState(
       storePath('inlineProblems', (references) =>
         references.filter((reference) => !removedProblemIds.has(reference.id))
       )
     );
 
-  const currentTerminalSelection = appStore.state.terminalSelection;
+  const currentTerminalSelection = tray.terminalSelection;
   const terminalSelectionCleared =
     !!captured.snapshot.terminalSelection &&
     currentTerminalSelection === captured.terminalSelectionIdentity &&
     areTerminalSelectionsEqual(currentTerminalSelection, captured.snapshot.terminalSelection);
   if (terminalSelectionCleared) {
     cleared.terminalSelection = captured.snapshot.terminalSelection;
-    composerStore.clearTerminalSelection();
+    if (parked) parked.terminalSelection = null;
+    else composerStore.clearTerminalSelection();
   }
-  const currentAttachedDiagnostics = appStore.state.attachedDiagnostics;
+  const currentAttachedDiagnostics = tray.attachedDiagnostics;
   if (
     captured.snapshot.attachedDiagnostics &&
     currentAttachedDiagnostics === captured.attachedDiagnosticsIdentity &&
     areAttachedDiagnosticsEqual(currentAttachedDiagnostics, captured.snapshot.attachedDiagnostics)
   ) {
     cleared.attachedDiagnostics = captured.snapshot.attachedDiagnostics;
-    composerStore.clearAttachedDiagnostics();
+    if (parked) parked.attachedDiagnostics = null;
+    else composerStore.clearAttachedDiagnostics();
   }
 
+  if (parked) persistParkedAttachments(key, parked, cleared);
   return cleared;
 }
 
 function commitClearedComposerAttachments(
   cleared: ClearedComposerAttachments,
-  sentSessionId: string
+  sentSessionId: string,
+  key: string
 ) {
+  const parked = appStore.defaultAppState.parkedDraft(key);
+  const tray = parked ?? appStore.state;
   const removedFilePaths = cleared.droppedFiles
     .map((file) => file.path)
-    .filter((path) => !appStore.state.droppedFiles.some((file) => file.path === path));
+    .filter((path) => !tray.droppedFiles.some((file) => file.path === path));
+  if (parked) {
+    const terminal = !!cleared.terminalSelection && !parked.terminalSelection;
+    if (removedFilePaths.length || terminal)
+      postMessage({
+        type: 'composer/draft-commit',
+        payload: {
+          key: attachmentDraftKey(key),
+          sessionId: sentSessionId,
+          paths: removedFilePaths,
+          terminal,
+        },
+      });
+    return;
+  }
 
   if (removedFilePaths.length > 0) {
     if (appStore.state.droppedFiles.length === 0) {
@@ -845,7 +886,29 @@ function commitClearedComposerAttachments(
   }
 }
 
-function restoreClearedComposerAttachments(cleared: ClearedComposerAttachments) {
+function restoreClearedComposerAttachments(cleared: ClearedComposerAttachments, key: string) {
+  const parked = appStore.defaultAppState.parkedDraft(key);
+  if (parked) {
+    for (const file of cleared.droppedFiles) {
+      if (!parked.droppedFiles.some((current) => current.path === file.path))
+        parked.droppedFiles.push(file);
+    }
+    for (const image of cleared.clipboardImages) {
+      if (!parked.clipboardImages.some((current) => current.id === image.id))
+        parked.clipboardImages.push(image);
+    }
+    for (const pdf of cleared.nativePdfs) {
+      if (!parked.nativePdfs.some((current) => current.id === pdf.id)) parked.nativePdfs.push(pdf);
+    }
+    for (const problem of cleared.inlineProblems) {
+      if (!parked.inlineProblems.some((current) => current.id === problem.id))
+        parked.inlineProblems.push(problem);
+    }
+    parked.terminalSelection ??= cleared.terminalSelection;
+    parked.attachedDiagnostics ??= cleared.attachedDiagnostics;
+    persistParkedAttachments(key, parked, cleared);
+    return;
+  }
   const restored = cleared.inlineProblems.filter(
     (reference) => !appStore.state.inlineProblems.some((current) => current.id === reference.id)
   );
@@ -1040,6 +1103,7 @@ export class SessionSendOperations {
       providerDefaults: appStore.state.providerDefaults,
       modelVariantSelections,
     });
+    const draftKey = appStore.defaultAppState.currentDraftKey();
     const capturedAttachments = captureComposerAttachments(options?.queuedAttachments);
     if (!appStore.state.autoAttachActiveFile && queuedContext?.currentDocumentEnabled) {
       const activePath = queuedContext.editorContext.activeFile?.path;
@@ -1151,7 +1215,7 @@ export class SessionSendOperations {
           postFilesClear: () => postMessage({ type: 'files/clear' }),
           postTerminalSelectionClear: () => postMessage({ type: 'terminal-selection/clear' }),
           clearSentComposerAttachments: () => {
-            clearedAttachments ??= clearCapturedComposerAttachments(capturedAttachments);
+            clearedAttachments ??= clearCapturedComposerAttachments(capturedAttachments, draftKey);
           },
           commitSentComposerAttachments: (sentSessionId) => {
             if (!clearedAttachments) return;
@@ -1167,12 +1231,12 @@ export class SessionSendOperations {
                 payload: { paths: imagePaths, deferred: true, sessionId: sentSessionId },
               });
             }
-            commitClearedComposerAttachments(clearedAttachments, sentSessionId);
+            commitClearedComposerAttachments(clearedAttachments, sentSessionId, draftKey);
             clearedAttachments = null;
           },
           restoreSentComposerAttachments: () => {
             if (!clearedAttachments) return;
-            restoreClearedComposerAttachments(clearedAttachments);
+            restoreClearedComposerAttachments(clearedAttachments, draftKey);
             clearedAttachments = null;
           },
           syncSession: this.deps.syncSession,

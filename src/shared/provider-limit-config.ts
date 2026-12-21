@@ -1,4 +1,4 @@
-import type { BusySendMode, DesktopSessionPaneSide, PermissionMode } from './protocol';
+import type { BusySendMode, DesktopSessionPaneSide, DraftScope, PermissionMode } from './protocol';
 import type { RemoteImageMode } from './remote-images';
 
 export const DEFAULT_PROVIDER_LIMIT_POLL_INTERVAL_SECONDS = 120;
@@ -17,6 +17,7 @@ export type ExtensionConfigState = {
   showChangedFiles?: boolean;
   showAutoApproveDots?: boolean;
   busySendMode?: BusySendMode;
+  draftScope?: DraftScope;
   remoteImages?: RemoteImageMode;
   promptCompletionModel?: string;
   followupsEnabled?: boolean;
@@ -43,6 +44,7 @@ export type WebviewConfigUpdatePayload = Pick<
   | 'showChangedFiles'
   | 'showAutoApproveDots'
   | 'busySendMode'
+  | 'draftScope'
   | 'promptCompletionModel'
   | 'followupsEnabled'
   | 'followupModel'

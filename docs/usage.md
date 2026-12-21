@@ -324,7 +324,9 @@ The `vision` agent must be visible, have subagent or all mode, and have an expli
 - `Tab` accepts the highlighted slash-command, mention, or session completion.
 - Slash commands are available directly in the composer.
 
-Unsent composer text and explicit file or folder attachments are restored after webview or window reloads. Images, PDFs, terminal selections, and diagnostic attachments are persisted when they are queued, not as part of an ordinary unsent draft.
+By default, unsent text and attachments follow you when you switch chats in the same view. Set `varro.chat.draftScope` to `perSession` to keep a separate draft for each chat. New Chat and the session list share a draft for starting a conversation. Switching the setting brings back the drafts you left in that mode.
+
+Varro restores unsent text, explicit file and folder attachments, and pasted images after a reload. Queue a message to keep PDFs, terminal selections, and attached diagnostics through a window restart.
 
 ### Dictation with Handy or Hex
 
@@ -1261,6 +1263,7 @@ Chat:
 
 - `varro.chat.autoAttachActiveFile` - attach the active file or editor selection to chat automatically; defaults to `true`
 - `varro.chat.autoAttachProblems` - include VS Code Problems context in chat; defaults to `false`
+- `varro.chat.draftScope` - keep unsent text and attachments `shared` across chats (default) or separate `perSession`
 - `varro.chat.showFileDiffs` - show line-by-line edits in file-change tool cards; defaults to `false`
 - `varro.chat.expandThinking` - keep each thought in its own row and expand it after two seconds of active reasoning. Expanded thoughts stay open when they finish unless you close them. Like file edits, thoughts stay in place through later prompts and move to `Explored` when you reopen the chat. Defaults to `false`
 - `varro.chat.groupActiveEdits` - treat file edits in the running turn like other tool calls: a running edit or patch shows in the active tool row, then joins `Explored` when it finishes, instead of keeping its own row until you reopen the chat. Several edits from one step, whether parallel calls or one patch that changes many files, share one active tool row, the same height as any other, that says how many files are being edited and, once edits finish, the lines added and removed. Turning it on mid-turn groups finished edits immediately. Defaults to `false`

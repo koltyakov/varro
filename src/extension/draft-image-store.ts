@@ -34,6 +34,21 @@ export class DraftImageStore {
     return this.imagesByView.get(viewId) ?? [];
   }
 
+  owner(viewId: string, key: string | null) {
+    return key === null ? viewId : `${viewId}\0${key}`;
+  }
+
+  async removeView(viewId: string) {
+    const removed = [...this.list(viewId)];
+    for (const [owner, images] of this.imagesByView) {
+      if (!owner.startsWith(`${viewId}\0`)) continue;
+      removed.push(...images);
+      this.imagesByView.delete(owner);
+    }
+    await this.update([], viewId);
+    return removed;
+  }
+
   setContextFile(
     id: string,
     contextFile: NonNullable<ClipboardImageSnapshot['contextFile']>,

@@ -1014,6 +1014,7 @@ export type WindowChatTheme = {
 export type DesktopSessionPaneSide = 'left' | 'right';
 /** How plain Enter delivers a message while the session is busy; Cmd/Ctrl+Enter uses the other. */
 export type BusySendMode = 'queue' | 'steer';
+export type DraftScope = 'shared' | 'perSession';
 export type SessionHistoryScope = 'directory' | 'descendants' | 'project';
 export type SessionHistorySelection = {
   scope: SessionHistoryScope;
@@ -1135,6 +1136,7 @@ export type InitialWebviewState = {
   showChangedFiles?: boolean;
   showAutoApproveDots?: boolean;
   busySendMode?: BusySendMode;
+  draftScope?: DraftScope;
   remoteImages?: RemoteImageMode;
   promptCompletionModel?: string;
   followupsEnabled?: boolean;
@@ -1221,13 +1223,17 @@ export type ExtensionMessage =
       type: 'workspace/select-failed';
       payload: { requestId: number; path: string; error: string };
     }
-  | { type: 'terminal-selection/update'; payload: TerminalSelection | null }
-  | { type: 'files/dropped'; payload: DroppedFile[] }
-  | { type: 'pdfs/picked'; payload: NativePdfAttachment[] }
-  | { type: 'pdfs/stored'; payload: { id: string; contextFile: DroppedFile } }
-  | { type: 'images/stored'; payload: { id: string; contextFile: DroppedFile } }
-  | { type: 'composer/images-sync'; payload: { images: ClipboardImageSnapshot[] } }
-  | { type: 'files/removed'; payload: { path: string } }
+  | { type: 'terminal-selection/update'; payload: TerminalSelection | null; draftKey?: string }
+  | { type: 'files/dropped'; payload: DroppedFile[]; draftKey?: string }
+  | { type: 'pdfs/picked'; payload: NativePdfAttachment[]; draftKey?: string }
+  | { type: 'pdfs/stored'; payload: { id: string; contextFile: DroppedFile }; draftKey?: string }
+  | { type: 'images/stored'; payload: { id: string; contextFile: DroppedFile }; draftKey?: string }
+  | {
+      type: 'composer/images-sync';
+      payload: { images: ClipboardImageSnapshot[] };
+      draftKey?: string;
+    }
+  | { type: 'files/removed'; payload: { path: string }; draftKey?: string }
   | {
       type: 'files/search-results';
       payload: {
@@ -1479,7 +1485,15 @@ export type WebviewMessage =
       type: 'images/release';
       payload: { paths: string[]; deferred: boolean; sessionId?: string };
     }
-  | { type: 'composer/images-update'; payload: { images: ClipboardImageSnapshot[] } }
+  | {
+      type: 'composer/images-update';
+      payload: { images: ClipboardImageSnapshot[]; key?: string | null };
+    }
+  | { type: 'composer/draft-select'; payload: { key: string | null; restore: boolean } }
+  | {
+      type: 'composer/draft-commit';
+      payload: { key: string | null; sessionId: string; paths: string[]; terminal: boolean };
+    }
   | { type: 'files/remove'; payload: { path: string; sentSessionId?: string } }
   | { type: 'files/clear'; payload?: { sentSessionId: string } }
   | {

@@ -45,6 +45,9 @@ import {
   setSelectedModel,
   applySessionSelectedModelsSnapshot,
   setInputText,
+  composerFocusKey,
+  setComposerFocusKey,
+  currentDraftKey,
   addContextFile,
   addClipboardImage,
   MAX_CLIPBOARD_IMAGES,
@@ -400,6 +403,7 @@ afterEach(() => {
   flushSolid();
   setStateAndFlush('showAutoApproveDots', false);
   setStateAndFlush('busySendMode', 'queue');
+  setStateAndFlush('draftScope', 'shared');
   setShowModelPicker(false);
   flushSolid();
   setManualWorkspaceSelection(false);
@@ -2295,6 +2299,55 @@ describe('ChatInput', () => {
       });
     });
   });
+  it('keeps delayed storage results with the draft that attached the image and PDF', async () => {
+    setStateAndFlush('draftScope', 'perSession');
+    setStateAndFlush('activeSessionId', 'stored-origin');
+    const draftKey = currentDraftKey();
+    setStateAndFlush('clipboardImages', [
+      {
+        id: 'img',
+        url: 'data:image/png;base64,AA==',
+        filename: 'pic.png',
+        mime: 'image/png',
+        size: 1,
+      },
+    ]);
+    setStateAndFlush('nativePdfs', [
+      {
+        id: 'pdf',
+        url: 'data:application/pdf;base64,JVBERi0xCg==',
+        filename: 'spec.pdf',
+        mime: 'application/pdf',
+        size: 7,
+      },
+    ]);
+    renderChatInput();
+    setStateAndFlush('activeSessionId', 'stored-other');
+    for (const [type, id, name] of [
+      ['images/stored', 'img', 'pic.png'],
+      ['pdfs/stored', 'pdf', 'spec.pdf'],
+    ]) {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type,
+            draftKey,
+            payload: {
+              id,
+              contextFile: { path: `/repo/${name}`, relativePath: name, type: 'file' },
+            },
+          },
+        })
+      );
+    }
+    await settle();
+    expect(state.clipboardImages).toEqual([]);
+    expect(state.nativePdfs).toEqual([]);
+    setStateAndFlush('activeSessionId', 'stored-origin');
+    expect(state.clipboardImages[0]?.contextFile?.path).toBe('/repo/pic.png');
+    expect(state.nativePdfs[0]?.contextFile?.path).toBe('/repo/spec.pdf');
+  });
+
   it('attaches PDFs picked by the extension', async () => {
     setupModelState();
     renderChatInput();
@@ -4571,6 +4624,47 @@ describe('ChatInput', () => {
       expect(inputText()).toBe(newerInput ? 'next prompt' : 'original prompt');
     }
   );
+
+  it('restores the original per-session draft when New Chat cancels an inline edit', () => {
+    const focusKey = composerFocusKey();
+    onTestFinished(() => {
+      setComposerFocusKey(focusKey);
+      flushSolid();
+    });
+    setStateAndFlush('draftScope', 'perSession');
+    setStateAndFlush('activeSessionId', 'inline-original');
+    setInputTextAndFlush('unsent');
+    addContextFile({ path: '/repo/draft.ts', relativePath: 'draft.ts', type: 'file' });
+    flushSolid();
+    renderChatInput();
+    startEditingMessage('msg', 'inline-original', 'editing');
+    flushSolid();
+    expect(inputText()).toBe('editing');
+    startNewChatDraft();
+    flushSolid();
+    expect(inputText()).toBe('');
+    expect(state.droppedFiles).toEqual([]);
+    setStateAndFlush('activeSessionId', 'inline-original');
+    expect(inputText()).toBe('unsent');
+    expect(state.droppedFiles[0]?.path).toBe('/repo/draft.ts');
+  });
+
+  it('returns rejected text to the sending session without replacing the current draft', async () => {
+    setStateAndFlush('draftScope', 'perSession');
+    setStateAndFlush('activeSessionId', 'session-1');
+    setInputTextAndFlush('first prompt');
+    const resolveSend = holdNextSend();
+    renderChatInput();
+    clickSelectorAndFlush('[aria-label="Send (Enter)"]');
+    await settle();
+    setStateAndFlush('activeSessionId', 'session-2');
+    setInputTextAndFlush('different prompt');
+    resolveSend(false);
+    await settle();
+    expect(inputText()).toBe('different prompt');
+    setStateAndFlush('activeSessionId', 'session-1');
+    expect(inputText()).toBe('first prompt');
+  });
 
   it('does not restore a failed new-chat send into another workspace', async () => {
     setState(storePath('editorContext', 'workspacePath', '/repo-a'));
@@ -8358,9 +8452,15 @@ describe('ChatInput', () => {
     expect(inputText()).toBe('edit this follow-up');
   });
 
-  it.each(['queued', 'inline'] as const)(
-    'cancels a %s edit on its origin before carrying the shared draft to the child',
-    (kind) => {
+  it.each([
+    ['queued', 'shared'],
+    ['inline', 'shared'],
+    ['queued', 'perSession'],
+    ['inline', 'perSession'],
+  ] as const)(
+    'cancels a %s edit on its origin before opening the child with %s drafts',
+    (kind, scope) => {
+      setStateAndFlush('draftScope', scope);
       setState(
         storePath('sessions', [session('root', 2000), session('child', 2000, { parentID: 'root' })])
       );
@@ -8395,7 +8495,7 @@ describe('ChatInput', () => {
       flushSolid();
       expect(inputText()).toBe(`${kind} edit`);
       setState(storePath('activeSessionId', 'child'));
-      const restoredDraft = kind === 'inline' ? 'root unsent' : '';
+      const restoredDraft = kind === 'inline' && scope === 'shared' ? 'root unsent' : '';
       expect(inputText()).toBe(restoredDraft);
       flushSolid();
       expect(container!.querySelector('.rich-composer')?.textContent).toBe(restoredDraft);

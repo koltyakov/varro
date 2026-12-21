@@ -109,6 +109,7 @@ export interface SidebarProviderActionDeps {
   updateModelPreferences: MessageRouterCallbacks['updateModelPreferences'];
   migrateModelPreferences: MessageRouterCallbacks['migrateModelPreferences'];
   updateDraftImages: MessageRouterCallbacks['updateDraftImages'];
+  handleDraftMessage: MessageRouterCallbacks['handleDraftMessage'];
   setMermaidPreviewOpen: MessageRouterCallbacks['setMermaidPreviewOpen'];
 }
 
@@ -382,6 +383,7 @@ export function createSidebarProviderActions(
     updateModelPreferences: (payload) => deps.updateModelPreferences(payload),
     migrateModelPreferences: (payload) => deps.migrateModelPreferences(payload),
     updateDraftImages: (payload) => deps.updateDraftImages(payload),
+    handleDraftMessage: (message) => deps.handleDraftMessage(message),
     exportSession: async (sessionId, requestedDirectory) => {
       const directory = await getAuthorizedSessionDirectory(sessionId, requestedDirectory);
       const validatedDirectory = await assertSessionInCurrentWorkspace(

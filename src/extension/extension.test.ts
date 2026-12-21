@@ -1708,6 +1708,7 @@ describe('extension manifest', () => {
         'varro.chat.autoAttachActiveFile',
         'varro.chat.autoAttachProblems',
         'varro.chat.busySendMode',
+        'varro.chat.draftScope',
         'varro.chat.showFileDiffs',
         'varro.chat.expandThinking',
         'varro.chat.groupActiveEdits',

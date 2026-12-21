@@ -161,6 +161,9 @@ export interface MessageRouterCallbacks {
   updateDraftImages(
     payload: Extract<WebviewMessage, { type: 'composer/images-update' }>['payload']
   ): Promise<void>;
+  handleDraftMessage(
+    message: Extract<WebviewMessage, { type: 'composer/draft-select' | 'composer/draft-commit' }>
+  ): void;
   log(payload: LogPayload): void;
 }
 
@@ -211,6 +214,10 @@ export class MessageRouter {
           break;
         case 'model-preferences/migrate':
           await this.callbacks.migrateModelPreferences(msg.payload);
+          break;
+        case 'composer/draft-select':
+        case 'composer/draft-commit':
+          this.callbacks.handleDraftMessage(msg);
           break;
         case 'composer/images-update':
           await this.callbacks.updateDraftImages(msg.payload);

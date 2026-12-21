@@ -86,6 +86,7 @@ function createCallbacks(): MessageRouterCallbacks {
     migratePermissionModes: vi.fn(() => Promise.resolve()),
     updateSessionModel: vi.fn(() => Promise.resolve()),
     updateDraftImages: vi.fn(() => Promise.resolve()),
+    handleDraftMessage: vi.fn(),
     log: vi.fn(),
   };
 }
@@ -535,6 +536,12 @@ const DISPATCH_EXPECTATIONS = {
     },
   ],
   'composer/images-update': [{ callback: 'updateDraftImages', args: [{ images: [] }] }],
+  'composer/draft-select': [
+    { callback: 'handleDraftMessage', args: [VALID_WEBVIEW_MESSAGES['composer/draft-select']] },
+  ],
+  'composer/draft-commit': [
+    { callback: 'handleDraftMessage', args: [VALID_WEBVIEW_MESSAGES['composer/draft-commit']] },
+  ],
   'files/remove': [{ callback: 'removeContextFile', args: ['/workspace/a.ts', undefined] }],
   'queued-messages/update': [
     {

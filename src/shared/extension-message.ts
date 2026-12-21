@@ -93,6 +93,10 @@ const KNOWN_TYPES = new Set<string>([
   'promptCache/learned',
 ]);
 
+function draftTag<T>(key: T) {
+  return isString(key) ? { draftKey: key } : {};
+}
+
 /**
  * Validate an incoming extension->webview message. Returns the message
  * typed if it matches a known shape, or null if it should be ignored.
@@ -324,18 +328,25 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
     }
 
     case 'terminal-selection/update': {
-      if (record.payload === null) return { type, payload: null };
+      const owner = draftTag(record.draftKey);
+      if (record.payload === null) return { type, payload: null, ...owner };
       const payload = asRecord(record.payload);
       if (!payload || !isString(payload.text) || !isString(payload.terminalName)) {
         return null;
       }
-      return { type, payload: { text: payload.text, terminalName: payload.terminalName } };
+      return {
+        type,
+        payload: { text: payload.text, terminalName: payload.terminalName },
+        ...owner,
+      };
     }
 
     case 'files/dropped': {
       if (!Array.isArray(record.payload)) return null;
       const payload = record.payload.filter(isDroppedFile);
-      return payload.length === record.payload.length ? { type, payload } : null;
+      return payload.length === record.payload.length
+        ? { type, payload, ...draftTag(record.draftKey) }
+        : null;
     }
 
     case 'pdfs/picked': {
@@ -343,19 +354,24 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
         return null;
       }
       const totalSize = record.payload.reduce((total, pdf) => total + pdf.size, 0);
-      return totalSize <= MAX_NATIVE_PDF_TOTAL_BYTES ? { type, payload: record.payload } : null;
+      return totalSize <= MAX_NATIVE_PDF_TOTAL_BYTES
+        ? {
+            type,
+            payload: record.payload,
+            ...draftTag(record.draftKey),
+          }
+        : null;
     }
 
-    case 'pdfs/stored': {
-      const payload = asRecord(record.payload);
-      if (!isString(payload?.id) || !isDroppedFile(payload.contextFile)) return null;
-      return { type, payload: { id: payload.id, contextFile: payload.contextFile } };
-    }
-
+    case 'pdfs/stored':
     case 'images/stored': {
       const payload = asRecord(record.payload);
       if (!isString(payload?.id) || !isDroppedFile(payload.contextFile)) return null;
-      return { type, payload: { id: payload.id, contextFile: payload.contextFile } };
+      return {
+        type,
+        payload: { id: payload.id, contextFile: payload.contextFile },
+        ...draftTag(record.draftKey),
+      };
     }
 
     case 'composer/images-sync': {
@@ -363,13 +379,21 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
       if (!payload || !Array.isArray(payload.images) || !payload.images.every(isClipboardImage)) {
         return null;
       }
-      return { type, payload: { images: payload.images } };
+      return {
+        type,
+        payload: { images: payload.images },
+        ...draftTag(record.draftKey),
+      };
     }
 
     case 'files/removed': {
       const payload = asRecord(record.payload);
       if (!payload || !isString(payload.path)) return null;
-      return { type, payload: { path: payload.path } };
+      return {
+        type,
+        payload: { path: payload.path },
+        ...draftTag(record.draftKey),
+      };
     }
 
     case 'files/search-results': {
@@ -438,6 +462,8 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
         config.showAutoApproveDots = payload.showAutoApproveDots;
       if (payload.busySendMode === 'queue' || payload.busySendMode === 'steer')
         config.busySendMode = payload.busySendMode;
+      if (payload.draftScope === 'shared' || payload.draftScope === 'perSession')
+        config.draftScope = payload.draftScope;
       if (
         payload.remoteImages === 'off' ||
         payload.remoteImages === 'ask' ||

@@ -801,6 +801,78 @@ describe('SessionSendOperations', () => {
     }
   });
 
+  it.each([true, false])(
+    'settles a per-session send on its original draft after navigation (accepted: %s)',
+    async (accepted) => {
+      appStore.setState((draft) => {
+        draft.draftScope = 'perSession';
+        draft.activeSessionId = 'original';
+      });
+      flushSolid();
+      const file = { path: '/repo/main.ts', relativePath: 'main.ts', type: 'file' as const };
+      composerStore.addContextFile(file);
+      composerStore.addClipboardImage({
+        id: 'first',
+        filename: 'img.png',
+        mime: 'image/png',
+        size: 1,
+        url: 'blob:first',
+      });
+      composerStore.setTerminalSelection({ text: 'first', terminalName: 'zsh' });
+      flushSolid();
+      const send = deferred<void>();
+      const sendAsync = vi.fn(() => send.promise);
+      const pending = createOperations(sendAsync).sendMessage('original');
+      if (!accepted) await waitFor(() => expect(sendAsync).toHaveBeenCalledOnce());
+      appStore.setState(storePath('activeSessionId', 'second'));
+      flushSolid();
+      composerStore.addContextFile(file);
+      composerStore.setTerminalSelection({ text: 'second', terminalName: 'zsh' });
+      flushSolid();
+      if (accepted) send.resolve();
+      else send.reject(new Error('rejected'));
+      expect(await pending).toBe(accepted);
+      flushSolid();
+      expect(appStore.state.droppedFiles).toHaveLength(1);
+      expect(appStore.state.clipboardImages).toEqual([]);
+      expect(appStore.state.terminalSelection?.text).toBe('second');
+      appStore.setState(storePath('activeSessionId', 'original'));
+      flushSolid();
+      expect(appStore.state.droppedFiles).toHaveLength(accepted ? 0 : 1);
+      expect(appStore.state.clipboardImages).toHaveLength(accepted ? 0 : 1);
+      expect(appStore.state.terminalSelection?.text).toBe(accepted ? undefined : 'first');
+    }
+  );
+
+  it('clears the New Chat attachments after the first send creates a session', async () => {
+    appStore.setState(storePath('draftScope', 'perSession'));
+    flushSolid();
+    const key = appStore.defaultAppState.currentDraftKey();
+    composerStore.addContextFile({ path: '/repo/new.ts', relativePath: 'new.ts', type: 'file' });
+    flushSolid();
+    const operations = createOperations(
+      vi.fn(async () => {}),
+      undefined,
+      {
+        createSession: async () => {
+          appStore.setState(storePath('activeSessionId', 'created'));
+          flushSolid();
+          return 'created';
+        },
+      }
+    );
+    expect(await operations.sendMessage('create')).toBe(true);
+    flushSolid();
+    expect(appStore.state.droppedFiles).toEqual([]);
+    expect(postMessage).toHaveBeenCalledWith({
+      type: 'composer/draft-commit',
+      payload: { key, sessionId: 'created', paths: ['/repo/new.ts'], terminal: false },
+    });
+    appStore.setState(storePath('activeSessionId', null));
+    flushSolid();
+    expect(appStore.state.droppedFiles).toEqual([]);
+  });
+
   it('clears sent composer attachments while the network send is pending', async () => {
     appStore.setState(storePath('activeSessionId', 'session-1'));
     flushSolid();

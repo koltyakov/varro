@@ -4463,6 +4463,38 @@ describe('SidebarProvider editor panels', () => {
     await provider.dispose();
   });
 
+  it('replays only the images belonging to the selected editor draft', async () => {
+    const { provider } = await createSidebarProviderInstance();
+    const editor = createPanel();
+    await provider.deserializeWebviewPanel(editor.panel as never, {
+      'varro.editorViewId': 'draft-editor',
+    });
+    const key = 'varro.inputDraft:["draft-editor","/repo","first"]:session';
+    const image = {
+      id: 'img',
+      url: 'data:image/png;base64,AA==',
+      mime: 'image/png',
+      filename: 'one.png',
+      size: 1,
+    };
+    editor.receive({ type: 'composer/draft-select', payload: { key, restore: true } });
+    editor.receive({ type: 'composer/images-update', payload: { images: [image], key } });
+    editor.receive({ type: 'composer/draft-select', payload: { key: null, restore: true } });
+    expect(editor.panel.webview.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'composer/images-sync' })
+    );
+    editor.receive({ type: 'composer/draft-select', payload: { key, restore: true } });
+    await waitFor(() =>
+      expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({
+        type: 'composer/images-sync',
+        draftKey: key,
+        payload: { images: [expect.objectContaining(image)] },
+      })
+    );
+    editor.panel.dispose();
+    await provider.dispose();
+  });
+
   it('releases decoded editor draft image files when the panel closes', async () => {
     const { provider } = await createSidebarProviderInstance();
     const editor = createPanel();

@@ -58,6 +58,8 @@ export const WEBVIEW_MESSAGE_TYPES = {
   'permission-mode/update': true,
   'permission-modes/migrate': true,
   'composer/images-update': true,
+  'composer/draft-select': true,
+  'composer/draft-commit': true,
   'files/pick': true,
   'files/search': true,
   'database/attach': true,

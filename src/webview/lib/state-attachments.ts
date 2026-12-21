@@ -7,7 +7,14 @@ import {
   type DroppedFile,
 } from '../../shared/protocol';
 import { mergeContextFile } from '../../shared/context-files';
-import { setInputText, setNextPastedImageIndex, setState, state } from './app-state';
+import {
+  currentDraftKey,
+  setInputText,
+  setNextPastedImageIndex,
+  setState,
+  state,
+} from './app-state';
+import { attachmentDraftKey, draftFilesKey } from './input-draft-persistence';
 import {
   clearClipboardImageAttachmentSequences,
   clearContextFileAttachmentSequences,
@@ -238,7 +245,7 @@ function persistContextFiles() {
       ...file,
       lineRanges: file.lineRanges?.map((range) => ({ ...range })),
     }));
-    writeStored(STORAGE_KEYS.inputDraftFiles, files.length > 0 ? files : null);
+    writeStored(draftFilesKey(currentDraftKey()), files.length > 0 ? files : null);
   });
 }
 
@@ -375,9 +382,13 @@ export function clearClipboardImages() {
 
 function persistClipboardImages() {
   setState((draft) => {
+    const key = attachmentDraftKey(currentDraftKey());
     postMessage({
       type: 'composer/images-update',
-      payload: { images: draft.clipboardImages.map((image) => ({ ...image })) },
+      payload: {
+        images: draft.clipboardImages.map((image) => ({ ...image })),
+        ...(key && { key }),
+      },
     });
   });
 }

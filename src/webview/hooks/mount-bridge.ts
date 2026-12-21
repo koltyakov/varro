@@ -9,6 +9,9 @@ import type {
   WorkspaceFolderContext,
 } from '../../shared/protocol';
 import { isSameWorkspacePath, normalizeWorkspaceIdentity } from '../../shared/workspace-path';
+import { mergeContextFile } from '../../shared/context-files';
+import { attachmentDraftKey, draftFilesKey } from '../lib/input-draft-persistence';
+import { readWebviewInstanceContext } from '../lib/state-stored-values';
 import { appStore } from '../lib/stores/app-store';
 import { composerStore } from '../lib/stores/composer-store';
 import { permissionsStore } from '../lib/stores/permissions-store';
@@ -37,6 +40,45 @@ import {
 } from '../lib/state-queued-messages';
 import { normalizeProjectPath } from './session/session-lifecycle';
 import { reconcileStoreField } from '../lib/store-reconcile';
+
+// A host reply can arrive after another selection, especially when restoring
+// pasted images. Keep it with the draft that requested it.
+function applyInactiveDraftUpdate(msg: ExtensionMessage) {
+  if (
+    msg.type !== 'composer/images-sync' &&
+    msg.type !== 'terminal-selection/update' &&
+    msg.type !== 'files/dropped' &&
+    msg.type !== 'files/removed'
+  )
+    return false;
+  if (!msg.draftKey && !readWebviewInstanceContext()) return false;
+  const app = appStore.defaultAppState;
+  if ((msg.draftKey ?? null) === attachmentDraftKey(app.currentDraftKey())) return false;
+  const key = msg.draftKey ?? null;
+  const tray = app.parkedDraft(key);
+  if (!tray) return true;
+  if (msg.type === 'composer/images-sync') {
+    tray.clipboardImages = msg.payload.images;
+  } else if (msg.type === 'terminal-selection/update') {
+    tray.terminalSelection = msg.payload;
+  } else {
+    if (msg.type === 'files/dropped') {
+      for (const file of msg.payload) {
+        const index = tray.droppedFiles.findIndex((current) =>
+          isSameWorkspacePath(current.path, file.path)
+        );
+        if (index === -1) tray.droppedFiles.push(file);
+        else tray.droppedFiles[index] = mergeContextFile(tray.droppedFiles[index], file);
+      }
+    } else {
+      tray.droppedFiles = tray.droppedFiles.filter(
+        (file) => !isSameWorkspacePath(file.path, msg.payload.path)
+      );
+    }
+    writeStored(draftFilesKey(key), tray.droppedFiles.length ? tray.droppedFiles : null);
+  }
+  return true;
+}
 
 export function createMountBridgeOperations(deps: {
   ensureConnectionInitialized(): void;
@@ -67,6 +109,7 @@ export function createMountBridgeOperations(deps: {
 }) {
   let visibleEditorSessionIds = appStore.state.editorSessionIds;
   const handleExtensionMessage = (msg: ExtensionMessage) => {
+    if (applyInactiveDraftUpdate(msg)) return;
     handleExtensionMessageWithDependencies(
       {
         ...deps,
@@ -142,6 +185,9 @@ export function createMountBridgeOperations(deps: {
           }
           if (payload.busySendMode !== undefined) {
             appStore.setState(storePath('busySendMode', payload.busySendMode));
+          }
+          if (payload.draftScope !== undefined) {
+            appStore.setState(storePath('draftScope', payload.draftScope));
           }
           if (payload.remoteImages !== undefined) {
             if (payload.remoteImages === 'off') clearRemoteImagePreviews();

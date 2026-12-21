@@ -5,7 +5,7 @@ import {
   state,
   inputText,
   currentDraftKey,
-  inputTextMutationVersion,
+  clearDraftForSend,
   setState,
   setInputText,
   resetPastedImageIndex,
@@ -283,11 +283,11 @@ export function createComposerCommands(deps: CommandsOptions) {
     setHistoryIndex(null);
     setHistoryDraft('');
     invalidatePendingPdfAttachments();
-    setInputText('');
-    const clearedInputVersion = inputTextMutationVersion();
+    const finishDraft = clearDraftForSend(commandDraftKey);
     resetPastedImageIndex();
     setCompletionIndex(0);
     if (builtInCommand) {
+      finishDraft();
       await builtInCommand;
       return true;
     }
@@ -301,20 +301,14 @@ export function createComposerCommands(deps: CommandsOptions) {
       } catch (error) {
         setError(error instanceof Error ? error.message : String(error));
       } finally {
-        if (
-          !sent &&
-          currentDraftKey() === commandDraftKey &&
-          inputTextMutationVersion() === clearedInputVersion &&
-          inputText() === ''
-        ) {
-          setInputText(raw);
-        }
+        finishDraft(sent ? undefined : raw);
         finishFirstSend?.();
         setWorkspaceSendPending(false);
       }
       // A failed recognized command must not fall through to a normal prompt send.
       return true;
     }
+    finishDraft();
     if (!fallbackCommand) return false;
     await fallbackCommand.action(args);
     return true;

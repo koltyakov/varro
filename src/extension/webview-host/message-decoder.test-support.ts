@@ -158,6 +158,11 @@ export const VALID_WEBVIEW_MESSAGES = {
     payload: { paths: ['/tmp/a.png'], deferred: false, sessionId: 'session-1' },
   },
   'composer/images-update': { type: 'composer/images-update', payload: { images: [] } },
+  'composer/draft-select': { type: 'composer/draft-select', payload: { key: null, restore: true } },
+  'composer/draft-commit': {
+    type: 'composer/draft-commit',
+    payload: { key: null, sessionId: 'session-1', paths: [], terminal: true },
+  },
   'files/remove': { type: 'files/remove', payload: { path: '/workspace/a.ts' } },
   'queued-messages/update': {
     type: 'queued-messages/update',

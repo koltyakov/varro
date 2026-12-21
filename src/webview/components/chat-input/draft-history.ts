@@ -8,11 +8,13 @@ import {
   MAX_PASTED_TEXT_BYTES,
   MAX_PASTED_TEXT_TOTAL_BYTES,
 } from '../../../shared/pasted-text';
-import { STORAGE_KEYS, writeStored } from '../../lib/state-storage';
+import { writeStored } from '../../lib/state-storage';
+import { draftProblemsKey } from '../../lib/input-draft-persistence';
 import type { DroppedFile } from '../../../shared/protocol';
 import { cloneInlineProblems } from '../../lib/editor-problems';
 import {
   state,
+  currentDraftKey,
   inputText,
   inputTextMutationVersion,
   setState,
@@ -188,7 +190,7 @@ export function createDraftHistory(options: HistoryOptions) {
   createEffect(
     () => (state.inlineProblems.length ? cloneInlineProblems(state.inlineProblems) : null),
     (problems) => {
-      writeStored(STORAGE_KEYS.inputDraftProblems, problems);
+      writeStored(draftProblemsKey(currentDraftKey()), problems);
     }
   );
   let applyingComposerHistory = false;

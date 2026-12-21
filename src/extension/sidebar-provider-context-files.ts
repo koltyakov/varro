@@ -2,7 +2,12 @@
 import * as vscode from 'vscode';
 import { Buffer } from 'buffer';
 import { randomUUID } from 'crypto';
-import type { DroppedFile, ExtensionMessage, TerminalSelection } from '../shared/protocol';
+import type {
+  DroppedFile,
+  ExtensionMessage,
+  TerminalSelection,
+  WebviewMessage,
+} from '../shared/protocol';
 import { areContextFilesEqual, mergeContextFile } from '../shared/context-files';
 import { isSameWorkspacePath, normalizeWorkspaceIdentity } from '../shared/workspace-path';
 import {
@@ -16,15 +21,65 @@ import type { DroppedFilesService } from './dropped-files-service';
 import type { DroppedContentDirectory } from '../shared/dropped-content-policy';
 import { getRelativePath } from './util/path';
 
+type DraftContext = { files: DroppedFile[]; terminal: TerminalSelection | null };
+
 export class SidebarProviderContextFiles {
-  private contextFiles: DroppedFile[] = [];
-  private terminalSelection: TerminalSelection | null = null;
+  private readonly parked = new Map<string | null, DraftContext>();
+  private active: DraftContext = { files: [], terminal: null };
+  private owner: string | null = null;
   private onContextFilesChanged?: () => void;
   private clearGeneration = 0;
   private mutationSequence = 0;
   private readonly removedPaths = new Map<string, number>();
 
   constructor(private readonly droppedFilesService: DroppedFilesService) {}
+
+  get draftKey() {
+    return this.owner;
+  }
+
+  get draftTag() {
+    return this.owner ? { draftKey: this.owner } : {};
+  }
+
+  selectDraft(key: string | null) {
+    if (key === this.owner) return;
+    // Pending file reads and picker results must not attach to the destination.
+    this.clearGeneration++;
+    this.removedPaths.clear();
+    if (this.active.files.length || this.active.terminal) this.parked.set(this.owner, this.active);
+    this.owner = key;
+    this.active = this.parked.get(key) ?? { files: [], terminal: null };
+    this.parked.delete(key);
+    this.notifyContextFilesChanged();
+  }
+
+  commitDraft({
+    key,
+    sessionId,
+    paths,
+    terminal,
+  }: Extract<WebviewMessage, { type: 'composer/draft-commit' }>['payload']) {
+    const draft = key === this.owner ? this.active : this.parked.get(key);
+    if (!draft) return;
+    if (terminal) draft.terminal = null;
+    const sent = new Set(paths.map(contextPathKey));
+    const removed = draft.files.filter((file) => sent.has(contextPathKey(file.path)));
+    draft.files = draft.files.filter((file) => !sent.has(contextPathKey(file.path)));
+    for (const file of removed) this.droppedFilesService.retainOwnedFile(file.path, sessionId);
+    void this.droppedFilesService.removeOwnedFiles(removed.map((file) => file.path));
+    if (draft === this.active) this.notifyContextFilesChanged();
+    else if (!draft.files.length && !draft.terminal) this.parked.delete(key);
+  }
+
+  clearAllDrafts() {
+    this.clearContextFiles();
+    const paths = [...this.parked.values()].flatMap((draft) =>
+      draft.files.map((file) => file.path)
+    );
+    this.parked.clear();
+    if (paths.length) void this.droppedFilesService.removeOwnedFiles(paths);
+  }
 
   setOnContextFilesChanged(fn: () => void) {
     this.onContextFilesChanged = fn;
@@ -35,22 +90,22 @@ export class SidebarProviderContextFiles {
   }
 
   getContextFiles() {
-    return this.contextFiles;
+    return this.active.files;
   }
 
   getTerminalSelection() {
-    return this.terminalSelection;
+    return this.active.terminal;
   }
 
   setTerminalSelection(selection: TerminalSelection | null) {
-    this.terminalSelection = selection;
+    this.active.terminal = selection;
   }
 
   clearContextFiles(sentSessionId?: string) {
     this.clearGeneration += 1;
     this.removedPaths.clear();
-    const paths = this.contextFiles.map((file) => file.path);
-    this.contextFiles = [];
+    const paths = this.active.files.map((file) => file.path);
+    this.active.files = [];
     if (sentSessionId) {
       for (const path of paths) this.droppedFilesService.retainOwnedFile(path, sentSessionId);
     }
@@ -82,15 +137,15 @@ export class SidebarProviderContextFiles {
     post: (message: ExtensionMessage) => void,
     sentSessionId?: string
   ) {
-    const nextFiles = this.contextFiles.filter(
+    const nextFiles = this.active.files.filter(
       (file) => file.path !== path && !isSameWorkspacePath(file.path, path)
     );
-    if (nextFiles.length === this.contextFiles.length) return;
+    if (nextFiles.length === this.active.files.length) return;
     this.removedPaths.set(contextPathKey(path), ++this.mutationSequence);
-    this.contextFiles = nextFiles;
+    this.active.files = nextFiles;
     if (sentSessionId) this.droppedFilesService.retainOwnedFile(path, sentSessionId);
     void this.droppedFilesService.removeOwnedFile(path);
-    post({ type: 'files/removed', payload: { path } });
+    post({ type: 'files/removed', payload: { path }, ...this.draftTag });
     this.onContextFilesChanged?.();
   }
 
@@ -175,6 +230,7 @@ export class SidebarProviderContextFiles {
         if (clearGeneration === this.clearGeneration)
           post({
             type: 'pdfs/picked',
+            ...this.draftTag,
             payload: group.flatMap((file) => (file.type === 'pdf' ? [file.value] : [])),
           });
       } else {
@@ -194,8 +250,8 @@ export class SidebarProviderContextFiles {
   }
 
   postContextFiles(post: (message: ExtensionMessage) => void) {
-    if (this.contextFiles.length === 0) return;
-    post({ type: 'files/dropped', payload: this.contextFiles });
+    if (this.active.files.length === 0) return;
+    post({ type: 'files/dropped', payload: this.active.files, ...this.draftTag });
   }
 
   postDroppedFiles(
@@ -205,25 +261,25 @@ export class SidebarProviderContextFiles {
     const updates: DroppedFile[] = [];
     for (const file of files) {
       const incoming = file as DroppedFile;
-      const index = this.contextFiles.findIndex(
+      const index = this.active.files.findIndex(
         (item) => item.path === incoming.path || isSameWorkspacePath(item.path, incoming.path)
       );
       if (index === -1) {
-        this.contextFiles.push(incoming);
+        this.active.files.push(incoming);
         updates.push(incoming);
         continue;
       }
 
-      const merged = mergeContextFile(this.contextFiles[index], incoming);
-      if (areContextFilesEqual(this.contextFiles[index]!, merged)) {
+      const merged = mergeContextFile(this.active.files[index], incoming);
+      if (areContextFilesEqual(this.active.files[index]!, merged)) {
         continue;
       }
-      this.contextFiles[index] = merged;
+      this.active.files[index] = merged;
       updates.push(merged);
     }
     if (updates.length === 0) return;
 
-    post({ type: 'files/dropped', payload: updates });
+    post({ type: 'files/dropped', payload: updates, ...this.draftTag });
     this.onContextFilesChanged?.();
   }
 

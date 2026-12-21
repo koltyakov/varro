@@ -29,6 +29,7 @@ type DroppedFilesServiceLike = {
   fromPaths: ReturnType<typeof vi.fn>;
   removeOwnedFile: ReturnType<typeof vi.fn>;
   removeOwnedFiles: ReturnType<typeof vi.fn>;
+  retainOwnedFile: ReturnType<typeof vi.fn>;
 };
 
 type PostDroppedFileInput = Parameters<SidebarProviderContextFiles['postDroppedFiles']>[0][number];
@@ -39,6 +40,7 @@ function createService() {
     fromPaths: vi.fn(),
     removeOwnedFile: vi.fn(),
     removeOwnedFiles: vi.fn(),
+    retainOwnedFile: vi.fn(),
   };
   const service = new SidebarProviderContextFiles(droppedFilesService as never);
   const onContextFilesChanged = vi.fn();
@@ -69,6 +71,47 @@ function deferred<T>() {
 describe('SidebarProviderContextFiles', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('isolates terminal and file context and invalidates drops on draft switches', async () => {
+    const { service, droppedFilesService, post } = createService();
+    service.selectDraft('first');
+    const file = { path: '/repo/a', relativePath: 'a', type: 'file' as const };
+    service.postDroppedFiles([file], post);
+    service.setTerminalSelection({ text: 'npm test', terminalName: 'zsh' });
+    const pending = deferred<DroppedFile[]>();
+    droppedFilesService.fromPaths.mockReturnValue(pending.promise);
+    const drop = service.handleDroppedPaths(['/repo/b'], post);
+    service.selectDraft('second');
+    pending.resolve([{ ...file, path: '/repo/b' }]);
+    await drop;
+    expect(post).toHaveBeenCalledExactlyOnceWith({
+      type: 'files/dropped',
+      payload: [file],
+      draftKey: 'first',
+    });
+    expect(service.getContextFiles()).toEqual([]);
+    expect(service.getTerminalSelection()).toBeNull();
+    service.selectDraft('first');
+    expect(service.getContextFiles()).toEqual([file]);
+    expect(service.getTerminalSelection()?.text).toBe('npm test');
+  });
+
+  it('commits files and terminal context only for the submitted draft', () => {
+    const { service, droppedFilesService, post } = createService();
+    const file = { path: '/repo/main.ts', relativePath: 'main.ts', type: 'file' as const };
+    for (const key of ['original', 'other']) {
+      service.selectDraft(key);
+      service.postDroppedFiles([file], post);
+      service.setTerminalSelection({ text: key, terminalName: 'zsh' });
+    }
+    service.commitDraft({ key: 'original', sessionId: 'sent', paths: [file.path], terminal: true });
+    expect(droppedFilesService.retainOwnedFile).toHaveBeenCalledWith(file.path, 'sent');
+    expect(service.getContextFiles()).toEqual([file]);
+    expect(service.getTerminalSelection()?.text).toBe('other');
+    service.selectDraft('original');
+    expect(service.getContextFiles()).toEqual([]);
+    expect(service.getTerminalSelection()).toBeNull();
   });
 
   it('owns terminal selection independently from file context', () => {

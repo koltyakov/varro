@@ -5,7 +5,7 @@ import type {
   WebviewMessage,
   WorkspaceStatusEventSummary,
 } from '../../shared/protocol';
-import { setState, state } from '../lib/state';
+import { currentDraftKey, setState, state } from '../lib/state';
 import { sessionStore } from '../lib/stores/session-store';
 
 const {
@@ -171,6 +171,62 @@ describe('mount bridge helpers', () => {
     });
 
     expect(syncClipboardImages).toHaveBeenCalledWith(images);
+  });
+
+  it('applies late attachment replies to the draft that requested them', () => {
+    const operations = createMountBridgeOperations({
+      ...createMessageDependencies(),
+      applyTheme: vi.fn(),
+    });
+    const original = state.activeSessionId;
+    try {
+      setState((draft) => {
+        draft.draftScope = 'perSession';
+        draft.activeSessionId = 'first';
+      });
+      flushSolid();
+      const draftKey = currentDraftKey();
+      setState((draft) => {
+        draft.activeSessionId = 'second';
+      });
+      flushSolid();
+      const image = {
+        id: 'image',
+        filename: 'image.png',
+        url: 'data:image/png;base64,AA==',
+        size: 1,
+        mime: 'image/png',
+      };
+      const file = { path: '/repo/main.ts', relativePath: 'main.ts', type: 'file' as const };
+      operations.handleExtensionMessage({
+        type: 'composer/images-sync',
+        draftKey,
+        payload: { images: [image] },
+      });
+      operations.handleExtensionMessage({ type: 'files/dropped', draftKey, payload: [file] });
+      operations.handleExtensionMessage({
+        type: 'terminal-selection/update',
+        draftKey,
+        payload: { text: 'npm test', terminalName: 'zsh' },
+      });
+      flushSolid();
+      expect(state.clipboardImages).toEqual([]);
+      expect(state.droppedFiles).toEqual([]);
+      expect(state.terminalSelection).toBeNull();
+      setState((draft) => {
+        draft.activeSessionId = 'first';
+      });
+      flushSolid();
+      expect(state.clipboardImages).toEqual([image]);
+      expect(state.droppedFiles).toEqual([file]);
+      expect(state.terminalSelection?.text).toBe('npm test');
+    } finally {
+      setState((draft) => {
+        draft.draftScope = 'shared';
+        draft.activeSessionId = original;
+      });
+      flushSolid();
+    }
   });
 
   it('applies sibling workspace alert snapshots', () => {

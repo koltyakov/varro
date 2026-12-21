@@ -228,6 +228,7 @@ function createActionFixture() {
     updateDraftImages: vi.fn<SidebarProviderActionDeps['updateDraftImages']>(() =>
       Promise.resolve()
     ),
+    handleDraftMessage: vi.fn<SidebarProviderActionDeps['handleDraftMessage']>(),
   } satisfies SidebarProviderActionFixtureDeps;
 
   return {

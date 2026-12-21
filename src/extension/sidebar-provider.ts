@@ -860,6 +860,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         event.affectsConfiguration('varro.chat.fontSize') ||
         event.affectsConfiguration('varro.chat.showChangedFiles') ||
         event.affectsConfiguration('varro.chat.busySendMode') ||
+        event.affectsConfiguration('varro.chat.draftScope') ||
         event.affectsConfiguration('varro.chat.cacheWarningTokens') ||
         event.affectsConfiguration('varro.chat.remoteImages') ||
         event.affectsConfiguration('varro.permissions.showAutoApproveDots') ||
@@ -946,6 +947,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         endpointRef.endpoint ? endpointRef.endpoint.workspacePath : initialWorkspacePath
       );
     const post = (message: ExtensionMessage) => bridge.post(message);
+    const imageOwner = () =>
+      this.draftImages.owner(webviewContext.viewId, contextFilesState.draftKey);
     const fileSearch =
       webviewContext.surface === 'sidebar' ? this.fileSearch : new FileSearchService();
     const markEndpointNotReady = () => {
@@ -1402,7 +1405,11 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           this.postSiblingWorkspaceAlerts();
         },
         postTerminalSelection: (selection) =>
-          post({ type: 'terminal-selection/update', payload: selection }),
+          post({
+            type: 'terminal-selection/update',
+            payload: selection,
+            ...contextFilesState.draftTag,
+          }),
         postConfigState: () => this.postConfigState(),
         handleReadyMessage: async (documentId) => {
           try {
@@ -1433,18 +1440,22 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           contextFilesState.handleDroppedContent(files, (message) => post(message), directory),
         storePdf: (payload) => {
           const generation = webviewSession.getRequestGeneration();
-          return this.storePdf(payload, post, () =>
-            this.isEndpointGenerationAvailable(endpointRef.endpoint, generation)
+          const tag = contextFilesState.draftTag;
+          return this.storePdf(
+            payload,
+            (message) => post({ ...message, ...tag }),
+            () => this.isEndpointGenerationAvailable(endpointRef.endpoint, generation)
           );
         },
         storeImage: (payload) => {
           const generation = webviewSession.getRequestGeneration();
+          const owner = imageOwner();
+          const tag = contextFilesState.draftTag;
           return this.storeImage(
             payload,
-            post,
+            (message) => post({ ...message, ...tag }),
             () => this.isEndpointGenerationAvailable(endpointRef.endpoint, generation),
-            (contextFile) =>
-              this.draftImages.setContextFile(payload.id, contextFile, webviewContext.viewId)
+            (contextFile) => this.draftImages.setContextFile(payload.id, contextFile, owner)
           );
         },
         releaseImages: (payload) => this.releaseImages(payload),
@@ -1656,7 +1667,34 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           this.providerLimitStatusBar.preferencesChanged();
           this.post({ type: 'model-preferences/sync', payload: migrated });
         },
-        updateDraftImages: ({ images }) => this.draftImages.update(images, webviewContext.viewId),
+        updateDraftImages: ({ images, key }) =>
+          this.draftImages.update(
+            images,
+            key === undefined ? imageOwner() : this.draftImages.owner(webviewContext.viewId, key)
+          ),
+        handleDraftMessage: (message) => {
+          if (message.type === 'composer/draft-commit') {
+            contextFilesState.commitDraft(message.payload);
+            return;
+          }
+          contextFilesState.selectDraft(message.payload.key);
+          if (!message.payload.restore) return;
+          const images = this.draftImages.list(imageOwner());
+          if (images.length)
+            post({
+              type: 'composer/images-sync',
+              payload: { images },
+              ...contextFilesState.draftTag,
+            });
+          const terminal = contextFilesState.getTerminalSelection();
+          if (terminal)
+            post({
+              type: 'terminal-selection/update',
+              payload: terminal,
+              ...contextFilesState.draftTag,
+            });
+          contextFilesState.postContextFiles(post);
+        },
         setMermaidPreviewOpen: (open) => this.setMermaidPreviewOpen(open),
         setActiveRoute: (sessionId) => {
           this.macOSTray?.update();
@@ -2176,7 +2214,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       this.syncChatFocusContext();
       this.updateProviderLimitExclusions();
       this.setEndpointReady(endpoint, false);
-      endpoint.contextFilesState.clearContextFiles();
+      endpoint.contextFilesState.clearAllDrafts();
       endpoint.fileSearch.dispose();
       endpoint.restProxy.dispose();
       void endpoint.webviewSession.dispose();
@@ -3926,7 +3964,11 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   postTerminalSelection(selection: TerminalSelection | null, targetViewId?: string) {
     const endpoint = this.resolveContextEndpoint(targetViewId);
     endpoint.contextFilesState.setTerminalSelection(selection);
-    endpoint.bridge.post({ type: 'terminal-selection/update', payload: selection });
+    endpoint.bridge.post({
+      type: 'terminal-selection/update',
+      payload: selection,
+      ...endpoint.contextFilesState.draftTag,
+    });
   }
 
   postProblems(diagnostics: EditorDiagnostic[], targetViewId?: string) {
@@ -4231,14 +4273,11 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         )
       )
     );
-    const imagePaths = this.draftImages
-      .list(viewId)
-      .flatMap((image) =>
-        image.contextFile && !queuedImagePaths.has(image.contextFile.path)
-          ? [image.contextFile.path]
-          : []
-      );
-    await this.draftImages.update([], viewId);
+    const imagePaths = (await this.draftImages.removeView(viewId)).flatMap((image) =>
+      image.contextFile && !queuedImagePaths.has(image.contextFile.path)
+        ? [image.contextFile.path]
+        : []
+    );
     await this.draftImages.dispose();
     await this.droppedFilesService.removeOwnedFiles(imagePaths);
   }
@@ -4359,8 +4398,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 
   private setEndpointWorkspace(endpoint: WebviewEndpoint, workspacePath: string) {
     if (isSameWorkspacePath(endpoint.workspacePath, workspacePath)) return;
-    endpoint.contextFilesState.clearContextFiles();
-    endpoint.contextFilesState.setTerminalSelection(null);
+    if (!endpoint.contextFilesState.draftKey) {
+      endpoint.contextFilesState.clearContextFiles();
+      endpoint.contextFilesState.setTerminalSelection(null);
+    }
     endpoint.workspacePath = workspacePath;
     this.postScheduleSummaries();
   }

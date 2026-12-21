@@ -1,3 +1,4 @@
+import type { DraftScope } from '../../shared/protocol';
 import { normalizeWorkspaceIdentity } from '../../shared/workspace-path';
 import type { AppState } from './app-state';
 import { asRecord, isString } from './runtime-values';
@@ -14,6 +15,30 @@ let lifecycleListenersInstalled = false;
 
 export function inputDraftKey(workspace: string | null | undefined, sessionId: string | null) {
   return `${STORAGE_KEYS.inputDraft}:${JSON.stringify([readWebviewInstanceContext()?.viewId ?? null, normalizeWorkspaceIdentity(workspace), sessionId])}`;
+}
+
+// The unsuffixed session keys belong to the old shared-draft migration below.
+// Keep both modes independent, including the null session used by New Chat.
+export function composerDraftKey(
+  scope: DraftScope,
+  workspace: string | null,
+  sessionId: string | null
+) {
+  return scope === 'perSession'
+    ? `${inputDraftKey(workspace, sessionId)}:session`
+    : inputDraftKey(workspace, null);
+}
+
+export function attachmentDraftKey(key: string | null) {
+  return key?.endsWith(':session') ? key : null;
+}
+
+export function draftFilesKey(key: string | null) {
+  return attachmentDraftKey(key) ? `${key}:files` : STORAGE_KEYS.inputDraftFiles;
+}
+
+export function draftProblemsKey(key: string | null) {
+  return attachmentDraftKey(key) ? `${key}:problems` : STORAGE_KEYS.inputDraftProblems;
 }
 
 type DraftTray = Pick<AppState, 'droppedFiles' | 'clipboardImages'>;

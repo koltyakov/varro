@@ -1023,6 +1023,7 @@ describe('SidebarProvider local config routing', () => {
     ['chat.cacheWarningTokens', 1234, { promptCacheWarningTokens: 1234 }],
     ['permissions.showAutoApproveDots', true, { showAutoApproveDots: true }],
     ['chat.busySendMode', 'steer', { busySendMode: 'steer' }],
+    ['chat.draftScope', 'perSession', { draftScope: 'perSession' }],
     ['permissions.defaultMode', 'full', { defaultPermissionMode: 'full' }],
     ['followups.enabled', false, { followupsEnabled: false }],
     ['followups.model', 'openai/fast', { followupModel: 'openai/fast' }],

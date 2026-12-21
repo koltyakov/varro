@@ -8,6 +8,7 @@ import type {
 } from './app-state-types';
 import type {
   DesktopSessionPaneSide,
+  DraftScope,
   DroppedFile,
   InitialWebviewState,
   PermissionMode,
@@ -145,8 +146,16 @@ function normalizeStoredPermissionMode<T>(value: T): PermissionMode | null {
   return isPermissionMode(value) ? value : null;
 }
 
-export function readStoredQueuedMessageEdit(): { id: string; sessionId: string } | null {
-  const record = asStoredRecord(readStored<unknown>(STORAGE_KEYS.queuedMessageEdit));
+export function queuedEditKey(scope: DraftScope) {
+  return scope === 'perSession'
+    ? `${STORAGE_KEYS.inputDraft}:queuedEdit`
+    : STORAGE_KEYS.queuedMessageEdit;
+}
+
+export function readStoredQueuedMessageEdit(
+  scope: DraftScope = 'shared'
+): { id: string; sessionId: string } | null {
+  const record = asStoredRecord(readStored<unknown>(queuedEditKey(scope)));
   const id = normalizeStoredString(record?.id);
   const sessionId = normalizeStoredString(record?.sessionId);
   return id && sessionId ? { id, sessionId } : null;

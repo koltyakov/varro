@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flush } from 'solid-js';
+import { nativePdfFixture } from '../../shared/native-pdf.test-support';
 import { createAppState } from './app-state';
 import { flushInputDraft, inputDraftKey, readInputDraft } from './input-draft-persistence';
 import { STORAGE_KEYS } from './state-storage';
@@ -19,6 +21,158 @@ afterEach(() => {
 });
 
 describe('composer draft persistence', () => {
+  it('switches the entire draft with the visible composer, including New Chat and covered lists', () => {
+    Object.assign(window, { __initialWebviewState: { draftScope: 'perSession' } });
+    const app = createAppState();
+    const select = (id: string | null) => {
+      app.setState((draft) => {
+        draft.activeSessionId = id;
+      });
+      flush();
+    };
+    app.setInputText('New Chat');
+    select('root');
+    expect(app.inputText()).toBe('');
+    app.setInputText('See @main.ts [Image 1]');
+    app.setState((draft) => {
+      draft.droppedFiles = [
+        { path: '/a/main.ts', relativePath: 'main.ts', type: 'file', attachmentSequence: 2 },
+      ];
+      draft.clipboardImages = [
+        {
+          id: 'root',
+          url: 'blob:first',
+          filename: 'Image 1',
+          size: 1,
+          mime: 'image/png',
+          attachmentSequence: 1,
+        },
+      ];
+      draft.nativePdfs = [nativePdfFixture()];
+      draft.terminalSelection = { terminalName: 'zsh', text: 'first' };
+      draft.attachedDiagnostics = { diagnostics: [], total: 0, inline: true };
+    });
+    app.setNextPastedImageIndex(2);
+    flush();
+    select('child');
+    expect(app.readLatestDraftText()).toBe('');
+    expect(app.state).toMatchObject({
+      droppedFiles: [],
+      clipboardImages: [],
+      nativePdfs: [],
+      terminalSelection: null,
+      attachedDiagnostics: null,
+    });
+    app.setInputText('another @main.ts');
+    app.setState((draft) => {
+      draft.droppedFiles = [{ path: '/b/main.ts', relativePath: 'main.ts', type: 'file' }];
+    });
+    select('root');
+    expect(app.inputText()).toBe('See @main.ts [Image 1]');
+    expect(app.state.droppedFiles[0]?.path).toBe('/a/main.ts');
+    expect(app.state.clipboardImages[0]?.id).toBe('root');
+    expect(app.state.nativePdfs).toHaveLength(1);
+    expect(app.state.terminalSelection?.text).toBe('first');
+    expect(app.state.attachedDiagnostics?.inline).toBe(true);
+    expect(app.nextPastedImageIndex()).toBe(2);
+    app.setSessionListCovered(true);
+    app.setShowSessionPicker(true);
+    expect(app.inputText()).toBe('See @main.ts [Image 1]');
+    app.setSessionListCovered(false);
+    flush();
+    expect(app.inputText()).toBe('New Chat');
+    expect(app.state.droppedFiles).toEqual([]);
+    app.setSessionListCovered(true);
+    flush();
+    expect(app.state.droppedFiles[0]?.path).toBe('/a/main.ts');
+    select('child');
+    expect(app.inputText()).toBe('another @main.ts');
+    expect(app.state.droppedFiles[0]?.path).toBe('/b/main.ts');
+  });
+
+  it.each(['shared', 'perSession'] as const)(
+    'restores a failed %s send after switching modes unless the sender edited again',
+    (scope) => {
+      const app = createAppState();
+      const toggle = () =>
+        app.setState((draft) => {
+          draft.draftScope = draft.draftScope === 'shared' ? 'perSession' : 'shared';
+        });
+      app.setState((draft) => {
+        draft.activeSessionId = 'root';
+        draft.draftScope = scope;
+      });
+      app.setInputText('original');
+      const finish = app.clearDraftForSend(app.currentDraftKey());
+      toggle();
+      app.setInputText('other mode');
+      finish('original');
+      expect(app.readLatestDraftText()).toBe('other mode');
+      toggle();
+      expect(app.readLatestDraftText()).toBe('original');
+      const retry = app.clearDraftForSend(app.currentDraftKey());
+      app.setInputText('changed');
+      app.setInputText('');
+      toggle();
+      retry('original');
+      toggle();
+      expect(app.readLatestDraftText()).toBe('');
+    }
+  );
+
+  it('keeps shared image markers intact before the host restores images on reload', () => {
+    const app = createAppState();
+    app.setInputText('Look at [Image 1]');
+    app.setState((draft) => {
+      draft.clipboardImages = [
+        { id: 'first', filename: 'Image 1', url: 'blob:first', size: 1, mime: 'image/png' },
+      ];
+    });
+    app.setState((draft) => {
+      draft.draftScope = 'perSession';
+    });
+    expect(createAppState().inputText()).toBe('Look at [Image 1]');
+  });
+
+  it('keeps both modes independent across live toggles, workspace changes and reload', () => {
+    const app = createAppState();
+    app.setState((draft) => {
+      draft.activeSessionId = 'root';
+    });
+    app.setInputText('shared');
+    app.setState((draft) => {
+      draft.draftScope = 'perSession';
+    });
+    expect(app.readLatestDraftText()).toBe('');
+    app.setInputText('root only');
+    app.setState((draft) => {
+      draft.editorContext.workspacePath = '/elsewhere';
+    });
+    expect(app.readLatestDraftText()).toBe('');
+    app.setState((draft) => {
+      draft.editorContext.workspacePath = null;
+    });
+    expect(app.readLatestDraftText()).toBe('root only');
+    app.setState((draft) => {
+      draft.draftScope = 'shared';
+    });
+    expect(app.readLatestDraftText()).toBe('shared');
+    app.setInputText('');
+    app.setState((draft) => {
+      draft.activeSessionId = 'child';
+    });
+    app.setState((draft) => {
+      draft.activeSessionId = 'root';
+    });
+    expect(app.readLatestDraftText()).toBe('');
+    Object.assign(window, { __initialWebviewState: { draftScope: 'perSession' } });
+    const restored = createAppState();
+    restored.setState((draft) => {
+      draft.activeSessionId = 'root';
+    });
+    expect(restored.readLatestDraftText()).toBe('root only');
+  });
+
   it('keeps a migrated legacy draft visible when opening history and the session picker', () => {
     window.localStorage.setItem(STORAGE_KEYS.inputDraft, JSON.stringify('unassigned draft'));
     const app = createAppState();
@@ -74,48 +228,54 @@ describe('composer draft persistence', () => {
     }
   );
 
-  it('restores the native initial route before selection and isolates editor view IDs', () => {
-    let saved: UnknownRecord = { [STORAGE_KEYS.inputDraft]: 'old editor text' };
-    Object.assign(window, {
-      __vscodeWebviewState: {
-        getState: () => saved,
-        setState: (v: UnknownRecord) => {
-          saved = v;
-        },
-      },
-    });
-    const view = (id: string) =>
+  it.each(['shared', 'perSession'] as const)(
+    'restores the native initial route and isolates editor view IDs with %s drafts',
+    (draftScope) => {
+      let saved: UnknownRecord = { [STORAGE_KEYS.inputDraft]: 'old editor text' };
       Object.assign(window, {
-        __initialWebviewState: {
-          webviewContext: {
-            viewId: id,
-            surface: 'editor',
-            initialRoute: { type: 'session', sessionId: 'root' },
+        __vscodeWebviewState: {
+          getState: () => saved,
+          setState: (v: UnknownRecord) => {
+            saved = v;
           },
         },
       });
-    view('editor-1');
-    const app = createAppState();
-    expect(app.state.activeSessionId).toBeNull();
-    expect(app.inputText()).toBe('old editor text');
-    app.setState((d) => {
-      d.activeSessionId = 'root';
-    });
-    app.setInputText('root checkpoint');
-    app.setState((d) => {
-      d.activeSessionId = 'child';
-    });
-    app.setInputText('child checkpoint');
-    view('editor-2');
-    expect(createAppState().inputText()).toBe('');
-    view('editor-1');
-    const reload = createAppState();
-    expect(reload.inputText()).toBe('child checkpoint');
-    reload.setState((d) => {
-      d.activeSessionId = 'child';
-    });
-    expect(reload.inputText()).toBe('child checkpoint');
-  });
+      const view = (id: string) =>
+        Object.assign(window, {
+          __initialWebviewState: {
+            draftScope,
+            webviewContext: {
+              viewId: id,
+              surface: 'editor',
+              initialRoute: { type: 'session', sessionId: 'root' },
+            },
+          },
+        });
+      view('editor-1');
+      const app = createAppState();
+      expect(app.state.activeSessionId).toBeNull();
+      expect(app.inputText()).toBe(draftScope === 'shared' ? 'old editor text' : '');
+      app.setState((d) => {
+        d.activeSessionId = 'root';
+      });
+      app.setInputText('root checkpoint');
+      app.setState((d) => {
+        d.activeSessionId = 'child';
+      });
+      app.setInputText('child checkpoint');
+      view('editor-2');
+      expect(createAppState().inputText()).toBe('');
+      view('editor-1');
+      const reload = createAppState();
+      expect(reload.inputText()).toBe(
+        draftScope === 'shared' ? 'child checkpoint' : 'root checkpoint'
+      );
+      reload.setState((d) => {
+        d.activeSessionId = 'child';
+      });
+      expect(reload.inputText()).toBe('child checkpoint');
+    }
+  );
 
   it('does not bind a parked workspace marker to a namesake file or image in the shared tray', () => {
     const app = createAppState();

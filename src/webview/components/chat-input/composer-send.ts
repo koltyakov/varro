@@ -11,6 +11,7 @@ import {
   inputText,
   readLatestDraftText,
   currentDraftKey,
+  clearDraftForSend,
   writeOwnedDraft,
   inputTextMutationVersion,
   setState,
@@ -460,7 +461,7 @@ export function createComposerSend(options: SendOptions) {
       );
       if (ranSlashCommand) {
         if (queuedEdit) removeQueuedMessage(queuedEdit.id);
-        setQueuedMessageEdit(null);
+        if (currentDraftKey() === sendDraftKey) setQueuedMessageEdit(null);
         return;
       }
     }
@@ -594,8 +595,7 @@ export function createComposerSend(options: SendOptions) {
     animateSubmittedContent();
     hideSubmittedAttachments(sendSessionId);
     const finishFirstSend = beginFirstSend(sendSessionId);
-    writeOwnedDraft(sendDraftKey, '');
-    const clearedInputVersion = inputTextMutationVersion();
+    const finishDraft = clearDraftForSend(sendDraftKey);
     resetPastedImageIndex();
     clearUsageLimitsForSessionTree(sendSessionId);
     let sent = false;
@@ -618,7 +618,9 @@ export function createComposerSend(options: SendOptions) {
               onOptimisticPublish: props.newSession ? props.onBeforeSend : undefined,
             };
       if (capturedTarget !== undefined) sendOptions.targetSessionId = capturedTarget;
-      if (hasImagePreviewErrors) sendOptions.queuedAttachments = queuedAttachments;
+      if (hasImagePreviewErrors || currentDraftKey() !== sendDraftKey)
+        sendOptions.queuedAttachments = queuedAttachments;
+      if (currentDraftKey() !== sendDraftKey) sendOptions.preserveComposer = true;
       if (queuedEdit)
         sendOptions.queuedAttachments = {
           ...queuedAttachments,
@@ -636,17 +638,12 @@ export function createComposerSend(options: SendOptions) {
     }
     if (sent) {
       if (queuedEdit) removeQueuedMessage(queuedEdit.id);
-      setQueuedMessageEdit(null);
+      if (currentDraftKey() === sendDraftKey) setQueuedMessageEdit(null);
     }
     releaseHeldComposerHeight(sent);
-    const shouldRestoreFailedInput =
-      !sent &&
-      currentDraftKey() === sendDraftKey &&
-      inputTextMutationVersion() === clearedInputVersion &&
-      inputText() === '';
+    const shouldRestoreFailedInput = finishDraft(sent ? undefined : text);
     (() => {
       if (!sent) options.animation.cancelSendAnimation();
-      if (shouldRestoreFailedInput) setInputText(text);
       setSendingInlineAttachments(null);
       setWorkspaceSendPending(false);
     })();
@@ -659,6 +656,7 @@ export function createComposerSend(options: SendOptions) {
   }
 
   async function handleStopAndSend() {
+    const owner = currentDraftKey();
     if (getSideQuestionText(inputText()) !== null) {
       await handleSend();
       setShowBusyMenu(false);
@@ -670,7 +668,7 @@ export function createComposerSend(options: SendOptions) {
     } catch {
       return;
     }
-    await handleSend('after-stop');
+    if (currentDraftKey() === owner) await handleSend('after-stop');
     setShowBusyMenu(false);
   }
   return { sendFromUi, sendWithBusyDefault, shouldSteerFromComposer, handleStopAndSend };

@@ -86,6 +86,12 @@ export const MAX_PROMPT_CACHE_SAMPLES = 500;
 
 const MAX_DROPPED_CONTENT_BASE64_LENGTH = Math.ceil(MAX_DROPPED_CONTENT_FILE_BYTES / 3) * 4;
 
+function parseDraftKey(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  const key = getBoundedString(value, MAX_PATH_LENGTH * 2);
+  return key?.startsWith('varro.inputDraft:') && key.endsWith(':session') ? key : undefined;
+}
+
 export function parseWebviewMessage(value: unknown): WebviewMessage | null {
   const message = asRecord(value);
   const type = getString(message?.type);
@@ -406,10 +412,37 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
       return { type, payload: parsedPayload };
     }
 
+    case 'composer/draft-select':
+    case 'composer/draft-commit': {
+      const payload = asRecord(message?.payload);
+      if (!payload) return null;
+      const key = parseDraftKey(payload.key);
+      if (key === undefined) return null;
+      if (type === 'composer/draft-select') {
+        return typeof payload.restore === 'boolean'
+          ? { type, payload: { key, restore: payload.restore } }
+          : null;
+      }
+      const { sessionId, paths, terminal } = payload;
+      if (
+        !isSafePersistedSessionId(sessionId) ||
+        typeof terminal !== 'boolean' ||
+        !Array.isArray(paths) ||
+        paths.length > MAX_DROPPED_PATHS ||
+        !paths.every((path) => getBoundedString(path, MAX_PATH_LENGTH))
+      )
+        return null;
+      return { type, payload: { key, sessionId, paths, terminal } };
+    }
     case 'composer/images-update': {
       const payload = asRecord(message?.payload);
       const images = sanitizeClipboardImages(payload?.images);
       if (!images) return null;
+      if (payload?.key !== undefined) {
+        const key = parseDraftKey(payload.key);
+        if (key === undefined) return null;
+        return { type, payload: { images, key } };
+      }
       return {
         type,
         payload: { images },
