@@ -1,4 +1,4 @@
-import { flush as flushSolid } from 'solid-js';
+import { createMemo, createRoot, flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { editingMessage, resetMessageEditState, startEditingMessage } from './message-edit-state';
@@ -473,6 +473,27 @@ describe('startNewChatDraft', () => {
 
     expect(state.activeSessionId).toBeNull();
     expect(state.messagesLoading).toBe(false);
+  });
+
+  it('updates the mounted composer when switching between worktree drafts', () => {
+    startNewChatDraft('/worktrees/first');
+    flushSolid();
+    const composer = createRoot((dispose) => ({
+      directory: createMemo(() => getComposerWorkspacePath()),
+      dispose,
+    }));
+    try {
+      expect(composer.directory()).toBe('/worktrees/first');
+      startNewChatDraft('/worktrees/second');
+      flushSolid();
+      expect(composer.directory()).toBe('/worktrees/second');
+
+      startNewChatDraft();
+      flushSolid();
+      expect(composer.directory()).toBeNull();
+    } finally {
+      composer.dispose();
+    }
   });
 
   it('scopes a new chat draft to the requested directory until a plain new chat', () => {

@@ -55,10 +55,10 @@ export function firstSendPending() {
 }
 
 let newChatDraftSetup: { guide: SessionSetupGuide; generation: number } | null = null;
-let newChatDraftDirectory: string | null = null;
+const [newChatDraftDirectory, setNewChatDraftDirectory] = createSignal<string | null>(null);
 
 export function clearNewChatDraftDirectory() {
-  newChatDraftDirectory = null;
+  setNewChatDraftDirectory(null);
 }
 
 export function getNewChatDraftGeneration() {
@@ -96,7 +96,8 @@ export function getComposerWorkspacePath(newSession = false): string | null {
     !session ||
     (getDiscardableActiveBlankSessionId() && manualWorkspaceSelection())
   ) {
-    if (newChatDraftDirectory) return newChatDraftDirectory;
+    const directory = newChatDraftDirectory();
+    if (directory) return directory;
     return manualWorkspaceSelection()
       ? (state.pendingWorkspaceSelectionPath ?? state.editorContext.workspacePath)
       : null;
@@ -157,8 +158,8 @@ export function startNewChatDraft(directory?: string | null) {
   setFirstSends([]);
   newChatDraftGeneration += 1;
   const draftGeneration = newChatDraftGeneration;
+  setNewChatDraftDirectory(directory ?? null);
   setNewChatOpened(draftGeneration);
-  newChatDraftDirectory = directory ?? null;
   const deferTranscriptClear = !blankSessionId && state.messages.length > 0;
   const craftedText = readLatestDraftText();
   const sourceKey = currentDraftKey();
