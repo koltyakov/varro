@@ -82,6 +82,7 @@ import {
 } from '../../lib/background-session-status';
 import { onMessage, postMessage } from '../../lib/bridge';
 import { setManualWorkspaceSelection } from '../../lib/app-state';
+import { startNewChatDraft } from '../../lib/new-chat-draft';
 import { requestWorkspaceSelection } from '../../lib/workspace-selection';
 import { ralphStore } from '../../lib/stores/ralph-store';
 import { isEmptySession, shouldHideEmptySessionFromList } from '../../lib/empty-session';
@@ -121,6 +122,7 @@ import {
 import { SharedSessionIcon } from './SharedSessionIcon';
 import { isNumber, isString, type UnknownRecord, isObject } from '../../lib/runtime-values';
 import { UiIcon } from '../UiIcon';
+import { PlusIcon } from '../PlusIcon';
 import {
   FormattedModelName,
   getWorkspaceCompactLabel,
@@ -2508,6 +2510,10 @@ export function SessionListView(props: {
                   const current = rowsByKey().get(rowKey);
                   if (current?.kind === 'worktree') toggleWorktreeGroup(current.group);
                 }}
+                onNewSession={() => {
+                  const current = rowsByKey().get(rowKey);
+                  if (current?.kind === 'worktree') startNewChatDraft(current.group.directory);
+                }}
                 onContextMenu={(event, group) => {
                   event.preventDefault();
                   event.stopPropagation();
@@ -3262,8 +3268,10 @@ function SessionWorktreeGroupHeader(props: {
   group: () => WorktreeSessionGroup;
   collapsed: () => boolean;
   onToggle: () => void;
+  onNewSession: () => void;
   onContextMenu: (event: MouseEvent, group: WorktreeSessionGroup) => void;
 }) {
+  const newSessionLabel = () => `New session in ${getDirectoryName(props.group().directory)}`;
   return (
     <div
       ref={(element) => props.observe(element)}
@@ -3293,6 +3301,15 @@ function SessionWorktreeGroupHeader(props: {
           {getDirectoryName(props.group().directory)}
         </span>
         <span class="session-worktree-group-count">{props.group().sessions.length}</span>
+      </button>
+      <button
+        type="button"
+        class="session-worktree-group-new"
+        title={newSessionLabel()}
+        aria-label={newSessionLabel()}
+        onClick={props.onNewSession}
+      >
+        <PlusIcon class="session-worktree-group-new-icon" />
       </button>
     </div>
   );
