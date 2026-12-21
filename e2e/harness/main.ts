@@ -2721,6 +2721,10 @@ function createScenarioState(name: ScenarioName): ScenarioState {
     const alpha = makeSession('session-search-alpha', 'Alpha release checklist', BASE_TIME - 500);
     const beta = makeSession('session-search-beta', 'Beta rollout notes', BASE_TIME - 700);
     const gamma = makeSession('session-search-gamma', 'Gamma cleanup pass', BASE_TIME - 900);
+    if (new URLSearchParams(window.location.search).has('worktreeGroups')) {
+      beta.directory = '/worktrees/feature';
+      beta.isGitWorktree = true;
+    }
     state.sessions = [alpha, beta, gamma];
     state.sessionStatuses[alpha.id] = { type: 'idle' };
     state.sessionStatuses[beta.id] = { type: 'idle' };
@@ -6184,6 +6188,11 @@ async function handleApiRequest(
     return { scope: method === 'POST' ? asRecord(body)?.scope : 'directory', git: true };
   }
   if (method === 'GET' && path === '/varro/session-history-scope') {
+    if (startupOptions.has('worktreeGroups')) {
+      return url.searchParams.has('options')
+        ? { nested: false, worktree: true }
+        : { scope: 'project', git: true, projectID: 'project-varro' };
+    }
     if (url.searchParams.get('options') === 'true') return { nested: false, worktree: false };
     return { scope: 'directory', git: true };
   }

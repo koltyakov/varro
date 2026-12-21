@@ -2512,7 +2512,9 @@ export function SessionListView(props: {
                 }}
                 onNewSession={() => {
                   const current = rowsByKey().get(rowKey);
-                  if (current?.kind === 'worktree') startNewChatDraft(current.group.directory);
+                  if (current?.kind === 'worktree') {
+                    startNewChatDraft(current.group.directory, current.group.isWorktree);
+                  }
                 }}
                 onContextMenu={(event, group) => {
                   event.preventDefault();

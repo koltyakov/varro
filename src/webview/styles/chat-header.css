@@ -66,9 +66,17 @@
   color: var(--color-vscode-muted);
 }
 
-.chat-header-btn.chat-header-location {
+.chat-header-btn.chat-header-location,
+span.chat-header-location {
   width: 20px;
   height: 20px;
+}
+
+span.chat-header-location {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  color: var(--color-vscode-muted);
 }
 
 .chat-header-shared-marker .shared-session-icon {

@@ -55,10 +55,18 @@ export function firstSendPending() {
 }
 
 let newChatDraftSetup: { guide: SessionSetupGuide; generation: number } | null = null;
-const [newChatDraftDirectory, setNewChatDraftDirectory] = createSignal<string | null>(null);
+const [draftLocation, setDraftLocation] = createSignal<{
+  directory: string;
+  isWorktree: boolean;
+} | null>(null);
+
+export function getNewChatDraftWorktree(): string | null {
+  const location = draftLocation();
+  return location?.isWorktree ? location.directory : null;
+}
 
 export function clearNewChatDraftDirectory() {
-  setNewChatDraftDirectory(null);
+  setDraftLocation(null);
 }
 
 export function getNewChatDraftGeneration() {
@@ -96,7 +104,7 @@ export function getComposerWorkspacePath(newSession = false): string | null {
     !session ||
     (getDiscardableActiveBlankSessionId() && manualWorkspaceSelection())
   ) {
-    const directory = newChatDraftDirectory();
+    const directory = draftLocation()?.directory;
     if (directory) return directory;
     return manualWorkspaceSelection()
       ? (state.pendingWorkspaceSelectionPath ?? state.editorContext.workspacePath)
@@ -142,7 +150,7 @@ export function restoreComposerSelectionForView(
  * the server; the session is created lazily when the first message is sent.
  * An untouched blank active session is reused instead of being abandoned.
  */
-export function startNewChatDraft(directory?: string | null) {
+export function startNewChatDraft(directory?: string | null, isWorktree = false) {
   let blankSessionId = getDiscardableActiveBlankSessionId();
   if (blankSessionId && directory) {
     const blankSession = state.sessions.find((item) => item.id === blankSessionId);
@@ -158,7 +166,7 @@ export function startNewChatDraft(directory?: string | null) {
   setFirstSends([]);
   newChatDraftGeneration += 1;
   const draftGeneration = newChatDraftGeneration;
-  setNewChatDraftDirectory(directory ?? null);
+  setDraftLocation(directory ? { directory, isWorktree } : null);
   setNewChatOpened(draftGeneration);
   const deferTranscriptClear = !blankSessionId && state.messages.length > 0;
   const craftedText = readLatestDraftText();

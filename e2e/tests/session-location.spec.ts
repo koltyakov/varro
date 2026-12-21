@@ -1,6 +1,28 @@
 import { expect, test } from '@playwright/test';
 import { waitForHarnessStartup } from './helpers';
 
+test('shows the selected worktree beside New Chat before the first send', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 460, height: 800 });
+  await page.goto('/e2e/harness/index.html?scenario=session-search&worktreeGroups=1');
+  await waitForHarnessStartup(page);
+  await page.getByRole('button', { name: 'New session in feature' }).click();
+
+  const header = page.locator('.chat-header-session-meta:visible');
+  await expect(header.locator('.chat-header-title-text')).toHaveText('New Chat');
+  const icon = header.getByRole('img', { name: 'Git worktree: feature' });
+  await expect(icon).toBeVisible();
+  await icon.hover();
+  await expect(page.getByRole('tooltip')).toHaveText('feature');
+  await page.screenshot({ path: testInfo.outputPath('draft-worktree.png') });
+
+  await page.getByRole('button', { name: 'Back to sessions', exact: true }).click();
+  await page.getByRole('button', { name: 'New session in varro' }).click();
+  await expect(header.locator('.chat-header-title-text')).toHaveText('New Chat');
+  await expect(header.locator('.chat-header-location')).toHaveCount(0);
+});
+
 test('keeps the same chat and draft through a worktree round trip', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=restored-session&sessionMoves=1');
   await waitForHarnessStartup(page);

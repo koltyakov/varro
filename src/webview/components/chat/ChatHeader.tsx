@@ -4,6 +4,7 @@ import { storePath } from '@solidjs/signals';
 import { supportsDetachedEditors } from '../../host/extensions';
 import { HostActions } from '../HostActions';
 import { Portal } from '@solidjs/web';
+import { getLeafPathName } from '../../../shared/path-display';
 import type { SessionDiffSummary, SiblingWorkspaceAlertKind } from '../../../shared/protocol';
 import { readSessionPauses } from '../../../shared/session-pauses';
 import { isSameWorkspacePath } from '../../../shared/workspace-path';
@@ -13,10 +14,12 @@ import { requestWorkspaceSelection } from '../../lib/workspace-selection';
 import { client } from '../../lib/client';
 import { useSecondClock } from '../../lib/clock';
 import { formatDuration } from '../../lib/message-metrics';
+import { getNewChatDraftWorktree } from '../../lib/new-chat-draft';
 import { clampPopupToViewport } from '../../lib/popup-position';
 import {
   alignRightIcon,
   cableTagIcon,
+  gitIcon,
   hourglassIcon,
   alignJustifyIcon,
   pinIcon,
@@ -749,6 +752,19 @@ export function ActiveChatHeader(props: {
               </Tooltip>
             </Show>
           </span>
+          <Show when={!state.activeSessionId && getNewChatDraftWorktree()}>
+            {(directory) => (
+              <Tooltip content={getLeafPathName(directory())} placement="bottom">
+                <span
+                  class="chat-header-location"
+                  role="img"
+                  aria-label={`Git worktree: ${getLeafPathName(directory())}`}
+                >
+                  <UiIcon source={gitIcon} width={14} height={14} />
+                </span>
+              </Tooltip>
+            )}
+          </Show>
           <Show when={getActiveSession()}>
             {(session) => (
               <SessionLocationIndicator
