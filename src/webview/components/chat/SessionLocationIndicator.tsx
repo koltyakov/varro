@@ -149,7 +149,7 @@ export function SessionLocationIndicator(props: {
                   postMessage({ type: 'vscode/open-folder', payload });
                 }}
               >
-                Open folder
+                {isGitWorktree() ? 'Open worktree in new window' : 'Open folder in new window'}
               </button>
               <button
                 type="button"

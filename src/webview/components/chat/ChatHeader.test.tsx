@@ -202,6 +202,9 @@ describe('ActiveChatHeader', () => {
       const items = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
       );
+      expect(items.map((item) => item.textContent?.trim())).toContain(
+        worktree ? 'Open worktree in new window' : 'Open folder in new window'
+      );
       expect(items.some((item) => item.textContent?.trim() === 'Merge changes')).toBe(worktree);
       items.find((item) => item.textContent?.trim() === 'Copy folder path')!.click();
       flushSolid();
