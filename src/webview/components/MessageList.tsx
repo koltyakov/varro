@@ -7940,6 +7940,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         finishReadingRestore(restore, 'position');
         return;
       }
+      // The cached follow-up card belongs to the height the reader left. Judging the position before
+      // it mounts can clamp to a shorter end. Its lookup has its own timeout.
+      if (initialFollowupRestore()?.sessionId === sessionId) {
+        requestAnimationFrame(settle);
+        return;
+      }
       attempts += 1;
       const undisturbed = Math.abs(containerRef.scrollTop - previousTop) <= 0.5;
       restoreVisibleScrollAnchor(anchor, { useMessageOffsetFallback: true });
@@ -10014,7 +10020,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           <FollowupSuggestions
             onRestoreStart={() => {
               const sessionId = state.activeSessionId;
-              if (!sessionId || initialPositioningSessionId() !== sessionId || !autoScroll())
+              if (
+                !sessionId ||
+                initialPositioningSessionId() !== sessionId ||
+                (!autoScroll() && !readingRestore())
+              )
                 return;
               // Keep the existing loading cover until the cache lookup and final geometry settle.
               // Do not hide an already-open transcript or hold it while generating new suggestions.

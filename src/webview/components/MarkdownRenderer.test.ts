@@ -4296,6 +4296,42 @@ $$`,
     expect(element?.textContent?.trim()).toBe(text);
   });
 
+  it.each(['\n>', '\n>\n> See [800 ms', '\n>\n> Run `npm'])(
+    'keeps pending syntax %j out of the quotation copy text',
+    async (pending) => {
+      mount(() =>
+        createComponent(MarkdownRenderer, {
+          content: `> First paragraph.${pending}`,
+          forceStreaming: true,
+        })
+      );
+      await nextFrame();
+      flushSolid();
+      const quote = container?.querySelector('blockquote');
+      const context = JSON.parse(quote?.getAttribute('data-vscode-context') ?? '{}');
+      expect(context.varroQuoteText).toMatch(/^First paragraph\./);
+      expect(context.varroQuoteText).not.toMatch(/VARROPENDING|<span/);
+      expect(quote?.querySelectorAll('.streaming-markdown-pending')).toHaveLength(1);
+      expect(container?.textContent).not.toMatch(/varroQuoteText|VARROPENDING/);
+    }
+  );
+
+  it('treats a trailing bold paragraph as prose until the next block arrives', async () => {
+    const [content, setContent] = createSignal('Intro.\n\n**Lead.**');
+    mountLive(content, { forceStreaming: true });
+    await nextFrame();
+    flushSolid();
+    const headings = () => container!.querySelectorAll('p.markdown-bold-heading');
+    expect(container?.querySelector('strong')?.textContent).toBe('Lead.');
+    expect(headings()).toHaveLength(0);
+
+    setContent('Intro.\n\n**Lead.**\n\nBody');
+    flushSolid();
+    await nextFrame();
+    flushSolid();
+    expect(headings()).toHaveLength(1);
+  });
+
   it('defers a deeply indented bare marker only while it is the streaming line', async () => {
     // Indented code blocks are disabled: settled `    -` is prose, never literal code. Streaming
     // defers that one trailing marker until its content or line break arrives.

@@ -2314,8 +2314,13 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
 }
 
 .rendered-markdown p.markdown-bold-heading:where(:not(li > p)) {
-  margin-top: 14px;
+  /* Match the paragraph gap: a streamed heading is prose until the next block arrives. */
+  margin-top: 12px;
   margin-bottom: 8px;
+}
+
+.rendered-markdown blockquote > p.markdown-bold-heading:first-child {
+  margin-top: 0;
 }
 
 .rendered-markdown [data-markdown-segment='stable'] > :first-child,

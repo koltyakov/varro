@@ -1024,6 +1024,89 @@ test('keeps preceding content stable while a streamed HTML disclosure forms', as
   expect(reversals).toEqual([]);
 });
 
+test('keeps painted blocks in place while quoted and bold-led paragraphs stream', async ({
+  page,
+}) => {
+  // Pending syntax inside a quotation used to leak into its copy attribute and paint a spurious
+  // line, and a bold lead-in switched between heading and prose spacing with every word.
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 486, height: 900 });
+  await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+  const markdown = page.locator(`${ROW} .rendered-markdown`);
+  await expect(markdown).toHaveText('Starting...');
+  const body = [
+    '',
+    '',
+    '> Classify each dense burst.',
+    '>',
+    '> **Catch-up finish.** The follower trailed.',
+    '>',
+    '> Arrive within [800 ms] of `credited` time.',
+    '',
+    '**Consequence:** this needs a change.',
+    '',
+    '**Second lead.** After a paragraph.',
+    '',
+    '> **Quote lead.** First paragraph.',
+    '',
+    'Plain paragraph.',
+    '',
+    '**Real heading**',
+    '',
+    'Its paragraph.',
+  ].join('\n');
+  const findings = await markdown.evaluate(
+    async (root, { text, sessionID, messageID }) => {
+      const found: string[] = [];
+      let previous: number[] = [];
+      let previousHeight = 0;
+      for (let end = 1; end <= text.length; end += 1) {
+        window.postMessage(
+          {
+            type: 'server/event',
+            payload: {
+              type: 'message.part.delta',
+              properties: {
+                sessionID,
+                messageID,
+                partID: `${messageID}-text-1`,
+                field: 'text',
+                delta: text[end - 1],
+              },
+            },
+          },
+          '*'
+        );
+        for (let frame = 0; frame < 3; frame += 1) {
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          const box = root.getBoundingClientRect();
+          const after = JSON.stringify(text.slice(Math.max(0, end - 24), end));
+          const tops = [...root.querySelectorAll('p')]
+            .map((paragraph) => paragraph.getBoundingClientRect())
+            .filter((rect) => rect.height > 0)
+            .map((rect) => rect.top - box.top);
+          tops.forEach((top, index) => {
+            const before = previous[index];
+            if (before !== undefined && Math.abs(before - top) > 0.5)
+              found.push(`paragraph ${index}: ${before} -> ${top} after ${after}`);
+          });
+          if (box.height < previousHeight - 0.5)
+            found.push(`height: ${previousHeight} -> ${box.height} after ${after}`);
+          if (/varroQuoteText|VARROPENDING/.test(root.textContent ?? ''))
+            found.push(`attribute text painted after ${after}`);
+          previous = tops;
+          previousHeight = box.height;
+        }
+      }
+      return found;
+    },
+    { text: body, sessionID: SESSION_ID, messageID: MESSAGE_ID }
+  );
+  await expect(markdown).toContainText('Its paragraph.');
+  await expect(markdown.locator('p.markdown-bold-heading')).toHaveText('Real heading');
+  expect(findings).toEqual([]);
+});
+
 test('paints no transient structure while nested and quoted markers stream', async ({ page }) => {
   // ses_dfde9136fffeaRG6Zgn3qN4oED: pausing at `    -` turned the preceding nested item into
   // a setext heading; `> -`, `>`, and `--` painted empty items, quotations, or a paragraph.

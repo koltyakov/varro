@@ -264,3 +264,72 @@ for (const pair of [
     expect(gaps.at(-1)).toBeCloseTo(pair.gap, 0);
   });
 }
+
+// A bold-only paragraph is indistinguishable from a bold lead-in until its block ends, so it streams
+// with the 8px gap prose has after a list. Once the next block proves it is a heading, it takes the
+// 12px heading gap. This records that known 4px move; it must happen once and never for a lead-in.
+for (const list of [
+  { name: 'bullet', marker: '-', tag: 'ul' },
+  { name: 'numbered', marker: '1.', tag: 'ol' },
+]) {
+  for (const follower of [
+    { name: 'bold heading moves once', text: '**Bold text**', gaps: [8, 12] },
+    { name: 'bold lead-in stays in place', text: '**Bold text** opens prose.', gaps: [8] },
+  ]) {
+    test(`${follower.name} after a ${list.name} list when the next block starts`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 486, height: 900 });
+      await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+      const row = page.locator('[data-msg-id="message-rapid-assistant-streaming"]');
+      await expect(row).toBeVisible();
+      await appendDeltaToRapidStreaming(page, `\n\n${list.marker} Last item.`);
+      await expect(row.locator(list.tag)).toHaveText('Last item.');
+      const collector = await row.evaluateHandle((element, tag) => {
+        const state = { running: true, samples: [] as Array<{ gap: number; nextBlock: boolean }> };
+        const sample = () => {
+          const items = element.querySelector(`.rendered-markdown ${tag}`);
+          const paragraphs = [...element.querySelectorAll('.rendered-markdown p')];
+          const bold = paragraphs.find((node) => node.textContent?.startsWith('Bold'));
+          if (items && bold) {
+            state.samples.push({
+              gap: bold.getBoundingClientRect().top - items.getBoundingClientRect().bottom,
+              nextBlock: paragraphs.some((node) => node.textContent?.startsWith('N')),
+            });
+          }
+          if (state.running) requestAnimationFrame(sample);
+        };
+        sample();
+        return state;
+      }, list.tag);
+      for (const delta of `\n\n${follower.text}\n\nNext block.`) {
+        await appendDeltaToRapidStreaming(page, delta);
+        await waitForAnimationFrames(page, 2);
+      }
+      await expect(row).toContainText('Next block.');
+      await waitForAnimationFrames(page, 5);
+      const samples = await collector.evaluate((state) => {
+        state.running = false;
+        return state.samples;
+      });
+      await testInfo.attach('gaps.json', {
+        body: JSON.stringify(samples),
+        contentType: 'application/json',
+      });
+      const pending = samples.filter((sample) => !sample.nextBlock);
+      const settled = samples.filter((sample) => sample.nextBlock);
+      expect(pending.length).toBeGreaterThan(5);
+      expect(settled.length).toBeGreaterThan(5);
+      // Each distinct gap in painted order. A repeated value would mean the text moved back.
+      const gaps = samples
+        .map((sample) => Math.round(sample.gap * 10) / 10)
+        .filter((gap, index, all) => gap !== all[index - 1]);
+      expect(gaps, JSON.stringify(samples)).toEqual(follower.gaps);
+      // The move coincides with the first paint of the next block, not a later frame.
+      expect(new Set(pending.map((sample) => Math.round(sample.gap)))).toEqual(new Set([8]));
+      expect(new Set(settled.map((sample) => Math.round(sample.gap)))).toEqual(
+        new Set([follower.gaps.at(-1)])
+      );
+    });
+  }
+}

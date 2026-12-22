@@ -65,11 +65,21 @@ const session = (id: string, title: string) => ({
   time: { created, updated: created },
 });
 
-async function open(page: Page, messages: MessageEntry[], query = '') {
+async function open(
+  page: Page,
+  messages: MessageEntry[],
+  query = '',
+  followups?: {
+    cacheDelayMs: number;
+    generationDelayMs: number;
+    cached: { summary: string; actions: { title: string; prompt: string }[] };
+  }
+) {
   await page.setViewportSize({ width: 480, height: 850 });
   await installPlaybackCapture(page, {
     session: session(reading, 'Reading chat'),
     initialMessages: messages,
+    followups,
     childSessions: [
       {
         session: session(other, 'Other chat'),
@@ -226,6 +236,26 @@ for (const [name, lines, distances] of [
       await expectSteadyReveal(page, block);
     });
   }
+}
+
+for (const lookupMs of [0, 60, 300]) {
+  test(`a place beside the follow-up card survives a ${lookupMs}ms lookup`, async ({ page }) => {
+    await open(page, history(reading, 40, shortAnswer), '', {
+      cacheDelayMs: lookupMs,
+      generationDelayMs: lookupMs,
+      cached: {
+        summary: 'The parser issue remains unresolved. An investigation would find the next fix.',
+        actions: [{ title: 'Inspect parser failures', prompt: 'Investigate the parser issue.' }],
+      },
+    });
+    await expect(page.locator('.followup-suggestions')).toBeVisible();
+    const block = await readAt(page, 60);
+    await visitOther(page);
+    await sampleReveal(page, block);
+    await openFromList(page, 'Reading chat');
+    await expectSteadyReveal(page, block);
+    await expect(page.locator('.followup-suggestions')).toBeAttached();
+  });
 }
 
 test('closing and reopening the active chat keeps its place', async ({ page }) => {

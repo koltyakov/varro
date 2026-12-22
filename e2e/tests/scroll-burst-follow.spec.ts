@@ -4,7 +4,33 @@ import type { ServerEvent } from '../../src/shared/protocol';
 import type { MessageEntry } from '../../src/webview/types';
 import { waitForAnimationFrames } from './helpers';
 
-type BurstFrame = { at: number; top: number; gap: number };
+/** `at` is the frame's timestamp; `sampledAt` is when its callback ran, so their difference shows
+ * how late the main thread reached the frame. */
+type BurstFrame = { at: number; sampledAt: number; top: number; gap: number };
+/** One scroll position requested by the app, with the timestamp of the frame that wrote it. */
+type AppWrite = { frameAt: number; writtenAt: number; top: number };
+type LongTask = { startedAt: number; duration: number };
+
+/**
+ * Steps that outran the follower's bounded catch-up speed. The sampler's callback runs before the
+ * follower's in each frame, so a frame's movement appears in the next sample. Bound each step by
+ * the interval of the frame that made it, not by the interval in which it was observed.
+ */
+function findExcessiveSteps(
+  frames: Pick<BurstFrame, 'at' | 'top'>[],
+  followed: Pick<BurstFrame, 'at' | 'top'>[]
+) {
+  const start = frames.indexOf(followed[0]!);
+  return followed.slice(1).flatMap((frame, index) => {
+    const moved = followed[index]!;
+    const beforeMove = frames[start + index - 1];
+    // Without an earlier sample, allow only one ordinary 60 Hz frame.
+    const elapsed = beforeMove ? moved.at - beforeMove.at : 1_000 / 60;
+    const step = frame.top - moved.top;
+    const limit = 2.2 * Math.min(32, elapsed) + 2;
+    return step > limit ? [{ at: frame.at, step, limit }] : [];
+  });
+}
 
 /** Mirrors the Mac DIF-06 D1 burst: a short lead paragraph, nine completed patches 70 ms apart,
  * then three patches that paint as running and complete 35 ms later, all with inline previews. */
@@ -26,10 +52,33 @@ function runFollowedEditBurst(page: Page, startWithPreview: boolean) {
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     const frames: BurstFrame[] = [];
     const updates: number[] = [];
+    // Diagnostics only: read the app's own frame clock from its scroll writes, and long tasks.
+    const appWrites: AppWrite[] = [];
+    const scrollTop = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
+    Object.defineProperty(element, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop.get!.call(element),
+      set: (top: number) => {
+        appWrites.push({
+          frameAt: Number(document.timeline.currentTime),
+          writtenAt: performance.now(),
+          top,
+        });
+        scrollTop.set!.call(element, top);
+      },
+    });
+    const longTasks: LongTask[] = [];
+    const recordLongTasks = (entries: PerformanceEntryList) => {
+      for (const { startTime, duration } of entries)
+        longTasks.push({ startedAt: startTime, duration });
+    };
+    const longTaskObserver = new PerformanceObserver((list) => recordLongTasks(list.getEntries()));
+    longTaskObserver.observe({ type: 'longtask' });
     let sampling = true;
     const sample = (at: number) => {
       frames.push({
         at,
+        sampledAt: performance.now(),
         top: element.scrollTop,
         gap: element.scrollHeight - element.clientHeight - element.scrollTop,
       });
@@ -113,8 +162,67 @@ function runFollowedEditBurst(page: Page, startWithPreview: boolean) {
       if (tail.length === 6 && tail.every((frame) => frame.gap <= 1)) break;
     }
     sampling = false;
-    return { frames, updates, initialTop };
+    recordLongTasks(longTaskObserver.takeRecords());
+    longTaskObserver.disconnect();
+    Reflect.deleteProperty(element, 'scrollTop');
+    return { frames, updates, initialTop, appWrites, longTasks };
   }, startWithPreview);
+}
+
+// Each frame lists the time since the previous frame and how far the follower then moves.
+for (const { name, moves, excessive } of [
+  {
+    name: 'accepts a bounded catch-up step after a dropped frame',
+    moves: [
+      [16.7, 36],
+      [33.3, 70],
+      [16.7, 36],
+      [16.7, 0],
+    ],
+    excessive: [],
+  },
+  {
+    name: 'rejects a step past the dropped-frame bound',
+    moves: [
+      [16.7, 36],
+      [33.3, 80],
+      [16.7, 36],
+      [16.7, 0],
+    ],
+    excessive: [80],
+  },
+  {
+    name: 'rejects a dropped-frame step taken in the normal frame that follows',
+    moves: [
+      [16.7, 36],
+      [33.3, 70],
+      [16.7, 70],
+      [16.7, 0],
+    ],
+    excessive: [70],
+  },
+  {
+    name: 'rejects an excessive step first observed after a dropped frame',
+    moves: [
+      [16.7, 36],
+      [16.7, 70],
+      [33.3, 36],
+      [16.7, 0],
+    ],
+    excessive: [70],
+  },
+] satisfies { name: string; moves: [number, number][]; excessive: number[] }[]) {
+  test(`bottom follow step bound ${name}`, () => {
+    let at = 0;
+    let top = 0;
+    const frames = moves.map(([elapsed, move]) => {
+      at += elapsed;
+      const frame = { at, top };
+      top += move;
+      return frame;
+    });
+    expect(findExcessiveSteps(frames, frames).map(({ step }) => step)).toEqual(excessive);
+  });
 }
 
 for (const previewFirst of [false, true]) {
@@ -125,9 +233,12 @@ for (const previewFirst of [false, true]) {
     await page.goto('/e2e/harness/index.html?scenario=diff-preview-large-transcript');
     await expect(page.locator('.interactive-list')).toBeVisible();
     await waitForAnimationFrames(page, 12);
-    const { frames, updates, initialTop } = await runFollowedEditBurst(page, previewFirst);
+    const { frames, updates, initialTop, appWrites, longTasks } = await runFollowedEditBurst(
+      page,
+      previewFirst
+    );
     await test.info().attach('burst-follow-frames', {
-      body: JSON.stringify({ frames, updates }),
+      body: JSON.stringify({ frames, updates, appWrites, longTasks }),
       contentType: 'application/json',
     });
     const first = updates[0]!;
@@ -155,14 +266,12 @@ for (const previewFirst of [false, true]) {
     expect(summary.stalls, JSON.stringify(summary)).toEqual([]);
     for (const [index, frame] of followed.entries()) {
       if (!index) continue;
-      const previous = followed[index - 1]!;
-      const elapsed = frame.at - previous.at;
       // Never reverse, and never snap past the bounded catch-up speed.
-      expect(frame.top, JSON.stringify(summary)).toBeGreaterThanOrEqual(previous.top - 1);
-      expect(frame.top - previous.top, JSON.stringify(summary)).toBeLessThanOrEqual(
-        2.2 * Math.min(32, elapsed) + 2
+      expect(frame.top, JSON.stringify(summary)).toBeGreaterThanOrEqual(
+        followed[index - 1]!.top - 1
       );
     }
+    expect(findExcessiveSteps(frames, followed), JSON.stringify(summary)).toEqual([]);
     // Ordinary easing stays at 1,100 px/s after paced text, which needed over a second here.
     expect(summary.landedAfterMs, JSON.stringify(summary)).toBeLessThan(700);
   });

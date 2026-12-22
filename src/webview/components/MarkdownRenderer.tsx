@@ -1919,8 +1919,9 @@ function isAppendOnlySafeMarkdown(content: string) {
 
 function parseIncompleteStreamingMarkdown(content: string, options: ParseMarkdownOptions) {
   const prepared = renderIncompleteStreamingMarkdown(content, options.escapeHtml === true);
-  const html = parseMarkdown(prepared.content, options);
-  if (!prepared.marker || prepared.pendingText === null) return html;
+  const parsedHtml = deferTrailingBoldHeading(parseMarkdown(prepared.content, options));
+  if (!prepared.marker || prepared.pendingText === null) return parsedHtml;
+  const html = keepOnlyVisibleMarker(parsedHtml, prepared.marker);
 
   if (prepared.hidePendingText && prepared.showIndicator) {
     // Keep the HTML identical while only hidden source grows, so each delta
@@ -1951,6 +1952,26 @@ function parseIncompleteStreamingMarkdown(content: string, options: ParseMarkdow
   const pendingHtml = `<span class="streaming-markdown-pending${prepared.hidePendingText ? ' streaming-markdown-pending-hidden' : ''}"${prepared.hidePendingText ? ' aria-hidden="true"' : ''}>${escapeHtml(prepared.pendingText)}</span>`;
   // Dollar signs in pending TeX are literal, not String.replace substitutions.
   return blockHtml.replace(prepared.marker, () => pendingHtml);
+}
+
+// `**Lead.**` is a heading only if its paragraph ends there. Until something follows it, prose
+// spacing keeps a bold lead-in from moving as the rest of its sentence arrives.
+function deferTrailingBoldHeading(html: string) {
+  const heading = '<p class="markdown-bold-heading">';
+  const start = html.lastIndexOf(heading);
+  if (start < 0) return html;
+  const rest = html.slice(html.indexOf('</p>', start));
+  if (rest.replace(/<\/\w+>|\s/g, '')) return html;
+  return `${html.slice(0, start)}<p>${html.slice(start + heading.length)}`;
+}
+
+// The marker ends the source, so its last occurrence is the visible one. Earlier occurrences are
+// copies in attributes, such as a quotation's copy text. Pending markup there would break the tag
+// and paint the attribute as prose.
+function keepOnlyVisibleMarker(html: string, marker: string) {
+  const visible = html.lastIndexOf(marker);
+  if (visible <= 0) return html;
+  return html.slice(0, visible).replaceAll(marker, '') + html.slice(visible);
 }
 
 // A list item holding only hidden pending text has no line box, but its marker still paints
