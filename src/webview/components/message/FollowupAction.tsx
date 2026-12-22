@@ -13,6 +13,7 @@ import { InlineCodeText } from '../InlineCodeText';
 import { UiIcon } from '../UiIcon';
 
 export function FollowupAction(props: { messageId: string; title: string; prompt: string }) {
+  let panel!: HTMLDivElement;
   const detailId = createUniqueId();
   const key = () => getFollowupExpansionKey(props.messageId);
   const expanded = createMemo(() => {
@@ -23,14 +24,32 @@ export function FollowupAction(props: { messageId: string; title: string; prompt
     expanded() ? combinedFollowupPrompts(props.title, props.prompt) : null
   );
 
+  function toggle() {
+    // A live range can span the collapsed panel without any visible selected text.
+    // Remove it before adding or removing the prompt changes its endpoints.
+    const selection = panel.ownerDocument.getSelection();
+    if (selection) {
+      for (let i = selection.rangeCount - 1; i >= 0; i--) {
+        const range = selection.getRangeAt(i);
+        if (!range.collapsed && range.intersectsNode(panel)) selection.removeRange(range);
+      }
+    }
+    setMessageBlockExpanded(key(), !expanded());
+  }
+
   return (
-    <div class={expanded() ? 'followup-panel' : 'followup-collapsed'}>
+    <div
+      ref={(element) => {
+        panel = element;
+      }}
+      class={expanded() ? 'followup-panel' : 'followup-collapsed'}
+    >
       <button
         type="button"
         class="followup-action-label"
         aria-expanded={ariaBoolean(expanded())}
         aria-controls={expanded() ? detailId : undefined}
-        onClick={() => setMessageBlockExpanded(key(), !expanded())}
+        onClick={toggle}
       >
         <UiIcon source={expanded() ? navArrowDownIcon : playIcon} width={14} height={14} />
         <span>

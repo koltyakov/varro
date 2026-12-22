@@ -102,9 +102,7 @@ async function openCombinedFollowup(page: Page, messageId: string, actions: Foll
   return messages.length;
 }
 
-test('keeps a scrolled follow-up and the preceding answer still without selecting the prompt', async ({
-  page,
-}) => {
+async function openScrolledFollowup(page: Page) {
   await page.setViewportSize({ width: 476, height: 860 });
   await openCombinedFollowup(page, 'user-28', [
     {
@@ -125,6 +123,78 @@ test('keeps a scrolled follow-up and the preceding answer still without selectin
   await page.mouse.wheel(0, Math.round((await label.boundingBox())!.y - 215));
   await expect(label).toBeInViewport();
   await label.hover();
+  return label;
+}
+
+for (const gesture of ['triple-click', 'drag into the reply'] as const) {
+  test(`clears a follow-up selection on collapse and reopen after a ${gesture}`, async ({
+    page,
+  }) => {
+    const label = await openScrolledFollowup(page);
+    await label.click();
+    const last = page.locator('.followup-action-prompt li').last();
+    const reply = page.locator('[data-msg-id="assistant-28"] p').first();
+    if (gesture === 'triple-click') {
+      await last.click({ clickCount: 3, position: { x: 20, y: 10 } });
+    } else {
+      const start = (await last.boundingBox())!;
+      const end = (await reply.boundingBox())!;
+      await page.mouse.move(start.x + 2, start.y + 10);
+      await page.mouse.down();
+      await page.mouse.move(end.x + 50, end.y + 10, { steps: 5 });
+      await page.mouse.up();
+    }
+    // Chromium includes the start of the next paragraph even on a triple-click.
+    expect(await reply.evaluate((el) => el.contains(getSelection()?.focusNode ?? null))).toBe(true);
+    expect(await page.evaluate(() => getSelection()?.toString())).toContain(
+      'regression tests pass'
+    );
+    await label.click();
+    await expect(last).toHaveCount(0);
+    // A surviving range can stringify to '' while the details are absent.
+    expect.soft(await page.evaluate(() => getSelection()?.isCollapsed)).toBe(true);
+    await label.click();
+    await expect(last).toBeVisible();
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe('');
+  });
+}
+
+test('clears a range spanning the collapsed follow-up on first opening', async ({ page }) => {
+  const label = await openScrolledFollowup(page);
+  // Reproduce a drag spanning only the gap between the surrounding paragraphs.
+  const previous = (await page.locator('[data-msg-id="assistant-27"] p').last().boundingBox())!;
+  const reply = (await page.locator('[data-msg-id="assistant-28"] p').first().boundingBox())!;
+  await page.mouse.move(previous.x + previous.width - 1, previous.y + previous.height - 10);
+  await page.mouse.down();
+  await page.mouse.move(reply.x - 1, reply.y + 5, { steps: 4 });
+  await page.mouse.up();
+  expect(
+    await label.evaluate((button) => getSelection()?.getRangeAt(0).intersectsNode(button))
+  ).toBe(true);
+  expect(await page.evaluate(() => getSelection()?.toString().trim())).toBe('');
+  await label.click();
+  await expect(page.locator('.followup-action-prompt li')).toHaveCount(2);
+  expect(await page.evaluate(() => getSelection()?.isCollapsed)).toBe(true);
+});
+
+test('preserves an unrelated selection when opening and closing a follow-up', async ({ page }) => {
+  const label = await openScrolledFollowup(page);
+  const reply = page.locator('[data-msg-id="assistant-28"] p').first();
+  await reply.dblclick({ position: { x: 16, y: 10 } });
+  const selected = () => page.evaluate(() => getSelection()?.toString().trim());
+  expect(await selected()).toBe('Completed');
+  await label.click();
+  await expect(label).toHaveAttribute('aria-expanded', 'true');
+  expect(await selected()).toBe('Completed');
+  await label.click();
+  await expect(label).toHaveAttribute('aria-expanded', 'false');
+  expect(await selected()).toBe('Completed');
+});
+
+test('keeps a scrolled follow-up and the preceding answer still without selecting the prompt', async ({
+  page,
+}) => {
+  const label = await openScrolledFollowup(page);
   const sample = () =>
     label.evaluate(async (button) => {
       const previous = document.querySelector('[data-msg-id="assistant-27"]')!;
