@@ -1379,12 +1379,19 @@ describe('useOpenCode session state flows', () => {
     { scenario: 'ended part', expected: 'Final wording.' },
     { scenario: 'pending history', expected: 'Checks passed.' },
     { scenario: 'history ahead of events', expected: 'Checks all passed.' },
+    { scenario: 'finishing history ahead of events', expected: 'Checks all passed.' },
   ])('reconciles a late V1 delta with $scenario', async ({ scenario, expected }) => {
     const handlers = captureServerEventHandlers();
     mockRuntimeBootstrap();
     const info = assistantMessage('assistant-1', 'user-1');
     if (info.role !== 'assistant') throw new Error('Expected assistant fixture');
     info.time = { created: 1, completed: 5 };
+    const finishing = scenario === 'finishing history ahead of events';
+    if (finishing) {
+      // A completion newer than this read is accepted as final, so it closes the live reply.
+      info.time.completed = Date.now() + 1000;
+      info.finish = 'stop';
+    }
     const ended = scenario === 'ended part';
     const part = {
       id: 'text-1',
@@ -1402,7 +1409,9 @@ describe('useOpenCode session state flows', () => {
       await waitFor(() => expect(handlers.has('message.updated')).toBe(true));
       stateModule.setState(storePath('activeSessionId', info.sessionID));
       stateModule.setState(storePath('sessions', [session(info.sessionID)]));
-      stateModule.replaceMessages([{ info: { ...info, time: { created: 1 } }, parts: [part] }]);
+      stateModule.replaceMessages([
+        { info: { ...info, time: { created: 1 }, finish: undefined }, parts: [part] },
+      ]);
       flushSolid();
       const delta = (text: string) =>
         handlers.get('message.part.delta')!({
@@ -1414,7 +1423,7 @@ describe('useOpenCode session state flows', () => {
             delta: text,
           },
         });
-      if (scenario === 'history ahead of events') {
+      if (finishing || scenario === 'history ahead of events') {
         delta(' all');
         flushSolid();
         const refresh = hookModule.recheckSessionStatus(info.sessionID);

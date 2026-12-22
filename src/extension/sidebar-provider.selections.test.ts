@@ -213,6 +213,54 @@ describe('session selection metadata', () => {
     });
   });
 
+  // Known bug: status polls replay a session list cached for up to five seconds. OpenCode V2 does
+  // not advance `updated` for metadata writes, so the cached row ties with the confirmed selection.
+  // Remove `.fails` with the fix. Unmet setup returns early, which `.fails` reports as a failure.
+  it.fails('does not restore the previous model from a session list cached before the switch', async () => {
+    const model = { providerID: 'openai', modelID: 'new-model' };
+    let session: Session = {
+      id: 'session-1',
+      projectID: 'project-1',
+      directory: '/repo',
+      title: 'Shared session',
+      version: '1',
+      time: { created: 1, updated: 2 },
+      metadata: { varro: { model: { provider: 'openai', model: 'old-model' } } },
+    };
+    const request = vi.fn(async (method: string, path: string, body?: unknown) => {
+      const { pathname } = new URL(path, 'http://localhost');
+      if (pathname === '/session/status') return {};
+      if (method === 'PATCH')
+        session = { ...session, metadata: asRecord(asRecord(body)?.metadata) ?? {} };
+      return pathname === '/session' ? [session] : session;
+    });
+    const { provider } = await createSidebarProviderInstance({ server: createServer({ request }) });
+    const { posted } = attachTestView(provider);
+    const pollStatuses = (id: number) =>
+      provider.handleMessage({
+        type: 'api/request',
+        payload: { id, method: 'GET', path: '/session/status' },
+      });
+    const syncedModels = () =>
+      posted.flatMap((message) => {
+        const record = asRecord(message);
+        return record?.type === 'session-models/sync'
+          ? [asRecord(asRecord(record.payload)?.models)?.['session-1']]
+          : [];
+      });
+
+    await pollStatuses(1);
+    if (asRecord(syncedModels().at(-1))?.modelID !== 'old-model') return;
+    await provider.handleMessage({
+      type: 'session-model/update',
+      payload: { sessionId: 'session-1', model, selectionId: 'model-selection-1' },
+    });
+    if (asRecord(syncedModels().at(-1))?.modelID !== 'new-model') return;
+    await pollStatuses(2);
+
+    expect(syncedModels().at(-1)).toEqual(model);
+  });
+
   it('serializes model, reasoning, agent and permission writes and restores another instance read-only', async () => {
     let session: Session = {
       id: 'session-1',
