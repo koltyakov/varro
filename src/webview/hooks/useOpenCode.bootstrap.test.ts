@@ -1,4 +1,4 @@
-import { flush as flushSolid } from 'solid-js';
+import { createEffect, createRoot, flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { describe, expect, it, vi } from 'vitest';
 import type { ProviderLimitStatus } from '../../shared/protocol';
@@ -70,6 +70,10 @@ describe('useOpenCode initialization', () => {
           type: 'server/status',
           payload: { state: 'running', url: 'http://127.0.0.1:4096' },
         });
+      },
+      stop: () => {
+        if (!handle) throw new Error('Missing bridge handler');
+        handle({ type: 'server/status', payload: { state: 'starting' } });
       },
       invalidateCatalog: () => {
         if (!handle) throw new Error('Missing bridge handler');
@@ -439,6 +443,52 @@ describe('useOpenCode initialization', () => {
       flushSolid();
       expect(clientMocks.sessionList).toHaveBeenCalledTimes(2);
     } finally {
+      fixture.dispose();
+      flushSolid();
+    }
+  });
+
+  it('restarts with more than one page of sessions while the open list preloads the next', async () => {
+    const fixture = await startupFixture();
+    flushSolid();
+    const catalog = Array.from({ length: 150 }, (_, index) => session(`session-${index}`));
+    clientMocks.sessionList.mockImplementation(async ({ limit }: { limit: number }) => ({
+      items: catalog.slice(0, limit),
+      hasMore: catalog.length > limit,
+    }));
+    const { state } = fixture.stateModule;
+    // The session list requests the next page as soon as a snapshot reports one.
+    const closeList = createRoot((cleanup) => {
+      createEffect(
+        () => state.sessionsHasMore && !state.sessionsLoadingMore,
+        (preload) => {
+          if (preload) void fixture.hookModule.loadMoreSessions();
+        }
+      );
+      return cleanup;
+    });
+    const requestedLimits = () => clientMocks.sessionList.mock.calls.map(([page]) => page.limit);
+    try {
+      fixture.start();
+      flushSolid();
+      await waitFor(() => expect(state.sessions).toHaveLength(150));
+      await waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
+
+      clientMocks.sessionList.mockClear();
+      fixture.stop();
+      flushSolid();
+      expect(fixture.stateModule.connectionInitialized()).toBe(false);
+      fixture.start();
+      flushSolid();
+
+      await waitFor(() => expect(requestedLimits()).toEqual([100, 200]));
+      await waitFor(() => expect(state.sessionsLoadingMore).toBe(false));
+      await waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
+      expect(fixture.stateModule.error()).toBeNull();
+      expect(state.sessions).toHaveLength(150);
+      expect(state.sessionsHasMore).toBe(false);
+    } finally {
+      closeList();
       fixture.dispose();
       flushSolid();
     }

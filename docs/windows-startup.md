@@ -217,6 +217,8 @@ acknowledgement still decide when a request is resolved.
 
 Session, routing, and question loads share applicable in-flight reads. Required-load
 failure does not mean readiness and does not release the routing send gate.
+Loading the next session page waits for session loads in progress, so it cannot supersede
+the one startup needs. A workspace change drops a waiting page before it is requested.
 A freshly launched server emits catalog events such as `integration.updated` and
 `models-dev.refreshed` while its first workspace requests run, and each event starts
 a newer agent/provider load. A superseded load still applies nothing, but its waiters

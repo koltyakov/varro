@@ -205,6 +205,29 @@ for (const [name, count, distance] of [
   });
 }
 
+for (const [name, lines, distances] of [
+  ['an empty composer', 1, [60, 120]],
+  ['a tall draft', 10, [120, 300]],
+] as const) {
+  for (const distance of distances) {
+    test(`leaving ${distance}px from the end with ${name} keeps that place`, async ({ page }) => {
+      await open(page, history(reading, 40, shortAnswer));
+      if (lines > 1) {
+        const draft = Array.from({ length: lines }, (_, line) => `Draft line ${line}`).join('\n');
+        await page.locator('.rich-composer').first().fill(draft);
+        await expect.poll(() => bottomDistance(page)).toBeLessThanOrEqual(1);
+      }
+      const block = await readAt(page, distance);
+      // The list grows by the composer's height on leaving, which would clamp this offset.
+      expect(await bottomDistance(page)).toBeGreaterThan(10);
+      await visitOther(page);
+      await sampleReveal(page, block);
+      await openFromList(page, 'Reading chat');
+      await expectSteadyReveal(page, block);
+    });
+  }
+}
+
 test('closing and reopening the active chat keeps its place', async ({ page }) => {
   await open(page, history(reading, 160, shortAnswer));
   const block = await readAt(page, 6_000);

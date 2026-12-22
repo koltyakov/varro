@@ -83,6 +83,7 @@ import {
 import { onMessage, postMessage } from '../../lib/bridge';
 import { setManualWorkspaceSelection } from '../../lib/app-state';
 import { STORAGE_KEYS, writeStored } from '../../lib/state-storage';
+import { isViewAttended } from '../../lib/view-attention';
 import { readStoredStringArray } from '../../lib/state-stored-values';
 import { startNewChatDraft } from '../../lib/new-chat-draft';
 import { requestWorkspaceSelection } from '../../lib/workspace-selection';
@@ -4462,7 +4463,10 @@ export function deriveSessionIndicators(
       }
       continue;
     }
-    if (editorSessionIds.has(displaySessionId)) continue;
+    const completedUnread =
+      sessionReadState?.completedUnread ?? isSessionCompletedResponseUnread(sessionId);
+    // An editor tab already shows its chat, unless the reply arrived with nobody there to read it.
+    if (editorSessionIds.has(displaySessionId) && (!completedUnread || isViewAttended())) continue;
     const selectedAgent = sessionReadState
       ? sessionReadState.selectedAgent
       : getSelectedAgentForSession(sessionId);
@@ -4477,9 +4481,7 @@ export function deriveSessionIndicators(
       }
       continue;
     }
-    if (!(sessionReadState?.completedUnread ?? isSessionCompletedResponseUnread(sessionId))) {
-      continue;
-    }
+    if (!completedUnread) continue;
     newlyCompletedIds.add(sessionId);
   }
 

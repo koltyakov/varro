@@ -54,6 +54,8 @@ import {
 import { toCssUrl } from '../UiIcon';
 import * as locationActions from './session-location-actions';
 import { resetSessionGoalStoreForTests } from '../../lib/stores/session-goal-store';
+import { acknowledgeVisibleChat } from '../../lib/stores/session-store';
+import { setHostAttention } from '../../lib/view-attention';
 
 type TestRuntimeValue =
   | string
@@ -1833,6 +1835,33 @@ describe('SessionListView model details', () => {
     renderSessionList();
 
     expect(container.querySelector('.session-item-indicator.is-completed')).toBeNull();
+  });
+
+  it.each([
+    ['build', '.is-completed'],
+    ['plan', '.is-plan-completed'],
+  ])('shows an unread %s reply in a visible editor tab nobody was watching', (agent, dot) => {
+    applyState(storePath('sessions', [session('session-1', 500)]));
+    applyState(storePath('lastSeenSessions', { 'session-1': 100 }));
+    applyState(storePath('sessionSelectedAgents', { 'session-1': agent }));
+    applyState(storePath('completedSessionResponses', { 'session-1': 500 }));
+    applyState(storePath('editorTabsOpen', true));
+    applyState(storePath('editorSessionIds', ['session-1']));
+    setHostAttention({ present: true, active: false });
+    try {
+      renderSessionList();
+      expect(container.querySelector(`.session-item-indicator${dot}`)).not.toBeNull();
+
+      setHostAttention({ present: true, active: true });
+      acknowledgeVisibleChat();
+      flushSolid();
+      expect(container.querySelector(`.session-item-indicator${dot}`)).toBeNull();
+    } finally {
+      setHostAttention({ present: true, active: true });
+      applyState((draft) => {
+        delete draft.sessionSelectedAgents['session-1'];
+      });
+    }
   });
 
   it('shows an unread completion dot when its open editor tab is not visible', () => {

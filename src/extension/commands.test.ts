@@ -1710,6 +1710,24 @@ describe('sidebar navigation commands', () => {
     expect(sidebar.switchSession).toHaveBeenNthCalledWith(2, 'next');
   });
 
+  it.each(['varro.chat.previousSession', 'varro.chat.nextSession'])(
+    'focuses the composer after %s has revealed the view',
+    async (command) => {
+      const { sidebar } = register();
+      const order: string[] = [];
+      sidebar.switchSession.mockImplementation(() => order.push('switch'));
+      sidebar.requestInputFocus.mockImplementation(() => order.push('focus'));
+      vscodeMock.commands.executeCommand.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        order.push('revealed');
+      });
+
+      await runCommand(command);
+
+      expect(order).toEqual(['switch', 'revealed', 'focus']);
+    }
+  );
+
   it('navigates session history in both directions', async () => {
     const { sidebar } = register();
 

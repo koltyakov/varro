@@ -402,11 +402,14 @@ function isActiveChatVisible(sessionId: string) {
   );
 }
 
-/** The user came back to a chat that stayed open while replies arrived. */
+/** The user came back to chats that stayed open, here or in editor tabs, while replies arrived. */
 export function acknowledgeVisibleChat() {
+  if (!isViewAttended()) return;
   const sessionId = state.activeSessionId;
-  if (sessionId && isViewAttended() && isActiveChatVisible(sessionId))
-    markSessionCaughtUp(sessionId);
+  if (sessionId && isActiveChatVisible(sessionId)) markSessionCaughtUp(sessionId);
+  for (const rootSessionId of state.editorSessionIds) {
+    for (const id of getSessionTreeIds(rootSessionId)) markSessionCaughtUp(id);
+  }
 }
 
 function recordStatusCompletionTransition(

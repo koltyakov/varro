@@ -24,7 +24,7 @@ import { applyChatFontConfig } from '../lib/chat-font-config';
 import { getWorkspaceStatusEventSummary } from '../lib/client';
 import { isString } from '../lib/runtime-values';
 import { STORAGE_KEYS, writeStored } from '../lib/state-storage';
-import { setHostAttention } from '../lib/view-attention';
+import { isViewAttended, setHostAttention } from '../lib/view-attention';
 import {
   applyModelPreferencesSnapshot,
   applySessionSelectedAgentUpdate,
@@ -253,10 +253,13 @@ export function createMountBridgeOperations(deps: {
         setWorkspaceStatuses: (entries) =>
           appStore.setState(storePath('workspaceStatuses', entries)),
         setEditorTabsState: (open, sessionIds, openSessionIds) => {
-          const seenSessionIds = new Set([...visibleEditorSessionIds, ...sessionIds]);
-          for (const rootSessionId of seenSessionIds) {
-            for (const sessionId of sessionStore.getSessionTreeIds(rootSessionId)) {
-              sessionStore.markSessionSeen(sessionId);
+          // The host republishes this during a turn, so a visible tab alone does not mean it was read.
+          if (isViewAttended()) {
+            const seenSessionIds = new Set([...visibleEditorSessionIds, ...sessionIds]);
+            for (const rootSessionId of seenSessionIds) {
+              for (const sessionId of sessionStore.getSessionTreeIds(rootSessionId)) {
+                sessionStore.markSessionSeen(sessionId);
+              }
             }
           }
           visibleEditorSessionIds = sessionIds;

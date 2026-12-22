@@ -941,6 +941,54 @@ describe('mount bridge helpers', () => {
     markSessionSeen.mockRestore();
   });
 
+  it('leaves visible editor chats unread while the view is unattended', () => {
+    const markSessionSeen = vi
+      .spyOn(sessionStore, 'markSessionSeen')
+      .mockImplementation(() => false);
+    const operations = createMountBridgeOperations({
+      ensureConnectionInitialized: vi.fn(),
+      getServerState: () => 'stopped',
+      invalidateConnection: vi.fn(),
+      getCurrentWorkspacePath: () => null,
+      setCurrentWorkspacePath: vi.fn(),
+      resetWorkspaceForChange: vi.fn(),
+      reloadWorkspaceAfterChange: vi.fn(),
+      isInitialized: () => false,
+      createSession: vi.fn(),
+      abortSession: vi.fn(),
+      refreshMcps: vi.fn(),
+      refreshProviders: vi.fn(),
+      applyTheme: vi.fn(),
+    });
+    const publishTabs = () =>
+      operations.handleExtensionMessage({
+        type: 'editor-tabs/state',
+        payload: { open: true, sessionIds: ['session-1'], openSessionIds: ['session-1'] },
+      });
+    try {
+      operations.handleExtensionMessage({
+        type: 'view-attention/update',
+        payload: { present: true, active: false },
+      });
+      publishTabs();
+      publishTabs();
+      expect(markSessionSeen).not.toHaveBeenCalled();
+
+      operations.handleExtensionMessage({
+        type: 'view-attention/update',
+        payload: { present: true, active: true },
+      });
+      publishTabs();
+      expect(markSessionSeen).toHaveBeenCalledWith('session-1');
+    } finally {
+      operations.handleExtensionMessage({
+        type: 'view-attention/update',
+        payload: { present: true, active: true },
+      });
+      markSessionSeen.mockRestore();
+    }
+  });
+
   it('routes workspace status events into shared workspace state', () => {
     getWorkspaceStatusEventSummaryMock.mockReturnValue({
       entries: [{ workspaceID: 'ws-1', status: 'connected' }],

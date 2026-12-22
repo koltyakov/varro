@@ -777,8 +777,10 @@ Direct input acquires ownership only when it can affect the transcript:
   latest reply on every visible frame.
 - Leaving a session while detached saves a DOM-free anchor and the newest message ID in
   `lib/reading-positions.ts`. Capture in an effect's compute phase or on list cleanup, while the
-  outgoing rows are still mounted, and only for a transcript that was revealed. Leaving at the bottom
-  deletes the entry. An ordinary return makes `readingRestore` the only scroll owner behind the loading
+  outgoing rows are still mounted, and only for a transcript that was revealed. Unmounting removes the
+  composer first, so the list has already grown and may be clamped to its new bottom: correct the
+  distance and anchor to the last observed viewport before judging them. Leaving at the bottom deletes
+  the entry. An ordinary return makes `readingRestore` the only scroll owner behind the loading
   cover: bottom follow is off, the virtual range is selected from the anchor on the first render, and
   measurement, changed-layout, width, and structural owners wait. Any owner that normally yields only to
   bottom follow must also yield to it, or it records an anchor at the unpositioned `scrollTop`. It loads

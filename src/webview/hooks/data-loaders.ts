@@ -784,20 +784,29 @@ export function createDataLoaderOperations(deps: {
       deps.setSessionsHasMore?.(false);
       return Promise.resolve();
     }
-    requestedSessionLimit = nextLimit;
+    const workspace = workspaceGeneration;
+    const loadPage = async () => {
+      // The session list asks for the next page while the load that reported it is still settling.
+      // Starting now would supersede that load and fail a startup waiting for it.
+      let pending = queuedSessionLoad ?? inFlightSessionLoad;
+      while (pending) {
+        await pending.catch(() => undefined);
+        if (workspace !== workspaceGeneration) return;
+        pending = queuedSessionLoad ?? inFlightSessionLoad;
+      }
+      requestedSessionLimit = nextLimit;
+      const loaded = await performSessionLoad(true);
+      if (loaded === false && requestedSessionLimit === nextLimit) {
+        requestedSessionLimit = previousLimit;
+      }
+    };
     deps.setSessionsLoadingMore?.(true);
     deps.setSessionsPaginationError?.(null);
-    const request = performSessionLoad(true)
-      .then((loaded) => {
-        if (loaded === false && requestedSessionLimit === nextLimit) {
-          requestedSessionLimit = previousLimit;
-        }
-      })
-      .finally(() => {
-        if (inFlightSessionPageLoad !== request) return;
-        inFlightSessionPageLoad = null;
-        deps.setSessionsLoadingMore?.(false);
-      });
+    const request = loadPage().finally(() => {
+      if (inFlightSessionPageLoad !== request) return;
+      inFlightSessionPageLoad = null;
+      deps.setSessionsLoadingMore?.(false);
+    });
     inFlightSessionPageLoad = request;
     return request;
   };

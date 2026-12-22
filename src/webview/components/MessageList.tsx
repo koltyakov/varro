@@ -7840,8 +7840,15 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   function rememberReadingPosition() {
     const revealed = revealedReading;
     if (!revealed || !containerRef?.isConnected || containerRef.clientHeight <= 1) return;
+    // Unmounting removes the composer first. The list grows into its space, and the browser clamps
+    // a reader near the end to the new bottom. Judge the position by the viewport they last saw.
+    const growth = Math.max(0, containerRef.clientHeight - lastContainerClientHeight);
+    const clamped =
+      growth > 0 && getDistanceFromBottom(containerRef) <= 1
+        ? Math.max(0, lastObservedScrollTop - containerRef.scrollTop)
+        : 0;
     const anchor =
-      followRequested || distanceFromBottom() <= REATTACH_THRESHOLD_PX
+      followRequested || distanceFromBottom() + growth - clamped <= REATTACH_THRESHOLD_PX
         ? null
         : captureWidthResizeVisibleScrollAnchor();
     if (!anchor) {
@@ -7849,6 +7856,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       return;
     }
     const { element: _element, diffHideDeficitEpoch: _epoch, ...reading } = anchor;
+    reading.top -= clamped;
+    if (reading.messageTop !== undefined) reading.messageTop -= clamped;
     saveReadingPosition(revealed.sessionId, { anchor: reading, tail: revealed.tail });
   }
   // The compute phase runs before rendering replaces the outgoing rows, while their geometry and

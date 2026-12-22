@@ -2056,6 +2056,71 @@ describe('data loaders', () => {
     flushSolid();
   });
 
+  it('waits for every session load in progress before requesting the next page', async () => {
+    const first = deferred<{ items: Session[]; hasMore: boolean }>();
+    const fresh = deferred<{ items: Session[]; hasMore: boolean }>();
+    const listSessions = vi
+      .fn<DataLoaderDependencies['listSessions']>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(fresh.promise)
+      .mockResolvedValue({ items: [], hasMore: false });
+    const operations = createDataLoaderOperations(createLoaderDeps({ listSessions }));
+
+    const initial = operations.loadSessions();
+    const more = operations.loadMoreSessions();
+    expect(operations.loadMoreSessions()).toBe(more);
+    // A fresh load replaces the first one while the page waits.
+    const replacement = operations.loadSessions({ fresh: true });
+    first.resolve({ items: [], hasMore: true });
+    await initial;
+    flushSolid();
+    expect(listSessions.mock.calls).toEqual([[100], [100]]);
+
+    fresh.resolve({ items: [], hasMore: true });
+    await expect(replacement).resolves.toBe(true);
+    await more;
+    flushSolid();
+    expect(listSessions.mock.calls).toEqual([[100], [100], [200]]);
+  });
+
+  it('drops a waiting page when the workspace changes', async () => {
+    const previous = deferred<{ items: Session[]; hasMore: boolean }>();
+    const next = deferred<{ items: Session[]; hasMore: boolean }>();
+    const applySessions = vi.fn();
+    const setSessionsLoadingMore = vi.fn();
+    const listSessions = vi
+      .fn<DataLoaderDependencies['listSessions']>()
+      .mockReturnValueOnce(previous.promise)
+      .mockReturnValueOnce(next.promise)
+      .mockResolvedValue({ items: [], hasMore: false });
+    const operations = createDataLoaderOperations(
+      createLoaderDeps({ listSessions, applySessions, setSessionsLoadingMore })
+    );
+
+    const abandoned = operations.loadSessions();
+    const more = operations.loadMoreSessions();
+    // Even a change that keeps the catalog, and so its page size, must not keep the unsent page.
+    operations.invalidateWorkspace({ preserveSessionCatalog: true });
+    expect(setSessionsLoadingMore.mock.calls).toEqual([[true], [false]]);
+    const startup = operations.loadEssentialSnapshots();
+
+    previous.resolve({ items: [session('previous')], hasMore: true });
+    await Promise.all([abandoned, more]);
+    flushSolid();
+    expect(listSessions.mock.calls).toEqual([[100], [100]]);
+    expect(applySessions).not.toHaveBeenCalled();
+
+    next.resolve({ items: [session('next')], hasMore: true });
+    await expect(startup).resolves.toEqual({ state: 'loaded', failed: [] });
+    flushSolid();
+    expect(applySessions).toHaveBeenCalledExactlyOnceWith([session('next')], false);
+
+    await operations.loadMoreSessions();
+    flushSolid();
+    expect(listSessions).toHaveBeenLastCalledWith(200);
+    expect(setSessionsLoadingMore.mock.calls).toEqual([[true], [false], [true], [false]]);
+  });
+
   it('clears a stale pagination error after a successful session refresh', async () => {
     const setSessionsPaginationError = vi.fn();
     const operations = createDataLoaderOperations(

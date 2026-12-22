@@ -312,11 +312,14 @@ export function registerCommands(
     vscode.commands.registerCommand('varro.chat.previousSession', async () => {
       sidebar.switchSession('previous');
       await revealSidebar();
+      // Revealing the view drops the focus the switched chat just took.
+      sidebar.requestInputFocus();
     }),
 
     vscode.commands.registerCommand('varro.chat.nextSession', async () => {
       sidebar.switchSession('next');
       await revealSidebar();
+      sidebar.requestInputFocus();
     }),
 
     vscode.commands.registerCommand('varro.chat.navigateBack', async () => {
