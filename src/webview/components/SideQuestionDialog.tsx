@@ -37,7 +37,8 @@ export function SideQuestionDialog(props: {
   const titleID = createUniqueId();
   // The dialog is keyed by its thread, which never changes while it is mounted.
   const thread = untrack(() => props.thread);
-  const { question, turns, submittedQuestion, pending, error, minimumHeight } = thread;
+  const { question, turns, submittedQuestion, failedQuestion, pending, error, minimumHeight } =
+    thread;
   const [focused, setFocused] = createSignal(false);
   const [copied, setCopied] = createSignal<number | null>(null);
   const canSend = createMemo(() => !!question().trim() && !thread.unavailableReason());
@@ -107,6 +108,12 @@ export function SideQuestionDialog(props: {
       setFocused(false);
       focusInput();
     }
+  }
+
+  function retry() {
+    if (!thread.retry()) return;
+    revealLatest();
+    focusInput();
   }
 
   const focus = modalFocus({ preventScrollOnRestore: true });
@@ -230,6 +237,9 @@ export function SideQuestionDialog(props: {
             <Show when={submittedQuestion()}>
               <SideQuestionBubble text={submittedQuestion()} />
             </Show>
+            <Show when={failedQuestion()}>
+              <SideQuestionBubble text={failedQuestion()} />
+            </Show>
             <Show when={pending()}>
               <div
                 class="interactive-item-container interactive-response"
@@ -246,6 +256,11 @@ export function SideQuestionDialog(props: {
                 {error()}
               </p>
             </Show>
+            <Show when={failedQuestion()}>
+              <button type="button" class="question-btn side-question-retry" onClick={retry}>
+                Retry
+              </button>
+            </Show>
           </div>
           <Show when={!pending() || turns().length > 0}>
             <div class="side-question-composer">
@@ -255,6 +270,7 @@ export function SideQuestionDialog(props: {
                     inputRef = element;
                   }}
                   ariaLabel={turns().length ? 'Follow-up question' : 'Question'}
+                  modalAutofocus
                   centerCaret
                   placeholder={turns().length ? 'Ask a follow-up…' : 'Ask about this conversation…'}
                   value={question()}
@@ -289,7 +305,7 @@ export function SideQuestionDialog(props: {
                     when={pending()}
                     fallback={
                       <Show
-                        when={error()}
+                        when={error() && !failedQuestion()}
                         fallback={
                           <SendControls
                             showBusyControls={false}

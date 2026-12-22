@@ -75,6 +75,8 @@ type SessionSelectionDeps = {
   ): void;
   syncFailedSessionsFromMessages(messages: MessageEntry[]): void;
   requestMessageListScrollToBottom(): void;
+  /** True when the transcript will reopen where the reader left it instead of at the bottom. */
+  hasReadingPosition?(sessionId: string): boolean;
   deriveSelectedAgentFromMessages(messages: MessageEntry[]): string | null;
   deriveSelectedModelFromMessages(messages: MessageEntry[]): SelectedModel | null;
   syncTodosForSession(sessionId: string, messages: MessageEntry[]): Promise<void>;
@@ -275,7 +277,9 @@ export async function selectSessionWithDependencies(
   goalReadController.abort();
   if (!isCurrentSelection()) return { state: 'superseded' };
   clearMessagesLoadingIfOwned();
-  if (!preserveTranscript) deps.requestMessageListScrollToBottom();
+  if (!preserveTranscript && !deps.hasReadingPosition?.(id)) {
+    deps.requestMessageListScrollToBottom();
+  }
 
   const statuses = await statusSync;
   if (!isCurrentSelection()) return { state: 'superseded' };

@@ -677,6 +677,26 @@ input:focus-visible {
   border-color: color-mix(in srgb, var(--color-vscode-fg) 45%, transparent);
 }
 
+/* Replies that arrived while the reader was in another chat need words, not only an arrow. */
+.jump-to-latest-button.has-new-replies {
+  gap: 6px;
+  width: auto;
+  padding: 0 10px 0 12px;
+  /* Opaque, so transcript text does not show through the label. */
+  background: var(--color-vscode-widget-bg);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.jump-to-latest-button.has-new-replies:hover {
+  background: color-mix(in srgb, var(--color-vscode-widget-bg) 92%, var(--color-vscode-fg));
+}
+
+.has-new-replies > .jump-to-latest-activity {
+  position: static;
+  transform: none;
+}
+
 .jump-to-latest-button:focus-visible {
   outline: 1px solid color-mix(in srgb, var(--color-vscode-fg) 60%, transparent);
   outline-offset: 1px;

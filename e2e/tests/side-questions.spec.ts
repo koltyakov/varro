@@ -1040,6 +1040,44 @@ for (const width of [390, 1100]) {
     await expect(dialog).toHaveCount(0);
   });
 
+  test(`returning with a main draft keeps typing in the side question at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await prepare(page, 'session-search');
+    const open = (sessionId: string) =>
+      postWebviewMessage(page, { type: 'command/open-session', payload: { sessionId } });
+    await open('session-search-alpha');
+    const composer = page.locator('.rich-composer').first();
+    await composer.fill('/btw Why did that fail?');
+    await composer.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Side question' });
+    await answer(page);
+    await expect(dialog.locator('.side-question-answer')).toHaveCount(1);
+
+    await open('session-search-beta');
+    await expect(dialog).toHaveCount(0);
+    // The host's focus command is what makes a remounted composer claim focus.
+    await postWebviewMessage(page, { type: 'command/focus-input' });
+    await composer.click();
+    await page.keyboard.type('Unsent main draft');
+    await composer.press('Home');
+    // Returning through the list remounts the main composer, which restores its focus and caret
+    // after the dialog has mounted.
+    const back = page.getByRole('button', { name: 'Back to sessions' });
+    if (await back.isVisible()) await back.click();
+    await page
+      .locator('.session-item[data-session-id="session-search-alpha"] .session-item-main')
+      .first()
+      .click();
+    await expect(dialog).toBeVisible();
+    await page.waitForTimeout(500);
+    await expect(dialog.getByLabel('Follow-up question')).toBeFocused();
+    await page.keyboard.type('And why now?');
+    await expect(dialog.getByLabel('Follow-up question')).toHaveText('And why now?');
+    await expect(composer).toHaveText('Unsent main draft');
+  });
+
   test(`shared side composer supports multiline, undo, and request-local Stop at ${width}px`, async ({
     page,
   }) => {

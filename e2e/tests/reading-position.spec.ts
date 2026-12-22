@@ -1,0 +1,365 @@
+import { expect, test, type Page } from '@playwright/test';
+import type { MessageEntry } from '../../src/webview/types';
+import { installPlaybackCapture, postWebviewMessage } from './helpers';
+
+const created = 1_780_000_000_000;
+const directory = '/workspace';
+const reading = 'reading-long';
+const other = 'reading-other';
+const paragraph = 'A longer response paragraph with enough words to wrap. '.repeat(8);
+
+function message(sessionID: string, index: number, text: string): MessageEntry {
+  const id = `${sessionID}-${String(index).padStart(4, '0')}`;
+  const time = created + index * 10;
+  const parts: MessageEntry['parts'] = [
+    { id: `text-${id}`, messageID: id, sessionID, type: 'text', text },
+  ];
+  if (index % 2 === 0) {
+    return {
+      info: {
+        id,
+        sessionID,
+        role: 'user',
+        agent: 'build',
+        model: { providerID: 'test', modelID: 'test' },
+        time: { created: time },
+      },
+      parts,
+    };
+  }
+  return {
+    info: {
+      id,
+      parentID: `${sessionID}-${String(index - 1).padStart(4, '0')}`,
+      sessionID,
+      role: 'assistant',
+      mode: 'build',
+      agent: 'build',
+      providerID: 'test',
+      modelID: 'test',
+      time: { created: time, completed: time + 1 },
+      finish: 'stop',
+      path: { cwd: directory, root: directory },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    },
+    parts,
+  };
+}
+
+function history(sessionID: string, count: number, answer: (index: number) => string) {
+  return Array.from({ length: count }, (_, index) =>
+    message(sessionID, index, index % 2 === 0 ? `Prompt ${index}` : answer(index))
+  );
+}
+
+const shortAnswer = (index: number) =>
+  `Response ${index}.\n\n${Array.from({ length: 1 + (index % 5) }, () => paragraph).join('\n\n')}`;
+
+const session = (id: string, title: string) => ({
+  id,
+  projectID: 'test',
+  directory,
+  title,
+  version: '1',
+  time: { created, updated: created },
+});
+
+async function open(page: Page, messages: MessageEntry[], query = '') {
+  await page.setViewportSize({ width: 480, height: 850 });
+  await installPlaybackCapture(page, {
+    session: session(reading, 'Reading chat'),
+    initialMessages: messages,
+    childSessions: [
+      {
+        session: session(other, 'Other chat'),
+        messages: history(other, 40, shortAnswer),
+        status: { type: 'idle' },
+      },
+    ],
+  });
+  await page.goto(`/e2e/harness/index.html?scenario=session-playback${query}`);
+  await expect(page.locator(`[data-msg-id="${messages.at(-1)!.info.id}"]`)).toBeInViewport();
+  await expect.poll(() => bottomDistance(page)).toBeLessThanOrEqual(1);
+}
+
+const bottomDistance = (page: Page) =>
+  page
+    .locator('.interactive-list')
+    .evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop);
+
+/** Scrolls up like a reader, then waits until the rows stop moving. */
+async function readAt(page: Page, distance: number) {
+  const list = page.locator('.interactive-list');
+  await list.hover();
+  for (let moved = 0; moved < distance; moved += 600) {
+    await page.mouse.wheel(0, -Math.min(600, distance - moved));
+    await page.waitForTimeout(30);
+  }
+  await page.waitForTimeout(400);
+  return firstBlock(page);
+}
+
+/** The first text block fully on screen, identified by its row, order in the row and offset. */
+function firstBlock(page: Page) {
+  return page.locator('.interactive-list').evaluate((element) => {
+    const view = element.getBoundingClientRect();
+    for (const row of element.querySelectorAll<HTMLElement>('[data-msg-id]')) {
+      const blocks = [...row.querySelectorAll<HTMLElement>('.rendered-markdown p')];
+      for (const [index, block] of blocks.entries()) {
+        const rect = block.getBoundingClientRect();
+        if (rect.top >= view.top + 8 && rect.bottom <= view.bottom)
+          return { id: row.dataset.msgId!, index, top: rect.top - view.top };
+      }
+    }
+    throw new Error('No text block is visible');
+  });
+}
+
+type Block = Awaited<ReturnType<typeof firstBlock>>;
+
+/** Samples one block on every painted frame while the transcript is revealed. */
+async function sampleReveal(page: Page, block: Block) {
+  await page.evaluate(({ id, index }) => {
+    const samples: Array<number | null> = [];
+    Object.assign(window, { readingSamples: samples });
+    const sample = () => {
+      const list = document.querySelector('.interactive-list');
+      const covered = !!document.querySelector('.chat-messages-loading');
+      // Frames of the other chat, before and after the switch, are not part of this reveal.
+      if (list && !covered && list.querySelector(`[data-msg-id^="${id.slice(0, -5)}"]`)) {
+        const row = [...list.querySelectorAll<HTMLElement>('[data-msg-id]')].find(
+          (candidate) => candidate.dataset.msgId === id
+        );
+        const target = row?.querySelectorAll('.rendered-markdown p')[index];
+        samples.push(
+          target ? target.getBoundingClientRect().top - list.getBoundingClientRect().top : null
+        );
+      }
+      if (samples.length < 45) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  }, block);
+}
+
+const samples = (page: Page) =>
+  page.evaluate(
+    // SAFETY: `sampleReveal` installs this array on the isolated harness page.
+    () => (window as typeof window & { readingSamples: Array<number | null> }).readingSamples
+  );
+
+async function expectSteadyReveal(page: Page, block: Block) {
+  await expect.poll(async () => (await samples(page)).length).toBeGreaterThanOrEqual(45);
+  const tops = await samples(page);
+  for (const top of tops) {
+    expect(top, JSON.stringify({ block, tops })).not.toBeNull();
+    expect(Math.abs(top! - block.top), JSON.stringify({ block, tops })).toBeLessThanOrEqual(1);
+  }
+}
+
+async function openFromList(page: Page, title: string) {
+  await page.getByLabel('Back to sessions').click();
+  await expect(page.locator('.interactive-list')).toHaveCount(0);
+  await page.locator('.session-item').filter({ hasText: title }).click();
+}
+
+async function visitOther(page: Page) {
+  await openFromList(page, 'Other chat');
+  await expect(page.locator(`[data-msg-id="${other}-0039"]`)).toBeInViewport();
+  await expect.poll(() => bottomDistance(page)).toBeLessThanOrEqual(1);
+}
+
+function appendReply(page: Page, index: number) {
+  const entry = message(reading, index, `Late reply ${index}`);
+  return page.evaluate(({ info, parts }) => {
+    // SAFETY: The isolated harness exposes its transcript mutators for these assertions.
+    const harness = (
+      window as typeof window & {
+        __varroE2E: {
+          updateMessageInfo: (value: MessageEntry['info']) => void;
+          updateMessagePart: (value: MessageEntry['parts'][number]) => void;
+        };
+      }
+    ).__varroE2E;
+    harness.updateMessageInfo(info);
+    for (const part of parts) harness.updateMessagePart(part);
+  }, entry);
+}
+
+const jumpButton = (page: Page) => page.getByRole('button', { name: 'Scroll to latest message' });
+const newRepliesButton = (page: Page) => page.getByRole('button', { name: 'Jump to new replies' });
+
+for (const [name, count, distance] of [
+  ['a virtualized transcript', 160, 9_000],
+  ['a short transcript', 12, 700],
+] as const) {
+  test(`returning to ${name} reveals the message that was being read`, async ({ page }) => {
+    await open(page, history(reading, count, shortAnswer));
+    const block = await readAt(page, distance);
+    await visitOther(page);
+    await sampleReveal(page, block);
+    await openFromList(page, 'Reading chat');
+    await expectSteadyReveal(page, block);
+    await expect(jumpButton(page)).toBeVisible();
+    await expect(newRepliesButton(page)).toHaveCount(0);
+  });
+}
+
+test('closing and reopening the active chat keeps its place', async ({ page }) => {
+  await open(page, history(reading, 160, shortAnswer));
+  const block = await readAt(page, 6_000);
+  await openFromList(page, 'Reading chat');
+  await expect(page.locator('.interactive-list [data-msg-id]').first()).toBeAttached();
+  await expect.poll(async () => (await firstBlock(page)).id).toBe(block.id);
+  expect(Math.abs((await firstBlock(page)).top - block.top)).toBeLessThanOrEqual(1);
+});
+
+test('returning inside one very long reply keeps the same paragraph', async ({ page }) => {
+  const long = (index: number) =>
+    index === 5
+      ? Array.from({ length: 80 }, (_, line) => `Paragraph ${line}. ${paragraph}`).join('\n\n')
+      : shortAnswer(index);
+  await open(page, history(reading, 8, long));
+  const block = await readAt(page, 5_000);
+  expect(block).toMatchObject({ id: `${reading}-0005` });
+  expect(block.index).toBeGreaterThan(5);
+  await visitOther(page);
+  await sampleReveal(page, block);
+  await openFromList(page, 'Reading chat');
+  await expectSteadyReveal(page, block);
+});
+
+test('a chat left at its end reopens at its end', async ({ page }) => {
+  await open(page, history(reading, 160, shortAnswer));
+  await visitOther(page);
+  await appendReply(page, 161);
+  await openFromList(page, 'Reading chat');
+  await expect(page.locator(`[data-msg-id="${reading}-0161"]`)).toBeInViewport();
+  await expect.poll(() => bottomDistance(page)).toBeLessThanOrEqual(1);
+  await expect(newRepliesButton(page)).toHaveCount(0);
+});
+
+test('replies that arrived while away offer a labelled jump', async ({ page }) => {
+  await open(page, history(reading, 160, shortAnswer));
+  const block = await readAt(page, 3_000);
+  await visitOther(page);
+  await appendReply(page, 161);
+  await sampleReveal(page, block);
+  await openFromList(page, 'Reading chat');
+  await expectSteadyReveal(page, block);
+
+  await expect(newRepliesButton(page)).toBeVisible();
+  await expect(newRepliesButton(page)).toHaveText('New replies');
+  await newRepliesButton(page).click();
+  await expect(page.locator(`[data-msg-id="${reading}-0161"]`)).toBeInViewport();
+  await expect.poll(() => bottomDistance(page)).toBeLessThanOrEqual(1);
+
+  // They have been seen now, so scrolling back up offers the ordinary button.
+  await readAt(page, 1_200);
+  await expect(jumpButton(page)).toBeVisible();
+});
+
+test('a notification opens the latest message and drops the saved place', async ({ page }) => {
+  await open(page, history(reading, 160, shortAnswer));
+  await readAt(page, 6_000);
+  await visitOther(page);
+  await appendReply(page, 161);
+  await postWebviewMessage(page, {
+    type: 'command/open-session',
+    payload: { sessionId: reading, directory },
+  });
+  await expect(page.locator(`[data-msg-id="${reading}-0161"]`)).toBeInViewport();
+  await expect.poll(() => bottomDistance(page)).toBeLessThanOrEqual(1);
+
+  await visitOther(page);
+  await openFromList(page, 'Reading chat');
+  await expect(page.locator(`[data-msg-id="${reading}-0161"]`)).toBeInViewport();
+  await expect.poll(() => bottomDistance(page)).toBeLessThanOrEqual(1);
+});
+
+test('a notification leaving the chat still restores it on an ordinary return', async ({
+  page,
+}) => {
+  await open(page, history(reading, 160, shortAnswer));
+  const block = await readAt(page, 4_000);
+  // A direct switch replaces the rows in place, without going through the session list.
+  await postWebviewMessage(page, {
+    type: 'command/open-session',
+    payload: { sessionId: other, directory },
+  });
+  await expect(page.locator(`[data-msg-id="${other}-0039"]`)).toBeInViewport();
+  await sampleReveal(page, block);
+  await openFromList(page, 'Reading chat');
+  await expectSteadyReveal(page, block);
+});
+
+test('a saved place on an older page is loaded before the chat is shown', async ({ page }) => {
+  await open(page, history(reading, 300, shortAnswer), '&windowed=1&messagePageSize=40');
+  // Reading past the newest page loads the one before it.
+  await expect
+    .poll(async () => Number((await readAt(page, 1_800)).id.slice(-4)), { timeout: 20_000 })
+    .toBeLessThan(255);
+  const block = await firstBlock(page);
+  await visitOther(page);
+  await sampleReveal(page, block);
+  await openFromList(page, 'Reading chat');
+  await expectSteadyReveal(page, block);
+});
+
+test('scrolling right after returning keeps the reader in charge', async ({ page }) => {
+  await open(page, history(reading, 160, shortAnswer));
+  const block = await readAt(page, 6_000);
+  await visitOther(page);
+  await openFromList(page, 'Reading chat');
+  const row = page.locator(`[data-msg-id="${block.id}"]`);
+  await expect(row).toBeInViewport();
+  const list = page.locator('.interactive-list');
+  await list.hover();
+  const before = await list.evaluate((element) => element.scrollTop);
+  await page.mouse.wheel(0, -900);
+  await expect
+    .poll(() => list.evaluate((element) => element.scrollTop))
+    .not.toBeCloseTo(before, -1);
+  await page.waitForTimeout(300);
+  const settled = await firstBlock(page);
+  await page.waitForTimeout(500);
+  expect(await firstBlock(page)).toEqual(settled);
+  expect(settled.id).not.toBe(block.id);
+});
+
+test('a saved place expires after eight hours', async ({ page }) => {
+  await open(page, history(reading, 160, shortAnswer));
+  await readAt(page, 6_000);
+  await visitOther(page);
+  await page.evaluate(() => {
+    const now = Date.now.bind(Date);
+    Date.now = () => now() + 8 * 60 * 60 * 1000;
+  });
+  await openFromList(page, 'Reading chat');
+  await expect(page.locator(`[data-msg-id="${reading}-0159"]`)).toBeInViewport();
+  await expect.poll(() => bottomDistance(page)).toBeLessThanOrEqual(1);
+});
+
+test('a waiting permission is shown instead of the saved place', async ({ page }) => {
+  await open(page, history(reading, 160, shortAnswer));
+  await readAt(page, 6_000);
+  await visitOther(page);
+  await postWebviewMessage(page, {
+    type: 'server/event',
+    payload: {
+      type: 'permission.asked',
+      properties: {
+        id: 'permission-while-away',
+        sessionID: reading,
+        permission: 'bash',
+        title: 'Run tests',
+        metadata: { command: 'npm test' },
+        patterns: ['npm test'],
+        time: { created: Date.now() },
+      },
+    },
+  });
+  await openFromList(page, 'Reading chat');
+  await expect(page.locator('.interactive-list .permission-command')).toBeInViewport();
+  await expect.poll(() => bottomDistance(page)).toBeLessThanOrEqual(1);
+});

@@ -3824,6 +3824,17 @@ test.describe('auto-scroll', () => {
     await page.getByLabel('Back to sessions').click();
     await page.locator('.session-item').filter({ hasText: 'Cold large paginated history' }).click();
     await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+    // The reader left at the first message, so an ordinary return shows it again.
+    await expect(page.locator('.chat-messages-loading')).toHaveCount(0);
+    await expect(
+      page.getByText(/^Review cold-session history section 0\./).first()
+    ).toBeInViewport();
+    await page.getByRole('button', { name: 'Scroll to latest message' }).click();
+    await expect
+      .poll(() =>
+        list.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)
+      )
+      .toBeLessThanOrEqual(1);
     const wheelListenerOptions = await page.evaluate(() => {
       const instrumentedWindow = window as Window & {
         varroWheelListenerOptions?: Array<{ passive: boolean; target: EventTarget }>;

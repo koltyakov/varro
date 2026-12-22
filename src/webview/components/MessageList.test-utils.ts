@@ -12,6 +12,7 @@ import {
   state,
   stopLoading,
 } from '../lib/state';
+import { resetReadingPositions } from '../lib/reading-positions';
 import type { AppState } from '../lib/state';
 import type {
   AssistantMessage,
@@ -79,6 +80,8 @@ export function installMessageListTestEnvironment(
     vi.useRealTimers();
     environment.getContainer()?.remove();
     environment.setContainer(null);
+    // Unmounting a detached list saves its place, and these tests share session IDs.
+    resetReadingPositions();
     setState(storePath('messages', []));
     setState(storePath('sessions', []));
     setState(storePath('permissions', []));

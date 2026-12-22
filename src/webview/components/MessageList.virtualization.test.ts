@@ -26,6 +26,7 @@ import {
   sameMessageBlockBoundaries,
   getThinkingLayoutSignatures,
 } from './message-list/row-layout';
+import { forgetReadingPosition } from '../lib/reading-positions';
 import { startEditingMessage, stopEditingMessage } from '../lib/message-edit-state';
 import {
   cacheSessionHistoryPage,
@@ -1937,6 +1938,8 @@ describe('MessageList history pagination', () => {
     await Promise.resolve();
     flushSolid();
 
+    // This reopening checks bottom follow, so it must not restore the detached position.
+    forgetReadingPosition('session-1');
     openSession(sessionOneMessages);
     await Promise.resolve();
     flushSolid();

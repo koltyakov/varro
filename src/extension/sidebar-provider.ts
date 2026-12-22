@@ -348,7 +348,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private focusedChatSurface: WebviewInstanceContext['surface'] | null = null;
   private readonly permissionModeQueues = new Map<string, Promise<unknown>>();
   private readonly sessionSelectionUpdatedAt = new Map<string, number>();
-  private readonly sessionSelectionConfirmedOrder = new Map<string, number>();
+  private readonly sessionSelectionOrder = new Map<string, number>();
   private readonly sessionTransfers = new Map<
     string,
     { directory: string; viewIds: Set<string> }
@@ -2863,7 +2863,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     const sessionId = event.properties?.info?.id || event.properties?.sessionID;
     if (!sessionId) return;
     this.sessionSelectionUpdatedAt.delete(sessionId);
-    this.sessionSelectionConfirmedOrder.delete(sessionId);
+    this.sessionSelectionOrder.delete(sessionId);
     const cleanup = Promise.all([
       this.sessionPermissionModes.removeSession(sessionId),
       this.sessionSelectedModels.removeSession(sessionId),
@@ -3550,16 +3550,17 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     const model = readSessionModelMetadata(metadata);
     const agent = readSessionAgentMetadata(metadata);
     if (!model && !agent) return;
-    // A read started before a confirmed selection can arrive, or be replayed from a cache, after
-    // the write queue has drained. Its `updated` can match the confirmed one, so compare order.
-    const confirmedOrder = this.sessionSelectionConfirmedOrder.get(sessionId);
-    if (readOrder !== undefined && confirmedOrder !== undefined && readOrder < confirmedOrder)
-      return;
+    // A read older than the current selection can arrive late or be replayed from a cache. That
+    // selection was confirmed here, or restored from a newer read of another client's change.
+    // `updated` can match in both, so compare order.
+    const currentOrder = this.sessionSelectionOrder.get(sessionId);
+    if (readOrder !== undefined && currentOrder !== undefined && readOrder < currentOrder) return;
     const confirmedAt = this.sessionSelectionUpdatedAt.get(sessionId);
     if (updatedAt !== undefined && Number.isFinite(updatedAt)) {
       if (confirmedAt !== undefined && updatedAt < confirmedAt) return;
       this.sessionSelectionUpdatedAt.set(sessionId, updatedAt);
     }
+    if (readOrder !== undefined) this.sessionSelectionOrder.set(sessionId, readOrder);
     if (model && this.sessionSelectedModels.restore(sessionId, model)) {
       this.post({
         type: 'session-models/sync',
@@ -3609,7 +3610,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         );
         updatedAt = asRecord(updatedSession?.time)?.updated ?? updatedAt;
       }
-      this.sessionSelectionConfirmedOrder.set(sessionId, nextReadOrder());
+      this.sessionSelectionOrder.set(sessionId, nextReadOrder());
       if (selection.model) {
         await this.sessionSelectedModels.set(sessionId, selection.model);
         this.post({

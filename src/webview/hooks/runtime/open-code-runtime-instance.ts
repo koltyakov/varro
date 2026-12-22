@@ -12,6 +12,7 @@ import type {
   WebviewThemeKind,
 } from '../../../shared/protocol';
 import { syncWindowChatTheme } from '../../lib/window-chat-theme';
+import { forgetReadingPosition, getReadingPosition } from '../../lib/reading-positions';
 import type { PermissionApprovalOptions } from '../../../shared/opencode-types';
 import {
   AUTO_APPROVE_JUDGE_TIMEOUT_MS,
@@ -1636,6 +1637,8 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
             uiStore.requestMessageListScrollToBottom(undefined, { immediate: true });
             return;
           }
+          // The host opens a chat for a notification or an explicit move, so show its latest reply.
+          if (!preserveTranscript) forgetReadingPosition(sessionId);
           void selectSession(sessionId, { directory, preserveTranscript });
         },
         abortSession: () => {
@@ -3158,6 +3161,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       },
       syncFailedSessionsFromMessages: sessionStore.syncFailedSessionsFromMessages,
       requestMessageListScrollToBottom: uiStore.requestMessageListScrollToBottom,
+      hasReadingPosition: (id) => getReadingPosition(id) !== null,
       deriveSelectedAgentFromMessages,
       deriveSelectedModelFromMessages: (messages) =>
         resolveMessagesSelectedModel(

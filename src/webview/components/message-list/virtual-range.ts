@@ -29,6 +29,8 @@ interface VirtualWindowOptions {
   autoScroll: Accessor<boolean>;
   initialPositioningSessionId: Accessor<string | null>;
   openingRange: Accessor<'buffer' | 'tail' | 'viewport'>;
+  /** Saved position a reopening transcript is settling on behind its loading cover. */
+  readingAnchor: Accessor<VisibleScrollAnchor | null>;
   readonly directScrollInputEpoch: number;
   readonly touchScrollEpoch: number;
   readonly userScrollOwnershipEpoch: number;
@@ -68,6 +70,7 @@ export function createVirtualWindow(host: VirtualWindowOptions) {
     autoScroll,
     initialPositioningSessionId,
     openingRange,
+    readingAnchor,
     getCurrentPendingHistoryAnchor,
     widthResizePinnedMessageId,
     scrollTop,
@@ -155,6 +158,8 @@ export function createVirtualWindow(host: VirtualWindowOptions) {
         host.pendingStructuralScrollAnchor.ownershipEpoch === host.userScrollOwnershipEpoch
           ? host.pendingStructuralScrollAnchor.anchor
           : null;
+      const reading = readingAnchor();
+      const readingIndex = reading ? messageIndexById().get(reading.messageId) : undefined;
       const widthAnchorMessageId = widthResizePinnedMessageId();
       const layoutAnchor = changedLayoutAnchor();
       const layoutAnchorMessageId = layoutAnchor?.messageId;
@@ -163,13 +168,15 @@ export function createVirtualWindow(host: VirtualWindowOptions) {
         ? messageIndexById().get(editedMessageId)
         : pendingAnchor && !pendingAnchor.invalidated && pendingAnchor.anchor
           ? messageIndexById().get(pendingAnchor.anchor.messageId)
-          : structuralAnchor
-            ? messageIndexById().get(structuralAnchor.messageId)
-            : widthAnchorMessageId
-              ? messageIndexById().get(widthAnchorMessageId)
-              : layoutAnchorMessageId
-                ? messageIndexById().get(layoutAnchorMessageId)
-                : undefined;
+          : readingIndex !== undefined
+            ? readingIndex
+            : structuralAnchor
+              ? messageIndexById().get(structuralAnchor.messageId)
+              : widthAnchorMessageId
+                ? messageIndexById().get(widthAnchorMessageId)
+                : layoutAnchorMessageId
+                  ? messageIndexById().get(layoutAnchorMessageId)
+                  : undefined;
       // After a prepend the new prefix is ahead of scrollTop. Select the reader's
       // neighbors directly instead of mounting the page head and discarding it
       // when the DOM anchor restores. A held thumb keeps its numeric destination.
@@ -182,9 +189,10 @@ export function createVirtualWindow(host: VirtualWindowOptions) {
           ? pendingAnchor.anchor
           : null;
       // Width reflow and partially loaded diffs can instead move scrollTop before
-      // their new heights reach the prefix.
+      // their new heights reach the prefix. A reopened transcript has no scrollTop yet.
       const rangeAnchor =
         historyAnchor ??
+        reading ??
         (widthAnchorMessageId
           ? host.widthResizeAnchor
           : pendingInlineDiffLoads.size > 0
@@ -194,7 +202,12 @@ export function createVirtualWindow(host: VirtualWindowOptions) {
         viewport.scrollTop =
           (metrics.prefix.at(anchorIndex) ?? 0) - (rangeAnchor.messageTop ?? rangeAnchor.top);
       }
-      const opening = positioningAtBottom && anchorIndex === undefined ? openingRange() : 'buffer';
+      const opening =
+        positioningAtBottom && anchorIndex === undefined
+          ? openingRange()
+          : readingIndex !== undefined && openingRange() !== 'buffer'
+            ? 'viewport'
+            : 'buffer';
       // Keep the snapshot task small. The loader covers this single tail row
       // until its measurement, the rest of the viewport and the buffer settle.
       // A grouped tool can have no row of its own. In that case measure the

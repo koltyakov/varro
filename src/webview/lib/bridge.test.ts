@@ -274,6 +274,24 @@ describe('bridge', () => {
     expect(snapshots.at(-1)).toEqual([]);
   });
 
+  it('leaves requests that report their own progress out of the slow-request warning', async () => {
+    vi.useFakeTimers();
+    const bridge = await loadBridge();
+    const handler = vi.fn();
+    window.__sendToExtension = vi.fn();
+    bridge.onSlowApiRequestsChange(handler);
+
+    const cancelled = [
+      bridge.apiCall('POST', '/session/one/side-question', {}, { reportSlow: false }),
+      bridge.apiCall('GET', '/session/two'),
+    ].map((request) => expect(request).rejects.toThrow('Bridge cleaned up'));
+    vi.advanceTimersByTime(15_000);
+
+    expect(handler.mock.calls.at(-1)?.[0]).toMatchObject([{ path: '/session/two' }]);
+    bridge.cleanupBridge();
+    await Promise.all(cancelled);
+  });
+
   it('keeps slow request state until every slow request settles', async () => {
     vi.useFakeTimers();
     const bridge = await loadBridge();

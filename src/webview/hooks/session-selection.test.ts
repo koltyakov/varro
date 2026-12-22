@@ -127,6 +127,24 @@ describe('selection outcomes', () => {
     expect(deps.startLoading).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { name: 'opens at the latest message without a saved reading position', saved: false },
+    { name: 'leaves a saved reading position to the transcript', saved: true },
+  ])('$name', async ({ saved }) => {
+    let active: string | null = null;
+    const deps = createSelectionDependencies({
+      getActiveSessionId: () => active,
+      setActiveSessionId: (id) => {
+        active = id;
+      },
+      hasReadingPosition: (id) => saved && id === 'read',
+    });
+    expect(await selectSessionWithDependencies(deps, { next: () => 1 }, 'read')).toEqual({
+      state: 'loaded',
+    });
+    expect(deps.requestMessageListScrollToBottom).toHaveBeenCalledTimes(saved ? 0 : 1);
+  });
+
   it('captures unread intent before activation and seen acknowledgement', async () => {
     const calls: string[] = [];
     const deps = createSelectionDependencies({

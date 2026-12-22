@@ -109,6 +109,7 @@ import {
   state,
   upsertMessageInfo,
 } from '../lib/state';
+import { resetReadingPositions } from '../lib/reading-positions';
 import { setMessageBlockExpanded } from '../lib/tool-call-expansion-state';
 import {
   settlePerfEffects as settleMicrotasks,
@@ -196,6 +197,7 @@ function resizeObserverEntry(
 describe('MessageList virtualization perf guards', { timeout: 60_000 }, () => {
   beforeEach(() => {
     resetDefaultAppState();
+    resetReadingPositions();
     activityGroupingPasses.value = 0;
     assistantDialogSummaryPasses.value = 0;
     messageRowMounts.current = 0;

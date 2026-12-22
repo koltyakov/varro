@@ -1206,6 +1206,58 @@ describe('RestProxy session-authorization', () => {
     expectApiResponse(callbacks, { id: 933, error: 'Workspace folder was removed' });
   });
 
+  it.each([
+    { name: 'keeps', open: ['/repo-a', '/repo-b'], response: { id: 934, data: { text: 'Done' } } },
+    {
+      name: 'cancels',
+      open: ['/repo-b'],
+      response: { id: 934, error: 'Workspace folder was removed' },
+    },
+  ])(
+    '$name a nested-directory request according to whether its owning folder stays open',
+    async ({ open, response }) => {
+      const started = deferred<void>();
+      let complete!: () => void;
+      const serverRequest = vi.fn(
+        (_method: string, path: string, _body: unknown, options?: { signal?: AbortSignal }) => {
+          if (!path.startsWith('/session/session-nested/side-question')) return Promise.resolve([]);
+          started.resolve();
+          return new Promise((resolve, reject) => {
+            complete = () => resolve({ text: 'Done' });
+            options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), {
+              once: true,
+            });
+          });
+        }
+      );
+      const { proxy, callbacks } = createProxy({
+        getWorkspacePath: () => '/repo-a',
+        getSessionHistoryScope: () => 'descendants',
+        contextProvider: siblingRootsContextProvider('/repo-a'),
+        server: callbackPart('server', { apiVersion: 2, request: serverRequest }),
+      });
+      expect(proxy.isSessionCatalogEventAuthorized('session-nested', '/repo-a/nested')).toBe(true);
+
+      const request = proxy.handleRequest(
+        makePayload(
+          934,
+          'POST',
+          '/session/session-nested/side-question?directory=%2Frepo-a%2Fnested',
+          {
+            question: 'Why?',
+          }
+        )
+      );
+      await started.promise;
+      // Switching the selected folder reports the open folders again without closing any.
+      proxy.cancelRequestsOutsideDirectories(open);
+      complete();
+      await request;
+
+      expectApiResponse(callbacks, response);
+    }
+  );
+
   it('rejects sibling-root overrides for non-session snapshots before forwarding', async () => {
     const serverRequest = vi.fn();
     const { proxy, callbacks } = createProxy({

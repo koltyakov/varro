@@ -90,6 +90,8 @@ export function createSideQuestionThread(source: SideQuestionSource) {
   const [caret, setCaret] = createSignal(source.question.length);
   const [turns, setTurns] = createSignal<TimedSideQuestionTurn[]>([]);
   const [submittedQuestion, setSubmittedQuestion] = createSignal('');
+  // Kept apart from the draft only when a newer draft exists; otherwise it returns to the composer.
+  const [failedQuestion, setFailedQuestion] = createSignal('');
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal('');
   const [minimumHeight, setMinimumHeight] = createSignal(0);
@@ -136,11 +138,21 @@ export function createSideQuestionThread(source: SideQuestionSource) {
     return serverUnavailableReason() ?? sideQuestionPromptUnavailableReason(question());
   }
 
-  /** Returns whether a request started. */
+  /** Sends the draft. Returns whether a request started. */
   function ask(): boolean {
-    const draft = question().trim();
+    if (!submit(question().trim())) return false;
+    resetDraft('');
+    return true;
+  }
+
+  /** Repeats a failed question without touching the newer draft. */
+  function retry(): boolean {
+    return submit(failedQuestion());
+  }
+
+  function submit(draft: string): boolean {
     if (!draft || controller) return false;
-    const reason = unavailableReason();
+    const reason = serverUnavailableReason() ?? sideQuestionPromptUnavailableReason(draft);
     if (reason) {
       setError(reason);
       return false;
@@ -162,8 +174,8 @@ export function createSideQuestionThread(source: SideQuestionSource) {
     setPending(true);
     setError('');
     setSubmittedQuestion(formatSideQuestion(prompt));
+    setFailedQuestion('');
     submittedDraft = draft;
-    resetDraft('');
     void requestAnswer(controller, prompt, body, history);
     return true;
   }
@@ -181,7 +193,13 @@ export function createSideQuestionThread(source: SideQuestionSource) {
           'POST',
           `/session/${encodeURIComponent(source.sessionID)}/side-question?directory=${encodeURIComponent(source.directory)}`,
           body,
-          { signal: request.signal, timeoutMs: SIDE_QUESTION_TIMEOUT_MS, retries: 0 }
+          {
+            signal: request.signal,
+            timeoutMs: SIDE_QUESTION_TIMEOUT_MS,
+            retries: 0,
+            // The dialog shows its own progress, and another chat may be active by now.
+            reportSlow: false,
+          }
         )
       );
       if (controller !== request || request.signal.aborted) return;
@@ -204,7 +222,8 @@ export function createSideQuestionThread(source: SideQuestionSource) {
     } catch (cause) {
       if (controller !== request || request.signal.aborted) return;
       setError(cause instanceof Error ? cause.message : String(cause));
-      if (!question()) resetDraft(submittedDraft);
+      if (question()) setFailedQuestion(submittedDraft);
+      else resetDraft(submittedDraft);
       setSubmittedQuestion('');
       host?.focusInput();
     } finally {
@@ -247,6 +266,7 @@ export function createSideQuestionThread(source: SideQuestionSource) {
     caret,
     turns,
     submittedQuestion,
+    failedQuestion,
     pending,
     error,
     setError,
@@ -257,6 +277,7 @@ export function createSideQuestionThread(source: SideQuestionSource) {
     restoreDraft,
     unavailableReason,
     ask,
+    retry,
     abort,
     stop,
     attach,

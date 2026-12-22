@@ -57,6 +57,13 @@ import {
   registerInlineDiffLoadHandler,
   registerPresentationFlushHandler,
 } from '../lib/message-list-layout';
+import {
+  forgetReadingPosition,
+  getReadingPosition,
+  saveReadingPosition,
+  type ReadingPosition,
+  type ReadingTail,
+} from '../lib/reading-positions';
 import { getFinalAssistantTextPartId, shouldShowAssistantPartInline } from '../lib/part-utils';
 import type { MessageEntry, Part } from '../types';
 import { editingMessage } from '../lib/message-edit-state';
@@ -221,6 +228,8 @@ const THINKING_AUTO_EXPAND_DELAY_MS = 2_000;
 // Only offer "jump to latest" when at least this much content is hidden
 // below the viewport; a barely-scrolled list doesn't need the button.
 const JUMP_TO_LATEST_MIN_HIDDEN_CONTENT_PX = 240;
+/** Older pages loaded to find a saved reading position before opening at the latest message. */
+const READING_RESTORE_PAGE_LIMIT = 2;
 
 function getFontLayoutSignature(element: HTMLElement): string {
   const styles = getComputedStyle(element);
@@ -275,9 +284,26 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   let containerRef: HTMLDivElement | undefined;
   // oxlint-disable-next-line no-unassigned-vars
   let trackRef: HTMLDivElement | undefined;
-  const [autoScroll, publishAutoScroll] = createSignal(true);
+  // Settles a reopened chat on the place its reader left, behind the loading cover.
+  type ReadingRestore = {
+    sessionId: string;
+    position: ReadingPosition;
+    /** Direct-input epoch once positioning starts; `null` until the transcript has loaded. */
+    inputEpoch: number | null;
+  };
+  function openReadingRestore(sessionId: string | null): ReadingRestore | null {
+    const position = sessionId && !editingMessage() ? getReadingPosition(sessionId) : null;
+    return sessionId && position ? { sessionId, position, inputEpoch: null } : null;
+  }
+  // A remount already has its rows, so choose the opening range before the first render.
+  const mountReadingRestore = untrack(() => openReadingRestore(state.activeSessionId));
+  const [readingRestore, setReadingRestore] = createSignal<ReadingRestore | null>(
+    mountReadingRestore
+  );
+  const readingAnchor = () => readingRestore()?.position.anchor ?? null;
+  const [autoScroll, publishAutoScroll] = createSignal(!mountReadingRestore);
   // Gestures and send requests can replace one another before Solid commits the UI.
-  let followRequested = true;
+  let followRequested = !mountReadingRestore;
   let reattachedBottom: { sessionId: string; inputEpoch: number; top: number } | null = null;
   function setAutoScroll(enabled: boolean) {
     followRequested = enabled;
@@ -364,6 +390,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     untrack(() => (editingMessage() ? null : state.activeSessionId))
   );
   const [openingRange, setOpeningRange] = createSignal<'tail' | 'viewport' | 'buffer'>('tail');
+  const [unreadTail, setUnreadTail] = createSignal<{
+    sessionId: string;
+    tail: ReadingTail;
+  } | null>(null);
   const [initialFollowupRestore, setInitialFollowupRestore] = createSignal<{
     sessionId: string;
   } | null>(null);
@@ -1102,7 +1132,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       expansion: !!pendingExpansionScrollAnchor,
       history: !!(sessionId && getCurrentPendingHistoryAnchor(sessionId)),
       stickyNavigation: stickyNavigationOwnsScroll(),
-      structuralReconciliation: !!pendingStructuralScrollAnchor,
+      structuralReconciliation: !!pendingStructuralScrollAnchor || !!readingRestore(),
     });
   }
 
@@ -1868,6 +1898,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const invalidatedAnchor: VisibleScrollAnchor | null =
       (invalidatedUnmountedHeight || mountedRows.length > 0) &&
       !autoScroll() &&
+      !untrack(readingRestore) &&
       !followModeLocked &&
       !pendingScrollToBottomRequest &&
       appendScrollRafId === 0 &&
@@ -2227,6 +2258,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     autoScroll,
     initialPositioningSessionId,
     openingRange,
+    readingAnchor,
     get directScrollInputEpoch() {
       return directScrollInputEpoch;
     },
@@ -2826,6 +2858,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       disposed ||
       !containerRef ||
       autoScroll() ||
+      readingRestore() ||
       followModeLocked ||
       pendingScrollToBottomRequest ||
       appendScrollRafId !== 0 ||
@@ -3123,6 +3156,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     if (
       diffFocusPauseActive ||
       pendingStructuralScrollAnchor ||
+      untrack(readingRestore) ||
       (sessionId && getCurrentPendingHistoryAnchor(sessionId)?.anchor)
     ) {
       setMeasurementVersion((version) => version + 1);
@@ -7085,6 +7119,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       onBeforeMessageListScrollToBottom((targetMessageId, options) =>
         untrack(() => {
           scrollRequestInputEpoch = directScrollInputEpoch;
+          setReadingRestore(null);
           immediateScrollRequest = !targetMessageId && !!options?.immediate;
           const sessionId = state.activeSessionId;
           if (
@@ -7790,11 +7825,143 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     });
   });
 
+  // Set once a transcript is on screen. Until then its scroll position is not the reader's.
+  let revealedReading: { sessionId: string; tail: ReadingTail } | null = null;
+  function rememberReadingPosition() {
+    const revealed = revealedReading;
+    if (!revealed || !containerRef?.isConnected || containerRef.clientHeight <= 1) return;
+    const anchor =
+      followRequested || distanceFromBottom() <= REATTACH_THRESHOLD_PX
+        ? null
+        : captureWidthResizeVisibleScrollAnchor();
+    if (!anchor) {
+      forgetReadingPosition(revealed.sessionId);
+      return;
+    }
+    const { element: _element, diffHideDeficitEpoch: _epoch, ...reading } = anchor;
+    saveReadingPosition(revealed.sessionId, { anchor: reading, tail: revealed.tail });
+  }
+  // The compute phase runs before rendering replaces the outgoing rows, while their geometry and
+  // the plain fields above still describe what the reader last saw.
+  createEffect(
+    (previous: string | null | undefined) => {
+      const sessionId = state.activeSessionId;
+      if (previous && previous !== sessionId) untrack(rememberReadingPosition);
+      return sessionId;
+    },
+    () => {}
+  );
+  onCleanup(() => untrack(rememberReadingPosition));
+
+  // Reveals the restored position, or gives the opening back to bottom follow.
+  function finishReadingRestore(restore: ReadingRestore, target: 'position' | 'latest') {
+    const { sessionId, position } = restore;
+    setReadingRestore(null);
+    forgetReadingPosition(sessionId);
+    if (target === 'latest') {
+      pinnedToBottom = true;
+      setAutoScroll(true);
+      setOpeningRange('tail');
+      queueMicrotask(() => {
+        if (disposed || state.activeSessionId !== sessionId || !followRequested) return;
+        performScroll({ force: true, immediate: true });
+        startFollowLoop(sessionId);
+      });
+      return;
+    }
+    pendingInitialHistoryFillSessionId = null;
+    setInitialPositioningSessionId(null);
+    setUnreadTail({ sessionId, tail: position.tail });
+    if (directScrollInputEpoch !== restore.inputEpoch) return;
+    rememberDetachedVisibleAnchor(position.anchor);
+    // Late row work can still move the revealed rows. Hold them like any structural change.
+    queueMicrotask(() => {
+      if (
+        directScrollInputEpoch === restore.inputEpoch &&
+        genericStructuralAnchorCanOwnScroll(sessionId)
+      )
+        scheduleStructuralScrollAnchorRestore(position.anchor, sessionId, false);
+    });
+  }
+
+  async function startReadingRestore(restore: ReadingRestore) {
+    const { sessionId } = restore;
+    const { anchor } = restore.position;
+    const isCurrent = () =>
+      !disposed && readingRestore() === restore && state.activeSessionId === sessionId;
+    restore.inputEpoch = directScrollInputEpoch;
+    // A waiting prompt sits at the end and needs an answer before anything else.
+    if (hasActivePermission() || hasActiveQuestion()) {
+      finishReadingRestore(restore, 'latest');
+      return;
+    }
+    for (
+      let page = 0;
+      page < READING_RESTORE_PAGE_LIMIT &&
+      !messageIndexById().has(anchor.messageId) &&
+      isSessionHistoryTruncated(sessionId) &&
+      !isSessionHistoryLoadFailed(sessionId);
+      page += 1
+    ) {
+      await handleLoadOlderHistory();
+      if (!isCurrent()) return;
+    }
+    if (!messageIndexById().has(anchor.messageId)) {
+      finishReadingRestore(restore, 'latest');
+      return;
+    }
+
+    let attempts = 0;
+    let stableFrames = 0;
+    let previousHeight = -1;
+    let previousTop = -1;
+    const settle = () => {
+      if (!isCurrent() || !containerRef) return;
+      if (directScrollInputEpoch !== restore.inputEpoch) {
+        finishReadingRestore(restore, 'position');
+        return;
+      }
+      attempts += 1;
+      const undisturbed = Math.abs(containerRef.scrollTop - previousTop) <= 0.5;
+      restoreVisibleScrollAnchor(anchor, { useMessageOffsetFallback: true });
+      if (openingRange() !== 'buffer') {
+        // Measure the reader's viewport first, then the rows around it.
+        setOpeningRange('buffer');
+        requestAnimationFrame(settle);
+        return;
+      }
+      // A changed transcript may no longer reach the saved offset. Unchanged geometry is settled
+      // either way, so it does not wait for an exact match.
+      const { scrollHeight, scrollTop: top } = containerRef;
+      stableFrames =
+        undisturbed &&
+        getMountedScrollAnchorElement(anchor) &&
+        scrollHeight === previousHeight &&
+        Math.abs(top - previousTop) <= 0.5
+          ? stableFrames + 1
+          : 0;
+      previousHeight = scrollHeight;
+      previousTop = top;
+      if (stableFrames < 2 && attempts < STRUCTURAL_ANCHOR_SETTLE_FRAME_LIMIT) {
+        requestAnimationFrame(settle);
+        return;
+      }
+      finishReadingRestore(
+        restore,
+        distanceFromBottom() <= REATTACH_THRESHOLD_PX ? 'latest' : 'position'
+      );
+    };
+    requestAnimationFrame(settle);
+  }
+
   createEffect(
     () => state.activeSessionId,
     (sessionId) => {
       reattachedBottom = null;
       const editingAtSessionStart = untrack(editingMessage);
+      const reading = untrack(() => openReadingRestore(sessionId));
+      setReadingRestore(reading);
+      setUnreadTail(null);
       touchScrollEpoch = -1;
       resetPendingHistoryGeneration();
       cancelScheduledStickyPreviewFrame();
@@ -7838,7 +8005,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       followModeLocked = false;
       lastScrollInputAt = Number.NEGATIVE_INFINITY;
       lastUserOwnedScrollMovementAt = Number.NEGATIVE_INFINITY;
-      pinnedToBottom = !editingAtSessionStart;
+      pinnedToBottom = !editingAtSessionStart && !reading;
       diffFocusPauseActive = false;
       resumeAutoScrollAfterDiffFocus = false;
       setPendingStickyJump(null);
@@ -7851,8 +8018,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       previousStickyPreviewId = null;
       previousStickyPreviewBounds = null;
       clearUpwardStickyHandoff();
-      setAutoScroll(!editingAtSessionStart);
-      if (!editingAtSessionStart && !untrack(() => state.messagesLoading)) {
+      setAutoScroll(!editingAtSessionStart && !reading);
+      if (!editingAtSessionStart && !reading && !untrack(() => state.messagesLoading)) {
         queueMicrotask(() => performScroll());
       }
     }
@@ -7914,12 +8081,20 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       if (loading) return;
       if (length === 0) {
         setInitialPositioningSessionId(null);
+        const restore = untrack(readingRestore);
+        if (restore) finishReadingRestore(restore, 'latest');
         return;
       }
       queueMicrotask(() => {
         if (state.activeSessionId !== sessionId) return;
         scheduleVisibleMeasurement();
         if (stickyNavigationOwnsScroll()) return;
+        const restore = readingRestore();
+        if (restore) {
+          pendingInitialScrollSessionId = null;
+          if (restore.inputEpoch === null) void startReadingRestore(restore);
+          return;
+        }
         if (sessionId && pendingInitialScrollSessionId === sessionId) {
           pendingInitialScrollSessionId = null;
           performScroll({ immediate: true });
@@ -8884,8 +9059,28 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     pointerId: number;
     button: HTMLButtonElement;
   } | null>(null);
+  // The newest message when the reader last left this chat, kept until they reach the end again.
+  const hasUnreadReplies = createMemo(() => {
+    const unread = unreadTail();
+    if (!unread || unread.sessionId !== state.activeSessionId) return false;
+    const tailIndex = messageIndexById().get(unread.tail.messageId);
+    if (tailIndex === undefined) return false;
+    const entries = messages();
+    return (
+      (!unread.tail.complete && entries[tailIndex]?.info.role === 'assistant') ||
+      entries.slice(tailIndex + 1).some((entry) => entry.info.role === 'assistant')
+    );
+  });
+  createEffect(
+    () => autoScroll() && !readingRestore(),
+    (following) => {
+      if (following) setUnreadTail(null);
+    }
+  );
+  const jumpToLatestLabel = () =>
+    hasUnreadReplies() ? 'Jump to new replies' : 'Scroll to latest message';
   const showJumpToLatest = createMemo(() => {
-    if (autoScroll() || messages().length === 0) return false;
+    if (autoScroll() || readingRestore() || messages().length === 0) return false;
     if (editingMessage()) return false;
     if (jumpToLatestPress()?.button.isConnected) return true;
     // Reactive triggers for the DOM-based distance read below; measurement
@@ -8894,7 +9089,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     viewportHeight();
     measurementVersion();
     trackLayoutVersion();
-    return distanceFromBottom() > JUMP_TO_LATEST_MIN_HIDDEN_CONTENT_PX;
+    // A short new reply can fit in less hidden space than the plain button waits for.
+    return (
+      distanceFromBottom() >
+      (hasUnreadReplies() ? REATTACH_THRESHOLD_PX : JUMP_TO_LATEST_MIN_HIDDEN_CONTENT_PX)
+    );
   });
 
   function answerViewportTop(container: HTMLElement, bounds: DOMRect) {
@@ -9511,6 +9710,19 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     state.messagesLoading ||
     (!!state.activeSessionId && initialPositioningSessionId() === state.activeSessionId);
 
+  createEffect(
+    () => {
+      const sessionId = state.activeSessionId;
+      const tail = messages().at(-1)?.info;
+      if (!sessionId || !tail || hydratingSession()) return null;
+      const complete = tail.role !== 'assistant' || tail.time.completed !== undefined;
+      return { sessionId, tail: { messageId: tail.id, complete } };
+    },
+    (revealed) => {
+      revealedReading = revealed;
+    }
+  );
+
   // These renderer-local marks include the existing geometry/viewport-fill hold.
   // They observe readiness without shortening it or taking scroll ownership.
   let measuredHydration = false;
@@ -9848,17 +10060,20 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       </Show>
       <ChatContentBottomFade />
       <Show when={showJumpToLatest() && !hasExpandedDiffOverlay()}>
-        <Tooltip content="Scroll to latest message">
+        <Tooltip content={jumpToLatestLabel()}>
           <button
             type="button"
-            class="jump-to-latest-button"
-            aria-label="Scroll to latest message"
+            class={`jump-to-latest-button${hasUnreadReplies() ? ' has-new-replies' : ''}`}
+            aria-label={jumpToLatestLabel()}
             onPointerDown={(event) => {
               if (event.button === 0)
                 setJumpToLatestPress({ pointerId: event.pointerId, button: event.currentTarget });
             }}
             onClick={() => requestMessageListScrollToBottom()}
           >
+            <Show when={hasUnreadReplies()}>
+              <span>New replies</span>
+            </Show>
             <Show
               when={activeSessionWorking()}
               fallback={

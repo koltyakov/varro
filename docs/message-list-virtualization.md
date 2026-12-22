@@ -775,6 +775,17 @@ Direct input acquires ownership only when it can affect the transcript:
   reveal immediately when its snapshot fills the viewport, but must not reveal a short page or an
   intermediate prepend while the initial fill is underway. `sticky-cold-open.spec.ts` checks the
   latest reply on every visible frame.
+- Leaving a session while detached saves a DOM-free anchor and the newest message ID in
+  `lib/reading-positions.ts`. Capture in an effect's compute phase or on list cleanup, while the
+  outgoing rows are still mounted, and only for a transcript that was revealed. Leaving at the bottom
+  deletes the entry. An ordinary return makes `readingRestore` the only scroll owner behind the loading
+  cover: bottom follow is off, the virtual range is selected from the anchor on the first render, and
+  measurement, changed-layout, width, and structural owners wait. Any owner that normally yields only to
+  bottom follow must also yield to it, or it records an anchor at the unpositioned `scrollTop`. It loads
+  at most two older pages, then falls back to the bottom. Direct input or a scroll-to-bottom request ends
+  it. After the reveal, a structural anchor holds late row work. Host-opened sessions, sends, waiting
+  permissions, and waiting questions open at the bottom. `reading-position.spec.ts` checks the same
+  text block on every visible frame.
 - User-detached follow reattaches after genuine downward movement reaches the reattachment threshold, or
   an explicit outer downward wheel at the physical bottom. That wheel resumes disclosure-paused follow
   even when the expanded transcript still fits and the browser cannot emit a scroll event. It respects

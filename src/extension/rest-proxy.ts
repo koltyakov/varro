@@ -79,6 +79,7 @@ export class RestProxy {
 
   private readonly workspaceRequests = new Set<{
     directories: Set<string>;
+    sessionID?: string;
     controller: AbortController;
   }>();
 
@@ -205,11 +206,17 @@ export class RestProxy {
         .map((directory) => normalizeWorkspaceIdentity(directory))
         .filter((identity): identity is string => identity !== null)
     );
+    const isClosed = (directory: string) => {
+      const identity = normalizeWorkspaceIdentity(directory);
+      return identity !== null && !openIdentities.has(identity);
+    };
     for (const request of this.workspaceRequests) {
-      const referencesClosedDirectory = [...request.directories].some((directory) => {
-        const identity = normalizeWorkspaceIdentity(directory);
-        return identity !== null && !openIdentities.has(identity);
-      });
+      // A nested-directory or worktree session belongs to the open root that authorizes it.
+      const owningRoot =
+        request.sessionID && this.catalog.getAuthorizedSessionOwningRoot(request.sessionID);
+      const referencesClosedDirectory = owningRoot
+        ? isClosed(owningRoot)
+        : [...request.directories].some(isClosed);
       if (!referencesClosedDirectory) continue;
       request.controller.abort(new Error(reason));
       this.workspaceRequests.delete(request);
@@ -270,7 +277,9 @@ export class RestProxy {
     let queuedDispatchSessionID: string | undefined;
     let queuedDispatch: ApiRequestPayload['queuedMessageDispatch'];
     let queuedDispatchActive = false;
-    let workspaceRequest: { directories: Set<string>; controller: AbortController } | undefined;
+    let workspaceRequest:
+      | { directories: Set<string>; sessionID?: string; controller: AbortController }
+      | undefined;
     if (this.disposed) {
       this.callbacks.postApiResponse(requestGeneration, {
         id: payload.id,
@@ -593,6 +602,7 @@ export class RestProxy {
       if (requestDirectories.length > 0) {
         workspaceRequest = {
           directories: new Set(requestDirectories),
+          sessionID: directSessionID ?? undefined,
           controller: request?.controller ?? new AbortController(),
         };
         this.workspaceRequests.add(workspaceRequest);

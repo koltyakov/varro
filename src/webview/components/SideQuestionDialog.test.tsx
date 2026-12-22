@@ -461,7 +461,7 @@ describe('SideQuestionDialog', () => {
       'POST',
       '/session/ses_side/side-question?directory=%2Frepo',
       { question: 'Why did the migration fail?' },
-      expect.objectContaining({ signal: expect.any(AbortSignal), retries: 0 })
+      expect.objectContaining({ signal: expect.any(AbortSignal), retries: 0, reportSlow: false })
     );
     expect(dialog().querySelector('strong')?.textContent).toBe('Because');
     expect(
@@ -727,6 +727,67 @@ describe('SideQuestionDialog', () => {
     await settle();
     flushSolid();
     expect(dialog().querySelector('strong')?.textContent).toBe('Because');
+  });
+
+  it('retries the failed question and keeps a newer draft', async () => {
+    let fail!: (cause: Error) => void;
+    vi.mocked(bridge.apiCall)
+      .mockResolvedValueOnce({ text: 'First answer' })
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            fail = reject;
+          })
+      );
+    mount('First question');
+    flushSolid();
+    await settle();
+    flushSolid();
+    edit('Second question');
+    button('Send (Enter)').click();
+    flushSolid();
+    await settle();
+    edit('Third question, still typing');
+    fail(new Error('Provider unavailable'));
+    await settle();
+    flushSolid();
+
+    const bubbles = () =>
+      [...dialog().querySelectorAll('.side-question-question .user-message-card')].map((element) =>
+        element.textContent?.trim()
+      );
+    expect(bubbles()).toEqual(['First question', 'Second question']);
+    // The draft keeps its own Send action next to the failed question's Retry.
+    expect(button('Send (Enter)').disabled).toBe(false);
+    button('Retry').click();
+    flushSolid();
+    await settle();
+    flushSolid();
+
+    expect(vi.mocked(bridge.apiCall).mock.calls[2]![2]).toEqual({
+      question: 'Second question',
+      history: [{ question: 'First question', answer: 'First answer' }],
+    });
+    expect(bubbles()).toEqual(['First question', 'Second question']);
+    expect(dialog().querySelector('[role="alert"]')).toBeNull();
+    expect(dialog().querySelector('.rich-composer')?.textContent).toBe(
+      'Third question, still typing'
+    );
+    expect(document.activeElement).toBe(dialog().querySelector('.rich-composer'));
+  });
+
+  it('returns focus to the question, not Close, when the main composer reclaims it', async () => {
+    const main = document.createElement('div');
+    main.contentEditable = 'true';
+    main.tabIndex = 0;
+    document.body.append(main);
+    mount();
+    flushSolid();
+    await settle();
+    flushSolid();
+    main.focus();
+    expect(document.activeElement).toBe(dialog().querySelector('.rich-composer'));
+    main.remove();
   });
 
   it('keeps a side request running when the main task becomes busy', async () => {

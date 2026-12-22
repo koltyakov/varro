@@ -26,6 +26,8 @@ type ApiCallOptions = {
   permissionAutomationSessionID?: string;
   queuedMessageDispatch?: { itemId: string; lease: number };
   interruptedRecovery?: true;
+  /** False keeps a long request out of the active chat's slow-request warning. */
+  reportSlow?: boolean;
 };
 
 const handlers = new Set<MessageHandler>();
@@ -309,6 +311,7 @@ export function apiCall<T = unknown>(
     permissionAutomationSessionID: options?.permissionAutomationSessionID,
     queuedMessageDispatch: options?.queuedMessageDispatch,
     interruptedRecovery: options?.interruptedRecovery,
+    reportSlow: options?.reportSlow,
   });
 }
 
@@ -350,7 +353,7 @@ function sendApiCall<T>(
       finish(() => reject(new Error(`API call timed out: ${method} ${path}`)));
     }, options.timeoutMs);
     const slowTimer = setTimeout(() => {
-      if (!pending.has(id)) return;
+      if (!pending.has(id) || options.reportSlow === false) return;
       slowApiRequests.set(id, {
         id,
         method: method.toUpperCase(),

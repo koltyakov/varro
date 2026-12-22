@@ -310,6 +310,95 @@ describe('session selection metadata', () => {
       await get('/session/status');
       expect(current().model).toEqual(model);
     });
+
+    // Another window shares the server but not this host's confirmations, so its selections only
+    // arrive through reads.
+    describe.each([
+      {
+        field: 'model' as const,
+        remote: varroMetadata('new-model', 'build'),
+        remoteValue: model,
+        later: varroMetadata('later-model', 'build'),
+        laterValue: { providerID: 'openai', modelID: 'later-model' },
+        select: (value: 'old' | 'remote') => ({
+          type: 'session-model/update' as const,
+          payload: {
+            sessionId: 'session-1',
+            model: value === 'old' ? { providerID: 'openai', modelID: 'old-model' } : model,
+          },
+        }),
+      },
+      {
+        field: 'agent' as const,
+        remote: varroMetadata('old-model', 'plan'),
+        remoteValue: 'plan',
+        later: varroMetadata('old-model', 'ask'),
+        laterValue: 'ask',
+        select: (value: 'old' | 'remote') => ({
+          type: 'session-plan-state/update' as const,
+          payload: { sessionId: 'session-1', agent: value === 'old' ? 'build' : 'plan' },
+        }),
+      },
+    ])(
+      'when another window changes the $field',
+      ({ field, remote, remoteValue, later, laterValue, select }) => {
+        it('keeps the restored value when the older list is replayed, then restores a later change', async () => {
+          const { writeMetadata, request, get, current } = await pollBeforeSwitch();
+          writeMetadata(remote);
+          await get('/session?limit=20');
+          expect(current()[field]).toEqual(remoteValue);
+
+          request.mockClear();
+          await get('/session/status');
+          // The poll reused the cached list instead of reading the new value.
+          expect(request.mock.calls.map(([, path]) => path)).toEqual(['/session/status']);
+          expect(current()[field]).toEqual(remoteValue);
+
+          writeMetadata(later);
+          await get('/session?limit=20');
+          expect(current()[field]).toEqual(laterValue);
+        });
+
+        it('keeps the restored value when a read that started before it arrives late', async () => {
+          const { writeMetadata, request, provider, get, current } = await pollBeforeSwitch();
+          // The late read starts after this window's own confirmation, so that alone cannot reject it.
+          await provider.handleMessage(select('old'));
+          const oldList = await request('GET', '/session');
+          let finishRead: ((value: typeof oldList) => void) | undefined;
+          request.mockClear();
+          request.mockImplementationOnce(
+            () =>
+              new Promise((resolve) => {
+                finishRead = resolve;
+              })
+          );
+          const pending = get('/session?limit=10');
+          await waitFor(() => expect(finishRead).toBeDefined());
+
+          writeMetadata(remote);
+          await get('/session?limit=20');
+          expect(current()[field]).toEqual(remoteValue);
+          finishRead?.(oldList);
+          await pending;
+          expect(request).toHaveBeenCalledTimes(2);
+          expect(current()[field]).toEqual(remoteValue);
+        });
+
+        it('keeps the value when it is also selected here, then restores a later change', async () => {
+          const { writeMetadata, request, provider, get, current } = await pollBeforeSwitch();
+          writeMetadata(remote);
+          await get('/session?limit=20');
+          await provider.handleMessage(select('remote'));
+          expect(request.mock.calls.some(([method]) => method === 'PATCH')).toBe(false);
+          await get('/session/status');
+          expect(current()[field]).toEqual(remoteValue);
+
+          writeMetadata(later);
+          await get('/session?limit=20');
+          expect(current()[field]).toEqual(laterValue);
+        });
+      }
+    );
   });
 
   it('serializes model, reasoning, agent and permission writes and restores another instance read-only', async () => {

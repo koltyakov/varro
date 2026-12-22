@@ -12,7 +12,9 @@ import {
   setSessionSearchFocusKey,
   setShowThinking,
   showThinking,
+  state,
 } from './app-state';
+import { forgetReadingPosition } from './reading-positions';
 import { traceQueue } from './queue-trace';
 import { STORAGE_KEYS, writeStored } from './state-storage';
 
@@ -105,6 +107,8 @@ export function requestMessageListScrollToBottom(
   targetMessageId?: string,
   options?: MessageListScrollToBottomOptions
 ) {
+  // A send from the session list can ask before the transcript mounts and could restore it.
+  if (state.activeSessionId) forgetReadingPosition(state.activeSessionId);
   for (const listener of beforeMessageListScrollToBottomListeners) {
     listener(targetMessageId, options);
   }

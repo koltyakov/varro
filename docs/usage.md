@@ -403,7 +403,8 @@ when full, start another side conversation instead of silently losing earlier co
 The menu preserves your composer draft and attachments. The slash action consumes
 only its command text, leaving existing attachments in the composer. Closing the
 dialog cancels only its request where supported, never the main task. Errors stay
-in the dialog with a Retry action.
+in the dialog with a Retry action. If you already started another question, Retry
+repeats the failed one and leaves the new draft in the composer.
 
 Opening another conversation, for example from a notification, hides the dialog
 without closing it. A pending answer keeps generating, and returning to the
@@ -564,6 +565,8 @@ The indicators at the top of the chat summarize activity in other sessions. Sele
 The session list uses the same status colors. Hover over any indicator to see its meaning.
 
 Opening a session fetches the newest 200 messages. Scrolling to the top automatically prepends the next 200-message page while preserving the visible position. If an earlier page fails to load, the history boundary changes into a `Retry` action.
+
+If you were reading earlier messages when you left a conversation, opening it again returns to the same place. When replies arrived in the meantime, the jump button above the composer reads **New replies**. A conversation you left at its end opens at the latest message, as does one opened from a notification or with a permission or question waiting. Reading positions stay in memory for up to 8 hours, for the 20 most recently left conversations, and a window reload clears them.
 
 On large layouts, Varro can keep a persistent session pane beside the chat. Use `varro.chat.sessionsPaneSide` to choose whether that pane appears on the left or right.
 
