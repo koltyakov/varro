@@ -22,6 +22,7 @@ import type { SessionDiffDocumentProvider } from './session-diff-document-provid
 import type { ToolOutputDocumentProvider } from './tool-output-document-provider';
 import type { OpenCodeServer } from './server';
 import { assertSessionInCurrentWorkspace } from './session-workspace';
+import { isInsideWorkspaceFolder } from './worktree-files-view';
 import type { UsageReportService } from './usage-report-service';
 import { isAllowedExternalUrl } from './webview-host/external-url-policy';
 
@@ -89,6 +90,7 @@ export interface SidebarProviderActionDeps {
   ): void | Promise<void>;
   openSessionInSidebar(sessionId: string, directory?: string): void | Promise<void>;
   openTransferredSession?(sessionId: string): Promise<void>;
+  showWorktreeFiles(directory: string): void | Promise<void>;
   importLegacySession: MessageRouterCallbacks['importLegacySession'];
   openNewEditor(): void | Promise<void>;
   openNewWindow(): void | Promise<void>;
@@ -408,9 +410,10 @@ export function createSidebarProviderActions(
     reloadWebview: () => deps.webviewSession.reload(),
     openFolder: async (payload) => {
       if (payload) {
-        const { sessionId, directory } = payload;
+        const { sessionId, directory, target } = payload;
         if (!isAbsolute(directory)) throw new Error('Session folder must be an absolute path');
         if (!(await deps.restProxy.authorizeSessionDirectory(sessionId, directory))) {
+          if (target === 'explorer') throw new Error('Session workspace folder is not open');
           if (!deps.openTransferredSession) throw new Error('Session workspace folder is not open');
           await deps.openTransferredSession(sessionId);
           return;
@@ -421,6 +424,13 @@ export function createSidebarProviderActions(
           directory
         );
         if (!current) throw new Error('Session folder is unavailable');
+        if (target === 'explorer') {
+          if (isInsideWorkspaceFolder(current)) {
+            throw new Error('Session folder is already in the workspace');
+          }
+          await deps.showWorktreeFiles(current);
+          return;
+        }
         await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(current), true);
         return;
       }

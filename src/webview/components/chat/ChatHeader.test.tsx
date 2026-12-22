@@ -138,6 +138,10 @@ afterEach(() => {
   flushSolid();
   setState(storePath('pendingWorkspaceSelectionPath', null));
   flushSolid();
+  setState(storePath('editorContext', 'workspacePath', null));
+  flushSolid();
+  setState(storePath('editorContext', 'workspaceFolders', []));
+  flushSolid();
   Reflect.deleteProperty(window, '__sendToExtension');
   flushSolid();
   setState(storePath('serverStatus', { state: 'stopped' }));
@@ -375,6 +379,66 @@ describe('ActiveChatHeader', () => {
       payload: { sessionId: 'session-1', directory: '/repo' },
     });
     expect(document.body.querySelector('[aria-label="Session folder actions"]')).toBeNull();
+  });
+
+  it('shows worktree files in Explorer from the location context menu', async () => {
+    const send = vi.fn<(message: WebviewMessage) => void>();
+    // SAFETY: The fixture owns the bridge callback and removes it after each test.
+    (window as { __sendToExtension?: (message: WebviewMessage) => void }).__sendToExtension = send;
+    setState(storePath('editorContext', 'workspacePath', '/repo'));
+    flushSolid();
+    setState(storePath('editorContext', 'workspaceFolders', [{ name: 'Repo', path: '/repo' }]));
+    flushSolid();
+    setState(
+      storePath('sessions', [
+        session({ directory: '/worktrees/feature', isGitWorktree: true }),
+      ])
+    );
+    flushSolid();
+    renderHeader();
+    flushSolid();
+    container
+      .querySelector<HTMLButtonElement>('.chat-header-location')!
+      .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSolid();
+    const menu = document.body.querySelector<HTMLElement>('[aria-label="Session folder actions"]')!;
+    const item = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+      (button) => button.textContent?.trim() === 'Show files in Explorer'
+    );
+    expect(item).toBeDefined();
+    item!.click();
+    flushSolid();
+    expect(send).toHaveBeenCalledWith({
+      type: 'vscode/open-folder',
+      payload: {
+        sessionId: 'session-1',
+        directory: '/worktrees/feature',
+        target: 'explorer',
+      },
+    });
+    expect(document.body.querySelector('[aria-label="Session folder actions"]')).toBeNull();
+  });
+
+  it('hides Show files in Explorer when the worktree folder is inside the VS Code workspace', async () => {
+    setState(storePath('editorContext', 'workspacePath', '/repo'));
+    flushSolid();
+    setState(storePath('editorContext', 'workspaceFolders', [{ name: 'Repo', path: '/repo' }]));
+    flushSolid();
+    setState(
+      storePath('sessions', [
+        session({ directory: '/repo/packages/app', isGitWorktree: true }),
+      ])
+    );
+    flushSolid();
+    renderHeader();
+    flushSolid();
+    container
+      .querySelector<HTMLButtonElement>('.chat-header-location')!
+      .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSolid();
+    const menu = document.body.querySelector<HTMLElement>('[aria-label="Session folder actions"]')!;
+    expect(menu.textContent).not.toContain('Show files in Explorer');
+    expect(menu.textContent).toContain('Merge changes');
   });
 
   it('closes the location menu on Escape, outside interaction, and session change', async () => {

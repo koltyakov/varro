@@ -135,8 +135,14 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
       const payload = asRecord(message.payload);
       const sessionId = payload?.sessionId;
       const directory = getBoundedString(payload?.directory, MAX_PATH_LENGTH);
+      const target = payload?.target;
+      if (target !== undefined && target !== 'explorer') return null;
       return isSafePersistedSessionId(sessionId) && /^[A-Za-z0-9_-]+$/.test(sessionId) && directory
-        ? { type, payload: { sessionId, directory } }
+        ? {
+            type,
+            payload:
+              target === 'explorer' ? { sessionId, directory, target } : { sessionId, directory },
+          }
         : null;
     }
 

@@ -172,6 +172,14 @@
       ]
     },
     "views": {
+      "explorer": [
+        {
+          "icon": "assets/workbench-icon.svg",
+          "id": "varro.worktreeFiles",
+          "name": "Varro: Session Files",
+          "when": "varro:worktreeFilesOpen"
+        }
+      ],
       "varro": [
         {
           "icon": "assets/workbench-icon.svg",
@@ -312,6 +320,12 @@
       {
         "command": "varro.openSourceControl",
         "title": "Varro: Open Source Control"
+      },
+      {
+        "command": "varro.worktreeFiles.refresh",
+        "title": "Varro: Refresh Session Files",
+        "shortTitle": "Refresh Session Files",
+        "icon": "$(refresh)"
       },
       {
         "command": "varro.generateCommitMessage",
@@ -465,6 +479,11 @@
           "submenu": "varro.viewActions",
           "when": "view == varro.chat",
           "group": "navigation@2"
+        },
+        {
+          "command": "varro.worktreeFiles.refresh",
+          "when": "view == varro.worktreeFiles",
+          "group": "navigation@0"
         }
       ],
       "varro.viewActions": [
@@ -512,6 +531,10 @@
         },
         {
           "command": "varro.chat.addProblemsToContext",
+          "when": "false"
+        },
+        {
+          "command": "varro.worktreeFiles.refresh",
           "when": "false"
         },
         {

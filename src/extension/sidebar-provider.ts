@@ -156,6 +156,7 @@ import { compareVersions, extractVersion } from './server-utils';
 import { SessionExportService } from './session-export-service';
 import { SessionDiffDocumentProvider } from './session-diff-document-provider';
 import { ToolOutputDocumentProvider } from './tool-output-document-provider';
+import { WorktreeFilesView } from './worktree-files-view';
 import { SessionStateManager } from './session-state-manager';
 import { SessionPermissionModeStore } from './session-permission-mode-store';
 import { SessionModelSelectionStore } from './session-model-selection-store';
@@ -318,6 +319,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly usageReportService: UsageReportService;
   private readonly contextInspector: ContextInspector;
   private readonly editorMcp: EditorMcp;
+  private worktreeFilesView: WorktreeFilesView | null = null;
   private readonly contextFilesState: SidebarProviderContextFiles;
   private readonly bridge: SidebarProviderBridge;
   private readonly runtime: SidebarProviderRuntime;
@@ -1516,6 +1518,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           this.openSessionInSidebar(sessionId, directory),
         openTransferredSession: (sessionId) =>
           this.openTransferredSession(sessionId, webviewContext.viewId),
+        showWorktreeFiles: (directory) => this.showWorktreeFiles(directory),
         importLegacySession: async (sessionId, directory) => {
           try {
             if (this.server.isAttachOnly) {
@@ -4125,7 +4128,13 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     this.webviewSession.openCompletedSessions();
   }
 
+  private async showWorktreeFiles(directory: string) {
+    this.worktreeFilesView ??= new WorktreeFilesView();
+    await this.worktreeFilesView.show(directory);
+  }
+
   async dispose() {
+    this.worktreeFilesView?.dispose();
     this.server.off('status', this.quotaContinuations.wake);
     await this.quotaContinuations.dispose();
     this.dictationIntegration.dispose();

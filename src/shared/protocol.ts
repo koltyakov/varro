@@ -1467,7 +1467,10 @@ export type WebviewMessage =
   | { type: 'usage/report'; payload: { includeAllTime: boolean } }
   | { type: 'usage/session-report'; payload: { sessionId: string; directory?: string } }
   | { type: 'webview/reload' }
-  | { type: 'vscode/open-folder'; payload?: { sessionId: string; directory: string } }
+  | {
+      type: 'vscode/open-folder';
+      payload?: { sessionId: string; directory: string; target?: 'explorer' };
+    }
   | { type: 'vscode/open-settings'; payload: { query?: string } }
   | { type: 'vscode/show-output' }
   | { type: 'schedules/open' }

@@ -1587,6 +1587,11 @@ describe('extension manifest', () => {
         when: 'view == varro.chat',
         group: 'navigation@2',
       },
+      {
+        command: 'varro.worktreeFiles.refresh',
+        when: 'view == varro.worktreeFiles',
+        group: 'navigation@0',
+      },
     ]);
     expect(packageJson.contributes.menus['varro.viewActions']).toEqual([
       { command: 'varro.about', group: '1_main@1' },
@@ -2007,7 +2012,7 @@ describe('extension manifest', () => {
     expect(packageJson.contributes.viewsContainers.activitybar).toContainEqual(
       expect.objectContaining({ id: 'varro' })
     );
-    expect(Object.keys(packageJson.contributes.views)).toEqual(['varro']);
+    expect(Object.keys(packageJson.contributes.views)).toEqual(['explorer', 'varro']);
     expect(packageJson.contributes.commands).toContainEqual(
       expect.objectContaining({ command: 'varro.chat.focusInput' })
     );

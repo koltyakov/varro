@@ -4,11 +4,14 @@ import { Portal } from '@solidjs/web';
 import { supportsEditors, supportsTerminals } from '../../host/extensions';
 import { postMessage } from '../../lib/bridge';
 import { client } from '../../lib/client';
-import { setState } from '../../lib/state';
+import { setState, state } from '../../lib/state';
 import { clampPopupToViewport } from '../../lib/popup-position';
 import { folderIcon, gitIcon } from '../../lib/ui-icons';
 import { getLeafPathName } from '../../../shared/path-display';
-import { isSameWorkspacePath } from '../../../shared/workspace-path';
+import {
+  getRelativePathWithinWorkspace,
+  isSameWorkspacePath,
+} from '../../../shared/workspace-path';
 import { Tooltip } from '../Tooltip';
 import { UiIcon } from '../UiIcon';
 import {
@@ -30,6 +33,16 @@ export function SessionLocationIndicator(props: {
   let button: HTMLButtonElement | undefined;
   let menu: HTMLDivElement | undefined;
   const close = () => setPosition(null);
+  const canShowInExplorer = () => {
+    const workspacePaths = [
+      ...(state.editorContext.workspaceFolders ?? []).map((folder) => folder.path),
+      state.editorContext.workspacePath,
+    ];
+    return !workspacePaths.some(
+      (workspacePath) =>
+        getRelativePathWithinWorkspace(props.directory, workspacePath) !== null
+    );
+  };
 
   createEffect(
     () => [props.sessionId, props.directory] as const,
@@ -181,6 +194,23 @@ export function SessionLocationIndicator(props: {
                 Copy path
               </button>
               <Show when={isGitWorktree()}>
+                <Show when={canShowInExplorer()}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const payload = {
+                        sessionId: props.sessionId,
+                        directory: props.directory,
+                        target: 'explorer' as const,
+                      };
+                      close();
+                      postMessage({ type: 'vscode/open-folder', payload });
+                    }}
+                  >
+                    Show files in Explorer
+                  </button>
+                </Show>
                 <button
                   type="button"
                   role="menuitem"

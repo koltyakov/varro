@@ -1412,12 +1412,18 @@ describe('webview message validation', () => {
       payload: { sessionId: 'session-1', directory: '/repo' },
     };
     expect(parseWebviewMessage(message)).toEqual(message);
+    const explorerMessage = {
+      type: 'vscode/open-folder',
+      payload: { sessionId: 'session-1', directory: '/repo', target: 'explorer' },
+    };
+    expect(parseWebviewMessage(explorerMessage)).toEqual(explorerMessage);
     for (const payload of [
       null,
       {},
       { sessionId: '../foreign', directory: '/repo' },
       { sessionId: 'session-1' },
       { sessionId: 'session-1', directory: 42 },
+      { sessionId: 'session-1', directory: '/repo', target: 'window' },
     ])
       expect(parseWebviewMessage({ type: 'vscode/open-folder', payload })).toBeNull();
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/location?directory=%2Frepo')).toBe(

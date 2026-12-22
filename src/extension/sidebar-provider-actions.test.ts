@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => {
         openExternal: vi.fn(() => Promise.resolve()),
       },
       workspace: {
+        workspaceFolders: [{ uri: { fsPath: '/repo' } }],
         getConfiguration: vi.fn(() => config),
       },
       Uri: {
@@ -191,6 +192,7 @@ function createActionFixture() {
     importLegacySession: vi.fn(() => Promise.resolve()),
     openNewEditor: vi.fn(),
     openNewWindow: vi.fn(),
+    showWorktreeFiles: vi.fn(),
     editorRouteChanged: vi.fn(),
     handleRalphMessage: vi.fn<SidebarProviderActionDeps['handleRalphMessage']>(),
     handlePromptCacheMessage: vi.fn<SidebarProviderActionDeps['handlePromptCacheMessage']>(),
@@ -1158,6 +1160,45 @@ describe('createSidebarProviderActions', () => {
     await actions.openFolder({ sessionId: 'session-1', directory: '/outside' });
     expect(openTransferredSession).toHaveBeenCalledExactlyOnceWith('session-1');
     expect(mocks.vscode.commands.executeCommand).not.toHaveBeenCalled();
+  });
+
+  it('shows a verified session folder outside the VS Code workspace in the Explorer tree', async () => {
+    const { actions, deps, restProxy, server } = createActionFixture();
+    restProxy.authorizeSessionDirectory.mockResolvedValue(true);
+    server.request.mockResolvedValue({ id: 'session-1', directory: '/worktrees/feature' });
+    await actions.openFolder({
+      sessionId: 'session-1',
+      directory: '/worktrees/feature',
+      target: 'explorer',
+    });
+    expect(restProxy.authorizeSessionDirectory).toHaveBeenCalledWith(
+      'session-1',
+      '/worktrees/feature'
+    );
+    expect(deps.showWorktreeFiles).toHaveBeenCalledExactlyOnceWith('/worktrees/feature');
+    expect(mocks.vscode.commands.executeCommand).not.toHaveBeenCalled();
+  });
+
+  it('rejects the Explorer tree for a session folder already in the VS Code workspace', async () => {
+    const { actions, deps, restProxy, server } = createActionFixture();
+    restProxy.authorizeSessionDirectory.mockResolvedValue(true);
+    server.request.mockResolvedValue({ id: 'session-1', directory: '/repo' });
+    await expect(
+      actions.openFolder({ sessionId: 'session-1', directory: '/repo', target: 'explorer' })
+    ).rejects.toThrow('Session folder is already in the workspace');
+    expect(deps.showWorktreeFiles).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to a transferred session window for the Explorer tree', async () => {
+    const { deps, restProxy } = createActionFixture();
+    restProxy.authorizeSessionDirectory.mockResolvedValue(false);
+    const openTransferredSession = vi.fn(async () => {});
+    const actions = createSidebarProviderActionsForTest({ ...deps, openTransferredSession });
+    await expect(
+      actions.openFolder({ sessionId: 'session-1', directory: '/outside', target: 'explorer' })
+    ).rejects.toThrow('Session workspace folder is not open');
+    expect(openTransferredSession).not.toHaveBeenCalled();
+    expect(deps.showWorktreeFiles).not.toHaveBeenCalled();
   });
 
   it.each([
