@@ -335,6 +335,58 @@ describe('useOpenCode session state flows', () => {
     }
   });
 
+  it('reopens the loaded active worktree chat in place from a notification', async () => {
+    const bridge = captureBridgeHandler();
+    mockRuntimeBootstrap();
+    const worktree = { ...session('session-1'), directory: '/worktrees/feature' };
+    clientMocks.sessionActivate.mockResolvedValue(worktree);
+    clientMocks.sessionGet.mockResolvedValue(worktree);
+    clientMocks.sessionMessages.mockResolvedValue([userEntry('prompt')]);
+    // SAFETY: The fixture supplies the project context, not the worktree directory.
+    (window as { __initialWebviewState?: unknown }).__initialWebviewState = {
+      editorContext: {
+        workspacePath: '/repo',
+        workspaceFolders: [{ name: 'Repo', path: '/repo' }],
+        activeFile: null,
+        selection: null,
+        diagnostics: [],
+      },
+    };
+
+    const { stateModule, hookModule, dispose } = await loadAndMountUseOpenCode();
+    const requests: Array<{ targetMessageId?: string; immediate?: boolean }> = [];
+    const stopListening = stateModule.onBeforeMessageListScrollToBottom(
+      (targetMessageId, options) =>
+        requests.push({ targetMessageId, immediate: options?.immediate })
+    );
+
+    try {
+      await hookModule.selectSession('session-1', { directory: '/worktrees/feature' });
+      flushSolid();
+      const loads = clientMocks.sessionMessages.mock.calls.length;
+      clientMocks.sessionActivate.mockClear();
+      requests.length = 0;
+      stateModule.setShowSessionPicker(true);
+      flushSolid();
+
+      bridge.send({
+        type: 'command/open-session',
+        payload: { sessionId: 'session-1', directory: '/worktrees/feature' },
+      });
+      flushSolid();
+
+      expect(stateModule.showSessionPicker()).toBe(false);
+      expect(stateModule.state.messages[0]?.info.id).toBe('prompt');
+      expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(loads);
+      expect(clientMocks.sessionActivate).not.toHaveBeenCalled();
+      expect(requests).toEqual([{ targetMessageId: undefined, immediate: true }]);
+    } finally {
+      stopListening();
+      dispose();
+      flushSolid();
+    }
+  });
+
   it('keeps a cross-root selection alive through its activation context update', async () => {
     const bridge = captureBridgeHandler();
     mockRuntimeBootstrap();

@@ -3518,7 +3518,8 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       state.activeSessionId === id &&
       !state.pendingSessionSelectionId &&
       !state.messagesLoading &&
-      (!directory || isSameWorkspacePath(directory, currentWorkspacePath)) &&
+      (!directory ||
+        isSameWorkspacePath(directory, getSessionDirectory(id) ?? currentWorkspacePath)) &&
       state.messages.some((message) => message.info.sessionID === id)
     );
   }
