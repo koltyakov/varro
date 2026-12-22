@@ -66,6 +66,7 @@ const KNOWN_TYPES = new Set<string>([
   'permission-modes/sync',
   'session-models/sync',
   'session-read-state/sync',
+  'view-attention/update',
   'session-plan-state/sync',
   'session-plan-state/update',
   'model-preferences/sync',
@@ -831,6 +832,13 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
     case 'model-preferences/sync': {
       if (!asRecord(record.payload)) return null;
       return { type, payload: parseModelPreferences(record.payload) };
+    }
+
+    case 'view-attention/update': {
+      const payload = asRecord(record.payload);
+      return payload && isBoolean(payload.present) && isBoolean(payload.active)
+        ? { type, payload: { present: payload.present, active: payload.active } }
+        : null;
     }
 
     case 'editor-tabs/state': {

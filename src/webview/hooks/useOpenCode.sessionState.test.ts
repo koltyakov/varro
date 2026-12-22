@@ -879,6 +879,61 @@ describe('useOpenCode session state flows', () => {
     }
   });
 
+  it('leaves a reply in the open chat unread until the user returns to the window', async () => {
+    mockRuntimeBootstrap();
+    clientMocks.sessionGet.mockResolvedValue(session());
+    clientMocks.sessionMessages.mockResolvedValue([]);
+    const events = captureServerEventHandlers();
+    const bridge = captureBridgeHandler();
+    const { stateModule, dispose } = await loadAndMountUseOpenCode();
+    try {
+      const id = 'session-1';
+      stateModule.setSessions([session()]);
+      stateModule.setState(storePath('activeSessionId', id));
+      flushSolid();
+      bridge.send({ type: 'view-attention/update', payload: { present: true, active: false } });
+      getBridgeMocks().postMessage.mockClear();
+      // SAFETY: Every message sent through the bridge has a string type.
+      const reads = () =>
+        getBridgeMocks().postMessage.mock.calls.filter(
+          ([message]) => (message as { type: string }).type === 'session-read-state/update'
+        );
+      const complete = (timestamp: number) => {
+        events.get('session.status')!({ properties: { sessionID: id, status: { type: 'busy' } } });
+        flushSolid();
+        events.get('session.status')!({
+          properties: { sessionID: id, status: { type: 'idle' }, timestamp },
+        });
+        flushSolid();
+      };
+
+      complete(5_000);
+      expect(stateModule.isSessionCompletedResponseUnread(id)).toBe(true);
+      expect(reads()).toEqual([]);
+
+      bridge.send({ type: 'view-attention/update', payload: { present: true, active: true } });
+      flushSolid();
+      expect(stateModule.isSessionCompletedResponseUnread(id)).toBe(false);
+      expect(reads()).toEqual([
+        [{ type: 'session-read-state/update', payload: { sessionId: id, seenAt: 5_000 } }],
+      ]);
+
+      complete(6_000);
+      expect(stateModule.isSessionCompletedResponseUnread(id)).toBe(false);
+
+      bridge.send({ type: 'view-attention/update', payload: { present: false, active: true } });
+      stateModule.setShowSessionPicker(true);
+      flushSolid();
+      complete(7_000);
+      bridge.send({ type: 'view-attention/update', payload: { present: true, active: true } });
+      flushSolid();
+      expect(stateModule.isSessionCompletedResponseUnread(id)).toBe(true);
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
+
   it('keeps the active session marked seen when a later session update arrives', async () => {
     const handlers = captureServerEventHandlers();
 

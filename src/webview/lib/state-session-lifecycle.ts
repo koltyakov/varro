@@ -200,6 +200,17 @@ function advanceResponseMarker(
   });
 }
 
+/** Marks everything that arrived in this chat so far, using server times only. */
+export function markSessionCaughtUp(id: string) {
+  const session = state.sessions.find((item) => item.id === id);
+  const latest = Math.max(
+    session?.time.updated ?? 0,
+    state.completedSessionResponses[id] ?? 0,
+    ...getSessionTreeIds(id).map((childId) => state.interruptedSessionResponses[childId] ?? 0)
+  );
+  if (latest > 0) markSessionSeen(id, latest);
+}
+
 export function isSessionInterruptedResponseUnread(sessionId: string) {
   const interruptedAt = state.interruptedSessionResponses[sessionId];
   if (interruptedAt === undefined) return false;

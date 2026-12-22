@@ -16,7 +16,7 @@ import { appStore } from '../lib/stores/app-store';
 import { composerStore } from '../lib/stores/composer-store';
 import { permissionsStore } from '../lib/stores/permissions-store';
 import { ralphStore } from '../lib/stores/ralph-store';
-import { sessionStore } from '../lib/stores/session-store';
+import { acknowledgeVisibleChat, sessionStore } from '../lib/stores/session-store';
 import { uiStore } from '../lib/stores/ui-store';
 import { postMessage } from '../lib/bridge';
 import { handleWorkspaceSelectionFailure } from '../lib/workspace-selection';
@@ -24,6 +24,7 @@ import { applyChatFontConfig } from '../lib/chat-font-config';
 import { getWorkspaceStatusEventSummary } from '../lib/client';
 import { isString } from '../lib/runtime-values';
 import { STORAGE_KEYS, writeStored } from '../lib/state-storage';
+import { setHostAttention } from '../lib/view-attention';
 import {
   applyModelPreferencesSnapshot,
   applySessionSelectedAgentUpdate,
@@ -549,6 +550,10 @@ export function handleExtensionMessageWithDependencies(
       break;
     case 'session-read-state/sync':
       applySessionReadState(msg.payload.state);
+      break;
+    case 'view-attention/update':
+      setHostAttention(msg.payload);
+      acknowledgeVisibleChat();
       break;
     case 'session-plan-state/sync':
       for (const [sessionId, skippedAt] of Object.entries(msg.payload.state)) {

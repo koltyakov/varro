@@ -7,6 +7,7 @@ import { isRunningSessionStatus } from '../session-event-reducer';
 import { readWebviewInstanceContext } from '../state-stored-values';
 import { captureSessionStateTime, resetSessionStateClock } from '../session-state-clock';
 import { clearQuestionResponsePending } from '../state-permissions';
+import { isViewAttended } from '../view-attention';
 import {
   applyMessagePartDelta,
   beginReasoningReplay,
@@ -33,6 +34,7 @@ import {
   markSessionSeen,
   markSessionResponseCompleted,
   markSessionResponseInterrupted,
+  markSessionCaughtUp,
   persistLastOpenedView,
   persistActiveSessionId,
   pruneMessagesFrom,
@@ -393,6 +395,20 @@ function latestCompletion(sessionId: string) {
   return timestamp;
 }
 
+function isActiveChatVisible(sessionId: string) {
+  return (
+    state.activeSessionId === sessionId &&
+    (readWebviewInstanceContext()?.surface === 'editor' || !sessionListOwnsComposer())
+  );
+}
+
+/** The user came back to a chat that stayed open while replies arrived. */
+export function acknowledgeVisibleChat() {
+  const sessionId = state.activeSessionId;
+  if (sessionId && isViewAttended() && isActiveChatVisible(sessionId))
+    markSessionCaughtUp(sessionId);
+}
+
 function recordStatusCompletionTransition(
   sessionId: string,
   prev: SessionStatus | undefined,
@@ -411,12 +427,9 @@ function recordStatusCompletionTransition(
   if (hasActiveUsageLimit(sessionId)) return;
   if (isSessionAwaitingInput(sessionId)) return;
 
-  const isActiveSessionVisible =
-    state.activeSessionId === sessionId &&
-    (readWebviewInstanceContext()?.surface === 'editor' || !sessionListOwnsComposer());
   // V2 can finish without a message update. Use the same server time in every
   // window, even when one receives the idle event after another has read it.
-  if (isActiveSessionVisible) markSessionSeen(sessionId, idleAt);
+  if (isActiveChatVisible(sessionId) && isViewAttended()) markSessionSeen(sessionId, idleAt);
   else if (latestCompletion(sessionId) === previousCompletion)
     markSessionResponseCompleted(sessionId, idleAt);
 }

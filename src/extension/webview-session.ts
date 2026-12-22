@@ -399,6 +399,7 @@ export class WebviewSession {
           this.handleVisible();
         } else {
           this.deps.onHidden();
+          this.postAttention();
         }
         this.deps.updateStatusBarItem();
       })
@@ -473,6 +474,16 @@ export class WebviewSession {
       this.deps.handleUnavailableSideEffects();
     }
     return false;
+  }
+
+  /** Lets the view leave replies unread while nobody is there to see them. */
+  postAttention() {
+    if (!this.webviewReady) return;
+    const { focused, active } = vscode.window.state;
+    this.bridge.post({
+      type: 'view-attention/update',
+      payload: { present: focused && this.bridge.isVisible(), active },
+    });
   }
 
   handleVisible() {
@@ -696,6 +707,7 @@ export class WebviewSession {
         payload: { models: this.deps.sessionSelectedModels() ?? {} },
       });
     }
+    this.postAttention();
     // A read in another window may have landed since this view's HTML was generated.
     const reads = Object.entries(this.deps.sessionReadState() ?? {}).filter(
       ([id, seenAt]) => seenAt > (this.embeddedReads?.[id] ?? -1)

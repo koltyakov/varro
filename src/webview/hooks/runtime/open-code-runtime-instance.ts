@@ -46,6 +46,7 @@ import {
   captureSessionStatusSnapshotTime,
   resetSessionStatusSnapshotTracking,
   sessionStore,
+  acknowledgeVisibleChat,
 } from '../../lib/stores/session-store';
 import { uiStore } from '../../lib/stores/ui-store';
 import { toApprovedPermissionReference, toPlainJudgeModel } from '../../lib/judge-request';
@@ -104,6 +105,7 @@ import {
 } from '../../lib/new-chat-draft';
 import { getEffectiveComposerSessionId } from '../../lib/state-view-persistence';
 import { readInitialWebviewState, readWebviewInstanceContext } from '../../lib/state-stored-values';
+import { trackViewAttention } from '../../lib/view-attention';
 import { STORAGE_KEYS, writeStored } from '../../lib/state-storage';
 import {
   createConnectionBootstrapOperations,
@@ -1778,9 +1780,11 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
           void refreshRoutingState();
         },
       });
+      const disposeAttentionTracking = trackViewAttention(acknowledgeVisibleChat);
       cleanups.push(() => {
         disposeBridge();
         disposeFocusTracking();
+        disposeAttentionTracking();
         for (const cleanup of eventHandlerCleanups) cleanup();
         eventHandlerCleanups = [];
         invalidateConnection();

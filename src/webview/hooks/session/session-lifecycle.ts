@@ -15,6 +15,7 @@ import { clearSessionMessageWindowState } from '../../lib/message-window';
 import type { Session } from '../../types';
 import type { SelectedModel } from '../../lib/app-state-types';
 import { isNumber } from '../../lib/runtime-values';
+import { isViewAttended } from '../../lib/view-attention';
 import { reconcileStoreField } from '../../lib/store-reconcile';
 
 type LifecycleState = {
@@ -329,7 +330,7 @@ export function upsertSession(deps: LifecycleDependencies, session: Session, cre
 
   applySessions(deps, [session, ...sessions.filter((item) => item.id !== session.id)]);
 
-  if (session.id === activeSessionId && !sessionListOwnsComposer) {
+  if (session.id === activeSessionId && !sessionListOwnsComposer && isViewAttended()) {
     deps.markSessionSeen(session.id, session.time.updated);
   }
 }

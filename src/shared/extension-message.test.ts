@@ -274,6 +274,13 @@ describe('parseExtensionMessage', () => {
     }
   });
 
+  it('validates view attention updates', () => {
+    const type = 'view-attention/update';
+    expectAccepted({ type, payload: { present: true, active: false } });
+    expectRejected({ type, payload: { present: true } });
+    expectRejected({ type, payload: { present: 1, active: false } });
+  });
+
   it('parses persisted session plan and agent state', () => {
     expectAccepted({
       type: 'session-plan-state/sync',

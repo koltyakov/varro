@@ -18,6 +18,7 @@ import {
 import { isRunningSessionStatus } from '../../lib/session-event-reducer';
 import { logWarn } from '../../lib/log';
 import { readWebviewInstanceContext } from '../../lib/state-stored-values';
+import { isViewAttended } from '../../lib/view-attention';
 import {
   invalidateSessionMessageWindowRequests,
   recordSessionMessageSnapshotMutation,
@@ -772,7 +773,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
         ) ||
         hadActiveAssistantReply ||
         hasActiveAssistantReply(activeMessages);
-      if (isActiveChatVisible(sessionId)) {
+      if (isActiveChatVisible(sessionId) && isViewAttended()) {
         if (idleAt === undefined) sessionStore.markSessionSeen(sessionId);
         else sessionStore.markSessionSeen(sessionId, idleAt);
       }
@@ -957,7 +958,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
   };
   const recordSessionInterruption = (sessionId: string, interruptedAt?: number) => {
     sessionStore.markSessionResponseInterrupted(sessionId, interruptedAt);
-    if (isActiveChatVisible(sessionId)) {
+    if (isActiveChatVisible(sessionId) && isViewAttended()) {
       sessionStore.markSessionSeen(sessionId);
     }
   };
@@ -1578,7 +1579,8 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
           Number.isFinite(completedAt) &&
           !isContinuationStepFinish(getEventString(info, 'finish'))
         ) {
-          sessionStore.markSessionSeen(sessionID, completedAt);
+          if (isViewAttended()) sessionStore.markSessionSeen(sessionID, completedAt);
+          else sessionStore.markSessionResponseCompleted(sessionID, completedAt);
         }
         deps
           .syncSession(sessionID)

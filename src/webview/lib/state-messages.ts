@@ -26,6 +26,7 @@ import { flushPendingStreamingDeltasFor, shouldUseStreamingText } from './stream
 import { isTodoToolName, isTodoToolTitle } from './tool-normalization';
 import { isString, type UnknownRecord, isObject } from './runtime-values';
 import { isReasoningPartVisible } from './reasoning-content';
+import { isViewAttended } from './view-attention';
 
 const EMPTY_CHILD_RUNS_BY_PARENT_ID = new Map<string, Array<MessageEntry<AssistantMessage>>>();
 const OPTIMISTIC_USER_MESSAGE_ID_PREFIX = 'optimistic-user-';
@@ -1053,7 +1054,7 @@ function recordSettledAssistantMarkers(messages: MessageEntry[]) {
   const activeSessionId = readLatestActiveSessionId();
   for (const [sessionId, message] of settledMessages) {
     if (message.error) continue;
-    if (activeSessionId === sessionId && !sessionListOwnsComposer()) {
+    if (activeSessionId === sessionId && !sessionListOwnsComposer() && isViewAttended()) {
       markSessionSeen(sessionId, message.time.completed);
     } else {
       markSessionResponseCompleted(sessionId, message.time.completed);

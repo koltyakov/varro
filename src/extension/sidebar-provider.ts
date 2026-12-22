@@ -816,6 +816,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       this.quotaContinuations.wake();
       this.updateStatusBarItem();
       this.attentionNotifications.update();
+      for (const endpoint of this.endpoints) endpoint.webviewSession.postAttention();
       // Worktrees removed outside OpenCode are reconciled when the user returns.
       if (vscode.window.state.focused) {
         void this.sessionReadState.refresh();

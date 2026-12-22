@@ -14,6 +14,7 @@ const { loggerMock, vscodeMock } = vi.hoisted(() => ({
       executeCommand: vi.fn(() => Promise.resolve(undefined)),
     },
     window: {
+      state: { focused: true, active: true },
       onDidChangeActiveColorTheme: vi.fn((_listener?: () => void) => ({ dispose: vi.fn() })),
       createOutputChannel: vi.fn(() => ({
         appendLine: vi.fn(),
@@ -1045,6 +1046,35 @@ describe('WebviewSession', () => {
     expect(postedTypes).toContain('config/update');
     expect(postedTypes).toContain('server/status');
     expect(postedTypes).toContain('theme/update');
+  });
+
+  it('tells a ready view when nobody can see it', async () => {
+    const { session, bridge } = createSession();
+    const view = createWebviewView(true);
+    const attention = () =>
+      bridge.post.mock.calls
+        .map(([message]) => message as { type: string; payload: unknown })
+        .filter((message) => message.type === 'view-attention/update')
+        .map((message) => message.payload);
+    await session.resolve(view as never);
+    session.postAttention();
+    expect(attention()).toEqual([]);
+    await session.handleReady();
+    expect(attention()).toEqual([{ present: true, active: true }]);
+
+    view.visible = false;
+    view.listeners.visibility?.();
+    view.visible = true;
+    vscodeMock.window.state.active = false;
+    view.listeners.visibility?.();
+    vscodeMock.window.state.focused = false;
+    session.postAttention();
+    Object.assign(vscodeMock.window.state, { focused: true, active: true });
+    expect(attention().slice(1)).toEqual([
+      { present: false, active: true },
+      { present: true, active: false },
+      { present: false, active: false },
+    ]);
   });
 
   it('reacts to visibility and dispose events from the webview view', async () => {
