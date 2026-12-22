@@ -78,8 +78,8 @@ import {
 import { isString } from '../lib/runtime-values';
 import { playIcon, xmarkCircleSolidIcon } from '../lib/ui-icons';
 import { getStopProcessActionLabel } from '../lib/background-process-action';
-import { getFollowupActionTitle } from '../../shared/followups';
-import { InlineCodeText } from './InlineCodeText';
+import { getFollowupActionTitle, readFollowupText } from '../../shared/followups';
+import { FollowupAction } from './message/FollowupAction';
 import { UiIcon } from './UiIcon';
 import { isPlanImplementationMessage } from './message-list/plan-actions';
 import { getPresentationPartKey } from './message-list/streaming-presentation';
@@ -759,38 +759,34 @@ export function Message(props: {
                 <Show
                   when={!isCompactUserAction()}
                   fallback={
-                    <span
-                      class={
-                        followupActionTitle()
-                          ? 'followup-action-label'
-                          : isPlanImplementation()
-                            ? 'plan-implementation-action-label'
-                            : 'stop-process-action-label'
+                    <Show
+                      when={followupActionTitle()}
+                      fallback={
+                        <span
+                          class={
+                            isPlanImplementation()
+                              ? 'plan-implementation-action-label'
+                              : 'stop-process-action-label'
+                          }
+                          role="note"
+                        >
+                          <UiIcon
+                            source={isPlanImplementation() ? playIcon : xmarkCircleSolidIcon}
+                            width={14}
+                            height={14}
+                          />
+                          {isPlanImplementation() ? 'Implement the plan' : stopProcessActionLabel()}
+                        </span>
                       }
-                      role="note"
                     >
-                      <UiIcon
-                        source={
-                          isPlanImplementation() || followupActionTitle()
-                            ? playIcon
-                            : xmarkCircleSolidIcon
-                        }
-                        width={14}
-                        height={14}
-                      />
-                      <Show
-                        when={followupActionTitle()}
-                        fallback={
-                          isPlanImplementation() ? 'Implement the plan' : stopProcessActionLabel()
-                        }
-                      >
-                        {(title) => (
-                          <span>
-                            <InlineCodeText text={title()} />
-                          </span>
-                        )}
-                      </Show>
-                    </span>
+                      {(title) => (
+                        <FollowupAction
+                          messageId={props.info.id}
+                          title={title()}
+                          prompt={readFollowupText(normalizedParts())}
+                        />
+                      )}
+                    </Show>
                   }
                 >
                   <UserMessageContent

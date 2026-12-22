@@ -58,6 +58,10 @@ export function getAssistantErrorDetailsExpansionKey(messageId: string) {
   return `assistant-error-details:${messageId}`;
 }
 
+export function getFollowupExpansionKey(messageId: string) {
+  return `followup:${messageId}`;
+}
+
 export function setMessageBlockExpanded(key: string, expanded: boolean) {
   writeEntry(messageBlockExpansionState, key, expanded);
   setMessageBlockExpansionVersion((version) => version + 1);

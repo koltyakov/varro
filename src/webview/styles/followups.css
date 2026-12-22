@@ -1,3 +1,80 @@
+.followup-collapsed {
+  display: contents;
+}
+
+.followup-action-label {
+  max-width: 100%;
+  padding: 0;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.user-message-card.followup-action:has(> .followup-panel) {
+  align-self: stretch;
+}
+
+.followup-panel {
+  position: relative;
+  /* Fit the border and header padding in the row's existing 6px top gap. */
+  margin-top: -6px;
+  border: 1px solid color-mix(in srgb, var(--color-vscode-fg) 14%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-vscode-fg) 5%, transparent);
+  color: var(--color-vscode-fg);
+  font-size: 13px;
+}
+
+.followup-action-label[aria-expanded='true'] {
+  display: flex;
+  width: 100%;
+  padding: 5px 42px 5px 8px;
+  font-weight: 600;
+}
+
+.followup-action .tool-copy-button {
+  position: absolute;
+  top: 2px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 4px;
+  color: var(--color-vscode-muted);
+}
+
+.followup-action .tool-copy-button:hover {
+  background: var(--color-vscode-toolbar-hover);
+  color: var(--color-vscode-fg);
+}
+
+.followup-action-prompt {
+  margin: 0 14px;
+  padding: 10px 0 12px;
+  border-top: 1px solid color-mix(in srgb, var(--color-vscode-fg) 12%, transparent);
+  color: var(--color-vscode-fg-soft);
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.followup-action-prompt ol {
+  margin: 0;
+  padding-inline-start: 1.4em;
+  list-style: decimal;
+}
+
+.followup-action-prompt li::marker {
+  color: var(--color-vscode-link);
+  font-weight: 500;
+}
+
+.followup-action-prompt li + li {
+  margin-top: 12px;
+}
+
 .followup-suggestions {
   position: relative;
   margin: 12px 0;

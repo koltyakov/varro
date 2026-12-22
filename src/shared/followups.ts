@@ -153,13 +153,30 @@ export function parseFollowupSuggestions(
     : { summary: summaryText, actions };
 }
 
+const FOLLOWUP_ALL_INTRO = 'Do all of the following:';
+
 /** Joins compatible actions into one request. Callers pass at least two unsent actions. */
 export function combineFollowupActions(actions: readonly FollowupAction[]): FollowupAction {
   return {
     title: FOLLOWUP_ALL_TITLE,
     prompt: [
-      'Do all of the following:',
+      FOLLOWUP_ALL_INTRO,
       ...actions.map((action, index) => `${index + 1}. ${action.prompt}`),
     ].join('\n\n'),
   };
+}
+
+/** Only format the generated list. Keep edited or unrecognized prompts intact. */
+export function combinedFollowupPrompts(title: string, prompt: string): string[] | null {
+  if (title !== FOLLOWUP_ALL_TITLE) return null;
+  const [intro, ...items] = prompt.split(/\n\n(?=\d+\. )/);
+  if (intro !== FOLLOWUP_ALL_INTRO || items.length < 2 || items.length > FOLLOWUP_MAX_ACTIONS)
+    return null;
+  const prompts: string[] = [];
+  for (const [index, item] of items.entries()) {
+    const prefix = `${index + 1}. `;
+    if (!item.startsWith(prefix) || !item.slice(prefix.length).trim()) return null;
+    prompts.push(item.slice(prefix.length));
+  }
+  return prompts;
 }

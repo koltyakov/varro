@@ -1038,8 +1038,10 @@ Direct input acquires ownership only when it can affect the transcript:
   Remove the suggestion card in the same optimistic-publication batch that inserts its compact
   action row, not after network admission. On rejection, restore it only while the original source
   and view still own the send; do not persist dismissal until admission succeeds.
-  Sent follow-ups use the same compact play-icon action styling as Implement the plan, showing only
-  the generated title instead of an editable user prompt bubble. Explicit `followupTitle` attribution
+  Collapsed sent follow-ups use the same compact play-icon action styling as Implement the plan.
+  Clicking the title expands a read-only panel with the sent prompt and a copy button. All follow-ups
+  shows the individual instructions as a numbered list. Copy preserves the complete original prompt.
+  Expansion belongs to the message ID and survives virtual remounts. Explicit `followupTitle` attribution
   travels with the optimistic message and native V2 metadata, surviving inbox delivery and history
   reloads. The full text remains the model input. Follow-up actions do not receive prompt numbers,
   sticky prompt ownership, navigation dots, composer-history entries, or user edit controls. Never

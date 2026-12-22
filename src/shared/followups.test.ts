@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   combineFollowupActions,
+  combinedFollowupPrompts,
   parseFollowupSuggestions,
   parseFollowupSource,
   parseFollowupTitle,
@@ -82,6 +83,11 @@ describe('follow-ups validation', () => {
       title: 'All follow-ups',
       prompt: `Do all of the following:\n\n1. ${two[0]!.prompt}\n\n2. ${two[1]!.prompt}`,
     });
+    const { title, prompt } = combineFollowupActions(two);
+    expect(combinedFollowupPrompts(title, prompt)).toEqual(two.map((item) => item.prompt));
+    expect(combinedFollowupPrompts(action.title, prompt)).toBeNull();
+    expect(combinedFollowupPrompts(title, prompt.replace('2. ', '4. '))).toBeNull();
+    expect(combinedFollowupPrompts(title, 'An edited prompt.')).toBeNull();
   });
   it.each([
     'not json',

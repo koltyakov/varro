@@ -27,6 +27,7 @@ import {
   getThinkingLayoutSignatures,
 } from './message-list/row-layout';
 import { forgetReadingPosition } from '../lib/reading-positions';
+import { getFollowupExpansionKey } from '../lib/tool-call-expansion-state';
 import { startEditingMessage, stopEditingMessage } from '../lib/message-edit-state';
 import {
   cacheSessionHistoryPage,
@@ -482,6 +483,14 @@ describe('bordered message projection', () => {
       endsBordered: false,
       signature: 'user:content:u:u',
     });
+    const expanded = getMessageBlockBoundaryMap([message], new Map(), {
+      expandedActivityGroup: (key) => key === getFollowupExpansionKey('followup'),
+      renderEmptyMessageIds: new Set(),
+      showThinking: true,
+    });
+    // Re-measure the open panel without tightening the spacing above its header.
+    expect(expanded.get('followup')).toMatchObject({ startsBordered: false, endsBordered: false });
+    expect(sameMessageBlockBoundaries(boundaries, expanded)).toBe(false);
     expect(message.info.id).toBe('followup');
     expect(message.parts[0]?.id).toBe('followup-text');
     expect(message.parts[0]).toMatchObject({ text: 'Fix only the reported parser failures.' });

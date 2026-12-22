@@ -1,7 +1,8 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { writeFile } from 'node:fs/promises';
 import type { AssistantMessage, MessageEntry } from '../../src/webview/types';
 import type { ServerEvent, WebviewMessage } from '../../src/shared/protocol';
+import { combineFollowupActions, type FollowupAction } from '../../src/shared/followups';
 import { installPlaybackCapture } from './helpers';
 
 const sessionId = 'followups-fixture';
@@ -76,6 +77,176 @@ function history(): MessageEntry[] {
     return [user, answer];
   }).flat();
 }
+
+async function openCombinedFollowup(page: Page, messageId: string, actions: FollowupAction[]) {
+  const messages = history();
+  const combined = combineFollowupActions(actions);
+  const entry = messages.find((message) => message.info.id === messageId);
+  if (entry?.info.role !== 'user' || entry.parts[0]?.type !== 'text')
+    throw new Error('Missing prompt');
+  entry.info.followupTitle = combined.title;
+  entry.parts[0].text = combined.prompt;
+  messages.at(-1)!.info = assistant('answer', 'prompt');
+  await installPlaybackCapture(page, {
+    session: {
+      id: sessionId,
+      projectID: 'test',
+      directory: '/workspace',
+      title: 'Follow-ups',
+      version: '1',
+      time: { created, updated: created },
+    },
+    initialMessages: messages,
+  });
+  await page.goto('/e2e/harness/index.html?scenario=session-playback');
+  return messages.length;
+}
+
+test('keeps a scrolled follow-up and the preceding answer still without selecting the prompt', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 476, height: 860 });
+  await openCombinedFollowup(page, 'user-28', [
+    {
+      title: 'Investigate parser failures',
+      prompt:
+        'Investigate the intermittent parser failure where a request never appears in the output. Trace each step from reading the input to displaying the parsed message. Try to reproduce it with focused diagnostics. Report the likely cause and a fix plan without changing unrelated files.',
+    },
+    {
+      title: 'Review test coverage',
+      prompt:
+        'Review why the current regression tests pass when malformed input leaves a partial result in the cache. Check how the existing cases clean up after failures and whether later tests can still access old results. Propose focused regression tests for both behaviors and list any remaining gaps.',
+    },
+  ]);
+  const list = page.locator('.interactive-list');
+  const label = page.locator('.followup-action-label');
+  await expect(label).toBeAttached();
+  await list.hover({ position: { x: 10, y: 120 } });
+  await page.mouse.wheel(0, Math.round((await label.boundingBox())!.y - 215));
+  await expect(label).toBeInViewport();
+  await label.hover();
+  const sample = () =>
+    label.evaluate(async (button) => {
+      const previous = document.querySelector('[data-msg-id="assistant-27"]')!;
+      const frames = [];
+      for (let i = 0; i < 12; i++) {
+        await new Promise(requestAnimationFrame);
+        const icon = button.querySelector('.ui-icon')!.getBoundingClientRect();
+        frames.push({
+          answer: previous.getBoundingClientRect().top,
+          title: icon.top,
+          selection: getSelection()?.toString(),
+          scrollTop: button.closest('.interactive-list')!.scrollTop,
+        });
+      }
+      return frames;
+    });
+  const before = (await sample()).at(-1)!;
+  const box = (await label.boundingBox())!;
+  // A small drag before mouseup can start a selection before the title changes.
+  await page.mouse.move(box.x + 52, box.y + 9);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 58, box.y + 10, { steps: 3 });
+  const selectionDuringPress = await page.evaluate(() => getSelection()?.toString());
+  await page.mouse.up();
+  const items = page.locator('.followup-action-prompt li');
+  await expect(items).toHaveCount(2);
+  expect.soft(selectionDuringPress).toBe('');
+  expect.soft(await sample()).toEqual(Array(12).fill(before));
+  await label.click();
+  expect.soft(await sample()).toEqual(Array(12).fill(before));
+  await label.click();
+  expect.soft(await sample()).toEqual(Array(12).fill(before));
+  await items.first().dblclick({ position: { x: 18, y: 10 } });
+  expect(await page.evaluate(() => getSelection()?.toString().trim())).toBe('Investigate');
+});
+
+test('opens and closes a sent All follow-up in place without changing its collapsed style', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 514, height: 900 });
+  const messageCount = await openCombinedFollowup(page, 'prompt', [
+    {
+      title: 'Check offline safety',
+      prompt:
+        'Check whether `bun run test:e2e` works offline. List any steps that need network access.',
+    },
+    {
+      title: 'Verify isolation',
+      prompt: 'Verify that tests use a separate database and leave existing sessions untouched.',
+    },
+    {
+      title: 'Review cleanup',
+      prompt: 'Report any temporary profiles or servers left behind when a test fails.',
+    },
+  ]);
+  const list = page.locator('.interactive-list');
+  const message = list.locator('[data-msg-id="prompt"]');
+  const row = message.locator('.followup-action');
+  const label = row.locator('.followup-action-label');
+  const bottomGap = () => list.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+  const sampleTops = () =>
+    row.evaluate(async (el) => {
+      const tops: number[] = [];
+      for (let i = 0; i < 12; i++) {
+        await new Promise(requestAnimationFrame);
+        tops.push(el.getBoundingClientRect().top);
+      }
+      return tops;
+    });
+  await expect(label).toBeVisible();
+  await label.hover();
+  await expect(label).toHaveCSS('cursor', 'pointer');
+  await expect(label).toHaveText('All follow-ups');
+  await expect(label).toHaveCSS('padding', '0px');
+  await expect(label).toHaveCSS('font-size', '12px');
+  await expect(label).toHaveCSS('line-height', '20px');
+  await expect(label.locator('.ui-icon')).toHaveCSS('width', '14px');
+  await expect(row).toHaveCSS('border-top-width', '0px');
+  const original = await row.boundingBox();
+  const collapsedHeight = (await message.boundingBox())!.height;
+  await row.screenshot({ path: testInfo.outputPath('collapsed-followup.png') });
+  await label.click();
+  const opening = await sampleTops();
+  expect(Math.max(...opening.map((y) => Math.abs(y - original!.y)))).toBeLessThanOrEqual(1);
+  await expect(row.locator('li')).toHaveCount(3);
+  await expect(label).toHaveText('All 3 follow-ups');
+  await expect(row.locator('code')).toHaveText('bun run test:e2e');
+  await expect(row.locator('.followup-panel')).toHaveCSS('border-top-width', '1px');
+  await expect(row).toBeInViewport();
+  await label.hover();
+  await page.mouse.wheel(0, 500);
+  await expect.poll(bottomGap).toBeLessThanOrEqual(1);
+  await expect(row).toBeInViewport({ ratio: 1 });
+  await row
+    .locator('.followup-panel')
+    .screenshot({ path: testInfo.outputPath('combined-followup.png') });
+  const expanded = await row.boundingBox();
+  const expandedHeight = (await message.boundingBox())!.height;
+  expect(expandedHeight).toBeGreaterThan(collapsedHeight);
+  expect(expandedHeight).toBe(Math.round(expandedHeight));
+
+  // Force a real virtual unmount, then come back through newly measured history.
+  await list.press('Home');
+  await expect(list.locator('[data-msg-id="user-0"]')).toBeInViewport();
+  await expect(message).toHaveCount(0);
+  await list.press('End');
+  await expect(row).toBeInViewport();
+  await expect.poll(bottomGap).toBeLessThanOrEqual(1);
+  await expect(row.locator('li')).toHaveCount(3);
+  expect(await list.locator('[data-msg-id]').count()).toBeLessThan(messageCount);
+  expect((await message.boundingBox())!.height).toBe(expandedHeight);
+  expect(Math.abs((await row.boundingBox())!.y - expanded!.y)).toBeLessThanOrEqual(1);
+  await label.press('Enter');
+  const closing = await sampleTops();
+  expect(Math.max(...closing.map((y) => Math.abs(y - expanded!.y)))).toBeLessThanOrEqual(1);
+  await expect(row).toHaveText('All follow-ups');
+  expect((await message.boundingBox())!.height).toBe(collapsedHeight);
+  expect((await row.boundingBox())!.height).toBe(original!.height);
+  await label.hover();
+  await page.mouse.wheel(0, -120);
+  await expect.poll(async () => (await row.boundingBox())!.y).toBeGreaterThan(expanded!.y + 100);
+});
 
 for (const cached of [false, true]) {
   test(`opens a completed chat at its final position on the first visible frame, cached follow-ups=${cached}`, async ({
@@ -682,6 +853,14 @@ for (const width of [480, 1280]) {
       const firstActionFrame = frames.findIndex((frame) => frame.action > 0);
       expect(firstActionFrame).toBeGreaterThanOrEqual(0);
       expect(new Set(frames.slice(firstActionFrame).map((frame) => frame.action)).size).toBe(1);
+      const toggle = action.getByRole('button', { name: 'Inspect parser failures' });
+      await toggle.click();
+      await expect(action.locator('.followup-action-prompt')).toHaveText(
+        'Investigate the reported empty-token parser issue without unrelated changes.'
+      );
+      await expect(composer).toHaveText('Keep this unrelated draft');
+      await toggle.click();
+      await expect(action).toHaveText('Inspect parser failures');
     });
   }
 }

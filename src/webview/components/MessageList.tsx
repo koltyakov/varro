@@ -6816,6 +6816,15 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       );
       return;
     }
+    // Anchor the stable outer row. The header gains padding and a border when opened.
+    const followup = control.matches('.followup-action-label')
+      ? control.closest<HTMLElement>('.followup-action')
+      : null;
+    if (followup && control.getAttribute('aria-expanded') === 'true') {
+      reserveDisclosureCollapse(
+        followup.getBoundingClientRect().height - parseFloat(getComputedStyle(control).lineHeight)
+      );
+    }
     // Tool details likewise disappear below their header. Reserve the range first; the expansion
     // anchor captured below then keeps the header fixed instead of letting the clamp move it.
     if (
@@ -6831,7 +6840,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const isDiffToggle = control.matches('.diff-view-toggle, .diff-view-item-expandable');
     const anchor = isDiffToggle
       ? (control.closest<HTMLElement>('.diff-view-item') ?? control)
-      : control;
+      : (followup ?? control);
     const expandsCompactActivity =
       control.matches('.assistant-activity-summary') &&
       control.getAttribute('aria-expanded') === 'false';
@@ -6846,8 +6855,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const expandsToolDetails =
       control.matches('.tool-invocation-header') &&
       control.getAttribute('aria-expanded') === 'false';
+    const expandsFollowup = !!followup && control.getAttribute('aria-expanded') === 'false';
     const resumeBottomFollow =
-      (expandsCompactActivity || expandsActiveActivity || expandsToolDetails) &&
+      (expandsCompactActivity || expandsActiveActivity || expandsToolDetails || expandsFollowup) &&
       (autoScroll() || pinnedToBottom || followModeLocked);
     // A running tool at the followed bottom grows its details below the fold. Keep following so
     // expanding it reveals that output, instead of anchoring the header above hidden content.

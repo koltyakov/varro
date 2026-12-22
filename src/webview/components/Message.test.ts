@@ -34,6 +34,7 @@ import { fixture } from '../test-fixtures';
 import type { UnknownRecord } from '../../shared/type-utils';
 import { projectV2Message } from '../../extension/opencode/v2/projection';
 import { formatSkillAttachment } from '../../shared/skill-reference';
+import { combineFollowupActions } from '../../shared/followups';
 import { buildPlanImplementationPrompt } from './message-list/plan-actions';
 import { buildStopProcessPrompt } from '../lib/background-process-action';
 import { xmarkCircleSolidIcon } from '../lib/ui-icons';
@@ -637,6 +638,51 @@ describe('Message user prompt rendering', () => {
     expect(container?.querySelector('.message-sent-time')).toBeNull();
     expect(container?.textContent).not.toContain(parts[0]!.text);
     expect(parts[0]!.text).toContain('Investigate the reported parser failures');
+    const toggle = action!.querySelector<HTMLButtonElement>('button.followup-action-label')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    toggle.click();
+    flushSolid();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(action?.querySelector('.followup-action-prompt')?.textContent).toBe(parts[0]!.text);
+    expect(editingMessage()).toBeNull();
+    toggle.click();
+    flushSolid();
+    expect(action?.textContent).toBe('Inspect parser failures');
+  });
+
+  it('lists combined follow-ups in order and copies the original request without collapsing', () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const combined = combineFollowupActions([
+      { title: 'Inspect', prompt: 'Inspect `parser.ts`.\n\nReport any issues.' },
+      { title: 'Test', prompt: 'Run the focused tests.' },
+      { title: 'Review', prompt: 'Review the final diff.' },
+    ]);
+    mount(() =>
+      Message({
+        info: { ...userMessage('combined'), followupTitle: combined.title },
+        parts: [textPart('combined-text', combined.prompt)],
+      })
+    );
+    const toggle = container!.querySelector<HTMLButtonElement>('.followup-action-label')!;
+    expect(toggle.textContent).toBe('All follow-ups');
+    toggle.click();
+    flushSolid();
+    expect(toggle.textContent).toBe('All 3 follow-ups');
+    const details = document.getElementById(toggle.getAttribute('aria-controls')!)!;
+    expect(Array.from(details.querySelectorAll('ol li'), (li) => li.textContent)).toEqual([
+      'Inspect parser.ts.\n\nReport any issues.',
+      'Run the focused tests.',
+      'Review the final diff.',
+    ]);
+    expect(details.querySelector('code')?.textContent).toBe('parser.ts');
+    container!.querySelector<HTMLButtonElement>('.followup-action .tool-copy-button')!.click();
+    flushSolid();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(combined.prompt);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    toggle.click();
+    flushSolid();
+    expect(container!.textContent).toBe('All follow-ups');
   });
 
   it('keeps manually typed follow-up text and attachments visible as normal user content', () => {
