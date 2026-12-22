@@ -11,10 +11,11 @@ import {
   formatSideQuestion,
 } from '../../../shared/side-question';
 import {
-  closeSideQuestion,
+  closeSideQuestions,
   openSideQuestion,
   sideQuestionUnavailableReason,
   sideQuestionView,
+  staleSideQuestions,
 } from './side-question';
 import { inputText, resetDefaultAppState, setInputText, setState, state } from '../../lib/state';
 
@@ -23,7 +24,7 @@ beforeEach(() => {
   flushSolid();
   setInputText('');
   flushSolid();
-  closeSideQuestion();
+  closeSideQuestions();
   flushSolid();
   setState(storePath('serverStatus', { state: 'running', url: 'mock://opencode', apiVersion: 2 }));
   flushSolid();
@@ -41,7 +42,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  closeSideQuestion();
+  closeSideQuestions();
   flushSolid();
   vi.restoreAllMocks();
   flushSolid();
@@ -225,13 +226,49 @@ describe('side-question prompt compatibility and context', () => {
     expect(openSideQuestion('[Problems] Explain')).toBe(true);
     flushSolid();
     expect(sideQuestionView()?.context).toContain('Expected a number');
-    closeSideQuestion();
+    closeSideQuestions();
     flushSolid();
     expect(openSideQuestion()).toBe(true);
     flushSolid();
     expect(sideQuestionView()?.question).toBe('');
     expect(sideQuestionView()?.context).toContain('Expected a number');
     expect(inputText()).toBe('/btw [Problems] Explain');
+  });
+
+  it('keeps one thread per conversation and closes only the matching one', () => {
+    setState(
+      storePath('sessions', [
+        fixture<Session>({ id: 'ses_side', directory: '/repo' }),
+        fixture<Session>({ id: 'ses_other', directory: '/repo' }),
+      ])
+    );
+    flushSolid();
+    expect(openSideQuestion('First')).toBe(true);
+    flushSolid();
+    setState(storePath('activeSessionId', 'ses_other'));
+    flushSolid();
+    expect(sideQuestionView()).toBeNull();
+    expect(openSideQuestion('Second')).toBe(true);
+    flushSolid();
+    expect(sideQuestionView()?.question).toBe('Second');
+    closeSideQuestions((view) => view.sessionID === 'ses_other');
+    flushSolid();
+    expect(sideQuestionView()).toBeNull();
+    setState(storePath('activeSessionId', 'ses_side'));
+    flushSolid();
+    expect(sideQuestionView()?.question).toBe('First');
+  });
+
+  it('keeps a thread whose conversation is only missing from the loaded list', () => {
+    expect(openSideQuestion('Why?')).toBe(true);
+    flushSolid();
+    setState(storePath('activeSessionId', null));
+    setState(storePath('sessions', []));
+    flushSolid();
+    expect(staleSideQuestions()).toEqual([]);
+    setState(storePath('serverStatus', { state: 'stopped' }));
+    flushSolid();
+    expect(staleSideQuestions()).toHaveLength(1);
   });
 
   it('blocks a disabled problems marker rather than stripping it from the prompt', () => {
@@ -276,7 +313,7 @@ describe('side-question prompt compatibility and context', () => {
     setUnsavedText('x'.repeat(16 * 1024));
     expect(openSideQuestion('q'.repeat(MAX_SIDE_QUESTION_LENGTH))).toBe(true);
     flushSolid();
-    closeSideQuestion();
+    closeSideQuestions();
     flushSolid();
     expect(openSideQuestion('q'.repeat(MAX_SIDE_QUESTION_LENGTH + 1))).toBe(false);
     flushSolid();
@@ -294,13 +331,13 @@ describe('side-question prompt compatibility and context', () => {
     expect(openSideQuestion('Why?')).toBe(true);
     flushSolid();
     const overhead = formatSideQuestion(sideQuestionView()!).length - 1;
-    closeSideQuestion();
+    closeSideQuestions();
     flushSolid();
 
     setUnsavedText('x'.repeat(MAX_SIDE_QUESTION_CONTEXT_LENGTH - overhead));
     expect(openSideQuestion('Why?')).toBe(true);
     flushSolid();
-    closeSideQuestion();
+    closeSideQuestions();
     flushSolid();
 
     setInputText('/btw Why?');

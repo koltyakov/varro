@@ -355,7 +355,7 @@ with longer text scrolling inside the bubble. Main-chat bubbles are unchanged.
 Enter sends; Shift+Enter adds a line, and
 the usual undo/redo shortcuts work. Follow-ups include
 the earlier side questions and answers as context without adding them to the main
-conversation. The thread is kept only while the dialog is open. Each response has
+conversation. Each response has
 a right-aligned Copy button in the divider row below it, revealed on hover or
 keyboard focus. Send/Stop is vertically centered beside the input rather
 than in a separate toolbar row.
@@ -403,8 +403,14 @@ when full, start another side conversation instead of silently losing earlier co
 The menu preserves your composer draft and attachments. The slash action consumes
 only its command text, leaving existing attachments in the composer. Closing the
 dialog cancels only its request where supported, never the main task. Errors stay
-in the dialog with a Retry action. Switching conversation, directory, or server
-closes the dialog and discards its answer.
+in the dialog with a Retry action.
+
+Opening another conversation, for example from a notification, hides the dialog
+without closing it. A pending answer keeps generating, and returning to the
+conversation shows the dialog again with its answers and unsent draft. Each
+conversation keeps one side question, in memory only. Closing the dialog with X or
+Escape, deleting the conversation, changing its directory, disconnecting or changing
+the server, or reloading the window discards it.
 
 Side questions work while the main task is running or waiting for input. `/btw`
 shows only Send, never Queue, Steer, or Stop and Send. It uses a read-only snapshot

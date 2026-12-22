@@ -1,6 +1,20 @@
-import { createSignal } from 'solid-js';
-import { getSideQuestionLimitError, getSideQuestionText } from '../../../shared/side-question';
-import type { SideQuestionContextSource } from '../../../shared/side-question';
+import { createSignal, untrack } from 'solid-js';
+import {
+  MAX_SIDE_QUESTION_ANSWER_LENGTH,
+  MAX_SIDE_QUESTION_LENGTH,
+  SIDE_QUESTION_TIMEOUT_MS,
+  formatSideQuestion,
+  getSideQuestionLimitError,
+  getSideQuestionText,
+} from '../../../shared/side-question';
+import type {
+  SideQuestionAnswer,
+  SideQuestionContextSource,
+  SideQuestionPrompt,
+  SideQuestionRequest,
+  SideQuestionTurn,
+} from '../../../shared/side-question';
+import { asRecord, isString } from '../../../shared/type-utils';
 import { readPastedTextDataUrl } from '../../../shared/pasted-text';
 import { getSkillReferences } from '../../../shared/skill-reference';
 import { EXTENSION_CONTEXT_MARKER } from '../../../shared/extension-context';
@@ -10,24 +24,245 @@ import { showSessionActionFeedback } from './SessionActionFeedback';
 import { getCurrentDocumentEnabled, inputText, state } from '../../lib/state';
 import { PROBLEMS_REFERENCE, problemReferenceMarker } from '../../lib/editor-problems';
 import { stripClipboardImagePlaceholders } from '../../lib/clipboard-images';
+import { apiCall } from '../../lib/bridge';
+import { createComposerHistory } from '../../lib/composer-history';
+import type { ComposerHistoryAction, ComposerSnapshot } from '../../lib/composer-history';
 
 export const SIDE_QUESTION_IMAGE_HINT =
   'Images are not included in side questions. Kept attached for your next regular message.';
 
-type SideQuestionView = {
+type SideQuestionSource = {
   sessionID: string;
   directory: string;
-  serverURL: string;
   question: string;
   context?: string;
   largestContext?: SideQuestionContextSource;
 };
 
-// The chat shell closes it from cleanup when it unmounts.
-const [sideQuestionView, setSideQuestionView] = createSignal<SideQuestionView | null>(null, {
+type SideQuestionView = SideQuestionSource & {
+  serverURL: string;
+  thread: SideQuestionThread;
+};
+
+type TimedSideQuestionTurn = SideQuestionTurn & { durationMs: number };
+
+/** The mounted dialog. A thread has none while its conversation is in the background. */
+type SideQuestionThreadHost = {
+  isFollowingLatest: () => boolean;
+  revealLatest: () => void;
+  focusInput: () => void;
+};
+
+export type SideQuestionThread = ReturnType<typeof createSideQuestionThread>;
+
+// At most one per conversation, kept only in memory. The chat shell closes them on unmount.
+const [sideQuestionViews, setSideQuestionViews] = createSignal<readonly SideQuestionView[]>([], {
   ownedWrite: true,
 });
-export { sideQuestionView };
+
+/** The active conversation's side question. Others stay open in the background. */
+export function sideQuestionView(): SideQuestionView | null {
+  return sideQuestionViews().find((view) => view.sessionID === state.activeSessionId) ?? null;
+}
+
+/** Threads that can no longer be continued, whether or not their conversation is active. */
+export function staleSideQuestions(): SideQuestionView[] {
+  const status = state.serverStatus;
+  return sideQuestionViews().filter((view) => {
+    if (status.state !== 'running' || status.apiVersion !== 2 || status.url !== view.serverURL) {
+      return true;
+    }
+    // A missing record only means that the conversation is not loaded, not that it was deleted.
+    const session = state.sessions.find((entry) => entry.id === view.sessionID);
+    return !!session && session.directory !== view.directory;
+  });
+}
+
+function serverUnavailableReason(): string | null {
+  if (state.serverStatus.state !== 'running') return 'Connect to OpenCode';
+  if (state.serverStatus.apiVersion !== 2) return 'Requires OpenCode V2';
+  return null;
+}
+
+/** Owns the thread and its request, so both outlive the dialog while another chat is active. */
+export function createSideQuestionThread(source: SideQuestionSource) {
+  const [question, setQuestion] = createSignal(source.question);
+  const [caret, setCaret] = createSignal(source.question.length);
+  const [turns, setTurns] = createSignal<TimedSideQuestionTurn[]>([]);
+  const [submittedQuestion, setSubmittedQuestion] = createSignal('');
+  const [pending, setPending] = createSignal(false);
+  const [error, setError] = createSignal('');
+  const [minimumHeight, setMinimumHeight] = createSignal(0);
+  let submittedDraft = '';
+  let contextSent = false;
+  let initialQuestionPending = !!source.question.trim();
+  let controller: AbortController | undefined;
+  let host: SideQuestionThreadHost | undefined;
+
+  const composerHistory = createComposerHistory();
+  const snapshot = (text: string, offset: number): ComposerSnapshot => ({
+    text,
+    caret: offset,
+    files: [],
+    images: [],
+  });
+  composerHistory.reset(snapshot(source.question, source.question.length));
+
+  function resetDraft(text: string) {
+    setQuestion(text);
+    setCaret(text.length);
+    composerHistory.reset(snapshot(text, text.length));
+  }
+
+  function updateDraft(text: string, offset: number) {
+    const nextText = setQuestion(text.slice(0, MAX_SIDE_QUESTION_LENGTH));
+    const nextCaret = setCaret(Math.min(offset, MAX_SIDE_QUESTION_LENGTH));
+    composerHistory.record(snapshot(nextText, nextCaret));
+  }
+
+  function rememberCaret(offset: number) {
+    setCaret(offset);
+    composerHistory.record(snapshot(question(), offset));
+  }
+
+  function restoreDraft(action: ComposerHistoryAction) {
+    const value = action === 'undo' ? composerHistory.undo() : composerHistory.redo();
+    if (!value) return;
+    setQuestion(value.text);
+    setCaret(value.caret);
+  }
+
+  function unavailableReason(): string | null {
+    return serverUnavailableReason() ?? sideQuestionPromptUnavailableReason(question());
+  }
+
+  /** Returns whether a request started. */
+  function ask(): boolean {
+    const draft = question().trim();
+    if (!draft || controller) return false;
+    const reason = unavailableReason();
+    if (reason) {
+      setError(reason);
+      return false;
+    }
+    const history = turns();
+    const prompt: SideQuestionPrompt = { question: draft };
+    if (source.context && !contextSent) prompt.context = source.context;
+    const body: SideQuestionRequest = { ...prompt };
+    if (history.length) {
+      body.history = history.map(({ durationMs: _, ...turn }) => turn);
+    }
+    const limitError = getSideQuestionLimitError(body, source.largestContext);
+    if (limitError) {
+      // Context was captured on open, so removing an attachment needs a new dialog.
+      setError(prompt.context ? `${limitError} Then reopen the side question.` : limitError);
+      return false;
+    }
+    controller = new AbortController();
+    setPending(true);
+    setError('');
+    setSubmittedQuestion(formatSideQuestion(prompt));
+    submittedDraft = draft;
+    resetDraft('');
+    void requestAnswer(controller, prompt, body, history);
+    return true;
+  }
+
+  async function requestAnswer(
+    request: AbortController,
+    prompt: SideQuestionPrompt,
+    body: SideQuestionRequest,
+    history: TimedSideQuestionTurn[]
+  ) {
+    const startedAt = performance.now();
+    try {
+      const result = asRecord(
+        await apiCall<SideQuestionAnswer>(
+          'POST',
+          `/session/${encodeURIComponent(source.sessionID)}/side-question?directory=${encodeURIComponent(source.directory)}`,
+          body,
+          { signal: request.signal, timeoutMs: SIDE_QUESTION_TIMEOUT_MS, retries: 0 }
+        )
+      );
+      if (controller !== request || request.signal.aborted) return;
+      if (
+        !isString(result?.text) ||
+        !result.text.trim() ||
+        result.text.length > MAX_SIDE_QUESTION_ANSWER_LENGTH
+      ) {
+        throw new Error('OpenCode returned no usable answer. Try a narrower question.');
+      }
+      const followingLatest = host?.isFollowingLatest();
+      setTurns([
+        ...history,
+        { ...prompt, answer: result.text, durationMs: performance.now() - startedAt },
+      ]);
+      contextSent = true;
+      setSubmittedQuestion('');
+      if (followingLatest) host?.revealLatest();
+      host?.focusInput();
+    } catch (cause) {
+      if (controller !== request || request.signal.aborted) return;
+      setError(cause instanceof Error ? cause.message : String(cause));
+      if (!question()) resetDraft(submittedDraft);
+      setSubmittedQuestion('');
+      host?.focusInput();
+    } finally {
+      if (controller === request) {
+        controller = undefined;
+        setPending(false);
+      }
+    }
+  }
+
+  function abort() {
+    controller?.abort();
+    controller = undefined;
+  }
+
+  function stop() {
+    abort();
+    setPending(false);
+    if (!question()) resetDraft(submittedDraft);
+    setSubmittedQuestion('');
+    host?.focusInput();
+  }
+
+  function attach(next: SideQuestionThreadHost): () => void {
+    host = next;
+    return () => {
+      if (host === next) host = undefined;
+    };
+  }
+
+  /** True once, so returning to a conversation never repeats the question it opened with. */
+  function takeInitialQuestion(): boolean {
+    const take = initialQuestionPending;
+    initialQuestionPending = false;
+    return take;
+  }
+
+  return {
+    question,
+    caret,
+    turns,
+    submittedQuestion,
+    pending,
+    error,
+    setError,
+    minimumHeight,
+    setMinimumHeight,
+    updateDraft,
+    rememberCaret,
+    restoreDraft,
+    unavailableReason,
+    ask,
+    abort,
+    stop,
+    attach,
+    takeInitialQuestion,
+  };
+}
 
 export function sideQuestionPromptUnavailableReason(text: string): string | null {
   const prompt = getSideQuestionText(text) ?? text;
@@ -50,15 +285,11 @@ export function sideQuestionPromptUnavailableReason(text: string): string | null
   return null;
 }
 
-export function sideQuestionUnavailableReason(
-  checkComposerDraft = true,
-  draft = inputText()
-): string | null {
-  if (state.serverStatus.state !== 'running') return 'Connect to OpenCode';
-  if (state.serverStatus.apiVersion !== 2) return 'Requires OpenCode V2';
+export function sideQuestionUnavailableReason(draft = inputText()): string | null {
+  const serverReason = serverUnavailableReason();
+  if (serverReason) return serverReason;
   const session = state.sessions.find((entry) => entry.id === state.activeSessionId);
   if (!session) return 'Open a conversation';
-  if (!checkComposerDraft) return null;
   if (state.nativePdfs.length) {
     return 'Remove PDFs to ask a side question';
   }
@@ -159,7 +390,7 @@ function formatContextPart(part: SessionSendBody['parts'][number]): string {
 export function openSideQuestion(question = '', draft = inputText()): boolean {
   const prompt = stripClipboardImagePlaceholders(question, state.clipboardImages).trim();
   const reason =
-    sideQuestionUnavailableReason(true, draft) ?? sideQuestionPromptUnavailableReason(prompt);
+    sideQuestionUnavailableReason(draft) ?? sideQuestionPromptUnavailableReason(prompt);
   if (reason || state.serverStatus.state !== 'running') return false;
   const session = state.sessions.find((entry) => entry.id === state.activeSessionId);
   if (!session) return false;
@@ -178,16 +409,26 @@ export function openSideQuestion(question = '', draft = inputText()): boolean {
     showSessionActionFeedback(cause instanceof Error ? cause.message : String(cause), 'warning');
     return false;
   }
-  setSideQuestionView({
+  const source: SideQuestionSource = {
     sessionID: session.id,
     directory: session.directory,
-    serverURL: state.serverStatus.url,
     question: prompt,
     ...captured,
-  });
+  };
+  closeSideQuestions((view) => view.sessionID === source.sessionID);
+  const view: SideQuestionView = {
+    ...source,
+    serverURL: state.serverStatus.url,
+    thread: createSideQuestionThread(source),
+  };
+  setSideQuestionViews((views) => [...views, view]);
   return true;
 }
 
-export function closeSideQuestion() {
-  setSideQuestionView(null);
+/** Discards matching threads and cancels their requests. Without a filter, discards them all. */
+export function closeSideQuestions(matches: (view: SideQuestionView) => boolean = () => true) {
+  for (const view of untrack(sideQuestionViews)) {
+    if (matches(view)) view.thread.abort();
+  }
+  setSideQuestionViews((views) => views.filter((view) => !matches(view)));
 }

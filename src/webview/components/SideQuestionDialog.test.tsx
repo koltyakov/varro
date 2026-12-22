@@ -18,7 +18,8 @@ import {
 } from '../lib/state';
 import { MAX_SIDE_QUESTION_CONTEXT_LENGTH } from '../../shared/side-question';
 import type { SideQuestionContextSource } from '../../shared/side-question';
-import { closeSideQuestion } from './chat/side-question';
+import { createSideQuestionThread } from './chat/side-question';
+import type { SideQuestionThread } from './chat/side-question';
 import { flushInputDraft } from '../lib/input-draft-persistence';
 import type { Session } from '../types';
 import { fixture } from '../test-fixtures';
@@ -32,7 +33,25 @@ async function settle() {
 }
 
 function mount(question = '', context?: string, largestContext?: SideQuestionContextSource) {
+  const thread = createSideQuestionThread({
+    sessionID: 'ses_side',
+    directory: '/repo',
+    question,
+    context,
+    largestContext,
+  });
+  return mountThread(thread);
+}
+
+function unmount() {
+  cleanup?.();
+  cleanup = undefined;
+  flushSolid();
+}
+
+function mountThread(thread: SideQuestionThread) {
   const onClose = vi.fn(() => {
+    thread.abort();
     cleanup?.();
     cleanup = undefined;
   });
@@ -41,9 +60,7 @@ function mount(question = '', context?: string, largestContext?: SideQuestionCon
       <SideQuestionDialog
         sessionID="ses_side"
         directory="/repo"
-        question={question}
-        context={context}
-        largestContext={largestContext}
+        thread={thread}
         onClose={onClose}
       />
     ),
@@ -136,8 +153,6 @@ afterEach(() => {
   flushSolid();
   cleanup = undefined;
   container.remove();
-  flushSolid();
-  closeSideQuestion();
   flushSolid();
   flushInputDraft();
   flushSolid();
@@ -634,6 +649,84 @@ describe('SideQuestionDialog', () => {
     expect(document.querySelector('.side-question-dialog')).toBeNull();
     expect(bridge.apiCall).toHaveBeenCalledTimes(1);
     expect(inputText()).toBe('Unsent task draft');
+  });
+
+  it('finishes a request while hidden and shows its answer once on return', async () => {
+    let complete!: (value: { text: string }) => void;
+    vi.mocked(bridge.apiCall).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        })
+    );
+    const thread = createSideQuestionThread({
+      sessionID: 'ses_side',
+      directory: '/repo',
+      question: 'Why?',
+    });
+    mountThread(thread);
+    flushSolid();
+    await settle();
+    flushSolid();
+    const signal = vi.mocked(bridge.apiCall).mock.calls[0]![3]!.signal!;
+    setState(storePath('activeSessionId', 'another-session'));
+    unmount();
+    expect(signal.aborted).toBe(false);
+
+    // Returning before the answer resumes the same pending request.
+    mountThread(thread);
+    flushSolid();
+    await settle();
+    flushSolid();
+    expect(dialog().querySelector('[role="status"]')).not.toBeNull();
+    unmount();
+    complete({ text: 'Hidden answer' });
+    await settle();
+    flushSolid();
+
+    mountThread(thread);
+    flushSolid();
+    await settle();
+    flushSolid();
+    expect(dialog().querySelector('[role="status"]')).toBeNull();
+    expect(dialog().querySelectorAll('.side-question-answer')).toHaveLength(1);
+    expect(dialog().querySelector('.side-question-answer')?.textContent).toContain('Hidden answer');
+    expect(document.activeElement).toBe(dialog().querySelector('.rich-composer'));
+    expect(bridge.apiCall).toHaveBeenCalledOnce();
+  });
+
+  it('restores the question and Retry when a hidden request fails', async () => {
+    let fail!: (cause: Error) => void;
+    vi.mocked(bridge.apiCall).mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        })
+    );
+    const thread = createSideQuestionThread({
+      sessionID: 'ses_side',
+      directory: '/repo',
+      question: 'Why?',
+    });
+    mountThread(thread);
+    flushSolid();
+    await settle();
+    unmount();
+    fail(new Error('Provider unavailable'));
+    await settle();
+    flushSolid();
+    mountThread(thread);
+    flushSolid();
+    await settle();
+    flushSolid();
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('Provider unavailable');
+    expect(dialog().querySelector('.rich-composer')?.textContent).toBe('Why?');
+    expect(bridge.apiCall).toHaveBeenCalledOnce();
+    button('Retry').click();
+    flushSolid();
+    await settle();
+    flushSolid();
+    expect(dialog().querySelector('strong')?.textContent).toBe('Because');
   });
 
   it('keeps a side request running when the main task becomes busy', async () => {

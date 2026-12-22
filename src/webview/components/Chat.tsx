@@ -103,7 +103,7 @@ import { asRecord, isString } from '../../shared/type-utils';
 import { ProviderConnectionDialog } from './ProviderConnectionDialog';
 import { BackgroundProcessDialog } from './BackgroundProcessDialog';
 import { SideQuestionDialog } from './SideQuestionDialog';
-import { sideQuestionView, closeSideQuestion } from './chat/side-question';
+import { closeSideQuestions, sideQuestionView, staleSideQuestions } from './chat/side-question';
 import { backgroundProcessView, closeBackgroundProcessView } from '../lib/background-process-view';
 import {
   clearSubagentSessionsRequest,
@@ -210,24 +210,10 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
     }
   );
   onCleanup(closeBackgroundProcessView);
-  createEffect(
-    () => {
-      const view = sideQuestionView();
-      if (!view) return false;
-      const session = state.sessions.find((entry) => entry.id === view.sessionID);
-      return (
-        state.activeSessionId !== view.sessionID ||
-        session?.directory !== view.directory ||
-        state.serverStatus.state !== 'running' ||
-        state.serverStatus.url !== view.serverURL ||
-        state.serverStatus.apiVersion !== 2
-      );
-    },
-    (close) => {
-      if (close) closeSideQuestion();
-    }
-  );
-  onCleanup(closeSideQuestion);
+  createEffect(staleSideQuestions, (stale) => {
+    if (stale.length) closeSideQuestions((view) => stale.includes(view));
+  });
+  onCleanup(() => closeSideQuestions());
   const [subagentParentId, setSubagentParentId] = createSignal<string | null>(null);
   const [sidebarSubagentParentId, setSidebarSubagentParentId] = createSignal<string | null>(null);
   const [isDesktopSessionLayout, setIsDesktopSessionLayout] = createSignal(false);
@@ -448,11 +434,16 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
       return next;
     });
   };
-  createEffect(recycleBinSessionIds, (sessionIds) => forgetSessionHistoryEntries(sessionIds));
+  createEffect(recycleBinSessionIds, (sessionIds) => {
+    forgetSessionHistoryEntries(sessionIds);
+    closeSideQuestions((view) => sessionIds.has(view.sessionID));
+  });
   onCleanup(
     serverEvents.on('session.deleted', (event) => {
       const sessionId = asRecord(asRecord(event.properties)?.info)?.id;
-      if (isString(sessionId)) forgetSessionHistoryEntries([sessionId]);
+      if (!isString(sessionId)) return;
+      forgetSessionHistoryEntries([sessionId]);
+      closeSideQuestions((view) => view.sessionID === sessionId);
     })
   );
   const isEventStreamDegraded = createMemo(
@@ -1361,10 +1352,8 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
           <SideQuestionDialog
             sessionID={view.sessionID}
             directory={view.directory}
-            question={view.question}
-            context={view.context}
-            largestContext={view.largestContext}
-            onClose={closeSideQuestion}
+            thread={view.thread}
+            onClose={() => closeSideQuestions((entry) => entry === view)}
           />
         )}
       </Show>

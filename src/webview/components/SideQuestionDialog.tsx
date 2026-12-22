@@ -6,34 +6,15 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
-  onCleanup,
   onSettled,
   untrack,
 } from 'solid-js';
 import { Portal } from '@solidjs/web';
-import {
-  MAX_SIDE_QUESTION_LENGTH,
-  MAX_SIDE_QUESTION_ANSWER_LENGTH,
-  SIDE_QUESTION_TIMEOUT_MS,
-  formatSideQuestion,
-  getSideQuestionLimitError,
-} from '../../shared/side-question';
-import { asRecord, isString } from '../../shared/type-utils';
-import type {
-  SideQuestionAnswer,
-  SideQuestionContextSource,
-  SideQuestionTurn,
-  SideQuestionPrompt,
-  SideQuestionRequest,
-} from '../../shared/side-question';
-import { apiCall } from '../lib/bridge';
-import { createComposerHistory, getComposerHistoryAction } from '../lib/composer-history';
-import type { ComposerHistoryAction, ComposerSnapshot } from '../lib/composer-history';
+import { formatSideQuestion } from '../../shared/side-question';
+import { getComposerHistoryAction } from '../lib/composer-history';
 import { modalFocus } from '../lib/modal-focus';
-import {
-  sideQuestionPromptUnavailableReason,
-  sideQuestionUnavailableReason,
-} from './chat/side-question';
+import { sideQuestionPromptUnavailableReason } from './chat/side-question';
+import type { SideQuestionThread } from './chat/side-question';
 import { formatTurnDuration } from '../lib/time-format';
 import { writeClipboard } from '../lib/write-clipboard';
 import { checkIcon, clockIcon, copyIcon, xmarkIcon } from '../lib/ui-icons';
@@ -47,66 +28,24 @@ import { StarterLogo } from './message-list/StarterLogo';
 import { ThinkingIndicator } from './ThinkingIndicator';
 import { UiIcon } from './UiIcon';
 
-type TimedSideQuestionTurn = SideQuestionTurn & { durationMs: number };
-
 export function SideQuestionDialog(props: {
   sessionID: string;
   directory: string;
-  question: string;
-  context?: string;
-  largestContext?: SideQuestionContextSource;
+  thread: SideQuestionThread;
   onClose: () => void;
 }) {
   const titleID = createUniqueId();
-  const initialQuestion = untrack(() => props.question);
-  const [question, setQuestion] = createSignal(initialQuestion);
-  const [caret, setCaret] = createSignal(initialQuestion.length);
+  // The dialog is keyed by its thread, which never changes while it is mounted.
+  const thread = untrack(() => props.thread);
+  const { question, turns, submittedQuestion, pending, error, minimumHeight } = thread;
   const [focused, setFocused] = createSignal(false);
-  const [turns, setTurns] = createSignal<TimedSideQuestionTurn[]>([]);
-  const [submittedQuestion, setSubmittedQuestion] = createSignal('');
-  const [submittedDraft, setSubmittedDraft] = createSignal('');
-  const [contextSent, setContextSent] = createSignal(false);
-  const [pending, setPending] = createSignal(false);
-  const [error, setError] = createSignal('');
   const [copied, setCopied] = createSignal<number | null>(null);
-  const [minimumHeight, setMinimumHeight] = createSignal(0);
-  const canSend = createMemo(
-    () =>
-      !!question().trim() &&
-      !sideQuestionUnavailableReason(false) &&
-      !sideQuestionPromptUnavailableReason(question())
-  );
+  const canSend = createMemo(() => !!question().trim() && !thread.unavailableReason());
   const showWelcome = () => turns().length === 0 && !submittedQuestion() && !error();
   let dialogRef: HTMLElement | undefined;
-  let controller: AbortController | undefined;
   let inputRef: HTMLDivElement | undefined;
   let closeRef: HTMLButtonElement | undefined;
   let bodyRef: HTMLDivElement | undefined;
-  const composerHistory = createComposerHistory();
-  const snapshot = (text: string, offset: number): ComposerSnapshot => ({
-    text,
-    caret: offset,
-    files: [],
-    images: [],
-  });
-  composerHistory.reset(snapshot(initialQuestion, initialQuestion.length));
-
-  function resetDraft(text: string) {
-    setQuestion(text);
-    setCaret(text.length);
-    composerHistory.reset(snapshot(text, text.length));
-  }
-
-  function updateDraft(text: string, offset: number) {
-    const nextText = setQuestion(text.slice(0, MAX_SIDE_QUESTION_LENGTH));
-    const nextCaret = setCaret(Math.min(offset, MAX_SIDE_QUESTION_LENGTH));
-    composerHistory.record(snapshot(nextText, nextCaret));
-  }
-
-  function rememberCaret(offset: number) {
-    setCaret(offset);
-    composerHistory.record(snapshot(question(), offset));
-  }
 
   function handlePaste(event: ClipboardEvent) {
     const clipboard = event.clipboardData;
@@ -124,13 +63,6 @@ export function SideQuestionDialog(props: {
     );
   }
 
-  function restoreDraft(action: ComposerHistoryAction) {
-    const value = action === 'undo' ? composerHistory.undo() : composerHistory.redo();
-    if (!value) return;
-    setQuestion(value.text);
-    setCaret(value.caret);
-  }
-
   const focusInput = () =>
     queueMicrotask(() => {
       const target = inputRef?.isConnected ? inputRef : closeRef;
@@ -140,16 +72,13 @@ export function SideQuestionDialog(props: {
     queueMicrotask(() => {
       if (bodyRef?.isConnected) bodyRef.scrollTop = bodyRef.scrollHeight;
     });
-
-  onCleanup(() => {
-    controller?.abort();
-    controller = undefined;
-  });
+  const isFollowingLatest = () =>
+    !bodyRef || bodyRef.scrollHeight - bodyRef.clientHeight - bodyRef.scrollTop <= 24;
 
   function rememberWelcomeHeight() {
     if (!showWelcome() || !dialogRef?.isConnected) return;
     const height = Math.ceil(dialogRef.getBoundingClientRect().height);
-    setMinimumHeight((previous) => Math.max(previous, height));
+    thread.setMinimumHeight((previous) => Math.max(previous, height));
   }
 
   createEffect(showWelcome, (welcome) => {
@@ -160,28 +89,9 @@ export function SideQuestionDialog(props: {
     return () => observer.disconnect();
   });
 
-  createEffect(
-    () => {
-      const reason = sideQuestionUnavailableReason(false);
-      if (!reason || !pending()) return;
-      return { reason, restore: !question() ? submittedDraft() : undefined };
-    },
-    (interruption) => {
-      if (interruption) {
-        controller?.abort();
-        controller = undefined;
-        setPending(false);
-        setError(interruption.reason);
-        if (interruption.restore !== undefined) resetDraft(interruption.restore);
-        setSubmittedQuestion('');
-      }
-    }
-  );
-
-  async function ask() {
-    const draft = question().trim();
-    if (!draft || controller) return;
-    const promptReason = sideQuestionPromptUnavailableReason(draft);
+  function ask() {
+    if (pending()) return;
+    const promptReason = sideQuestionPromptUnavailableReason(question());
     if (promptReason) {
       showSessionActionFeedback(
         promptReason,
@@ -190,99 +100,29 @@ export function SideQuestionDialog(props: {
       );
       return;
     }
-    const reason = sideQuestionUnavailableReason(false);
-    if (reason) {
-      setError(reason);
-      return;
-    }
-    const history = turns();
-    const prompt: SideQuestionPrompt = { question: draft };
-    if (props.context && !contextSent()) prompt.context = props.context;
-    const body: SideQuestionRequest = { ...prompt };
-    if (history.length) {
-      body.history = history.map(({ durationMs: _, ...turn }) => turn);
-    }
-    const limitError = getSideQuestionLimitError(body, props.largestContext);
-    if (limitError) {
-      // Context was captured on open, so removing an attachment needs a new dialog.
-      setError(prompt.context ? `${limitError} Then reopen the side question.` : limitError);
-      return;
-    }
     rememberWelcomeHeight();
-    const request = new AbortController();
-    const startedAt = performance.now();
-    controller = request;
-    setPending(true);
-    setError('');
-    setSubmittedQuestion(formatSideQuestion(prompt));
-    setSubmittedDraft(draft);
-    resetDraft('');
+    if (!thread.ask()) return;
     revealLatest();
-    if (!history.length) {
+    if (!turns().length) {
       setFocused(false);
       focusInput();
-    }
-    try {
-      const result = asRecord(
-        await apiCall<SideQuestionAnswer>(
-          'POST',
-          `/session/${encodeURIComponent(props.sessionID)}/side-question?directory=${encodeURIComponent(props.directory)}`,
-          body,
-          { signal: request.signal, timeoutMs: SIDE_QUESTION_TIMEOUT_MS, retries: 0 }
-        )
-      );
-      if (controller !== request || request.signal.aborted) return;
-      if (
-        !isString(result?.text) ||
-        !result.text.trim() ||
-        result.text.length > MAX_SIDE_QUESTION_ANSWER_LENGTH
-      ) {
-        throw new Error('OpenCode returned no usable answer. Try a narrower question.');
-      }
-      const followingLatest =
-        !bodyRef || bodyRef.scrollHeight - bodyRef.clientHeight - bodyRef.scrollTop <= 24;
-      setTurns([
-        ...history,
-        { ...prompt, answer: result.text, durationMs: performance.now() - startedAt },
-      ]);
-      setContextSent(true);
-      setSubmittedQuestion('');
-      if (followingLatest) revealLatest();
-      focusInput();
-    } catch (cause) {
-      if (controller !== request || request.signal.aborted) return;
-      setError(cause instanceof Error ? cause.message : String(cause));
-      if (!question()) resetDraft(draft);
-      setSubmittedQuestion('');
-      focusInput();
-    } finally {
-      if (controller === request) {
-        controller = undefined;
-        setPending(false);
-      }
     }
   }
 
   const focus = modalFocus({ preventScrollOnRestore: true });
   onSettled(() => {
+    const detach = thread.attach({ isFollowingLatest, revealLatest, focusInput });
     focusInput();
-    if (initialQuestion.trim()) void ask();
+    if (thread.takeInitialQuestion()) ask();
+    else revealLatest();
+    return detach;
   });
 
   async function copyAnswer(index: number) {
     const turn = turns()[index];
     if (!turn) return;
     if (await writeClipboard(turn.answer)) setCopied(index);
-    else setError('Could not copy the answer');
-  }
-
-  function stopAnswer() {
-    controller?.abort();
-    controller = undefined;
-    setPending(false);
-    if (!question()) resetDraft(submittedDraft());
-    setSubmittedQuestion('');
-    focusInput();
+    else thread.setError('Could not copy the answer');
   }
 
   return (
@@ -418,31 +258,31 @@ export function SideQuestionDialog(props: {
                   centerCaret
                   placeholder={turns().length ? 'Ask a follow-up…' : 'Ask about this conversation…'}
                   value={question()}
-                  cursorOffset={caret()}
+                  cursorOffset={thread.caret()}
                   chips={[]}
                   isFocused={focused()}
                   showCompletionMenu={false}
                   completionItems={[]}
                   completionSelectedIndex={0}
-                  onInput={updateDraft}
+                  onInput={thread.updateDraft}
                   onKeyDown={(event) => {
                     const historyAction = getComposerHistoryAction(event);
                     if (historyAction) {
                       event.preventDefault();
-                      restoreDraft(historyAction);
+                      thread.restoreDraft(historyAction);
                     } else if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
                       event.preventDefault();
-                      void ask();
+                      ask();
                     }
                   }}
                   onPaste={handlePaste}
                   onFocus={() => setFocused(true)}
                   onBlur={() => setFocused(false)}
-                  onClick={rememberCaret}
-                  onKeyUp={rememberCaret}
-                  onSelect={rememberCaret}
+                  onClick={thread.rememberCaret}
+                  onKeyUp={thread.rememberCaret}
+                  onSelect={thread.rememberCaret}
                   onSelectCompletion={() => {}}
-                  onHistory={restoreDraft}
+                  onHistory={thread.restoreDraft}
                 />
                 <div class="side-question-composer-actions">
                   <Show
@@ -456,7 +296,7 @@ export function SideQuestionDialog(props: {
                             showBusyOptions={false}
                             busyMenuOpen={false}
                             canSend={canSend()}
-                            onSend={() => void ask()}
+                            onSend={ask}
                             onToggleBusyMenu={() => {}}
                           />
                         }
@@ -464,19 +304,15 @@ export function SideQuestionDialog(props: {
                         <button
                           type="button"
                           class="question-btn"
-                          disabled={
-                            !question().trim() ||
-                            !!sideQuestionUnavailableReason(false) ||
-                            !!sideQuestionPromptUnavailableReason(question())
-                          }
-                          onClick={() => void ask()}
+                          disabled={!canSend()}
+                          onClick={ask}
                         >
                           Retry
                         </button>
                       </Show>
                     }
                   >
-                    <StopButton onStop={stopAnswer} />
+                    <StopButton onStop={thread.stop} />
                   </Show>
                 </div>
               </div>

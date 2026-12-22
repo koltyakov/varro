@@ -4626,7 +4626,83 @@ describe('header status badges', () => {
     });
   });
 
-  it.each(['session', 'directory', 'server'] as const)(
+  function openSideQuestionInSession1() {
+    applyState(storePath('sessions', [session('session-1', 500), session('session-2', 400)]));
+    applyState(storePath('activeSessionId', 'session-1'));
+    applyState(
+      storePath('serverStatus', { state: 'running', url: 'http://localhost:4096', apiVersion: 2 })
+    );
+    document.getSelection()?.removeAllRanges();
+    renderChat();
+    expect(openSideQuestion()).toBe(true);
+    flushSolid();
+  }
+
+  it('hides a side question while another session is active and restores its thread', async () => {
+    openSideQuestionInSession1();
+    await runNextFrame();
+    const view = sideQuestionView()!;
+    view.thread.updateDraft('Unsent follow-up', 16);
+    flushSolid();
+
+    applyState(storePath('activeSessionId', 'session-2'));
+    await runNextFrame();
+    expect(document.querySelector('.side-question-dialog')).toBeNull();
+    expect(sideQuestionView()).toBeNull();
+
+    applyState(storePath('activeSessionId', 'session-1'));
+    await runNextFrame();
+    expect(sideQuestionView()).toBe(view);
+    expect(document.querySelector('.side-question-dialog .rich-composer')?.textContent).toBe(
+      'Unsent follow-up'
+    );
+
+    document.querySelector<HTMLButtonElement>('[aria-label="Close side question"]')!.click();
+    flushSolid();
+    applyState(storePath('activeSessionId', 'session-2'));
+    applyState(storePath('activeSessionId', 'session-1'));
+    expect(sideQuestionView()).toBeNull();
+  });
+
+  it.each(['directory', 'server', 'recycle bin', 'deleted'] as const)(
+    'discards a hidden side question on a %s change',
+    async (change) => {
+      openSideQuestionInSession1();
+      await runNextFrame();
+      const abort = vi.spyOn(sideQuestionView()!.thread, 'abort');
+      applyState(storePath('activeSessionId', 'session-2'));
+      await runNextFrame();
+      expect(abort).not.toHaveBeenCalled();
+      if (change === 'directory') {
+        applyState(storePath('sessions', (entry) => entry.id === 'session-1', 'directory', '/new'));
+      } else if (change === 'server') {
+        applyState(storePath('serverStatus', { state: 'stopped' }));
+      } else if (change === 'recycle bin') {
+        const root = session('session-1', 500);
+        const entry = deletedSessionEntry(Date.now());
+        applyState(
+          storePath('recycleBinEntries', [
+            { ...entry, rootID: root.id, root, sessions: [{ ...root }] },
+          ])
+        );
+      } else {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: {
+              type: 'server/event',
+              payload: { type: 'session.deleted', properties: { info: { id: 'session-1' } } },
+            },
+          })
+        );
+        flushSolid();
+      }
+      expect(abort).toHaveBeenCalledOnce();
+      applyState(storePath('activeSessionId', 'session-1'));
+      expect(sideQuestionView()).toBeNull();
+    }
+  );
+
+  it.each(['directory', 'server'] as const)(
     'closes a side-question dialog when its %s changes',
     async (change) => {
       applyState(storePath('sessions', [session('session-1', 500), session('session-2', 400)]));
@@ -4644,8 +4720,7 @@ describe('header status badges', () => {
       await waitFor(() => expect(document.querySelector('.side-question-dialog')).not.toBeNull());
       // Close only after the focused composer's next frame has run too.
       await runNextFrame();
-      if (change === 'session') setState(storePath('activeSessionId', 'session-2'));
-      else if (change === 'directory')
+      if (change === 'directory')
         setState(storePath('sessions', (entry) => entry.id === 'session-1', 'directory', '/moved'));
       else
         setState(

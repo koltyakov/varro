@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import type { ExtensionMessage, WebviewMessage } from '../../src/shared/protocol';
+import { postWebviewMessage } from './helpers';
 
 type SideQuestionHarnessWindow = {
   __sendToExtension?: (message: WebviewMessage) => void;
@@ -990,6 +991,53 @@ for (const width of [390, 1100]) {
     await expect(dialog).toHaveCount(0);
     await expect(page.locator('.user-message-card')).toHaveCount(messages);
     await expect(composer).toBeFocused();
+  });
+
+  test(`opening another chat from a notification keeps the side question at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await prepare(page, 'session-search');
+    const title = page.locator('.chat-header-session-title:visible');
+    const open = (sessionId: string) =>
+      postWebviewMessage(page, { type: 'command/open-session', payload: { sessionId } });
+    await open('session-search-alpha');
+    const composer = page.locator('.rich-composer').first();
+    await composer.fill('/btw Why did that fail?');
+    await composer.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Side question' });
+    await expect(dialog.getByRole('status')).toBeVisible();
+
+    await open('session-search-beta');
+    await expect(title).toContainText('Beta rollout notes');
+    await expect(dialog).toHaveCount(0);
+    await answer(page);
+    await composer.fill('The other chat still accepts input');
+    await expect(composer).toBeFocused();
+
+    await open('session-search-alpha');
+    await expect(dialog.locator('.side-question-answer')).toHaveCount(1);
+    await expect(dialog.locator('strong')).toHaveText('The default was missing.');
+    const input = dialog.getByLabel('Follow-up question');
+    await expect(input).toBeFocused();
+    await input.fill('Unsent follow-up');
+    await open('session-search-beta');
+    await expect(dialog).toHaveCount(0);
+    await open('session-search-alpha');
+    await expect(input).toHaveText('Unsent follow-up');
+    expect(
+      await page.evaluate(() => {
+        // SAFETY: Reads only the isolated harness's captured side requests.
+        return (window as SideQuestionHarnessWindow).sideQuestionRequests?.length;
+      })
+    ).toBe(1);
+
+    await dialog.getByRole('button', { name: 'Close side question' }).click();
+    await open('session-search-beta');
+    await expect(title).toContainText('Beta rollout notes');
+    await open('session-search-alpha');
+    await expect(title).not.toContainText('Beta rollout notes');
+    await expect(dialog).toHaveCount(0);
   });
 
   test(`shared side composer supports multiline, undo, and request-local Stop at ${width}px`, async ({

@@ -202,7 +202,7 @@ export function createComposerCommands(deps: CommandsOptions) {
     if (pendingTableCount() > 0 || pendingProblems() || pendingPasteTransactions.length > 0) {
       return 'Wait for attachments to finish';
     }
-    return sideQuestionUnavailableReason(true, draft);
+    return sideQuestionUnavailableReason(draft);
   }
 
   function requestSideQuestion(question: string, draft = inputText()) {

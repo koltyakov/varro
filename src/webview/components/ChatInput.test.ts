@@ -103,7 +103,7 @@ import { registerHostExtension } from '../host/extensions';
 import { toCssUrl } from './UiIcon';
 import { getMaterialChipIcon } from './MaterialChipIcon';
 import { getVisibleThreadMessages } from './message-list/thread-visibility';
-import { closeSideQuestion, sideQuestionView } from './chat/side-question';
+import { closeSideQuestions, sideQuestionView } from './chat/side-question';
 import { upsertMessageInfo } from '../lib/state-messages';
 import * as imageCompression from '../lib/image-compression';
 import * as imageLoading from '../lib/image-loading';
@@ -416,7 +416,7 @@ afterEach(() => {
   setStateAndFlush('workspaceCatalogReloadPending', false);
   resetProviderConnectionState();
   flushSolid();
-  closeSideQuestion();
+  closeSideQuestions();
   flushSolid();
   setStateAndFlush('activeSessionId', null);
   setStateAndFlush('messagesLoading', false);
@@ -11472,7 +11472,7 @@ describe('ChatInput', () => {
       expect(runSlashCommandByNameMock).not.toHaveBeenCalled();
       expect(state.queuedMessages).toEqual([]);
 
-      closeSideQuestion();
+      closeSideQuestions();
       flushSolid();
       setInputTextAndFlush('Now inspect the image');
       const sentImages: (typeof image)[] = [];
