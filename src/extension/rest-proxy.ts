@@ -19,6 +19,7 @@ import {
   type OpenCodeRequestOptions,
   type OpenCodeResponseMetadata,
 } from './open-code-transport';
+import { nextReadOrder } from './read-order';
 import { asRecord } from './sidebar-provider-utils';
 import { OpenCodeConfigService } from './opencode-config-service';
 import { PromptCompletionService } from './prompt-completion-service';
@@ -940,6 +941,7 @@ export class RestProxy {
       ) {
         this.callbacks.sessionTitleFallback.onExplicitRename(directSessionID);
       }
+      const readOrder = nextReadOrder();
       let responsePromise: Promise<unknown>;
       try {
         if (defaultModelRequest) {
@@ -1141,13 +1143,15 @@ export class RestProxy {
             ? this.catalog.formatPaginatedSessionsResponse(
                 response,
                 sessionPageLimit,
-                constrainedSessionList
+                constrainedSessionList,
+                readOrder
               )
             : await this.catalog.filterApiResponse(
                 method,
                 payload.path,
                 response,
-                pendingAttentionReconciliation
+                pendingAttentionReconciliation,
+                readOrder
               );
       } finally {
         if (pendingAttentionReconciliation) {

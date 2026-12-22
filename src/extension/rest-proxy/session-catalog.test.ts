@@ -20,8 +20,10 @@ import {
 } from '../rest-proxy.test-support';
 import { describe, expect, it, vi, type Mock } from 'vitest';
 
+import { asRecord } from '../../shared/type-utils';
 import type { RestProxyCallbacks } from './types';
 import type { OpenCodeRequestOptions } from '../open-code-transport';
+import { nextReadOrder } from '../read-order';
 import { OpenCodeResponseTooLargeError } from '../opencode-response-error';
 import * as localDirectories from '../local-session-directories';
 
@@ -793,8 +795,8 @@ describe('RestProxy session-catalog', () => {
       server: serverWith(serverRequest),
       sessionState: callbackPart('sessionState', {
         handleServerEvent: (
-          event: Parameters<RestProxyCallbacks['sessionState']['handleServerEvent']>[0]
-        ) => manager.handleServerEvent(event),
+          ...args: Parameters<RestProxyCallbacks['sessionState']['handleServerEvent']>
+        ) => manager.handleServerEvent(...args),
         getSessionWorkspaceMatch: (sessionID: string, workspacePath: string | null | undefined) =>
           manager.getSessionWorkspaceMatch(sessionID, workspacePath),
         isSessionInWorkspace: (sessionID: string, workspacePath: string | null | undefined) =>
@@ -1283,6 +1285,34 @@ describe('RestProxy session-catalog', () => {
       id: 3,
       data: { items: [{ id: 'second', directory: '/repo/sub' }], hasMore: false },
     });
+  });
+
+  it('reports rows buffered for a later wildcard page with the order of their original read', async () => {
+    const request = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') return { id: 'global', vcs: 'none', worktree: '/' };
+      return path.includes('cursor=next')
+        ? { data: [{ id: 'third', directory: '/repo/sub' }] }
+        : {
+            data: ['first', 'second'].map((id) => ({ id, directory: '/repo/sub' })),
+            nextCursor: 'next',
+          };
+    });
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(request),
+      getSessionHistoryScope: () => 'descendants',
+    });
+    const orderOf = (id: string) =>
+      vi
+        .mocked(callbacks.sessionState.handleServerEvent)
+        .mock.calls.find(([event]) => asRecord(asRecord(event.properties)?.info)?.id === id)?.[1];
+    const path = '/session?directory=%2Frepo&search=*&roots=true&limit=1';
+    await proxy.handleRequest(makePayload(1, 'GET', path));
+    const between = nextReadOrder();
+    await proxy.handleRequest(makePayload(2, 'GET', `${path}&continuation=1`));
+    await proxy.handleRequest(makePayload(3, 'GET', `${path}&continuation=2`));
+    expect(orderOf('first')).toBeLessThan(between);
+    expect(orderOf('second')).toBe(orderOf('first'));
+    expect(orderOf('third')).toBeGreaterThan(between);
   });
 
   it('resumes sparse wildcard searches and drains overflow without skipping rows or authorizing them early', async () => {

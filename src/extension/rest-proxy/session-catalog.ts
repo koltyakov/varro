@@ -32,6 +32,7 @@ import { logger } from '../logger';
 import { isInternalHelperSession } from '../hidden-session-manager';
 import { readLocalSessionDirectories } from '../local-session-directories';
 import { projectDeferredPart } from '../message-content';
+import { nextReadOrder } from '../read-order';
 import type { OpenCodeServer } from '../server';
 import {
   OpenCodeResponseTooLargeError,
@@ -133,7 +134,11 @@ type InventoryEntry = {
   };
 };
 
-type SearchStream = HistoryStream & { buffered: WorkspaceSession[] };
+type SearchStream = HistoryStream & {
+  buffered: WorkspaceSession[];
+  /** Belongs to the read that filled `buffered`, which later pages can still use. */
+  readOrder: number;
+};
 type HistorySearch = {
   continuation: number;
   // The metadata lookup can use up the first batch before a stream opens.
@@ -722,6 +727,7 @@ export class SessionCatalog {
     const confirmed = new Set<string>();
     const read = async (id: string) => {
       this.requireOpenWorkspaceRoot(origin.root);
+      const readOrder = nextReadOrder();
       const record = asRecord(
         await this.scope.request('GET', `/session/${encodeURIComponent(id)}`, undefined, {
           directory: origin.root,
@@ -745,7 +751,7 @@ export class SessionCatalog {
       ) {
         return false;
       }
-      this.rememberSessionPage([record], false, true);
+      this.rememberSessionPage([record], readOrder, false, true);
       confirmed.add(id);
       return true;
     };
@@ -915,6 +921,7 @@ export class SessionCatalog {
     let perRootLimit = requestedLimit ?? FULL_SESSION_LIST_LIMIT;
     while (true) {
       signal?.throwIfAborted();
+      const readOrder = nextReadOrder();
       const catalogLimit = Math.min(perRootLimit + 1, FULL_SESSION_LIST_LIMIT);
       if (roots.length === 0) {
         if (archivedOnly) url.searchParams.set('limit', String(catalogLimit));
@@ -924,7 +931,8 @@ export class SessionCatalog {
           undefined,
           signal ? { signal } : {}
         );
-        if (requestedLimit === null) return this.filterApiResponse('GET', path, response);
+        if (requestedLimit === null)
+          return this.filterApiResponse('GET', path, response, undefined, readOrder);
         if (!Array.isArray(response)) throw new Error('Malformed session list response');
         const sessions = archivedOnly ? response.filter(isArchivedRoot) : response;
         if (
@@ -936,7 +944,12 @@ export class SessionCatalog {
           perRootLimit = Math.min(perRootLimit * 2, FULL_SESSION_LIST_LIMIT);
           continue;
         }
-        return this.formatPaginatedSessionsResponse(sessions, requestedLimit, constrained);
+        return this.formatPaginatedSessionsResponse(
+          sessions,
+          requestedLimit,
+          constrained,
+          readOrder
+        );
       }
       const settledRootResults = await Promise.allSettled(
         roots.map(async (root) => {
@@ -1043,6 +1056,7 @@ export class SessionCatalog {
         rootResults.some((result) => result.hasMore || result.needsLargerCatalog);
       this.rememberSessionPage(
         catalogSessions,
+        readOrder,
         !hasUnfetchedSessions && !constrained,
         constrained,
         sessions
@@ -1186,6 +1200,7 @@ export class SessionCatalog {
           this.callbacks.server.getWorkspaceCwd();
         return {
           catalogComplete: catalog.complete,
+          readOrder: catalog.readOrder,
           sessions,
           statuses: Object.fromEntries(
             Object.entries(statuses)
@@ -1233,6 +1248,7 @@ export class SessionCatalog {
     }
     this.rememberSessionPage(
       this.mergeWorkspaceSessions(results.flatMap((result) => result.sessions)),
+      Math.min(...results.map((result) => result.readOrder)),
       results.every((result) => result.catalogComplete)
     );
     return Object.assign({}, ...results.map((result) => result.statuses));
@@ -1425,6 +1441,7 @@ export class SessionCatalog {
     const scope = resolvedScope ?? (await this.resolveSessionCatalogScope(root, signal));
     const identity = this.getSessionCatalogIdentity(root, scope);
     const scopedListPath = this.getScopedSessionListPath(FULL_SESSION_LIST_PATH, scope);
+    const readOrder = nextReadOrder();
     const sharedCatalog = identity
       ? await this.workspaceSessionStatusCoordinator.requestCatalog(
           identity,
@@ -1433,6 +1450,7 @@ export class SessionCatalog {
         )
       : {
           loadedAt: Date.now(),
+          readOrder,
           sessions: await this.requestSessionCatalog(scopedListPath, scope, root, signal),
         };
     if (!Array.isArray(sharedCatalog.sessions)) throw new Error('Malformed session list response');
@@ -1457,6 +1475,7 @@ export class SessionCatalog {
     const catalog = {
       complete: current && catalogValid && sharedCatalog.sessions.length < FULL_SESSION_LIST_LIMIT,
       loadedAt: sharedCatalog.loadedAt,
+      readOrder: sharedCatalog.readOrder,
       sessions,
     };
     if (current) this.rememberAuthorizedSessionCatalog(root, scope, sessions, catalog.complete);
@@ -1912,6 +1931,7 @@ export class SessionCatalog {
           }))
         : await this.startHistorySearch(scope, project, limit, batch);
       const page: WorkspaceSession[] = [];
+      let pageReadOrder = Number.POSITIVE_INFINITY;
       const dedicated = this.isDedicatedWorkspaceDirectory(scope.root);
       // Local exact-directory streams are individually ordered. Only emit a row
       // once every other stream has a head or is known to be exhausted.
@@ -1919,6 +1939,7 @@ export class SessionCatalog {
         let newest: SearchStream | undefined;
         for (const stream of streams) {
           while (!stream.buffered.length && !stream.done) {
+            const readOrder = nextReadOrder();
             const rows = await batch.read(stream, matches);
             if (!rows) break search;
             const candidates = rows.filter((row) => {
@@ -1935,6 +1956,7 @@ export class SessionCatalog {
             const scoped = this.readSessionCatalog(candidates, scope).filter(
               (session) => !dedicated || this.getSessionWorkspaceScope(session.id) === 'workspace'
             );
+            stream.readOrder = readOrder;
             stream.buffered = this.mergeWorkspaceSessions(
               this.filterWorkspaceVisibleSessions(scoped)
             );
@@ -1948,6 +1970,7 @@ export class SessionCatalog {
         }
         if (!newest) break;
         page.push(newest.buffered.shift()!);
+        pageReadOrder = Math.min(pageReadOrder, newest.readOrder);
       }
       signal.throwIfAborted();
       this.assertSessionCatalogGeneration(generation);
@@ -1961,7 +1984,7 @@ export class SessionCatalog {
             }
           : projected;
       });
-      this.rememberSessionPage(items, false, true, page);
+      this.rememberSessionPage(items, pageReadOrder, false, true, page);
       if (!streams.some((stream) => stream.buffered.length || !stream.done)) {
         this.historySearches.delete(key);
         return { items, hasMore: false };
@@ -2001,12 +2024,13 @@ export class SessionCatalog {
           directory,
           pageSize: Math.min(limit + 1, 250),
           buffered: [],
+          readOrder: 0,
         }));
     }
     // A nested repository can have a different project ID.
     const projectID =
       server.apiVersion === 2 && scope.kind === 'project' ? scope.projectID : undefined;
-    return [{ projectID, buffered: [] }];
+    return [{ projectID, buffered: [], readOrder: 0 }];
   }
 
   async handleSessionHistoryScopeRequest(
@@ -2168,11 +2192,16 @@ export class SessionCatalog {
     );
   }
 
-  formatPaginatedSessionsResponse(response: unknown, limit: number, constrained: boolean) {
+  formatPaginatedSessionsResponse(
+    response: unknown,
+    limit: number,
+    constrained: boolean,
+    readOrder: number
+  ) {
     if (!Array.isArray(response)) throw new Error('Malformed session list response');
     const sessions = response.slice(0, limit).map(projectSummaryDiffs);
     const hasMore = response.length > limit;
-    this.rememberSessionPage(sessions, !constrained && !hasMore, constrained);
+    this.rememberSessionPage(sessions, readOrder, !constrained && !hasMore, constrained);
     return { items: this.filterVisibleSessions(sessions), hasMore };
   }
 
@@ -2203,12 +2232,14 @@ export class SessionCatalog {
     method: string,
     path: string,
     data: unknown,
-    pendingAttentionReconciliation?: PendingAttentionReconciliation
+    pendingAttentionReconciliation?: PendingAttentionReconciliation,
+    // Only session lists use this. The default counts as older than any confirmed selection.
+    readOrder = 0
   ) {
     const url = new URL(path, 'http://localhost');
     if (method === 'GET' && url.pathname === '/session' && Array.isArray(data)) {
       const sessions = data.map(projectSummaryDiffs);
-      this.rememberSessionList(sessions);
+      this.rememberSessionPage(sessions, readOrder, true);
       return this.filterVisibleSessions(sessions);
     }
     if (method === 'GET' && /^\/session\/[^/]+\/diff$/.test(url.pathname)) {
@@ -2494,12 +2525,9 @@ export class SessionCatalog {
     return Array.isArray(data) ? merged : { ...page, items: merged };
   }
 
-  private rememberSessionList(sessions: unknown[]) {
-    this.rememberSessionPage(sessions, true);
-  }
-
   private rememberSessionPage(
     sessions: unknown[],
+    readOrder: number,
     complete: boolean,
     preserveCompleteSnapshot = false,
     hiddenSessionSnapshots: unknown[] = sessions
@@ -2509,10 +2537,10 @@ export class SessionCatalog {
     for (const session of sessions) {
       const info = asRecord(session);
       if (!info) continue;
-      this.callbacks.sessionState.handleServerEvent({
-        type: 'session.updated',
-        properties: { info },
-      });
+      this.callbacks.sessionState.handleServerEvent(
+        { type: 'session.updated', properties: { info } },
+        readOrder
+      );
     }
   }
 
@@ -2765,10 +2793,12 @@ export class SessionCatalog {
     request: Promise<unknown>,
     rememberSessions: boolean
   ): Promise<ReadonlyMap<string, string>> {
+    // Callers pass a request they have just sent.
+    const readOrder = nextReadOrder();
     const bootstrap = request.then(
       (sessions) => {
         if (Array.isArray(sessions)) {
-          if (rememberSessions) this.rememberSessionList(sessions);
+          if (rememberSessions) this.rememberSessionPage(sessions, readOrder, true);
           else this.recordSessionDirectories(sessions);
         }
         return new Map(this.sessionDirectories);
@@ -3280,11 +3310,12 @@ export class SessionCatalog {
 
   private async lookupSessionDirectory(sessionID: string, workspaceDirectory?: string) {
     const path = buildScopedSessionPath(sessionID, workspaceDirectory);
+    const readOrder = nextReadOrder();
     const session = await this.scope.request('GET', path);
     const record = asRecord(session);
     // Another session's record says nothing about this one; leave its location unknown.
     if (record?.id !== sessionID) return undefined;
-    this.rememberSessionPage([record], false);
+    this.rememberSessionPage([record], readOrder, false);
     return typeof record.directory === 'string' && normalizeWorkspaceIdentity(record.directory)
       ? record.directory
       : undefined;

@@ -135,6 +135,7 @@ import {
   ProviderFileRefreshController,
 } from './provider-file-refresh-controller';
 import type { ProviderSignatureFileSystem } from './provider-file-refresh-controller';
+import { nextReadOrder } from './read-order';
 import { ProviderLimitService } from './provider-limits/service';
 import { ProviderLimitStatusBar } from './provider-limits/status-bar';
 import { PinnedSessionManager } from './pinned-session-manager';
@@ -347,6 +348,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private focusedChatSurface: WebviewInstanceContext['surface'] | null = null;
   private readonly permissionModeQueues = new Map<string, Promise<unknown>>();
   private readonly sessionSelectionUpdatedAt = new Map<string, number>();
+  private readonly sessionSelectionConfirmedOrder = new Map<string, number>();
   private readonly sessionTransfers = new Map<
     string,
     { directory: string; viewIds: Set<string> }
@@ -524,7 +526,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         onSessionCompleted: (sessionID, kind) =>
           this.attentionNotifications.complete(sessionID, kind),
         sessionReadAt: (sessionID) => this.sessionReadState.seenAt(sessionID),
-        onSessionMetadata: (session) => {
+        onSessionMetadata: (session, readOrder) => {
           if (typeof session.id !== 'string' || this.permissionModeQueues.has(session.id)) return;
           if (this.sessionPermissionModes.restoreSessionMetadata(session))
             this.postPermissionModes();
@@ -532,7 +534,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           this.restoreSessionSelections(
             session.id,
             asRecord(session.metadata) ?? undefined,
-            typeof updatedAt === 'number' ? updatedAt : undefined
+            typeof updatedAt === 'number' ? updatedAt : undefined,
+            readOrder
           );
         },
         onSessionDirectoryChange: () => this.scheduleSessionDirectoryReconciliation(),
@@ -2540,6 +2543,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     while (this.sessionTransfers.size > 512)
       this.sessionTransfers.delete(this.sessionTransfers.keys().next().value!);
     // A replayed move must not send a view back to an obsolete location.
+    const readOrder = nextReadOrder();
     const session = asRecord(
       await this.server
         .request('GET', `/session/${encodeURIComponent(sessionId)}`)
@@ -2581,10 +2585,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       ]);
     }
     if (this.disposing || this.sessionTransfers.get(sessionId) !== transfer) return;
-    this.sessionState.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: session },
-    });
+    this.sessionState.handleServerEvent(
+      { type: 'session.updated', properties: { info: session } },
+      readOrder
+    );
     for (const endpoint of affected) {
       if (!this.endpoints.has(endpoint)) continue;
       endpoint.restProxy.invalidateSessionCatalog({ movedSessionID: sessionId });
@@ -2859,6 +2863,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     const sessionId = event.properties?.info?.id || event.properties?.sessionID;
     if (!sessionId) return;
     this.sessionSelectionUpdatedAt.delete(sessionId);
+    this.sessionSelectionConfirmedOrder.delete(sessionId);
     const cleanup = Promise.all([
       this.sessionPermissionModes.removeSession(sessionId),
       this.sessionSelectedModels.removeSession(sessionId),
@@ -3539,13 +3544,17 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private restoreSessionSelections(
     sessionId: string,
     metadata: Session['metadata'],
-    updatedAt?: number
+    updatedAt?: number,
+    readOrder?: number
   ) {
     const model = readSessionModelMetadata(metadata);
     const agent = readSessionAgentMetadata(metadata);
     if (!model && !agent) return;
-    // A GET started before a confirmed selection write can return after the
-    // write queue has drained. Do not restore its older model or agent.
+    // A read started before a confirmed selection can arrive, or be replayed from a cache, after
+    // the write queue has drained. Its `updated` can match the confirmed one, so compare order.
+    const confirmedOrder = this.sessionSelectionConfirmedOrder.get(sessionId);
+    if (readOrder !== undefined && confirmedOrder !== undefined && readOrder < confirmedOrder)
+      return;
     const confirmedAt = this.sessionSelectionUpdatedAt.get(sessionId);
     if (updatedAt !== undefined && Number.isFinite(updatedAt)) {
       if (confirmedAt !== undefined && updatedAt < confirmedAt) return;
@@ -3600,6 +3609,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         );
         updatedAt = asRecord(updatedSession?.time)?.updated ?? updatedAt;
       }
+      this.sessionSelectionConfirmedOrder.set(sessionId, nextReadOrder());
       if (selection.model) {
         await this.sessionSelectedModels.set(sessionId, selection.model);
         this.post({

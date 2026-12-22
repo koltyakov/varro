@@ -1,6 +1,10 @@
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns -- Shared OpenCode responses remain opaque until each RestProxy validates and projects its endpoint-specific payload. */
+import { nextReadOrder } from './read-order';
+
 type WorkspaceStatusCatalog = {
   loadedAt: number;
+  /** Taken before the read, so cached rows never look newer than their request. */
+  readOrder: number;
   sessions: unknown[];
 };
 
@@ -43,11 +47,12 @@ export class WorkspaceSessionStatusCoordinator {
     }
 
     if (!request) {
+      const readOrder = nextReadOrder();
       const currentRequest = Promise.resolve()
         .then(load)
         .then((value) => {
           if (!Array.isArray(value)) throw new Error('Malformed session list response');
-          const catalog = { loadedAt: Date.now(), sessions: value };
+          const catalog = { loadedAt: Date.now(), readOrder, sessions: value };
           // Invalidated reads may finish for existing callers, but must not restore the cache.
           if (this.catalogRequests.get(workspaceIdentity) === currentRequest) {
             this.catalogs.set(workspaceIdentity, catalog);

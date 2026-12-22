@@ -148,117 +148,168 @@ describe('session selection metadata', () => {
     ]);
   });
 
-  it('does not restore an older in-flight session response over a confirmed model selection', async () => {
-    let session: Session = {
-      id: 'session-1',
-      projectID: 'project-1',
-      directory: '/repo',
-      title: 'Shared session',
-      version: '1',
-      time: { created: 1, updated: 2 },
-      metadata: { varro: { model: { provider: 'openai', model: 'old-model' } } },
-    };
-    const oldSession = session;
-    let finishRead: ((value: Session) => void) | undefined;
-    const delayedRead = new Promise<Session>((resolve) => {
-      finishRead = resolve;
-    });
-    let delayNextRead = true;
-    const request = vi.fn(async (method: string, _path: string, body?: unknown) => {
-      if (method === 'GET' && delayNextRead) {
-        delayNextRead = false;
-        return delayedRead;
-      }
-      if (method === 'PATCH')
-        session = {
-          ...session,
-          metadata: asRecord(asRecord(body)?.metadata) ?? {},
-          time: { created: 1, updated: 3 },
-        };
-      return session;
-    });
-    const server = createServer({ request });
-    const { provider } = await createSidebarProviderInstance({ server });
-    const { posted } = attachTestView(provider);
-    const pending = provider.handleMessage({
-      type: 'api/request',
-      payload: { id: 1, method: 'GET', path: '/session/session-1' },
-    });
-    await waitFor(() => expect(request).toHaveBeenCalled());
-    const model = { providerID: 'openai', modelID: 'new-model' };
-    await provider.handleMessage({
-      type: 'session-model/update',
-      payload: { sessionId: 'session-1', model, selectionId: 'model-selection-1' },
-    });
-    finishRead?.(oldSession);
-    await pending;
-    expect(
-      posted.filter((message) => asRecord(message)?.type === 'session-models/sync').at(-1)
-    ).toEqual({
-      type: 'session-models/sync',
-      payload: {
-        models: { 'session-1': model },
-        acknowledgement: { sessionId: 'session-1', selectionId: 'model-selection-1' },
-      },
-    });
-    // A later authoritative change from another client must still be restored.
-    session = { ...oldSession, time: { created: 1, updated: 4 } };
-    const eventHandler = server.on.mock.calls.find(([event]) => event === 'event')?.[1];
-    eventHandler?.({ type: 'session.updated', properties: { info: session } });
-    expect(
-      posted.filter((message) => asRecord(message)?.type === 'session-models/sync').at(-1)
-    ).toEqual({
-      type: 'session-models/sync',
-      payload: { models: { 'session-1': { providerID: 'openai', modelID: 'old-model' } } },
-    });
-  });
-
-  // Known bug: status polls replay a session list cached for up to five seconds. OpenCode V2 does
-  // not advance `updated` for metadata writes, so the cached row ties with the confirmed selection.
-  // Remove `.fails` with the fix. Unmet setup returns early, which `.fails` reports as a failure.
-  it.fails('does not restore the previous model from a session list cached before the switch', async () => {
-    const model = { providerID: 'openai', modelID: 'new-model' };
-    let session: Session = {
-      id: 'session-1',
-      projectID: 'project-1',
-      directory: '/repo',
-      title: 'Shared session',
-      version: '1',
-      time: { created: 1, updated: 2 },
-      metadata: { varro: { model: { provider: 'openai', model: 'old-model' } } },
-    };
-    const request = vi.fn(async (method: string, path: string, body?: unknown) => {
-      const { pathname } = new URL(path, 'http://localhost');
-      if (pathname === '/session/status') return {};
-      if (method === 'PATCH')
-        session = { ...session, metadata: asRecord(asRecord(body)?.metadata) ?? {} };
-      return pathname === '/session' ? [session] : session;
-    });
-    const { provider } = await createSidebarProviderInstance({ server: createServer({ request }) });
-    const { posted } = attachTestView(provider);
-    const pollStatuses = (id: number) =>
-      provider.handleMessage({
+  it.each([
+    ['advances', 3],
+    ['keeps', 2],
+  ])(
+    'does not restore an older in-flight read when the model write %s the session time',
+    async (_, updated) => {
+      let session: Session = {
+        id: 'session-1',
+        projectID: 'project-1',
+        directory: '/repo',
+        title: 'Shared session',
+        version: '1',
+        time: { created: 1, updated: 2 },
+        metadata: { varro: { model: { provider: 'openai', model: 'old-model' } } },
+      };
+      const oldSession = session;
+      let finishRead: ((value: Session) => void) | undefined;
+      const delayedRead = new Promise<Session>((resolve) => {
+        finishRead = resolve;
+      });
+      let delayNextRead = true;
+      const request = vi.fn(async (method: string, _path: string, body?: unknown) => {
+        if (method === 'GET' && delayNextRead) {
+          delayNextRead = false;
+          return delayedRead;
+        }
+        if (method === 'PATCH')
+          session = {
+            ...session,
+            metadata: asRecord(asRecord(body)?.metadata) ?? {},
+            time: { created: 1, updated },
+          };
+        return session;
+      });
+      const server = createServer({ request });
+      const { provider } = await createSidebarProviderInstance({ server });
+      const { posted } = attachTestView(provider);
+      const pending = provider.handleMessage({
         type: 'api/request',
-        payload: { id, method: 'GET', path: '/session/status' },
+        payload: { id: 1, method: 'GET', path: '/session/session-1' },
       });
-    const syncedModels = () =>
-      posted.flatMap((message) => {
-        const record = asRecord(message);
-        return record?.type === 'session-models/sync'
-          ? [asRecord(asRecord(record.payload)?.models)?.['session-1']]
-          : [];
+      await waitFor(() => expect(request).toHaveBeenCalled());
+      const model = { providerID: 'openai', modelID: 'new-model' };
+      await provider.handleMessage({
+        type: 'session-model/update',
+        payload: { sessionId: 'session-1', model, selectionId: 'model-selection-1' },
       });
+      finishRead?.(oldSession);
+      await pending;
+      expect(
+        posted.filter((message) => asRecord(message)?.type === 'session-models/sync').at(-1)
+      ).toEqual({
+        type: 'session-models/sync',
+        payload: {
+          models: { 'session-1': model },
+          acknowledgement: { sessionId: 'session-1', selectionId: 'model-selection-1' },
+        },
+      });
+      // A later authoritative change from another client must still be restored.
+      session = { ...oldSession, time: { created: 1, updated: 4 } };
+      const eventHandler = server.on.mock.calls.find(([event]) => event === 'event')?.[1];
+      eventHandler?.({ type: 'session.updated', properties: { info: session } });
+      expect(
+        posted.filter((message) => asRecord(message)?.type === 'session-models/sync').at(-1)
+      ).toEqual({
+        type: 'session-models/sync',
+        payload: { models: { 'session-1': { providerID: 'openai', modelID: 'old-model' } } },
+      });
+    }
+  );
 
-    await pollStatuses(1);
-    if (asRecord(syncedModels().at(-1))?.modelID !== 'old-model') return;
-    await provider.handleMessage({
-      type: 'session-model/update',
-      payload: { sessionId: 'session-1', model, selectionId: 'model-selection-1' },
+  // Status polls replay a session list cached for up to five seconds. OpenCode V2 does not advance
+  // `updated` for metadata writes, so the cached row ties with the confirmed selection.
+  describe('with a session list cached before the switch', () => {
+    const model = { providerID: 'openai', modelID: 'new-model' };
+    const varroMetadata = (modelID: string, agent: string) => ({
+      varro: { model: { provider: 'openai', model: modelID }, agent },
     });
-    if (asRecord(syncedModels().at(-1))?.modelID !== 'new-model') return;
-    await pollStatuses(2);
 
-    expect(syncedModels().at(-1)).toEqual(model);
+    async function pollBeforeSwitch() {
+      let session: Session = {
+        id: 'session-1',
+        projectID: 'project-1',
+        directory: '/repo',
+        title: 'Shared session',
+        version: '1',
+        time: { created: 1, updated: 2 },
+        metadata: varroMetadata('old-model', 'build'),
+      };
+      const writeMetadata = (metadata: Session['metadata']) => {
+        session = { ...session, metadata };
+      };
+      const request = vi.fn(async (method: string, path: string, body?: unknown) => {
+        const { pathname } = new URL(path, 'http://localhost');
+        if (pathname === '/session/status') return {};
+        if (method === 'PATCH') writeMetadata(asRecord(asRecord(body)?.metadata) ?? {});
+        return pathname === '/session' ? [session] : session;
+      });
+      const { provider } = await createSidebarProviderInstance({
+        server: createServer({ request }),
+      });
+      const { posted } = attachTestView(provider);
+      let requestId = 0;
+      const get = (path: string) =>
+        provider.handleMessage({
+          type: 'api/request',
+          payload: { id: ++requestId, method: 'GET', path },
+        });
+      const payloads = (type: string) =>
+        posted.flatMap((message) => {
+          const record = asRecord(message);
+          return record?.type === type ? [asRecord(record.payload)] : [];
+        });
+      const current = () => ({
+        model: asRecord(payloads('session-models/sync').at(-1)?.models)?.['session-1'],
+        agent: payloads('session-plan-state/update').at(-1)?.agent,
+      });
+
+      await get('/session/status');
+      expect(current()).toEqual({
+        model: { providerID: 'openai', modelID: 'old-model' },
+        agent: 'build',
+      });
+      return { writeMetadata, request, provider, get, current };
+    }
+
+    it('keeps a confirmed model and agent, then restores a fresh read with an equal timestamp', async () => {
+      const { writeMetadata, provider, get, current } = await pollBeforeSwitch();
+      await provider.handleMessage({
+        type: 'session-model/update',
+        payload: { sessionId: 'session-1', model, selectionId: 'model-selection-1' },
+      });
+      await get('/session/status');
+      expect(current()).toEqual({ model, agent: 'build' });
+
+      await provider.handleMessage({
+        type: 'session-plan-state/update',
+        payload: { sessionId: 'session-1', agent: 'plan', selectionId: 'agent-selection-1' },
+      });
+      await get('/session/status');
+      expect(current()).toEqual({ model, agent: 'plan' });
+
+      // Another client's later change also keeps `updated`, but this read starts after it.
+      writeMetadata(varroMetadata('other-model', 'build'));
+      await get('/session?limit=20');
+      expect(current()).toEqual({
+        model: { providerID: 'openai', modelID: 'other-model' },
+        agent: 'build',
+      });
+    });
+
+    it('keeps a selection the server already had', async () => {
+      const { writeMetadata, request, provider, get, current } = await pollBeforeSwitch();
+      writeMetadata(varroMetadata('new-model', 'build'));
+      await provider.handleMessage({
+        type: 'session-model/update',
+        payload: { sessionId: 'session-1', model, selectionId: 'model-selection-1' },
+      });
+      expect(request.mock.calls.some(([method]) => method === 'PATCH')).toBe(false);
+      await get('/session/status');
+      expect(current().model).toEqual(model);
+    });
   });
 
   it('serializes model, reasoning, agent and permission writes and restores another instance read-only', async () => {

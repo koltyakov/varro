@@ -129,7 +129,8 @@ export interface SessionStateListener {
   sessionReadAt?(sessionID: string): number | undefined;
   /** Called when routing learns or changes a session's workspace directory. */
   onSessionDirectoryChange?(): void;
-  onSessionMetadata?(session: Record<string, unknown>): void;
+  /** `readOrder` is set when the session came from a read instead of a live event. */
+  onSessionMetadata?(session: Record<string, unknown>, readOrder?: number): void;
   /**
    * Whether an open root's session catalog authorizes a session outside its exact folder,
    * such as a nested folder, project worktree, or moved conversation.
@@ -654,7 +655,7 @@ export class SessionStateManager {
     }
   }
 
-  handleServerEvent(event: ServerEvent): void {
+  handleServerEvent(event: ServerEvent, readOrder?: number): void {
     if (this.disposed) return;
     const { type, properties: props } = event;
     let changed = false;
@@ -668,7 +669,7 @@ export class SessionStateManager {
       case 'session.created':
       case 'session.updated': {
         const session = asRecord(props?.info);
-        if (session) this.listener.onSessionMetadata?.(session);
+        if (session) this.listener.onSessionMetadata?.(session, readOrder);
         changed =
           this.rememberSessionMetadata(
             asRecord(props?.info) ?? undefined,
