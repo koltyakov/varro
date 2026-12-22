@@ -131,6 +131,8 @@ export interface SessionStateListener {
   onSessionDirectoryChange?(): void;
   /** `readOrder` is set when the session came from a read instead of a live event. */
   onSessionMetadata?(session: Record<string, unknown>, readOrder?: number): void;
+  /** Reads a title this host never received, within a bounded time. */
+  readSessionTitle?(sessionID: string, directory?: string): Promise<string | undefined>;
   /**
    * Whether an open root's session catalog authorizes a session outside its exact folder,
    * such as a nested folder, project worktree, or moved conversation.
@@ -177,6 +179,7 @@ export class SessionStateManager {
   private readonly failedSessionMarkers = new Map<string, number>();
   private readonly sessionAgents = new Map<string, string>();
   private readonly sessionTitles = new Map<string, string>();
+  private readonly titleReads = new Map<string, Promise<void>>();
   private readonly sessionDirectories = new Map<string, string>();
   private readonly sessionWorkspaceScopes = new Map<string, SessionWorkspaceScope>();
   private readonly sessionParentIDs = new Map<string, string>();
@@ -335,12 +338,40 @@ export class SessionStateManager {
     if (!timer) return;
     clearTimeout(timer);
     this.deferredPermissionAttention.delete(requestID);
-    this.showBlockingNotification('permission', request.sessionID, request.label);
+    this.showBlockingNotification(requestID, request);
     this.listener.onStatusChange();
   }
 
   titleFor(sessionID: string): string | undefined {
     return this.getSessionMetadata(this.sessionTitles, sessionID);
+  }
+
+  /**
+   * Reads the title of a chat named before this host connected, which no live event will repeat.
+   * Returns undefined when there is nothing to wait for. The promise never rejects.
+   */
+  loadTitle(sessionID: string): Promise<void> | undefined {
+    if (this.disposed || !this.listener.readSessionTitle || this.titleFor(sessionID))
+      return undefined;
+    const active = this.titleReads.get(sessionID);
+    if (active) return active;
+    const read = this.listener
+      .readSessionTitle(sessionID, this.directoryFor(sessionID))
+      .then((value) => {
+        const title = normalizeSessionTitle(value);
+        // A rename or deletion received during the read is newer than its result.
+        if (!title || this.titleReads.get(sessionID) !== read || this.titleFor(sessionID)) return;
+        this.setSessionMetadata(this.sessionTitles, sessionID, title);
+        this.listener.onStatusChange();
+      })
+      .catch(() => {
+        // The notification still works without a title. The next one retries.
+      })
+      .finally(() => {
+        if (this.titleReads.get(sessionID) === read) this.titleReads.delete(sessionID);
+      });
+    this.titleReads.set(sessionID, read);
+    return read;
   }
 
   isPlanSession(sessionID: string): boolean {
@@ -1552,7 +1583,7 @@ export class SessionStateManager {
     this.pendingAttention.set(requestID, pending);
     this.clearCompletedForSessionTree(sessionID);
     if (kind === 'permission') this.deferPermissionAttention(requestID);
-    else this.showBlockingNotification(kind, sessionID, label);
+    else this.showBlockingNotification(requestID, pending);
     return true;
   }
 
@@ -1568,6 +1599,7 @@ export class SessionStateManager {
     changed = this.deleteFailedSession(sessionID) || changed;
     changed = this.sessionAgents.delete(sessionID) || changed;
     changed = this.sessionTitles.delete(sessionID) || changed;
+    this.titleReads.delete(sessionID);
     changed = this.sessionDirectories.delete(sessionID) || changed;
     changed = this.sessionWorkspaceScopes.delete(sessionID) || changed;
     changed = this.sessionParentIDs.delete(sessionID) || changed;
@@ -1625,6 +1657,7 @@ export class SessionStateManager {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.titleReads.clear();
     for (const timer of this.deferredPermissionAttention.values()) clearTimeout(timer);
     this.deferredPermissionAttention.clear();
     this.resolvedPendingAttention.permission.clear();
@@ -2087,36 +2120,59 @@ export class SessionStateManager {
     return changed;
   }
 
-  private showBlockingNotification(
-    kind: PendingAttentionKind,
+  /** Shows a toast, waiting for a missing title only when this host can read it. */
+  private notifyWithTitle(
     sessionID: string,
-    _label: string
+    show: () => void,
+    isCurrent: () => boolean = () => true
   ): void {
     if (!this.notificationGate.shouldShow(sessionID)) return;
+    const read = this.loadTitle(sessionID);
+    if (!read) {
+      show();
+      return;
+    }
+    void read.then(() => {
+      if (!this.disposed && isCurrent() && this.notificationGate.shouldShow(sessionID)) show();
+    });
+  }
 
-    const prefix =
-      kind === 'question' ? 'Varro is waiting for your input' : 'Varro needs permission approval';
-    const message = `${prefix}${this.describeSessionSuffix(sessionID)}.`;
-
-    void vscode.window.showWarningMessage(message, 'Open Chat').then(focusChatOnOpenChat);
+  private showBlockingNotification(requestID: string, request: PendingAttentionEntry): void {
+    const { kind, sessionID } = request;
+    this.notifyWithTitle(
+      sessionID,
+      () => {
+        const prefix =
+          kind === 'question'
+            ? 'Varro is waiting for your input'
+            : 'Varro needs permission approval';
+        const message = `${prefix}${this.describeSessionSuffix(sessionID)}.`;
+        void vscode.window.showWarningMessage(message, 'Open Chat').then(focusChatOnOpenChat);
+      },
+      () => this.pendingAttention.get(requestID) === request
+    );
   }
 
   private showCompletionNotification(sessionID: string): void {
     if (!this.isPlanSession(sessionID)) return;
-    if (!this.notificationGate.shouldShow(sessionID)) return;
-
-    const message = `Varro has a plan ready for review${this.describeSessionSuffix(sessionID)}.`;
-    void vscode.window.showInformationMessage(message, 'Open Chat').then(focusChatOnOpenChat);
+    this.notifyWithTitle(
+      sessionID,
+      () => {
+        const message = `Varro has a plan ready for review${this.describeSessionSuffix(sessionID)}.`;
+        void vscode.window.showInformationMessage(message, 'Open Chat').then(focusChatOnOpenChat);
+      },
+      () => this.completedSessions.has(sessionID)
+    );
   }
 
   private showFailureNotification(sessionID: string, detail: string | undefined): void {
-    if (!this.notificationGate.shouldShow(sessionID)) return;
-
-    const suffix = this.describeSessionSuffix(sessionID);
-    const message = detail?.trim()
-      ? `Varro hit an error${suffix}: ${detail.trim()}`
-      : `Varro hit an error${suffix}.`;
-    void vscode.window.showErrorMessage(message, 'Open Chat').then(focusChatOnOpenChat);
+    this.notifyWithTitle(sessionID, () => {
+      const suffix = this.describeSessionSuffix(sessionID);
+      const message = detail?.trim()
+        ? `Varro hit an error${suffix}: ${detail.trim()}`
+        : `Varro hit an error${suffix}.`;
+      void vscode.window.showErrorMessage(message, 'Open Chat').then(focusChatOnOpenChat);
+    });
   }
 }
 

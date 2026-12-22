@@ -31,6 +31,8 @@ export interface AttentionNotificationHost {
   isFocused(): boolean;
   isInScope(sessionID: string): boolean;
   titleFor(sessionID: string): string | undefined;
+  /** Resolves once a missing title was looked up, or returns undefined when no read is needed. */
+  loadTitle(sessionID: string): Promise<void> | undefined;
   projectNameFor(sessionID: string): string | undefined;
   reportError(channel: 'sound' | 'native' | 'dismiss', error: Error): void;
 }
@@ -147,7 +149,7 @@ export class AttentionNotifications {
       // A fixed batching window avoids starvation during a continuous stream of asks.
       this.timer = setTimeout(
         () => {
-          this.deliver();
+          this.loadTitlesAndDeliver();
         },
         Math.max(300, this.nextDeliveryAt - Date.now())
       );
@@ -164,6 +166,29 @@ export class AttentionNotifications {
     this.stuckSessions.clear();
     this.stuckQueued.clear();
     this.transport.dispose();
+  }
+
+  private loadTitlesAndDeliver(): void {
+    const pending = this.host.getPending();
+    const sessionIDs = new Set([
+      ...[...this.queued].flatMap((id) => pending.get(id)?.sessionID ?? []),
+      ...this.completions.keys(),
+      ...this.stuckQueued,
+    ]);
+    // Only system notifications display a title. Sounds alone need no read.
+    const reads =
+      this.host.getSettings().native && !this.host.isFocused()
+        ? [...sessionIDs].flatMap((sessionID) => this.host.loadTitle(sessionID) ?? [])
+        : [];
+    if (reads.length === 0) {
+      this.deliver();
+      return;
+    }
+    // The fired timer keeps this batch reserved, so events that arrive meanwhile join it.
+    const timer = this.timer;
+    void Promise.all(reads).then(() => {
+      if (this.timer === timer) this.deliver();
+    });
   }
 
   private deliver(): void {

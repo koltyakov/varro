@@ -31,6 +31,7 @@ function createNotifications() {
     isFocused: vi.fn(() => false),
     isInScope: vi.fn(() => true),
     titleFor: vi.fn<AttentionNotificationHost['titleFor']>(() => 'Fix tests'),
+    loadTitle: vi.fn<AttentionNotificationHost['loadTitle']>(() => undefined),
     projectNameFor: vi.fn<AttentionNotificationHost['projectNameFor']>(() => 'Project'),
     reportError: vi.fn<AttentionNotificationHost['reportError']>(),
   };

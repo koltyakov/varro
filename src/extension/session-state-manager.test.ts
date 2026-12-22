@@ -104,6 +104,42 @@ describe('SessionStateManager notifications', () => {
     vi.clearAllMocks();
   });
 
+  it('names a chat in toasts when its title predates this host', async () => {
+    const { workspaceState } = memoryWorkspaceState();
+    const readSessionTitle = vi.fn(async (sessionID: string) => {
+      if (sessionID === 'offline') throw new Error('offline');
+      return sessionID === 'early' ? 'Fuzzy tests' : 'Other chat';
+    });
+    const manager = new SessionStateManager(
+      workspaceState as never,
+      { onStatusChange: vi.fn(), readSessionTitle },
+      { shouldShow: () => true }
+    );
+    const ask = (id: string, sessionID: string) =>
+      emit(manager, 'question.asked', { id, sessionID, questions: [] });
+
+    ask('open', 'early');
+    ask('answered', 'other');
+    emit(manager, 'session.error', {
+      sessionID: 'offline',
+      error: { name: 'BashError', data: { message: 'Command failed' } },
+    });
+    emit(manager, 'question.replied', { requestID: 'answered', sessionID: 'other' });
+    expect(vscodeMock.window.showWarningMessage).not.toHaveBeenCalled();
+
+    await vi.waitFor(() =>
+      expect(vscodeMock.window.showErrorMessage).toHaveBeenCalledExactlyOnceWith(
+        'Varro hit an error: Command failed',
+        'Open Chat'
+      )
+    );
+    expect(vscodeMock.window.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
+      'Varro is waiting for your input for "Fuzzy tests".',
+      'Open Chat'
+    );
+    manager.dispose();
+  });
+
   it('tracks error timestamps without advancing on duplicate errors and resets for new work', () => {
     const manager = createManager(() => false);
     const fail = (completed: number) =>

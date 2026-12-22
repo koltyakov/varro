@@ -37,7 +37,9 @@ async function createHarness(enabled = true) {
   globalState.update.mockImplementation(async (key, value) => {
     values.set(key, value);
   });
-  const { provider, contextProvider } = await createSidebarProviderInstance({ globalState });
+  const { provider, contextProvider, server } = await createSidebarProviderInstance({
+    globalState,
+  });
   const { view } = attachTestView(provider);
   await provider.handleMessage({ type: 'ready' });
   await provider.handleMessage({
@@ -61,6 +63,7 @@ async function createHarness(enabled = true) {
   return {
     provider,
     contextProvider,
+    server,
     state,
     view,
     show,
@@ -245,6 +248,105 @@ describe('SidebarProvider desktop notifications', () => {
       }
     }
   );
+
+  describe('for a chat named before this host connected', () => {
+    // The host only sees activity: the events that carried the title are already gone.
+    const finishTurn = (state: SessionStateManager) => {
+      for (const type of ['busy', 'idle'] as const) {
+        state.handleServerEvent({
+          type: 'session.status',
+          workspaceDirectory: '/repo',
+          properties: { sessionID: 'early', status: { type } },
+        });
+      }
+    };
+    const rename = (state: SessionStateManager, title: string) =>
+      state.handleServerEvent({
+        type: 'session.updated',
+        properties: { info: { id: 'early', title } },
+      });
+    const titleReads = (server: { request: ReturnType<typeof vi.fn> }) =>
+      server.request.mock.calls.filter(([, path]) => path === '/session/early');
+
+    it('reads the title once and follows later renames', async () => {
+      const test = await createHarness();
+      try {
+        test.server.request.mockImplementation(async (_method: string, path: string) =>
+          path === '/session/early' ? { id: 'early', title: 'Fuzzy tests' } : undefined
+        );
+        finishTurn(test.state);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(test.show).toHaveBeenCalledExactlyOnceWith({
+          projectName: 'Project: repo',
+          chatTitle: 'Fuzzy tests',
+          message: 'Response ready',
+          sessionID: 'early',
+        });
+        expect(titleReads(test.server)).toEqual([
+          ['GET', '/session/early', undefined, expect.objectContaining({ directory: '/repo' })],
+        ]);
+
+        rename(test.state, 'Renamed chat');
+        // A new prompt, since resuming the same turn is not announced again.
+        test.state.markSessionBusy('early');
+        finishTurn(test.state);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(test.show).toHaveBeenCalledTimes(2);
+        expect(test.show).toHaveBeenLastCalledWith(
+          expect.objectContaining({ chatTitle: 'Renamed chat' })
+        );
+        expect(titleReads(test.server)).toHaveLength(1);
+      } finally {
+        await test.provider.dispose();
+      }
+    });
+
+    it('keeps a rename that arrives while the title is being read', async () => {
+      const test = await createHarness();
+      try {
+        let finishRead: (session: { id: string; title: string }) => void = () => {};
+        const read = new Promise<{ id: string; title: string }>(
+          (resolve) => (finishRead = resolve)
+        );
+        test.server.request.mockImplementation((_method: string, path: string) =>
+          path === '/session/early' ? read : Promise.resolve()
+        );
+        finishTurn(test.state);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(test.show).not.toHaveBeenCalled();
+        rename(test.state, 'Renamed chat');
+        finishRead({ id: 'early', title: 'Fuzzy tests' });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(test.show).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ chatTitle: 'Renamed chat' })
+        );
+        expect(test.state.titleFor('early')).toBe('Renamed chat');
+      } finally {
+        await test.provider.dispose();
+      }
+    });
+
+    it('still notifies when the title read does not finish in time', async () => {
+      const test = await createHarness();
+      try {
+        const deadline = new AbortController();
+        vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+        test.server.request.mockImplementation((_method: string, path: string) =>
+          path === '/session/early' ? new Promise(() => {}) : Promise.resolve()
+        );
+        finishTurn(test.state);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(test.show).not.toHaveBeenCalled();
+        deadline.abort();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(test.show).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ chatTitle: 'Untitled chat' })
+        );
+      } finally {
+        await test.provider.dispose();
+      }
+    });
+  });
 
   it('uses the workspace folder display name as the project name', async () => {
     const test = await createHarness();

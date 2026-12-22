@@ -170,7 +170,10 @@ import { SidebarProviderBridge } from './sidebar-provider-bridge';
 import { SidebarProviderContextFiles } from './sidebar-provider-context-files';
 import { SidebarProviderRuntime } from './sidebar-provider-runtime';
 import { WebviewSession } from './webview-session';
-import { WorkspaceSessionStatusCoordinator } from './workspace-session-status-coordinator';
+import {
+  raceAgainstAbort,
+  WorkspaceSessionStatusCoordinator,
+} from './workspace-session-status-coordinator';
 import { UsageReportService } from './usage-report-service';
 import { ContextInspector } from './context-inspector';
 import { EditorMcp } from './editor-mcp';
@@ -251,6 +254,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   public static readonly editorViewType = 'varro.editor';
   private static readonly EXPORT_TIMEOUT_MS = 30_000;
   private static readonly RECYCLE_BIN_CLEANUP_INTERVAL_MS = 60_000;
+  private static readonly NOTIFICATION_TITLE_TIMEOUT_MS = 2_000;
   private static readonly SESSION_RECONCILE_INTERVAL_MS = 10_000;
   private static readonly QUEUE_RECONCILE_INTERVAL_MS = 1_000;
   private static readonly SESSION_RECONCILE_GRACE_MS = 10_000;
@@ -538,6 +542,22 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
             readOrder
           );
         },
+        readSessionTitle: async (sessionID, directory) => {
+          const signal = AbortSignal.timeout(SidebarProvider.NOTIFICATION_TITLE_TIMEOUT_MS);
+          // A request can wait for a server restart before it observes the signal.
+          const session = asRecord(
+            await raceAgainstAbort(
+              server.request('GET', `/session/${encodeURIComponent(sessionID)}`, undefined, {
+                directory,
+                signal,
+              }),
+              signal
+            )
+          );
+          return session?.id === sessionID && typeof session.title === 'string'
+            ? session.title
+            : undefined;
+        },
         onSessionDirectoryChange: () => this.scheduleSessionDirectoryReconciliation(),
         isCatalogSessionInWorkspace: (sessionID, workspacePath) =>
           this.isCatalogSessionInWorkspace(sessionID, workspacePath),
@@ -607,6 +627,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           );
         },
         titleFor: (sessionID) => this.sessionState.titleFor(sessionID),
+        loadTitle: (sessionID) => this.sessionState.loadTitle(sessionID),
         projectNameFor: (sessionID) => {
           const directory =
             this.sessionState.directoryFor(sessionID) ?? this.contextProvider.context.workspacePath;
