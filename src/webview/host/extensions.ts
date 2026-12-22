@@ -6,7 +6,7 @@ import {
   isExtensionContexts,
 } from '../../shared/extension-context';
 import type { ExtensionContext } from '../../shared/extension-context';
-import type { WebviewMessage } from '../../shared/protocol';
+import type { HostCapabilities, WebviewMessage } from '../../shared/protocol';
 import { asRecord, isString } from '../../shared/type-utils';
 import type { UnknownRecord } from '../../shared/type-utils';
 
@@ -37,7 +37,7 @@ export interface HostExtension {
   id: string;
   requires?: readonly string[];
   metadata?: { name: string; version: string; repository: string; ideName: string };
-  capabilities?: { detachedEditors?: boolean };
+  capabilities?: HostCapabilities;
   presentation?: { attachmentDetails?: 'inline' | 'tooltip' };
   services?: {
     send?(message: WebviewMessage): void;
@@ -123,8 +123,24 @@ export function hostMetadata() {
   );
 }
 
+function supportsCapability(name: keyof HostCapabilities): boolean {
+  const registered = extension?.capabilities?.[name];
+  if (registered !== undefined) return registered;
+  // Hosts that reuse the packaged webview cannot register an adapter before it loads.
+  const initial = asRecord(asRecord(window)?.__initialWebviewState)?.hostCapabilities;
+  return asRecord(initial)?.[name] !== false;
+}
+
+export function supportsEditors(): boolean {
+  return supportsCapability('editors');
+}
+
 export function supportsDetachedEditors(): boolean {
-  return extension?.capabilities?.detachedEditors ?? true;
+  return supportsEditors() && supportsCapability('detachedEditors');
+}
+
+export function supportsTerminals(): boolean {
+  return supportsCapability('terminals');
 }
 
 export function showAttachmentDetails(): boolean {

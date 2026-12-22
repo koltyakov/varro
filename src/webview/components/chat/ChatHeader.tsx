@@ -1,7 +1,7 @@
 import { ariaBoolean } from '../../lib/aria';
 import { createEffect, Show, createMemo, createSignal } from 'solid-js';
 import { storePath } from '@solidjs/signals';
-import { supportsDetachedEditors } from '../../host/extensions';
+import { supportsDetachedEditors, supportsEditors } from '../../host/extensions';
 import { HostActions } from '../HostActions';
 import { Portal } from '@solidjs/web';
 import { getLeafPathName } from '../../../shared/path-display';
@@ -184,16 +184,18 @@ function NewChatButton(props: { onCreateSession: () => void }) {
               >
                 New Chat
               </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  closeMenu();
-                  postMessage({ type: 'chat/new-editor' });
-                }}
-              >
-                New Chat Editor
-              </button>
+              <Show when={supportsEditors()}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    closeMenu();
+                    postMessage({ type: 'chat/new-editor' });
+                  }}
+                >
+                  New Chat Editor
+                </button>
+              </Show>
               <Show when={supportsDetachedEditors()}>
                 <button
                   type="button"

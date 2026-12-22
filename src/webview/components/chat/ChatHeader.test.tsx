@@ -628,6 +628,34 @@ describe('ActiveChatHeader', () => {
     }
   });
 
+  it('omits editor and terminal actions the host cannot perform', () => {
+    Object.assign(window, {
+      __initialWebviewState: { hostCapabilities: { editors: false, terminals: false } },
+    });
+    try {
+      renderHeader();
+      flushSolid();
+      container
+        .querySelector<HTMLElement>('.chat-header-session-title')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      flushSolid();
+      const menu = document.body.querySelector<HTMLElement>('[aria-label="Session actions"]')!;
+      expect(
+        Array.from(menu.querySelectorAll('[role="menuitem"]')).map((item) =>
+          item.textContent?.trim()
+        )
+      ).toEqual([
+        'Rename',
+        'Pin session',
+        'Mark as ToDo',
+        'Copy session ID',
+        'Move to Recycle Bin',
+      ]);
+    } finally {
+      Reflect.deleteProperty(window, '__initialWebviewState');
+    }
+  });
+
   it('opens the session context menu from the title', () => {
     renderHeader();
     flushSolid();

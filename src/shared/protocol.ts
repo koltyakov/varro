@@ -1118,6 +1118,13 @@ export type SiblingWorkspaceAlert = {
   count: number;
 };
 
+/** Editor UI available to webview actions. Missing values mean the host supports it. */
+export type HostCapabilities = {
+  editors?: boolean;
+  detachedEditors?: boolean;
+  terminals?: boolean;
+};
+
 export type InitialWebviewState = {
   documentId?: number;
   webviewContext?: WebviewInstanceContext;
@@ -1130,6 +1137,7 @@ export type InitialWebviewState = {
   clipboardImages?: ClipboardImageSnapshot[];
   emptyStateLogoUri: string;
   remoteExtensionHost?: boolean;
+  hostCapabilities?: HostCapabilities;
   showFileDiffs?: boolean;
   expandThinking?: boolean;
   groupActiveEdits?: boolean;

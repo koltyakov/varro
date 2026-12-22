@@ -6,6 +6,8 @@ import {
   registerHostExtension,
   startHostExtension,
   supportsDetachedEditors,
+  supportsEditors,
+  supportsTerminals,
 } from './extensions';
 import type { ContextProvider } from './extensions';
 import type { ExtensionContext } from '../../shared/extension-context';
@@ -31,6 +33,7 @@ let dispose: (() => void) | undefined;
 afterEach(() => {
   dispose?.();
   dispose = undefined;
+  Reflect.deleteProperty(window, '__initialWebviewState');
 });
 
 const provider: ContextProvider = {
@@ -102,6 +105,32 @@ describe('host extension contract', () => {
     dispose();
     expect(cleanup).toHaveBeenCalledOnce();
     expect(supportsDetachedEditors()).toBe(true);
+  });
+
+  it('reads capabilities from the initial state unless an adapter overrides them', () => {
+    expect([supportsEditors(), supportsDetachedEditors(), supportsTerminals()]).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    Object.assign(window, {
+      __initialWebviewState: { hostCapabilities: { editors: false, terminals: false } },
+    });
+    expect([supportsEditors(), supportsDetachedEditors(), supportsTerminals()]).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    dispose = registerHostExtension({
+      id: 'example.host',
+      apiVersion: 1,
+      capabilities: { editors: true, detachedEditors: false },
+    });
+    expect([supportsEditors(), supportsDetachedEditors(), supportsTerminals()]).toEqual([
+      true,
+      false,
+      false,
+    ]);
   });
 
   it('freezes queued context, survives a missing provider, and preserves inline-edit attachments', () => {

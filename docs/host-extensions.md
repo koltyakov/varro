@@ -34,7 +34,11 @@ await import('./webview/index');
 - Registration order is display order. Registration is fixed while the app is mounted; callbacks
   and configuration are copied at registration. State inside supplied services remains host-owned.
 - With no adapter, Varro uses its existing VS Code transport, browser storage, per-view state,
-  product metadata, and detached-window actions. A missing capability retains this default.
+  product metadata, and editor, window, and terminal actions. A missing capability retains this default.
+- `capabilities` hides menu actions the host cannot perform: `editors` for editor tabs, folders, and
+  windows; `detachedEditors` for separate chat windows only; `terminals` for terminal actions. A host
+  that reuses the packaged webview without an adapter can set the same object as `hostCapabilities`
+  in `__initialWebviewState` before the app loads. A registered adapter takes precedence.
 - `send` and `subscribe` replace the transport while retaining the core's message validation and
   ordering. The subscription returns a disposer. Core cleanup calls it before dropping handlers.
 - `projectStorage` implements `Storage` without replacing `window.localStorage`. `viewState` is the

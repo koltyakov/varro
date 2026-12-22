@@ -1,5 +1,5 @@
 import { createEffect, Show, createSignal, untrack } from 'solid-js';
-import { supportsDetachedEditors } from '../../host/extensions';
+import { supportsDetachedEditors, supportsEditors, supportsTerminals } from '../../host/extensions';
 import { HostActions } from '../HostActions';
 import { Portal } from '@solidjs/web';
 import { storePath } from '@solidjs/signals';
@@ -251,7 +251,7 @@ export function SessionActionsMenu(props: {
                   Open
                 </button>
               </Show>
-              <Show when={props.showOpenAsEditor}>
+              <Show when={props.showOpenAsEditor && supportsEditors()}>
                 <button type="button" role="menuitem" onClick={() => openAsEditor()}>
                   Open in Editor
                 </button>
@@ -267,21 +267,23 @@ export function SessionActionsMenu(props: {
                 directory={props.session.directory}
                 onComplete={() => props.state.close()}
               />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  const sessionId = props.session.id;
-                  const directory = props.session.directory;
-                  props.state.close();
-                  postMessage({
-                    type: 'session/open-in-opencode',
-                    payload: { sessionId, directory },
-                  });
-                }}
-              >
-                Open in Terminal
-              </button>
+              <Show when={supportsTerminals()}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const sessionId = props.session.id;
+                    const directory = props.session.directory;
+                    props.state.close();
+                    postMessage({
+                      type: 'session/open-in-opencode',
+                      payload: { sessionId, directory },
+                    });
+                  }}
+                >
+                  Open in Terminal
+                </button>
+              </Show>
               <Show
                 when={
                   props.session.id === state.activeSessionId &&
@@ -355,22 +357,24 @@ export function SessionActionsMenu(props: {
                 }
               >
                 <div class="session-item-actions-separator" role="separator" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    const payload = {
-                      sessionId: props.session.id,
-                      directory: props.session.directory,
-                    };
-                    props.state.close();
-                    postMessage({ type: 'vscode/open-folder', payload });
-                  }}
-                >
-                  {props.session.isGitWorktree
-                    ? 'Open worktree in new window'
-                    : 'Open folder in new window'}
-                </button>
+                <Show when={supportsEditors()}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const payload = {
+                        sessionId: props.session.id,
+                        directory: props.session.directory,
+                      };
+                      props.state.close();
+                      postMessage({ type: 'vscode/open-folder', payload });
+                    }}
+                  >
+                    {props.session.isGitWorktree
+                      ? 'Open worktree in new window'
+                      : 'Open folder in new window'}
+                  </button>
+                </Show>
                 <button
                   type="button"
                   role="menuitem"
@@ -382,20 +386,22 @@ export function SessionActionsMenu(props: {
                 >
                   {props.session.isGitWorktree ? 'Copy worktree path' : 'Copy folder path'}
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    const sessionId = props.session.id;
-                    const directory = props.session.directory;
-                    props.state.close();
-                    void openSessionTerminal(sessionId, directory);
-                  }}
-                >
-                  {props.session.isGitWorktree
-                    ? 'Open terminal in worktree'
-                    : 'Open terminal in folder'}
-                </button>
+                <Show when={supportsTerminals()}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const sessionId = props.session.id;
+                      const directory = props.session.directory;
+                      props.state.close();
+                      void openSessionTerminal(sessionId, directory);
+                    }}
+                  >
+                    {props.session.isGitWorktree
+                      ? 'Open terminal in worktree'
+                      : 'Open terminal in folder'}
+                  </button>
+                </Show>
                 <Show when={props.session.isGitWorktree}>
                   <button
                     type="button"

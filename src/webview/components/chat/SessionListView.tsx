@@ -47,7 +47,7 @@ import {
 } from '../../lib/state';
 import { WindowedSessionItems } from './WindowedSessionItems';
 import { SessionListEmpty } from './SessionListEmpty';
-import { setHostDragImage } from '../../host/extensions';
+import { setHostDragImage, supportsEditors, supportsTerminals } from '../../host/extensions';
 import {
   applySessionListAction,
   selectSession,
@@ -3159,7 +3159,7 @@ export function SessionListView(props: {
                 when={menu().confirming}
                 fallback={
                   <>
-                    <Show when={!menu().group.isMain}>
+                    <Show when={!menu().group.isMain && supportsEditors()}>
                       <button
                         type="button"
                         role="menuitem"
@@ -3178,20 +3178,22 @@ export function SessionListView(props: {
                         Open in Editor
                       </button>
                     </Show>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        const current = menu();
-                        setWorktreeMenu(null);
-                        void openSessionTerminal(
-                          current.group.sessions[0]!.id,
-                          current.group.directory
-                        );
-                      }}
-                    >
-                      Open in Terminal
-                    </button>
+                    <Show when={supportsTerminals()}>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          const current = menu();
+                          setWorktreeMenu(null);
+                          void openSessionTerminal(
+                            current.group.sessions[0]!.id,
+                            current.group.directory
+                          );
+                        }}
+                      >
+                        Open in Terminal
+                      </button>
+                    </Show>
                     <button
                       type="button"
                       role="menuitem"

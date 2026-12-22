@@ -1,6 +1,7 @@
 import { ariaBoolean } from '../../lib/aria';
 import { createEffect, Show, createSignal } from 'solid-js';
 import { Portal } from '@solidjs/web';
+import { supportsEditors, supportsTerminals } from '../../host/extensions';
 import { postMessage } from '../../lib/bridge';
 import { client } from '../../lib/client';
 import { setState } from '../../lib/state';
@@ -141,29 +142,33 @@ export function SessionLocationIndicator(props: {
                 button?.focus();
               }}
             >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  const payload = { sessionId: props.sessionId, directory: props.directory };
-                  close();
-                  postMessage({ type: 'vscode/open-folder', payload });
-                }}
-              >
-                Open in Editor
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  const sessionId = props.sessionId;
-                  const directory = props.directory;
-                  close();
-                  void openSessionTerminal(sessionId, directory);
-                }}
-              >
-                Open in Terminal
-              </button>
+              <Show when={supportsEditors()}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const payload = { sessionId: props.sessionId, directory: props.directory };
+                    close();
+                    postMessage({ type: 'vscode/open-folder', payload });
+                  }}
+                >
+                  Open in Editor
+                </button>
+              </Show>
+              <Show when={supportsTerminals()}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const sessionId = props.sessionId;
+                    const directory = props.directory;
+                    close();
+                    void openSessionTerminal(sessionId, directory);
+                  }}
+                >
+                  Open in Terminal
+                </button>
+              </Show>
               <button
                 type="button"
                 role="menuitem"
