@@ -3159,36 +3159,25 @@ export function SessionListView(props: {
                 when={menu().confirming}
                 fallback={
                   <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        const current = menu();
-                        setWorktreeMenu(null);
-                        postMessage({
-                          type: 'vscode/open-folder',
-                          payload: {
-                            sessionId: current.group.sessions[0]!.id,
-                            directory: current.group.directory,
-                          },
-                        });
-                      }}
-                    >
-                      {menu().group.isWorktree
-                        ? 'Open worktree in new window'
-                        : 'Open folder in new window'}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        const directory = menu().group.directory;
-                        setWorktreeMenu(null);
-                        void copySessionFolderPath(directory);
-                      }}
-                    >
-                      {menu().group.isWorktree ? 'Copy worktree path' : 'Copy folder path'}
-                    </button>
+                    <Show when={!menu().group.isMain}>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          const current = menu();
+                          setWorktreeMenu(null);
+                          postMessage({
+                            type: 'vscode/open-folder',
+                            payload: {
+                              sessionId: current.group.sessions[0]!.id,
+                              directory: current.group.directory,
+                            },
+                          });
+                        }}
+                      >
+                        Open in Editor
+                      </button>
+                    </Show>
                     <button
                       type="button"
                       role="menuitem"
@@ -3201,9 +3190,18 @@ export function SessionListView(props: {
                         );
                       }}
                     >
-                      {menu().group.isWorktree
-                        ? 'Open terminal in worktree'
-                        : 'Open terminal in folder'}
+                      Open in Terminal
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const directory = menu().group.directory;
+                        setWorktreeMenu(null);
+                        void copySessionFolderPath(directory);
+                      }}
+                    >
+                      Copy path
                     </button>
                     <Show when={canArchiveGroup(menu().group) || canRemoveWorktree(menu().group)}>
                       <div class="session-item-actions-separator" role="separator" />

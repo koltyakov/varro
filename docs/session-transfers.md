@@ -52,9 +52,10 @@ explanation.
   for that same destination. A marker for a different, newer move remains blocked.
 - Only moved conversations and worktree chats show a location icon after the title. Ordinary unmoved
   chats have no folder icon. Click or right-click the icon to open the location menu.
-  For a server-confirmed Git worktree, the Git icon's tooltip shows the worktree name and the
-  menu offers "Open worktree in new window". For a moved folder, the tooltip shows the full path
-  and the menu offers "Open folder in new window". Neither action moves the conversation.
+  For a server-confirmed Git worktree, the Git icon's tooltip shows the worktree name. For a moved
+  folder, the tooltip shows the full path. The menu offers "Open in Editor", which opens the location
+  in a separate VS Code window, and "Open in Terminal", which opens an integrated terminal there.
+  Neither action moves the conversation.
 - V2 session lists carry presentation-only worktree metadata, read once per project inventory rather
   than once per row. Worktree paths use the same Git icon and just the directory name in the list, without
   `Moved to` or `Worktree:` prefixes. This metadata never grants
@@ -64,7 +65,7 @@ explanation.
   most once every 30 seconds per project. OpenCode reports changes with `worktree.updated`; the host
   then drops that project's cached inventory and reloads lists that showed it, so worktrees deleted
   outside OpenCode lose their Git worktree label.
-- Location menus offer "Copy folder path" for both moved folders and worktrees. Writable worktrees
+- Location menus offer "Copy path" for both moved folders and worktrees. Writable worktrees
   also offer "Merge changes", which sends a follow-up-style prompt to that conversation without
   consuming the composer draft. The full instructions revalidate the target project's current branch,
   preserve unrelated changes, stop on conflicts, require verified fast-forward integration and checks,
@@ -77,7 +78,9 @@ explanation.
   leaving tracked changes unstaged and new files untracked. It must not change the target's branch,
   HEAD, or index, integrate commits, or overwrite existing changes. Source-only snapshot commits may
   retain a recovery copy before verified cleanup; target commits are forbidden.
-- Group menus other than the workspace's own group offer "Archive sessions" for their root sessions.
+- Every group menu offers "Open in Terminal" and "Copy path" for the group's folder.
+- Group menus other than the workspace's own group offer "Open in Editor", which opens the group's
+  folder in a separate VS Code window, and "Archive sessions" for their root sessions.
   Folder group menus also offer "Move sessions to Recycle Bin". On OpenCode V2, worktree group menus
   offer "Remove worktree…", which archives the worktree's root sessions, removes the clean worktree
   through OpenCode's worktree API without forcing, and restores the archive flags if removal fails.

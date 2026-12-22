@@ -150,18 +150,7 @@ export function SessionLocationIndicator(props: {
                   postMessage({ type: 'vscode/open-folder', payload });
                 }}
               >
-                {isGitWorktree() ? 'Open worktree in new window' : 'Open folder in new window'}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  const directory = props.directory;
-                  close();
-                  void copySessionFolderPath(directory);
-                }}
-              >
-                Copy folder path
+                Open in Editor
               </button>
               <button
                 type="button"
@@ -173,7 +162,18 @@ export function SessionLocationIndicator(props: {
                   void openSessionTerminal(sessionId, directory);
                 }}
               >
-                {isGitWorktree() ? 'Open terminal in worktree' : 'Open terminal in folder'}
+                Open in Terminal
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const directory = props.directory;
+                  close();
+                  void copySessionFolderPath(directory);
+                }}
+              >
+                Copy path
               </button>
               <Show when={isGitWorktree()}>
                 <button

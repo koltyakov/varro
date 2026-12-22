@@ -182,7 +182,7 @@ describe('SessionActionFeedback icon state', () => {
 
 describe('ActiveChatHeader', () => {
   it.each([false, true])(
-    'offers Copy folder path for moved folders and worktrees, worktree=%s',
+    'offers location actions for moved folders and worktrees, worktree=%s',
     async (worktree) => {
       const copy = vi.spyOn(locationActions, 'copySessionFolderPath').mockResolvedValue();
       setState(
@@ -202,18 +202,13 @@ describe('ActiveChatHeader', () => {
       const items = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
       );
-      expect(items.map((item) => item.textContent?.trim())).toContain(
-        worktree ? 'Open worktree in new window' : 'Open folder in new window'
-      );
-      expect(items.some((item) => item.textContent?.trim() === 'Merge changes')).toBe(worktree);
-      expect(
-        items.some(
-          (item) =>
-            item.textContent?.trim() ===
-            (worktree ? 'Open terminal in worktree' : 'Open terminal in folder')
-        )
-      ).toBe(true);
-      items.find((item) => item.textContent?.trim() === 'Copy folder path')!.click();
+      expect(items.map((item) => item.textContent?.trim())).toEqual([
+        'Open in Editor',
+        'Open in Terminal',
+        'Copy path',
+        ...(worktree ? ['Merge changes', 'Migrate changes'] : []),
+      ]);
+      items.find((item) => item.textContent?.trim() === 'Copy path')!.click();
       flushSolid();
       expect(copy).toHaveBeenCalledExactlyOnceWith('/outside');
     }
@@ -237,7 +232,7 @@ describe('ActiveChatHeader', () => {
     flushSolid();
     const action = Array.from(
       document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
-    ).find((item) => item.textContent?.trim() === 'Open terminal in worktree')!;
+    ).find((item) => item.textContent?.trim() === 'Open in Terminal')!;
     action.click();
     flushSolid();
     expect(openTerminal).toHaveBeenCalledExactlyOnceWith('session-1', '/worktrees/feature');

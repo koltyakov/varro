@@ -3929,10 +3929,16 @@ describe('SessionListView actions', () => {
     );
     flushSolid();
     const menu = document.querySelector<HTMLElement>('[aria-label="Worktree actions"]');
-    expect(menu?.textContent).toContain('Open worktree in new window');
-    expect(menu?.textContent).toContain('Copy worktree path');
-    expect(menu?.textContent).toContain('Open terminal in worktree');
-    clickMenuItem('Open worktree in new window');
+    expect(
+      Array.from(menu!.querySelectorAll('[role="menuitem"]'), (item) => item.textContent?.trim())
+    ).toEqual([
+      'Open in Editor',
+      'Open in Terminal',
+      'Copy path',
+      'Archive sessions',
+      'Remove worktree…',
+    ]);
+    clickMenuItem('Open in Editor');
 
     expect(send).toHaveBeenCalledWith({
       type: 'vscode/open-folder',
@@ -3966,7 +3972,7 @@ describe('SessionListView actions', () => {
       new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })
     );
     flushSolid();
-    clickMenuItem('Open terminal in worktree');
+    clickMenuItem('Open in Terminal');
 
     expect(openTerminal).toHaveBeenCalledExactlyOnceWith('worktree-session', '/worktrees/feature');
     expect(document.querySelector('[aria-label="Worktree actions"]')).toBeNull();
@@ -3998,8 +4004,9 @@ describe('SessionListView actions', () => {
     );
     flushSolid();
     const menu = document.querySelector<HTMLElement>('[aria-label="Worktree actions"]');
-    expect(menu?.textContent).toContain('Open terminal in folder');
-    clickMenuItem('Open terminal in folder');
+    expect(menu?.textContent).not.toContain('Open in Editor');
+    expect(menu?.textContent).toContain('Open in Terminal');
+    clickMenuItem('Open in Terminal');
 
     expect(openTerminal).toHaveBeenCalledExactlyOnceWith('main-session', '/repo');
     expect(document.querySelector('[aria-label="Worktree actions"]')).toBeNull();
@@ -4185,7 +4192,7 @@ describe('SessionListView actions', () => {
       return document.querySelector<HTMLElement>('[aria-label="Worktree actions"]')!.textContent;
     };
     const mainMenu = openGroupMenu('repo');
-    expect(mainMenu).toContain('Copy folder path');
+    expect(mainMenu).toContain('Copy path');
     expect(mainMenu).not.toContain('Archive sessions');
     expect(mainMenu).not.toContain('Move sessions to Recycle Bin');
     const worktreeMenu = openGroupMenu('feature');

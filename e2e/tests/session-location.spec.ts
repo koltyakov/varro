@@ -147,13 +147,11 @@ for (const [width, isGitWorktree] of [
     await location.click({ button: 'right' });
     await expect(
       page.getByRole('menuitem', {
-        name: isGitWorktree ? 'Open worktree in new window' : 'Open folder in new window',
+        name: 'Open in Editor',
         exact: true,
       })
     ).toBeVisible();
-    await expect(
-      page.getByRole('menuitem', { name: 'Copy folder path', exact: true })
-    ).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'Copy path', exact: true })).toBeVisible();
     await expect(page.getByRole('menuitem', { name: 'Merge changes', exact: true })).toHaveCount(
       isGitWorktree ? 1 : 0
     );
