@@ -271,6 +271,52 @@ describe('state streaming deltas', () => {
     expect(state.streamingText).toBe('Answer');
   });
 
+  it('commits late text without displacing a newer live stream in the same frame', async () => {
+    upsertMessage({
+      info: { ...assistantMessage(), time: { created: 1, completed: 2 } },
+      parts: [textPart('text-1', 'First')],
+    });
+    upsertMessage({
+      info: assistantMessage('message-2'),
+      parts: [{ ...textPart('text-2', ''), messageID: 'message-2' }],
+    });
+    flushSolid();
+    applyMessagePartDelta('message-2', 'text-2', 'Next', 'session-1');
+    applyMessagePartDelta('message-1', 'text-1', ' answer', 'session-1');
+    flushSolid();
+    await nextFrame();
+    flushSolid();
+
+    expect(state.messages[0]?.parts[0]).toMatchObject({ text: 'First answer' });
+    expect(state.streamingPartId).toBe('text-2');
+    expect(state.streamingText).toBe('Next');
+
+    // A frame containing only late text must also leave the active reply alone.
+    applyMessagePartDelta('message-1', 'text-1', '.', 'session-1');
+    await nextFrame();
+    flushSolid();
+    expect(state.messages[0]?.parts[0]).toMatchObject({ text: 'First answer.' });
+    expect(state.streamingPartId).toBe('text-2');
+    expect(state.streamingText).toBe('Next');
+  });
+
+  it('keeps late text when completion metadata arrives before the live stream closes', async () => {
+    const info = assistantMessage();
+    upsertMessage({ info, parts: [textPart('text-1', '')] });
+    flushSolid();
+    applyMessagePartDelta(info.id, 'text-1', 'Checks', info.sessionID);
+    await nextFrame();
+    flushSolid();
+    expect(state.streamingText).toBe('Checks');
+    upsertMessageInfo({ ...info, time: { created: 1, completed: 2 } });
+    applyMessagePartDelta(info.id, 'text-1', ' passed.', info.sessionID);
+    finishMessageStreaming(info.id);
+    flushSolid();
+    expect(state.messages[0]?.parts[0]).toMatchObject({ text: 'Checks passed.' });
+    expect(state.streamingPartId).toBeNull();
+    expect(state.streamingText).toBe('');
+  });
+
   it('keeps existing streaming parts in live state until a finalized part update arrives', async () => {
     upsertMessage({
       info: assistantMessage(),
@@ -747,6 +793,129 @@ describe('state streaming deltas', () => {
       expect(state.messages[0]?.parts[0]).toMatchObject(final);
     }
   );
+
+  it.each([true, false])(
+    'counts late fragments once when history completes the message first (preserveExtraParts=%s)',
+    async (preserveExtraParts) => {
+      const info = assistantMessage();
+      upsertMessage({ info, parts: [textPart('text-1', 'Checks')] });
+      flushSolid();
+      applyMessagePartDelta(info.id, 'text-1', ' all', info.sessionID);
+      setMessagesIncremental(
+        [
+          {
+            info: { ...info, time: { created: 0, completed: 5 }, finish: 'stop' },
+            parts: [textPart('text-1', 'Checks all passed.')],
+          },
+        ],
+        { preserveExtraParts }
+      );
+      flushSolid();
+      applyMessagePartDelta(info.id, 'text-1', ' pass', info.sessionID);
+      applyMessagePartDelta(info.id, 'text-1', 'ed.', info.sessionID);
+      await nextFrame();
+      flushSolid();
+      expect(state.messages[0]?.parts[0]).toMatchObject({ text: 'Checks all passed.' });
+      expect(state.streamingPartId).toBeNull();
+      expect(state.streamingText).toBe('');
+    }
+  );
+
+  describe('history that introduces text before its deltas arrive', () => {
+    const shown = () => {
+      const part = state.messages.at(-1)?.parts[0];
+      if (part?.type !== 'text' && part?.type !== 'reasoning') return undefined;
+      return state.streamingPartId === part.id ? state.streamingText : part.text;
+    };
+    const receive = async (partId: string, text: string, type: 'text' | 'reasoning' = 'text') => {
+      applyMessagePartDelta('message-1', partId, text, 'session-1', 'text', type);
+      await nextFrame();
+      flushSolid();
+      return shown();
+    };
+
+    it.each([
+      { type: 'text', preserveExtraParts: true },
+      { type: 'text', preserveExtraParts: false },
+      { type: 'reasoning', preserveExtraParts: true },
+      { type: 'reasoning', preserveExtraParts: false },
+    ] as const)(
+      'does not repeat a new $type part (preserveExtraParts=$preserveExtraParts)',
+      async ({ type, preserveExtraParts }) => {
+        const info = assistantMessage();
+        const part = (text: string) =>
+          type === 'text' ? textPart('text-1', text) : reasoningPart(text);
+        const id = part('').id;
+        upsertMessage({ info, parts: [] });
+        flushSolid();
+        setMessagesIncremental([{ info, parts: [part('One two')] }], { preserveExtraParts });
+        flushSolid();
+        expect(shown()).toBe('One two');
+        expect(await receive(id, 'One', type)).toBe('One two');
+
+        // A second read overtakes the same queue without losing how much of it was counted.
+        setMessagesIncremental([{ info, parts: [part('One two three')] }], { preserveExtraParts });
+        flushSolid();
+        expect(await receive(id, ' two', type)).toBe('One two three');
+        // This event covers the end of the read and continues past it.
+        expect(await receive(id, ' three four', type)).toBe('One two three four');
+        expect(await receive(id, ' four', type)).toBe('One two three four four');
+      }
+    );
+
+    it('does not repeat text beside a part that is already shown', async () => {
+      const info = assistantMessage();
+      const thought = reasoningPart('Checked.');
+      upsertMessage({ info, parts: [thought] });
+      flushSolid();
+      setMessagesIncremental([{ info, parts: [thought, textPart('text-1', 'Done now.')] }], {
+        preserveExtraParts: true,
+      });
+      flushSolid();
+      applyMessagePartDelta(info.id, 'text-1', 'Done', info.sessionID);
+      applyMessagePartDelta(info.id, 'text-1', ' now.', info.sessionID);
+      await nextFrame();
+      flushSolid();
+      expect(state.messages[0]?.parts).toMatchObject([{ text: 'Checked.' }, { text: 'Done now.' }]);
+      expect(state.streamingPartId).toBeNull();
+    });
+
+    it('does not repeat text when the same read adds the whole message', async () => {
+      const prompt = { info: { ...assistantMessage('message-0') }, parts: [] };
+      upsertMessage(prompt);
+      flushSolid();
+      setMessagesIncremental([
+        prompt,
+        { info: assistantMessage(), parts: [textPart('text-1', 'One two')] },
+      ]);
+      flushSolid();
+      expect(await receive('text-1', 'One')).toBe('One two');
+      expect(await receive('text-1', ' two three')).toBe('One two three');
+    });
+
+    it('appends a delta that continues the text instead of repeating its start', async () => {
+      const info = assistantMessage();
+      upsertMessage({ info, parts: [] });
+      flushSolid();
+      setMessagesIncremental([{ info, parts: [textPart('text-1', 'One two')] }]);
+      flushSolid();
+      expect(await receive('text-1', ' three')).toBe('One two three');
+      expect(await receive('text-1', 'One')).toBe('One two threeOne');
+    });
+  });
+
+  it('allows only completed history to shorten locally settled text', () => {
+    const info = assistantMessage();
+    const completed = { ...info, time: { created: 1, completed: 2 } };
+    upsertMessage({ info: completed, parts: [textPart('text-1', 'Done twice')] });
+    flushSolid();
+    setMessagesIncremental([{ info, parts: [textPart('text-1', 'Done')] }]);
+    flushSolid();
+    expect(state.messages[0]?.parts[0]).toMatchObject({ text: 'Done twice' });
+    setMessagesIncremental([{ info: completed, parts: [textPart('text-1', 'Done')] }]);
+    flushSolid();
+    expect(state.messages[0]?.parts[0]).toMatchObject({ text: 'Done' });
+  });
 
   it('appends a repeated delta when history only confirms the streamed text', () => {
     const entry = (text: string) => ({

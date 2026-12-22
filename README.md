@@ -31,8 +31,6 @@ VS Code and VSCodium are supported. [Other forks have limited support](https://g
 
 Varro puts a simple, straightforward UI first, with continuous attention to usability. It integrates deeply with VS Code and supported forks through editor tabs, commands, themes, diagnostics, and Source Control.
 
-![Varro feature map](https://github.com/koltyakov/varro/blob/main/assets/mindmap.svg?raw=true)
-
 - Keep your OpenCode setup: the same models, agents, skills, and MCP servers in VS Code and the TUI.
 - Run sessions side by side. Queue the next task or steer one already running.
 - Send editor context without copy-paste: selections, diagnostics, terminal output, and references to other sessions.

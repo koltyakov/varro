@@ -9,6 +9,7 @@ import {
   postWebviewMessage,
   waitForAnimationFrames,
 } from './helpers';
+import { appendDeltaToLastLargeAssistant, appendDeltaToRapidStreaming } from './scroll-helpers';
 
 type CompletionHarness = Window & {
   __varroE2E?: {
@@ -515,5 +516,16 @@ for (const scenario of ['rapid-streaming-jitter', 'large-transcript']) {
       ).toBeVisible();
       await expect(page.locator('.interactive-loading-row .loading-indicator')).toHaveCount(0);
     }
+
+    // A late fragment has no subsequent idle event to close another stream.
+    const append =
+      scenario === 'large-transcript'
+        ? appendDeltaToLastLargeAssistant
+        : appendDeltaToRapidStreaming;
+    await append(page, '\n\nLast fragment after idle.');
+    await expect(
+      page.locator(`[data-msg-id="${responseId}"] .assistant-message-flow-item-final`)
+    ).toContainText('Last fragment after idle.');
+    await expect(page.locator('.trailing-assistant-summary-row')).toBeVisible();
   });
 }

@@ -5,6 +5,7 @@ import { isFunction } from './runtime-values';
 type StreamingDelta = {
   messageId: string;
   partId: string;
+  commitOnly?: boolean;
   partType: 'text' | 'reasoning';
   partStartedAt: number;
   sessionId?: string;
@@ -75,13 +76,13 @@ function defaultScheduleFrame(callback: () => void) {
 export function flushPendingStreamingDeltasFor(appState: AppStateInstance) {
   const deltas = appState.streamingDeltaQueue.takeAll();
   if (deltas.length === 0) return;
-  const latest = deltas[deltas.length - 1]!;
+  const latest = deltas.findLast((item) => !item.commitOnly);
   // Keep read-after-write indexing inside the store transaction. A staged
   // setter need not expose an appended part through appState.state yet.
   appState.setState((draft) => {
     let appendedPart = false;
     let committedPreviousStreamingPart = false;
-    if (draft.streamingPartId && draft.streamingPartId !== latest.partId) {
+    if (latest && draft.streamingPartId && draft.streamingPartId !== latest.partId) {
       const previousLocation = appState.messageIndex.findPartLocation(
         draft.messages,
         draft.streamingPartId
@@ -102,13 +103,21 @@ export function flushPendingStreamingDeltasFor(appState: AppStateInstance) {
         committedPreviousStreamingPart = true;
       }
     }
-    draft.streamingPartId = latest.partId;
-    draft.streamingText = latest.text;
-    draft.interruptedStreamingPartId = null;
+    if (latest) {
+      draft.streamingPartId = latest.partId;
+      draft.streamingText = latest.text;
+      draft.interruptedStreamingPartId = null;
+    }
 
     for (const item of deltas) {
       const msgIdx = appState.messageIndex.findMessageIndex(draft.messages, item.messageId);
       if (msgIdx === -1) continue;
+      if (item.commitOnly && draft.streamingPartId === item.partId) {
+        // The queued text includes this live prefix. A later finish must not
+        // write the shorter buffer back over the committed text.
+        draft.streamingPartId = null;
+        draft.streamingText = '';
+      }
       const message = draft.messages[msgIdx]!;
       const location = appState.messageIndex.findPartLocation(draft.messages, item.partId, msgIdx);
       if (location) {
@@ -120,7 +129,7 @@ export function flushPendingStreamingDeltasFor(appState: AppStateInstance) {
           !hasVisibleReasoningContent(currentPart.text, true) &&
           hasVisibleReasoningContent(item.text, true);
         if (
-          (item.partId !== latest.partId || revealsReasoning) &&
+          (item !== latest || revealsReasoning) &&
           (currentPart?.type === 'text' || currentPart?.type === 'reasoning') &&
           currentPart.text !== item.text &&
           shouldUseStreamingText(currentPart.text, item.text)
@@ -130,7 +139,7 @@ export function flushPendingStreamingDeltasFor(appState: AppStateInstance) {
             text: item.text,
           };
           committedPreviousStreamingPart = true;
-          if (revealsReasoning) appState.messageIndex.notifyPartContentChange();
+          if (revealsReasoning || item.commitOnly) appState.messageIndex.notifyPartContentChange();
         }
         continue;
       }

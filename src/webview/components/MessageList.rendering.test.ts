@@ -5,7 +5,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import { SESSION_RESUME_PROMPT } from '../../shared/session-pauses';
 import {
+  applyMessagePartDelta,
   composerFocusKey,
+  finishMessageStreaming,
   replaceMessages,
   requestMessageListScrollToBottom,
   groupActiveEdits,
@@ -354,6 +356,34 @@ describe('session pause dividers', () => {
 });
 
 describe('final assistant markers', () => {
+  it('marks the answer and shows Worked when the last text delta arrives after idle', async () => {
+    const frames = installQueuedAnimationFrameMocks();
+    const info = assistantMessage('answer', { parentID: 'prompt', time: { created: 2_000 } });
+    openBusySession([
+      { info: userMessage('prompt'), parts: [textPart('prompt-text', 'Run the checks')] },
+      { info, parts: [{ ...textPart('answer-text', ''), messageID: info.id }] },
+    ]);
+    mountList();
+    applyMessagePartDelta(info.id, 'answer-text', 'Checks', info.sessionID);
+    flushFrame(frames);
+    upsertMessageInfo({ ...info, time: { ...info.time, completed: 11_000 }, finish: 'stop' });
+    finishMessageStreaming(info.id);
+    setStateRecord('sessionStatus', { 'session-1': { type: 'idle' } });
+    flushSolid();
+
+    applyMessagePartDelta(info.id, 'answer-text', ' passed.', info.sessionID);
+    flushFrame(frames);
+    await vi.advanceTimersByTimeAsync(3_000);
+    flushFrame(frames);
+
+    const answer = container!.querySelector('[data-msg-id="answer"]')!;
+    expect(answer.textContent).toContain('Checks passed.');
+    expect(answer.querySelector('.assistant-message-flow-item-final')).not.toBeNull();
+    expect(
+      container?.querySelector('.trailing-assistant-summary-row [aria-label="Worked for"]')
+    ).not.toBeNull();
+  });
+
   it.each(['busy', 'retry', 'loading', 'child-busy', 'streaming'] as const)(
     'waits for %s to settle before marking a completed terminal response',
     async (workingState) => {

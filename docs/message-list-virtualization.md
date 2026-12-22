@@ -838,6 +838,14 @@ Direct input acquires ownership only when it can affect the transcript:
   The scroll handler records upward movement without new input that lands on the maximum, outside a
   held thumb, and the observer pass restores that pre-clamp position. Clearing a multi-line draft
   covers this order.
+- A composer block can leave in the same update that appends a message. The follow write for that
+  message runs before the container observer and would record the clamped position as the bottom, so
+  ordinary follow first reserves viewport growth the observer has not seen. Explicit navigation,
+  host and width resizing, initial positioning, editing, and a transcript that shrank by more than
+  the viewport grew keep their own destination. Composer growth sizes the remaining reserve from its
+  fixed target, because a follow write earlier in the frame can already have reconciled it with the
+  smaller viewport. Subtracting the resize again clamps the viewport backward.
+  `scroll-composer-reserve.spec.ts` checks a visible paragraph on every frame for both directions.
 - The fixed-target branch of activity-summary restoration has not been observed across a paint.
   Exit completion is queued as a microtask in the task that publishes `is-exiting`, which is
   `display: none`, so exiting keys and the held target are cleared before the next paint. Geometry

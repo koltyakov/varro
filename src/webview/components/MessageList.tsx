@@ -4527,6 +4527,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       return;
     }
 
+    // Explicit navigation goes to the physical bottom; only ordinary following keeps its place.
+    if (!options?.immediate) reserveUnobservedViewportGrowth();
     // Ease new bottom growth even when no text was paced recently. Width reflow,
     // position restoration, and browser clamp corrections synchronize immediately.
     const currentBottom = bottomScrollTop();
@@ -4655,6 +4657,18 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     );
   }
 
+  // Deferred row rounding can still remove height from an entering replacement tool, or from a
+  // row whose tray just collapsed under a fixed exit target. Keep that space until the
+  // correction lands so neither consuming reserve nor the correction can clamp the viewport.
+  function getPendingRowHeightReduction() {
+    let reduction = 0;
+    for (const [element, correction] of pendingRowHeightCorrections) {
+      if (element.isConnected)
+        reduction += Math.max(0, (appliedRowHeightCorrections.get(element) ?? 0) - correction);
+    }
+    return reduction;
+  }
+
   // Imperative: reads the current list state. Callers decide when it runs, so it never subscribes
   // the effect or handler that calls it.
   function reconcileAppendBottomReserve(
@@ -4668,17 +4682,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     // must not recreate the old target between frames.
     if (inlinePreviewOwnsBottom() || fontReflowOwnsBottom()) return;
     const reserve = untrack(appendBottomReserve);
-    // Deferred row rounding can still remove height from an entering replacement tool, or from a
-    // row whose tray just collapsed under a fixed exit target. Keep that space until the
-    // correction lands so neither consuming reserve nor the correction can clamp the viewport.
-    let pendingHeightReduction = 0;
-    for (const [element, correction] of pendingRowHeightCorrections) {
-      if (element.isConnected)
-        pendingHeightReduction += Math.max(
-          0,
-          (appliedRowHeightCorrections.get(element) ?? 0) - correction
-        );
-    }
+    const pendingHeightReduction = getPendingRowHeightReduction();
     // A deferred row correction writes directly to the DOM. Publish its compensating
     // growth on the mounted spacer before that write can clamp the painted bottom.
     const publishReserve = (next: number) => {
@@ -4784,6 +4788,38 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     // restoring it; writing against the uncommitted range keeps the clamp for a painted frame.
     flush();
     setPreservedScrollTop(previousBottomTarget);
+  }
+
+  // A composer block can leave in the update that appends a message. The follow write for that
+  // message runs before the container observer, and would record the clamped position as the
+  // bottom, leaving the observer no lost space to restore. Reserve it before that write.
+  function reserveUnobservedViewportGrowth() {
+    if (
+      !containerRef ||
+      document.hidden ||
+      bottomFollowResumePending ||
+      widthResizeActive ||
+      performance.now() <= hostViewportResizeActiveUntil ||
+      window.innerWidth !== lastHostViewportWidth ||
+      window.innerHeight !== lastHostViewportHeight ||
+      initialPositioningSessionId() === state.activeSessionId ||
+      pendingInitialScrollSessionId ||
+      pendingInitialHistoryFillSessionId ||
+      pendingNewTurnMessageId ||
+      editingMessage() ||
+      diffFocusPauseActive ||
+      inlinePreviewOwnsBottom()
+    )
+      return;
+    const clientHeight = containerRef.clientHeight;
+    const growth = clientHeight - lastContainerClientHeight;
+    if (lastContainerClientHeight <= 0 || growth <= 0.5) return;
+    // Content that now fits has no lost position to keep reachable.
+    if (containerRef.scrollHeight - appendBottomReserve() <= clientHeight + 0.5) return;
+    // A larger loss means the transcript shrank as well. Follow that content to its new bottom.
+    const lost =
+      Math.max(lastAutoScrolledBottomScrollTop, lastObservedScrollTop) - bottomScrollTop();
+    if (lost <= growth + 1) reserveLostBottomSpace();
   }
 
   // A detached reader within the growth of the bottom is clamped by layout too. Keep only that
@@ -4940,7 +4976,24 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const reserve = untrack(appendBottomReserve);
     if (reserve <= 0.5) return;
 
-    const nextReserve = Math.max(0, reserve - amount);
+    let nextReserve = Math.max(0, reserve - amount);
+    if (
+      containerRef &&
+      appendBottomReserveTarget > 0 &&
+      // Exit space overlaps the departing tray, so the scroll range cannot size this reserve.
+      activityExitBottomTarget === null &&
+      untrack(exitingActivityPartKeys).size === 0
+    ) {
+      // A follow write earlier in this frame can already have reconciled the reserve with the
+      // smaller viewport. Size what is left from the fixed target instead of subtracting again.
+      const unreservedBottom =
+        containerRef.scrollHeight -
+        reserve -
+        containerRef.clientHeight -
+        getPendingRowHeightReduction();
+      const target = Math.max(appendBottomReserveTarget, containerRef.scrollTop);
+      nextReserve = Math.min(reserve, Math.max(0, Math.ceil(target - unreservedBottom)));
+    }
     setAppendBottomReserve(nextReserve);
     if (nextReserve <= 0.5) appendBottomReserveTarget = 0;
   }

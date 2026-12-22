@@ -1,8 +1,9 @@
 import { expect, test } from '@playwright/test';
-import type { ServerEvent } from '../../src/shared/protocol';
+import type { ServerEvent, WebviewMessage } from '../../src/shared/protocol';
 import type { MessageEntry } from '../../src/webview/types';
 import { verifySessionPlayback } from '../session-playback';
 import type { PlaybackFixture } from '../session-playback';
+import { installPlaybackCapture } from './helpers';
 
 function nativePlayback(): PlaybackFixture {
   const sessionID = 'session-native-playback';
@@ -111,6 +112,77 @@ test('native v2 browser playback updates fake REST state and paints the recorded
     'VFZ-REPLAY-FIRST VFZ-REPLAY-LAST'
   );
   expect(playback).toEqual(original);
+});
+
+test('V2 shows the final marker and Worked when idle overtakes the first assistant snapshot', async ({
+  page,
+}) => {
+  const { capture, timeline } = nativePlayback();
+  const [prompt, answer] = capture.finalMessages;
+  if (!prompt || answer?.info.role !== 'assistant') throw new Error('Missing playback messages');
+  await installPlaybackCapture(page, { session: capture.session, initialMessages: [prompt] });
+  await page.goto('/e2e/harness/index.html?scenario=session-playback');
+  await expect(page.locator('[data-msg-id="user-native-playback"]')).toBeVisible();
+  const unfinished = {
+    ...answer,
+    info: { ...answer.info, time: { created: answer.info.time.created }, finish: undefined },
+  };
+  await page.evaluate(
+    async (fixture) => {
+      // Hold the first read until after execution idle. Later reads see the final step.
+      const send = window.__sendToExtension;
+      const firstRequest = new Promise<number>((resolve) => {
+        window.__sendToExtension = (message) => {
+          // SAFETY: The webview bridge passes WebviewMessage objects to the test host.
+          const request = message as WebviewMessage;
+          if (
+            request.type !== 'api/request' ||
+            !request.payload.path.startsWith(`/session/${fixture.prompt.info.sessionID}/message`)
+          )
+            return send?.(message);
+          window.__sendToExtension = send;
+          resolve(request.payload.id);
+        };
+      });
+      // SAFETY: The session-playback harness installs the replay helper before mounting.
+      const harness = (
+        window as typeof window & {
+          __varroE2E: { replayServerEvent(event: ServerEvent, snapshot?: MessageEntry): void };
+        }
+      ).__varroE2E;
+      let seq = 0;
+      for (const { event } of fixture.timeline) {
+        if (event.type === 'session.next.prompted') continue;
+        if (event.type.startsWith('session.next.') && !event.type.endsWith('.delta'))
+          event.seq = ++seq;
+        if (
+          (event.type === 'session.next.step.started' ||
+            event.type === 'session.next.step.ended') &&
+          event.properties
+        )
+          event.properties.executionContinues = true;
+        harness.replayServerEvent(
+          event,
+          event.type === 'session.next.step.ended' ? fixture.answer : undefined
+        );
+        if (event.type === 'session.next.step.started') await firstRequest;
+      }
+      window.postMessage(
+        {
+          type: 'api/response',
+          payload: { id: await firstRequest, data: [fixture.prompt, fixture.unfinished] },
+        },
+        '*'
+      );
+    },
+    { timeline, prompt, answer, unfinished }
+  );
+  const row = page.locator('[data-msg-id="assistant-native-playback"]');
+  await expect(row).toContainText('VFZ-REPLAY-FIRST VFZ-REPLAY-LAST');
+  await expect(row.locator('.assistant-message-flow-item-final')).toBeVisible({ timeout: 2000 });
+  await expect(
+    page.locator('.trailing-assistant-summary-row [aria-label="Worked for"]')
+  ).toBeVisible();
 });
 
 test('native browser playback rejects incompatible terminal text instead of substituting final history', async ({

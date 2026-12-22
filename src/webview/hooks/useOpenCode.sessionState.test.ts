@@ -1,6 +1,7 @@
 import { flush as flushSolid, createEffect, createRoot } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { describe, expect, it, vi } from 'vitest';
+import type { ServerEventPropertiesByName } from '../../shared/opencode-types';
 import type { MessageEntry, Part, Session } from '../types';
 import {
   assistantMessage,
@@ -582,6 +583,127 @@ describe('useOpenCode session state flows', () => {
         eventStream: 'degraded',
       });
       expect(clientMocks.health).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
+
+  it('recovers V2 completion when idle overtakes the first history read for the assistant', async () => {
+    const handlers = captureServerEventHandlers();
+    mockRuntimeBootstrap();
+    const prompt = userEntry('prompt');
+    const info = assistantMessage('answer', prompt.info.id);
+    const sessionID = info.sessionID;
+    const part: Part = {
+      id: 'answer-text',
+      type: 'text',
+      sessionID,
+      messageID: info.id,
+      text: 'Checks passed.',
+    };
+    const firstRead = deferred<MessageEntry[]>();
+    clientMocks.sessionGet.mockResolvedValue(session(sessionID));
+    clientMocks.sessionMessages
+      .mockReturnValueOnce(firstRead.promise)
+      .mockResolvedValue([
+        prompt,
+        { info: { ...info, time: { created: 2, completed: 8 }, finish: 'stop' }, parts: [part] },
+      ]);
+    const { stateModule, dispose } = await loadAndMountUseOpenCode();
+    try {
+      await waitFor(() => expect(handlers.has('session.status')).toBe(true));
+      stateModule.setState(storePath('sessions', [session(sessionID)]));
+      stateModule.setState(storePath('activeSessionId', sessionID));
+      stateModule.replaceMessages([prompt]);
+      flushSolid();
+      const step = { sessionID, assistantMessageID: info.id, executionContinues: true };
+      const text = { sessionID, assistantMessageID: info.id, textID: part.id };
+      let seq = 0;
+      const emit = <T extends keyof ServerEventPropertiesByName>(
+        type: T,
+        properties: ServerEventPropertiesByName[T]
+      ) => {
+        const event = {
+          seq: type.endsWith('.delta') || type === 'session.status' ? undefined : ++seq,
+          properties,
+        };
+        handlers.get(type)!(event);
+        flushSolid();
+      };
+      emit('session.next.step.started', step);
+      await waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(1));
+      emit('session.next.text.started', text);
+      emit('session.next.text.delta', { ...text, delta: part.text });
+      emit('session.next.text.ended', { ...text, text: part.text });
+      emit('session.next.step.ended', { ...step, finish: 'stop' });
+      emit('session.status', { sessionID, status: { type: 'idle' }, timestamp: 9 });
+      expect(stateModule.state.messages).toHaveLength(1);
+      firstRead.resolve([prompt, { info: { ...info, time: { created: 2 } }, parts: [part] }]);
+      await waitFor(() => {
+        expect(stateModule.state.messages[1]?.parts[0]).toMatchObject({ text: part.text });
+        expect(stateModule.state.messages[1]?.info.time).toMatchObject({ completed: 8 });
+      });
+      expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(2);
+      emit('session.next.text.delta', { ...text, delta: ' passed.' });
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      flushSolid();
+      expect(stateModule.state.messages[1]?.parts[0]).toMatchObject({ text: part.text });
+      expect(stateModule.state.sessionStatus[sessionID]?.type).toBe('idle');
+      expect(stateModule.state.streamingPartId).toBeNull();
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
+
+  it('shows text once when history introduces it before its V2 deltas arrive', async () => {
+    const handlers = captureServerEventHandlers();
+    mockRuntimeBootstrap();
+    const prompt = userEntry('prompt');
+    const info = assistantMessage('answer', prompt.info.id);
+    info.time = { created: 2 };
+    const sessionID = info.sessionID;
+    const part: Part = {
+      id: 'answer-text',
+      type: 'text',
+      sessionID,
+      messageID: info.id,
+      text: 'All checks passed.',
+    };
+    clientMocks.sessionGet.mockResolvedValue(session(sessionID));
+    clientMocks.sessionStatus.mockResolvedValue({ [sessionID]: { type: 'busy' } });
+    clientMocks.sessionMessages.mockResolvedValue([prompt, { info, parts: [part] }]);
+    const { stateModule, hookModule, dispose } = await loadAndMountUseOpenCode();
+    try {
+      await waitFor(() => expect(handlers.has('session.next.text.delta')).toBe(true));
+      stateModule.setState(storePath('sessions', [session(sessionID)]));
+      stateModule.setState(storePath('activeSessionId', sessionID));
+      stateModule.setState(storePath('sessionStatus', { [sessionID]: { type: 'busy' } }));
+      stateModule.replaceMessages([prompt, { info, parts: [] }]);
+      flushSolid();
+
+      await hookModule.recheckSessionStatus(sessionID);
+      flushSolid();
+      const shown = () => {
+        const shownPart = stateModule.state.messages[1]?.parts[0];
+        if (stateModule.state.streamingPartId === part.id) return stateModule.state.streamingText;
+        return shownPart?.type === 'text' ? shownPart.text : undefined;
+      };
+      expect(shown()).toBe(part.text);
+
+      const text = { sessionID, assistantMessageID: info.id, textID: part.id };
+      handlers.get('session.next.text.started')!({ properties: text });
+      for (const delta of ['All ', 'checks ', 'passed.']) {
+        handlers.get('session.next.text.delta')!({ properties: { ...text, delta } });
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        flushSolid();
+        expect(shown()).toBe(part.text);
+      }
+      handlers.get('session.next.text.ended')!({ properties: { ...text, text: part.text } });
+      flushSolid();
+      expect(shown()).toBe(part.text);
+      expect(stateModule.state.messages[1]?.parts).toHaveLength(1);
     } finally {
       dispose();
       flushSolid();
@@ -1251,6 +1373,74 @@ describe('useOpenCode session state flows', () => {
       streamingText: 'Parent response in progress',
     });
     expect(observedStreamingState).not.toContainEqual([null, '']);
+  });
+
+  it.each([
+    { scenario: 'ended part', expected: 'Final wording.' },
+    { scenario: 'pending history', expected: 'Checks passed.' },
+    { scenario: 'history ahead of events', expected: 'Checks all passed.' },
+  ])('reconciles a late V1 delta with $scenario', async ({ scenario, expected }) => {
+    const handlers = captureServerEventHandlers();
+    mockRuntimeBootstrap();
+    const info = assistantMessage('assistant-1', 'user-1');
+    if (info.role !== 'assistant') throw new Error('Expected assistant fixture');
+    info.time = { created: 1, completed: 5 };
+    const ended = scenario === 'ended part';
+    const part = {
+      id: 'text-1',
+      messageID: info.id,
+      sessionID: info.sessionID,
+      type: 'text' as const,
+      text: ended ? 'Final wording.' : 'Checks',
+      time: ended ? { start: 2, end: 4 } : undefined,
+    };
+    clientMocks.sessionGet.mockResolvedValue(session(info.sessionID));
+    const read = deferred<MessageEntry[]>();
+    clientMocks.sessionMessages.mockReturnValueOnce(read.promise);
+    const { stateModule, hookModule, dispose } = await loadAndMountUseOpenCode();
+    try {
+      await waitFor(() => expect(handlers.has('message.updated')).toBe(true));
+      stateModule.setState(storePath('activeSessionId', info.sessionID));
+      stateModule.setState(storePath('sessions', [session(info.sessionID)]));
+      stateModule.replaceMessages([{ info: { ...info, time: { created: 1 } }, parts: [part] }]);
+      flushSolid();
+      const delta = (text: string) =>
+        handlers.get('message.part.delta')!({
+          properties: {
+            sessionID: info.sessionID,
+            messageID: info.id,
+            partID: part.id,
+            field: 'text',
+            delta: text,
+          },
+        });
+      if (scenario === 'history ahead of events') {
+        delta(' all');
+        flushSolid();
+        const refresh = hookModule.recheckSessionStatus(info.sessionID);
+        await waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(1));
+        read.resolve([{ info, parts: [{ ...part, text: expected }] }]);
+        await refresh;
+        flushSolid();
+        expect(stateModule.state.messages[0]?.parts[0]).toMatchObject({ text: expected });
+        delta(' passed.');
+      } else {
+        handlers.get('message.updated')!({ properties: { info } });
+        flushSolid();
+        await waitFor(() => expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(1));
+        delta(' passed.');
+        read.resolve([{ info: { ...info, finish: 'stop' }, parts: [part] }]);
+      }
+      flushSolid();
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      flushSolid();
+      expect(stateModule.state.messages[0]?.parts[0]).toMatchObject({ text: expected });
+      if (ended) expect(stateModule.state.messages[0]?.info).toMatchObject({ finish: 'stop' });
+      expect(stateModule.state.streamingPartId).toBeNull();
+    } finally {
+      dispose();
+      flushSolid();
+    }
   });
 
   it('materializes live streaming text before a stale busy-status message sync clears it', async () => {

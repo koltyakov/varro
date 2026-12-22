@@ -394,12 +394,9 @@ const nextDeltaOffset = Symbol('nextDeltaOffset');
 type StreamingTextPart = Extract<Part, { type: 'text' | 'reasoning' }> & {
   [nextDeltaOffset]?: number;
 };
+type TextHistory = { stream: StreamingTextSnapshot; final: boolean };
 
-function mergePartUpdate(
-  current: Part | undefined,
-  incoming: Part,
-  history?: StreamingTextSnapshot
-): Part {
+function mergePartUpdate(current: Part | undefined, incoming: Part, history?: TextHistory): Part {
   if (!current || current.type !== incoming.type) return incoming;
   if (isStreamingTextPart(current) && isStreamingTextPart(incoming)) {
     return mergeTextPartUpdate(current, incoming, history);
@@ -414,10 +411,16 @@ function mergePartUpdate(
 function mergeTextPartUpdate(
   current: StreamingTextPart,
   incoming: StreamingTextPart,
-  history: StreamingTextSnapshot | undefined
+  history: TextHistory | undefined
 ): StreamingTextPart {
-  const visible = materializeStreamingTextInPart(current, history ?? null).text;
-  if (visible.length > incoming.text.length && visible.startsWith(incoming.text)) {
+  const visible = materializeStreamingTextInPart(current, history?.stream ?? null).text;
+  // A completed history read can correct or shorten the answer, but it can
+  // also overtake the last few deltas just like an unfinished read.
+  if (
+    !history?.final &&
+    visible.length > incoming.text.length &&
+    visible.startsWith(incoming.text)
+  ) {
     const retained = { ...incoming, text: visible };
     if (current[nextDeltaOffset] !== undefined)
       retained[nextDeltaOffset] = current[nextDeltaOffset];
@@ -548,6 +551,11 @@ export function applyMessagePartDelta(
     streamingDeltaQueue.set({
       messageId,
       partId,
+      // A recovered delta may arrive after completion. There is no later
+      // completion event to close a stream reopened by that delta.
+      commitOnly:
+        message.info.role === 'assistant' &&
+        (message.info.time.completed !== undefined || !!message.info.error),
       partType:
         existingPart?.type === 'text' || existingPart?.type === 'reasoning'
           ? existingPart.type
@@ -1082,6 +1090,28 @@ function hasRunningToolPart(parts: Part[]) {
   return parts.some((part) => part.type === 'tool' && part.state.status === 'running');
 }
 
+/**
+ * A history read can introduce text whose deltas are still queued behind it. No earlier delta
+ * created the part here, so count the queue from the start of the text instead of appending it.
+ */
+function countDeltasOfIntroducedText(
+  current: MessageEntry | undefined,
+  next: MessageEntry,
+  streamingSnapshot: StreamingTextSnapshot | undefined
+) {
+  if (next.info.role !== 'assistant') return;
+  // A different message at this position can already be known at another one.
+  if (current && current.info.id !== next.info.id) return;
+  // Settled replies loaded whole, such as older history, have no deltas left to count.
+  if (!current && next.info.time.completed !== undefined) return;
+  for (const part of next.parts) {
+    if (!isStreamingTextPart(part) || !part.text || part.id === streamingSnapshot?.partId) continue;
+    if (current?.parts.some((candidate) => candidate.id === part.id)) continue;
+    const introduced: StreamingTextPart = part;
+    introduced[nextDeltaOffset] = 0;
+  }
+}
+
 function mergeMessageEntry(
   current: MessageEntry | undefined,
   incoming: MessageEntry,
@@ -1089,6 +1119,7 @@ function mergeMessageEntry(
   streamingSnapshot?: StreamingTextSnapshot
 ) {
   const next = cloneValue(incoming);
+  countDeltasOfIntroducedText(current, next, streamingSnapshot);
   if (!current || current.info.id !== incoming.info.id) {
     materializeStreamingTextInEntry(next, streamingSnapshot ?? null);
     return next;
@@ -1097,8 +1128,14 @@ function mergeMessageEntry(
   preserveLongerToolExecutionTimes(current, next);
   preserveCompletionState(current, next);
   preserveOptimisticImageFileParts(current, next, options?.preserveExtraParts);
-  const openAssistant = next.info.role === 'assistant' && next.info.time.completed === undefined;
-  if ((!options?.preserveExtraParts && !openAssistant) || current.parts.length === 0) {
+  const history =
+    incoming.info.role === 'assistant'
+      ? {
+          stream: streamingSnapshot ?? null,
+          final: incoming.info.time.completed !== undefined && !options?.preserveExtraParts,
+        }
+      : undefined;
+  if ((!options?.preserveExtraParts && !history) || current.parts.length === 0) {
     materializeStreamingTextInEntry(next, streamingSnapshot ?? null);
     return next;
   }
@@ -1107,16 +1144,12 @@ function mergeMessageEntry(
   for (let index = 0; index < next.parts.length; index += 1) {
     const part = next.parts[index]!;
     if (options?.preserveExtraParts || isStreamingTextPart(part)) {
-      next.parts[index] = mergePartUpdate(
-        currentPartById.get(part.id),
-        part,
-        openAssistant ? (streamingSnapshot ?? null) : undefined
-      );
+      next.parts[index] = mergePartUpdate(currentPartById.get(part.id), part, history);
     }
   }
 
   if (!options?.preserveExtraParts) {
-    materializeStreamingTextInEntry(next, streamingSnapshot ?? null);
+    if (!history?.final) materializeStreamingTextInEntry(next, streamingSnapshot ?? null);
     return next;
   }
   const incomingPartIds = new Set(next.parts.map((part) => part.id));

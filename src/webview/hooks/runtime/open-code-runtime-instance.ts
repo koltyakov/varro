@@ -797,12 +797,7 @@ function setSessionMessagesIncremental(
               (!behavior.authoritativeSessionSnapshot || options?.preserveExtraParts))) &&
           entry.parts.some((part) => part.id === streamingPartId)
       );
-    if (streamingBelongsToSession && !preserveStreamingState && !options?.preserveExtraParts) {
-      // The merge decides whether this text is still an unfinished reply's.
-      draft.interruptedStreamingPartId = streamingPartId;
-      draft.streamingPartId = null;
-      draft.streamingText = '';
-    }
+    // The merge needs the live prefix to recognize events already covered by history.
     sessionStore.setMessagesIncremental(
       mergeSessionMessages(current, sessionId, messages),
       options
