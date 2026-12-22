@@ -3519,7 +3519,9 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       !state.pendingSessionSelectionId &&
       !state.messagesLoading &&
       (!directory ||
-        isSameWorkspacePath(directory, getSessionDirectory(id) ?? currentWorkspacePath)) &&
+        isSameWorkspacePath(directory, getSessionDirectory(id)) ||
+        // The host sends the workspace folder when it does not know the chat's own directory.
+        isSameWorkspacePath(directory, currentWorkspacePath)) &&
       state.messages.some((message) => message.info.sessionID === id)
     );
   }

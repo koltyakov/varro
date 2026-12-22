@@ -228,6 +228,8 @@ type HarnessWindow = Window & {
   __sendToExtension?: (message: WebviewMessage) => void | Promise<void>;
   varroPlaybackCapture?: {
     session: Session;
+    /** Open workspace folder, when the session runs elsewhere, such as in a worktree. */
+    workspacePath?: string;
     initialMessages: MessageEntry[];
     pendingPermissions?: ScenarioState['pendingPermissions'];
     followups?: ScenarioState['followups'];
@@ -1052,7 +1054,7 @@ function createScenarioState(name: ScenarioName): ScenarioState {
   if (name === 'session-playback') {
     const capture = (window as HarnessWindow).varroPlaybackCapture;
     if (!capture?.session?.id) throw new Error('Session playback capture was not injected');
-    state.workspacePath = capture.session.directory;
+    state.workspacePath = capture.workspacePath ?? capture.session.directory;
     state.sessions = [structuredClone(capture.session)];
     state.messagesBySessionId[capture.session.id] = structuredClone(capture.initialMessages);
     state.pendingPermissions = structuredClone(capture.pendingPermissions ?? []);

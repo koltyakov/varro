@@ -335,7 +335,10 @@ describe('useOpenCode session state flows', () => {
     }
   });
 
-  it('reopens the loaded active worktree chat in place from a notification', async () => {
+  it.each([
+    ['its own directory', '/worktrees/feature'],
+    ['the workspace folder', '/repo'],
+  ])('reopens the loaded active worktree chat in place from %s', async (_label, directory) => {
     const bridge = captureBridgeHandler();
     mockRuntimeBootstrap();
     const worktree = { ...session('session-1'), directory: '/worktrees/feature' };
@@ -361,6 +364,9 @@ describe('useOpenCode session state flows', () => {
     );
 
     try {
+      // A worktree outside the open folders reaches the view through the session catalog.
+      stateModule.setState(storePath('sessions', [worktree]));
+      flushSolid();
       await hookModule.selectSession('session-1', { directory: '/worktrees/feature' });
       flushSolid();
       const loads = clientMocks.sessionMessages.mock.calls.length;
@@ -371,7 +377,7 @@ describe('useOpenCode session state flows', () => {
 
       bridge.send({
         type: 'command/open-session',
-        payload: { sessionId: 'session-1', directory: '/worktrees/feature' },
+        payload: { sessionId: 'session-1', directory },
       });
       flushSolid();
 
