@@ -206,11 +206,42 @@ describe('ActiveChatHeader', () => {
         worktree ? 'Open worktree in new window' : 'Open folder in new window'
       );
       expect(items.some((item) => item.textContent?.trim() === 'Merge changes')).toBe(worktree);
+      expect(
+        items.some(
+          (item) =>
+            item.textContent?.trim() ===
+            (worktree ? 'Open terminal in worktree' : 'Open terminal in folder')
+        )
+      ).toBe(true);
       items.find((item) => item.textContent?.trim() === 'Copy folder path')!.click();
       flushSolid();
       expect(copy).toHaveBeenCalledExactlyOnceWith('/outside');
     }
   );
+
+  it('opens a terminal in the active worktree chat', () => {
+    const openTerminal = vi.spyOn(locationActions, 'openSessionTerminal').mockResolvedValue(true);
+    setState(
+      storePath('sessions', [
+        session({
+          directory: '/worktrees/feature',
+          isGitWorktree: true,
+          transfer: { originDirectory: '/repo', available: true },
+        }),
+      ])
+    );
+    flushSolid();
+    renderHeader();
+    flushSolid();
+    container.querySelector<HTMLButtonElement>('.chat-header-location')!.click();
+    flushSolid();
+    const action = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
+    ).find((item) => item.textContent?.trim() === 'Open terminal in worktree')!;
+    action.click();
+    flushSolid();
+    expect(openTerminal).toHaveBeenCalledExactlyOnceWith('session-1', '/worktrees/feature');
+  });
 
   it.each([false, true])(
     'dispatches worktree merging only when writable, readOnly=%s',

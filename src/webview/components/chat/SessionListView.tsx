@@ -133,7 +133,11 @@ import {
 import { Tooltip } from '../Tooltip';
 import { clampPopupToViewport } from '../../lib/popup-position';
 import { sessionDiffSummaries } from './session-diff-summaries';
-import { copySessionFolderPath, deleteSessionWorktree } from './session-location-actions';
+import {
+  copySessionFolderPath,
+  deleteSessionWorktree,
+  openSessionTerminal,
+} from './session-location-actions';
 import { sessionStore } from '../../lib/stores/session-store';
 import { sessionGoalStore } from '../../lib/stores/session-goal-store';
 import { isSessionTransferHidden } from '../../lib/session-transfer';
@@ -3183,6 +3187,22 @@ export function SessionListView(props: {
                       }}
                     >
                       {menu().group.isWorktree ? 'Copy worktree path' : 'Copy folder path'}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const current = menu();
+                        setWorktreeMenu(null);
+                        void openSessionTerminal(
+                          current.group.sessions[0]!.id,
+                          current.group.directory
+                        );
+                      }}
+                    >
+                      {menu().group.isWorktree
+                        ? 'Open terminal in worktree'
+                        : 'Open terminal in folder'}
                     </button>
                     <Show when={canArchiveGroup(menu().group) || canRemoveWorktree(menu().group)}>
                       <div class="session-item-actions-separator" role="separator" />

@@ -1,6 +1,8 @@
 /* oxlint-disable anti-slop/no-runtime-typeof -- REST payloads are untrusted and validated against endpoint contracts before use. */
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: Endpoint assertions follow route-specific runtime validation. */
+import * as vscode from 'vscode';
 import type { SessionFollowupUsage, SessionLocation } from '../../../shared/protocol';
+import { getLeafPathName } from '../../../shared/path-display';
 import { isSameWorkspacePath, normalizeWorkspaceIdentity } from '../../../shared/workspace-path';
 import { FOLLOWUP_USAGE_MAX_BYTES } from '../../followup-usage';
 import { logger } from '../../logger';
@@ -215,6 +217,21 @@ export function matchSessionHistory(
         { directory: root, signal: requestSignal }
       );
       catalog.invalidateProjectGitWorktrees(projectID);
+      callbacks.postApiResponse(requestGeneration, { id: payload.id, data: true });
+    };
+
+  const openTerminalMatch =
+    method === 'POST' && requestPathname.match(/^\/varro\/session\/([^/]+)\/terminal$/);
+  if (openTerminalMatch)
+    return async () => {
+      if (!explicitWorkspaceDirectory) throw new Error('Session folder is unavailable');
+      const sessionID = decodeURIComponent(openTerminalMatch[1]!);
+      const { sessionDirectory } = await readSessionLocation(sessionID);
+      const terminal = vscode.window.createTerminal({
+        name: getLeafPathName(sessionDirectory),
+        cwd: sessionDirectory,
+      });
+      terminal.show(false);
       callbacks.postApiResponse(requestGeneration, { id: payload.id, data: true });
     };
 

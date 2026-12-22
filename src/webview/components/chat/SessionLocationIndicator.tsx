@@ -14,6 +14,7 @@ import {
   copySessionFolderPath,
   mergeSessionWorktree,
   moveSessionWorktreeResults,
+  openSessionTerminal,
 } from './session-location-actions';
 
 export function SessionLocationIndicator(props: {
@@ -161,6 +162,18 @@ export function SessionLocationIndicator(props: {
                 }}
               >
                 Copy folder path
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const sessionId = props.sessionId;
+                  const directory = props.directory;
+                  close();
+                  void openSessionTerminal(sessionId, directory);
+                }}
+              >
+                {isGitWorktree() ? 'Open terminal in worktree' : 'Open terminal in folder'}
               </button>
               <Show when={isGitWorktree()}>
                 <button

@@ -879,6 +879,12 @@ export const client = {
           withDirectory(buildVarroSessionEndpoint(sessionID, 'worktree'), options?.directory)
         );
       },
+      async openTerminal(sessionID: string, options?: { directory?: string }): Promise<boolean> {
+        return apiCall(
+          'POST',
+          withDirectory(buildVarroSessionEndpoint(sessionID, 'terminal'), options?.directory)
+        );
+      },
       async hideTransfer(sessionID: string, options?: { directory?: string }): Promise<boolean> {
         return apiCall(
           'POST',

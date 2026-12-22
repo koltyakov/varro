@@ -13,6 +13,7 @@ import {
   expectApiResponse,
   expectLastApiResponse,
   makePayload,
+  mocks,
   transferredToOutside,
 } from '../rest-proxy.test-support';
 import { describe, expect, it, vi } from 'vitest';
@@ -541,6 +542,46 @@ describe('transferred session authorization', () => {
       error: 'The worktree could not be verified. Refresh before removing it.',
     });
     expect(serverRequest.mock.calls.filter(([method]) => method === 'DELETE')).toHaveLength(0);
+  });
+
+  it('opens a terminal in a verified Git worktree', async () => {
+    const { proxy, callbacks } = createWorktreeProxy();
+    mocks.vscode.window.createTerminal.mockClear();
+    await proxy.handleRequest(
+      makePayload(9050, 'POST', '/varro/session/moved/terminal?directory=%2Fworktrees%2Ffeature')
+    );
+    expectApiResponse(callbacks, { id: 9050, data: true });
+    expect(mocks.vscode.window.createTerminal).toHaveBeenCalledWith({
+      name: 'feature',
+      cwd: '/worktrees/feature',
+    });
+    expect(mocks.vscode.window.createTerminal.mock.results[0]?.value.show).toHaveBeenCalledWith(
+      false
+    );
+  });
+
+  it('opens a terminal in a verified session folder outside Git worktrees', async () => {
+    const { proxy, callbacks, state, moved } = createWorktreeProxy();
+    moved.directory = '/outside';
+    state.canonical = { ...moved };
+    state.worktrees = [];
+    mocks.vscode.window.createTerminal.mockClear();
+    await proxy.handleRequest(
+      makePayload(9051, 'POST', '/varro/session/moved/terminal?directory=%2Foutside')
+    );
+    expectApiResponse(callbacks, { id: 9051, data: true });
+    expect(mocks.vscode.window.createTerminal).toHaveBeenCalledWith({
+      name: 'outside',
+      cwd: '/outside',
+    });
+  });
+
+  it('refuses to open a terminal without a verified session directory', async () => {
+    const { proxy, callbacks } = createWorktreeProxy();
+    mocks.vscode.window.createTerminal.mockClear();
+    await proxy.handleRequest(makePayload(9052, 'POST', '/varro/session/moved/terminal'));
+    expectApiResponse(callbacks, { id: 9052, error: 'Session folder is unavailable' });
+    expect(mocks.vscode.window.createTerminal).not.toHaveBeenCalled();
   });
 
   it('does not read metadata for an unrelated transfer directory', async () => {

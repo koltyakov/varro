@@ -10,6 +10,7 @@ import {
   deleteSessionWorktree,
   mergeSessionWorktree,
   moveSessionWorktreeResults,
+  openSessionTerminal,
 } from './session-location-actions';
 
 vi.mock('../../hooks/useOpenCode', () => ({ sendMessage: vi.fn() }));
@@ -134,6 +135,17 @@ describe('worktree location actions', () => {
     deleteWorktree.mockRejectedValueOnce(new Error('Worktree has modified or untracked files'));
     expect(await deleteSessionWorktree('session-1', '/worktrees/feature')).toBe(false);
     expect(error()).toContain('modified or untracked files');
+  });
+
+  it('opens a terminal in a session folder and reports server failures', async () => {
+    const openTerminal = vi.spyOn(client.varro.session, 'openTerminal').mockResolvedValueOnce(true);
+    expect(await openSessionTerminal('session-1', '/worktrees/feature')).toBe(true);
+    expect(openTerminal).toHaveBeenCalledWith('session-1', {
+      directory: '/worktrees/feature',
+    });
+    openTerminal.mockRejectedValueOnce(new Error('Session folder is unavailable'));
+    expect(await openSessionTerminal('session-1', '/worktrees/feature')).toBe(false);
+    expect(error()).toContain('Session folder is unavailable');
   });
 
   it('copies full paths for moved folders as well as worktrees', async () => {

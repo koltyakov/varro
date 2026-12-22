@@ -19,6 +19,7 @@ import {
   copySessionFolderPath,
   mergeSessionWorktree,
   moveSessionWorktreeResults,
+  openSessionTerminal,
 } from './session-location-actions';
 
 type RenameSelection = { start: number; end: number };
@@ -380,6 +381,20 @@ export function SessionActionsMenu(props: {
                   }}
                 >
                   {props.session.isGitWorktree ? 'Copy worktree path' : 'Copy folder path'}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const sessionId = props.session.id;
+                    const directory = props.session.directory;
+                    props.state.close();
+                    void openSessionTerminal(sessionId, directory);
+                  }}
+                >
+                  {props.session.isGitWorktree
+                    ? 'Open terminal in worktree'
+                    : 'Open terminal in folder'}
                 </button>
                 <Show when={props.session.isGitWorktree}>
                   <button

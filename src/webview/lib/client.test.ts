@@ -171,6 +171,18 @@ it('reads and validates the session location for the header indicator', async ()
   await expect(client.varro.session.location('session-1')).rejects.toThrow('Malformed response');
 });
 
+it('opens a terminal in a verified session folder', async () => {
+  const { client } = await loadClient();
+  bridgeMocks.apiCall.mockResolvedValueOnce(true);
+  await expect(
+    client.varro.session.openTerminal('session-1', { directory: '/worktrees/feature' })
+  ).resolves.toBe(true);
+  expect(bridgeMocks.apiCall).toHaveBeenCalledWith(
+    'POST',
+    '/varro/session/session-1/terminal?directory=%2Fworktrees%2Ffeature'
+  );
+});
+
 it('sends reviewed patterns and keeps global config routes separate from saved approvals', async () => {
   const { client } = await loadClient();
   const patterns = ['git diff *'];
