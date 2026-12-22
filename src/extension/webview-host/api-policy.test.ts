@@ -128,6 +128,11 @@ describe('API route policy', () => {
       isAllowedApiRequest('DELETE', '/varro/session/session-1/worktree?directory=%2Frepo')
     ).toBe(true);
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/worktree')).toBe(false);
+    expect(isAllowedApiRequest('POST', '/varro/session/session-1/terminal')).toBe(true);
+    expect(isAllowedApiRequest('POST', '/varro/session/session-1/terminal?directory=%2Frepo')).toBe(
+      true
+    );
+    expect(isAllowedApiRequest('GET', '/varro/session/session-1/terminal')).toBe(false);
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/diff-summary')).toBe(true);
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/followup-usage')).toBe(true);
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/step-files')).toBe(true);

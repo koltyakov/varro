@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     window: {
       activeTextEditor: undefined as unknown,
       activeTerminal: undefined as unknown,
+      createTerminal: vi.fn(() => ({ show: vi.fn(), sendText: vi.fn() })),
       showOpenDialog: vi.fn(() => Promise.resolve(undefined)),
       showTextDocument: vi.fn(() => Promise.resolve()),
       showInformationMessage: vi.fn(() => Promise.resolve(undefined)),

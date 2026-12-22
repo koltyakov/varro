@@ -25,6 +25,15 @@ export async function deleteSessionWorktree(
   }
 }
 
+export async function openSessionTerminal(sessionId: string, directory: string): Promise<boolean> {
+  try {
+    return await client.varro.session.openTerminal(sessionId, { directory });
+  } catch (error) {
+    setError(error instanceof Error ? error.message : 'Failed to open terminal');
+    return false;
+  }
+}
+
 export function mergeSessionWorktree(sessionId: string, directory: string): Promise<boolean> {
   return requestWorktreeAction(sessionId, directory, 'merge');
 }
