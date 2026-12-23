@@ -94,8 +94,15 @@ const mocks = vi.hoisted(() => ({
         stat: vi.fn(),
         writeFile: vi.fn((_uri: { fsPath: string }, _bytes: Uint8Array) => Promise.resolve()),
         createDirectory: vi.fn(() => Promise.resolve()),
+        delete: vi.fn((_uri: { fsPath: string }, _options?: unknown) => Promise.resolve()),
       },
       openTextDocument: vi.fn(() => Promise.resolve({})),
+    },
+    Range: class Range {
+      constructor(
+        public readonly start: unknown,
+        public readonly end: unknown
+      ) {}
     },
     StatusBarAlignment: { Left: 1, Right: 2 },
     ViewColumn: { Active: -1 },
@@ -456,6 +463,8 @@ beforeEach(async () => {
   mocks.vscode.workspace.fs.writeFile.mockReset();
   mocks.vscode.workspace.fs.stat.mockResolvedValue({ mtime: 1, size: 1, type: 0, ctime: 0 });
   mocks.vscode.workspace.fs.writeFile.mockResolvedValue(undefined);
+  mocks.vscode.workspace.fs.delete.mockReset();
+  mocks.vscode.workspace.fs.delete.mockResolvedValue(undefined);
   mocks.vscode.workspace.openTextDocument.mockReset();
   mocks.vscode.workspace.openTextDocument.mockResolvedValue({});
 });

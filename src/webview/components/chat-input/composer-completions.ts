@@ -132,6 +132,10 @@ export function createComposerCompletions(options: CompletionOptions) {
       hints: (command.hints || []).map((hint) => hint.toLowerCase()),
     }))
   );
+  // Only suggestions leave out hidden skills; one typed by its full name still runs.
+  const suggestedSkillEntries = createMemo(() =>
+    skillSlashCompletionEntries().filter((entry) => !state.hiddenSkills.includes(entry.item.name))
+  );
   const recognizedSlashCommandNames = createMemo(
     () =>
       new Set([
@@ -377,7 +381,7 @@ export function createComposerCompletions(options: CompletionOptions) {
     }
     // Leading skills become slash commands. Inline skills are just references.
     const availableSkills = () =>
-      skillSlashCompletionEntries().filter(
+      suggestedSkillEntries().filter(
         (entry) => completion.start > 0 || !needsConversation(entry.name)
       );
     if (query.startsWith(`${SKILLS_COMMAND_NAME} `)) {
@@ -447,7 +451,7 @@ export function createComposerCompletions(options: CompletionOptions) {
     if (completion.type === 'slash') return slashCompletions();
     if (completion.type === 'skill') {
       const query = completion.query.toLowerCase();
-      return skillSlashCompletionEntries()
+      return suggestedSkillEntries()
         .filter(
           (entry) =>
             !query ||

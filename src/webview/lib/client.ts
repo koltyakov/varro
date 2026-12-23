@@ -116,6 +116,9 @@ export type SessionPromptBody = {
   queuedMessageDispatch?: { itemId: string; lease: number };
 };
 
+// The request stays open while the user reads a native confirmation. Never replay a deletion.
+const HOST_CONFIRMATION_OPTIONS = { timeoutMs: 315_000, retries: 0, reportSlow: false } as const;
+
 export const client = {
   async health(): Promise<HealthResponse> {
     const response = parseHealthResponse(await apiCall('GET', CURRENT_OPENCODE_ENDPOINTS.health));
@@ -1277,8 +1280,23 @@ export const client = {
         withDirectory(`/session/${encodeURIComponent(id)}/editor-mcp`, directory)
       );
     },
-    async openConfig(scope: McpConfigScope): Promise<void> {
-      await apiCall('POST', VARRO_API_ENDPOINTS.mcpConfigOpen, { scope });
+    /** Opens the config file; with a server name, at the definition used in this scope. */
+    async openConfig(scope: McpConfigScope, name?: string): Promise<void> {
+      await apiCall(
+        'POST',
+        VARRO_API_ENDPOINTS.mcpConfigOpen,
+        name === undefined ? { scope } : { scope, name }
+      );
+    },
+    /** The extension host confirms first. Resolves to null when the user cancels. */
+    async deleteConfig(scope: McpConfigScope, name: string): Promise<McpDefaults | null> {
+      const defaults = await apiCall(
+        'DELETE',
+        VARRO_API_ENDPOINTS.mcpConfig,
+        { scope, name },
+        HOST_CONFIRMATION_OPTIONS
+      );
+      return defaults === null ? null : parseMcpDefaults(defaults);
     },
     async addConfig(scope: McpConfigScope, json: string, name?: string): Promise<McpDefaults> {
       return parseMcpDefaults(
@@ -1363,6 +1381,13 @@ export const client = {
     async list(): Promise<SkillSummary[]> {
       return requireArray<unknown>(await apiCall('GET', '/skill'), '/skill').flatMap(
         parseSkillSummary
+      );
+    },
+    /** The extension host confirms first. Resolves to false when the user cancels. */
+    async delete(id: string): Promise<boolean> {
+      return (
+        (await apiCall('DELETE', VARRO_API_ENDPOINTS.skill, { id }, HOST_CONFIRMATION_OPTIONS)) ===
+        true
       );
     },
   },

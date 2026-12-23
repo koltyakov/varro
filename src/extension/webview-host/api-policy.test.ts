@@ -86,6 +86,11 @@ describe('API route policy', () => {
     expect(isAllowedApiRequest('GET', '/varro/opencode-config')).toBe(true);
     expect(isAllowedApiRequest('POST', '/varro/mcp-config')).toBe(true);
     expect(isAllowedApiRequest('POST', '/varro/mcp-config/open')).toBe(true);
+    expect(isAllowedApiRequest('DELETE', '/varro/mcp-config')).toBe(true);
+    expect(isAllowedApiRequest('DELETE', '/varro/mcp-config/open')).toBe(false);
+    expect(isAllowedApiRequest('DELETE', '/varro/skill')).toBe(true);
+    expect(isAllowedApiRequest('POST', '/varro/skill')).toBe(false);
+    expect(isAllowedApiRequest('DELETE', '/varro/skill?path=/etc')).toBe(false);
     expect(isAllowedApiRequest('GET', '/varro/mcp-config')).toBe(false);
     expect(isAllowedApiRequest('GET', '/varro/mcp-config/open')).toBe(false);
     expect(isAllowedApiRequest('POST', '/varro/mcp-config?path=/etc/other.json')).toBe(false);

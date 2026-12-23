@@ -639,9 +639,15 @@ Select **Manage** at the top of the MCP picker, or run `Varro: Manage MCPs`, to 
 
 Select **Add** in MCP settings to add a server to the selected tab's scope. **Describe** starts a setup chat: describe the server or paste a link to its docs or repository, and **Start setup chat** opens a new Build chat with the selected model that guides you through installing it. **Paste JSON** adds one or more server entries directly; existing entries stay unchanged.
 
+Right-click a server, or select its **More actions** (`...`) button, for more actions:
+
+- **Show definition** opens the OpenCode config file at that server's entry.
+- **Hide from list** removes the server from this list, the MCP picker, and the composer's MCP count. It does not disconnect the server or change its startup setting. Use **Show hidden** in MCP settings to bring it back.
+- **Delete MCP server** removes the entry from the selected tab's config file, or from the file that defines it when the selected tab has no entry. Varro names the affected files and asks for confirmation first. Deleting a global server also removes this project's on/off override for it.
+
 The MCP picker keeps its own session selection without changing defaults. On-demand servers stay visible and connect when selected. Connections are shared, so a server needed by a running session or child task remains connected until that work finishes. Selection is not per-session tool isolation.
 
-Use **Manage Skills** in the Varro view's `...` menu, or run `Varro: Manage Skills`, to see the skills OpenCode discovered and turn them on or off with the same **Global** and **This project** tabs. Turning a skill off adds a `skill` deny rule to OpenCode permission configuration, and **Use global** removes the project rule. **Open** shows a local skill's `SKILL.md`. Select **Add** to install a skill the same way: describe what it should do or paste a link to an existing skill, then **Start setup chat**.
+Use **Manage Skills** in the Varro view's `...` menu, or run `Varro: Manage Skills`, to see the skills OpenCode discovered and turn them on or off with the same **Global** and **This project** tabs. Turning a skill off adds a `skill` deny rule to OpenCode permission configuration, and **Use global** removes the project rule. **Open** shows a local skill's `SKILL.md`. Right-click a skill, or select its **More actions** (`...`) button, to show its definition, hide it from the list, or delete it. Hiding also removes the skill from the composer's `/skills` list and suggestions, but does not turn it off: agents can still use it, and typing its full name still runs it. Use **Show hidden** in Skill settings to bring it back. Deleting asks for confirmation and moves the skill's folder to the Trash; built-in, downloaded, and plugin or MCP skills cannot be deleted here. Select **Add** to install a skill the same way: describe what it should do or paste a link to an existing skill, then **Start setup chat**.
 
 ### Follow-up suggestions
 

@@ -204,6 +204,122 @@ test('MCP settings lists many servers with search and both ways to add one', asy
   });
 });
 
+test('MCP and skill row menus hide, restore, and delete entries', async ({ page }, testInfo) => {
+  await openPage(page);
+  await postWebviewMessage(page, { type: 'command/open-mcp-settings' });
+  const rows = page.locator('.mcp-settings-server');
+  const row = (name: string) => rows.filter({ has: page.getByText(name, { exact: true }) });
+  const menu = page.getByRole('menu');
+  const action = (name: string) => menu.getByRole('menuitem', { name, exact: true });
+  const capture = async (name: string) => {
+    await expect(menu).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath(name), animations: 'disabled' });
+  };
+  const browser = row('browser-bridge');
+  await expect(rows).toHaveCount(39);
+  await browser.click({ button: 'right' });
+  await expect(menu.getByRole('menuitem')).toHaveText([
+    'Show definition',
+    'Hide from list',
+    'Delete MCP server',
+  ]);
+  await capture('01-mcp-menu.png');
+  await action('Hide from list').click();
+  await expect(browser).toHaveCount(0);
+  await row('aws-docs').click({ button: 'right' });
+  await action('Hide from list').click();
+  await page.getByRole('checkbox', { name: 'Show hidden (2)' }).check();
+  await expect(row('aws-docs').getByRole('checkbox')).toBeChecked();
+  await expect(browser).toHaveClass(/is-hidden/);
+  await browser.click({ button: 'right' });
+  await expect(action('Show in list')).toBeVisible();
+  await capture('02-mcp-show-hidden.png');
+  await action('Show in list').click();
+  await page.getByRole('checkbox', { name: 'Show hidden (1)' }).uncheck();
+  await expect(browser).toBeVisible();
+  await page.setViewportSize({ width: 300, height: 530 });
+  const control = row('control');
+  await control.click({ button: 'right', position: { x: 264, y: 3 } });
+  await capture('04-narrow.png');
+  const box = (await menu.boundingBox())!;
+  expect(box.x + box.width).toBeLessThanOrEqual(292);
+  expect(box.y + box.height).toBeLessThanOrEqual(522);
+  await action('Delete MCP server').click();
+  await expect(control).toHaveCount(0);
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.setViewportSize({ width: 465, height: 850 });
+  // The picker leaves out the hidden aws-docs. The deleted server stays until OpenCode reloads.
+  await page.getByRole('button', { name: /of 38 MCPs enabled/ }).click();
+  const picker = page.locator('.mcp-picker-menu');
+  await expect(picker.locator('.mcp-picker-server')).toHaveCount(38);
+  await expect(picker).not.toContainText('aws-docs');
+  await page.screenshot({
+    path: testInfo.outputPath('05-mcp-picker-hidden.png'),
+    animations: 'disabled',
+  });
+  await page.keyboard.press('Escape');
+  await postWebviewMessage(page, { type: 'command/open-skill-settings' });
+  await expect(rows).toHaveCount(33);
+  const review = row('code-review');
+  await review.click({ button: 'right', position: { x: 188, y: 26 } });
+  await capture('03-skill-menu.png');
+  await action('Hide from list').click();
+  await expect(review).toHaveCount(0);
+  await page.getByRole('checkbox', { name: 'Show hidden (1)' }).check();
+  const checkbox = review.getByRole('checkbox');
+  await checkbox.press('Shift+F10');
+  await expect(action('Show definition')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(checkbox).toBeFocused();
+  await review.getByRole('button', { name: 'More actions for code-review' }).click();
+  await action('Delete skill').click();
+  await expect(review).toHaveCount(0);
+  await expect(page.getByRole('checkbox', { name: /Show hidden/ })).toHaveCount(0);
+});
+
+test('a skill hidden in settings leaves the composer list until it is restored', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 465, height: 850 });
+  await page.goto(`${SCENARIO}&skillCommand=1`);
+  await waitForHarnessStartup(page);
+  const editor = page.getByRole('textbox', { name: 'Message composer' });
+  const suggestion = page.locator('.composer-completion-title').getByText('control', {
+    exact: true,
+  });
+  const row = page
+    .locator('.mcp-settings-server')
+    .filter({ has: page.getByText('control', { exact: true }) });
+  const toggleHidden = async (name: string) => {
+    await row.click({ button: 'right' });
+    await page.getByRole('menuitem', { name, exact: true }).click();
+  };
+  const back = page.getByRole('button', { name: 'Back', exact: true });
+
+  await editor.fill('/skills ');
+  await expect(suggestion).toBeVisible();
+
+  await postWebviewMessage(page, { type: 'command/open-skill-settings' });
+  await toggleHidden('Hide from list');
+  await expect(row).toHaveCount(0);
+  await back.click();
+  await editor.fill('/skills c');
+  await expect(editor).toHaveText('/skills c');
+  await expect(suggestion).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath('06-skill-hidden-composer.png'),
+    animations: 'disabled',
+  });
+
+  await postWebviewMessage(page, { type: 'command/open-skill-settings' });
+  await page.getByRole('checkbox', { name: 'Show hidden (1)' }).check();
+  await toggleHidden('Show in list');
+  await back.click();
+  await editor.fill('/skills ');
+  await expect(suggestion).toBeVisible();
+});
+
 test('Skill settings lists many skills with search, hide disabled, and Add', async ({
   page,
 }, testInfo) => {

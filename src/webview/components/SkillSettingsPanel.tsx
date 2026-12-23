@@ -10,10 +10,11 @@ import { postMessage } from '../lib/bridge';
 import { client } from '../lib/client';
 import type { SkillSummary } from '../lib/client';
 import { hasSkillRule, isSkillEnabled, setSkillRule } from '../lib/skill-permissions';
-import { setShowSkillSettings, state } from '../lib/state';
+import { setHiddenSkills, setShowSkillSettings, state } from '../lib/state';
 import { STORAGE_KEYS, readStored, writeStored } from '../lib/state-storage';
 import { AddIntegrationDialog } from './AddIntegrationDialog';
 import { INTEGRATION_SCOPES, IntegrationSettingsHeader } from './IntegrationSettingsHeader';
+import { createListVisibility, IntegrationSettingsRow } from './IntegrationSettingsRow';
 import { SettingsListSearch } from './SettingsListSearch';
 import { SetupPromptForm } from './SetupPromptForm';
 
@@ -51,15 +52,21 @@ export function SkillSettingsPanel() {
   const sortedSkills = createMemo(() =>
     (skills() ?? []).toSorted((left, right) => left.id.localeCompare(right.id))
   );
+  const list = createListVisibility(
+    sortedSkills,
+    (skill) => skill.id,
+    () => state.hiddenSkills,
+    setHiddenSkills
+  );
   const disabledCount = createMemo(
-    () => sortedSkills().filter((skill) => !savedValue(skill.id, scope())).length
+    () => list.visible().filter((skill) => !savedValue(skill.id, scope())).length
   );
   const shownSkills = createMemo(() =>
     hideDisabled()
-      ? sortedSkills().filter(
-          (skill) => isChecked(skill.id, scope()) || keptVisible().has(skill.id)
-        )
-      : sortedSkills()
+      ? list
+          .visible()
+          .filter((skill) => isChecked(skill.id, scope()) || keptVisible().has(skill.id))
+      : list.visible()
   );
   const visibleSkills = createMemo(() => {
     const search = query().trim().toLocaleLowerCase();
@@ -139,8 +146,27 @@ export function SkillSettingsPanel() {
   }
 
   function openSkill(skill: SkillSummary) {
-    if (skill.path)
-      postMessage({ type: 'vscode/open', payload: { path: skill.path, kind: 'file' } });
+    if (!skill.path) return;
+    if (!postMessage({ type: 'vscode/open', payload: { path: skill.path, kind: 'file' } }))
+      setError(`Could not open ${skill.path}.`);
+  }
+
+  async function deleteSkill(skill: SkillSummary) {
+    if (!canEdit() || !skill.path) return;
+    const current = generation;
+    setSaving(true);
+    setError('');
+    try {
+      const deleted = await client.skill.delete(skill.id);
+      if (disposed || current !== generation || !deleted) return;
+      setSkills((items) => items?.filter((item) => item.id !== skill.id) ?? null);
+      list.change(skill.id, false);
+    } catch (cause) {
+      if (!disposed && current === generation)
+        setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (!disposed && current === generation) setSaving(false);
+    }
   }
 
   function moveTab(event: KeyboardEvent) {
@@ -216,7 +242,10 @@ export function SkillSettingsPanel() {
     () => state.editorContext.workspacePath,
     (workspacePath, previous) => {
       // Project rules belong to the workspace that loaded them.
-      if (previous !== undefined && previous !== workspacePath) setPermissions(null);
+      if (previous !== undefined && previous !== workspacePath) {
+        setPermissions(null);
+        setSkills(null);
+      }
       void load();
     }
   );
@@ -308,15 +337,18 @@ export function SkillSettingsPanel() {
               <Show when={sortedSkills().length > 0}>
                 <div class="mcp-settings-toolbar">
                   <SettingsListSearch value={query()} label="Search skills" onInput={setQuery} />
-                  <label class="mcp-settings-server-toggle mcp-settings-filter">
-                    <input
-                      type="checkbox"
-                      checked={hideDisabled()}
-                      disabled={!permissions()}
-                      onChange={(event) => changeHideDisabled(event.currentTarget.checked)}
-                    />
-                    <span>Hide disabled ({disabledCount()})</span>
-                  </label>
+                  <div class="mcp-settings-filters">
+                    <label class="mcp-settings-server-toggle mcp-settings-filter">
+                      <input
+                        type="checkbox"
+                        checked={hideDisabled()}
+                        disabled={!permissions()}
+                        onChange={(event) => changeHideDisabled(event.currentTarget.checked)}
+                      />
+                      <span>Hide disabled ({disabledCount()})</span>
+                    </label>
+                    <list.ShowHiddenFilter />
+                  </div>
                 </div>
               </Show>
               <Show
@@ -325,16 +357,27 @@ export function SkillSettingsPanel() {
                   <p class="mcp-settings-empty">
                     {sortedSkills().length === 0
                       ? 'No skills found.'
-                      : shownSkills().length === 0
-                        ? 'All skills are disabled here. Clear Hide disabled to show them.'
-                        : `No skills match "${query().trim()}".`}
+                      : list.emptyMessage('skills', shownSkills().length, query())}
                   </p>
                 }
               >
                 <div class="mcp-settings-servers" aria-busy={ariaBoolean(saving() || loading())}>
                   <For each={visibleSkills()}>
                     {(skill) => (
-                      <div class="mcp-settings-server">
+                      <IntegrationSettingsRow
+                        name={skill.id}
+                        hidden={list.isHidden(skill.id)}
+                        unavailable={
+                          skill.path
+                            ? undefined
+                            : 'This skill has no local SKILL.md file. It may be built in or provided by a plugin or MCP server.'
+                        }
+                        canDelete={canEdit()}
+                        deleteLabel="Delete skill"
+                        onShowDefinition={() => openSkill(skill)}
+                        onToggleHidden={() => list.change(skill.id, !list.isHidden(skill.id))}
+                        onDelete={() => void deleteSkill(skill)}
+                      >
                         <label class="mcp-settings-server-toggle">
                           <input
                             type="checkbox"
@@ -383,7 +426,7 @@ export function SkillSettingsPanel() {
                             {skillNote(skill.id)}
                           </p>
                         </Show>
-                      </div>
+                      </IntegrationSettingsRow>
                     )}
                   </For>
                 </div>

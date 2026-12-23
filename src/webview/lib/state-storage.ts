@@ -51,7 +51,9 @@ export const STORAGE_KEYS = {
   expandedWorktreeGroups: 'varro.expandedWorktreeGroups',
   todoListCollapsed: 'varro.todoListCollapsed',
   skillSettingsHideDisabled: 'varro.skillSettingsHideDisabled',
+  skillSettingsHidden: 'varro.skillSettingsHidden',
   mcpSettingsHideDisabled: 'varro.mcpSettingsHideDisabled',
+  mcpSettingsHidden: 'varro.mcpSettingsHidden',
   starterHintsDismissed: 'varro.starterHintsDismissed',
   typingSplashesDisabled: 'varro.typingSplashesDisabled',
 } as const;

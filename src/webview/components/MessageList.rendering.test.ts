@@ -1028,6 +1028,43 @@ describe('MessageList loading states', () => {
     flushSolid();
   }
 
+  const loadingIndicator = () => container!.querySelector('[aria-label="Loading messages"]');
+
+  /** Opens an idle session up to the point where its first positioning frame is queued. */
+  async function openSettledSession(
+    sessionId: string,
+    prepare?: (list: HTMLElement) => void
+  ): Promise<void> {
+    setSessions([
+      session('session-1', { time: { created: 1, updated: 2 } }),
+      session('session-2', { time: { created: 1, updated: 2 } }),
+    ]);
+    setState(storePath('activeSessionId', sessionId));
+    setState(storePath('messagesLoading', true));
+    replaceMessages([]);
+    flushSolid();
+    mountList();
+    flushSolid();
+    prepare?.(container!.querySelector<HTMLElement>('.interactive-list')!);
+    const messageId = `${sessionId}-message`;
+    replaceMessages([
+      {
+        info: { ...userMessage(messageId), sessionID: sessionId },
+        parts: [
+          {
+            ...textPart(`${sessionId}-text`, 'Hydrating transcript'),
+            messageID: messageId,
+            sessionID: sessionId,
+          },
+        ],
+      },
+    ]);
+    setState(storePath('messagesLoading', false));
+    flushSolid();
+    await Promise.resolve();
+    flushSolid();
+  }
+
   it('keeps loading visible through populated hydration on consecutive session openings', async () => {
     const frames = installQueuedAnimationFrameMocks();
     flushSolid();
@@ -1103,6 +1140,81 @@ describe('MessageList loading states', () => {
     }
     frames.restore();
     flushSolid();
+  });
+
+  // Issue #87. At fractional zoom Chromium rounds scrollHeight and clientHeight separately, so the
+  // bottom they describe can be more than a pixel past the last position it scrolls to.
+  it('reveals a session whose rounded bottom cannot be reached at fractional zoom', async () => {
+    const frames = installQueuedAnimationFrameMocks();
+    const reachableBottom = 192.9600067138672;
+    const scrollTop = { value: 0 };
+    const writes: number[] = [];
+    await openSettledSession('session-1', (list) => {
+      defineLayoutMetrics(list, { scrollHeight: 463, clientHeight: 269 });
+      backScrollTop(list, scrollTop, (value) => {
+        writes.push(value);
+        scrollTop.value = Math.min(value, reachableBottom);
+      });
+    });
+    expect(loadingIndicator()).not.toBeNull();
+
+    for (let frame = 0; frame < 8; frame += 1) flushFrame(frames);
+
+    expect(loadingIndicator()).toBeNull();
+    expect(scrollTop.value).toBe(reachableBottom);
+    // The settled follower must stop too, instead of rewriting the same position every frame.
+    const settledWrites = writes.length;
+    for (let frame = 0; frame < 8; frame += 1) flushFrame(frames);
+    expect(writes).toHaveLength(settledWrites);
+    frames.restore();
+  });
+
+  it('reveals a session when its viewport grows to fit the transcript while it settles', async () => {
+    const frames = installQueuedAnimationFrameMocks();
+    const scrollTop = { value: 0 };
+    let clientHeight = 400;
+    let list!: HTMLElement;
+    await openSettledSession('session-1', (element) => {
+      list = element;
+      defineLayoutMetrics(element, { scrollHeight: 408 }, { clientHeight: () => clientHeight });
+      backScrollTop(element, scrollTop);
+      mockElementRect(element.querySelector('.interactive-list-track')!, 0, 400);
+    });
+    expect(scrollTop.value).toBe(8);
+
+    // A composer block leaves. Layout clamps the list, and the track keeps its height.
+    clientHeight = 408;
+    scrollTop.value = 0;
+    list.dispatchEvent(new Event('scroll'));
+    for (let frame = 0; frame < 8; frame += 1) flushFrame(frames);
+
+    expect(loadingIndicator()).toBeNull();
+    frames.restore();
+  });
+
+  it('reveals the previous session when a switch fails after its own load finished', async () => {
+    const frames = installQueuedAnimationFrameMocks();
+    await openSettledSession('session-1');
+    for (let frame = 0; frame < 8; frame += 1) flushFrame(frames);
+    expect(loadingIndicator()).toBeNull();
+
+    setState(storePath('pendingSessionSelectionId', 'session-2'));
+    setState(storePath('messagesLoading', true));
+    flushSolid();
+    // The first session's own load completes while the other folder is still opening.
+    setState(storePath('messagesLoading', false));
+    flushSolid();
+    await Promise.resolve();
+    for (let frame = 0; frame < 8; frame += 1) flushFrame(frames);
+
+    setState(storePath('pendingSessionSelectionId', null));
+    flushSolid();
+    await Promise.resolve();
+    for (let frame = 0; frame < 8; frame += 1) flushFrame(frames);
+
+    expect(container!.querySelector('[data-msg-id]')).not.toBeNull();
+    expect(loadingIndicator()).toBeNull();
+    frames.restore();
   });
 
   it('reveals an active restored turn without waiting for streaming to settle', async () => {

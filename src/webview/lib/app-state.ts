@@ -244,6 +244,8 @@ export interface AppState {
   modelOrder: string[];
   sessionSelectedMcps: SessionSelectedMcps;
   draftSelectedMcps: string[] | null;
+  hiddenMcps: string[];
+  hiddenSkills: string[];
   hiddenProviders: string[];
   hiddenModels: string[];
   addedModels: string[];
@@ -615,6 +617,8 @@ export function createAppState(): AppStateInstance {
     modelOrder: modelPreferences?.modelOrder ?? readStoredStringArray(STORAGE_KEYS.modelOrder),
     sessionSelectedMcps: readStoredStringArrayRecord(STORAGE_KEYS.sessionSelectedMcps),
     draftSelectedMcps: null,
+    hiddenMcps: readStoredStringArray(STORAGE_KEYS.mcpSettingsHidden),
+    hiddenSkills: readStoredStringArray(STORAGE_KEYS.skillSettingsHidden),
     hiddenProviders:
       modelPreferences?.hiddenProviders ?? readStoredStringArray(STORAGE_KEYS.hiddenProviders),
     hiddenModels:

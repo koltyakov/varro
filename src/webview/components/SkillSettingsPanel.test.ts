@@ -12,14 +12,17 @@ import type { SessionSetupGuide } from '../../shared/session-setup';
 import type { SkillSummary } from '../lib/client';
 import {
   resetDefaultAppState,
+  setHiddenSkills,
   setShowSkillSettings,
   setState,
   showSkillSettings,
+  state,
 } from '../lib/state';
 import { SkillSettingsPanel } from './SkillSettingsPanel';
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn<() => Promise<SkillSummary[]>>(),
+  deleteSkill: vi.fn<(id: string) => Promise<boolean>>(),
   projectConfig: vi.fn<() => Promise<OpenCodePermissionConfig>>(),
   globalConfig: vi.fn<() => Promise<OpenCodeGlobalPermissionConfig>>(),
   saveProject: vi.fn<(rules: PermissionRule[]) => Promise<OpenCodePermissionConfig>>(),
@@ -31,7 +34,7 @@ const mocks = vi.hoisted(() => ({
 /* oxlint-disable anti-slop/no-module-mocking -- Exercise skill settings against the client and bridge boundaries. */
 vi.mock('../lib/client', () => ({
   client: {
-    skill: { list: mocks.list },
+    skill: { list: mocks.list, delete: mocks.deleteSkill },
     varro: {
       openCodePermissionConfig: mocks.projectConfig,
       openCodeGlobalPermissionConfig: mocks.globalConfig,
@@ -108,6 +111,27 @@ function listedSkills() {
   );
 }
 
+function openMenu(id: string) {
+  row(id).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+  flushSolid();
+  expect(document.querySelector('[role="menu"]')?.getAttribute('aria-label')).toBe(
+    `Actions for ${id}`
+  );
+}
+
+function menuItem(label: string) {
+  const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+    (element) => element.textContent === label
+  );
+  if (!item) throw new Error(`Missing menu item ${label}`);
+  return item;
+}
+
+function revealHidden() {
+  container.querySelectorAll<HTMLInputElement>('.mcp-settings-filter input')[1]!.click();
+  flushSolid();
+}
+
 beforeEach(() => {
   localStorage.clear();
   flushSolid();
@@ -122,6 +146,7 @@ beforeEach(() => {
     { id: 'review', name: 'review', description: 'Review code', path: '/skills/review/SKILL.md' },
     { id: 'legacy', name: 'legacy', description: '' },
   ]);
+  mocks.deleteSkill.mockReset().mockResolvedValue(false);
   mocks.projectConfig.mockReset().mockImplementation(async () => projectConfig());
   mocks.globalConfig.mockReset().mockImplementation(async () => ({
     targetPath: GLOBAL_PATH,
@@ -156,6 +181,132 @@ function rule(permission: string, pattern: string, action: PermissionRule['actio
 }
 
 describe('SkillSettingsPanel', () => {
+  it('opens with the context menu key, restores focus on Escape, and opens SKILL.md', async () => {
+    await renderPanel();
+    const open = button('review', 'Open')!;
+    open.focus();
+    open.dispatchEvent(new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true }));
+    flushSolid();
+    expect(document.activeElement).toBe(menuItem('Show definition'));
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(escape);
+    flushSolid();
+    expect(escape.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(open);
+    expect(showSkillSettings()).toBe(true);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    openMenu('review');
+    menuItem('Show definition').click();
+    flushSolid();
+    expect(mocks.postMessage).toHaveBeenCalledWith({
+      type: 'vscode/open',
+      payload: { path: '/skills/review/SKILL.md', kind: 'file' },
+    });
+  });
+
+  it('disables file actions without a path and dismisses on scroll and outside pointerdown', async () => {
+    await renderPanel();
+    openMenu('legacy');
+    expect(menuItem('Show definition').disabled).toBe(true);
+    expect(menuItem('Delete skill').disabled).toBe(true);
+    expect(menuItem('Delete skill').title).toContain('no local SKILL.md');
+    expect(document.activeElement).toBe(menuItem('Hide from list'));
+    container.querySelector('.mcp-settings-body')!.dispatchEvent(new Event('scroll'));
+    flushSolid();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    openMenu('review');
+    container.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    flushSolid();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it('restores hidden skills without changing permission rules, and reveals an empty list', async () => {
+    localStorage.setItem('varro.skillSettingsHidden', '{"review":true}');
+    resetDefaultAppState();
+    flushSolid();
+    await renderPanel();
+    expect(listedSkills()).toEqual(['legacy', 'review']);
+    for (const id of ['legacy', 'review']) {
+      openMenu(id);
+      menuItem('Hide from list').click();
+      flushSolid();
+    }
+    expect(localStorage.getItem('varro.skillSettingsHidden')).toBe('["legacy","review"]');
+    expect(mocks.saveGlobal).not.toHaveBeenCalled();
+    expect(mocks.saveProject).not.toHaveBeenCalled();
+    expect(state.hiddenSkills).toEqual(['legacy', 'review']);
+    cleanup!();
+    flushSolid();
+    resetDefaultAppState();
+    flushSolid();
+    await renderPanel();
+    expect(listedSkills()).toEqual([]);
+    expect(container.textContent).toContain('Show hidden (2)');
+    expect(container.querySelector('.mcp-settings-empty')?.textContent).toContain(
+      'Select Show hidden'
+    );
+    expect(hideDisabledToggle().textContent).toBe('Hide disabled (0)');
+    revealHidden();
+    expect(row('review').classList).toContain('is-hidden');
+    expect(checkbox('review').checked).toBe(true);
+    expect(hideDisabledToggle().textContent).toBe('Hide disabled (1)');
+    openMenu('review');
+    menuItem('Show in list').click();
+    flushSolid();
+    expect(localStorage.getItem('varro.skillSettingsHidden')).toBe('["legacy"]');
+    expect(state.hiddenSkills).toEqual(['legacy']);
+    expect(row('review').classList).not.toContain('is-hidden');
+    revealHidden();
+    expect(listedSkills()).toEqual(['review']);
+  });
+
+  it('keeps cancelled or failed deletions and removes the hidden skill only after confirmation', async () => {
+    setHiddenSkills(['review']);
+    await renderPanel();
+    revealHidden();
+    openMenu('review');
+    menuItem('Delete skill').click();
+    await flush();
+    expect(mocks.deleteSkill).toHaveBeenCalledWith('review');
+    expect(listedSkills()).toEqual(['legacy', 'review']);
+    expect(localStorage.getItem('varro.skillSettingsHidden')).toBe('["review"]');
+    mocks.deleteSkill.mockRejectedValueOnce(new Error('Trash is unavailable'));
+    openMenu('review');
+    menuItem('Delete skill').click();
+    await flush();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Trash is unavailable');
+    mocks.deleteSkill.mockResolvedValue(true);
+    openMenu('review');
+    menuItem('Delete skill').click();
+    await flush();
+    expect(listedSkills()).toEqual(['legacy']);
+    expect(localStorage.getItem('varro.skillSettingsHidden')).toBeNull();
+    expect(container.textContent).not.toContain('Show hidden');
+  });
+
+  it('locks deletion while saving and ignores confirmation after the workspace changes', async () => {
+    let confirm!: (result: boolean) => void;
+    mocks.deleteSkill.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          confirm = resolve;
+        })
+    );
+    await renderPanel();
+    openMenu('review');
+    menuItem('Delete skill').click();
+    flushSolid();
+    openMenu('review');
+    expect(menuItem('Delete skill').disabled).toBe(true);
+    expect(menuItem('Show definition').disabled).toBe(false);
+    setState(storePath('editorContext', 'workspacePath', '/other'));
+    flushSolid();
+    await flush();
+    confirm(true);
+    await flush();
+    expect(listedSkills()).toEqual(['legacy', 'review']);
+  });
+
   it('lists skills sorted by ID with their effective global state', async () => {
     await renderPanel();
 

@@ -12,7 +12,7 @@ import {
   resetPastedImageIndex,
   setShowMcpSettings,
   setQueuedMessagePaused,
-  getAvailableMcpNames,
+  getVisibleMcpNames,
 } from '../../lib/state';
 import { postMessage } from '../../lib/bridge';
 import { requestProviderConnection } from '../../lib/provider-connection-state';
@@ -110,7 +110,7 @@ export function createComposerCommands(deps: CommandsOptions) {
       onSideQuestion: requestSideQuestion,
       onConnectProvider: () => requestProviderConnection(),
       onOpenMcps: (query) => {
-        if (getAvailableMcpNames().length === 0) {
+        if (getVisibleMcpNames().length === 0) {
           closePopups();
           setShowMcpSettings(true);
           return;

@@ -10,6 +10,7 @@ import { isBoolean } from '../lib/runtime-values';
 import {
   getAvailableMcpNames,
   getEffectiveComposerSessionId,
+  setHiddenMcps,
   setMcpDefaults,
   setShowMcpSettings,
   setState,
@@ -17,6 +18,7 @@ import {
 } from '../lib/state';
 import { AddIntegrationDialog, IntegrationFormActions } from './AddIntegrationDialog';
 import { INTEGRATION_SCOPES, IntegrationSettingsHeader } from './IntegrationSettingsHeader';
+import { createListVisibility, IntegrationSettingsRow } from './IntegrationSettingsRow';
 import { McpErrorHint } from './McpErrorHint';
 import { SettingsListSearch } from './SettingsListSearch';
 import { SetupPromptForm } from './SetupPromptForm';
@@ -65,14 +67,26 @@ export function McpSettingsPanel() {
   };
   // Attached servers expose only effective values, which the project scope shows.
   const activeScope = () => (state.mcpDefaults?.editable ? scope() : 'project');
-  const names = createMemo(getAvailableMcpNames);
+  // Live status can still contain a deleted server until OpenCode reloads.
+  const [deleted, setDeleted] = createSignal<ReadonlySet<string>>(new Set());
+  const names = createMemo(() =>
+    getAvailableMcpNames().filter(
+      (name) => !deleted().has(name) || isBoolean(state.mcpDefaults?.effective[name])
+    )
+  );
+  const list = createListVisibility(
+    names,
+    (name) => name,
+    () => state.hiddenMcps,
+    setHiddenMcps
+  );
   const disabledCount = createMemo(
-    () => names().filter((name) => !savedValue(name, activeScope())).length
+    () => list.visible().filter((name) => !savedValue(name, activeScope())).length
   );
   const shownNames = createMemo(() =>
     hideDisabled()
-      ? names().filter((name) => isChecked(name, activeScope()) || keptVisible().has(name))
-      : names()
+      ? list.visible().filter((name) => isChecked(name, activeScope()) || keptVisible().has(name))
+      : list.visible()
   );
   const visibleNames = createMemo(() => {
     const search = query().trim().toLocaleLowerCase();
@@ -123,6 +137,48 @@ export function McpSettingsPanel() {
 
   function serverProblemTone(name: string) {
     return state.mcpStatus[name]?.status === 'failed' ? 'error' : 'warning';
+  }
+
+  function definitionUnavailable(name: string) {
+    const defaults = state.mcpDefaults;
+    if (!defaults?.editable) return 'This server is managed on the OpenCode server host.';
+    if (!isBoolean(defaults.global[name]) && !isBoolean(defaults.project[name]))
+      return 'This server has no global or project definition.';
+    return undefined;
+  }
+
+  async function showDefinition(name: string) {
+    const current = generation;
+    if (ready()) setError('');
+    try {
+      await client.mcp.openConfig(scope(), name);
+    } catch (cause) {
+      if (!disposed && current === generation)
+        setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  async function deleteServer(name: string) {
+    if (!canEditConfig() || definitionUnavailable(name)) return;
+    const current = generation;
+    setSaving(true);
+    setError('');
+    try {
+      const defaults = await client.mcp.deleteConfig(scope(), name);
+      if (disposed || current !== generation || !defaults) return;
+      setAddedMessage('');
+      setMcpDefaults(defaults);
+      if (!isBoolean(defaults.effective[name])) {
+        setDeleted((previous) => new Set(previous).add(name));
+        list.change(name, false);
+      }
+      await refreshSessionMcps(getEffectiveComposerSessionId());
+    } catch (cause) {
+      if (!disposed && current === generation)
+        setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (!disposed && current === generation) setSaving(false);
+    }
   }
 
   async function addServers() {
@@ -183,7 +239,8 @@ export function McpSettingsPanel() {
   function serverNote(name: string) {
     const defaults = state.mcpDefaults;
     if (scope() !== 'global' || !defaults?.editable) return '';
-    if (!isBoolean(defaults.global[name])) return 'Only configured in this project';
+    if (!isBoolean(defaults.global[name]))
+      return isBoolean(defaults.project[name]) ? 'Only configured in this project' : '';
     if (isBoolean(defaults.project[name]) && defaults.project[name] !== defaults.global[name])
       return defaults.project[name] ? 'On in this project' : 'Off in this project';
     return '';
@@ -253,6 +310,7 @@ export function McpSettingsPanel() {
       // Startup values belong to the workspace that loaded them.
       if (previous !== undefined && previous !== workspacePath) {
         setState(storePath('mcpDefaults', null));
+        setDeleted(new Set<string>());
         setConfigJson('');
         setConfigName('');
         setAddedMessage('');
@@ -463,29 +521,39 @@ export function McpSettingsPanel() {
                     label="Search MCP servers"
                     onInput={setQuery}
                   />
-                  <label class="mcp-settings-server-toggle mcp-settings-filter">
-                    <input
-                      type="checkbox"
-                      checked={hideDisabled()}
-                      onChange={(event) => changeHideDisabled(event.currentTarget.checked)}
-                    />
-                    <span>Hide disabled ({disabledCount()})</span>
-                  </label>
+                  <div class="mcp-settings-filters">
+                    <label class="mcp-settings-server-toggle mcp-settings-filter">
+                      <input
+                        type="checkbox"
+                        checked={hideDisabled()}
+                        onChange={(event) => changeHideDisabled(event.currentTarget.checked)}
+                      />
+                      <span>Hide disabled ({disabledCount()})</span>
+                    </label>
+                    <list.ShowHiddenFilter />
+                  </div>
                 </div>
                 <Show
                   when={visibleNames().length > 0}
                   fallback={
                     <p class="mcp-settings-empty">
-                      {shownNames().length === 0
-                        ? 'All MCP servers are disabled here. Clear Hide disabled to show them.'
-                        : `No MCP servers match "${query().trim()}".`}
+                      {list.emptyMessage('MCP servers', shownNames().length, query())}
                     </p>
                   }
                 >
                   <div class="mcp-settings-servers" aria-busy={ariaBoolean(saving() || loading())}>
                     <For each={visibleNames()}>
                       {(name) => (
-                        <div class="mcp-settings-server">
+                        <IntegrationSettingsRow
+                          name={name}
+                          hidden={list.isHidden(name)}
+                          unavailable={definitionUnavailable(name)}
+                          canDelete={canEditConfig()}
+                          deleteLabel="Delete MCP server"
+                          onShowDefinition={() => void showDefinition(name)}
+                          onToggleHidden={() => list.change(name, !list.isHidden(name))}
+                          onDelete={() => void deleteServer(name)}
+                        >
                           <div class="mcp-settings-server-main">
                             <label class="mcp-settings-server-toggle">
                               <input
@@ -530,7 +598,7 @@ export function McpSettingsPanel() {
                               {serverNote(name)}
                             </p>
                           </Show>
-                        </div>
+                        </IntegrationSettingsRow>
                       )}
                     </For>
                   </div>

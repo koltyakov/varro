@@ -150,10 +150,54 @@
 
 .mcp-settings-server {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
-  column-gap: 8px;
-  padding-inline: 10px;
+  column-gap: 4px;
+  padding-inline: 10px 6px;
+}
+
+.mcp-settings-server.is-context-target {
+  background: var(--color-vscode-hover);
+}
+
+.mcp-settings-server.is-hidden .mcp-settings-server-toggle {
+  color: var(--color-vscode-muted);
+}
+
+.mcp-settings-server.is-hidden .mcp-settings-server-toggle input {
+  opacity: 0.65;
+}
+
+.mcp-settings-content .mcp-settings-more {
+  display: grid;
+  grid-area: 1 / 3;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  color: var(--color-vscode-muted);
+  background: transparent;
+}
+
+@media (hover: hover) {
+  .mcp-settings-server:not(:hover, :focus-within, .is-context-target) .mcp-settings-more {
+    opacity: 0;
+  }
+}
+
+.mcp-settings-content .mcp-settings-more:is(:hover, :focus-visible, [aria-expanded='true']) {
+  color: var(--color-vscode-fg);
+  background: var(--color-vscode-toolbar-hover);
+}
+
+.models-context-menu.mcp-settings-menu {
+  width: max-content;
+  min-width: min(168px, calc(100vw - 16px));
+}
+
+.mcp-settings-menu .models-context-menu-item:last-child:not(:disabled) {
+  color: color-mix(in srgb, var(--color-vscode-error) 58%, var(--color-vscode-fg));
 }
 
 .mcp-settings-server + .mcp-settings-server {
@@ -413,7 +457,8 @@
   color: var(--color-vscode-fg);
 }
 
-.mcp-settings-toolbar {
+.mcp-settings-toolbar,
+.mcp-settings-filters {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

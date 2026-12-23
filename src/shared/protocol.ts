@@ -689,6 +689,7 @@ export const VARRO_API_ENDPOINTS = {
   mcpDefaults: `${VARRO_API_NAMESPACE}/mcp-defaults`,
   mcpConfig: `${VARRO_API_NAMESPACE}/mcp-config`,
   mcpConfigOpen: `${VARRO_API_NAMESPACE}/mcp-config/open`,
+  skill: `${VARRO_API_NAMESPACE}/skill`,
   session: `${VARRO_API_NAMESPACE}/session`,
   sessionTrash: `${VARRO_API_NAMESPACE}/session-trash`,
   sessionHistoryScope: `${VARRO_API_NAMESPACE}/session-history-scope`,

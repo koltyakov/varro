@@ -3,7 +3,13 @@ import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import { McpPicker } from './McpPicker';
-import { resetDefaultAppState, setState, showMcpSettings, state } from '../lib/state';
+import {
+  resetDefaultAppState,
+  setHiddenMcps,
+  setState,
+  showMcpSettings,
+  state,
+} from '../lib/state';
 import type { McpStatus } from '../../shared/protocol';
 
 const mocks = vi.hoisted(() => ({
@@ -468,6 +474,27 @@ describe('McpPicker', () => {
     expect(container?.querySelector('.dropdown-header > span')?.textContent).toBe('MCPs');
     expect(container?.textContent).toContain('No MCPs found');
     expect(container?.querySelector('input[aria-label="Search MCPs"]')).toBeNull();
+  });
+
+  it('leaves out MCPs hidden in settings without dropping their selection', () => {
+    setMcpStatuses({
+      alpha: { status: 'connected' },
+      beta: { status: 'disabled' },
+      gamma: { status: 'connected' },
+    });
+    setState(storePath('sessionSelectedMcps', { 'session-1': ['alpha', 'gamma'] }));
+    setHiddenMcps(['gamma']);
+    flushSolid();
+    const onChange = vi.fn();
+    mountView(() => McpPicker({ sessionId: 'session-1', onChange, onClose: vi.fn() }));
+    const names = () =>
+      [...container!.querySelectorAll('.dropdown-name')].map((item) => item.textContent);
+    expect(names()).toEqual(['alpha', 'beta']);
+    container!.querySelectorAll<HTMLButtonElement>('.mcp-picker-item')[1]!.click();
+    expect(onChange).toHaveBeenCalledWith(['alpha', 'gamma', 'beta']);
+    setHiddenMcps([]);
+    flushSolid();
+    expect(names()).toEqual(['alpha', 'beta', 'gamma']);
   });
 
   it('wraps keyboard focus, toggles the focused MCP, and closes on escape', async () => {

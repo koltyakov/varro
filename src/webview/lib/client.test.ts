@@ -2260,6 +2260,34 @@ describe('client', () => {
     ]);
   });
 
+  it('opens and deletes definitions without retrying or timing out a host confirmation', async () => {
+    const { client } = await loadClient();
+    const defaults = { global: {}, project: {}, effective: {}, editable: true };
+    const confirmation = { timeoutMs: 315_000, retries: 0, reportSlow: false };
+    bridgeMocks.apiCall.mockResolvedValueOnce(true);
+    await client.mcp.openConfig('project', 'docs');
+    bridgeMocks.apiCall.mockResolvedValueOnce(defaults).mockResolvedValueOnce(null);
+    expect(await client.mcp.deleteConfig('global', 'docs')).toEqual(defaults);
+    expect(await client.mcp.deleteConfig('global', 'docs')).toBeNull();
+    bridgeMocks.apiCall.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    expect(await client.skill.delete('review')).toBe(true);
+    expect(await client.skill.delete('review')).toBe(false);
+    const deletion = [
+      'DELETE',
+      '/varro/mcp-config',
+      { scope: 'global', name: 'docs' },
+      confirmation,
+    ];
+    const skill = ['DELETE', '/varro/skill', { id: 'review' }, confirmation];
+    expect(bridgeMocks.apiCall.mock.calls).toEqual([
+      ['POST', '/varro/mcp-config/open', { scope: 'project', name: 'docs' }],
+      deletion,
+      deletion,
+      skill,
+      skill,
+    ]);
+  });
+
   it.each([
     { global: { rare: 'false' }, project: {}, effective: {}, editable: true },
     { global: {}, project: null, effective: {}, editable: true },

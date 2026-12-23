@@ -252,6 +252,22 @@ export function getAvailableMcpNames() {
   ].toSorted((a, b) => a.localeCompare(b));
 }
 
+/** MCPs shown in the composer. Hiding one in MCP settings does not change its selection. */
+export function getVisibleMcpNames() {
+  return getAvailableMcpNames().filter((name) => !state.hiddenMcps.includes(name));
+}
+
+export function setHiddenMcps(names: string[]) {
+  setState(storePath('hiddenMcps', names));
+  writeStored(STORAGE_KEYS.mcpSettingsHidden, names.length ? names : null);
+}
+
+/** Leaves skills out of settings and composer suggestions without turning them off. */
+export function setHiddenSkills(ids: string[]) {
+  setState(storePath('hiddenSkills', ids));
+  writeStored(STORAGE_KEYS.skillSettingsHidden, ids.length ? ids : null);
+}
+
 export function setSelectedMcpsForSession(sessionId: string, names: string[]) {
   const nextNames = [...new Set(names)].toSorted((a, b) => a.localeCompare(b));
   setState((draft) => {

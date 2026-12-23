@@ -165,11 +165,21 @@ export function matchConfiguration(
   )
     return async () => {
       const body = asRecord(payload.body);
-      if (method !== 'POST' || (body?.scope !== 'global' && body?.scope !== 'project'))
+      const deleting = method === 'DELETE' && requestPathname === VARRO_API_ENDPOINTS.mcpConfig;
+      if (
+        (method !== 'POST' && !deleting) ||
+        (body?.scope !== 'global' && body?.scope !== 'project')
+      )
         throw new Error('Choose Global or This project for the MCP configuration.');
       let data;
-      if (requestPathname === VARRO_API_ENDPOINTS.mcpConfigOpen) {
-        await openCodeConfig.openMcpConfig(body.scope);
+      if (deleting) {
+        if (typeof body.name !== 'string' || !body.name)
+          throw new Error('Choose the MCP server to delete.');
+        data = await openCodeConfig.deleteMcpConfig(body.scope, body.name);
+      } else if (requestPathname === VARRO_API_ENDPOINTS.mcpConfigOpen) {
+        if (body.name !== undefined && typeof body.name !== 'string')
+          throw new Error('Invalid MCP server name.');
+        await openCodeConfig.openMcpConfig(body.scope, body.name);
         data = true;
       } else {
         if (
@@ -179,6 +189,13 @@ export function matchConfiguration(
           throw new Error('MCP configuration must contain JSON and an optional server name.');
         data = await openCodeConfig.addMcpConfig(body.scope, body.json, body.name);
       }
+      callbacks.postApiResponse(requestGeneration, { id: payload.id, data });
+    };
+  if (method === 'DELETE' && requestPathname === VARRO_API_ENDPOINTS.skill)
+    return async () => {
+      const id = asRecord(payload.body)?.id;
+      if (typeof id !== 'string' || !id) throw new Error('Choose the skill to delete.');
+      const data = await openCodeConfig.deleteSkill(id);
       callbacks.postApiResponse(requestGeneration, { id: payload.id, data });
     };
   if (requestPathname === VARRO_API_ENDPOINTS.mcpDefaults)

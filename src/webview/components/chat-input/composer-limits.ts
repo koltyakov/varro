@@ -4,6 +4,7 @@ import {
   state,
   getProviderLimit,
   getSelectedMcpsForSession,
+  getVisibleMcpNames,
   getActiveUsageLimitNotice,
 } from '../../lib/state';
 import { type MessageEditRequest } from '../../lib/message-edit-state';
@@ -82,12 +83,7 @@ export function createComposerLimits(options: QuotaOptions) {
   const currentProviderLimitTitle = createMemo(() =>
     showCurrentProviderLimit() ? formatProviderLimitTitle(currentCompactProviderLimit()) : null
   );
-  const availableMcpNames = createMemo(() => [
-    ...new Set([
-      ...Object.keys(state.mcpStatus),
-      ...Object.keys(state.mcpDefaults?.effective ?? {}),
-    ]),
-  ]);
+  const availableMcpNames = createMemo(getVisibleMcpNames);
   const enabledMcpCount = createMemo(() => {
     const available = new Set(availableMcpNames());
     return (getSelectedMcpsForSession(composerSessionId()) ?? []).filter((name) =>

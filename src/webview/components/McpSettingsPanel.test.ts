@@ -7,6 +7,7 @@ import type { SessionSetupGuide } from '../../shared/session-setup';
 import {
   getSelectedMcpsForSession,
   resetDefaultAppState,
+  setHiddenMcps,
   setMcpDefaults,
   setMcpStatus,
   setShowMcpSettings,
@@ -18,6 +19,8 @@ import { McpSettingsPanel } from './McpSettingsPanel';
 
 const mocks = vi.hoisted(() => ({
   defaults: vi.fn<() => Promise<McpDefaults>>(),
+  openConfig: vi.fn<(scope: 'global' | 'project', name: string) => Promise<void>>(),
+  deleteConfig: vi.fn<(scope: 'global' | 'project', name: string) => Promise<McpDefaults | null>>(),
   setDefault:
     vi.fn<
       (name: string, scope: 'global' | 'project', enabled: boolean | null) => Promise<McpDefaults>
@@ -33,6 +36,8 @@ vi.mock('../lib/client', () => ({
   client: {
     mcp: {
       defaults: mocks.defaults,
+      openConfig: mocks.openConfig,
+      deleteConfig: mocks.deleteConfig,
       setDefault: mocks.setDefault,
       addConfig: mocks.addConfig,
     },
@@ -95,6 +100,8 @@ beforeEach(() => {
   setState(storePath('activeSessionId', 'current'));
   flushSolid();
   mocks.defaults.mockReset().mockImplementation(async () => structuredClone(defaults));
+  mocks.openConfig.mockReset().mockResolvedValue(undefined);
+  mocks.deleteConfig.mockReset().mockResolvedValue(null);
   mocks.setDefault.mockReset();
   mocks.startSetupSession.mockReset().mockResolvedValue(true);
   mocks.addConfig.mockReset();
@@ -243,6 +250,200 @@ describe('McpSettingsPanel', () => {
     if (!label) throw new Error('Missing Hide disabled toggle');
     return label;
   }
+
+  async function renderPanel() {
+    cleanup = render(() => McpSettingsPanel(), container);
+    flushSolid();
+    await flush();
+    flushSolid();
+  }
+
+  function openMenu(name: string) {
+    serverRow(name).dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 180 })
+    );
+    flushSolid();
+    expect(document.querySelector('[role="menu"]')?.getAttribute('aria-label')).toBe(
+      `Actions for ${name}`
+    );
+  }
+
+  function press(key: string, shiftKey = false) {
+    const event = new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(event);
+    flushSolid();
+    return event;
+  }
+
+  function revealHidden() {
+    container.querySelectorAll<HTMLInputElement>('.mcp-settings-filter input')[1]!.click();
+    flushSolid();
+  }
+
+  it('opens from a row control, moves focus, and handles Escape before the settings screen', async () => {
+    await renderPanel();
+    const input = checkbox('docs');
+    input.focus();
+    expect(press('F10', true).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(button('Show definition'));
+    press('ArrowUp');
+    expect(document.activeElement).toBe(button('Delete MCP server'));
+    press('Home');
+    press('ArrowDown');
+    expect(document.activeElement).toBe(button('Hide from list'));
+    press('End');
+    expect(document.activeElement).toBe(button('Delete MCP server'));
+    expect(press('Escape').defaultPrevented).toBe(true);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement).toBe(input);
+    expect(showMcpSettings()).toBe(true);
+    press('ContextMenu');
+    press('Tab');
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it('opens a definition in the selected scope and reports errors', async () => {
+    mocks.openConfig.mockRejectedValueOnce(new Error('Could not read config'));
+    await renderPanel();
+    openTab('This project');
+    flushSolid();
+    openMenu('docs');
+    button('Show definition').click();
+    await flush();
+    flushSolid();
+    expect(mocks.openConfig).toHaveBeenCalledWith('project', 'docs');
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Could not read config'
+    );
+  });
+
+  it('hides without changing defaults, restores the choice, and removes the last hidden filter', async () => {
+    localStorage.setItem('varro.mcpSettingsHidden', '{"docs":true}');
+    resetDefaultAppState();
+    flushSolid();
+    await renderPanel();
+    expect(listedServers()).toEqual(['docs', 'rare']);
+    openMenu('rare');
+    button('Hide from list').click();
+    flushSolid();
+    expect(listedServers()).toEqual(['docs']);
+    expect(hideDisabledToggle().textContent).toBe('Hide disabled (0)');
+    expect(localStorage.getItem('varro.mcpSettingsHidden')).toBe('["rare"]');
+    expect(mocks.setDefault).not.toHaveBeenCalled();
+    cleanup!();
+    flushSolid();
+    resetDefaultAppState();
+    flushSolid();
+    await renderPanel();
+    expect(listedServers()).toEqual(['docs']);
+    expect(container.textContent).toContain('Show hidden (1)');
+    revealHidden();
+    expect(serverRow('rare').classList).toContain('is-hidden');
+    expect(hideDisabledToggle().textContent).toBe('Hide disabled (1)');
+    openMenu('rare');
+    button('Show in list').click();
+    flushSolid();
+    expect(container.textContent).not.toContain('Show hidden');
+    expect(localStorage.getItem('varro.mcpSettingsHidden')).toBeNull();
+    openMenu('docs');
+    button('Hide from list').click();
+    flushSolid();
+    hideDisabledToggle().querySelector('input')!.click();
+    flushSolid();
+    expect(container.querySelector('.mcp-settings-empty')?.textContent).toContain('Show hidden');
+  });
+
+  it('handles cancellation, deletes despite stale status, and allows re-adding the server', async () => {
+    setMcpStatus({ docs: { status: 'connected' } });
+    setState(storePath('sessionStatus', 'current', { type: 'busy' }));
+    setHiddenMcps(['docs']);
+    await renderPanel();
+    revealHidden();
+    openMenu('docs');
+    button('Delete MCP server').click();
+    await flush();
+    flushSolid();
+    expect(mocks.deleteConfig).toHaveBeenCalledWith('global', 'docs');
+    expect(mocks.refreshSessionMcps).not.toHaveBeenCalled();
+    expect(localStorage.getItem('varro.mcpSettingsHidden')).toBe('["docs"]');
+    mocks.deleteConfig.mockResolvedValue({
+      ...defaults,
+      global: { rare: false },
+      effective: { rare: true },
+    });
+    openMenu('docs');
+    button('Delete MCP server').click();
+    await flush();
+    flushSolid();
+    expect(mocks.refreshSessionMcps).toHaveBeenCalledWith('current');
+    expect(listedServers()).toEqual(['rare']);
+    expect(localStorage.getItem('varro.mcpSettingsHidden')).toBeNull();
+    expect(state.mcpDefaults?.effective).toEqual({ rare: true });
+    setMcpDefaults(structuredClone(defaults));
+    flushSolid();
+    expect(listedServers()).toEqual(['docs', 'rare']);
+  });
+
+  it('keeps a hidden server when a definition in another scope survives deletion', async () => {
+    setHiddenMcps(['rare']);
+    mocks.deleteConfig.mockResolvedValue({ ...defaults, project: {}, effective: defaults.global });
+    await renderPanel();
+    openTab('This project');
+    flushSolid();
+    revealHidden();
+    openMenu('rare');
+    button('Delete MCP server').click();
+    await flush();
+    flushSolid();
+    expect(mocks.deleteConfig).toHaveBeenCalledWith('project', 'rare');
+    expect(checkbox('rare').checked).toBe(false);
+    expect(localStorage.getItem('varro.mcpSettingsHidden')).toBe('["rare"]');
+  });
+
+  it('reports deletion errors and discards confirmations from another workspace', async () => {
+    mocks.deleteConfig.mockRejectedValueOnce(new Error('Config has unsaved changes'));
+    await renderPanel();
+    openMenu('docs');
+    button('Delete MCP server').click();
+    await flush();
+    flushSolid();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('unsaved changes');
+    expect(checkbox('docs').disabled).toBe(false);
+    let confirm!: (result: McpDefaults) => void;
+    mocks.deleteConfig.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          confirm = resolve;
+        })
+    );
+    openMenu('docs');
+    button('Delete MCP server').click();
+    flushSolid();
+    setState(storePath('editorContext', 'workspacePath', '/other'));
+    flushSolid();
+    await flush();
+    flushSolid();
+    confirm({ global: {}, project: {}, effective: {}, editable: true });
+    await flush();
+    flushSolid();
+    expect(listedServers()).toEqual(['docs', 'rare']);
+    expect(mocks.refreshSessionMcps).not.toHaveBeenCalled();
+  });
+
+  it('disables file actions on status-only rows and discards the menu if its row disappears', async () => {
+    setMcpStatus({ transient: { status: 'connected' } });
+    await renderPanel();
+    openMenu('transient');
+    expect(button('Show definition').disabled).toBe(true);
+    expect(button('Delete MCP server').title).toContain('no global or project definition');
+    const hide = button('Hide from list');
+    expect(document.activeElement).toBe(hide);
+    setMcpStatus({});
+    flushSolid();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    hide.click();
+    expect(localStorage.getItem('varro.mcpSettingsHidden')).toBeNull();
+  });
 
   it('hides disabled servers but keeps one just turned off until the view changes', async () => {
     mocks.setDefault.mockResolvedValue({
@@ -560,6 +761,10 @@ describe('McpSettingsPanel', () => {
     expect(checkbox('docs').checked).toBe(false);
     expect(checkbox('docs').disabled).toBe(true);
     expect(container.textContent).toContain('Saving...');
+    openMenu('docs');
+    expect(button('Delete MCP server').disabled).toBe(true);
+    expect(button('Show definition').disabled).toBe(false);
+    press('Escape');
     completeSave({
       ...defaults,
       project: { ...defaults.project, docs: false },
@@ -745,6 +950,10 @@ describe('McpSettingsPanel', () => {
     expect(checkbox('rare').checked).toBe(true);
     expect(checkbox('rare').disabled).toBe(true);
     expect(useGlobalButton('rare')).toBeNull();
+    openMenu('rare');
+    expect(button('Show definition').title).toContain('OpenCode server host');
+    expect(button('Delete MCP server').disabled).toBe(true);
+    expect(button('Hide from list').disabled).toBe(false);
   });
 
   it('does not offer a global default for project-only servers', async () => {

@@ -4,7 +4,15 @@ import * as vscode from 'vscode';
 import { existsSync, realpathSync } from 'fs';
 import { posix, win32 } from 'path';
 import { isDeepStrictEqual } from 'util';
-import { applyEdits, modify, parse, printParseErrorCode, type ParseError } from 'jsonc-parser';
+import {
+  applyEdits,
+  findNodeAtLocation,
+  modify,
+  parse,
+  parseTree,
+  printParseErrorCode,
+  type ParseError,
+} from 'jsonc-parser';
 import type {
   OpenCodePermissionConfig,
   OpenCodeGlobalPermissionConfig,
@@ -33,6 +41,7 @@ import type { OpenCodeServer } from './server';
 import { asRecord, parseModelRoute } from './sidebar-provider-utils';
 import { getOpenCodeConfigPaths } from './open-code-process';
 import { writeRenamedSetting } from './renamed-settings';
+import { deleteSkill } from './skill-deletion';
 import type { RestProxyCallbacks } from './rest-proxy/types';
 
 const openCodeConfigUpdateLocks = new Map<string, Promise<void>>();
@@ -253,6 +262,43 @@ export class OpenCodeConfigService {
     return Object.hasOwn(servers, name) ? asRecord(servers[name]) : null;
   }
 
+  private mcpServerPath(config: Record<string, unknown>, name: string) {
+    return this.callbacks.server.apiVersion === 2 && asRecord(asRecord(config.mcp)?.servers)
+      ? ['mcp', 'servers', name]
+      : ['mcp', name];
+  }
+
+  private resolveMcpServer(files: OpenCodeConfigFile[], name: string) {
+    let resolved: Record<string, unknown> | null = null;
+    for (const file of files) {
+      const server = this.mcpServer(file.config, name);
+      if (server)
+        resolved =
+          this.callbacks.server.apiVersion === 2 ? server : Object.assign({}, resolved, server);
+    }
+    return resolved;
+  }
+
+  /** Files defining the server in `scope`, or in the other scope when `scope` has no entry. */
+  private findMcpDefinition(files: OpenCodeConfigFile[], scope: McpConfigScope, name: string) {
+    const globalPaths = getOpenCodeConfigPaths();
+    const configured = files.filter((file) => this.mcpServer(file.config, name));
+    if (!configured.length)
+      throw new Error(`MCP server ${name} is not defined in an OpenCode config file.`);
+    const inScope = configured.filter(
+      (file) => globalPaths.includes(file.path) === (scope === 'global')
+    );
+    const definition = inScope.length ? inScope : configured;
+    const actualScope: McpConfigScope = globalPaths.includes(definition[0]!.path)
+      ? 'global'
+      : 'project';
+    return {
+      scope: actualScope,
+      files: definition,
+      others: configured.filter((file) => !definition.includes(file)),
+    };
+  }
+
   // A project entry can only be dropped when it adds nothing but the enabled flag.
   private isInheritedMcpCopy(server: Record<string, unknown>, inherited: Record<string, unknown>) {
     const { enabled: _enabled, disabled: _disabled, ...settings } = server;
@@ -275,11 +321,26 @@ export class OpenCodeConfigService {
     return this.mcpDefaultsFromFiles((await this.readOpenCodeConfigObject(true)).files);
   }
 
-  async openMcpConfig(scope: McpConfigScope): Promise<void> {
+  async openMcpConfig(scope: McpConfigScope, name?: string): Promise<void> {
     if (this.callbacks.server.isAttachOnly)
       throw new Error(
         'Open the OpenCode configuration on the server host. This connection is managed elsewhere.'
       );
+    if (name !== undefined) {
+      const { files } = await this.readOpenCodeConfigObject(true);
+      // The last file has the highest precedence.
+      const file = this.findMcpDefinition(files, scope, name).files.at(-1)!;
+      const document = await vscode.workspace.openTextDocument(file.uri);
+      const root = parseTree(document.getText(), undefined, { allowTrailingComma: true });
+      const node = root && findNodeAtLocation(root, this.mcpServerPath(file.config, name));
+      const options: vscode.TextDocumentShowOptions = { preview: false };
+      if (node) {
+        const start = document.positionAt((node.parent ?? node).offset);
+        options.selection = new vscode.Range(start, start);
+      }
+      await vscode.window.showTextDocument(document, options);
+      return;
+    }
     if (scope === 'global') return openGlobalOpenCodeConfig();
 
     const workspacePath = this.getOpenCodeWorkspacePath();
@@ -382,6 +443,82 @@ export class OpenCodeConfigService {
     }
   }
 
+  /** Resolves to null when the user cancels the confirmation. */
+  async deleteMcpConfig(scope: McpConfigScope, name: string): Promise<McpDefaults | null> {
+    const { files, workspacePath } = await this.readOpenCodeConfigObject(true);
+    const definition = this.findMcpDefinition(files, scope, name);
+    const inherited = this.resolveMcpServer(definition.files, name)!;
+    // A project copy that only turns the global server on or off is meaningless without it.
+    const overrides =
+      definition.scope === 'global'
+        ? definition.others.filter((file) =>
+            this.isInheritedMcpCopy(this.mcpServer(file.config, name)!, inherited)
+          )
+        : [];
+    const kept = definition.others.filter((file) => !overrides.includes(file));
+    // Remove the definition first, so a failure cannot turn a disabled server back on.
+    const targets = [...definition.files, ...overrides];
+    const assertSaved = () => {
+      const unsaved = targets.find((file) =>
+        vscode.workspace.textDocuments.some(
+          (document) => document.isDirty && isSameWorkspacePath(document.uri.fsPath, file.path)
+        )
+      );
+      if (unsaved)
+        throw new Error(`${unsaved.path} has unsaved changes; save before deleting an MCP server.`);
+    };
+    assertSaved();
+    const detail = [
+      `Removes its configuration from:\n${targets.map((file) => file.path).join('\n')}`,
+    ];
+    if (kept.length)
+      detail.push(
+        `${definition.scope === 'global' ? 'This project keeps its own configuration in' : 'The global configuration stays in'}:\n${kept.map((file) => file.path).join('\n')}`
+      );
+    // Webviews cannot show confirm(); use a native modal instead.
+    const choice = await vscode.window.showWarningMessage(
+      `Delete the MCP server "${name}" from ${definition.scope === 'global' ? 'your global configuration' : 'this project'}?`,
+      { modal: true, detail: detail.join('\n\n') },
+      'Delete'
+    );
+    if (choice !== 'Delete') return null;
+    assertSaved();
+    for (const file of targets) {
+      await withOpenCodeConfigUpdateLock(getCanonicalOpenCodeConfigPath(file.path), async () => {
+        const initialStat = await readConfigStat(file.uri);
+        const raw = new TextDecoder().decode(await vscode.workspace.fs.readFile(file.uri));
+        const config = parseOpenCodeConfig(raw, file.path);
+        const server = this.mcpServer(config, name);
+        if (!server) return;
+        if (
+          !isDeepStrictEqual(server, this.mcpServer(file.config, name)) ||
+          !this.areConfigStatsEqual(initialStat, await readConfigStat(file.uri))
+        )
+          throw new Error(`${file.path} changed while deleting the MCP server; please retry.`);
+        const next = applyJsoncChange(raw, this.mcpServerPath(config, name), undefined);
+        await vscode.workspace.fs.writeFile(file.uri, new TextEncoder().encode(next));
+      });
+    }
+    if (definition.scope === 'global') await this.callbacks.refreshOpenCodeGlobalConfig?.();
+    if (definition.scope === 'project' || overrides.length)
+      await this.callbacks.refreshOpenCodeConfig?.(undefined, undefined, workspacePath);
+    return this.readMcpDefaults();
+  }
+
+  /** Resolves to false when the user cancels the confirmation. */
+  async deleteSkill(id: string): Promise<boolean> {
+    if (this.callbacks.server.isAttachOnly)
+      throw new Error(
+        'Delete the skill on the OpenCode server host. This connection is managed elsewhere.'
+      );
+    const workspacePath = this.getOpenCodeWorkspacePath();
+    if (!(await deleteSkill(id, await this.requestServer('GET', '/skill')))) return false;
+    // V2 watches skill folders; V1 keeps its list until the workspace reloads.
+    if (this.callbacks.server.apiVersion === 1)
+      await this.callbacks.refreshOpenCodeConfig?.(undefined, undefined, workspacePath);
+    return true;
+  }
+
   async updateMcpDefault(
     name: string,
     scope: 'global' | 'project',
@@ -415,18 +552,12 @@ export class OpenCodeConfigService {
           throw new Error(`${target.path} has unsaved changes; save before changing MCP defaults`);
         }
         const native = this.callbacks.server.apiVersion === 2;
-        const resolveServer = (files: OpenCodeConfigFile[]) => {
-          let resolved: Record<string, unknown> | null = null;
-          for (const file of files) {
-            const server = this.mcpServer(file.config, name);
-            if (server) resolved = native ? server : Object.assign({}, resolved, server);
-          }
-          return resolved;
-        };
-        const globalServer = resolveServer(
-          current.files.filter((file) => globalPaths.includes(file.path))
+        const globalServer = this.resolveMcpServer(
+          current.files.filter((file) => globalPaths.includes(file.path)),
+          name
         );
-        const inherited = scope === 'global' ? globalServer : resolveServer(current.files);
+        const inherited =
+          scope === 'global' ? globalServer : this.resolveMcpServer(current.files, name);
         if (!inherited) throw new Error(`MCP server ${name} is no longer configured`);
         const projectFiles = current.files.filter((file) => !globalPaths.includes(file.path));
         const projectFile = projectFiles.find((file) => file.path === target.path);

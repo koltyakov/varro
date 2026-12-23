@@ -15,8 +15,8 @@ import { postMessage } from '../lib/bridge';
 import { client } from '../lib/client';
 import { modalFocus } from '../lib/modal-focus';
 import {
-  getAvailableMcpNames,
   getSelectedMcpsForSession,
+  getVisibleMcpNames,
   setShowMcpSettings,
   setMcpStatus,
   state,
@@ -68,7 +68,7 @@ export function McpPicker(props: {
   const normalizedQuery = () => query().trim().toLocaleLowerCase();
 
   const allItems = createMemo(() =>
-    getAvailableMcpNames()
+    getVisibleMcpNames()
       .map((name) => ({
         name,
         status: state.mcpStatus[name]?.status ?? 'disabled',

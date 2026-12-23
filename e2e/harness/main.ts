@@ -275,6 +275,7 @@ const WORKSPACE_PATH = NO_PROJECT ? '/varro/scratch' : '/workspace/varro';
 const TMP_WORKSPACE_PATH = '/workspace/varro/tmp/e2e-workspace';
 const BASE_TIME = Date.now();
 const loggedOutMcpNames = new Set<string>();
+const deletedSkillIds = new Set<string>();
 const THEME = getThemeKind();
 const deferredHistoryRequestResolves: Array<() => void> = [];
 const PERSISTED_MESSAGE_STATE_KEY = 'varro.e2ePersistedMessageState';
@@ -6320,12 +6321,21 @@ async function handleApiRequest(
       pattern,
       action: 'deny',
     }));
+    if (method === 'DELETE' && path === VARRO_API_ENDPOINTS.skill) {
+      const id = asRecord(body)?.id;
+      if (typeof id !== 'string' || !MANY_SKILLS.some(([name]) => name === id))
+        throw new Error('Invalid skill deletion fixture request');
+      deletedSkillIds.add(id);
+      return true;
+    }
     if (method === 'GET' && path === '/skill') {
-      return MANY_SKILLS.map(([name, description]) => ({
-        name,
-        description,
-        location: `/home/user/.config/opencode/skills/${name}/SKILL.md`,
-      }));
+      return MANY_SKILLS.filter(([name]) => !deletedSkillIds.has(name)).map(
+        ([name, description]) => ({
+          name,
+          description,
+          location: `/home/user/.config/opencode/skills/${name}/SKILL.md`,
+        })
+      );
     }
     if (method === 'GET' && path === VARRO_API_ENDPOINTS.openCodeConfigPermissions) {
       return {
@@ -6365,6 +6375,24 @@ async function handleApiRequest(
   }
 
   if (path === VARRO_API_ENDPOINTS.mcpConfigOpen && method === 'POST') return true;
+  if (path === VARRO_API_ENDPOINTS.mcpConfig && method === 'DELETE') {
+    const request = asRecord(body);
+    const defaults = state.mcpDefaults;
+    if (
+      !defaults ||
+      typeof request?.name !== 'string' ||
+      (request.scope !== 'global' && request.scope !== 'project')
+    )
+      throw new Error('Invalid MCP deletion fixture request');
+    const { scope, name } = request;
+    const other = scope === 'global' ? 'project' : 'global';
+    const target = Object.hasOwn(defaults[scope], name) ? defaults[scope] : defaults[other];
+    if (!Object.hasOwn(target, name)) throw new Error('MCP server is not configured');
+    delete target[name];
+    defaults.effective = { ...defaults.global, ...defaults.project };
+    // Keep status stale until reload, as a running OpenCode server can.
+    return structuredClone(defaults);
+  }
   if (path === VARRO_API_ENDPOINTS.mcpConfig && method === 'POST') {
     const bodyRecord = asRecord(body);
     if (

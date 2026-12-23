@@ -814,3 +814,280 @@ describe('MCP configuration import and editor access', () => {
     }
   );
 });
+
+describe('MCP and skill definitions', () => {
+  const docs = { type: 'local', command: ['docs'] };
+  const other = { type: 'local', command: ['other'] };
+  const projectPath = '/repo/opencode.json';
+  const globalPath = getOpenCodeConfigPaths()[1]!;
+
+  function config(
+    apiVersion: 1 | 2,
+    servers: Record<string, { command?: readonly string[]; enabled?: boolean; disabled?: boolean }>
+  ) {
+    return JSON.stringify({ mcp: apiVersion === 2 ? { servers } : servers }, null, 2);
+  }
+
+  async function send(
+    method: string,
+    path: string,
+    body: { scope?: string; name?: string; id?: string; path?: string },
+    options: Parameters<typeof createServer>[0] = { apiVersion: 2 },
+    skills: unknown[] = []
+  ) {
+    const server = createServer(options);
+    server.request.mockImplementation(async (_method: string, requestPath: string) =>
+      requestPath.startsWith('/skill') ? skills : undefined
+    );
+    const { provider } = await createSidebarProviderInstance({ server });
+    const { posted } = attachTestView(provider);
+    await provider.handleMessage({
+      type: 'api/request',
+      payload: { id: 70, method, path, body },
+    });
+    return posted;
+  }
+
+  function deleteServer(
+    scope: string,
+    name = 'docs',
+    options?: Parameters<typeof createServer>[0]
+  ) {
+    return send('DELETE', '/varro/mcp-config', { scope, name }, options);
+  }
+
+  function response(value: { data: unknown } | { error: unknown }) {
+    return { type: 'api/response', payload: { id: 70, ...value } };
+  }
+
+  function confirmation() {
+    return vscodeMock.window.showWarningMessage.mock.calls[0];
+  }
+
+  it.each([
+    [1, 'global', globalPath],
+    [2, 'global', globalPath],
+    [2, 'project', projectPath],
+  ] as const)(
+    'opens a server definition on API %s from %s at its entry',
+    async (apiVersion, scope, path) => {
+      const raw = config(apiVersion, { other, docs });
+      mockConfigFiles(
+        new Map([
+          [globalPath, raw],
+          [projectPath, raw],
+        ])
+      );
+      const document = { getText: () => raw, positionAt: (offset: number) => offset };
+      vscodeMock.workspace.openTextDocument.mockResolvedValue(document);
+      expect(
+        await send('POST', '/varro/mcp-config/open', { scope, name: 'docs' }, { apiVersion })
+      ).toContainEqual(response({ data: true }));
+      expect(vscodeMock.workspace.openTextDocument).toHaveBeenCalledWith(
+        expect.objectContaining({ fsPath: path })
+      );
+      const start = raw.indexOf('"docs": {');
+      expect(vscodeMock.window.showTextDocument).toHaveBeenCalledWith(document, {
+        preview: false,
+        selection: { start, end: start },
+      });
+    }
+  );
+
+  it('opens the project definition when the server is not global, and reports a missing one', async () => {
+    const raw = config(2, { docs });
+    mockConfigFiles(new Map([[projectPath, raw]]));
+    vscodeMock.workspace.openTextDocument.mockResolvedValue({
+      getText: () => raw,
+      positionAt: (offset: number) => offset,
+    });
+    await send('POST', '/varro/mcp-config/open', { scope: 'global', name: 'docs' });
+    expect(vscodeMock.workspace.openTextDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ fsPath: projectPath })
+    );
+    expect(
+      await send('POST', '/varro/mcp-config/open', { scope: 'global', name: 'plugin' })
+    ).toContainEqual(response({ error: expect.stringContaining('is not defined') }));
+  });
+
+  it('changes nothing until the deletion is confirmed', async () => {
+    mockConfigFiles(new Map([[globalPath, config(2, { docs })]]));
+    expect(await deleteServer('global')).toContainEqual(response({ data: null }));
+    expect(confirmation()?.[0]).toContain('from your global configuration');
+    expect(confirmation()?.[1]).toEqual({
+      modal: true,
+      detail: expect.stringContaining(globalPath),
+    });
+    expect(vscodeMock.workspace.fs.writeFile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [1, { enabled: false }],
+    [2, { ...docs, disabled: true }],
+  ] as const)(
+    'deletes a global server and its on/off project override on API %s',
+    async (apiVersion, override) => {
+      const files = new Map([
+        [
+          globalPath,
+          `{ // keep me\n "mcp": ${JSON.stringify(apiVersion === 2 ? { servers: { docs, other } } : { docs, other })} }`,
+        ],
+        [projectPath, config(apiVersion, { docs: override })],
+      ]);
+      mockConfigFiles(files);
+      vscodeMock.window.showWarningMessage.mockResolvedValue('Delete');
+      expect(await deleteServer('global', 'docs', { apiVersion })).toContainEqual(
+        response({
+          data: {
+            global: { other: true },
+            project: {},
+            effective: { other: true },
+            editable: true,
+          },
+        })
+      );
+      expect(files.get(globalPath)).toContain('// keep me');
+      expect(files.get(projectPath)).not.toContain('docs');
+    }
+  );
+
+  it('keeps a project server with its own connection when its global one is deleted', async () => {
+    const project = config(2, { docs: { ...docs, command: ['project-docs'] } });
+    const files = new Map([
+      [globalPath, config(2, { docs })],
+      [projectPath, project],
+    ]);
+    mockConfigFiles(files);
+    vscodeMock.window.showWarningMessage.mockResolvedValue('Delete');
+    await deleteServer('global');
+    expect(files.get(globalPath)).not.toContain('docs');
+    expect(files.get(projectPath)).toBe(project);
+    expect(confirmation()?.[1]).toEqual(
+      expect.objectContaining({
+        detail: expect.stringContaining('This project keeps its own configuration'),
+      })
+    );
+  });
+
+  it('deletes only the project entry when a global server exists', async () => {
+    const global = config(2, { docs });
+    const files = new Map([
+      [globalPath, global],
+      [projectPath, config(2, { docs: { ...docs, disabled: true } })],
+    ]);
+    mockConfigFiles(files);
+    vscodeMock.window.showWarningMessage.mockResolvedValue('Delete');
+    await deleteServer('project');
+    expect(files.get(globalPath)).toBe(global);
+    expect(files.get(projectPath)).not.toContain('docs');
+  });
+
+  it('refuses to delete from unsaved, changed, or attached configuration', async () => {
+    const files = new Map([[projectPath, config(2, { docs })]]);
+    mockConfigFiles(files);
+    vscodeMock.workspace.textDocuments = [
+      { isDirty: true, uri: { fsPath: projectPath, toString: () => projectPath } },
+    ];
+    expect(await deleteServer('project')).toContainEqual(
+      response({ error: expect.stringContaining('unsaved changes') })
+    );
+    expect(vscodeMock.window.showWarningMessage).not.toHaveBeenCalled();
+    vscodeMock.workspace.textDocuments = [];
+    vscodeMock.window.showWarningMessage.mockImplementation(async () => {
+      files.set(projectPath, config(2, { docs: other }));
+      return 'Delete';
+    });
+    expect(await deleteServer('project')).toContainEqual(
+      response({ error: expect.stringContaining('changed while deleting') })
+    );
+    expect(
+      await deleteServer('project', 'docs', { apiVersion: 2, isAttachOnly: true })
+    ).toContainEqual(response({ error: expect.stringContaining('attach-only') }));
+    expect(vscodeMock.workspace.fs.writeFile).not.toHaveBeenCalled();
+  });
+
+  const review = { id: 'review', name: 'Review', path: '/skills/review/SKILL.md' };
+
+  function deleteSkill(
+    id: string,
+    skills: unknown[],
+    options?: Parameters<typeof createServer>[0]
+  ) {
+    return send('DELETE', '/varro/skill', { id, path: '/etc' }, options, skills);
+  }
+
+  it.each([
+    ['a skill folder', 2, review, '/skills/review'],
+    ['a V1 skill', 1, { name: 'review', location: review.path }, '/skills/review'],
+    ['a flat skill file', 2, { id: 'review', path: '/skills/review.md' }, '/skills/review.md'],
+    ['a skills root', 2, { id: 'review', path: '/my/skills/SKILL.md' }, '/my/skills/SKILL.md'],
+    ['a project root', 2, { id: 'review', path: '/repo/SKILL.md' }, '/repo/SKILL.md'],
+  ] as const)('moves %s to the Trash', async (_label, apiVersion, skill, target) => {
+    vscodeMock.window.showWarningMessage.mockResolvedValue('Move to Trash');
+    expect(await deleteSkill('review', [skill], { apiVersion })).toContainEqual(
+      response({ data: true })
+    );
+    expect(confirmation()?.[1]).toEqual({
+      modal: true,
+      detail: expect.stringContaining(`:\n${target}`),
+    });
+    expect(vscodeMock.workspace.fs.delete).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ fsPath: target }),
+      { recursive: target === '/skills/review', useTrash: true }
+    );
+  });
+
+  it('never deletes a folder that also contains another skill', async () => {
+    vscodeMock.window.showWarningMessage.mockResolvedValue('Move to Trash');
+    await deleteSkill('review', [review, { id: 'nested', path: '/skills/review/nested/SKILL.md' }]);
+    expect(vscodeMock.workspace.fs.delete).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ fsPath: review.path }),
+      { recursive: false, useTrash: true }
+    );
+  });
+
+  it('keeps the skill when the user cancels', async () => {
+    expect(await deleteSkill('review', [review])).toContainEqual(response({ data: false }));
+    expect(vscodeMock.workspace.fs.delete).not.toHaveBeenCalled();
+  });
+
+  it('asks again before deleting permanently when there is no Trash', async () => {
+    vscodeMock.workspace.fs.delete.mockRejectedValueOnce(new Error('No Trash'));
+    vscodeMock.window.showWarningMessage.mockResolvedValueOnce('Move to Trash');
+    expect(await deleteSkill('review', [review])).toContainEqual(response({ data: false }));
+    expect(vscodeMock.workspace.fs.delete).toHaveBeenCalledTimes(1);
+
+    vscodeMock.workspace.fs.delete.mockRejectedValueOnce(new Error('No Trash'));
+    vscodeMock.window.showWarningMessage
+      .mockResolvedValueOnce('Move to Trash')
+      .mockResolvedValueOnce('Delete Permanently');
+    expect(await deleteSkill('review', [review])).toContainEqual(response({ data: true }));
+    expect(vscodeMock.workspace.fs.delete).toHaveBeenLastCalledWith(
+      expect.objectContaining({ fsPath: '/skills/review' }),
+      { recursive: true, useTrash: false }
+    );
+  });
+
+  it.each([
+    ['built-in', { id: 'review', path: 'skill://opencode/SKILL.md' }, 'no local file'],
+    [
+      'downloaded',
+      { id: 'review', path: '/home/me/.cache/opencode/skills/abc/review/SKILL.md' },
+      'downloads skill',
+    ],
+    ['unknown', { id: 'different', path: review.path }, 'no longer available'],
+  ])('refuses to delete a %s skill', async (_label, skill, message) => {
+    expect(await deleteSkill('review', [skill])).toContainEqual(
+      response({ error: expect.stringContaining(message) })
+    );
+    expect(vscodeMock.window.showWarningMessage).not.toHaveBeenCalled();
+    expect(vscodeMock.workspace.fs.delete).not.toHaveBeenCalled();
+  });
+
+  it('refuses to delete a skill for an attached server', async () => {
+    expect(
+      await deleteSkill('review', [review], { apiVersion: 2, isAttachOnly: true })
+    ).toContainEqual(response({ error: expect.stringContaining('managed elsewhere') }));
+    expect(vscodeMock.workspace.fs.delete).not.toHaveBeenCalled();
+  });
+});

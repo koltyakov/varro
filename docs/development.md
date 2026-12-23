@@ -308,7 +308,7 @@ It also exposes the Varro extension-host API namespace, `/varro/*`. `VARRO_API_E
 - `DELETE /varro/session-trash/:rootID/delete`
 - `DELETE /varro/session-trash`
 
-Other endpoint groups cover images, prompt completion, model pricing, startup diagnostics, OpenCode config permissions and provider disabling, MCP config, permission allow scopes, decision providers, citations, workspace problems, and session transfers. See [architecture.md](architecture.md#srcextensionsidebar-providerts) for the full grouping.
+Other endpoint groups cover images, prompt completion, model pricing, startup diagnostics, OpenCode config permissions and provider disabling, MCP config, skill deletion, permission allow scopes, decision providers, citations, workspace problems, and session transfers. See [architecture.md](architecture.md#srcextensionsidebar-providerts) for the full grouping.
 
 Those paths share the same `api/request` bridge as OpenCode REST calls, but the extension host resolves them locally instead of forwarding them to OpenCode.
 

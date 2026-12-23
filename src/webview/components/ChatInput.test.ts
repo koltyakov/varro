@@ -402,6 +402,8 @@ afterEach(() => {
   );
   flushSolid();
   setInputTextAndFlush('');
+  setStateAndFlush('hiddenMcps', []);
+  setStateAndFlush('hiddenSkills', []);
   setConnectionInitialized(false);
   flushSolid();
   setIsLoadingAndFlush(false);
@@ -3002,6 +3004,11 @@ describe('ChatInput', () => {
     flushSolid();
     const disconnectedCount = container?.querySelector<HTMLButtonElement>('.toolbar-mcp-count');
     expect(disconnectedCount?.textContent).toContain('0/4');
+
+    setStateAndFlush('hiddenMcps', ['alpha', 'beta']);
+    expect(container?.querySelector('.toolbar-mcp-count')?.textContent).toContain('0/2');
+    setStateAndFlush('hiddenMcps', ['alpha', 'beta', 'gamma', 'delta']);
+    expect(container?.querySelector('.toolbar-mcp-count')).toBeNull();
   });
 
   it.each(['/mcp', '/mcps'])(
@@ -5932,6 +5939,42 @@ describe('ChatInput', () => {
       expect(inputText()).toBe(draft);
     }
   );
+
+  it.each(['/skills ', '/doc', 'Please use /skills ', 'Please use $doc'])(
+    'leaves a hidden skill out of suggestions for %j until it is restored',
+    async (draft) => {
+      setStateAndFlush('commands', [
+        skillCommand('docs', 'Write a document'),
+        skillCommand('docs-review', 'Review a document'),
+      ]);
+      setStateAndFlush('hiddenSkills', ['docs']);
+      setInputTextAndFlush(draft);
+      renderChatInput();
+      keyUpInDraft(draft.at(-1)!);
+      await settle();
+      const suggestions = () =>
+        [...container!.querySelectorAll('.composer-completion-title')]
+          .map((item) => item.textContent?.replace('/skill:', ''))
+          .filter((name) => name?.startsWith('docs'));
+      expect(suggestions()).toEqual(['docs-review']);
+
+      setStateAndFlush('hiddenSkills', []);
+      await settle();
+      expect(suggestions().toSorted()).toEqual(['docs', 'docs-review']);
+    }
+  );
+
+  it('still runs a hidden skill typed by its full name', async () => {
+    setStateAndFlush('commands', [skillCommand('docs', 'Write a document')]);
+    setStateAndFlush('hiddenSkills', ['docs']);
+    setInputTextAndFlush('/docs release notes');
+    renderChatInput();
+    expect(container?.querySelector('[data-chip-type="mention-skill"]')?.textContent).toBe('docs');
+    pressComposerEnter();
+    await settle();
+    expect(runSlashCommandByNameMock).toHaveBeenCalledExactlyOnceWith('docs', 'release notes');
+    expect(sendMessageMock).not.toHaveBeenCalled();
+  });
 
   it('renders a skill selected from the leading skills picker as a chip', async () => {
     setStateAndFlush('commands', [skillCommand('docs', 'Write a document')]);
