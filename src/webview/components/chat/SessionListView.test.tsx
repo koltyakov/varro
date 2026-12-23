@@ -3903,6 +3903,48 @@ describe('SessionListView actions', () => {
     expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 
+  it('shows a worktree folder in Explorer from its row menu', () => {
+    const send = installBridgeSender();
+    mockEmptyDiffSummary();
+    openRepoWorkspace();
+    seedSessions([
+      session('worktree', Date.now(), {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      }),
+    ]);
+    renderSessionList();
+
+    openSessionActions(container.querySelector<HTMLElement>('.session-item')!);
+    clickMenuItem('Show files in Explorer');
+
+    expect(send).toHaveBeenCalledWith({
+      type: 'vscode/open-folder',
+      payload: {
+        sessionId: 'worktree',
+        directory: '/worktrees/feature',
+        target: 'explorer',
+      },
+    });
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it('hides the Explorer action when a worktree folder is inside the workspace', () => {
+    mockEmptyDiffSummary();
+    openRepoWorkspace();
+    seedSessions([
+      session('worktree', Date.now(), {
+        directory: '/repo/packages/app',
+        isGitWorktree: true,
+      }),
+    ]);
+    renderSessionList();
+
+    openSessionActions(container.querySelector<HTMLElement>('.session-item')!);
+    const menu = document.querySelector<HTMLElement>('[aria-label="Session actions"]');
+    expect(menu?.textContent).not.toContain('Show files in Explorer');
+  });
+
   it('opens a worktree in a new window from its group header menu', async () => {
     vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
       scope: 'project',
@@ -3932,17 +3974,56 @@ describe('SessionListView actions', () => {
     expect(
       Array.from(menu!.querySelectorAll('[role="menuitem"]'), (item) => item.textContent?.trim())
     ).toEqual([
-      'Open in Editor',
+      'Open worktree in new window',
+      'Show files in Explorer',
       'Open in Terminal',
       'Copy path',
       'Archive sessions',
       'Remove worktree…',
     ]);
-    clickMenuItem('Open in Editor');
+    clickMenuItem('Open worktree in new window');
 
     expect(send).toHaveBeenCalledWith({
       type: 'vscode/open-folder',
       payload: { sessionId: 'worktree-session', directory: '/worktrees/feature' },
+    });
+    expect(document.querySelector('[aria-label="Worktree actions"]')).toBeNull();
+  });
+
+  it('shows a worktree folder in Explorer from its group header menu', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+    });
+    const send = installBridgeSender();
+    openRepoWorkspace();
+    seedSessions([
+      session('main-session', Date.now(), { directory: '/repo' }),
+      session('worktree-session', Date.now() - 1, {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      }),
+    ]);
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(2)
+    );
+    const header = Array.from(
+      container.querySelectorAll<HTMLElement>('.session-worktree-group-header')
+    ).find((element) => element.textContent?.includes('feature'))!;
+    header.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })
+    );
+    flushSolid();
+    clickMenuItem('Show files in Explorer');
+
+    expect(send).toHaveBeenCalledWith({
+      type: 'vscode/open-folder',
+      payload: {
+        sessionId: 'worktree-session',
+        directory: '/worktrees/feature',
+        target: 'explorer',
+      },
     });
     expect(document.querySelector('[aria-label="Worktree actions"]')).toBeNull();
   });
@@ -4004,7 +4085,8 @@ describe('SessionListView actions', () => {
     );
     flushSolid();
     const menu = document.querySelector<HTMLElement>('[aria-label="Worktree actions"]');
-    expect(menu?.textContent).not.toContain('Open in Editor');
+    expect(menu?.textContent).not.toContain('Open folder in new window');
+    expect(menu?.textContent).not.toContain('Show files in Explorer');
     expect(menu?.textContent).toContain('Open in Terminal');
     clickMenuItem('Open in Terminal');
 

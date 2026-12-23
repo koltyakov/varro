@@ -16,10 +16,12 @@ import { writeClipboard } from '../../lib/write-clipboard';
 import type { Session } from '../../types';
 import { showSessionActionFeedback } from './SessionActionFeedback';
 import {
+  canShowSessionFolderInExplorer,
   copySessionFolderPath,
   mergeSessionWorktree,
   moveSessionWorktreeResults,
   openSessionTerminal,
+  showSessionFolderInExplorer,
 } from './session-location-actions';
 
 type RenameSelection = { start: number; end: number };
@@ -375,17 +377,26 @@ export function SessionActionsMenu(props: {
                       : 'Open folder in new window'}
                   </button>
                 </Show>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    const directory = props.session.directory;
-                    props.state.close();
-                    void copySessionFolderPath(directory);
-                  }}
+                <Show
+                  when={
+                    supportsEditors() &&
+                    props.session.isGitWorktree &&
+                    canShowSessionFolderInExplorer(props.session.directory)
+                  }
                 >
-                  {props.session.isGitWorktree ? 'Copy worktree path' : 'Copy folder path'}
-                </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const sessionId = props.session.id;
+                      const directory = props.session.directory;
+                      props.state.close();
+                      showSessionFolderInExplorer(sessionId, directory);
+                    }}
+                  >
+                    Show files in Explorer
+                  </button>
+                </Show>
                 <Show when={supportsTerminals()}>
                   <button
                     type="button"
@@ -402,7 +413,19 @@ export function SessionActionsMenu(props: {
                       : 'Open terminal in folder'}
                   </button>
                 </Show>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const directory = props.session.directory;
+                    props.state.close();
+                    void copySessionFolderPath(directory);
+                  }}
+                >
+                  {props.session.isGitWorktree ? 'Copy worktree path' : 'Copy folder path'}
+                </button>
                 <Show when={props.session.isGitWorktree}>
+                  <div class="session-item-actions-separator" role="separator" />
                   <button
                     type="button"
                     role="menuitem"

@@ -53,9 +53,9 @@ explanation.
 - Only moved conversations and worktree chats show a location icon after the title. Ordinary unmoved
   chats have no folder icon. Click or right-click the icon to open the location menu.
   For a server-confirmed Git worktree, the Git icon's tooltip shows the worktree name. For a moved
-  folder, the tooltip shows the full path. The menu offers "Open in Editor", which opens the location
-  in a separate VS Code window, and "Open in Terminal", which opens an integrated terminal there.
-  Neither action moves the conversation.
+  folder, the tooltip shows the full path. The menu offers "Open worktree in new window" or "Open
+  folder in new window", and "Open in Terminal", which opens an integrated terminal there. Neither
+  action moves the conversation.
 - V2 session lists carry presentation-only worktree metadata, read once per project inventory rather
   than once per row. Worktree paths use the same Git icon and just the directory name in the list, without
   `Moved to` or `Worktree:` prefixes. This metadata never grants
@@ -79,8 +79,8 @@ explanation.
   HEAD, or index, integrate commits, or overwrite existing changes. Source-only snapshot commits may
   retain a recovery copy before verified cleanup; target commits are forbidden.
 - Every group menu offers "Open in Terminal" and "Copy path" for the group's folder.
-- Group menus other than the workspace's own group offer "Open in Editor", which opens the group's
-  folder in a separate VS Code window, and "Archive sessions" for their root sessions.
+- Group menus other than the workspace's own group offer "Open worktree in new window" or "Open
+  folder in new window", and "Archive sessions" for their root sessions.
   Folder group menus also offer "Move sessions to Recycle Bin". On OpenCode V2, worktree group menus
   offer "Remove worktree…", which archives the worktree's root sessions, removes the clean worktree
   through OpenCode's worktree API without forcing, and restores the archive flags if removal fails.
@@ -88,6 +88,8 @@ explanation.
   removing it. Sessions still running in that worktree, or the worktree being open in VS Code, block
   removal. V1 servers do not offer removal because their worktree API force-removes the folder and
   deletes its branch.
+- Location menus, session row menus, and worktree group menus offer "Show files in Explorer" for
+  outside-workspace worktrees without moving the conversation.
 - Varro saves a bounded, server-scoped link in the originating workspace's local state. The session
   remains in that project's list after selection changes and editor reloads, with a destination label
   using the same layout as workspace labels. This does not move or copy the OpenCode session.

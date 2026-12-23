@@ -207,7 +207,8 @@ describe('ActiveChatHeader', () => {
         document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
       );
       expect(items.map((item) => item.textContent?.trim())).toEqual([
-        'Open in Editor',
+        worktree ? 'Open worktree in new window' : 'Open folder in new window',
+        ...(worktree ? ['Show files in Explorer'] : []),
         'Open in Terminal',
         'Copy path',
         ...(worktree ? ['Merge changes', 'Migrate changes'] : []),
@@ -390,9 +391,7 @@ describe('ActiveChatHeader', () => {
     setState(storePath('editorContext', 'workspaceFolders', [{ name: 'Repo', path: '/repo' }]));
     flushSolid();
     setState(
-      storePath('sessions', [
-        session({ directory: '/worktrees/feature', isGitWorktree: true }),
-      ])
+      storePath('sessions', [session({ directory: '/worktrees/feature', isGitWorktree: true })])
     );
     flushSolid();
     renderHeader();
@@ -425,9 +424,7 @@ describe('ActiveChatHeader', () => {
     setState(storePath('editorContext', 'workspaceFolders', [{ name: 'Repo', path: '/repo' }]));
     flushSolid();
     setState(
-      storePath('sessions', [
-        session({ directory: '/repo/packages/app', isGitWorktree: true }),
-      ])
+      storePath('sessions', [session({ directory: '/repo/packages/app', isGitWorktree: true })])
     );
     flushSolid();
     renderHeader();

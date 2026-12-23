@@ -135,9 +135,11 @@ import { Tooltip } from '../Tooltip';
 import { clampPopupToViewport } from '../../lib/popup-position';
 import { sessionDiffSummaries } from './session-diff-summaries';
 import {
+  canShowSessionFolderInExplorer,
   copySessionFolderPath,
   deleteSessionWorktree,
   openSessionTerminal,
+  showSessionFolderInExplorer,
 } from './session-location-actions';
 import { sessionStore } from '../../lib/stores/session-store';
 import { sessionGoalStore } from '../../lib/stores/session-goal-store';
@@ -3175,7 +3177,31 @@ export function SessionListView(props: {
                           });
                         }}
                       >
-                        Open in Editor
+                        {menu().group.isWorktree
+                          ? 'Open worktree in new window'
+                          : 'Open folder in new window'}
+                      </button>
+                    </Show>
+                    <Show
+                      when={
+                        supportsEditors() &&
+                        menu().group.isWorktree &&
+                        canShowSessionFolderInExplorer(menu().group.directory)
+                      }
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          const current = menu();
+                          setWorktreeMenu(null);
+                          showSessionFolderInExplorer(
+                            current.group.sessions[0]!.id,
+                            current.group.directory
+                          );
+                        }}
+                      >
+                        Show files in Explorer
                       </button>
                     </Show>
                     <Show when={supportsTerminals()}>

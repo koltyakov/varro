@@ -147,7 +147,7 @@ for (const [width, isGitWorktree] of [
     await location.click({ button: 'right' });
     await expect(
       page.getByRole('menuitem', {
-        name: 'Open in Editor',
+        name: isGitWorktree ? 'Open worktree in new window' : 'Open folder in new window',
         exact: true,
       })
     ).toBeVisible();

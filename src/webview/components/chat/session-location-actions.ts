@@ -1,9 +1,30 @@
 import { sendMessage } from '../../hooks/useOpenCode';
-import { isSameWorkspacePath } from '../../../shared/workspace-path';
+import {
+  getRelativePathWithinWorkspace,
+  isSameWorkspacePath,
+} from '../../../shared/workspace-path';
+import { postMessage } from '../../lib/bridge';
 import { client } from '../../lib/client';
-import { setError } from '../../lib/state';
+import { setError, state } from '../../lib/state';
 import { writeClipboard } from '../../lib/write-clipboard';
 import { showSessionActionFeedback } from './SessionActionFeedback';
+
+export function canShowSessionFolderInExplorer(directory: string): boolean {
+  const workspacePaths = [
+    ...(state.editorContext.workspaceFolders ?? []).map((folder) => folder.path),
+    state.editorContext.workspacePath,
+  ];
+  return !workspacePaths.some(
+    (workspacePath) => getRelativePathWithinWorkspace(directory, workspacePath) !== null
+  );
+}
+
+export function showSessionFolderInExplorer(sessionId: string, directory: string): void {
+  postMessage({
+    type: 'vscode/open-folder',
+    payload: { sessionId, directory, target: 'explorer' },
+  });
+}
 
 export async function copySessionFolderPath(directory: string): Promise<void> {
   if (!(await writeClipboard(directory))) {
