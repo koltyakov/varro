@@ -17,7 +17,9 @@ import {
 import { client } from '../../lib/client';
 import type { ClipboardImage } from '../../lib/app-state-types';
 import { reserveAttachmentSequence } from '../../lib/attachment-order';
-import { isSamePath } from '../../lib/path-display';
+import { isAbsolutePath, isSamePath } from '../../lib/path-display';
+import { splitExternalLinkText } from '../../lib/external-link';
+import { isLargeTextPaste } from '../../../shared/pasted-text';
 import {
   formatContextLineRanges,
   subtractContextLineRanges,
@@ -452,9 +454,8 @@ export function createComposerPaste(options: ClipboardOptions) {
       imageItems.length === 0 &&
       pdfFiles.length === 0 &&
       pastedText.trim() &&
-      pastedText.length <= 256 * 1024 &&
       pastedContextFiles.length === 0 &&
-      !/(^|\s)@\S+/.test(pastedText)
+      !/(^|[\s(])@\S+/.test(pastedText)
     ) {
       // SAFETY: handlePasteInsertion reads this flag from the same paste event
       // after RichComposerArea inserts the text synchronously.
@@ -604,7 +605,17 @@ export function createComposerPaste(options: ClipboardOptions) {
     insertion: RichComposerPasteInsertion,
     plainTextOnly: boolean
   ) {
-    if (pastedText.split(/\r\n|\r|\n/).length < 10) return;
+    const matchSource =
+      pastedText.length <= 256 * 1024 && pastedText.split(/\r\n|\r|\n/, 10).length === 10;
+    if (!matchSource) {
+      if (!isLargeTextPaste(pastedText)) return;
+      const value = pastedText.trim();
+      if (!/[\r\n]/.test(value)) {
+        if (isAbsolutePath(value) || /^(?:\.{1,2}|~)[\\/]/.test(value)) return;
+        const [link, rest] = splitExternalLinkText(value);
+        if (link?.type === 'external-link' && !rest) return;
+      }
+    }
 
     // The paste is already editable and sendable. Only upgrade it while this
     // lookup still owns the unchanged draft and its undo entry.
@@ -649,7 +660,11 @@ export function createComposerPaste(options: ClipboardOptions) {
       if (!match) attachLargePaste(pastedText, insertion);
     };
     const timeout = setTimeout(() => settle(null), COPIED_SELECTION_MATCH_TIMEOUT_MS);
-    void client.varro.matchCopiedSelection(pastedText, plainTextOnly).then(settle, (err) => {
+    // Let the native insertion publish its undo entry even when no lookup is needed.
+    const lookup = matchSource
+      ? client.varro.matchCopiedSelection(pastedText, plainTextOnly)
+      : Promise.resolve(null);
+    void lookup.then(settle, (err) => {
       logError('chat-input:matchCopiedSelection', err);
       settle(null);
     });

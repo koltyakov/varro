@@ -82,6 +82,7 @@ import type {
   SessionStatus,
 } from '../../../shared/opencode-types';
 import type { OpenCodeRequestOptions } from '../../open-code-transport';
+import { PromptAdmissions } from '../../prompt-admissions';
 import { OpenCodeResponseTooLargeError } from '../../opencode-response-error';
 import { OpenCodeV2SessionState } from './session-state';
 import { getOpenCodeApiCapabilities } from '../../opencode-api-capabilities';
@@ -464,6 +465,8 @@ export class OpenCodeV2Adapter {
   private readonly inputTypes = new Map<string, string>();
   private readonly failures = new Map<string, V2MessageContext>();
   private readonly submissions = new Map<string, Promise<unknown>>();
+  private readonly admissions = new PromptAdmissions();
+  private readonly deliveries = new Map<string, () => void>();
   private readonly foregroundChildProgress = new Map<string, string>();
   private readonly stepFiles = new OpenCodeV2StepFiles();
   private taskControlsGeneration = 0;
@@ -559,6 +562,7 @@ export class OpenCodeV2Adapter {
         this.inputTypes.set(data.inboxID, goalKickoff ? 'user' : String(item?.type));
       }
       if (type === 'session.inbox.delivered' && isString(data.inboxID)) {
+        this.deliveries.get(`${data.sessionID}:${data.inboxID}`)?.();
         if (this.inputTypes.get(data.inboxID) === 'user') {
           context.parentID = data.inboxID;
           context.hasAssistant = false;
@@ -1791,6 +1795,23 @@ export class OpenCodeV2Adapter {
         return true;
       }
       if (['prompt_async', 'prompt', 'message', 'command'].includes(action) && method === 'POST') {
+        const started = this.admissions.capture();
+        const admit = (post: () => Promise<unknown>) => {
+          const native = () =>
+            this.admissions.admit(sessionID, started, async () => {
+              // Delivery proves the runner consumed this exact prompt, even if the
+              // admission HTTP response stalls. A generic busy event cannot do that.
+              if (!isString(input.messageID)) return post();
+              const key = `${sessionID}:${input.messageID}`;
+              const delivered = new Promise<void>((resolve) => this.deliveries.set(key, resolve));
+              try {
+                return await Promise.race([post(), delivered]);
+              } finally {
+                this.deliveries.delete(key);
+              }
+            });
+          return options.admitPrompt ? options.admitPrompt(native) : native();
+        };
         return this.submit(sessionID, async () => {
           const model = v2ModelRef(input.model);
           if (model && input.variant !== undefined) model.variant = input.variant;
@@ -1935,18 +1956,22 @@ export class OpenCodeV2Adapter {
               const skills = await data<SkillInfo[]>('GET', query('/api/skill', true));
               const skill = skills.find((entry) => entry.id === input.command);
               if (skill) {
-                await raw('POST', `${endpoint}/prompt`, {
-                  ...payload,
-                  skills: [...new Set([skill.id, ...attachedSkillIds])].map((id) => ({ id })),
-                });
+                await admit(() =>
+                  raw('POST', `${endpoint}/prompt`, {
+                    ...payload,
+                    skills: [...new Set([skill.id, ...attachedSkillIds])].map((id) => ({ id })),
+                  })
+                );
                 return;
               }
             }
           }
-          const admitted = await raw(
-            'POST',
-            `${endpoint}/${action === 'command' ? 'command' : 'prompt'}`,
-            action === 'command' ? { ...payload, name: input.command } : payload
+          const admitted = await admit(() =>
+            raw(
+              'POST',
+              `${endpoint}/${action === 'command' ? 'command' : 'prompt'}`,
+              action === 'command' ? { ...payload, name: input.command } : payload
+            )
           );
           // Commands run asynchronously in V2; their messages arrive through events and history.
           if (action === 'command') return;
@@ -1962,18 +1987,20 @@ export class OpenCodeV2Adapter {
         });
       }
       if (action === 'abort') {
-        if (this.backgroundWork.isWaiting(sessionID)) {
-          const handledShells = await this.cancelBackgroundJobs(sessionID, raw);
-          await Promise.all(
-            this.backgroundWork
-              .shellIDs(sessionID)
-              .filter((id) => !handledShells.has(id))
-              .map((id) => raw('DELETE', query(`/api/shell/${encodeURIComponent(id)}`, true)))
-          );
-          this.backgroundWork.clearSession(sessionID);
-        }
-        await raw('POST', `${endpoint}/interrupt?resume=false`, {});
-        return true;
+        return this.admissions.reserveStop(sessionID, options.signal).run(async () => {
+          if (this.backgroundWork.isWaiting(sessionID)) {
+            const handledShells = await this.cancelBackgroundJobs(sessionID, raw);
+            await Promise.all(
+              this.backgroundWork
+                .shellIDs(sessionID)
+                .filter((id) => !handledShells.has(id))
+                .map((id) => raw('DELETE', query(`/api/shell/${encodeURIComponent(id)}`, true)))
+            );
+            this.backgroundWork.clearSession(sessionID);
+          }
+          await raw('POST', `${endpoint}/interrupt?resume=false`, {});
+          return true;
+        });
       }
       if (action === 'resume-steering' && method === 'POST') {
         const inbox = await data<SessionInboxInfo[]>('GET', `${endpoint}/inbox`);

@@ -58,6 +58,18 @@ function createRalphRun() {
 }
 
 describe('webview message validation', () => {
+  it('validates both owners when a created session adopts the New Chat tray', () => {
+    const type = 'composer/draft-select';
+    const payload = {
+      key: 'varro.inputDraft:created:session',
+      restore: false,
+      adoptFrom: 'varro.inputDraft:new:session',
+    };
+    expect(parseWebviewMessage({ type, payload })).toEqual({ type, payload });
+    expect(parseWebviewMessage({ type, payload: { ...payload, adoptFrom: 'invalid' } })).toBeNull();
+    expect(parseWebviewMessage({ type, payload: { ...payload, restore: true } })).toBeNull();
+  });
+
   it('allows only session-scoped read-only goal inspection', () => {
     expect(isAllowedApiRequest('GET', '/session/ses_one/goal?directory=%2Frepo')).toBe(true);
     expect(isAllowedApiRequest('POST', '/session/ses_one/goal')).toBe(false);

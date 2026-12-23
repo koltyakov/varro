@@ -1,6 +1,9 @@
 /* oxlint-disable anti-slop/no-runtime-typeof, anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns -- REST payloads are untrusted and validated against endpoint contracts before use. */
 /* oxlint-disable anti-slop/no-known-value-widening -- SAFETY: Endpoint assertions follow route-specific runtime validation. */
-import { CURRENT_OPENCODE_ENDPOINTS } from '../../../shared/opencode-endpoints';
+import {
+  CURRENT_OPENCODE_ENDPOINTS,
+  STOPPED_BEFORE_ADMISSION,
+} from '../../../shared/opencode-endpoints';
 import { createOpenCodeMessageID } from '../../../shared/opencode-id';
 import { isExhaustedQuotaMessage } from '../../../shared/quota-continuation';
 import {
@@ -22,6 +25,7 @@ import type { RequestScope } from '../request-context';
 function isKnownPreAdmissionPromptFailure(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return (
+    message === STOPPED_BEFORE_ADMISSION ||
     /^4\d{2}(?:\s|$)/.test(message) ||
     message.includes('OpenCode server is not accepting requests while stopping')
   );

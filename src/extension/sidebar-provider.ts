@@ -172,6 +172,7 @@ import { SidebarProviderBridge } from './sidebar-provider-bridge';
 import { SidebarProviderContextFiles } from './sidebar-provider-context-files';
 import { SidebarProviderRuntime } from './sidebar-provider-runtime';
 import { WebviewSession } from './webview-session';
+import { PromptAdmissions } from './prompt-admissions';
 import {
   raceAgainstAbort,
   WorkspaceSessionStatusCoordinator,
@@ -349,6 +350,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly legacyFollowupPersistence: HostPersistence;
   private readonly generatedDependencyTreeGuard: GeneratedDependencyTreeGuard;
   private readonly workspaceSessionStatusCoordinator = new WorkspaceSessionStatusCoordinator();
+  private readonly promptAdmissions = new PromptAdmissions();
   private readonly endpoints = new Set<WebviewEndpoint>();
   private readonly serverMemoryPermissions: ServerMemoryPermissionStore;
   private readonly editorPanels = new Map<string, EditorEndpoint>();
@@ -1106,6 +1108,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       server: endpointServer,
       legacyFollowupPersistence: this.legacyFollowupPersistence,
       workspaceSessionStatusCoordinator: this.workspaceSessionStatusCoordinator,
+      promptAdmissions: this.promptAdmissions,
       contextProvider: this.contextProvider,
       providerLimitService: this.providerLimitService,
       sessionState: this.sessionState,
@@ -1740,7 +1743,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
             contextFilesState.commitDraft(message.payload);
             return;
           }
-          contextFilesState.selectDraft(message.payload.key);
+          contextFilesState.selectDraft(message.payload.key, message.payload.adoptFrom);
           if (!message.payload.restore) return;
           const images = this.draftImages.list(imageOwner());
           if (images.length)

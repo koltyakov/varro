@@ -76,6 +76,7 @@ function createCallbacks(): MessageRouterCallbacks {
     updateConfig: vi.fn(() => Promise.resolve()),
     handleApiRequest: vi.fn(() => Promise.resolve()),
     cancelApiRequest: vi.fn(),
+    trackPrompt: vi.fn(),
     handleRalphMessage: vi.fn(),
     handlePromptCacheMessage: vi.fn(),
     updateQueuedMessages: vi.fn(() => Promise.resolve()),
@@ -594,6 +595,7 @@ const DISPATCH_EXPECTATIONS = {
     { callback: 'handleApiRequest', args: [{ id: 1, method: 'GET', path: '/session' }] },
   ],
   'api/cancel': [{ callback: 'cancelApiRequest', args: [{ id: 1, cancelKey: 'session-1' }] }],
+  'session/send-pending': [{ callback: 'trackPrompt', args: ['msg_one', true] }],
   'ralph/start': [
     { callback: 'handleRalphMessage', args: [VALID_WEBVIEW_MESSAGES['ralph/start']] },
   ],

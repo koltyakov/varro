@@ -34,7 +34,7 @@ import { onMessage, postMessage } from '../../lib/bridge';
 import * as clientModule from '../../lib/client';
 import type { SelectedModel, SessionSelectionOptions } from '../../lib/app-state-types';
 import { appStore } from '../../lib/stores/app-store';
-import { manualWorkspaceSelection } from '../../lib/app-state';
+import { manualWorkspaceSelection, readLatestActiveSessionId } from '../../lib/app-state';
 import type { AppState } from '../../lib/app-state';
 import { logInfo } from '../../lib/log';
 import { composerStore } from '../../lib/stores/composer-store';
@@ -100,10 +100,12 @@ import {
 import {
   adoptFirstSend,
   clearNewChatDraftDirectory,
+  firstSendPending,
   getNewChatDraftGeneration,
   startNewChatDraft,
   takeNewChatDraftSetup,
 } from '../../lib/new-chat-draft';
+import { adoptPreparingPrompts, pendingDraftTarget, stopPrompts } from '../../lib/prompt-admission';
 import { getEffectiveComposerSessionId } from '../../lib/state-view-persistence';
 import { readInitialWebviewState, readWebviewInstanceContext } from '../../lib/state-stored-values';
 import { trackViewAttention } from '../../lib/view-attention';
@@ -203,6 +205,8 @@ export type SendMessageOptions = {
   newSessionWorkspace?: SessionWorkspaceTarget;
   queuedMessageDispatch?: { itemId: string; lease: number };
   detachComposer?: boolean;
+  onBlockedByEarlierSend?: (unsent: readonly string[]) => void;
+  onStopped?: () => void;
   onOptimisticPublish?: () => void;
   validateBeforeSend?: () => Promise<boolean>;
 };
@@ -255,13 +259,13 @@ export interface OpenCodeRuntime {
   manageChildTask(sessionId: string, action: 'stop' | 'background'): Promise<string>;
   undoSession(): Promise<void>;
   redoSession(): Promise<void>;
-  initSession(): Promise<void>;
+  initSession(): Promise<boolean>;
   runSlashCommandByName(
     name: string,
     args: string,
     options?: SessionCommandOptions
   ): Promise<boolean>;
-  reviewSession(): Promise<void>;
+  reviewSession(): Promise<boolean>;
   compactSession(): Promise<void>;
   respondPermission(
     sessionId: string,
@@ -3292,8 +3296,16 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     isSessionWorking: (sessionId) => isSessionTreeStatusWorking(sessionId),
     sendEditedMessage: (text, sessionId, queuedAttachments) =>
       sessionSendOperations.sendMessage(text, { targetSessionId: sessionId, queuedAttachments }),
-    prepareEditedMessageSend: (text, sessionId, queuedAttachments, selectedModel, selectedAgent) =>
+    prepareEditedMessageSend: (
+      text,
+      sessionId,
+      queuedAttachments,
+      selectedModel,
+      selectedAgent,
+      messageId
+    ) =>
       sessionSendOperations.prepareSendMessage(text, {
+        messageId,
         targetSessionId: sessionId,
         queuedAttachments,
         selectedModel,
@@ -3351,8 +3363,12 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       return variant ? { ...routing, variant } : routing;
     },
     startLoading: uiStore.startLoading,
-    runSessionCommand: (sessionId, input) =>
-      client.session.command(sessionId, input, { directory: getSessionDirectory(sessionId) }),
+    runSessionCommand: (sessionId, input) => {
+      clearPendingAbort(sessionId);
+      return client.session.command(sessionId, input, {
+        directory: getSessionDirectory(sessionId),
+      });
+    },
     shouldApplyToActiveSession: (sessionId) => appStore.state.activeSessionId === sessionId,
     upsertMessageInfo: sessionStore.upsertMessageInfo,
     upsertPart: sessionStore.upsertPart,
@@ -3416,7 +3432,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
   });
 
   const sessionManagementOperations = new SessionManagementOperations({
-    getActiveSessionId: () => appStore.state.activeSessionId,
+    getActiveSessionId: readLatestActiveSessionId,
     getWorkspaceGeneration: () => workspaceGeneration,
     getSessionSelectionGeneration: () => sessionSelectionGeneration,
     getNewChatDraftGeneration,
@@ -3459,7 +3475,11 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     buildCreatePermission: (mode) => getSessionPermissionRulesForMode(mode, 'create'),
     upsertSession,
     resetToolCallExpansionState,
-    setActiveSessionId: sessionStore.setActiveSessionId,
+    setActiveSessionId: (id) => {
+      if (id) adoptPreparingPrompts(id);
+      if (firstSendPending()) appStore.defaultAppState.activateCreatedSession(id);
+      else sessionStore.setActiveSessionId(id);
+    },
     clearDraftCurrentDocumentState: composerStore.clearDraftCurrentDocumentState,
     adoptDraftCurrentDocumentState: (sessionId) => {
       adoptFirstSend(sessionId);
@@ -3467,7 +3487,13 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     },
     setSessionStatusEntry,
     setSessionUsageLimit: sessionStore.setSessionUsageLimit,
-    persistActiveSessionId: sessionStore.persistActiveSessionId,
+    persistActiveSessionId: (sessionId, directory) => {
+      sessionStore.persistActiveSessionId(sessionId);
+      clearNewChatDraftDirectory();
+      sessionStore.persistLastOpenedView(
+        directory ? { type: 'session', sessionId, directory } : { type: 'session', sessionId }
+      );
+    },
     markSessionSeen: sessionStore.markSessionSeen,
     getDefaultSelectedModel: routingStore.getPersistedSelectedModel,
     setSelectedModel: routingStore.setSelectedModel,
@@ -3680,20 +3706,12 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     workspaceTarget?: SessionWorkspaceTarget,
     selectedModel?: SelectedModel | null
   ): Promise<string | null> {
-    const sessionId = await sessionManagementOperations.createSession(
+    return sessionManagementOperations.createSession(
       title,
       initialPermissionMode,
       workspaceTarget,
       selectedModel
     );
-    if (sessionId) {
-      clearNewChatDraftDirectory();
-      const directory = getSessionDirectory(sessionId);
-      sessionStore.persistLastOpenedView(
-        directory ? { type: 'session', sessionId, directory } : { type: 'session', sessionId }
-      );
-    }
-    return sessionId;
   }
 
   async function loadFullSessionHistory(sessionId: string) {
@@ -3915,8 +3933,12 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     await sessionActionOperations.openPlan(markdown, sessionId);
   }
 
-  async function abortSession(sessionId?: string) {
-    await sessionControlOperations.abortSession(sessionId);
+  async function abortSession(target?: string) {
+    const draft = uiStore.sessionListOwnsComposer() ? pendingDraftTarget() : undefined;
+    const sessionId = target ?? (draft === undefined ? appStore.state.activeSessionId : draft);
+    const root = sessionId && (sessionStore.getSessionTreeRootId(sessionId) || sessionId);
+    const ids = root ? sessionStore.getSessionTreeIds(root) : [];
+    return stopPrompts(ids, () => sessionControlOperations.abortSession(sessionId));
   }
 
   async function manageChildTask(
@@ -3978,7 +4000,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
   }
 
   async function initSession() {
-    await sessionActionOperations.initSession();
+    return sessionActionOperations.initSession();
   }
 
   async function runSlashCommandByName(
@@ -3990,7 +4012,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
   }
 
   async function reviewSession() {
-    await sessionControlOperations.reviewSession();
+    return sessionControlOperations.reviewSession();
   }
 
   async function compactSession() {

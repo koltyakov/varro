@@ -7,6 +7,8 @@ import { collectSteeringMessages } from '../../lib/message-steering';
 import { getSessionHistoryPromptEntries } from '../../lib/message-window';
 import type { ChildInterruptResult } from '../../../shared/child-task-controls';
 import { isMessageAtOrAfter } from '../../../shared/message-order';
+import { createOpenCodeMessageID } from '../../../shared/opencode-id';
+import { beginPrompt, promptStopped } from '../../lib/prompt-admission';
 
 type ResolvedModel = { providerID: string; modelID: string; variant?: string };
 type SessionUsageLimitSnapshot =
@@ -51,13 +53,15 @@ export async function interruptChildWithDependencies(
   return result;
 }
 
+export const REVIEW_PROMPT = 'review the current changes in my code and provide feedback';
+
 export async function reviewSessionWithDependencies(
   deps: {
     sendMessage(prompt: string): Promise<void | boolean | object>;
   },
-  prompt = 'review the current changes in my code and provide feedback'
+  prompt = REVIEW_PROMPT
 ) {
-  await deps.sendMessage(prompt);
+  return (await deps.sendMessage(prompt)) !== false;
 }
 
 export async function abortSessionWithDependencies(
@@ -90,42 +94,27 @@ export async function abortSessionWithDependencies(
     deps.skipPlanSession(rootSessionId);
   }
 
-  const previousStatuses = new Map(
-    sessionTreeIds.map((id) => [id, deps.getSessionStatus(id)] as const)
-  );
-  const previousUsageLimits = new Map(
-    sessionTreeIds.map((id) => [id, deps.getSessionUsageLimit(id) || null] as const)
-  );
-
   deps.markPendingAbortTree(sessionTreeIds);
   for (const id of sessionTreeIds) flushMessagePresentation(id);
-  for (const id of sessionTreeIds) {
-    deps.setSessionStatusEntry(id, { type: 'idle' });
-  }
-  if (deps.getActiveSessionId() === sessionId) deps.stopLoading();
 
-  try {
-    await Promise.all(
-      sessionTreeIds.map(async (id) => {
-        await deps.abortRemoteSession(id);
-        // An acknowledged stop must reconcile even if its SSE completion was lost.
-        // A refresh failure is not an abort failure and must not restore busy state.
-        try {
-          await deps.syncSessionMessages?.(id);
-        } catch (err) {
-          deps.logError('syncSessionMessages after abort', err);
-        }
-      })
+  const results = await Promise.allSettled(
+    sessionTreeIds.map(async (id) => {
+      await deps.abortRemoteSession(id);
+      deps.setSessionStatusEntry(id, { type: 'idle' });
+      if (id === sessionId && deps.getActiveSessionId() === id) deps.stopLoading();
+      // An acknowledged stop must reconcile even if its SSE completion was lost.
+      // A refresh failure is not an abort failure and must not restore busy state.
+      void deps.syncSessionMessages?.(id).catch((err) => {
+        deps.logError('syncSessionMessages after abort', err);
+      });
+    })
+  );
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) {
+    const err: unknown = failure.reason;
+    deps.clearPendingAbortTree(
+      sessionTreeIds.filter((_, index) => results[index]?.status === 'rejected')
     );
-  } catch (err) {
-    deps.clearPendingAbortTree(sessionTreeIds);
-    for (const id of sessionTreeIds) {
-      const previousStatus = previousStatuses.get(id);
-      if (previousStatus) {
-        deps.setSessionStatusEntry(id, previousStatus);
-      }
-      deps.setSessionUsageLimit(id, previousUsageLimits.get(id) || null);
-    }
     deps.setError?.(
       err instanceof Error ? `Failed to stop the run: ${err.message}` : 'Failed to stop the run'
     );
@@ -216,7 +205,8 @@ export async function editMessageWithDependencies(
       sessionId: string,
       queuedAttachments?: QueuedAttachmentSnapshot,
       selectedModel?: ResolvedModel,
-      selectedAgent?: string
+      selectedAgent?: string,
+      messageId?: string
     ): (beforeOptimisticPublish?: () => void) => Promise<boolean>;
     stopLoading(): void;
     setError(message: string): void;
@@ -268,6 +258,7 @@ export async function editMessageWithDependencies(
   );
   const selectedModel = options?.selectedModel ?? target.info.model;
   const selectedAgent = options?.selectedAgent ?? target.info.agent;
+  const replacementId = createOpenCodeMessageID();
   let sendEditedMessage: (beforeOptimisticPublish?: () => void) => Promise<boolean>;
   try {
     sendEditedMessage = deps.prepareEditedMessageSend
@@ -276,7 +267,8 @@ export async function editMessageWithDependencies(
           sessionId,
           options?.queuedAttachments,
           selectedModel,
-          selectedAgent
+          selectedAgent,
+          replacementId
         )
       : (beforeOptimisticPublish?: () => void) => {
           beforeOptimisticPublish?.();
@@ -342,12 +334,16 @@ export async function editMessageWithDependencies(
     pruneHistory();
     releaseRemovals();
   };
+  let finish: (() => void) | undefined;
   try {
     deps.startLoading();
     deps.invalidateMessageSync?.(sessionId);
-    if (deps.isSessionWorking(sessionId)) {
-      await deps.abortSession(sessionId);
-    }
+    // The edit's own interrupt precedes the replacement. A user Stop during
+    // the interrupt or history deletion must also cover the replacement.
+    const abort = deps.isSessionWorking(sessionId) ? deps.abortSession(sessionId) : undefined;
+    finish = beginPrompt(replacementId, sessionId);
+    if (abort) await abort;
+    if (promptStopped(replacementId)) throw new Error('Edit stopped before sending.');
     if (childSessions.length > 0) {
       if (
         !deps.abortActiveSessionTree ||
@@ -370,11 +366,13 @@ export async function editMessageWithDependencies(
     );
     // Session revert also restores filesystem snapshots; direct history deletion does not.
     for (const message of messagesToDelete) {
+      if (promptStopped(replacementId)) throw new Error('Edit stopped before sending.');
       parentDeletionStarted = true;
       await deps.deleteMessage(sessionId, message.info.id);
       successfulParentDeletions += 1;
     }
   } catch (err) {
+    finish?.();
     releaseRemovals();
     const recoveryFailures: string[] = [];
     let parentSyncSucceeded = false;
@@ -417,7 +415,7 @@ export async function editMessageWithDependencies(
   }
 
   try {
-    if (await sendEditedMessage(publishReplacement)) {
+    if (!promptStopped(replacementId) && (await sendEditedMessage(publishReplacement))) {
       releaseRemovals();
       return true;
     }
@@ -425,6 +423,8 @@ export async function editMessageWithDependencies(
     if (deps.getActiveSessionId() === sessionId) {
       deps.setError(err instanceof Error ? err.message : 'Failed to send edited message');
     }
+  } finally {
+    finish();
   }
   pruneHistory();
   releaseRemovals();
@@ -607,7 +607,8 @@ type SessionControlDependencies = {
     sessionId: string,
     queuedAttachments?: QueuedAttachmentSnapshot,
     selectedModel?: ResolvedModel,
-    selectedAgent?: string
+    selectedAgent?: string,
+    messageId?: string
   ): (beforeOptimisticPublish?: () => void) => Promise<boolean>;
   invalidateMessageSync(sessionId: string): void;
   deferMessageRemovals(sessionId: string, messageIds: string[]): () => void;
@@ -632,7 +633,7 @@ export class SessionControlOperations {
   constructor(private readonly deps: SessionControlDependencies) {}
 
   readonly reviewSession = async () => {
-    await reviewSessionWithDependencies(this.deps);
+    return reviewSessionWithDependencies(this.deps);
   };
 
   readonly abortSession = async (sessionId = this.deps.getActiveSessionId()) => {

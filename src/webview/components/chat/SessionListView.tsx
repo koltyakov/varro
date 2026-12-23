@@ -571,6 +571,20 @@ function openSessionWithDisplayedModel(session: Session, diffSummary: SessionDif
   }
 }
 
+function activateSessionRow(
+  session: Session,
+  diffSummary: SessionDiffSummary | null,
+  props: { embedded?: boolean; onActiveSessionReselect?: () => void }
+) {
+  if (revealSessionEditor(session, diffSummary)) return;
+  if (props.embedded && state.activeSessionId === session.id) {
+    props.onActiveSessionReselect?.();
+    return;
+  }
+  openSessionWithDisplayedModel(session, diffSummary);
+  if (!props.embedded) setShowSessionPicker(false);
+}
+
 function openSessionInEditor(session: Session, diffSummary: SessionDiffSummary | null) {
   postMessage({
     type: 'session/open-in-editor',
@@ -1365,6 +1379,7 @@ function SessionListWorkspaceSelector(props: {
     };
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      event.preventDefault();
       setShowPicker(false);
       buttonRef?.focus();
     };
@@ -2936,11 +2951,7 @@ export function SessionListView(props: {
           toggleSelection(session.id);
           return;
         }
-        openSessionWithDisplayedModel(
-          session,
-          sessionDiffSummaryCache()[session.id]?.stats ?? null
-        );
-        if (!props.embedded) setShowSessionPicker(false);
+        activateSessionRow(session, sessionDiffSummaryCache()[session.id]?.stats ?? null, props);
       }
       return;
     }
@@ -3850,13 +3861,7 @@ function SessionListItem(props: {
       openSessionInEditor(props.session, props.diffSummary);
       return;
     }
-    if (revealSessionEditor(props.session, props.diffSummary)) return;
-    if (isActive()) {
-      props.onActiveSessionReselect?.();
-      return;
-    }
-    openSessionWithDisplayedModel(props.session, props.diffSummary);
-    if (!props.embedded) setShowSessionPicker(false);
+    activateSessionRow(props.session, props.diffSummary, props);
   };
   const handleRowClick = (event: MouseEvent) => {
     if (openedPointerId !== null) {

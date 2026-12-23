@@ -217,7 +217,7 @@ export function createSendAvailability(options: AvailabilityOptions) {
     connectionInitialized() &&
     !state.messagesLoading &&
     (getSideQuestionText(draft) !== null
-      ? !sideQuestionSendUnavailableReason(draft)
+      ? !composerSessionId() || !sideQuestionSendUnavailableReason(draft)
       : isAbortSlashCommand(draft) ||
         isPauseSlashCommand(draft) ||
         (!state.workspaceCatalogReloadPending &&

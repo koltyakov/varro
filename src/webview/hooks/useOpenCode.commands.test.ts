@@ -209,6 +209,7 @@ describe('command helpers', () => {
       {
         command: 'test',
         arguments: '--watch',
+        messageID: expect.stringMatching(/^msg_/),
       },
       { directory: undefined }
     );
@@ -254,6 +255,7 @@ describe('command helpers', () => {
       expect(clientMocks.sessionCommand.mock.calls.at(-1)?.[1]).toEqual({
         command: 'inspect',
         arguments: '',
+        messageID: expect.stringMatching(/^msg_/),
         agent: 'ask',
         model: 'openai/chosen-model',
         variant: 'low',
@@ -300,6 +302,7 @@ describe('command helpers', () => {
     expect(body).toEqual({
       command: 'find-skills',
       arguments: '',
+      messageID: expect.stringMatching(/^msg_/),
       model: 'openai/gpt-5.5',
       variant: expectedVariant,
     });
@@ -393,6 +396,7 @@ describe('command helpers', () => {
         {
           command: 'inspect',
           arguments: 'files',
+          messageID: expect.stringMatching(/^msg_/),
           agent: 'ask',
           model: 'openai/chosen-model',
           variant: 'low',

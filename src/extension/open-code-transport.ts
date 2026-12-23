@@ -58,6 +58,8 @@ export type OpenCodeRequestOptions = {
   unscoped?: boolean;
   directory?: string;
   signal?: AbortSignal;
+  /** V2 calls this at the native admission POST, after session setup and before /wait. */
+  admitPrompt?: (post: () => Promise<unknown>) => Promise<unknown>;
   /** Optional work that logs its own outcome. Failures are recorded at info, not warn. */
   quietFailures?: boolean;
   /** Limits the response and is charged for every byte of it that was received. */

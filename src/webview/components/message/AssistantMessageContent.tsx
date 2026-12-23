@@ -68,7 +68,7 @@ import type { AssistantMessage, Part, QuestionRequest, TextPart, ToolPart } from
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { MessagePart } from '../MessagePart';
 import { PermissionPrompt } from '../PermissionPrompt';
-import { createAltKeyTracker } from '../alt-key-tracker';
+import { createAltKeyTracker, markAltAsUsed } from '../alt-key-tracker';
 import { UiIcon } from '../UiIcon';
 import { CopyIconButton } from '../CopyIconButton';
 
@@ -1190,7 +1190,10 @@ export function AssistantMessageContent(props: {
               class="assistant-read-mode-toggle"
               aria-label="Open read mode"
               title="Open read mode"
-              onClick={() => setReadModeOpen(true)}
+              onClick={() => {
+                markAltAsUsed();
+                setReadModeOpen(true);
+              }}
             >
               <ExpandCornersIcon />
             </button>

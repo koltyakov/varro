@@ -126,6 +126,37 @@ describe('BackgroundProcessDialog', () => {
     expect(dialog().querySelector('.background-process-stuck')).toBeNull();
   });
 
+  it.each([
+    ['surrogate pair', '🦊', 19, 'X', 'Y'],
+    ['ZWJ sequence', '👩‍💻', 17, 'X', 'Y'],
+    ['skin tone', '👍🏽', 18, 'X', 'Y'],
+    ['combining mark', 'e\u0301', 19, 'X', 'Y'],
+    ['difference inside a surrogate pair', '🦊', 18, '😀', '😁'],
+    ['ASCII boundary', 'a', 19, 'X', 'Y'],
+  ] as const)(
+    'folds a common command prefix at a grapheme boundary: %s',
+    async (_, cluster, count, x, y) => {
+      const prefix = 'sleep 100; echo vfz-shared-prefix-';
+      const suffix = cluster + 'a'.repeat(count);
+      const commands = [prefix + suffix + x, prefix + suffix + y];
+      vi.mocked(client.session.backgroundProcesses).mockResolvedValue(
+        commands.map((command, index) => ({ ...process, id: `shell-${index}`, command }))
+      );
+      mount();
+      await settle();
+      flushSolid();
+
+      const labels = dialog().querySelectorAll('.background-process-command');
+      expect(labels).toHaveLength(2);
+      for (const label of labels) {
+        const command = label.closest('button')!.title;
+        expect(commands).toContain(command);
+        expect(label.querySelector('.background-process-prefix')?.textContent).toBe(prefix);
+        expect(label.textContent).toBe(`${prefix}… ${command.slice(prefix.length)}`);
+      }
+    }
+  );
+
   it('collapses the command by default and allows expanding and collapsing it', async () => {
     const command = "python3 - <<'PY'\nimport subprocess\nprint('done')\nPY";
     vi.mocked(client.session.backgroundProcesses).mockResolvedValue([{ ...process, command }]);
@@ -501,6 +532,29 @@ describe('BackgroundProcessDialog', () => {
     expect(dialog().querySelector('pre')?.textContent).toBe('first line\n');
     expect(client.session.backgroundProcessOutput).toHaveBeenCalledTimes(1);
   });
+  it('carries split ANSI controls between output polls without changing the cursor', async () => {
+    vi.mocked(client.session.backgroundProcessOutput)
+      .mockResolvedValueOnce({ ...output, output: 'a\x1b[31' })
+      .mockResolvedValueOnce({ ...output, output: 'mb\x1b]8;;https://example.com\x1b', cursor: 40 })
+      .mockResolvedValueOnce({ ...output, output: '\\link\x1b]8;;\x07\tc\n', cursor: 60 });
+    mount();
+    await settle();
+    flushSolid();
+    const text = () => dialog().querySelector('.background-process-output')?.textContent;
+    expect(text()).toBe('a');
+    await vi.advanceTimersByTimeAsync(1000);
+    flushSolid();
+    expect(text()).toBe('ab');
+    await vi.advanceTimersByTimeAsync(1000);
+    flushSolid();
+    expect(text()).toBe('ablink\tc\n');
+    expect(client.session.backgroundProcessOutput).toHaveBeenLastCalledWith(
+      'ses_own',
+      'shell-1',
+      expect.objectContaining({ cursor: 40 })
+    );
+  });
+
   it('shows command, status, cwd, PID, duration and safe plain-text output', async () => {
     vi.mocked(client.session.backgroundProcessOutput).mockResolvedValue({
       ...output,

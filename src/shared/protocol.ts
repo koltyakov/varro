@@ -1501,7 +1501,10 @@ export type WebviewMessage =
       type: 'composer/images-update';
       payload: { images: ClipboardImageSnapshot[]; key?: string | null };
     }
-  | { type: 'composer/draft-select'; payload: { key: string | null; restore: boolean } }
+  | {
+      type: 'composer/draft-select';
+      payload: { key: string | null; restore: boolean; adoptFrom?: string };
+    }
   | {
       type: 'composer/draft-commit';
       payload: { key: string | null; sessionId: string; paths: string[]; terminal: boolean };
@@ -1586,6 +1589,7 @@ export type WebviewMessage =
       };
     }
   | { type: 'api/cancel'; payload: { id: number; cancelKey: string } }
+  | { type: 'session/send-pending'; payload: { messageID: string; pending: boolean } }
   | { type: 'ralph/start'; payload: { config: RalphConfig } }
   | { type: 'ralph/stop'; payload: { managerSessionId: string } }
   | { type: 'ralph/pause'; payload: { managerSessionId: string } }

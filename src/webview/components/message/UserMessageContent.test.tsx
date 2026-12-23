@@ -1262,8 +1262,10 @@ describe('UserMessageContent', () => {
     expect(popup?.getAttribute('aria-label')).toBe('Remaining attachments');
     expect(popup?.textContent).toContain('four.ts');
 
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    window.dispatchEvent(escape);
     flushSolid();
+    expect(escape.defaultPrevented).toBe(true);
     expect(document.body.querySelector('.message-attachment-overflow-menu')).toBeNull();
   });
 

@@ -89,6 +89,7 @@ import { DiffView } from './DiffView';
 import type { DiffViewFile } from './DiffView';
 import { ClampedToolText } from './ClampedToolText';
 import { CopyIconButton } from './CopyIconButton';
+import { terminalText, TerminalSnapshots } from '../lib/terminal-text';
 import { OpenTextIconButton } from './OpenTextIconButton';
 import { FileTypeIcon } from './FileTypeIcon';
 import { FolderTypeIcon, hasRecognizedFolderType } from './FolderTypeIcon';
@@ -687,9 +688,12 @@ export function ToolCall(props: {
     }
   };
 
-  const title = () => {
-    return formatToolTitle(tool().tool, state());
-  };
+  const terminal = () =>
+    getToolKind(tool().tool) === 'terminal' || tool().tool === 'automatic_action';
+  const title = createMemo(() => {
+    const value = formatToolTitle(tool().tool, state());
+    return terminal() ? terminalText(value) : value;
+  });
 
   const inputEntries = createMemo(
     () => {
@@ -721,9 +725,19 @@ export function ToolCall(props: {
   // cut a closing tag out of the middle of the output.
   const fullOutput = createMemo(() => {
     const current = state();
-    return current.status === 'completed' ? current.output || '' : '';
+    if (current.status !== 'completed') return '';
+    return terminal() && expanded() ? terminalText(current.output || '') : current.output || '';
   });
-  const runningOutput = createMemo(() => getRunningToolOutput(state()));
+  let snapshots: TerminalSnapshots | undefined;
+  const runningOutput = createMemo(() => {
+    const output = getRunningToolOutput(state());
+    if (!terminal() || !expanded() || !output) {
+      snapshots = undefined;
+      return output;
+    }
+    snapshots ??= new TerminalSnapshots();
+    return snapshots.update(output);
+  });
 
   createEffect(expansionKey, (key) => {
     setExpanded(getToolCallExpanded(key));
@@ -858,6 +872,7 @@ export function ToolCall(props: {
         inputEntries={inputEntries()}
         fullOutput={fullOutput()}
         runningOutput={runningOutput()}
+        terminal={terminal()}
         waitingForPermission={isWaitingForPermission()}
         lightweight={props.lightweight && !expanded()}
         detailLoading={detail.loading()}
@@ -1795,6 +1810,7 @@ function GenericToolCall(props: {
   inputEntries: Array<[string, unknown]>;
   fullOutput: string;
   runningOutput: string;
+  terminal: boolean;
   waitingForPermission: boolean;
   lightweight?: boolean;
 }) {
@@ -2297,11 +2313,15 @@ function GenericToolCall(props: {
     }
     return { label: 'result', value: isBlank(props.fullOutput) ? '(no output)' : props.fullOutput };
   };
+  const errorText = createMemo(() => {
+    if (props.state.status !== 'error') return '';
+    return props.terminal ? terminalText(props.state.error) : props.state.error;
+  });
   const structuredResult = (): StructuredToolResult | null => {
     if (props.state.status === 'error') {
       return {
         label: 'error',
-        value: props.state.error,
+        value: errorText(),
         status: isAborted() ? 'aborted' : 'error',
       };
     }
@@ -2654,7 +2674,7 @@ function GenericToolCall(props: {
                     class={`terminal-command-row terminal-command-row-output terminal-command-row-error${isAborted() ? ' is-aborted' : ''}`}
                   >
                     <ClampedToolText
-                      content={props.state.status === 'error' ? props.state.error : ''}
+                      content={errorText()}
                       title={`${props.title} (error)`}
                       language="plaintext"
                       class={`terminal-command-text terminal-command-output tool-invocation-error${isAborted() ? ' is-aborted' : ''}`}

@@ -20,6 +20,7 @@ import {
   type OpenCodeResponseMetadata,
 } from './open-code-transport';
 import { nextReadOrder } from './read-order';
+import { PromptAdmissions } from './prompt-admissions';
 import { asRecord } from './sidebar-provider-utils';
 import { OpenCodeConfigService } from './opencode-config-service';
 import { PromptCompletionService } from './prompt-completion-service';
@@ -64,6 +65,14 @@ export { scopeOpenCodeRequest, getOpenCodeDirectoryHeaders } from './util/openco
 export { resolveOpenCodeProjectConfigPaths } from './opencode-config-service';
 
 export class RestProxy {
+  readonly promptAdmissions: PromptAdmissions;
+  private readonly preparing = new Map<string, number>();
+
+  trackPrompt(messageID: string, pending: boolean) {
+    if (!pending) this.preparing.delete(messageID);
+    else if (!this.preparing.has(messageID))
+      this.preparing.set(messageID, this.promptAdmissions.capture());
+  }
   private readonly imageThumbnails = new ImageThumbnails();
 
   private readonly remoteImages = new RemoteImages();
@@ -96,6 +105,7 @@ export class RestProxy {
   private readonly permissions: PermissionRequests;
   private readonly prompts: PromptRequests;
   constructor(private readonly callbacks: RestProxyCallbacks) {
+    this.promptAdmissions = callbacks.promptAdmissions ?? new PromptAdmissions();
     this.scope = new RequestScope(callbacks);
     this.catalog = new SessionCatalog(callbacks, this.scope, () => this.disposed);
     this.details = new SessionDetails(callbacks, this.scope, this.catalog);
@@ -178,6 +188,7 @@ export class RestProxy {
   }
 
   cancelRequestsBeforeGeneration(generation: number) {
+    this.preparing.clear();
     for (const [cancelKey, request] of this.activeRequests) {
       if (request.generation >= generation) continue;
       this.activeRequests.delete(cancelKey);
@@ -186,6 +197,7 @@ export class RestProxy {
   }
 
   cancelAllRequests(reason = 'Workspace changed') {
+    this.preparing.clear();
     this.catalog.clearHistoryProgress();
     for (const request of this.workspaceRequests) {
       request.controller.abort(new Error(reason));
@@ -272,6 +284,7 @@ export class RestProxy {
     }
   }
   private async handleRequestInScope(payload: ApiRequestPayload) {
+    let stop: ReturnType<PromptAdmissions['reserveStop']> | undefined;
     const requestGeneration = this.callbacks.getRequestGeneration();
     const method = payload.method.toUpperCase();
     let queuedDispatchSessionID: string | undefined;
@@ -295,6 +308,17 @@ export class RestProxy {
         throw new Error('Unsupported API request');
       }
       const promptSessionID = parsePromptSessionID(method, payload.path);
+      const requestPathname = new URL(payload.path, 'http://localhost').pathname;
+      const actionSession = method === 'POST' ? parseDirectSessionID(payload.path) : null;
+      if (actionSession && requestPathname.endsWith('/abort')) {
+        stop = this.promptAdmissions.reserveStop(actionSession, request?.controller.signal);
+      }
+      const sendSession =
+        promptSessionID ?? (requestPathname.endsWith('/command') ? actionSession : null);
+      const messageID = asRecord(payload.body)?.messageID;
+      const started =
+        (typeof messageID === 'string' ? this.preparing.get(messageID) : undefined) ??
+        this.promptAdmissions.capture();
       if (payload.interruptedRecovery && !promptSessionID) {
         throw new Error('Interrupted recovery marker is only valid for session prompts');
       }
@@ -523,7 +547,6 @@ export class RestProxy {
         payload.path,
         payload.body
       );
-      const requestPathname = new URL(payload.path, 'http://localhost').pathname;
       const citation = matchCitation(
         {
           payload,
@@ -902,6 +925,7 @@ export class RestProxy {
           promptWorkspaceDirectory
         );
       }
+      if (sendSession) await this.promptAdmissions.admit(sendSession, started);
       const promptAttempt = promptSessionID
         ? this.callbacks.sessionState.markSessionBusy(promptSessionID)
         : undefined;
@@ -985,36 +1009,45 @@ export class RestProxy {
             requestSignal
           );
         } else {
-          this.permissions.assertPermissionAutomationLeaseCurrent(method, payload);
-          requestSignal?.throwIfAborted();
-          if (
-            queuedDispatch &&
-            !this.callbacks.isQueuedMessageDispatchClaimCurrent(
-              queuedDispatchSessionID!,
-              queuedDispatch.itemId,
-              queuedDispatch.lease,
-              payload.id
-            )
-          ) {
-            throw new Error('Queued message dispatch lease is no longer current');
-          }
+          const checkDispatch = () => {
+            this.permissions.assertPermissionAutomationLeaseCurrent(method, payload);
+            requestSignal?.throwIfAborted();
+            if (
+              queuedDispatch &&
+              !this.callbacks.isQueuedMessageDispatchClaimCurrent(
+                queuedDispatchSessionID!,
+                queuedDispatch.itemId,
+                queuedDispatch.lease,
+                payload.id
+              )
+            ) {
+              throw new Error('Queued message dispatch lease is no longer current');
+            }
+          };
           const queuedWorkspaceDirectory = queuedDispatch
             ? (explicitWorkspaceDirectory ?? undefined)
             : undefined;
-          responsePromise = requestSignal
-            ? queuedWorkspaceDirectory
-              ? this.scope.request(method, forwardedPath, forwardedBody, {
-                  signal: requestSignal,
-                  directory: queuedWorkspaceDirectory,
-                })
-              : this.scope.request(method, forwardedPath, forwardedBody, {
-                  signal: requestSignal,
-                })
-            : queuedWorkspaceDirectory
-              ? this.scope.request(method, forwardedPath, forwardedBody, {
-                  directory: queuedWorkspaceDirectory,
-                })
+          const options: OpenCodeRequestOptions = {};
+          if (requestSignal) options.signal = requestSignal;
+          if (queuedWorkspaceDirectory) options.directory = queuedWorkspaceDirectory;
+          const forward = () => {
+            checkDispatch();
+            return Object.keys(options).length
+              ? this.scope.request(method, forwardedPath, forwardedBody, options)
               : this.scope.request(method, forwardedPath, forwardedBody);
+          };
+          if (stop) responsePromise = stop.run(forward);
+          else if (sendSession) {
+            if (this.callbacks.server.apiVersion === 2) {
+              options.admitPrompt = (post) =>
+                this.promptAdmissions.admit(sendSession, started, () => {
+                  // V2 setup and the interrupt barrier can both outlive the lease.
+                  checkDispatch();
+                  return post();
+                });
+              responsePromise = forward();
+            } else responsePromise = this.promptAdmissions.admit(sendSession, started, forward);
+          } else responsePromise = forward();
         }
         if (isSessionListRequest(method, payload.path) && sessionPageLimit === null) {
           void this.catalog.trackSessionDirectoryBootstrap(responsePromise, false);
@@ -1045,7 +1078,6 @@ export class RestProxy {
         throw err;
       }
       if (promptSessionID) {
-        const messageID = asRecord(payload.body)?.messageID;
         await FollowupService.forServer(
           this.callbacks.server,
           this.callbacks.legacyFollowupPersistence
@@ -1180,6 +1212,7 @@ export class RestProxy {
         error: err instanceof Error ? err.message : String(err),
       });
     } finally {
+      stop?.release();
       if (queuedDispatch && queuedDispatchActive) {
         this.callbacks.releaseQueuedMessageDispatchClaim(
           queuedDispatchSessionID!,

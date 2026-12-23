@@ -133,7 +133,10 @@ describe('session-actions helpers', () => {
       sendMessage,
     });
 
-    expect(sendMessage).toHaveBeenCalledWith(INIT_PROMPT, { targetSessionId: 'session-1' });
+    expect(sendMessage).toHaveBeenCalledWith(INIT_PROMPT, {
+      targetSessionId: 'session-1',
+      messageId: expect.stringMatching(/^msg_/),
+    });
   });
 
   it('sends init to the created session when selection changes before creation settles', async () => {

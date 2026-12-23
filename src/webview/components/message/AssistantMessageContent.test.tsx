@@ -1454,6 +1454,54 @@ describe('AssistantMessageContent', () => {
     expect(container?.querySelector('.assistant-read-mode-toggle')).toBeNull();
   });
 
+  it.each(['Escape', 'Exit button'])(
+    'does not look like an Alt tap to VS Code after opening read mode and closes with %s',
+    async (how) => {
+      renderAssistantMessageContent({
+        parts: [textPart('text-1', 'A long final answer for read mode.\n'.repeat(12))],
+        highlightFinalAnswer: true,
+      });
+      flushSolid();
+      // VS Code focuses its menu bar when Alt is released and was the last key pressed.
+      let lastPressed = '';
+      let altTaps = 0;
+      const handleKeydown = (event: KeyboardEvent) => (lastPressed = event.key);
+      const handleKeyup = (event: KeyboardEvent) => {
+        if (event.key === 'Alt' && lastPressed === 'Alt') altTaps++;
+      };
+      window.addEventListener('keydown', handleKeydown);
+      window.addEventListener('keyup', handleKeyup);
+
+      try {
+        pressAlt();
+        flushSolid();
+        container?.querySelector<HTMLButtonElement>('.assistant-read-mode-toggle')!.click();
+        flushSolid();
+        const overlay = () => document.querySelector('.assistant-read-overlay');
+        await vi.waitFor(() => expect(overlay()).not.toBeNull());
+
+        releaseAlt();
+        flushSolid();
+        expect(altTaps).toBe(0);
+        expect(container?.querySelector('.assistant-read-mode-toggle')).toBeNull();
+        expect(overlay()).not.toBeNull();
+
+        if (how === 'Escape') window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        else document.querySelector<HTMLButtonElement>('.assistant-read-mode-close')!.click();
+        flushSolid();
+        await vi.waitFor(() => expect(overlay()).toBeNull());
+
+        // A later Alt tap still belongs to VS Code.
+        pressAlt();
+        releaseAlt();
+        expect(altTaps).toBe(1);
+      } finally {
+        window.removeEventListener('keydown', handleKeydown);
+        window.removeEventListener('keyup', handleKeyup);
+      }
+    }
+  );
+
   it('groups consecutive file edits into a single stack container', () => {
     setShowFileDiffs(true);
     flushSolid();

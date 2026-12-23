@@ -221,6 +221,10 @@ export const VALID_WEBVIEW_MESSAGES = {
   },
   'api/request': { type: 'api/request', payload: { id: 1, method: 'GET', path: '/session' } },
   'api/cancel': { type: 'api/cancel', payload: { id: 1, cancelKey: 'session-1' } },
+  'session/send-pending': {
+    type: 'session/send-pending',
+    payload: { messageID: 'msg_one', pending: true },
+  },
   'ralph/start': { type: 'ralph/start', payload: { config: RALPH_CONFIG } },
   'ralph/stop': { type: 'ralph/stop', payload: { managerSessionId: 'session-1' } },
   'ralph/pause': { type: 'ralph/pause', payload: { managerSessionId: 'session-1' } },

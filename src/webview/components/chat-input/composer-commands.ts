@@ -1,6 +1,7 @@
 import type { Accessor, Setter } from 'solid-js';
 import { createMemo } from 'solid-js';
 import { storePath } from '@solidjs/signals';
+import type { SessionWorkspaceTarget } from '../../../shared/protocol';
 import {
   state,
   inputText,
@@ -21,6 +22,7 @@ import {
   initSession,
   redoSession,
   runSlashCommandByName,
+  sendMessage,
   undoSession,
   reviewSession,
 } from '../../hooks/useOpenCode';
@@ -30,10 +32,11 @@ import { setError } from '../../lib/app-state';
 import { beginFirstSend } from '../../lib/new-chat-draft';
 import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
 import { SKILLS_COMMAND_NAME, PROBLEMS_COMMAND_NAME, getLeadingSlashCommand } from './completion';
-import { forkActiveSession, getSlashCommands } from './slash-commands';
+import { forkActiveSession, getSlashCommands, SESSION_COMMANDS } from './slash-commands';
 import { openSideQuestion, sideQuestionUnavailableReason } from '../chat/side-question';
 import { getSideQuestionText } from '../../../shared/side-question';
-import type { SessionCommandOptions } from '../../hooks/session/session-actions';
+import { INIT_PROMPT } from '../../hooks/session/session-actions';
+import { REVIEW_PROMPT } from '../../hooks/session/session-controls';
 import {
   queuedMessageEdit,
   getSessionTreeIdsForSession,
@@ -58,7 +61,8 @@ function attachCurrentDiagnostics() {
   );
 }
 interface CommandsOptions {
-  props: { newSession?: boolean };
+  props: { newSession?: boolean; onBeforeSend?: () => void; onCommandAccepted?: () => void };
+  getNewSessionWorkspace: () => SessionWorkspaceTarget;
   isPastedPath: (text: string) => boolean;
   ownsQueuedMessage: (item: (typeof state.queuedMessages)[number]) => boolean;
   setShowBusyMenu: Setter<boolean>;
@@ -229,7 +233,11 @@ export function createComposerCommands(deps: CommandsOptions) {
     requestSideQuestion(getSideQuestionText(inputText()) ?? inputText().trim());
   }
 
-  async function runSlashCommand(raw: string, options?: SessionCommandOptions) {
+  function needsConversation(name?: string) {
+    return !!name && SESSION_COMMANDS.has(name) && !composerSessionId();
+  }
+
+  async function runSlashCommand(raw: string) {
     if (deps.isPastedPath(raw)) return false;
     const sideQuestion = getSideQuestionText(raw);
     if (sideQuestion !== null) {
@@ -242,6 +250,10 @@ export function createComposerCommands(deps: CommandsOptions) {
     const commandDraftKey = currentDraftKey();
 
     const { name, args } = parsed;
+    if (needsConversation(name)) {
+      showSessionActionFeedback('Open a conversation', 'warning');
+      return true;
+    }
     if (isPauseSlashCommand(raw)) {
       await requestPauseSession();
       return true;
@@ -294,9 +306,20 @@ export function createComposerCommands(deps: CommandsOptions) {
       return null;
     };
 
-    const builtInCommand = runBuiltInSlashCommand();
+    // The list covers a still-active conversation. Resolve the target here for both
+    // submission and completion, before clearing the draft can change the folder.
+    const target = props.newSession
+      ? { targetSessionId: null, newSessionWorkspace: deps.getNewSessionWorkspace() }
+      : undefined;
+    const projectPrompt =
+      target && (name === 'init' || name === 'review')
+        ? name === 'init'
+          ? INIT_PROMPT
+          : REVIEW_PROMPT
+        : undefined;
+    const builtInCommand = projectPrompt ? null : runBuiltInSlashCommand();
     const registeredName =
-      builtInCommand === null ? resolveCommandName(parsed.spelling) : undefined;
+      !projectPrompt && builtInCommand === null ? resolveCommandName(parsed.spelling) : undefined;
     if (registeredName === null) {
       showSessionActionFeedback(
         'Multiple commands match. Use the exact capitalization.',
@@ -316,10 +339,12 @@ export function createComposerCommands(deps: CommandsOptions) {
           )
         : undefined;
     const serverCommandName = fallbackCommand?.serverCommand ?? skillCommand?.name;
-    if (builtInCommand === null && !fallbackCommand && !serverCommandName) return false;
-    const finishFirstSend = serverCommandName
-      ? beginFirstSend(composerSessionId(), props.newSession)
-      : undefined;
+    if (!projectPrompt && builtInCommand === null && !fallbackCommand && !serverCommandName)
+      return false;
+    const finishFirstSend =
+      serverCommandName || projectPrompt
+        ? beginFirstSend(composerSessionId(), props.newSession)
+        : undefined;
     setHistoryIndex(null);
     setHistoryDraft('');
     invalidatePendingPdfAttachments();
@@ -327,17 +352,25 @@ export function createComposerCommands(deps: CommandsOptions) {
     resetPastedImageIndex();
     setCompletionIndex(0);
     if (builtInCommand) {
-      finishDraft();
-      await builtInCommand;
+      const result = await builtInCommand;
+      finishDraft((name === 'init' || name === 'review') && result === false ? raw : undefined);
       return true;
     }
-    if (serverCommandName) {
+    if (serverCommandName || projectPrompt) {
       setWorkspaceSendPending(true);
       let sent = false;
       try {
-        sent = options
-          ? await runSlashCommandByName(serverCommandName, args, options)
-          : await runSlashCommandByName(serverCommandName, args);
+        if (projectPrompt) {
+          props.onBeforeSend?.();
+          sent = await sendMessage(projectPrompt, { ...target, detachComposer: true });
+        } else if (serverCommandName) {
+          sent = target
+            ? await runSlashCommandByName(serverCommandName, args, {
+                ...target,
+                onAccepted: props.onCommandAccepted,
+              })
+            : await runSlashCommandByName(serverCommandName, args);
+        }
       } catch (error) {
         setError(error instanceof Error ? error.message : String(error));
       } finally {
@@ -357,7 +390,7 @@ export function createComposerCommands(deps: CommandsOptions) {
     slashCommands,
     resolveCommandName,
     isPauseSlashCommand,
-    requestPauseSession,
+    needsConversation,
     sideQuestionSendUnavailableReason,
     requestSideQuestion,
     askSideQuestionFromDraft,

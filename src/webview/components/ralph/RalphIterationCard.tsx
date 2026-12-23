@@ -8,6 +8,7 @@ import { selectSession } from '../../hooks/useOpenCode';
 import { client } from '../../lib/client';
 import { useSecondClock } from '../../lib/clock';
 import { postMessage } from '../../lib/bridge';
+import { terminalText } from '../../lib/terminal-text';
 import { isString } from '../../lib/runtime-values';
 import { formatDuration } from '../../lib/message-metrics';
 import { getRalphIterationLiveIssue } from './ralph-live-issue';
@@ -50,7 +51,7 @@ export function RalphIterationCard(props: { iteration: RalphIteration }) {
           type: 'vscode/open-text',
           payload: {
             title: `Ralph ${name} command output`,
-            content: `${evidence.command}\nRecorded exit: ${evidence.exitCode}\nModel reported: ${evidence.reportedVerdict}\n\n${part.state.output}`,
+            content: `${evidence.command}\nRecorded exit: ${evidence.exitCode}\nModel reported: ${evidence.reportedVerdict}\n\n${terminalText(part.state.output)}`,
             language: 'plaintext',
           },
         })

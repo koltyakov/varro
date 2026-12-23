@@ -207,7 +207,7 @@ describe('session-controls helpers', () => {
     );
   });
 
-  it('marks aborting sessions idle and preserves previous limits on failure', async () => {
+  it('keeps status and usage limits intact on abort failure', async () => {
     const setSessionStatusEntry = vi.fn();
     const setSessionUsageLimit = vi.fn();
     const setError = vi.fn();
@@ -239,23 +239,8 @@ describe('session-controls helpers', () => {
     ).rejects.toThrow('abort failed');
     flushSolid();
 
-    expect(setSessionStatusEntry).toHaveBeenNthCalledWith(1, 'session-1', { type: 'idle' });
-    expect(setSessionStatusEntry).toHaveBeenNthCalledWith(2, 'child-1', { type: 'idle' });
-    expect(setSessionStatusEntry).toHaveBeenNthCalledWith(3, 'session-1', {
-      type: 'retry',
-      attempt: 1,
-      message: 'retry',
-      next: 3,
-    });
-    expect(setSessionStatusEntry).toHaveBeenNthCalledWith(4, 'child-1', { type: 'busy' });
-    expect(setSessionUsageLimit).toHaveBeenNthCalledWith(1, 'session-1', {
-      sessionID: 'session-1',
-      attempt: 1,
-    });
-    expect(setSessionUsageLimit).toHaveBeenNthCalledWith(2, 'child-1', {
-      sessionID: 'child-1',
-      attempt: 1,
-    });
+    expect(setSessionStatusEntry).not.toHaveBeenCalled();
+    expect(setSessionUsageLimit).not.toHaveBeenCalled();
     expect(setError).toHaveBeenCalledWith('Failed to stop the run: abort failed');
     expect(logError).toHaveBeenCalledWith('abortSession', expect.any(Error));
   });
@@ -1138,7 +1123,8 @@ describe('session-controls helpers', () => {
       'session-1',
       undefined,
       { providerID: 'openai', modelID: 'gpt-4o' },
-      'build'
+      'build',
+      expect.stringMatching(/^msg_/)
     );
     expect(pruneMessagesFrom).toHaveBeenCalledWith('session-1', 'user-1');
     expect(restorePrunedMessages).not.toHaveBeenCalled();

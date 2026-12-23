@@ -71,6 +71,7 @@ export const WEBVIEW_MESSAGE_TYPES = {
   ready: true,
   'api/request': true,
   'api/cancel': true,
+  'session/send-pending': true,
   'ralph/start': true,
   'ralph/stop': true,
   'ralph/pause': true,

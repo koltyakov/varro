@@ -4,6 +4,7 @@ import {
   untrack,
   createStore,
   reconcile,
+  snapshot,
   type Accessor,
   type Setter,
   type StoreSetter,
@@ -304,10 +305,12 @@ export interface AppStateInstance {
   setInputText: (value: string | ((current: string) => string)) => string;
   inputTextMutationVersion: Accessor<number>;
   currentDraftKey: () => string;
+  currentDraftOwner: () => Readonly<{ key: string; sessionId: string | null }>;
+  activateCreatedSession: (id: string) => void;
   parkedDraft: (key: string | null) => DraftAttachments | undefined;
   draftSessionId: Accessor<string | null>;
   writeOwnedDraft: (key: string, value: string) => void;
-  clearDraftForSend: (key: string) => (failedText?: string) => boolean;
+  clearDraftForSend: (key: string) => (failedText?: string, stopped?: boolean) => boolean;
   onBeforeDraftSwitch: (listener: () => void) => () => void;
   finishNewChatDraft: (sourceKey: string, craftedText: string) => void;
   nextPastedImageIndex: Accessor<number>;
@@ -702,6 +705,9 @@ export function createAppState(): AppStateInstance {
   let typedForFolder: string | null = null;
   const [readDraftSession, publishDraftSession] = createSignal<string | null>(bootstrapId);
   let sessionId = bootstrapId;
+  // Pending sends retain this object. Only lazy creation continues the same draft
+  // under a new session ID; ordinary navigation selects a different owner.
+  let draftOwner = { key, sessionId };
   const legacy = readInputDraft();
   if (legacy) {
     const legacyKey = inputDraftKey(workspace, null);
@@ -746,6 +752,7 @@ export function createAppState(): AppStateInstance {
     return next;
   }
   const pendingSends = new Map<string, symbol>();
+  const latestDraftSend = new WeakMap<object, symbol>();
   function writeOwnedDraft(owner: string, next: string) {
     pendingSends.delete(owner);
     if (owner === key) publishText(next);
@@ -753,16 +760,32 @@ export function createAppState(): AppStateInstance {
   }
   function clearDraftForSend(owner: string) {
     writeOwnedDraft(owner, '');
+    const source = owner === key ? draftOwner : { key: owner };
     const token = Symbol();
     pendingSends.set(owner, token);
-    return (failedText?: string) => {
-      if (pendingSends.get(owner) !== token) return false;
-      pendingSends.delete(owner);
+    latestDraftSend.set(source, token);
+    return (failedText?: string, stopped = false) => {
+      if (pendingSends.get(source.key) !== token) {
+        // Only merge into a draft edited since this exact submission. Never
+        // resurrect text after a newer send, an explicit erase or a route change.
+        if (
+          stopped &&
+          failedText &&
+          source === draftOwner &&
+          latestDraftSend.get(source) === token &&
+          text
+        ) {
+          writeOwnedDraft(source.key, `${failedText}\n\n${text}`);
+          return true;
+        }
+        return false;
+      }
+      pendingSends.delete(source.key);
       // A route change can publish a different draft without editing this one.
       // A legacy draft may also have been adopted when returning to shared mode.
-      if (!failedText || readInputDraft(owner)) return false;
-      writeOwnedDraft(owner, failedText);
-      return owner === key;
+      if (!failedText || readInputDraft(source.key)) return false;
+      writeOwnedDraft(source.key, failedText);
+      return source.key === key;
     };
   }
   const setInputText: AppStateInstance['setInputText'] = (value) => {
@@ -785,7 +808,12 @@ export function createAppState(): AppStateInstance {
   }
   const [nextPastedImageIndex, setNextPastedImageIndex] = createSignal(1);
   let switching = false;
-  function selectDraft(nextId: string | null, nextWorkspace: string | null, tray: AppState) {
+  function selectDraft(
+    nextId: string | null,
+    nextWorkspace: string | null,
+    tray: AppState,
+    created = false
+  ) {
     const workspaceChanged =
       normalizeWorkspaceIdentity(workspace) !== normalizeWorkspaceIdentity(nextWorkspace);
     if (workspaceChanged) pendingSends.delete(inputDraftKey(workspace, null));
@@ -807,7 +835,44 @@ export function createAppState(): AppStateInstance {
     if (keyChanged && scope === 'shared' && workspaceChanged) parkDraftMarkers(key, text, tray);
     const owner = attachmentDraftKey(key);
     const nextOwner = attachmentDraftKey(nextKey);
-    if (owner !== nextOwner) {
+    const adopting =
+      created &&
+      !sessionId &&
+      nextSession &&
+      !workspaceChanged &&
+      (!keyChanged || (!readInputDraft(nextKey) && !parked.has(nextOwner)));
+    if (adopting) {
+      draftOwner.key = nextKey;
+      draftOwner.sessionId = nextSession;
+    } else {
+      draftOwner = { key: nextKey, sessionId: nextSession };
+    }
+    if (adopting && owner && nextOwner) {
+      // Keep both edits made during creation and the pending rollback token.
+      // A newer edit already invalidated that token, even if it was erased.
+      const token = pendingSends.get(key);
+      pendingSends.delete(key);
+      if (token) pendingSends.set(nextKey, token);
+      writeInputDraft(text, nextKey);
+      writeInputDraft('', key);
+      writeStored(draftFilesKey(key), null);
+      writeStored(draftProblemsKey(key), null);
+      if (tray.droppedFiles.length)
+        writeStored(draftFilesKey(nextKey), snapshot(tray.droppedFiles));
+      if (tray.inlineProblems.length)
+        writeStored(draftProblemsKey(nextKey), snapshot(tray.inlineProblems));
+      if (tray.clipboardImages.length) {
+        postMessage({
+          type: 'composer/images-update',
+          payload: { key: nextOwner, images: tray.clipboardImages },
+        });
+        postMessage({ type: 'composer/images-update', payload: { key: owner, images: [] } });
+      }
+      postMessage({
+        type: 'composer/draft-select',
+        payload: { key: nextOwner, restore: false, adoptFrom: owner },
+      });
+    } else if (owner !== nextOwner) {
       // Retain the actual attachment identities for sends still waiting on admission.
       const imageIndex = untrack(nextPastedImageIndex);
       const hasAttachments =
@@ -857,7 +922,9 @@ export function createAppState(): AppStateInstance {
     publishDraftSession(nextSession);
     restoredText =
       scope === 'perSession'
-        ? (readInputDraft(key) ?? '')
+        ? adopting
+          ? text
+          : (readInputDraft(key) ?? '')
         : adoptSessionInputDraft(
             workspace,
             nextSession,
@@ -1018,6 +1085,13 @@ export function createAppState(): AppStateInstance {
     setInputText,
     inputTextMutationVersion,
     currentDraftKey: () => key,
+    currentDraftOwner: () => draftOwner,
+    activateCreatedSession: (id: string) => {
+      updateState((draft) => {
+        draft.activeSessionId = id;
+        selectDraft(id, draft.editorContext.workspacePath, draft, true);
+      });
+    },
     parkedDraft,
     finishNewChatDraft: (sourceKey: string, craftedText: string) => {
       bootstrapId = null;

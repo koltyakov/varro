@@ -1,5 +1,5 @@
 import { ariaBoolean } from '../../lib/aria';
-import { createEffect, For, Show, createSignal, onCleanup } from 'solid-js';
+import { createEffect, For, Show, createSignal, onCleanup, untrack } from 'solid-js';
 import { getChatAnnotationLabel, readChatAnnotation } from '../../../shared/chat-annotation';
 import { setHostDragImage } from '../../host/extensions';
 import type { QueuedMessage } from '../../lib/app-state-types';
@@ -173,35 +173,41 @@ export function QueuedMessages(props: {
         aria-label="Queued messages"
         ref={bindQueueOverflowFade(() => props.items.length)}
       >
-        <For each={props.items}>
+        {/* Host echoes replace the message objects. Keep each row's controls mounted. */}
+        <For each={props.items} keyed={(item) => item.id}>
           {(item, index) => {
-            const isDispatching = () => props.dispatchingItemId === item.id;
-            const isSteering = () => props.steeringItemIds?.has(item.id) ?? false;
+            const id = untrack(() => item().id);
+            const isDispatching = () => props.dispatchingItemId === id;
+            const isSteering = () => props.steeringItemIds?.has(id) ?? false;
             const isInFlight = () => isDispatching() || isSteering();
-            const isEditing = () => props.editingItemId === item.id;
+            const isEditing = () => props.editingItemId === id;
             const isLocked = () => isInFlight() || isEditing();
-            const didDispatchFail = () => props.failedDispatchItemIds?.has(item.id) ?? false;
-            const didSteerFail = () => props.failedSteerItemIds?.has(item.id) ?? false;
+            const didDispatchFail = () => props.failedDispatchItemIds?.has(id) ?? false;
+            const didSteerFail = () => props.failedSteerItemIds?.has(id) ?? false;
             const [labelTruncated, setLabelTruncated] = createSignal(false);
             let labelRef: HTMLSpanElement | undefined;
-            const imageCount = () => item.clipboardImages?.length || 0;
-            const attachmentCount = () =>
-              (item.queuedContext?.currentDocumentEnabled
-                ? (item.queuedContext.editorContext.extensionContexts?.length ?? 0)
-                : 0) +
-              getQueueFileCount(item) +
-              (item.nativePdfs?.length ?? 0) +
-              (item.terminalSelection ? 1 : 0) +
-              (item.inlineProblems?.length ?? 0) +
-              (item.attachedDiagnostics ? 1 : 0);
+            const imageCount = () => item().clipboardImages?.length || 0;
+            const attachmentCount = () => {
+              const message = item();
+              return (
+                (message.queuedContext?.currentDocumentEnabled
+                  ? (message.queuedContext.editorContext.extensionContexts?.length ?? 0)
+                  : 0) +
+                getQueueFileCount(message) +
+                (message.nativePdfs?.length ?? 0) +
+                (message.terminalSelection ? 1 : 0) +
+                (message.inlineProblems?.length ?? 0) +
+                (message.attachedDiagnostics ? 1 : 0)
+              );
+            };
             const label = () =>
-              (item.inlineProblems ?? []).reduce(
+              (item().inlineProblems ?? []).reduce(
                 (text, reference) =>
                   text.replaceAll(
                     problemReferenceMarker(reference),
                     `${problemReferenceLabel(reference)} ${problemReferenceLocation(reference)}`
                   ),
-                getAnnotationPreviewText(item)
+                getAnnotationPreviewText(item())
               ) ||
               [
                 imageCount() > 0
@@ -219,22 +225,22 @@ export function QueuedMessages(props: {
                 return;
               }
               event.dataTransfer.effectAllowed = 'move';
-              event.dataTransfer.setData(QUEUED_MESSAGE_DRAG_TYPE, item.id);
+              event.dataTransfer.setData(QUEUED_MESSAGE_DRAG_TYPE, id);
               // SAFETY: The surrounding shape or discriminator check establishes the HTMLElement contract used below.
               const row = (event.currentTarget as HTMLElement).closest<HTMLElement>(
                 '.chat-queue-item'
               );
               if (row) setHostDragImage(event.dataTransfer, row, 12, row.offsetHeight / 2);
-              setDraggedItemId(item.id);
+              setDraggedItemId(id);
             };
             const dragOverItem = (event: DragEvent) => {
               const sourceId =
                 draggedItemId() || event.dataTransfer?.getData(QUEUED_MESSAGE_DRAG_TYPE);
-              if (!sourceId || sourceId === item.id) return;
+              if (!sourceId || sourceId === id) return;
               event.preventDefault();
               event.stopPropagation();
               if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-              setDragOverItemId(item.id);
+              setDragOverItemId(id);
             };
             const dropOnItem = (event: DragEvent) => {
               const sourceId =
@@ -242,31 +248,46 @@ export function QueuedMessages(props: {
               if (!sourceId) return;
               event.preventDefault();
               event.stopPropagation();
-              if (sourceId !== item.id) props.onReorder(sourceId, item.id);
+              if (sourceId !== id) props.onReorder(sourceId, id);
               setDraggedItemId(null);
               setDragOverItemId(null);
             };
-            const reorderWithKeyboard = (event: KeyboardEvent) => {
+            const reorderWithKeyboard = (
+              event: KeyboardEvent & { currentTarget: HTMLButtonElement }
+            ) => {
               if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
               const targetIndex = index() + (event.key === 'ArrowUp' ? -1 : 1);
               const targetId = props.items[targetIndex]?.id;
               if (!targetId) return;
               event.preventDefault();
-              props.onReorder(item.id, targetId);
+              const handle = event.currentTarget;
+              const hadFocus = document.activeElement === handle;
+              props.onReorder(id, targetId);
+              // Moving a focused node can leave focus on body. Only repair that loss.
+              if (hadFocus)
+                queueMicrotask(() => {
+                  if (
+                    handle.isConnected &&
+                    document.hasFocus() &&
+                    document.activeElement === document.body
+                  ) {
+                    handle.focus();
+                  }
+                });
             };
             return (
               <div
-                data-queued-message-id={item.id}
-                data-queued-message-owner={item.ownerViewId ?? 'sidebar'}
-                data-queued-message-session-id={item.sessionId}
-                class={`chat-queue-item${item.paused ? ' is-paused' : ''}${draggedItemId() === item.id ? ' is-dragging' : ''}${dragOverItemId() === item.id ? ' is-drag-over' : ''}${isEditing() ? ' is-editing' : ''}`}
+                data-queued-message-id={id}
+                data-queued-message-owner={item().ownerViewId ?? 'sidebar'}
+                data-queued-message-session-id={item().sessionId}
+                class={`chat-queue-item${item().paused ? ' is-paused' : ''}${draggedItemId() === id ? ' is-dragging' : ''}${dragOverItemId() === id ? ' is-drag-over' : ''}${isEditing() ? ' is-editing' : ''}`}
                 role="listitem"
                 onDragEnter={dragOverItem}
                 onDragOver={dragOverItem}
                 onDragLeave={(event) => {
                   // SAFETY: The surrounding shape or discriminator check establishes the Node contract used below.
                   if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-                  if (dragOverItemId() === item.id) setDragOverItemId(null);
+                  if (dragOverItemId() === id) setDragOverItemId(null);
                 }}
                 onDrop={dropOnItem}
               >
@@ -320,7 +341,7 @@ export function QueuedMessages(props: {
                   imageCount={imageCount()}
                   attachmentCount={attachmentCount()}
                 />
-                <Show when={item.paused}>
+                <Show when={item().paused}>
                   <span class="chat-queue-paused-label">Paused</span>
                 </Show>
                 <div class="chat-queue-actions">
@@ -328,16 +349,16 @@ export function QueuedMessages(props: {
                     <span class="chat-queue-editing-label">Editing</span>
                   </Show>
                   <button
-                    class={`chat-queue-control chat-queue-icon-action${item.paused ? ' is-active' : ''}`}
-                    onClick={(event) => props.onSetPaused(item, !item.paused, event.altKey)}
+                    class={`chat-queue-control chat-queue-icon-action${item().paused ? ' is-active' : ''}`}
+                    onClick={(event) => props.onSetPaused(item(), !item().paused, event.altKey)}
                     disabled={isLocked()}
                     hidden={isLocked()}
-                    title={`${item.paused ? 'Play' : 'Pause'} queued message (Option/Alt-click for all)`}
-                    aria-label={`${item.paused ? 'Play' : 'Pause'} queued message`}
-                    aria-pressed={ariaBoolean(item.paused === true)}
+                    title={`${item().paused ? 'Play' : 'Pause'} queued message (Option/Alt-click for all)`}
+                    aria-label={`${item().paused ? 'Play' : 'Pause'} queued message`}
+                    aria-pressed={ariaBoolean(item().paused === true)}
                   >
                     <Show
-                      when={item.paused}
+                      when={item().paused}
                       fallback={<UiIcon source={pauseIcon} width={16} height={16} />}
                     >
                       <UiIcon source={playIcon} width={16} height={16} />
@@ -346,12 +367,14 @@ export function QueuedMessages(props: {
                   <button
                     class={`chat-queue-control chat-queue-action${isInFlight() ? ' is-pending' : ''}${didDispatchFail() || didSteerFail() ? ' is-error' : ''}`}
                     onClick={() =>
-                      didDispatchFail() ? props.onRetryDispatch(item) : props.onSendAsSteer(item)
+                      didDispatchFail()
+                        ? props.onRetryDispatch(item())
+                        : props.onSendAsSteer(item())
                     }
                     disabled={
                       isLocked() ||
                       !props.canSendImmediately ||
-                      props.canSteerItem?.(item) === false
+                      props.canSteerItem?.(item()) === false
                     }
                     hidden={isLocked()}
                     title={
@@ -367,7 +390,7 @@ export function QueuedMessages(props: {
                                 ? 'Retry send as Steer'
                                 : !props.canSendImmediately
                                   ? 'Resolve the pending request before sending immediately'
-                                  : props.canSteerItem?.(item) === false
+                                  : props.canSteerItem?.(item()) === false
                                     ? QUEUE_ONLY_SELECTION_TOOLTIP
                                     : 'Send now as Steer'
                     }
@@ -389,7 +412,7 @@ export function QueuedMessages(props: {
                   </button>
                   <button
                     class={`chat-queue-control chat-queue-icon-action${isEditing() ? ' is-active' : ''}`}
-                    onClick={() => (isEditing() ? props.onCancelEdit() : props.onEdit(item))}
+                    onClick={() => (isEditing() ? props.onCancelEdit() : props.onEdit(item()))}
                     disabled={isInFlight() || (!isEditing() && !props.canEdit)}
                     hidden={isInFlight() || (!isEditing() && !props.canEdit)}
                     title={
@@ -410,7 +433,7 @@ export function QueuedMessages(props: {
                   </button>
                   <button
                     class="chat-queue-control chat-queue-remove"
-                    onClick={() => props.onRemove(item.id)}
+                    onClick={() => props.onRemove(id)}
                     disabled={isLocked()}
                     hidden={isLocked()}
                     title="Remove from queue"

@@ -42,8 +42,13 @@ export class SidebarProviderContextFiles {
     return this.owner ? { draftKey: this.owner } : {};
   }
 
-  selectDraft(key: string | null) {
+  selectDraft(key: string | null, adoptFrom?: string) {
     if (key === this.owner) return;
+    if (adoptFrom === this.owner && !this.parked.has(key)) {
+      this.owner = key;
+      this.notifyContextFilesChanged();
+      return;
+    }
     // Pending file reads and picker results must not attach to the destination.
     this.clearGeneration++;
     this.removedPaths.clear();

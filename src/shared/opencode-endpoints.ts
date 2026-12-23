@@ -12,3 +12,5 @@ export function parseSessionPromptEndpoint(path: string): string | null {
   );
   return match ? decodeURIComponent(match[1]!) : null;
 }
+
+export const STOPPED_BEFORE_ADMISSION = 'Stopped before sending.';

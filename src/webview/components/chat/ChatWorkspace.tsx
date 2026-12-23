@@ -14,6 +14,7 @@ import { MessageSnapshotsContext } from '../../lib/message-snapshots';
 import { createRecordSnapshots } from '../../lib/record-snapshots';
 import { ralphStore } from '../../lib/stores/ralph-store';
 import {
+  setComposerFocusKey,
   setShowMcpSettings,
   setShowModels,
   setShowPermissionSettings,
@@ -172,6 +173,20 @@ export function ChatWorkspace(props: {
   onCreateSession: () => void;
 }) {
   let chatContentRef: HTMLDivElement | undefined;
+  function replaceListComposer(openChat: () => void) {
+    const transferFocus =
+      document.hasFocus() &&
+      document.activeElement?.matches('.session-list-new-session .rich-composer');
+    // The replacement mounts a fresh focus effect. A previous Focus Chat
+    // request belonged to the list and must not run again on mount.
+    setComposerFocusKey(0);
+    openChat();
+    if (!transferFocus) return;
+    queueMicrotask(() => {
+      if (document.activeElement !== document.body || !document.hasFocus()) return;
+      chatContentRef?.querySelector<HTMLElement>('.rich-composer')?.focus({ preventScroll: true });
+    });
+  }
   const [visiblePrimarySessionsCount, setVisiblePrimarySessionsCount] = createSignal(
     untrack(() => props.primarySessionsCount)
   );
@@ -517,8 +532,8 @@ export function ChatWorkspace(props: {
             <div class="session-list-new-session">
               <ChatInput
                 newSession
-                onBeforeSend={props.onSendFromPicker}
-                onCommandAccepted={props.onCommandFromPicker}
+                onBeforeSend={() => replaceListComposer(props.onSendFromPicker)}
+                onCommandAccepted={() => replaceListComposer(props.onCommandFromPicker)}
               />
             </div>
           </>

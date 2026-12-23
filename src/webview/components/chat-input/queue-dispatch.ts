@@ -11,6 +11,7 @@ import {
   releaseQueuedMessageDispatch,
   setQueuedMessageDispatchingId as setDispatchingQueuedMessageId,
   setQueuedMessageFailed,
+  setQueuedMessagePaused,
   isActiveSessionWorking,
   getSessionTreeRootId,
   isSessionAwaitingInput,
@@ -20,6 +21,7 @@ import {
 import { client, serverEvents } from '../../lib/client';
 import { sendMessage } from '../../hooks/useOpenCode';
 import { createOpenCodeMessageID } from '../../../shared/opencode-id';
+import { beginPrompt, promptStopped } from '../../lib/prompt-admission';
 import { captureSessionStatusSnapshotTime, sessionStore } from '../../lib/stores/session-store';
 import { queuedMessageWasAdmitted } from './queued-message-history';
 import {
@@ -101,6 +103,7 @@ export function createQueueDispatch(deps: QueueOptions) {
     if (!priorAttemptId) replaceQueuedMessage(item.id, { ...item, messageId });
     let sent = false;
     let dispatchLease: number | null = null;
+    const finish = beginPrompt(messageId, item.sessionId);
     try {
       if (priorAttemptId) {
         dispatchLease = await claimQueuedMessageDispatch(item);
@@ -120,6 +123,7 @@ export function createQueueDispatch(deps: QueueOptions) {
       }
       dispatchLease = await claimQueuedMessageDispatch(item);
       if (dispatchLease === null) return;
+      if (promptStopped(messageId)) return;
       if (isQueuedSessionHydrating(item.sessionId)) return;
       if (isForeignWorkspace || item.sessionId !== state.activeSessionId) {
         authoritativeQueuedSessionStatuses.delete(item.sessionId);
@@ -168,6 +172,8 @@ export function createQueueDispatch(deps: QueueOptions) {
     } catch {
       sent = false;
     } finally {
+      if (!sent && promptStopped(messageId)) setQueuedMessagePaused(item.id, true);
+      finish();
       traceQueue('dispatch.finish', item.sessionId, { itemId: item.id, sent });
       if (!sent && dispatchLease !== null) {
         releaseQueuedMessageDispatch(item, dispatchLease);
@@ -205,7 +211,7 @@ export function createQueueDispatch(deps: QueueOptions) {
       } else {
         scheduleQueuedStatusReconciliation();
       }
-    } else if (state.queuedMessages.some((queued) => queued.id === item.id)) {
+    } else if (state.queuedMessages.some((queued) => queued.id === item.id && !queued.paused)) {
       setQueuedMessageFailed(item.id, true);
     }
   }

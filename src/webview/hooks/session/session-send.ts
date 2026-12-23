@@ -41,6 +41,13 @@ import {
 } from '../../../shared/context-files';
 import { normalizeModelVariant } from '../../../shared/model-variant';
 import { createOpenCodeMessageID } from '../../../shared/opencode-id';
+import { STOPPED_BEFORE_ADMISSION } from '../../../shared/opencode-endpoints';
+import {
+  beginPrompt,
+  markPromptStopped,
+  pendingStop,
+  promptStopped,
+} from '../../lib/prompt-admission';
 import { appStore } from '../../lib/stores/app-store';
 import { composerStore } from '../../lib/stores/composer-store';
 import { permissionsStore } from '../../lib/stores/permissions-store';
@@ -157,6 +164,8 @@ type SessionSendOptions = SendFlowOptions & {
   // The sending composer closes before its session exists. Take its attachments now, so the
   // composer replacing it can't show or resend them, and return them if the send fails.
   detachComposer?: boolean;
+  onBlockedByEarlierSend?: (unsent: readonly string[]) => void;
+  onStopped?: () => void;
   validateBeforeSend?: () => Promise<boolean>;
 };
 
@@ -1033,43 +1042,58 @@ function areWorkspaceTargetsEqual(
   );
 }
 
+type OpeningSession = {
+  draftGeneration: number;
+  workspaceGeneration: number;
+  workspaceTarget?: SessionWorkspaceTarget;
+  sessionId?: string;
+  owner?: Readonly<{ sessionId: string | null }>;
+  // null means admitted. On failure carry the unsent texts to the last draft owner.
+  admission?: Promise<readonly string[] | null>;
+  waitingMessageId?: string;
+};
+
 export class SessionSendOperations {
-  private pendingLazySessionCreation: {
-    draftGeneration: number;
-    workspaceGeneration: number;
-    workspaceTarget?: SessionWorkspaceTarget;
-    promise: Promise<string | null>;
-  } | null = null;
+  private readonly openingSessions = new Set<OpeningSession>();
   constructor(private readonly deps: StateBoundSendDependencies) {}
 
-  private readonly createSessionForSend = (
-    initialPermissionMode: PermissionMode,
+  private openingSessionForSend(
+    targetSessionId: string | null,
     draftGeneration: number,
     workspaceGeneration: number,
-    workspaceTarget?: SessionWorkspaceTarget,
-    selectedModel?: SelectedModel | null
-  ) => {
-    if (
-      this.pendingLazySessionCreation?.draftGeneration === draftGeneration &&
-      this.pendingLazySessionCreation.workspaceGeneration === workspaceGeneration &&
-      areWorkspaceTargetsEqual(this.pendingLazySessionCreation.workspaceTarget, workspaceTarget)
-    ) {
-      return this.pendingLazySessionCreation.promise;
-    }
-
-    const creation = this.deps.createSession(initialPermissionMode, workspaceTarget, selectedModel);
-    const pending = { draftGeneration, workspaceGeneration, workspaceTarget, promise: creation };
-    this.pendingLazySessionCreation = pending;
-    void creation.then(
-      () => {
-        if (this.pendingLazySessionCreation === pending) this.pendingLazySessionCreation = null;
-      },
-      () => {
-        if (this.pendingLazySessionCreation === pending) this.pendingLazySessionCreation = null;
+    workspaceTarget?: SessionWorkspaceTarget
+  ): OpeningSession | undefined {
+    for (const opening of this.openingSessions) {
+      if (opening.workspaceGeneration !== workspaceGeneration) continue;
+      if (targetSessionId) {
+        // Activation can publish the new ID before createSession returns.
+        if (opening.sessionId === targetSessionId) return opening;
+        if (
+          !opening.sessionId &&
+          opening.draftGeneration === draftGeneration &&
+          opening.owner?.sessionId === targetSessionId
+        ) {
+          return opening;
+        }
+      } else if (
+        !opening.sessionId &&
+        opening.draftGeneration === draftGeneration &&
+        areWorkspaceTargetsEqual(opening.workspaceTarget, workspaceTarget)
+      ) {
+        return opening;
       }
-    );
-    return creation;
-  };
+    }
+    if (targetSessionId) return;
+    const owner = appStore.defaultAppState.currentDraftOwner();
+    const opening: OpeningSession = {
+      draftGeneration,
+      workspaceGeneration,
+      workspaceTarget,
+      owner: owner.sessionId === null ? owner : undefined,
+    };
+    this.openingSessions.add(opening);
+    return opening;
+  }
 
   readonly prepareSendMessage = (text: string, options?: SessionSendOptions) => {
     const activeSessionId = appStore.state.activeSessionId;
@@ -1106,7 +1130,7 @@ export class SessionSendOperations {
       providerDefaults: appStore.state.providerDefaults,
       modelVariantSelections,
     });
-    const draftKey = appStore.defaultAppState.currentDraftKey();
+    const draftOwner = appStore.defaultAppState.currentDraftOwner();
     const capturedAttachments = captureComposerAttachments(options?.queuedAttachments);
     if (!appStore.state.autoAttachActiveFile && queuedContext?.currentDocumentEnabled) {
       const activePath = queuedContext.editorContext.activeFile?.path;
@@ -1166,14 +1190,19 @@ export class SessionSendOperations {
       : undefined;
     let clearedAttachments: ClearedComposerAttachments | null = null;
     const clearAttachments = () => {
-      clearedAttachments ??= clearCapturedComposerAttachments(capturedAttachments, draftKey);
+      clearedAttachments ??= clearCapturedComposerAttachments(capturedAttachments, draftOwner.key);
     };
     const restoreAttachments = () => {
       if (!clearedAttachments) return;
-      restoreClearedComposerAttachments(clearedAttachments, draftKey);
+      restoreClearedComposerAttachments(clearedAttachments, draftOwner.key);
       clearedAttachments = null;
     };
-    const send = (beforeOptimisticPublish?: () => void) =>
+    const messageId = options?.messageId ?? createOpenCodeMessageID();
+    const send = (
+      beforeOptimisticPublish?: () => void,
+      opening?: OpeningSession,
+      onAdmitted?: () => void
+    ) =>
       sendMessageWithDependencies(
         {
           getActiveSessionId: () => appStore.state.activeSessionId,
@@ -1181,14 +1210,18 @@ export class SessionSendOperations {
           getSelectedAgent: () => selectedAgent,
           applySelectedAgentForSession: (agent, sessionId) =>
             routingStore.setSelectedAgent(agent, { sessionId, persistGlobal: false }),
-          createSession: (initialPermissionMode) =>
-            this.createSessionForSend(
+          createSession: async (initialPermissionMode) => {
+            if (!opening) throw new Error('Missing session creation for new chat');
+            if (opening.sessionId) return opening.sessionId;
+            const id = await this.deps.createSession(
               initialPermissionMode,
-              draftGeneration,
-              workspaceGeneration,
               newSessionWorkspace,
               capturedComposerState.selectedModel
-            ),
+            );
+            if (id) opening.sessionId = id;
+            return id;
+          },
+          onAdmitted,
           ensureSessionPermission,
           clearPendingAbort: this.deps.clearPendingAbort,
           syncSessionMcps: this.deps.syncSessionMcps,
@@ -1240,7 +1273,7 @@ export class SessionSendOperations {
                 payload: { paths: imagePaths, deferred: true, sessionId: sentSessionId },
               });
             }
-            commitClearedComposerAttachments(clearedAttachments, sentSessionId, draftKey);
+            commitClearedComposerAttachments(clearedAttachments, sentSessionId, draftOwner.key);
             clearedAttachments = null;
           },
           restoreSentComposerAttachments: restoreAttachments,
@@ -1252,17 +1285,63 @@ export class SessionSendOperations {
           shouldClearComposerAfterSend: () => !options?.preserveComposer,
         },
         text,
-        options
+        { ...options, targetSessionId, messageId }
       );
-    if (!options?.detachComposer || options.preserveComposer) return send;
-    return async (beforeOptimisticPublish?: () => void) => {
-      clearAttachments();
-      let sent = false;
+    const submit = async (beforeOptimisticPublish?: () => void) => {
+      const opening = this.openingSessionForSend(
+        targetSessionId,
+        draftGeneration,
+        workspaceGeneration,
+        newSessionWorkspace
+      );
+      if (!opening) return send(beforeOptimisticPublish);
+      const previous = opening.admission;
+      // A fresh send after Stop still shares creation, but it does not inherit
+      // a cancelled predecessor's draft rollback.
+      const afterStop = opening.waitingMessageId && promptStopped(opening.waitingMessageId);
+      opening.waitingMessageId = messageId;
+
+      // Reserve a position before awaiting creation or permission/MCP checks. The
+      // next prompt may start once the server accepts this one, before history sync.
+      let release!: (failed: readonly string[] | null) => void;
+      const admission = new Promise<readonly string[] | null>((resolve) => {
+        release = resolve;
+      });
+      opening.admission = admission;
+      let settled = false;
+      const finish = (failed: readonly string[] | null) => {
+        settled = true;
+        if (opening.admission === admission) this.openingSessions.delete(opening);
+        release(failed);
+      };
+      let blocked: readonly string[] | null = null;
       try {
-        sent = await send(beforeOptimisticPublish);
+        if ((options?.detachComposer || previous) && !options?.preserveComposer) clearAttachments();
+        if (previous) {
+          blocked = await previous;
+          if (afterStop) blocked = null;
+          if (blocked) {
+            options?.onBlockedByEarlierSend?.(blocked);
+            return false;
+          }
+          if ((this.deps.getWorkspaceGeneration?.() ?? 0) !== workspaceGeneration) return false;
+        }
+        return await send(beforeOptimisticPublish, opening, () => finish(null));
+      } finally {
+        if (!settled) {
+          finish([...(blocked ?? []), text]);
+          restoreAttachments();
+        }
+      }
+    };
+    return async (beforeOptimisticPublish?: () => void) => {
+      const finish = beginPrompt(messageId, targetSessionId);
+      try {
+        const sent = await submit(beforeOptimisticPublish);
+        if (!sent && promptStopped(messageId)) options?.onStopped?.();
         return sent;
       } finally {
-        if (!sent) restoreAttachments();
+        finish();
       }
     };
   };
@@ -1314,14 +1393,25 @@ export class SessionSendOperations {
                 part.type === 'subtask'
             )
             .map(({ id: _id, sessionID: _sessionID, messageID: _messageID, ...part }) => part);
-          await this.deps.syncSessionMcps(targetSessionId);
-          await this.deps.sendAsync(targetSessionId, {
-            parts,
-            agent: original.info.agent,
-            model: original.info.model,
-            variant: original.info.model.variant,
-            followupTitle: original.info.followupTitle,
-          });
+          const messageID = createOpenCodeMessageID();
+          const finish = beginPrompt(messageID, targetSessionId);
+          try {
+            await this.deps.syncSessionMcps(targetSessionId);
+            const stop = pendingStop(targetSessionId);
+            if (stop) await stop.catch(() => {});
+            if (promptStopped(messageID)) return;
+            await this.deps.sendAsync(targetSessionId, {
+              messageID,
+              parts,
+              agent: original.info.agent,
+              model: original.info.model,
+              variant: original.info.model.variant,
+              followupTitle: original.info.followupTitle,
+            });
+            if (promptStopped(messageID)) return;
+          } finally {
+            finish();
+          }
           await Promise.all([
             this.deps.syncSession(targetSessionId),
             this.deps.recheckSessionStatus(targetSessionId),
@@ -1371,6 +1461,7 @@ export async function sendMessageWithDependencies(
     clearSessionUsageLimit(sessionId: string): void;
     setSessionFailed(sessionId: string, failed: boolean): void;
     beforeOptimisticPublish?(): void;
+    onAdmitted?(): void;
     appendOptimisticMessage?(entry: OptimisticMessageEntry): void;
     removeOptimisticMessage?(messageId: string): void;
     sendAsync(
@@ -1400,13 +1491,15 @@ export async function sendMessageWithDependencies(
 ): Promise<boolean> {
   let sessionId =
     options?.targetSessionId !== undefined ? options.targetSessionId : deps.getActiveSessionId();
+  const messageId = options?.messageId ?? createOpenCodeMessageID();
+  if (promptStopped(messageId)) return false;
   if (!sessionId) {
     // Creating a session resets the active agent to the session default (e.g. build),
     // so capture the agent the user selected in the composer and re-apply it to the new
     // session - otherwise the first message in a fresh chat ignores the chosen agent.
     const intendedAgent = deps.getSelectedAgent?.() ?? null;
     const createdId = await deps.createSession(deps.getDefaultPermissionMode());
-    if (!createdId) return false;
+    if (!createdId || promptStopped(messageId)) return false;
     sessionId = createdId;
     if (intendedAgent && deps.getActiveSessionId() === sessionId) {
       deps.applySelectedAgentForSession?.(intendedAgent, sessionId);
@@ -1425,12 +1518,12 @@ export async function sendMessageWithDependencies(
     const permitted = options?.workspaceDirectory
       ? await deps.ensureSessionPermission(sessionId, { directory: options.workspaceDirectory })
       : await deps.ensureSessionPermission(sessionId);
-    if (!permitted) return false;
+    if (!permitted || promptStopped(messageId)) return false;
   }
 
-  deps.clearPendingAbort(sessionId);
   if (!isQueuedDispatch) {
     await deps.syncSessionMcps(sessionId);
+    if (promptStopped(messageId)) return false;
   }
 
   let sendPayload: SessionSendPayload | null;
@@ -1442,8 +1535,11 @@ export async function sendMessageWithDependencies(
   }
   if (!sendPayload) return false;
   if (options?.validateBeforeSend && !(await options.validateBeforeSend())) return false;
+  const stop = pendingStop(sessionId);
+  if (stop) await stop.catch(() => {});
+  if (promptStopped(messageId)) return false;
+  deps.clearPendingAbort(sessionId);
   const { body, effectiveModel, optimisticImages } = sendPayload;
-  const messageId = options?.messageId ?? createOpenCodeMessageID();
   const sendBody = { ...body, messageID: messageId };
   if (options?.queuedMessageDispatch) {
     sendBody.queuedMessageDispatch = options.queuedMessageDispatch;
@@ -1504,6 +1600,7 @@ export async function sendMessageWithDependencies(
     } else {
       await deps.sendAsync(sessionId, sendBody);
     }
+    deps.onAdmitted?.();
     if (shouldClearComposer) {
       if (canClearComposerBeforeSend) {
         deps.commitSentComposerAttachments?.(sessionId);
@@ -1517,7 +1614,7 @@ export async function sendMessageWithDependencies(
         deps.postTerminalSelectionClear();
       }
     }
-    if (isForeignQueuedDispatch) return true;
+    if (isForeignQueuedDispatch || promptStopped(messageId)) return true;
     const syncResults = await Promise.allSettled([
       deps.syncSession(sessionId),
       ...(isSteerDelivery ? [] : [deps.syncSessionMessages(sessionId)]),
@@ -1547,6 +1644,19 @@ export async function sendMessageWithDependencies(
   } catch (err) {
     if (canClearComposerBeforeSend) deps.restoreSentComposerAttachments?.();
     if (optimisticMessage) deps.removeOptimisticMessage?.(optimisticMessage.info.id);
+    if (
+      promptStopped(messageId) ||
+      (err instanceof Error && err.message === STOPPED_BEFORE_ADMISSION)
+    ) {
+      const local = promptStopped(messageId);
+      markPromptStopped(messageId);
+      if (expectsAssistantReply && !local) {
+        await deps
+          .recheckSessionStatus(sessionId)
+          .catch((error) => deps.logError?.('recheck stopped send', error));
+      }
+      return false;
+    }
     if (expectsAssistantReply) {
       deps.setSessionFailed(sessionId, true);
       deps.setSessionStatusEntry?.(sessionId, { type: 'idle' });

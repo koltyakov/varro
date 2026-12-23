@@ -38,18 +38,10 @@ import {
 import type { createComposerAttachments } from './composer-attachments';
 import { getFileSearchScopeKey, createAttachmentID } from './composer-context';
 import type { createComposerCommands } from './composer-commands';
+import { SESSION_COMMANDS } from './slash-commands';
 
 // These built-ins can run on submission even when the picker has no entry for them.
-const DIRECT_COMMANDS = new Set([
-  'abort',
-  'stop',
-  'undo',
-  'revert',
-  'redo',
-  'fork',
-  'diagnostics',
-  'init',
-]);
+const DIRECT_COMMANDS = new Set([...SESSION_COMMANDS, 'diagnostics', 'init']);
 
 interface CompletionOptions {
   attachments: Pick<
@@ -58,7 +50,7 @@ interface CompletionOptions {
   >;
   commands: Pick<
     ReturnType<typeof createComposerCommands>,
-    'slashCommands' | 'runSlashCommand' | 'resolveCommandName'
+    'slashCommands' | 'runSlashCommand' | 'resolveCommandName' | 'needsConversation'
   >;
   isPastedPath: (text: string) => boolean;
   readonly richEditorRef: HTMLDivElement | undefined;
@@ -108,7 +100,8 @@ export function createComposerCompletions(options: CompletionOptions) {
     skillCommands,
   } = options;
   const { rememberSessionReference, inlineChips } = options.attachments;
-  const { slashCommands, runSlashCommand, resolveCommandName } = options.commands;
+  const { slashCommands, runSlashCommand, resolveCommandName, needsConversation } =
+    options.commands;
 
   const [workspaceProblems, setWorkspaceProblems] = createSignal<WorkspaceProblemsSnapshot | null>(
     null
@@ -382,9 +375,14 @@ export function createComposerCompletions(options: CompletionOptions) {
         selectedProblemKeys()
       );
     }
+    // Leading skills become slash commands. Inline skills are just references.
+    const availableSkills = () =>
+      skillSlashCompletionEntries().filter(
+        (entry) => completion.start > 0 || !needsConversation(entry.name)
+      );
     if (query.startsWith(`${SKILLS_COMMAND_NAME} `)) {
       const skillQuery = query.slice(SKILLS_COMMAND_NAME.length + 1).trim();
-      return skillSlashCompletionEntries()
+      return availableSkills()
         .filter((entry) => {
           if (!skillQuery) return true;
           return (
@@ -405,14 +403,17 @@ export function createComposerCompletions(options: CompletionOptions) {
     if (!query) return commands.map((entry) => entry.item);
 
     if (completion.start === 0) {
-      if (DIRECT_COMMANDS.has(query) && !commands.some((entry) => entry.item.name === query)) {
+      if (
+        DIRECT_COMMANDS.has(query) &&
+        !commands.some((entry) => entry.name === query || entry.item.aliases.includes(query))
+      ) {
         return [];
       }
       if (resolveCommandName(completion.query) === null) return [];
     }
 
     const nested = query.includes('/');
-    const entries = nested ? commands : [...commands, ...skillSlashCompletionEntries()];
+    const entries = nested ? commands : [...commands, ...availableSkills()];
     return entries
       .map((entry) => {
         let score = scoreCompletionMatch(entry.name, query);

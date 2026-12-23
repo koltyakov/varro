@@ -375,7 +375,9 @@ export const client = {
     async abort(id: string, options?: { directory?: string }): Promise<boolean> {
       return apiCall(
         'POST',
-        withDirectory(`/session/${encodeURIComponent(id)}/abort`, options?.directory)
+        withDirectory(`/session/${encodeURIComponent(id)}/abort`, options?.directory),
+        undefined,
+        { retries: 0 }
       );
     },
     async resumeSteering(id: string, options?: { directory?: string }): Promise<boolean> {

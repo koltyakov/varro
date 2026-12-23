@@ -162,7 +162,7 @@ export async function redoSession() {
 }
 
 export async function initSession() {
-  await getCurrentOpenCodeRuntime().initSession();
+  return getCurrentOpenCodeRuntime().initSession();
 }
 
 export async function runSlashCommandByName(
@@ -174,7 +174,7 @@ export async function runSlashCommandByName(
 }
 
 export async function reviewSession() {
-  await getCurrentOpenCodeRuntime().reviewSession();
+  return getCurrentOpenCodeRuntime().reviewSession();
 }
 
 export async function compactSession() {

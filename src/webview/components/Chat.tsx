@@ -7,6 +7,7 @@ import {
   createMemo,
   untrack,
 } from 'solid-js';
+import { preparingPrompt } from '../lib/prompt-admission';
 import {
   connectionInitialized,
   currentDraftKey,
@@ -522,7 +523,9 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
           activeSessionId && primarySessions().some((session) => session.id === activeSessionId)
         );
       return {
-        canAbort: Boolean(activeSessionId) && isActiveSessionWorking(),
+        canAbort:
+          (Boolean(activeSessionId) && isActiveSessionWorking()) ||
+          preparingPrompt(activeSessionId),
         canSwitchSessions,
         canNavigateBack: canNavigateSessionHistory(
           sessionHistory(),
@@ -1015,9 +1018,11 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
       event.preventDefault();
       navigateHistory(direction);
     };
+    const escapeFrames = new Set<number>();
     const handleKeydown = (event: KeyboardEvent) => {
       if (
         event.key !== 'Escape' ||
+        event.defaultPrevented ||
         event.altKey ||
         event.ctrlKey ||
         event.metaKey ||
@@ -1026,18 +1031,11 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
         return;
       }
 
-      // Target handlers run before this window listener, while other window
-      // handlers may run after it.
-      const wasHandled = event.defaultPrevented;
-      queueMicrotask(() => {
-        if (
-          wasHandled ||
-          event.defaultPrevented ||
-          // SAFETY: The surrounding shape or discriminator check establishes the KeyboardEvent contract used below.
-          (event as KeyboardEvent & { varroHandled?: boolean }).varroHandled
-        ) {
-          return;
-        }
+      // Native key dispatch can run microtasks between window listeners. Wait
+      // until dispatch is over so a later overlay can claim this same Escape.
+      const frame = requestAnimationFrame(() => {
+        escapeFrames.delete(frame);
+        if (event.defaultPrevented || ('varroHandled' in event && event.varroHandled)) return;
         if (showMcpSettings()) {
           setShowMcpSettings(false);
           requestComposerFocus();
@@ -1061,6 +1059,7 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
         if (showSessionPicker()) return;
         void openAllSessions();
       });
+      escapeFrames.add(frame);
     };
 
     window.addEventListener('keydown', handleKeydown);
@@ -1068,6 +1067,7 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
     window.addEventListener('mouseup', handleMouseUp);
     cleanups.push(() => {
       disposeBridge();
+      for (const frame of escapeFrames) cancelAnimationFrame(frame);
       window.removeEventListener('keydown', handleKeydown);
       window.removeEventListener('mousedown', handleMouseDown);
       window.removeEventListener('mouseup', handleMouseUp);

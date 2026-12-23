@@ -419,6 +419,11 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
       const key = parseDraftKey(payload.key);
       if (key === undefined) return null;
       if (type === 'composer/draft-select') {
+        if (payload.adoptFrom !== undefined) {
+          const adoptFrom = parseDraftKey(payload.adoptFrom);
+          if (!key || !adoptFrom || payload.restore !== false) return null;
+          return { type, payload: { key, restore: false, adoptFrom } };
+        }
         return typeof payload.restore === 'boolean'
           ? { type, payload: { key, restore: payload.restore } }
           : null;
@@ -999,6 +1004,15 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
       if (body === INVALID_JSON_VALUE) return null;
       requestPayload.body = body;
       return { type, payload: requestPayload };
+    }
+
+    case 'session/send-pending': {
+      const payload = asRecord(message?.payload);
+      const messageID = payload?.messageID;
+      const pending = payload?.pending;
+      return isSafePersistedSessionId(messageID) && typeof pending === 'boolean'
+        ? { type, payload: { messageID, pending } }
+        : null;
     }
 
     case 'api/cancel': {

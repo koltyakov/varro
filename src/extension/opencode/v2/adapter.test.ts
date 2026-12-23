@@ -33,6 +33,7 @@ import { formatSkillAttachment } from '../../../shared/skill-reference';
 import { pastedTextDataUrl } from '../../../shared/pasted-text';
 import { appendPromptTextAttachments } from '../../../shared/prompt-text-attachments';
 import { nativePdfFixture } from '../../../shared/native-pdf.test-support';
+import { deferred } from '../../rest-proxy.test-support';
 
 vi.mock('../../logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 afterEach(() => vi.unstubAllGlobals());
@@ -911,6 +912,126 @@ describe('v2 prompt delivery', () => {
       expect.objectContaining({ text: 'Create a plan', delivery: expected }),
       expect.anything()
     );
+  });
+});
+
+describe('Stop during native admission', () => {
+  it('interrupts synchronous prompts before /wait finishes', async () => {
+    const waiting = deferred<void>();
+    const interrupted = deferred<void>();
+    const adapter = new OpenCodeV2Adapter(async (_method, path) => {
+      if (path.endsWith('/wait')) {
+        waiting.resolve();
+        await interrupted.promise;
+        throw new Error('interrupted');
+      }
+      if (path.endsWith('/interrupt?resume=false')) interrupted.resolve();
+      return { data: { id: 'one' } };
+    });
+    const send = adapter.request('POST', '/session/one/prompt', {});
+    const result = expect(send).rejects.toThrow('interrupted');
+    await waiting.promise;
+    await adapter.request('POST', '/session/one/abort', {});
+    await result;
+  });
+
+  it('shares interrupt failure across double Stop and releases the next send', async () => {
+    const calls: string[] = [];
+    const adapter = new OpenCodeV2Adapter(async (method, path) => {
+      if (method === 'POST') calls.push(path);
+      if (path.endsWith('/interrupt?resume=false')) throw new Error('offline');
+      return { data: { id: 'one' } };
+    });
+    const stop = () => adapter.request('POST', '/session/one/abort', {});
+    const both = [stop(), stop()];
+    const next = adapter.request('POST', '/session/one/prompt_async', {});
+    await Promise.all(both.map((request) => expect(request).rejects.toThrow('offline')));
+    await next;
+    expect(calls).toEqual(['/api/session/one/interrupt?resume=false', '/api/session/one/prompt']);
+  });
+  it('uses matching delivery to interrupt even when the POST response hangs', async () => {
+    const posted = deferred<void>();
+    const reply = deferred<void>();
+    const interrupt = vi.fn();
+    const adapter = new OpenCodeV2Adapter(async (_method, path) => {
+      if (path.endsWith('/prompt')) {
+        posted.resolve();
+        await reply.promise;
+      }
+      if (path.endsWith('/interrupt?resume=false')) interrupt();
+      return { data: { id: 'one' } };
+    });
+    const send = adapter.request('POST', '/session/one/prompt_async', { messageID: 'msg_first' });
+    await posted.promise;
+    const stop = adapter.request('POST', '/session/one/abort', {});
+    adapter.observe('session.inbox.delivered', { sessionID: 'one', inboxID: 'msg_other' });
+    await new Promise((done) => setImmediate(done));
+    expect(interrupt).not.toHaveBeenCalled();
+    adapter.observe('session.inbox.delivered', { sessionID: 'one', inboxID: 'msg_first' });
+    await stop;
+    expect(interrupt).toHaveBeenCalledOnce();
+    reply.resolve();
+    await send;
+  });
+  it.each(['prompt_async', 'command', 'steer', 'queue'])(
+    'withholds %s still preparing when stopped',
+    async (kind) => {
+      const preparing = deferred<void>();
+      const release = deferred<void>();
+      const calls: string[] = [];
+      const adapter = new OpenCodeV2Adapter(async (method, path) => {
+        if (method === 'GET' && path === '/api/session/one') {
+          preparing.resolve();
+          await release.promise;
+        }
+        if (method === 'POST') calls.push(path);
+        if (path === '/api/command') return { data: [{ name: 'test' }] };
+        return { data: { id: 'one' } };
+      });
+      const send = adapter.request(
+        'POST',
+        `/session/one/${kind === 'command' ? 'command' : 'prompt_async'}`,
+        { command: 'test', delivery: kind }
+      );
+      await preparing.promise;
+      const stop = adapter.request('POST', '/session/one/abort', {});
+      release.resolve();
+      await stop;
+      await expect(send).rejects.toThrow(/stopped/i);
+      expect(calls).toEqual(['/api/session/one/interrupt?resume=false']);
+    }
+  );
+
+  it('orders a double Stop between an in-flight admission and an immediate new send', async () => {
+    const admitted = deferred<void>();
+    const interrupted = deferred<void>();
+    const calls: string[] = [];
+    const adapter = new OpenCodeV2Adapter(async (method, path, body) => {
+      if (method === 'POST' && path.endsWith('/prompt')) {
+        const text = String(asRecord(body)?.text);
+        calls.push(text);
+        if (text === 'P') await admitted.promise;
+      }
+      if (path.endsWith('/interrupt?resume=false')) {
+        calls.push('stop');
+        await interrupted.promise;
+      }
+      return { data: { id: 'one' } };
+    });
+    const send = (text: string, id = 'one') =>
+      adapter.request('POST', `/session/${id}/prompt_async`, { parts: [{ type: 'text', text }] });
+    const p = send('P');
+    await vi.waitFor(() => expect(calls).toEqual(['P']));
+    const stop = () => adapter.request('POST', '/session/one/abort', {});
+    const pending = [stop(), stop(), send('R')];
+    await send('other', 'two');
+    expect(calls).toEqual(['P', 'other']);
+    admitted.resolve();
+    await p;
+    await vi.waitFor(() => expect(calls).toEqual(['P', 'other', 'stop']));
+    interrupted.resolve();
+    await Promise.all(pending);
+    expect(calls).toEqual(['P', 'other', 'stop', 'R']);
   });
 });
 

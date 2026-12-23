@@ -926,6 +926,29 @@ describe('PermissionSettingsPanel', () => {
     ]);
   });
 
+  it('consumes Escape only while permission suggestions are visible', async () => {
+    cleanup = render(() => <PermissionSettingsPanel />, container);
+    await flush();
+    flushSolid();
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Permission name"]')!;
+    input.value = 'ed';
+    input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    flushSolid();
+    expect(container.querySelector('[role="option"]')).not.toBeNull();
+    const escape = () =>
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    expect(escape()).toBe(false);
+    flushSolid();
+    expect(container.querySelector('[role="option"]')).toBeNull();
+    expect(escape()).toBe(true);
+  });
+
   it('suggests known permission names while preserving free text entry', async () => {
     vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(500);
     cleanup = render(() => <PermissionSettingsPanel />, container);

@@ -140,6 +140,7 @@ export type ToolbarSharedProps = {
   showAttachmentsControl: boolean;
   onAttach: () => void;
   showStopButton: boolean;
+  stopping?: boolean;
   onStop: () => void;
   showSendControl: boolean;
   showBusySendControls: boolean;
@@ -368,7 +369,7 @@ export function ChatInputMainToolbar(props: ChatInputMainToolbarProps) {
         </Show>
 
         <Show when={props.showStopButton}>
-          <StopButton onStop={props.onStop} />
+          <StopButton onStop={props.onStop} stopping={props.stopping} />
         </Show>
 
         <Show when={props.showSendControl}>

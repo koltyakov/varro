@@ -654,7 +654,7 @@ describe('client', () => {
       ['POST', '/session/session-1/fork', undefined],
       ['POST', '/session/session-1/fork', { messageID: 'message-1' }],
       ['DELETE', '/session/session-1'],
-      ['POST', '/session/session-1/abort'],
+      ['POST', '/session/session-1/abort', undefined, { retries: 0 }],
       ['POST', '/session/session-1/share'],
       ['DELETE', '/session/session-1/share'],
       [

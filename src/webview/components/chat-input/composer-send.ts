@@ -1,4 +1,5 @@
 import type { Accessor, Setter } from 'solid-js';
+import { onCleanup } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { captureExtensionContexts } from '../../host/extensions';
 import type { ExtensionContext } from '../../../shared/extension-context';
@@ -11,6 +12,8 @@ import {
   inputText,
   readLatestDraftText,
   currentDraftKey,
+  defaultAppState,
+  draftSessionId,
   clearDraftForSend,
   writeOwnedDraft,
   inputTextMutationVersion,
@@ -51,7 +54,7 @@ import {
 } from '../../../shared/context-files';
 import { getQueuedAttachmentSnapshot } from '../../hooks/session/session-send';
 import { setError } from '../../lib/app-state';
-import { beginFirstSend } from '../../lib/new-chat-draft';
+import { beginFirstSend, firstSendPending } from '../../lib/new-chat-draft';
 import { collapseExpandedDiffOverlays } from '../../lib/diff-overlay-state';
 import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
 import { getLeadingSlashCommand } from './completion';
@@ -66,7 +69,6 @@ import {
   activeContextEnabled,
   clearUsageLimitsForSessionTree,
   isAbortSlashCommand,
-  requestAbortSession,
   createAttachmentID,
 } from './composer-context';
 import { captureEditDraftBackup } from './edit-context';
@@ -88,7 +90,7 @@ interface SendOptions {
   >;
   commands: Pick<
     ReturnType<typeof createComposerCommands>,
-    'isPauseSlashCommand' | 'requestPauseSession' | 'requestSideQuestion' | 'runSlashCommand'
+    'isPauseSlashCommand' | 'needsConversation' | 'requestSideQuestion' | 'runSlashCommand'
   >;
   availability: Pick<
     ReturnType<typeof createSendAvailability>,
@@ -101,7 +103,7 @@ interface SendOptions {
     | 'reportBlockedSend'
   >;
   routing: Pick<ReturnType<typeof createModelSelection>, 'effectiveVariant' | 'queueOnlySelection'>;
-  props: { newSession?: boolean; onBeforeSend?: () => void; onCommandAccepted?: () => void };
+  props: { newSession?: boolean; onBeforeSend?: () => void };
   setShowBusyMenu: Setter<boolean>;
   pickedEditAgent: { messageId: string; originalAgent: string | null; agent: string } | null;
   setWorkspaceSendPending: Setter<boolean>;
@@ -112,7 +114,7 @@ interface SendOptions {
   submittingEdit: Accessor<MessageEditRequest | null>;
   setSubmittingEdit: Setter<MessageEditRequest | null>;
   editReconciliationPending: () => boolean;
-  selectedWorkspacePath: Accessor<string | null>;
+  getNewSessionWorkspace: () => SessionWorkspaceTarget;
   setHistoryIndex: Setter<number | null>;
   setHistoryDraft: Setter<string>;
   pendingTableCount: Accessor<number>;
@@ -121,6 +123,10 @@ interface SendOptions {
   isComposerBusy: Accessor<boolean>;
   problemsPickerScope: Accessor<string | null>;
 }
+// A list send unmounts its composer. Retry must use the live chat's model,
+// attachments and session instead of running the list's new-chat action again.
+let sendFromChat: (() => Promise<void>) | undefined;
+
 export function createComposerSend(options: SendOptions) {
   const {
     props,
@@ -133,7 +139,7 @@ export function createComposerSend(options: SendOptions) {
     submittingEdit,
     setSubmittingEdit,
     editReconciliationPending,
-    selectedWorkspacePath,
+    getNewSessionWorkspace,
     setHistoryIndex,
     setHistoryDraft,
     pendingTableCount,
@@ -154,7 +160,7 @@ export function createComposerSend(options: SendOptions) {
     imageError,
     composerExtensionContexts,
   } = options.attachments;
-  const { isPauseSlashCommand, requestPauseSession, requestSideQuestion, runSlashCommand } =
+  const { isPauseSlashCommand, needsConversation, requestSideQuestion, runSlashCommand } =
     options.commands;
   const {
     canDelegateCurrentImages,
@@ -166,6 +172,13 @@ export function createComposerSend(options: SendOptions) {
     reportBlockedSend,
   } = options.availability;
   const { effectiveVariant, queueOnlySelection } = options.routing;
+
+  if (!props.newSession) {
+    sendFromChat = handleSend;
+    onCleanup(() => {
+      if (sendFromChat === handleSend) sendFromChat = undefined;
+    });
+  }
 
   function captureQueuedModelSnapshot(sessionId: string) {
     const persistedSelection = getSelectedModelForSession(sessionId);
@@ -216,6 +229,7 @@ export function createComposerSend(options: SendOptions) {
   async function handleSend(mode?: 'queue' | 'queue-paused' | 'steer' | 'after-stop') {
     if (editReconciliationPending()) return;
     const sendDraftKey = currentDraftKey();
+    const owner = defaultAppState.currentDraftOwner();
     const savePaused = mode === 'queue-paused';
     if (savePaused) {
       if (!composerSessionId()) return;
@@ -232,23 +246,16 @@ export function createComposerSend(options: SendOptions) {
     const command = getLeadingSlashCommand(text);
     if (
       !savePaused &&
-      !composerEditingMessage() &&
-      (command?.name === 'mcp' || command?.name === 'mcps')
+      (needsConversation(command?.name) ||
+        isAbortSlashCommand(text) ||
+        isPauseSlashCommand(text) ||
+        (!composerEditingMessage() && (command?.name === 'mcp' || command?.name === 'mcps')))
     ) {
-      await runSlashCommand(text);
-      return;
+      if (await runSlashCommand(text)) return;
     }
     const sideQuestion = getSideQuestionText(text);
     if (!savePaused && sideQuestion !== null) {
       requestSideQuestion(sideQuestion);
-      return;
-    }
-    if (!savePaused && isPauseSlashCommand(text)) {
-      await requestPauseSession();
-      return;
-    }
-    if (!savePaused && isAbortSlashCommand(text)) {
-      requestAbortSession();
       return;
     }
     if (pendingProblems() || (!savePaused && problemsPickerScope())) return;
@@ -307,19 +314,7 @@ export function createComposerSend(options: SendOptions) {
       attachedDiagnostics: state.attachedDiagnostics,
       inlineProblems: state.inlineProblems,
     });
-    const selectedPath = selectedWorkspacePath();
-    const workspaceFolders = state.editorContext.workspaceFolders ?? [];
-    const newSessionWorkspace: SessionWorkspaceTarget | undefined = !sendSessionId
-      ? selectedPath || workspaceFolders.length <= 1
-        ? {
-            scope: 'folder',
-            directory: selectedPath ?? state.editorContext.workspacePath,
-          }
-        : {
-            scope: 'workspace',
-            directory: state.editorContext.workspaceDirectory ?? workspaceFolders[0]?.path ?? null,
-          }
-      : undefined;
+    const newSessionWorkspace = !sendSessionId ? getNewSessionWorkspace() : undefined;
 
     const hasQueuedAttachments =
       queuedAttachments.droppedFiles?.length ||
@@ -449,16 +444,7 @@ export function createComposerSend(options: SendOptions) {
     }
 
     if (!shouldQueue && !hasQueuedAttachments) {
-      const ranSlashCommand = await runSlashCommand(
-        text,
-        props.newSession
-          ? {
-              targetSessionId: sendSessionId,
-              newSessionWorkspace,
-              onAccepted: props.onCommandAccepted,
-            }
-          : undefined
-      );
+      const ranSlashCommand = await runSlashCommand(text);
       if (ranSlashCommand) {
         if (queuedEdit) removeQueuedMessage(queuedEdit.id);
         if (currentDraftKey() === sendDraftKey) setQueuedMessageEdit(null);
@@ -594,11 +580,14 @@ export function createComposerSend(options: SendOptions) {
     invalidatePendingPdfAttachments();
     animateSubmittedContent();
     hideSubmittedAttachments(sendSessionId);
+    const followingFirstSend = !props.newSession && firstSendPending();
     const finishFirstSend = beginFirstSend(sendSessionId, props.newSession);
     const finishDraft = clearDraftForSend(sendDraftKey);
     resetPastedImageIndex();
     clearUsageLimitsForSessionTree(sendSessionId);
     let sent = false;
+    let recoveryText: string | undefined;
+    let stopped = false;
     try {
       // Slash-command detection is async. Keep the send attached to the composer
       // where Enter was pressed if navigation changes the active session meanwhile.
@@ -618,6 +607,17 @@ export function createComposerSend(options: SendOptions) {
               detachComposer: props.newSession ? true : undefined,
             };
       if (capturedTarget !== undefined) sendOptions.targetSessionId = capturedTarget;
+      sendOptions.onStopped = () => {
+        stopped = true;
+      };
+      if (followingFirstSend) {
+        if (!sendSessionId) showSessionActionFeedback('Follow-up waiting for the first prompt');
+        sendOptions.onBlockedByEarlierSend = (unsent) => {
+          // Only the last clear still owns rollback. Recover all unsent prompts
+          // in order for review, without offering to retry them as one request.
+          recoveryText = [...unsent, text].filter(Boolean).join('\n\n');
+        };
+      }
       if (hasImagePreviewErrors || currentDraftKey() !== sendDraftKey)
         sendOptions.queuedAttachments = queuedAttachments;
       if (currentDraftKey() !== sendDraftKey) sendOptions.preserveComposer = true;
@@ -643,16 +643,32 @@ export function createComposerSend(options: SendOptions) {
       if (currentDraftKey() === sendDraftKey) setQueuedMessageEdit(null);
     }
     releaseHeldComposerHeight(sent);
-    const shouldRestoreFailedInput = finishDraft(sent ? undefined : text);
+    const shouldRestoreFailedInput = finishDraft(
+      sent ? undefined : (recoveryText ?? text),
+      stopped
+    );
     (() => {
       if (!sent) options.animation.cancelSendAnimation();
       setSendingInlineAttachments(null);
       setWorkspaceSendPending(false);
     })();
-    if (shouldRestoreFailedInput && composerSessionId() === sendSessionId) {
+    if (shouldRestoreFailedInput && draftSessionId() === owner.sessionId) {
+      if (recoveryText !== undefined || (stopped && readLatestDraftText() !== text)) {
+        const notice = 'Unsent prompts restored together. Review before sending.';
+        setError((reason) => (reason ? `${notice}\n\n${reason}` : notice));
+        return;
+      }
+      if (stopped) return;
       setErrorRetry(() => {
         setErrorRetry(null);
-        void handleSend();
+        if (
+          currentDraftKey() !== owner.key ||
+          draftSessionId() !== owner.sessionId ||
+          readLatestDraftText() !== text
+        )
+          return;
+        if (props.newSession) void sendFromChat?.();
+        else void handleSend();
       });
     }
   }

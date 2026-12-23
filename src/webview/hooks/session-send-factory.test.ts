@@ -1040,6 +1040,100 @@ describe('SessionSendOperations', () => {
     expect(postMessage).not.toHaveBeenCalledWith({ type: 'terminal-selection/clear' });
   });
 
+  it('orders new-root sends through admission, including a send after activation, without waiting for history sync', async () => {
+    appStore.setState(storePath('activeSessionId', null));
+    flushSolid();
+    const creation = deferred<string | null>();
+    const permission = deferred<boolean>();
+    const admission = deferred<void>();
+    const history = deferred<void>();
+    const createSession = vi.fn(() => creation.promise);
+    const ensure = vi.fn(async () => true).mockReturnValueOnce(permission.promise);
+    const sendAsync = vi.fn<SendAsync>(async () => {}).mockReturnValueOnce(admission.promise);
+    const operations = createOperations(sendAsync, ensure, {
+      createSession,
+      syncSessionMessages: () => history.promise,
+    });
+    const p = operations.sendMessage('P', { targetSessionId: null, detachComposer: true });
+    const q = operations.sendMessage('Q');
+    appStore.defaultAppState.activateCreatedSession('new-root');
+    flushSolid();
+    const r = operations.sendMessage('R');
+    creation.resolve('new-root');
+    await waitFor(() => expect(ensure).toHaveBeenCalled());
+    const s = operations.sendMessage('S');
+    await Promise.resolve();
+    expect(ensure).toHaveBeenCalledOnce();
+    expect(sendAsync).not.toHaveBeenCalled();
+    permission.resolve(true);
+    await waitFor(() => expect(sendAsync).toHaveBeenCalledOnce());
+    expect(sendAsync.mock.calls[0]?.[1].parts).toContainEqual({ type: 'text', text: 'P' });
+    admission.resolve();
+    await waitFor(() => expect(sendAsync).toHaveBeenCalledTimes(4));
+    expect(sendAsync.mock.calls.map(([id, body]) => [id, body.parts.at(-1)?.text])).toEqual([
+      ['new-root', 'P'],
+      ['new-root', 'Q'],
+      ['new-root', 'R'],
+      ['new-root', 'S'],
+    ]);
+    history.resolve();
+    expect(await Promise.all([p, q, r, s])).toEqual([true, true, true, true]);
+    expect(createSession).toHaveBeenCalledOnce();
+  });
+
+  it.each(['creation', 'permission', 'admission'] as const)(
+    'stops later sends when the first fails during %s and allows an explicit retry',
+    async (failure) => {
+      appStore.setState(storePath('activeSessionId', null));
+      flushSolid();
+      const creation = deferred<string | null>();
+      const createSession = vi
+        .fn<() => Promise<string | null>>()
+        .mockReturnValueOnce(creation.promise)
+        .mockResolvedValue('retry-root');
+      const ensure = vi.fn(async () => true).mockResolvedValueOnce(failure !== 'permission');
+      const sendAsync = vi.fn<SendAsync>(async () => {});
+      if (failure === 'admission') sendAsync.mockRejectedValueOnce(new Error('Prompt cancelled'));
+      const operations = createOperations(sendAsync, ensure, { createSession });
+      const p = operations.sendMessage('P');
+      const q = operations.sendMessage('Q');
+      creation.resolve(failure === 'creation' ? null : 'new-root');
+      expect(await Promise.all([p, q])).toEqual([false, false]);
+      expect(createSession).toHaveBeenCalledOnce();
+      expect(sendAsync).toHaveBeenCalledTimes(failure === 'admission' ? 1 : 0);
+      expect(
+        await operations.sendMessage('Retry P', {
+          targetSessionId: failure === 'creation' ? null : 'new-root',
+        })
+      ).toBe(true);
+      expect(sendAsync.mock.calls.at(-1)?.[1].parts).toContainEqual({
+        type: 'text',
+        text: 'Retry P',
+      });
+    }
+  );
+
+  it('leaves unrelated sessions independent and stops a waiting send on workspace change', async () => {
+    appStore.setState(storePath('activeSessionId', null));
+    flushSolid();
+    let generation = 1;
+    const admission = deferred<void>();
+    const sendAsync = vi.fn<SendAsync>(async () => {}).mockReturnValueOnce(admission.promise);
+    const operations = createOperations(sendAsync, undefined, {
+      getWorkspaceGeneration: () => generation,
+    });
+    const p = operations.sendMessage('P');
+    const q = operations.sendMessage('Q');
+    await waitFor(() => expect(sendAsync).toHaveBeenCalledOnce());
+    expect(await operations.sendMessage('Another session', { targetSessionId: 'other' })).toBe(
+      true
+    );
+    generation++;
+    admission.resolve();
+    expect(await Promise.all([p, q])).toEqual([true, false]);
+    expect(sendAsync.mock.calls.map(([id]) => id)).toEqual(['session-2', 'other']);
+  });
+
   it('shares one lazy session creation across rapid sends', async () => {
     appStore.setState(storePath('activeSessionId', null));
     flushSolid();

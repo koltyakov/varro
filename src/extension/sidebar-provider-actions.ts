@@ -584,6 +584,7 @@ export function createSidebarProviderActions(
     handleApiRequest: (payload) =>
       deps.restProxy.handleRequest(payload, deps.getWorkspaceDirectory()),
     cancelApiRequest: (payload) => deps.restProxy.cancelRequest(payload),
+    trackPrompt: (messageID, pending) => deps.restProxy.trackPrompt(messageID, pending),
     log: (payload) => {
       const level = payload.level || 'info';
       const line = `[webview] ${payload.msg} ${payload.data || ''} ${payload.error || ''}`.trim();

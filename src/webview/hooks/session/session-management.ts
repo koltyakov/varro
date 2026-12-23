@@ -246,7 +246,7 @@ export async function createSessionWithDependencies(
     adoptDraftCurrentDocumentState(sessionId: string): void;
     setSessionStatusEntry(sessionId: string, status: SessionStatus): void;
     setSessionUsageLimit(sessionId: string, notice: null): void;
-    persistActiveSessionId(sessionId: string): void;
+    persistActiveSessionId(sessionId: string, directory?: string): void;
     markSessionSeen(sessionId: string): void;
     getDefaultSelectedModel(): SelectedModel | null;
     setSelectedModel(
@@ -339,7 +339,7 @@ export async function createSessionWithDependencies(
     } else {
       deps.adoptDraftCurrentDocumentState(session.id);
     }
-    deps.persistActiveSessionId(session.id);
+    deps.persistActiveSessionId(session.id, session.directory);
     deps.markSessionSeen(session.id);
 
     if (defaultModel) {

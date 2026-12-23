@@ -123,6 +123,109 @@ describe('sendMessage', () => {
     flushSolid();
   }, 15_000);
 
+  it.each(['prompt', 'steer', 'queue', 'edit'] as const)(
+    'withholds a stopped %s across asynchronous preparation',
+    async (kind) => {
+      const { stateModule: app, hookModule } = await loadWithVisionGpt4oSelected();
+      const gate = deferred<boolean>();
+      const validate = vi.fn(() => gate.promise);
+      clientMocks.sessionAbort.mockResolvedValue(true);
+      clientMocks.sessionGet.mockResolvedValue(session());
+      clientMocks.sessionMessages.mockResolvedValue([]);
+      clientMocks.sessionDeleteMessage.mockImplementation(validate);
+      app.replaceMessages([{ info: userMessage('user-1'), parts: [] }]);
+      flushSolid();
+      const sending =
+        kind === 'edit'
+          ? hookModule.editMessage('user-1', 'replacement')
+          : hookModule.sendMessage('pending', {
+              validateBeforeSend: validate,
+              delivery: kind === 'steer' ? 'steer' : undefined,
+              queuedMessageDispatch: kind === 'queue' ? { itemId: 'q', lease: 1 } : undefined,
+            });
+      await waitFor(() => expect(validate).toHaveBeenCalledOnce());
+      await hookModule.abortSession();
+      gate.resolve(true);
+      expect(await sending).toBe(false);
+      flushSolid();
+      expect(clientMocks.sessionSendAsync).not.toHaveBeenCalled();
+      expect(app.state.messages.some((entry) => entry.info.id !== 'user-1')).toBe(false);
+    }
+  );
+
+  it.each(['creation', 'first admission', 'command'] as const)(
+    'honors Stop during %s and keeps later sends',
+    async (when) => {
+      const { stateModule: app, hookModule } = await loadModules();
+      const created = deferred<ReturnType<typeof session>>();
+      const admitted = deferred<void>();
+      const root = session('created-stop');
+      clientMocks.sessionCreate.mockReturnValue(created.promise);
+      clientMocks.sessionGet.mockResolvedValue(root);
+      clientMocks.sessionUpdate.mockResolvedValue(root);
+      clientMocks.sessionAbort.mockResolvedValue(true);
+      clientMocks.sessionStatus.mockResolvedValue({});
+      clientMocks.sessionSendAsync.mockImplementationOnce(() => admitted.promise);
+      serveAcceptedPrompts();
+      app.setState(storePath('commands', [{ name: 'test', template: '', source: 'command' }]));
+      app.setState(storePath('providers', [gpt4oProvider()]));
+      app.setSelectedModel({ providerID: 'openai', modelID: 'gpt-4o' });
+      flushSolid();
+      const p =
+        when === 'command'
+          ? hookModule.runSlashCommandByName('test', '')
+          : hookModule.sendMessage('P');
+      await waitFor(() => expect(clientMocks.sessionCreate).toHaveBeenCalledOnce());
+      const q = when === 'command' ? undefined : hookModule.sendMessage('Q');
+      if (when === 'first admission') {
+        created.resolve(root);
+        await waitFor(() => expect(clientMocks.sessionSendAsync).toHaveBeenCalledOnce());
+      }
+      const stop = hookModule.abortSession();
+      const later = when === 'command' ? undefined : hookModule.sendMessage('R');
+      created.resolve(root);
+      admitted.resolve();
+      await stop;
+      expect(await p).toBe(when === 'first admission');
+      if (q) expect(await q).toBe(false);
+      expect(clientMocks.sessionCommand).not.toHaveBeenCalled();
+      expect(await (later ?? hookModule.sendMessage('R'))).toBe(true);
+      expect(clientMocks.sessionSendAsync).toHaveBeenCalledTimes(
+        when === 'first admission' ? 2 : 1
+      );
+      expect(clientMocks.sessionCreate).toHaveBeenCalledOnce();
+      expect(clientMocks.sessionSendAsync).toHaveBeenLastCalledWith(
+        root.id,
+        expect.objectContaining({
+          parts: expect.arrayContaining([expect.objectContaining({ text: 'R' })]),
+        }),
+        { directory: root.directory }
+      );
+    }
+  );
+
+  it('keeps busy through double Stop and gates an immediate later send on acknowledgement', async () => {
+    const { stateModule: app, hookModule } = await loadWithVisionGpt4oSelected();
+    const ack = deferred<boolean>();
+    clientMocks.sessionAbort.mockReturnValue(ack.promise);
+    clientMocks.sessionGet.mockResolvedValue(session());
+    serveAcceptedPrompts();
+    app.setState(storePath('sessionStatus', 'session-1', { type: 'busy' }));
+    flushSolid();
+    const first = hookModule.abortSession();
+    const second = hookModule.abortSession();
+    flushSolid();
+    expect(app.state.sessionStatus['session-1']?.type).toBe('busy');
+    expect(clientMocks.sessionAbort).toHaveBeenCalledOnce();
+    const later = hookModule.sendMessage('later');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(clientMocks.sessionSendAsync).not.toHaveBeenCalled();
+    ack.resolve(true);
+    await Promise.all([first, second]);
+    expect(await later).toBe(true);
+    expect(clientMocks.sessionSendAsync).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['/outside', undefined],
     ['/outside', 'queued'],
@@ -266,6 +369,11 @@ describe('sendMessage', () => {
     ).toBe(true);
     flushSolid();
     expect(clientMocks.sessionCreate).toHaveBeenCalledWith(expect.anything(), { directory });
+    expect(stateModule.getPersistedLastOpenedView()).toMatchObject({
+      type: 'session',
+      sessionId: created.id,
+      directory,
+    });
     expect(clientMocks.sessionSendAsync).toHaveBeenCalledWith(created.id, expect.anything(), {
       directory,
     });
@@ -1140,6 +1248,107 @@ describe('sendMessage', () => {
     ]);
   });
 
+  it.each([
+    'rejected',
+    'typing',
+    'navigated',
+    'edited before rejection',
+    'erased',
+    'blank chat',
+  ] as const)('hands off a per-session draft on creation: %s', async (scenario) => {
+    const { stateModule: app, hookModule } = await loadModules();
+    const drafts = await import('../lib/new-chat-draft');
+    const root = session(`created-${scenario.replaceAll(' ', '-')}`);
+    const created = deferred<ReturnType<typeof session>>();
+    const admission = deferred<void>();
+    clientMocks.sessionCreate.mockReturnValueOnce(created.promise);
+    clientMocks.sessionSendAsync.mockReturnValueOnce(admission.promise);
+    clientMocks.sessionGet.mockResolvedValue(root);
+    clientMocks.sessionUpdate.mockResolvedValue(root);
+    clientMocks.sessionStatus.mockResolvedValue({});
+    serveAcceptedPrompts();
+    app.setState(storePath('draftScope', 'perSession'));
+    app.setState(storePath('providers', [gpt4oProvider()]));
+    app.setSelectedModel({ providerID: 'openai', modelID: 'gpt-4o' });
+    const fromList = scenario !== 'blank chat';
+    app.setShowSessionPicker(true);
+    if (!fromList) drafts.startNewChatDraft();
+    expect(app.draftSessionId()).toBeNull();
+    app.setInputText('First');
+    app.addContextFile({ path: '/repo/a.ts', relativePath: 'a.ts', type: 'file' });
+    flushSolid();
+    const finish = drafts.beginFirstSend(null, fromList);
+    const restore = app.clearDraftForSend(app.currentDraftKey());
+    if (fromList) drafts.openNewChatForListSend();
+    const sending = hookModule.sendMessage(
+      'First',
+      fromList ? { targetSessionId: null, detachComposer: true } : undefined
+    );
+    await waitFor(() => expect(clientMocks.sessionCreate).toHaveBeenCalledOnce());
+    if (scenario === 'typing') {
+      app.setInputText('Second');
+      app.addContextFile({ path: '/repo/b.ts', relativePath: 'b.ts', type: 'file' });
+    }
+    if (scenario === 'erased') {
+      app.setInputText('Changed my mind');
+      app.setInputText('');
+    }
+    flushSolid();
+    created.resolve(root);
+    await waitFor(() => expect(clientMocks.sessionSendAsync).toHaveBeenCalledOnce());
+    flushSolid();
+    if (scenario === 'edited before rejection') app.setInputText('Second');
+    if (scenario === 'navigated') {
+      app.setState(storePath('activeSessionId', 'other'));
+      app.setInputText('Other draft');
+      flushSolid();
+    }
+    if (scenario === 'typing') admission.resolve();
+    else admission.reject(new Error('Admission cancelled'));
+    const sent = await sending;
+    finish?.();
+    restore(sent ? undefined : 'First');
+    flushSolid();
+    expect(sent).toBe(scenario === 'typing');
+    if (scenario === 'navigated') {
+      expect(app.inputText()).toBe('Other draft');
+      expect(app.state.droppedFiles).toEqual([]);
+      app.setState(storePath('activeSessionId', root.id));
+      flushSolid();
+    }
+    expect(app.draftSessionId()).toBe(root.id);
+    const expected = sent || scenario === 'edited before rejection' ? 'Second' : 'First';
+    expect(app.inputText()).toBe(scenario === 'erased' ? '' : expected);
+    expect(app.state.droppedFiles.map((file) => file.path)).toEqual(
+      sent ? ['/repo/b.ts'] : ['/repo/a.ts']
+    );
+    app.setShowSessionPicker(true);
+    flushSolid();
+    expect(app.inputText()).toBe('');
+    expect(app.state.droppedFiles).toEqual([]);
+  });
+
+  it.each([false, true])(
+    'keeps a newer draft directory and route when creation finishes late, worktree: %s',
+    async (isWorktree) => {
+      const { hookModule, stateModule } = await loadModules();
+      const drafts = await import('../lib/new-chat-draft');
+      const created = deferred<ReturnType<typeof session>>();
+      clientMocks.sessionCreate.mockReturnValueOnce(created.promise);
+      const pending = hookModule.createSession();
+      await waitFor(() => expect(clientMocks.sessionCreate).toHaveBeenCalledOnce());
+      drafts.startNewChatDraft('/repo/folder-b', isWorktree);
+      flushSolid();
+      const route = stateModule.getPersistedLastOpenedView();
+      created.resolve(session('late'));
+      expect(await pending).toBe('late');
+      flushSolid();
+      expect(drafts.getComposerWorkspacePath(true)).toBe('/repo/folder-b');
+      expect(drafts.getNewChatDraftWorktree()).toBe(isWorktree ? '/repo/folder-b' : null);
+      expect(stateModule.getPersistedLastOpenedView()).toEqual(route);
+    }
+  );
+
   it('keeps a newer selection while sending the captured draft to a delayed new session', async () => {
     const { stateModule, hookModule } = await loadModules();
     flushSolid();
@@ -1194,6 +1403,7 @@ describe('sendMessage', () => {
     stateModule.setState(storePath('sessions', [session('session-selected')]));
     flushSolid();
     stateModule.setState(storePath('activeSessionId', 'session-selected'));
+    stateModule.persistLastOpenedView({ type: 'session', sessionId: 'session-selected' });
     flushSolid();
     stateModule.setSelectedAgent('build', {
       sessionId: 'session-selected',
@@ -1211,6 +1421,9 @@ describe('sendMessage', () => {
     await expect(pendingSend).resolves.toBe(true);
     flushSolid();
     expect(stateModule.state.activeSessionId).toBe('session-selected');
+    expect(stateModule.getPersistedLastOpenedView()).toMatchObject({
+      sessionId: 'session-selected',
+    });
     expect(stateModule.state.selectedAgent).toBe('build');
     expect(stateModule.state.selectedModel).toEqual({
       providerID: 'openai',
@@ -1658,6 +1871,7 @@ describe('sendMessage', () => {
       flushSolid();
 
       expect(clientMocks.sessionSendAsync).toHaveBeenCalledWith('session-1', {
+        messageID: expect.stringMatching(/^msg_/),
         parts: [
           {
             type: 'text',

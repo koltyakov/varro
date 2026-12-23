@@ -24,7 +24,12 @@ import { isSameWorkspacePath } from '../../shared/workspace-path';
 import { requestWorkspaceSelection } from '../lib/workspace-selection';
 import { toggleIssuesEnabled } from '../lib/state-attachments';
 import { attachmentDraftKey } from '../lib/input-draft-persistence';
-import type { DroppedFile, DatabaseTableReference, ExtensionMessage } from '../../shared/protocol';
+import type {
+  DroppedFile,
+  DatabaseTableReference,
+  ExtensionMessage,
+  SessionWorkspaceTarget,
+} from '../../shared/protocol';
 import {
   PROBLEMS_REFERENCE,
   problemReferenceMarker,
@@ -186,6 +191,7 @@ import {
   createAttachmentID,
 } from './chat-input/composer-context';
 import { captureEditDraftBackup, normalizeEditFiles } from './chat-input/edit-context';
+import { pendingDraftTarget, pendingStop, preparingPrompt } from '../lib/prompt-admission';
 import type { PasteTransaction } from './chat-input/composer-paste';
 import { createComposerPaste } from './chat-input/composer-paste';
 import { createComposerCommands } from './chat-input/composer-commands';
@@ -332,6 +338,13 @@ export function ChatInput(
         !getMessageLookup().bySessionId.get(composerSessionId() ?? '')?.length)
   );
   const selectedWorkspacePath = createMemo(() => getComposerWorkspacePath(props.newSession));
+  function getNewSessionWorkspace(): SessionWorkspaceTarget {
+    const selectedPath = selectedWorkspacePath();
+    const { workspaceFolders = [], workspacePath, workspaceDirectory } = state.editorContext;
+    return selectedPath || workspaceFolders.length <= 1
+      ? { scope: 'folder', directory: selectedPath ?? workspacePath }
+      : { scope: 'workspace', directory: workspaceDirectory ?? workspaceFolders[0]?.path ?? null };
+  }
 
   const previousDraftNonempty = untrack(
     () =>
@@ -710,6 +723,7 @@ export function ChatInput(
 
   const commands = createComposerCommands({
     props,
+    getNewSessionWorkspace,
     isPastedPath: history.isPastedPath,
     ownsQueuedMessage,
     setShowBusyMenu,
@@ -1459,7 +1473,7 @@ export function ChatInput(
     submittingEdit,
     setSubmittingEdit,
     editReconciliationPending,
-    selectedWorkspacePath,
+    getNewSessionWorkspace,
     setHistoryIndex,
     setHistoryDraft,
     pendingTableCount,
@@ -1612,17 +1626,17 @@ export function ChatInput(
 
   const isToolbarControlVisible = (control: ToolbarControl) =>
     !isToolbarControlHidden(toolbarCompactMode(), control);
+  const stopping = () => !props.newSession && !!pendingStop(composerSessionId());
+  const busyOrSending = () =>
+    stopping() ||
+    isDisplayBusyWithoutInterruption() ||
+    (props.newSession ? pendingDraftTarget() !== undefined : preparingPrompt(composerSessionId()));
   const showStopButton = createMemo(
-    () =>
-      isDisplayBusyWithoutInterruption() &&
-      isToolbarControlVisible('stop') &&
-      !canSend() &&
-      !isSideQuestionDraft()
+    () => busyOrSending() && isToolbarControlVisible('stop') && !canSend() && !isSideQuestionDraft()
   );
   const showSendControl = createMemo(
     () =>
-      isToolbarControlVisible('send') &&
-      (!isDisplayBusyWithoutInterruption() || canSend() || isSideQuestionDraft())
+      isToolbarControlVisible('send') && (!busyOrSending() || canSend() || isSideQuestionDraft())
   );
 
   createEffect(toolbarFitDependencies, (deps) => {
@@ -2552,6 +2566,7 @@ export function ChatInput(
             contextCompactDisabled={isComposerBusy() || isSessionCompacting()}
             showAttachmentsControl={isToolbarControlVisible('attachments')}
             showStopButton={showStopButton()}
+            stopping={stopping()}
             showSendControl={showSendControl()}
             showBusySendControls={showBusySendControls()}
             showBusySendOptions={showBusySendOptions()}
@@ -2673,6 +2688,7 @@ export function ChatInput(
           contextCompactDisabled={isComposerBusy() || isSessionCompacting()}
           showAttachmentsControl={isToolbarControlVisible('attachments')}
           showStopButton={showStopButton()}
+          stopping={stopping()}
           showSendControl={showSendControl()}
           showBusySendControls={showBusySendControls()}
           showBusySendOptions={showBusySendOptions()}

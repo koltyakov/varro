@@ -3,6 +3,8 @@ import type { PathSetter } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { render } from '@solidjs/web';
+import { beginPrompt, stopPrompts } from '../lib/prompt-admission';
+import { deferred as createDeferred, fixture } from '../test-fixtures';
 import packageJson from '../../../package.json';
 import type * as UseOpenCodeModule from '../hooks/useOpenCode';
 import type { ProviderLimitStatus, WebviewMessage } from '../../shared/protocol';
@@ -88,7 +90,6 @@ import {
   providerConnectionRequest,
   resetProviderConnectionState,
 } from '../lib/provider-connection-state';
-import { fixture } from '../test-fixtures';
 import type { UnknownRecord } from '../../shared/type-utils';
 import {
   applyQueuedMessageClaimResult,
@@ -211,11 +212,14 @@ interface SessionEventProperties extends UnknownRecord {
 
 const {
   abortSessionMock,
+  compactSessionMock,
   continueInterruptedSessionMock,
   editMessageMock,
   forkSessionMock,
+  initSessionMock,
   loadOlderSessionPromptsMock,
   redoSessionMock,
+  reviewSessionMock,
   showSessionActionFeedbackMock,
   undoSessionMock,
   runSlashCommandByNameMock,
@@ -226,11 +230,14 @@ const {
   serverEventsOnMock,
 } = vi.hoisted(() => ({
   abortSessionMock: vi.fn(async () => {}),
+  compactSessionMock: vi.fn(async () => {}),
   continueInterruptedSessionMock: vi.fn(async () => {}),
   editMessageMock: vi.fn<typeof UseOpenCodeModule.editMessage>(async () => true),
   forkSessionMock: vi.fn(async () => 'forked-session'),
+  initSessionMock: vi.fn(async () => {}),
   loadOlderSessionPromptsMock: vi.fn(async () => false),
   redoSessionMock: vi.fn(async () => {}),
+  reviewSessionMock: vi.fn(async () => {}),
   showSessionActionFeedbackMock: vi.fn(),
   undoSessionMock: vi.fn(async () => {}),
   runSlashCommandByNameMock: vi.fn(async () => true),
@@ -256,15 +263,18 @@ vi.mock('../hooks/useOpenCode', async () => {
   return {
     ...actual,
     abortSession: abortSessionMock,
+    compactSession: compactSessionMock,
     continueInterruptedSession: continueInterruptedSessionMock,
     resumeSteering: vi.fn(async (sessionId: string) =>
       client.session.resumeSteering(sessionId, { directory: undefined })
     ),
     editMessage: editMessageMock,
     forkSession: forkSessionMock,
+    initSession: initSessionMock,
     loadOlderSessionPrompts: loadOlderSessionPromptsMock,
     refreshProviderLimit: refreshProviderLimitMock,
     redoSession: redoSessionMock,
+    reviewSession: reviewSessionMock,
     undoSession: undoSessionMock,
     runSlashCommandByName: runSlashCommandByNameMock,
     sendMessage: sendMessageMock,
@@ -458,6 +468,7 @@ afterEach(() => {
   setStateAndFlush('editorContext', {
     databaseContext: undefined,
     extensionContexts: undefined,
+    workspaceFolders: undefined,
     workspacePath: null,
     activeWorkspacePath: null,
     activeFile: null,
@@ -504,6 +515,9 @@ afterEach(() => {
   runSlashCommandByNameMock.mockReset();
   runSlashCommandByNameMock.mockResolvedValue(true);
   abortSessionMock.mockReset();
+  compactSessionMock.mockClear();
+  initSessionMock.mockClear();
+  reviewSessionMock.mockClear();
   continueInterruptedSessionMock.mockReset();
   editMessageMock.mockReset();
   editMessageMock.mockResolvedValue(true);
@@ -511,6 +525,7 @@ afterEach(() => {
   forkSessionMock.mockResolvedValue('forked-session');
   redoSessionMock.mockReset();
   showSessionActionFeedbackMock.mockReset();
+  vi.mocked(client.varro.matchCopiedSelection).mockClear();
   undoSessionMock.mockReset();
   vi.mocked(client.varro.session.diffSummary).mockReset();
   vi.mocked(client.varro.session.diffSummary).mockResolvedValue({
@@ -2600,7 +2615,10 @@ describe('ChatInput', () => {
 
     expect(collapse).toHaveBeenCalledTimes(1);
     expect(hasExpandedDiffOverlay()).toBe(false);
-    expect(sendMessageMock).toHaveBeenCalledWith('Continue with this change', { noReply: false });
+    expect(sendMessageMock).toHaveBeenCalledWith('Continue with this change', {
+      noReply: false,
+      onStopped: expect.any(Function),
+    });
   });
 
   it('sends to the composer session when navigation races slash-command detection', async () => {
@@ -4559,6 +4577,7 @@ describe('ChatInput', () => {
 
     expect(onBeforeSend).toHaveBeenCalledTimes(1);
     expect(sendMessageMock).toHaveBeenCalledWith('Build a fresh feature', {
+      onStopped: expect.any(Function),
       noReply: false,
       queuedAttachments: {
         droppedFiles: [
@@ -5632,6 +5651,144 @@ describe('ChatInput', () => {
       expect(sendMessageMock).not.toHaveBeenCalled();
     }
   );
+
+  it.each(['Enter', 'Tab', 'click', 'Send'])(
+    'routes an exact list command to the selected folder via %s',
+    async (method) => {
+      viewSession1OnV2Server();
+      setStateAndFlush('editorContext', multiRootEditorContext('/repo-b'));
+      setManualWorkspaceSelection(true);
+      setStateAndFlush('commands', [{ name: 'vfzprobe', template: '', source: 'command' }]);
+      setInputTextAndFlush('/vfzprobe');
+      const onCommandAccepted = vi.fn();
+      renderChatInput({ newSession: true, onCommandAccepted });
+      const editor = keyUpInDraft('e');
+      await settle();
+      expect(
+        container?.querySelector('.completion-slash.selected .composer-completion-title')
+          ?.textContent
+      ).toBe('/vfzprobe');
+      if (method === 'click') clickSelectorAndFlush('.completion-slash.selected');
+      else if (method === 'Send') clickSelectorAndFlush('[aria-label="Send (Enter)"]');
+      else pressKey(editor, { key: method });
+      await settle();
+
+      expect(runSlashCommandByNameMock).toHaveBeenCalledExactlyOnceWith('vfzprobe', '', {
+        targetSessionId: null,
+        newSessionWorkspace: { scope: 'folder', directory: '/repo-b' },
+        onAccepted: onCommandAccepted,
+      });
+      expect(sendMessageMock).not.toHaveBeenCalled();
+      expect(inputText()).toBe('');
+    }
+  );
+
+  it.each([
+    'undo',
+    'revert',
+    'redo',
+    'compact',
+    'summarize',
+    'fork',
+    'stop',
+    'abort',
+    'pause',
+    'export',
+    'btw',
+  ])('keeps /%s in the list composer without acting on the covered session', async (name) => {
+    viewSession1OnV2Server();
+    const messages = captureBridgeMessages();
+    setStateAndFlush('commands', [{ name: `${name}-other`, template: '' }]);
+    setInputTextAndFlush(`/${name}`);
+    renderChatInput({ newSession: true });
+    const editor = keyUpInDraft(name.at(-1));
+    await settle();
+    expect(container?.querySelector('.completion-slash')).toBeNull();
+    pressKey(editor, { key: 'Enter' });
+    await settle();
+    clickSelectorAndFlush('[aria-label="Send (Enter)"]');
+    await settle();
+
+    expect(showSessionActionFeedbackMock).toHaveBeenCalledTimes(2);
+    expect(showSessionActionFeedbackMock).toHaveBeenCalledWith('Open a conversation', 'warning');
+    expect(inputText()).toBe(`/${name}`);
+    expect(undoSessionMock).not.toHaveBeenCalled();
+    expect(redoSessionMock).not.toHaveBeenCalled();
+    expect(forkSessionMock).not.toHaveBeenCalled();
+    expect(compactSessionMock).not.toHaveBeenCalled();
+    expect(abortSessionMock).not.toHaveBeenCalled();
+    expect(sideQuestionView()).toBeNull();
+    expect(messages.some((message) => message.type === 'session/export')).toBe(false);
+    expect(runSlashCommandByNameMock).not.toHaveBeenCalled();
+    expect(sendMessageMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['/sto', '/skills sto'])(
+    'omits session-only names from list completions for %s',
+    async (draft) => {
+      viewSession1OnV2Server();
+      setStateAndFlush('commands', [
+        { name: 'Stop', template: '', source: 'command' },
+        { name: 'stop', template: '', source: 'skill' },
+        { name: 'store', template: '', source: 'skill' },
+      ]);
+      setInputTextAndFlush(draft);
+      renderChatInput({ newSession: true });
+      keyUpInDraft('o');
+      await settle();
+      const titles = Array.from(
+        container!.querySelectorAll('.composer-completion-title'),
+        (item) => item.textContent
+      );
+      expect(titles.some((title) => title?.endsWith('store'))).toBe(true);
+      expect(titles.some((title) => title?.toLowerCase().endsWith('stop'))).toBe(false);
+    }
+  );
+
+  it.each([
+    ['init', 'create an AGENTS.md file'],
+    ['review', 'review the current changes'],
+    ['init extra', 'create an AGENTS.md file'],
+    ['review extra', 'review the current changes'],
+  ])('starts /%s from the list as a project prompt in a new chat', async (name, prompt) => {
+    viewSession1OnV2Server();
+    setStateAndFlush('messages', [assistantMessageEntry({ input: 0, output: 0 })]);
+    setStateAndFlush('editorContext', multiRootEditorContext('/repo-b'));
+    setManualWorkspaceSelection(true);
+    setInputTextAndFlush(`/${name}`);
+    const onBeforeSend = vi.fn();
+    renderChatInput({ newSession: true, onBeforeSend });
+    if (name.includes(' ')) clickSelectorAndFlush('[aria-label="Send (Enter)"]');
+    else {
+      const editor = keyUpInDraft(name.at(-1));
+      await settle();
+      pressKey(editor, { key: 'Enter' });
+    }
+    await settle();
+
+    expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(prompt),
+      expect.objectContaining({
+        targetSessionId: null,
+        newSessionWorkspace: { scope: 'folder', directory: '/repo-b' },
+      })
+    );
+    expect(onBeforeSend).toHaveBeenCalledOnce();
+    expect(initSessionMock).not.toHaveBeenCalled();
+    expect(reviewSessionMock).not.toHaveBeenCalled();
+    expect(inputText()).toBe('');
+  });
+
+  it('warns for /btw in the list even when no previous session is active', async () => {
+    setStateAndFlush('serverStatus', runningV2Server());
+    setInputTextAndFlush('/btw Why?');
+    renderChatInput({ newSession: true });
+    pressComposerEnter();
+    await settle();
+    expect(showSessionActionFeedbackMock).toHaveBeenCalledWith('Open a conversation', 'warning');
+    expect(inputText()).toBe('/btw Why?');
+    expect(sendMessageMock).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['Enter', 'control', 'skill', 'check machines'],
@@ -7889,6 +8046,115 @@ describe('ChatInput', () => {
     flushSolid();
   });
 
+  function mountKeyboardQueue() {
+    const send = vi.fn(defaultBridgeSend);
+    fixture<{ __sendToExtension?: (message: WebviewMessage) => void }>(window).__sendToExtension =
+      send;
+    showLoadingSession1();
+    setStateAndFlush(
+      'queuedMessages',
+      Array.from({ length: 8 }, (_, i) => ({
+        id: `q${i + 1}`,
+        sessionId: 'session-1',
+        text: `Prompt ${i + 1}`,
+      }))
+    );
+    renderChatInput();
+    const handle = (id: string) =>
+      container!.querySelector<HTMLButtonElement>(
+        `[data-queued-message-id="${id}"] .chat-queue-drag-handle`
+      )!;
+    const echo = async () => {
+      const update = send.mock.calls.findLast(
+        ([msg]) => msg.type === 'queued-messages/update'
+      )?.[0];
+      if (update?.type !== 'queued-messages/update') throw new Error('Queue update missing');
+      applyQueuedMessagesSnapshot(
+        structuredClone(update.payload.messages),
+        update.payload.mutationId
+      );
+      await settle();
+    };
+    return { handle, echo };
+  }
+
+  it.each(['ArrowUp', 'ArrowDown'])(
+    'keeps the moved handle focused through seven %s steps and host echoes',
+    async (key) => {
+      const { handle, echo } = mountKeyboardQueue();
+      const id = key === 'ArrowUp' ? 'q8' : 'q1';
+      const moved = handle(id);
+      moved.focus();
+      for (let step = 1; step <= 7; step++) {
+        pressKey(document.activeElement, { key });
+        await Promise.resolve();
+        await settle();
+        const index = key === 'ArrowUp' ? 7 - step : step;
+        expect(state.queuedMessages[index]?.id).toBe(id);
+        expect(container!.querySelectorAll('.chat-queue-drag-handle')[index] === moved).toBe(true);
+        expect(
+          document.activeElement === moved,
+          `after move ${step}: ${document.activeElement?.tagName}`
+        ).toBe(true);
+        await echo();
+        expect(
+          document.activeElement === moved,
+          `after echo ${step}: ${document.activeElement?.tagName}`
+        ).toBe(true);
+      }
+    }
+  );
+
+  it('leaves focus in the composer if the user moves on before reorder focus settles', async () => {
+    const { handle, echo } = mountKeyboardQueue();
+    const editor = container!.querySelector<HTMLElement>('.rich-composer')!;
+    handle('q8').focus();
+    pressKey(document.activeElement, { key: 'ArrowUp' });
+    flushSolid();
+    editor.focus();
+    await settle();
+    await echo();
+    expect(state.queuedMessages[6]?.id).toBe('q8');
+    expect(document.activeElement === editor).toBe(true);
+  });
+
+  it('keeps the queued Pause and Play button focused across host echoes while the row remains', async () => {
+    const { echo } = mountKeyboardQueue();
+    const button = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="Pause queued message"]'
+    )!;
+    button.focus();
+    for (const action of ['Play', 'Pause']) {
+      button.click();
+      await settle();
+      expect(button.getAttribute('aria-label')).toBe(`${action} queued message`);
+      expect(document.activeElement === button).toBe(true);
+      await echo();
+      expect(
+        document.activeElement === button,
+        `after echo: ${document.activeElement?.tagName}`
+      ).toBe(true);
+    }
+  });
+
+  it('uses updated host data for the focused row and its edit action', async () => {
+    const { handle } = mountKeyboardQueue();
+    const focused = handle('q1');
+    focused.focus();
+    applyQueuedMessagesSnapshot(
+      state.queuedMessages.map((item) => ({
+        ...item,
+        text: `Updated ${item.text}`,
+      }))
+    );
+    await settle();
+    expect(document.activeElement === focused).toBe(true);
+    expect(focused.getAttribute('aria-label')).toBe('Reorder queued message: Updated Prompt 1');
+    clickSelectorAndFlush('[data-queued-message-id="q1"] [aria-label="Edit queued message"]');
+    await settle();
+    expect(inputText()).toBe('Updated Prompt 1');
+  });
+
   it('reorders queued rows by dragging the left handle without showing the file-drop overlay', () => {
     showLoadingSession1();
     setStateAndFlush('queuedMessages', [
@@ -9810,6 +10076,7 @@ describe('ChatInput', () => {
     clickSelectorAndFlush('[aria-label="Send (Enter)"]');
     await settle();
     expect(sendMessageMock).toHaveBeenCalledWith('Help me write notes', {
+      onStopped: expect.any(Function),
       noReply: false,
       queuedAttachments: undefined,
       newSessionWorkspace: { scope: 'folder', directory: '/varro/scratch' },
@@ -9859,6 +10126,7 @@ describe('ChatInput', () => {
     await settle();
 
     expect(sendMessageMock).toHaveBeenCalledWith('Send from Repo B', {
+      onStopped: expect.any(Function),
       noReply: false,
       queuedAttachments: undefined,
       newSessionWorkspace: { scope: 'folder', directory: '/repo-b' },
@@ -10549,7 +10817,7 @@ describe('ChatInput', () => {
     expect(state.clipboardImages).toEqual([expect.objectContaining({ id: 'permission-image' })]);
   });
 
-  it('runs /abort with attachments while a new-chat workspace switch blocks normal sends', async () => {
+  it('blocks /abort in the list composer during a workspace switch with attachments', async () => {
     setStateAndFlush('activeSessionId', 'session-1');
     setStateAndFlush('editorContext', multiRootEditorContext('/repo-a'));
     setStateAndFlush('droppedFiles', [
@@ -10564,10 +10832,51 @@ describe('ChatInput', () => {
     pressComposerEnter();
     await settle();
 
-    expect(abortSessionMock).toHaveBeenCalledTimes(1);
+    expect(abortSessionMock).not.toHaveBeenCalled();
+    expect(showSessionActionFeedbackMock).toHaveBeenCalledWith('Open a conversation', 'warning');
     expect(sendMessageMock).not.toHaveBeenCalled();
     expect(inputText()).toBe('/abort');
     expect(state.droppedFiles).toEqual([expect.objectContaining({ path: '/repo-a/workspace.ts' })]);
+  });
+
+  it('parks a queued steer stopped during its claim and releases the lease', async () => {
+    setupLoadingActiveTurn();
+    setStateAndFlush('queuedMessages', [{ id: 'q1', sessionId: 'session-1', text: 'pending' }]);
+    const bridge = vi.fn(defaultBridgeSend!);
+    fixture<{ __sendToExtension?: (message: WebviewMessage) => void }>(window).__sendToExtension =
+      bridge;
+    const sending = sendQueuedAsSteer(state.queuedMessages[0]!);
+    await stopPrompts(['session-1'], async () => {});
+    await sending;
+    flushSolid();
+    expect(sendMessageMock).not.toHaveBeenCalled();
+    expect(state.queuedMessages[0]?.paused).toBe(true);
+    expect(bridge).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'queued-messages/release' })
+    );
+  });
+
+  it('shows Stop before creation and gives feedback until interrupt acknowledgement', async () => {
+    setStateAndFlush('activeSessionId', null);
+    renderChatInput();
+    const finish = beginPrompt('msg_first', null);
+    flushSolid();
+    expect(container?.querySelector('[aria-label="Stop"]')).not.toBeNull();
+    await stopPrompts([], async () => {});
+    finish();
+    flushSolid();
+    expect(container?.querySelector('[aria-label="Stop"]')).toBeNull();
+    showLoadingSession1();
+    const ack = createDeferred<void>();
+    const stop = stopPrompts(['session-1'], () => ack.promise);
+    flushSolid();
+    const button = container?.querySelector<HTMLButtonElement>('[aria-label="Stopping…"]');
+    const disabledWhileStopping = button?.disabled;
+    ack.resolve();
+    await stop;
+    flushSolid();
+    expect(disabledWhileStopping).toBe(true);
+    expect(container?.querySelector('[aria-label="Stopping…"]')).toBeNull();
   });
 
   it('shows only the stop button while loading with nothing sendable', () => {
@@ -11065,7 +11374,10 @@ describe('ChatInput', () => {
     );
     await settle();
 
-    expect(sendMessageMock).toHaveBeenCalledWith('Change direction', { delivery: 'steer' });
+    expect(sendMessageMock).toHaveBeenCalledWith('Change direction', {
+      delivery: 'steer',
+      onStopped: expect.any(Function),
+    });
     expect(state.queuedMessages).toEqual([]);
   });
 
@@ -11092,7 +11404,10 @@ describe('ChatInput', () => {
       await settle();
 
       if (expected === 'steer') {
-        expect(sendMessageMock).toHaveBeenCalledWith('Busy follow up', { delivery: 'steer' });
+        expect(sendMessageMock).toHaveBeenCalledWith('Busy follow up', {
+          delivery: 'steer',
+          onStopped: expect.any(Function),
+        });
         expect(state.queuedMessages).toEqual([]);
       } else {
         expect(sendMessageMock).not.toHaveBeenCalled();
@@ -11130,7 +11445,10 @@ describe('ChatInput', () => {
     container?.querySelector<HTMLButtonElement>('[aria-label="Steer (Enter)"]')?.click();
     await settle();
 
-    expect(sendMessageMock).toHaveBeenCalledWith('Button steer', { delivery: 'steer' });
+    expect(sendMessageMock).toHaveBeenCalledWith('Button steer', {
+      delivery: 'steer',
+      onStopped: expect.any(Function),
+    });
     expect(state.queuedMessages).toEqual([]);
   });
 
@@ -11150,7 +11468,10 @@ describe('ChatInput', () => {
       await settle();
 
       if (choice === 'Steer') {
-        expect(sendMessageMock).toHaveBeenCalledWith('Menu choice', { delivery: 'steer' });
+        expect(sendMessageMock).toHaveBeenCalledWith('Menu choice', {
+          delivery: 'steer',
+          onStopped: expect.any(Function),
+        });
       } else {
         expect(sendMessageMock).not.toHaveBeenCalled();
         expect(state.queuedMessages).toEqual([
@@ -11182,7 +11503,10 @@ describe('ChatInput', () => {
     setInputTextAndFlush('Change direction');
     pressComposerEnter();
     await settle();
-    expect(sendMessageMock).toHaveBeenCalledWith('Change direction', { delivery: 'steer' });
+    expect(sendMessageMock).toHaveBeenCalledWith('Change direction', {
+      delivery: 'steer',
+      onStopped: expect.any(Function),
+    });
   });
 
   it('queues plain Enter in steer mode while a permission is pending', async () => {
@@ -11256,7 +11580,10 @@ describe('ChatInput', () => {
     await settle();
 
     expect(abortSessionMock).toHaveBeenCalledTimes(1);
-    expect(sendMessageMock).toHaveBeenCalledWith('Follow up after stopping', { noReply: false });
+    expect(sendMessageMock).toHaveBeenCalledWith('Follow up after stopping', {
+      noReply: false,
+      onStopped: expect.any(Function),
+    });
     expect(state.queuedMessages).toEqual([]);
   });
 
@@ -12076,42 +12403,46 @@ describe('ChatInput', () => {
     expect(state.attachedDiagnostics?.diagnostics).toEqual([diagnostics[0]]);
   });
 
-  it('attaches active-file diagnostics with the diagnostics slash command', async () => {
-    setStateAndFlush('editorContext', {
-      workspacePath: '/repo',
-      activeFile: null,
-      selection: null,
-      diagnostics: [
-        {
-          path: '/repo/src/app.ts',
-          severity: 'error',
-          message: 'Unexpected value',
-          line: 12,
-        },
-      ],
-      diagnosticsTotal: 3,
-    });
-    setInputTextAndFlush('/diagnostics');
+  it.each([false, true])(
+    'attaches active-file diagnostics with /diagnostics (list: %s)',
+    async (newSession) => {
+      if (newSession) viewSession1OnV2Server();
+      setStateAndFlush('editorContext', {
+        workspacePath: '/repo',
+        activeFile: null,
+        selection: null,
+        diagnostics: [
+          {
+            path: '/repo/src/app.ts',
+            severity: 'error',
+            message: 'Unexpected value',
+            line: 12,
+          },
+        ],
+        diagnosticsTotal: 3,
+      });
+      setInputTextAndFlush('/diagnostics');
 
-    renderChatInput();
+      renderChatInput({ newSession });
 
-    pressComposerEnter();
-    await settle();
+      pressComposerEnter();
+      await settle();
 
-    expect(state.attachedDiagnostics).toEqual({
-      diagnostics: [
-        {
-          path: '/repo/src/app.ts',
-          severity: 'error',
-          message: 'Unexpected value',
-          line: 12,
-        },
-      ],
-      total: 3,
-    });
-    expect(sendMessageMock).not.toHaveBeenCalled();
-    expect(inputText()).toBe('');
-  });
+      expect(state.attachedDiagnostics).toEqual({
+        diagnostics: [
+          {
+            path: '/repo/src/app.ts',
+            severity: 'error',
+            message: 'Unexpected value',
+            line: 12,
+          },
+        ],
+        total: 3,
+      });
+      expect(sendMessageMock).not.toHaveBeenCalled();
+      expect(inputText()).toBe('');
+    }
+  );
 
   it('shows feedback when the diagnostics slash command finds no issues', async () => {
     setInputTextAndFlush('/diagnostics');
@@ -12202,6 +12533,86 @@ describe('ChatInput', () => {
     expect(inputText()).toBe(`${copiedText} typed`);
     expect(editor.textContent).toBe(`${copiedText.replaceAll('\n', '')} typed`);
     flushSolid();
+  });
+
+  it.each([1999, 2000, 3000])(
+    'applies the character threshold to a one-line paste of %i characters',
+    async (length) => {
+      renderChatInput();
+      const editor = focusComposerAtStart();
+      const text = 'a'.repeat(length);
+      dispatchPlainTextOnlyPaste(editor, text);
+      await settle();
+      expect(client.varro.matchCopiedSelection).not.toHaveBeenCalled();
+      if (length < 2000) {
+        expect(inputText()).toBe(text);
+        expect(state.droppedFiles).toHaveLength(0);
+        return;
+      }
+      expect(state.droppedFiles[0]?.pastedText).toBe(text);
+      expect(inputText()).toBe(`@${state.droppedFiles[0]?.relativePath}`);
+      pressKey(editor, { key: 'z', metaKey: true });
+      await settle();
+      expect(inputText()).toBe('');
+      expect(state.droppedFiles).toHaveLength(0);
+      pressKey(editor, { key: 'z', metaKey: true, shiftKey: true });
+      await settle();
+      expect(state.droppedFiles[0]?.pastedText).toBe(text);
+    }
+  );
+
+  it.each([9, 10, 24, 25])(
+    'checks source and chip thresholds separately at %i lines',
+    async (lines) => {
+      renderChatInput();
+      const text = Array.from({ length: lines }, () => 'plain').join('\n');
+      dispatchPlainTextOnlyPaste(focusComposerAtStart(), text);
+      await settle();
+      expect(client.varro.matchCopiedSelection).toHaveBeenCalledTimes(lines < 10 ? 0 : 1);
+      expect(state.droppedFiles[0]?.pastedText).toBe(lines < 25 ? undefined : text);
+      if (lines < 25) expect(inputText()).toBe(text);
+    }
+  );
+
+  it.each([22000, 270000])(
+    'explains the 64 KB limit for a one-line paste of %i multibyte characters',
+    async (count) => {
+      renderChatInput();
+      const text = '雪'.repeat(count);
+      dispatchPlainTextOnlyPaste(focusComposerAtStart(), text);
+      await settle();
+      expect(inputText()).toBe(text);
+      expect(state.droppedFiles).toHaveLength(0);
+      expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
+        expect.stringContaining('64 KB'),
+        'warning'
+      );
+      expect(client.varro.matchCopiedSelection).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['/repo/', 'C:\\repo\\', 'https://example.org/'])(
+    'keeps a long standalone reference beginning with %s out of text attachments',
+    async (prefix) => {
+      renderChatInput();
+      const editor = focusComposerAtStart();
+      const text = prefix + 'x'.repeat(2500);
+      dispatchPlainTextOnlyPaste(editor, text);
+      await settle();
+      expect(inputText()).toBe(text);
+      expect(state.droppedFiles).toHaveLength(0);
+      if (prefix.startsWith('https'))
+        expect(editor.querySelector('.composer-external-link')).not.toBeNull();
+    }
+  );
+
+  it('resolves a short parenthesized pasted mention without source matching', async () => {
+    setStateAndFlush('editorContext', idleEditorContext('/repo'));
+    renderChatInput();
+    dispatchPlainTextOnlyPaste(focusComposerAtStart(), 'See (@README.md)');
+    await settle();
+    expect(client.varro.matchCopiedSelection).not.toHaveBeenCalled();
+    expect(state.droppedFiles[0]?.path).toBe('/repo/README.md');
   });
 
   it('turns a large paste into one undoable immutable attachment', async () => {
@@ -12911,7 +13322,10 @@ describe('ChatInput', () => {
     resolveLookup({ path: '/repo/README.md', relativePath: 'README.md', type: 'file' });
     await settle();
 
-    expect(sendMessageMock).toHaveBeenCalledWith('@README.md', { noReply: false });
+    expect(sendMessageMock).toHaveBeenCalledWith('@README.md', {
+      noReply: false,
+      onStopped: expect.any(Function),
+    });
     expect(inputText()).toBe('');
     expect(state.droppedFiles).toEqual([]);
   });
@@ -14900,7 +15314,10 @@ describe('ChatInput', () => {
     sendButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await settle();
 
-    expect(sendMessageMock).toHaveBeenCalledWith('continue', { noReply: false });
+    expect(sendMessageMock).toHaveBeenCalledWith('continue', {
+      noReply: false,
+      onStopped: expect.any(Function),
+    });
     expect(state.sessionUsageLimits['child-1']).toBeUndefined();
     expect(container?.textContent).not.toContain('Usage limit reached');
   });

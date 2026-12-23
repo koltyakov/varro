@@ -19,13 +19,20 @@ import { formatElapsedClock } from '../lib/time-format';
 import { navArrowRightIcon, terminalIcon, xmarkIcon } from '../lib/ui-icons';
 import { UiIcon } from './UiIcon';
 import { CopyIconButton } from './CopyIconButton';
+import { TerminalText, terminalText } from '../lib/terminal-text';
 import { recheckSessionStatus } from '../hooks/useOpenCode';
 import { captureSessionStatusSnapshotTime, sessionStore } from '../lib/stores/session-store';
 
 const RETAINED_OUTPUT_CHARS = 128 * 1024;
 const POLL_INTERVAL_MS = 1_000;
 
-type ProcessLog = { text: string; cursor: number; size: number; truncated: boolean };
+type ProcessLog = {
+  text: string;
+  cursor: number;
+  size: number;
+  truncated: boolean;
+  parser: TerminalText;
+};
 
 export function BackgroundProcessDialog(props: {
   sessionID: string;
@@ -176,8 +183,10 @@ export function BackgroundProcessDialog(props: {
             signal: controller.signal,
           });
           if (controller.signal.aborted) return;
-          const combined = (previous?.text ?? '') + output.output;
+          const parser = previous?.parser ?? new TerminalText();
+          const combined = (previous?.text ?? '') + parser.append(output.output);
           const log: ProcessLog = {
+            parser,
             text: combined.slice(-RETAINED_OUTPUT_CHARS),
             cursor: output.cursor,
             size: output.size,
@@ -335,7 +344,7 @@ export function BackgroundProcessDialog(props: {
           <Show when={listError()}>
             {(error) => (
               <div class="background-process-error" role="alert">
-                {error()}{' '}
+                {terminalText(error())}{' '}
                 <button type="button" onClick={() => setRetry((value) => value + 1)}>
                   Retry
                 </button>
@@ -520,14 +529,14 @@ export function BackgroundProcessDialog(props: {
                     <Show when={actionError()}>
                       {(error) => (
                         <div class="background-process-error" role="alert">
-                          {error()}
+                          {terminalText(error())}
                         </div>
                       )}
                     </Show>
                     <Show when={outputError()}>
                       {(error) => (
                         <div class="background-process-error" role="alert">
-                          {error()}{' '}
+                          {terminalText(error())}{' '}
                           <button type="button" onClick={() => setRetry((value) => value + 1)}>
                             Retry
                           </button>
@@ -611,6 +620,7 @@ export function BackgroundProcessDialog(props: {
 function sharedCommandOffsets(processes: BackgroundProcess[]): Map<string, number> {
   const commands = [...new Set(processes.map((process) => process.command))].toSorted();
   const offsets = new Map<string, number>();
+  let graphemes: Intl.Segmenter | undefined;
   for (let i = 1; i < commands.length; i++) {
     const a = commands[i - 1]!;
     const b = commands[i]!;
@@ -621,8 +631,11 @@ function sharedCommandOffsets(processes: BackgroundProcess[]): Map<string, numbe
     const space = a.slice(start, shared).search(/\s/);
     const offset = space < 0 ? start : start + space + 1;
     for (const command of [a, b]) {
-      if (offset < command.length && offset > (offsets.get(command) ?? 0))
-        offsets.set(command, offset);
+      if (offset >= command.length || offset <= (offsets.get(command) ?? 0)) continue;
+      // The shared prefix itself can end mid-emoji. Find the boundary in each full command.
+      graphemes ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+      const boundary = graphemes.segment(command).containing(offset)?.index;
+      if (boundary) offsets.set(command, boundary);
     }
   }
   return offsets;

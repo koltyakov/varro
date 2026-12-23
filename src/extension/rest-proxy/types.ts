@@ -27,6 +27,7 @@ import type { SessionStateManager } from '../session-state-manager';
 import type { SessionTitleFallback } from '../session-title-fallback';
 import type { SessionTrashManager } from '../session-trash-manager';
 import type { WorkspaceSessionStatusCoordinator } from '../workspace-session-status-coordinator';
+import type { PromptAdmissions } from '../prompt-admissions';
 import type { Persistence } from '../../shared/persistence';
 import type { InternalHelperCleanupCoordinator } from './helper-cleanup';
 
@@ -155,6 +156,7 @@ export interface RestProxyCallbacks {
   shouldAbortSessionBeforeRecycle?(sessionID: string): boolean;
   ensureServerStarted(): Promise<string | undefined>;
   workspaceSessionStatusCoordinator?: WorkspaceSessionStatusCoordinator;
+  promptAdmissions?: PromptAdmissions;
   internalHelperCleanupCoordinator?: InternalHelperCleanupCoordinator;
   confirmPromptAdmission(workspacePath: string): Promise<boolean>;
   onPromptRequested?(sessionId: string): void;

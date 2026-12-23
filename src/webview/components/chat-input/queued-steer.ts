@@ -10,11 +10,13 @@ import {
   removeQueuedMessage,
   replaceQueuedMessage,
   setError,
+  setQueuedMessagePaused,
   state,
 } from '../../lib/state';
 import { sendMessage } from '../../hooks/useOpenCode';
 import { isString, isObject } from '../../lib/runtime-values';
 import { createOpenCodeMessageID } from '../../../shared/opencode-id';
+import { beginPrompt, promptStopped } from '../../lib/prompt-admission';
 import { queuedMessageWasAdmitted } from './queued-message-history';
 import type { ChatModelSelection } from '../../../shared/protocol';
 import { matchesActiveTurnSelection } from './active-turn-selection';
@@ -128,6 +130,7 @@ export async function sendQueuedAsSteer(item: (typeof state.queuedMessages)[numb
   if (!priorAttemptId) replaceQueuedMessage(item.id, { ...item, messageId });
   let sent = false;
   let dispatchLease: number | null = null;
+  const finish = beginPrompt(messageId, item.sessionId);
   try {
     if (priorAttemptId) {
       dispatchLease = await claimQueuedMessageDispatch(item, 'steer');
@@ -150,7 +153,7 @@ export async function sendQueuedAsSteer(item: (typeof state.queuedMessages)[numb
     if (dispatchLease === null)
       throw new Error('Could not claim queued message dispatch. Try again.');
     if (state.messagesLoading && state.activeSessionId === item.sessionId) return;
-    if (!canSteerQueuedMessage(item)) return;
+    if (promptStopped(messageId) || !canSteerQueuedMessage(item)) return;
     sent = await sendWithQueuedModelSnapshot(item, async (selectedModel) => {
       const options: NonNullable<Parameters<typeof sendMessage>[1]> & {
         selectedModel?: ChatModelSelection;
@@ -187,6 +190,8 @@ export async function sendQueuedAsSteer(item: (typeof state.queuedMessages)[numb
       );
     }
   } finally {
+    if (!sent && promptStopped(messageId)) setQueuedMessagePaused(item.id, true);
+    finish();
     if (!sent && dispatchLease !== null) releaseQueuedMessageDispatch(item, dispatchLease);
     (() => {
       if (sent) removeQueuedMessage(item.id);
@@ -194,7 +199,7 @@ export async function sendQueuedAsSteer(item: (typeof state.queuedMessages)[numb
     })();
   }
   if (sent) return;
-  if (!state.queuedMessages.some((queued) => queued.id === item.id)) return;
+  if (!state.queuedMessages.some((queued) => queued.id === item.id && !queued.paused)) return;
   if (state.activeSessionId === item.sessionId) {
     setError((current) => current ?? 'Could not send steering message. Try again.');
   }

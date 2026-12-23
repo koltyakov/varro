@@ -21,6 +21,21 @@ afterEach(() => {
 });
 
 describe('composer draft persistence', () => {
+  it('recovers stopped text alongside newer typing only while that submission owns the draft', () => {
+    const app = createAppState();
+    app.setInputText('P');
+    const restore = app.clearDraftForSend(app.currentDraftKey());
+    app.setInputText('new typing');
+    expect(restore('P', true)).toBe(true);
+    expect(app.readLatestDraftText()).toBe('P\n\nnew typing');
+    const stale = app.clearDraftForSend(app.currentDraftKey());
+    app.setInputText('R');
+    const latest = app.clearDraftForSend(app.currentDraftKey());
+    app.setInputText('another draft');
+    expect(stale('P', true)).toBe(false);
+    latest();
+    expect(app.readLatestDraftText()).toBe('another draft');
+  });
   it('switches the entire draft with the visible composer, including New Chat and covered lists', () => {
     Object.assign(window, { __initialWebviewState: { draftScope: 'perSession' } });
     const app = createAppState();

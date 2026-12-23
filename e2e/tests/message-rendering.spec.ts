@@ -245,7 +245,10 @@ test('opens read mode for long assistant answers and preserves rendered content'
   await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toBeVisible();
 });
 
-test('closes read mode with escape', async ({ page }) => {
+test('closes read mode with Escape and returns to Sessions only on the next Escape', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 600, height: 800 });
   await page.goto('/e2e/harness/index.html?scenario=message-rendering');
 
   await expect(page.locator('.chat-header-title-text').first()).toHaveText(
@@ -260,8 +263,60 @@ test('closes read mode with escape', async ({ page }) => {
   await page.keyboard.press('Escape');
 
   await expect(dialog).toHaveCount(0);
-  await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toBeVisible();
+  // The sessions screen has its own composer. Check the actual route after all key handlers.
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  await expect(page.locator('.chat-header-title-text').first()).toHaveText(
+    'Rendered message actions'
+  );
+  await expect(page.getByRole('log', { name: 'Chat messages' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.chat-header-title-text').first()).toHaveText(/^Sessions\b/);
+  await expect(page.locator('.session-list-new-session')).toBeVisible();
 });
+
+for (const how of ['Escape', 'Exit button'] as const) {
+  test(`closes read mode with ${how} when an Alt tap would focus the VS Code menu bar`, async ({
+    page,
+  }) => {
+    // Windows and Linux: VS Code gets the webview's key events but not its clicks, so releasing
+    // Alt can look like a tap. The focused menu then takes the next Escape.
+    await page.addInitScript(() => {
+      let lastPressed = '';
+      window.addEventListener('keydown', (event) => (lastPressed = event.key));
+      window.addEventListener('keyup', (event) => {
+        if (event.key !== 'Alt' || lastPressed !== 'Alt') return;
+        const menu = document.createElement('button');
+        menu.textContent = 'VS Code menu';
+        menu.addEventListener('keydown', (key) => key.stopPropagation());
+        document.body.append(menu);
+        menu.focus();
+      });
+    });
+    await page.setViewportSize({ width: 600, height: 800 });
+    await page.goto('/e2e/harness/index.html?scenario=message-rendering');
+
+    await expect(page.locator('.chat-header-title-text').first()).toHaveText(
+      'Rendered message actions'
+    );
+    await page.keyboard.down('Alt');
+    await page.getByRole('button', { name: 'Open read mode' }).click();
+    await page.keyboard.up('Alt');
+    const dialog = page.getByRole('dialog', { name: 'Read mode' });
+    await expect(dialog).toBeVisible();
+    await expect(page.getByText('VS Code menu')).toHaveCount(0);
+
+    if (how === 'Escape') await page.keyboard.press('Escape');
+    else await dialog.getByRole('button', { name: 'Exit read mode' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator('.chat-header-title-text').first()).toHaveText(
+      'Rendered message actions'
+    );
+
+    // A later Alt tap still belongs to VS Code.
+    await page.keyboard.press('Alt');
+    await expect(page.getByText('VS Code menu')).toBeFocused();
+  });
+}
 
 test('keeps final-answer rails visible in virtualized transcripts', async ({ page }) => {
   await page.setViewportSize({ width: 600, height: 720 });

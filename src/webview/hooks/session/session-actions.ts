@@ -1,6 +1,8 @@
 import type { Message, MessageEntry, Part } from '../../types';
 import type { QueuedAttachmentSnapshot } from './session-send';
 import type { ChatModelSelection, SessionWorkspaceTarget } from '../../../shared/protocol';
+import { createOpenCodeMessageID } from '../../../shared/opencode-id';
+import { beginPrompt, pendingStop, promptStopped } from '../../lib/prompt-admission';
 
 type PlanImplementationSendOptions = {
   agent: string;
@@ -9,9 +11,13 @@ type PlanImplementationSendOptions = {
   preserveComposer: true;
 };
 
-type InitSendOptions = { targetSessionId: string };
+type InitSendOptions = { targetSessionId: string; messageId: string };
 type CommandRouting = { agent?: string; model?: string; variant?: string };
-type SessionCommandInput = CommandRouting & { command: string; arguments: string };
+type SessionCommandInput = CommandRouting & {
+  command: string;
+  arguments: string;
+  messageID?: string;
+};
 
 export type SessionCommandOptions = {
   targetSessionId?: string | null;
@@ -105,19 +111,20 @@ export async function initSessionWithDependencies(
   },
   prompt = INIT_PROMPT
 ) {
-  let sessionId = deps.getActiveSessionId();
-  if (!sessionId) {
-    const createdId = await deps.createSession();
-    if (!createdId) return;
-    sessionId = createdId;
+  const target = deps.getActiveSessionId();
+  const messageId = createOpenCodeMessageID();
+  const finish = beginPrompt(messageId, target);
+  try {
+    const sessionId = target ?? (await deps.createSession());
+    if (!sessionId || promptStopped(messageId)) return false;
+    if (sessionId === deps.getActiveSessionId() && deps.getMessageCount() > 0) {
+      deps.setError('Init is only available for blank sessions');
+      return false;
+    }
+    return (await deps.sendMessage(prompt, { targetSessionId: sessionId, messageId })) !== false;
+  } finally {
+    finish();
   }
-
-  if (sessionId === deps.getActiveSessionId() && deps.getMessageCount() > 0) {
-    deps.setError('Init is only available for blank sessions');
-    return;
-  }
-
-  await deps.sendMessage(prompt, { targetSessionId: sessionId });
 }
 
 export async function runSlashCommandWithDependencies(
@@ -150,48 +157,61 @@ export async function runSlashCommandWithDependencies(
   let sessionId =
     options?.targetSessionId !== undefined ? options.targetSessionId : deps.getActiveSessionId();
   const routing = { ...deps.getCommandRouting(sessionId) };
-  if (!sessionId) {
-    const createdId = options?.newSessionWorkspace
-      ? await deps.createSession(options.newSessionWorkspace)
-      : await deps.createSession();
-    if (!createdId) return false;
-    sessionId = createdId;
-  }
-
+  const messageID = createOpenCodeMessageID();
+  const finish = beginPrompt(messageID, sessionId);
   try {
-    if (deps.shouldApplyToActiveSession(sessionId)) deps.startLoading();
-    const result = await deps.runSessionCommand(sessionId, {
-      command: name,
-      arguments: args,
-      ...routing,
-    });
-    if (deps.shouldApplyToActiveSession(sessionId)) {
-      options?.onAccepted?.();
-      if (result) {
-        deps.upsertMessageInfo(result.info);
-        for (const part of result.parts) {
-          deps.upsertPart(part);
+    if (!sessionId) {
+      const createdId = options?.newSessionWorkspace
+        ? await deps.createSession(options.newSessionWorkspace)
+        : await deps.createSession();
+      if (!createdId) return false;
+      sessionId = createdId;
+    }
+
+    const stop = pendingStop(sessionId);
+    if (stop) await stop.catch(() => {});
+    if (promptStopped(messageID)) return false;
+    try {
+      if (deps.shouldApplyToActiveSession(sessionId)) deps.startLoading();
+      const result = await deps.runSessionCommand(sessionId, {
+        command: name,
+        arguments: args,
+        messageID,
+        ...routing,
+      });
+      if (promptStopped(messageID)) return true;
+      if (deps.shouldApplyToActiveSession(sessionId)) {
+        options?.onAccepted?.();
+        if (result) {
+          deps.upsertMessageInfo(result.info);
+          for (const part of result.parts) {
+            deps.upsertPart(part);
+          }
+          deps.syncTodosFromMessages();
         }
-        deps.syncTodosFromMessages();
+        deps.requestMessageListScrollToBottom();
       }
-      deps.requestMessageListScrollToBottom();
+      await Promise.all([deps.syncSession(sessionId), deps.recheckSessionStatus(sessionId)]).catch(
+        () => {}
+      );
+      if (!promptStopped(messageID) && deps.shouldApplyToActiveSession(sessionId))
+        deps.stopLoading();
+      return true;
+    } catch (err) {
+      if (promptStopped(messageID)) return false;
+      // Admission may have succeeded before the connection failed. Read state, never
+      // replay the command or send a second prompt to request its result.
+      await Promise.all([deps.syncSession(sessionId), deps.recheckSessionStatus(sessionId)]).catch(
+        () => {}
+      );
+      if (deps.shouldApplyToActiveSession(sessionId)) {
+        deps.stopLoading();
+        deps.setError(err instanceof Error ? err.message : `Failed to run /${name}`);
+      }
+      return false;
     }
-    await Promise.all([deps.syncSession(sessionId), deps.recheckSessionStatus(sessionId)]).catch(
-      () => {}
-    );
-    if (deps.shouldApplyToActiveSession(sessionId)) deps.stopLoading();
-    return true;
-  } catch (err) {
-    // Admission may have succeeded before the connection failed. Read state, never
-    // replay the command or send a second prompt to request its result.
-    await Promise.all([deps.syncSession(sessionId), deps.recheckSessionStatus(sessionId)]).catch(
-      () => {}
-    );
-    if (deps.shouldApplyToActiveSession(sessionId)) {
-      deps.stopLoading();
-      deps.setError(err instanceof Error ? err.message : `Failed to run /${name}`);
-    }
-    return false;
+  } finally {
+    finish();
   }
 }
 
@@ -235,7 +255,7 @@ export class SessionActionOperations {
   };
 
   readonly initSession = async () => {
-    await initSessionWithDependencies(this.deps);
+    return initSessionWithDependencies(this.deps);
   };
 
   readonly runSlashCommandByName = async (

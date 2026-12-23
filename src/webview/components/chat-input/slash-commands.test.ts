@@ -102,7 +102,6 @@ describe('getSlashCommands', () => {
     });
 
     expect(commands.map((command) => command.name)).toEqual([
-      'compact',
       'connect',
       'init',
       'mcp',
@@ -151,6 +150,7 @@ describe('getSlashCommands', () => {
 
     expect(commands.some((command) => command.name === 'init')).toBe(false);
     expect(commands.some((command) => command.name === 'ralph')).toBe(false);
+    expect(commands.find((command) => command.name === 'compact')?.aliases).toEqual(['summarize']);
     expect(commands.some((command) => command.name === 'export')).toBe(true);
     expect(commands.some((command) => command.name === 'fork')).toBe(false);
     expect(commands.some((command) => command.name === 'abort')).toBe(false);

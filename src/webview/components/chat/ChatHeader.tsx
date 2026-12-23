@@ -325,6 +325,7 @@ function SiblingWorkspaceAlertsButton() {
       };
       const closeOnEscape = (event: KeyboardEvent) => {
         if (event.key !== 'Escape') return;
+        event.preventDefault();
         setShowMenu(false);
         buttonRef?.focus();
       };

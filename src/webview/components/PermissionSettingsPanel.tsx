@@ -291,7 +291,8 @@ function PermissionNameInput(props: { value: string; onInput: (value: string) =>
           } else if (event.key === 'Enter' && open() && values[activeIndex()]) {
             event.preventDefault();
             selectSuggestion(values[activeIndex()]!);
-          } else if (event.key === 'Escape') {
+          } else if (event.key === 'Escape' && open() && values.length > 0) {
+            event.preventDefault();
             setOpen(false);
           }
         }}

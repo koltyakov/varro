@@ -71,11 +71,16 @@ import {
   setConnectionInitialized,
   setInputText,
   inputText,
+  error,
+  errorRetry,
+  setError,
+  setComposerFocusKey,
   setState,
   skipPlanSession,
 } from '../lib/state';
 import { ralphStore } from '../lib/stores/ralph-store';
 import { SessionLifecycleOperations } from '../hooks/session/session-lifecycle';
+import { SessionSendOperations } from '../hooks/session/session-send';
 import { sessionStore } from '../lib/stores/session-store';
 import { resetMessageEditState, startEditingMessage } from '../lib/message-edit-state';
 import { clearDirectSessionReturn, rememberDirectSessionReturn } from '../lib/session-navigation';
@@ -2031,9 +2036,7 @@ describe('header status badges', () => {
     renderChat();
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    flushSolid();
-    await Promise.resolve();
-    flushSolid();
+    await runNextFrame();
 
     expect(
       container?.querySelector('.session-list-view:not(.session-list-view-sidebar)')
@@ -2049,9 +2052,7 @@ describe('header status badges', () => {
     expect(draftSessionId()).toBe('active');
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    flushSolid();
-    await Promise.resolve();
-    flushSolid();
+    await runNextFrame();
 
     expect(showSessionPicker()).toBe(true);
     expect(container?.querySelector('.chat-main-shell')).toBeInstanceOf(HTMLDivElement);
@@ -2091,9 +2092,7 @@ describe('header status badges', () => {
     flushSolid();
     expect(container?.querySelector('h1')?.textContent).toBe('MCP settings');
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
-    flushSolid();
-    await Promise.resolve();
-    flushSolid();
+    await runNextFrame();
     expect(showMcpSettings()).toBe(false);
     expect(container?.querySelector('.mcp-settings-panel')).toBeNull();
     expect(state.activeSessionId).toBe('active');
@@ -2153,9 +2152,7 @@ describe('header status badges', () => {
     expect(showSkillSettings()).toBe(true);
     expect(container?.querySelector('h1')?.textContent).toBe('Skill settings');
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
-    flushSolid();
-    await Promise.resolve();
-    flushSolid();
+    await runNextFrame();
     expect(showSkillSettings()).toBe(false);
     expect(container?.querySelector('.skill-settings-panel')).toBeNull();
   });
@@ -2169,15 +2166,58 @@ describe('header status badges', () => {
     flushSolid();
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
-    flushSolid();
-    await Promise.resolve();
-    flushSolid();
+    await runNextFrame();
     window.removeEventListener('keydown', preventKeyboardDefault);
     flushSolid();
 
     expect(
       container?.querySelector('.session-list-view:not(.session-list-view-sidebar)')
     ).toBeNull();
+  });
+
+  it.each(['preventDefault', 'varroHandled'])(
+    'respects a later Escape listener after a native microtask checkpoint: %s',
+    async (claim) => {
+      applyState(storePath('sessions', [session('active', 500)]));
+      applyState(storePath('activeSessionId', 'active'));
+      renderChat();
+      const event = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+      window.dispatchEvent(event);
+      // Native dispatch can run microtasks between listeners. Model the later
+      // listener explicitly because jsdom runs all dispatchEvent callbacks together.
+      await Promise.resolve();
+      flushSolid();
+      if (claim === 'preventDefault') event.preventDefault();
+      else Object.assign(event, { varroHandled: true });
+      await runNextFrame();
+      expect(showSessionPicker()).toBe(false);
+    }
+  );
+
+  it('leaves Escape to the composer when cancelling a message edit', async () => {
+    applyState(storePath('sessions', [session('active', 500)]));
+    applyState(storePath('activeSessionId', 'active'));
+    renderChat();
+    startEditingMessage('user-1', 'active', 'Revised prompt');
+    flushSolid();
+    const composer = container!.querySelector<HTMLElement>('.rich-composer')!;
+    composer.focus();
+    expect(container!.querySelector('[title="Cancel editing (Esc)"]')).not.toBeNull();
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    composer.dispatchEvent(escape);
+    await runNextFrame();
+    expect(escape.defaultPrevented).toBe(true);
+    expect(container!.querySelector('[title="Cancel editing (Esc)"]')).toBeNull();
+    expect(showSessionPicker()).toBe(false);
+  });
+
+  it('drops a pending Escape when the chat unmounts', async () => {
+    renderChat();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    cleanup?.();
+    cleanup = undefined;
+    await runNextFrame();
+    expect(showSessionPicker()).toBe(false);
   });
 
   it('keeps desktop session controls in the sessions sidebar instead of duplicating them', () => {
@@ -2844,9 +2884,7 @@ describe('header status badges', () => {
     expect(footer?.querySelector('.provider-limit-popup')).toBeInstanceOf(HTMLDivElement);
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
-    flushSolid();
-    await Promise.resolve();
-    flushSolid();
+    await runNextFrame();
     expect(footer?.querySelector('.provider-limit-popup')).toBeNull();
     expect(container?.querySelector('.managed-subagent-footer')).toBeInstanceOf(HTMLDivElement);
     expect(selectSessionSpy).not.toHaveBeenCalled();
@@ -3226,6 +3264,225 @@ describe('header status badges', () => {
     expect(container?.querySelector('.chat-header .chat-header-title-text')?.textContent).toBe(
       'New Chat'
     );
+  });
+
+  it.each([
+    ['shared', 'created'],
+    ['perSession', 'created'],
+    ['shared', 'creation failed'],
+    ['perSession', 'creation failed'],
+    ['shared', 'guard rejected'],
+    ['perSession', 'guard rejected'],
+    ['perSession', 'second failed'],
+    ['perSession', 'navigated'],
+    ['perSession', 'navigated and rejected'],
+  ] as const)('orders two Enter sends across list replacement: %s, %s', async (scope, outcome) => {
+    setConnectionInitialized(true);
+    applyState(storePath('draftScope', scope));
+    const navigated = outcome === 'navigated' || outcome === 'navigated and rejected';
+    const rejected = outcome === 'guard rejected' || outcome === 'navigated and rejected';
+    if (navigated) applyState(storePath('sessions', [session('other', 500)]));
+    openSessionPicker();
+    const creation = deferred<Session>();
+    const admission = deferred<void>();
+    const root = `pair-${scope}-${outcome.replaceAll(' ', '-')}`;
+    const create = vi.spyOn(client.session, 'create').mockReturnValue(creation.promise);
+    const attempts: string[] = [];
+    const operations = new SessionSendOperations({
+      createSession: () => openCodeModule.createSession(),
+      clearPendingAbort: vi.fn(),
+      resetTodoSync: vi.fn(),
+      syncSessionMcps: async () => {},
+      sendAsync: async (id, body) => {
+        const prompt = body.parts.find((part) => part.type === 'text')?.text;
+        attempts.push(`${id}:${prompt}`);
+        if (prompt === 'P') await admission.promise;
+        if (prompt === 'Q' && outcome === 'second failed') throw new Error('Follow-up failed');
+      },
+      syncSession: async () => {},
+      syncSessionMessages: async () => {},
+      recheckSessionStatus: async () => {},
+      setSessionStatusEntry: vi.fn(),
+      getMessageCount: () => 1,
+      continueInterruptedSession: async () => {},
+    });
+    const send = vi.spyOn(openCodeModule, 'sendMessage').mockImplementation(operations.sendMessage);
+    const enter = (text: string) => {
+      setInputText(text);
+      flushSolid();
+      const editor = container!.querySelector<HTMLElement>('.rich-composer')!;
+      editor.focus();
+      editor.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      );
+      flushSolid();
+    };
+    try {
+      renderChat();
+      expect(container!.querySelector('.session-list-new-session .rich-composer')).not.toBeNull();
+      enter('P');
+      await waitFor(() => expect(create).toHaveBeenCalledOnce());
+      expect(container!.querySelector('.session-list-new-session')).toBeNull();
+      enter('Q');
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      expect(attempts).toEqual([]);
+      if (navigated) {
+        applyState(storePath('activeSessionId', 'other'));
+        setInputText('Unrelated draft');
+        flushSolid();
+        expect(inputText()).toBe('Unrelated draft');
+      }
+      if (outcome === 'creation failed') creation.reject(new Error('Creation failed'));
+      else {
+        creation.resolve(session(root, Date.now()));
+        await waitFor(() => expect(attempts).toEqual([`${root}:P`]));
+        if (rejected) admission.reject(new Error('Prompt cancelled'));
+        else admission.resolve();
+      }
+      await Promise.all(send.mock.results.map((result) => result.value));
+      await runNextFrame();
+      expect(create).toHaveBeenCalledOnce();
+      expect(state.activeSessionId).toBe(
+        navigated ? 'other' : outcome === 'creation failed' ? null : root
+      );
+      if (navigated) {
+        expect(inputText()).toBe('Unrelated draft');
+        setInputText('');
+        applyState(storePath('activeSessionId', null));
+      }
+      if (rejected || outcome === 'creation failed') {
+        expect(attempts).toEqual(rejected ? [`${root}:P`] : []);
+        expect(inputText()).toBe('P\n\nQ');
+        expect(errorRetry()).toBeNull();
+        if (!navigated) {
+          expect(error()).toContain('Unsent prompts restored together');
+          expect(error()).toContain(rejected ? 'Prompt cancelled' : 'Creation failed');
+        }
+      } else {
+        expect(attempts).toEqual([`${root}:P`, `${root}:Q`]);
+        expect(inputText()).toBe(outcome === 'second failed' ? 'Q' : '');
+      }
+    } finally {
+      setError(null);
+      setInputText('');
+      applyState(storePath('activeSessionId', null));
+      setInputText('');
+      applyState(storePath('draftScope', 'shared'));
+    }
+  });
+
+  it.each(['shared', 'perSession'] as const)(
+    'retries the rejected list prompt in its created root (%s)',
+    async (scope) => {
+      setConnectionInitialized(true);
+      applyState(storePath('draftScope', scope));
+      openSessionPicker();
+      setInputText('Try this prompt');
+      flushSolid();
+      const create = vi
+        .spyOn(client.session, 'create')
+        .mockResolvedValue(session('created', Date.now()));
+      const send = vi
+        .spyOn(openCodeModule, 'sendMessage')
+        .mockImplementation(async (_text, options) => {
+          if (options?.targetSessionId === null) await openCodeModule.createSession();
+          setError('Admission cancelled');
+          return false;
+        });
+      try {
+        renderChat();
+        click(queryButton('[aria-label="Send (Enter)"]'));
+        await waitFor(() => expect(state.activeSessionId).toBe('created'));
+        expect(inputText()).toBe('Try this prompt');
+        expect(errorRetry()).toBeTypeOf('function');
+        errorRetry()?.();
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        expect(create).toHaveBeenCalledOnce();
+        expect(send.mock.calls[1]?.[0]).toBe('Try this prompt');
+        const retryTarget = send.mock.calls[1]?.[1]?.targetSessionId;
+        expect(retryTarget === undefined ? state.activeSessionId : retryTarget).toBe('created');
+        expect(state.activeSessionId).toBe('created');
+        const staleRetry = errorRetry();
+        expect(staleRetry).toBeTypeOf('function');
+        applyState(storePath('activeSessionId', 'other'));
+        staleRetry?.();
+        await runNextFrame();
+        expect(send).toHaveBeenCalledTimes(2);
+        applyState(storePath('activeSessionId', 'created'));
+      } finally {
+        setError(null);
+        setInputText('');
+        applyState(storePath('activeSessionId', null));
+        setInputText('');
+        applyState(storePath('draftScope', 'shared'));
+      }
+    }
+  );
+
+  it.each([
+    'prompt',
+    'unfocused',
+    'moved after send',
+    'command',
+    'moved',
+    'previous focus request',
+  ] as const)('transfers list composer focus only while still owned: %s', async (scenario) => {
+    setComposerFocusKey(scenario === 'previous focus request' ? 1 : 0);
+    setConnectionInitialized(true);
+    applyState(storePath('sessions', [session('existing', Date.now())]));
+    applyState(storePath('activeSessionId', 'existing'));
+    applyState(storePath('commands', [{ name: 'probe', template: '', source: 'command' }]));
+    openSessionPicker();
+    const command =
+      scenario === 'command' || scenario === 'moved' || scenario === 'previous focus request';
+    setInputText(command ? '/probe' : 'Hello');
+    flushSolid();
+    const accepted = deferred<void>();
+    const outside = document.createElement('button');
+    vi.spyOn(openCodeModule, 'sendMessage').mockImplementation(async () => {
+      if (scenario === 'moved after send') outside.focus();
+      return true;
+    });
+    const run = vi
+      .spyOn(openCodeModule, 'runSlashCommandByName')
+      .mockImplementation(async (_name, _args, options) => {
+        await accepted.promise;
+        options?.onAccepted?.();
+        return true;
+      });
+    document.body.appendChild(outside);
+    try {
+      renderChat();
+      await runNextFrame();
+      const input = container!.querySelector<HTMLElement>(
+        '.session-list-new-session .rich-composer'
+      )!;
+      if (scenario === 'unfocused') outside.focus();
+      else input.focus();
+      flushSolid();
+      if (scenario === 'unfocused') click(queryButton('[aria-label="Send (Enter)"]'));
+      else
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+        );
+      flushSolid();
+      if (command) {
+        await waitFor(() => expect(run).toHaveBeenCalledOnce());
+        if (scenario === 'moved' || scenario === 'previous focus request') outside.focus();
+        accepted.resolve();
+      }
+      await waitFor(() =>
+        expect(container?.querySelector('.chat-main-shell .rich-composer')).not.toBeNull()
+      );
+      const replacement = container!.querySelector('.chat-main-shell .rich-composer');
+      const shouldFocus = scenario === 'prompt' || scenario === 'command';
+      expect(document.activeElement === (shouldFocus ? replacement : outside)).toBe(true);
+    } finally {
+      outside.remove();
+      setComposerFocusKey(0);
+      setInputText('');
+      applyState(storePath('commands', []));
+    }
   });
 
   it('keeps the created session active when sending from the restored sessions screen', async () => {
@@ -4771,6 +5028,33 @@ describe('header status badges', () => {
     );
     flushSolid();
     expect(container?.querySelector('[aria-label="Loading models"]')).toBeNull();
+  });
+
+  it('closes provider actions, then Models, returning focus to the composer', async () => {
+    applyState(storePath('sessions', [session('active', 500)]));
+    applyState(storePath('activeSessionId', 'active'));
+    renderChat();
+    setShowModels(true);
+    flushSolid();
+    await waitFor(() => expect(queryButton('[aria-label="Provider actions"]')).not.toBeNull());
+    const actions = queryButton('[aria-label="Provider actions"]')!;
+    click(actions);
+    expect(actions.getAttribute('aria-expanded')).toBe('true');
+    const escape = async () => {
+      actions.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      );
+      await runNextFrame();
+    };
+    await escape();
+    expect(actions.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(actions);
+    expect(container?.querySelector('.models-panel')).not.toBeNull();
+    await escape();
+    expect(container?.querySelector('.models-panel')).toBeNull();
+    expect(showSessionPicker()).toBe(false);
+    await runNextFrame();
+    expect(document.activeElement).toBe(container?.querySelector('.rich-composer'));
   });
 
   it('reports the selected provider as visible only while the chat workspace is shown', () => {

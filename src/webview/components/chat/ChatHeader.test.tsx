@@ -570,6 +570,16 @@ describe('ActiveChatHeader', () => {
       payload: { path: '/repo-c', requestId: expect.any(Number) },
     });
     expect(document.body.querySelector('.sibling-workspace-alerts-menu')).toBeNull();
+    const trigger = container.querySelector<HTMLButtonElement>('.chat-header-sibling-alerts')!;
+    trigger.click();
+    flushSolid();
+    await Promise.resolve();
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(escape);
+    flushSolid();
+    expect(escape.defaultPrevented).toBe(true);
+    expect(document.body.querySelector('.sibling-workspace-alerts-menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 
   it('animates the sibling workspace notification icon every 10 seconds', () => {

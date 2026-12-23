@@ -809,6 +809,31 @@ describe('SessionListView model details', () => {
     expect(container.querySelectorAll('.session-item')).toHaveLength(0);
   });
 
+  it('consumes Escape in the folder picker before the session list handles it', () => {
+    applyState(
+      storePath('editorContext', 'workspaceFolders', [
+        { name: 'Repo', path: '/repo' },
+        { name: 'Other', path: '/other' },
+      ])
+    );
+    seedSessions([session('active', 500)]);
+    setShowSessionPicker(true);
+    flushSolid();
+    renderSessionList();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '.session-list-workspace-selector .workspace-picker-button'
+    )!;
+    click(trigger);
+    const folder = container.querySelector<HTMLButtonElement>('[data-workspace-path="/other"]')!;
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    folder.dispatchEvent(escape);
+    flushSolid();
+    expect(escape.defaultPrevented).toBe(true);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+    expect(showSessionPicker()).toBe(true);
+  });
+
   it('does not restore hidden links through native search results', async () => {
     const moved = session('moved', Date.now(), {
       directory: '/outside',
@@ -1995,6 +2020,44 @@ describe('SessionListView model details', () => {
     markSessionSeen('root', 500);
     flushSolid();
     expect(container.querySelector('.session-item-indicator.is-failed')).toBeNull();
+  });
+
+  it.each(['', 'session-1'])('reveals a hidden editor on Enter with search %j', async (query) => {
+    const send = installBridgeSender();
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    try {
+      setShowSessionPicker(true);
+      applyState(storePath('editorTabsOpen', true));
+      applyState(storePath('openEditorSessionIds', ['session-1']));
+      const target = session('session-1', Date.now());
+      seedSessions([target]);
+      vi.spyOn(client.session, 'list').mockResolvedValue({ items: [target], hasMore: false });
+      vi.mocked(selectSession).mockClear();
+      renderSessionList();
+      const input = container.querySelector<HTMLInputElement>('.session-list-search-input')!;
+      if (query) {
+        input.value = query;
+        input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        flushSolid();
+        await vi.waitFor(() => expect(client.session.list).toHaveBeenCalled());
+        flushSolid();
+      }
+      for (const key of ['ArrowDown', 'Enter']) {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+        flushSolid();
+      }
+      await Promise.resolve();
+      expect(send).toHaveBeenCalledWith({
+        type: 'session/open-in-editor',
+        payload: expect.objectContaining({ sessionId: 'session-1', directory: '/repo' }),
+      });
+      expect(selectSession).not.toHaveBeenCalled();
+      expect(showSessionPicker()).toBe(true);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+      setShowSessionPicker(false);
+    }
   });
 
   it('reveals a hidden editor when its session is selected from the sidebar', () => {
@@ -3516,6 +3579,13 @@ describe('SessionListView selection', () => {
 
     expect(selectSession).not.toHaveBeenCalled();
     expect(onActiveSessionReselect).toHaveBeenCalledOnce();
+    const row = container.querySelector<HTMLButtonElement>('.session-item-main')!;
+    row.focus();
+    flushSolid();
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    flushSolid();
+    expect(selectSession).not.toHaveBeenCalled();
+    expect(onActiveSessionReselect).toHaveBeenCalledTimes(2);
   });
 
   it('navigates, wraps, scrolls, and selects sessions with the keyboard', async () => {

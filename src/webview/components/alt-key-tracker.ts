@@ -39,3 +39,12 @@ export function createAltKeyTracker() {
 
   return { pressed, retain };
 }
+
+/**
+ * VS Code on Windows and Linux focuses its menu bar after a lone Alt tap. It receives the
+ * webview's key events, synthetic ones included, but not its clicks. Report another key while
+ * Alt is held so that releasing it after a click is not taken for a tap.
+ */
+export function markAltAsUsed() {
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Unidentified', altKey: true }));
+}

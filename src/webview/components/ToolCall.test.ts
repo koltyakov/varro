@@ -837,6 +837,57 @@ describe('ToolCall', () => {
     expect(container?.querySelector('.file-edit-icon')?.getAttribute('aria-label')).toBe('Running');
   });
 
+  it.each(['running', 'completed', 'error'] as const)(
+    'cleans ANSI in %s shell output',
+    (status) => {
+      const raw =
+        '\x1b[31mred\x1b[0m \x1b[1;32mgreen\x1b[0m tab\tend\r\nnext\n\x1b]8;;https://example.com\x07link\x1b]8;;\x1b\\';
+      const input = { command: 'test' };
+      const state =
+        status === 'running'
+          ? runningState(input, 'test', { output: raw + '\x1b[3' })
+          : status === 'error'
+            ? errorState(input, raw)
+            : completedState(input, 'test', raw);
+      renderToolCall(toolPart('bash', state));
+      toggleHeader();
+      expect(container?.querySelector('.terminal-command-output')?.textContent).toBe(
+        status === 'running' ? 'red green tab\tend\r\nnext\nlink' : 'red green tab\tend\nnext\nlink'
+      );
+      if (state.status === 'completed') expect(state.output).toBe(raw);
+    }
+  );
+
+  it('keeps 20,000 ANSI rows in a single live text node', () => {
+    const output = '\x1b[32mok\x1b[m\n'.repeat(20_000);
+    renderToolCall(toolPart('bash', runningState({ command: 'test' }, 'test', { output })));
+    toggleHeader();
+    const pre = container!.querySelector('.terminal-command-output')!;
+    expect(pre.childNodes).toHaveLength(1);
+    expect(pre.textContent?.length).toBe(60_000);
+    expect(pre.textContent).toBe('ok\n'.repeat(20_000));
+  });
+
+  it('cleans the collapsed title, clamped preview and full editor text without editing the command', () => {
+    const send = setExtensionSender();
+    const command = "printf '\\033[31mred\\033[0m'";
+    const raw = '\x1b[31mred\x1b[0m\n'.repeat(100);
+    renderToolCall(toolPart('bash', completedState({ command }, '\x1b[1mColors\x1b[m', raw)));
+    expect(container?.textContent).toContain('Colors');
+    expect(container?.textContent).not.toContain('\x1b');
+    toggleHeader();
+    const preview = container!.querySelector<HTMLPreElement>('.terminal-command-output')!;
+    expect(preview.classList).toContain('is-truncated');
+    expect(preview.textContent).not.toContain('\x1b');
+    expect(container?.textContent).toContain(command);
+    preview.click();
+    flushSolid();
+    expect(send).toHaveBeenCalledWith({
+      type: 'vscode/open-text',
+      payload: expect.objectContaining({ content: 'red\n'.repeat(100), title: 'Colors (output)' }),
+    });
+  });
+
   it('shows an aligned empty output row for completed bash commands', () => {
     const part = toolPart(
       'bash',

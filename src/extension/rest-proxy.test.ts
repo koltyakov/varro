@@ -19,6 +19,166 @@ import {
 import { OpenCodeV2Adapter } from './opencode/v2/adapter';
 import type { UnknownRecord } from '../shared/type-utils';
 
+describe('Stop across sidebar and editor', () => {
+  it('checks the original send again after V2 server preflight, before native admission', async () => {
+    const entered = deferred<void>();
+    const proceed = deferred<void>();
+    const calls: string[] = [];
+    const adapter = new OpenCodeV2Adapter(async (method, path) => {
+      if (method === 'POST') calls.push(path);
+      return { data: { id: 'ses_current' } };
+    });
+    const server = callbackPart('server', {
+      apiVersion: 2,
+      request: async (method, path, body, options) => {
+        if (path.includes('/prompt_async')) {
+          entered.resolve();
+          await proceed.promise;
+        }
+        return adapter.request(method, path, body, options);
+      },
+    });
+    const sidebar = createProxy({ server });
+    const editor = createProxy({ server, promptAdmissions: sidebar.proxy.promptAdmissions });
+    try {
+      const send = sidebar.proxy.handleRequest(
+        makePayload(1, 'POST', '/session/ses_current/prompt_async', { messageID: 'msg_before' })
+      );
+      await entered.promise;
+      await editor.proxy.handleRequest(makePayload(2, 'POST', '/session/ses_current/abort'));
+      proceed.resolve();
+      await send;
+      expectApiResponse(sidebar.callbacks, { id: 1, error: 'Stopped before sending.' });
+      expect(calls).toEqual(['/api/session/ses_current/interrupt?resume=false']);
+    } finally {
+      proceed.resolve();
+      sidebar.proxy.dispose();
+      editor.proxy.dispose();
+    }
+  });
+
+  it('leaves prior sends valid when Stop fails workspace authorization', async () => {
+    const server = callbackPart('server', { request: vi.fn(async () => true) });
+    const sidebar = createProxy({ server });
+    const editor = createProxy({
+      server,
+      promptAdmissions: sidebar.proxy.promptAdmissions,
+      contextProvider: callbackPart('contextProvider', {
+        getOpenWorkspaceRoot: vi.fn((directory) => (directory === '/repo' ? directory : null)),
+      }),
+    });
+    try {
+      sidebar.proxy.trackPrompt('msg_before', true);
+      await editor.proxy.handleRequest(
+        makePayload(1, 'POST', '/session/ses_current/abort?directory=%2Foutside')
+      );
+      expect(server.request).not.toHaveBeenCalled();
+      await sidebar.proxy.handleRequest(
+        makePayload(2, 'POST', '/session/ses_current/prompt_async', { messageID: 'msg_before' })
+      );
+      expect(server.request).toHaveBeenCalledOnce();
+      expectApiResponse(sidebar.callbacks, { id: 2, data: true });
+    } finally {
+      sidebar.proxy.dispose();
+      editor.proxy.dispose();
+    }
+  });
+
+  it('releases a cancelled Stop waiting on a hung admission without a late interrupt', async () => {
+    const gate = deferred<void>();
+    const request = vi.fn(async (_method: string, path: string) => {
+      if (path.endsWith('/prompt_async')) await gate.promise;
+      return true;
+    });
+    const { proxy, callbacks } = createProxy({ server: callbackPart('server', { request }) });
+    try {
+      const send = proxy.handleRequest(makePayload(1, 'POST', '/session/ses_current/prompt_async'));
+      await settle(() => expect(request).toHaveBeenCalledOnce());
+      const stop = proxy.handleRequest({
+        ...makePayload(2, 'POST', '/session/ses_current/abort'),
+        cancelKey: 'stop-key',
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      proxy.cancelRequest({ id: 2, cancelKey: 'stop-key' });
+      await stop;
+      expectApiResponse(callbacks, { id: 2, error: 'API call aborted' });
+      gate.resolve();
+      await send;
+      await proxy.handleRequest(makePayload(3, 'POST', '/session/ses_current/prompt_async'));
+      expect(request.mock.calls.map(([, path]) => path)).toEqual([
+        '/session/ses_current/prompt_async',
+        '/session/ses_current/prompt_async',
+      ]);
+    } finally {
+      gate.resolve();
+      proxy.dispose();
+    }
+  });
+  it('rejects a delayed webview prompt started before Stop in another view', async () => {
+    const request = vi.fn(async () => true);
+    const server = callbackPart('server', { request });
+    const sidebar = createProxy({ server });
+    const editor = createProxy({ server, promptAdmissions: sidebar.proxy.promptAdmissions });
+    try {
+      sidebar.proxy.trackPrompt('msg_1', true);
+      await editor.proxy.handleRequest(makePayload(1, 'POST', '/session/ses_current/abort'));
+      await sidebar.proxy.handleRequest(
+        makePayload(2, 'POST', '/session/ses_current/prompt_async', { messageID: 'msg_1' })
+      );
+      expectApiResponse(sidebar.callbacks, { id: 2, error: 'Stopped before sending.' });
+      expect(request).toHaveBeenCalledOnce();
+      expect(sidebar.callbacks.sessionState.markSessionBusy).not.toHaveBeenCalled();
+    } finally {
+      editor.proxy.dispose();
+      sidebar.proxy.dispose();
+    }
+  });
+  it('orders an immediate later send after the other view interrupts an in-flight admission', async () => {
+    const admission = deferred<void>();
+    const interrupt = deferred<void>();
+    const calls: string[] = [];
+    const request = vi.fn(async (_method: string, path: string) => {
+      if (path.includes('/prompt_async')) {
+        calls.push('send');
+        await admission.promise;
+      }
+      if (path.includes('/abort')) {
+        calls.push('stop');
+        await interrupt.promise;
+      }
+      return true;
+    });
+    const server = callbackPart('server', { request });
+    const sidebar = createProxy({ server });
+    const editor = createProxy({ server, promptAdmissions: sidebar.proxy.promptAdmissions });
+    const send = (id: number) =>
+      sidebar.proxy.handleRequest(
+        makePayload(id, 'POST', '/session/ses_current/prompt_async', {
+          messageID: `msg_${id}`,
+          parts: [],
+        })
+      );
+    try {
+      const p = send(1);
+      await settle(() => expect(calls).toEqual(['send']));
+      const stop = editor.proxy.handleRequest(makePayload(2, 'POST', '/session/ses_current/abort'));
+      const r = send(3);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(calls).toEqual(['send']);
+      admission.resolve();
+      await settle(() => expect(calls).toEqual(['send', 'stop']));
+      interrupt.resolve();
+      await Promise.all([p, stop, r]);
+      expect(calls).toEqual(['send', 'stop', 'send']);
+    } finally {
+      admission.resolve();
+      interrupt.resolve();
+      sidebar.proxy.dispose();
+      editor.proxy.dispose();
+    }
+  });
+});
+
 describe('client-hosted MCP routing', () => {
   it('prepares the verified session without forwarding a configured MCP operation', async () => {
     const status = { status: 'connected' as const, editorBridge: true };

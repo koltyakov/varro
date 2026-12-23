@@ -14,6 +14,20 @@ import { PROBLEMS_COMMAND_NAME, SKILLS_COMMAND_NAME } from './completion';
 import type { SlashCommand } from './CompletionMenu';
 import type { Command } from '../../types';
 
+export const SESSION_COMMANDS = new Set([
+  'undo',
+  'revert',
+  'redo',
+  'fork',
+  'compact',
+  'summarize',
+  'abort',
+  'stop',
+  'pause',
+  'export',
+  'btw',
+]);
+
 export async function forkActiveSession(): Promise<void> {
   const sessionId = state.activeSessionId;
   if (!sessionId) return;
@@ -48,23 +62,12 @@ export function getSlashCommands(props: {
     PROBLEMS_COMMAND_NAME,
     'promlems',
     'settings',
-    'export',
     'stats',
-    'fork',
     'thinking',
     'reasoning',
-    'compact',
-    'summarize',
     'init',
-    'undo',
-    'revert',
-    'redo',
     'review',
-    'abort',
-    'stop',
-    'pause',
     'ralph',
-    'btw',
   ]);
 
   const commands: SlashCommand[] = [
@@ -176,17 +179,17 @@ export function getSlashCommands(props: {
         toggleThinking();
       },
     },
-    {
+  ];
+
+  if (props.hasCurrentSession) {
+    commands.push({
       name: 'compact',
       aliases: ['summarize'],
       description: 'Compact conversation context',
       action: () => {
         void compactSession();
       },
-    },
-  ];
-
-  if (props.hasCurrentSession) {
+    });
     if (state.serverStatus.state === 'running' && state.serverStatus.apiVersion === 2) {
       commands.push({
         name: 'btw',
@@ -289,7 +292,8 @@ export function getSlashCommands(props: {
 
   for (const command of props.customCommands) {
     if (command.source === 'skill') continue;
-    if (reservedBuiltInNames.has(command.name)) continue;
+    if (reservedBuiltInNames.has(command.name) || SESSION_COMMANDS.has(command.name.toLowerCase()))
+      continue;
     commands.push({
       name: command.name,
       aliases: [],

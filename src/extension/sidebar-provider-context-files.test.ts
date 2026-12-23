@@ -97,6 +97,20 @@ describe('SidebarProviderContextFiles', () => {
     expect(service.getTerminalSelection()?.text).toBe('npm test');
   });
 
+  it('moves the New Chat context to its created session without resurrecting it later', () => {
+    const { service, post } = createService();
+    service.selectDraft('new');
+    const file = { path: '/repo/main.ts', relativePath: 'main.ts', type: 'file' as const };
+    service.postDroppedFiles([file], post);
+    service.setTerminalSelection({ text: 'npm test', terminalName: 'zsh' });
+    service.selectDraft('created', 'new');
+    expect(service.getContextFiles()).toEqual([file]);
+    expect(service.getTerminalSelection()?.text).toBe('npm test');
+    service.selectDraft('new');
+    expect(service.getContextFiles()).toEqual([]);
+    expect(service.getTerminalSelection()).toBeNull();
+  });
+
   it('commits files and terminal context only for the submitted draft', () => {
     const { service, droppedFilesService, post } = createService();
     const file = { path: '/repo/main.ts', relativePath: 'main.ts', type: 'file' as const };
