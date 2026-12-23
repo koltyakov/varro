@@ -1,62 +1,19 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
-import type { ExtensionMessage, WebviewMessage } from '../../src/shared/protocol';
+import type { ExtensionMessage } from '../../src/shared/protocol';
 import { postWebviewMessage } from './helpers';
-
-type SideQuestionHarnessWindow = {
-  __sendToExtension?: (message: WebviewMessage) => void;
-  sideQuestionRequests?: Array<Extract<WebviewMessage, { type: 'api/request' }>['payload']>;
-  sideQuestionTraffic?: WebviewMessage[];
-};
+import {
+  SIDE_COLUMN_MIN_WIDTH,
+  answerSideQuestion as answer,
+  captureSideQuestions,
+  sidePanel,
+} from './side-question-fixture';
+import type { SideQuestionHarnessWindow } from './side-question-fixture';
 
 async function prepare(page: Page, scenario = 'restored-session') {
   await page.goto(`/e2e/harness/index.html?scenario=${scenario}`);
   await expect(page.locator('.rich-composer')).toBeVisible();
-  await page.evaluate(() => {
-    // SAFETY: The isolated harness owns this bridge and the intercepted synthetic requests.
-    const host = window as SideQuestionHarnessWindow;
-    const send = host.__sendToExtension;
-    if (!send) throw new Error('Harness bridge missing');
-    const requests: NonNullable<SideQuestionHarnessWindow['sideQuestionRequests']> = [];
-    host.sideQuestionRequests = requests;
-    const traffic: WebviewMessage[] = [];
-    host.sideQuestionTraffic = traffic;
-    host.__sendToExtension = (message) => {
-      traffic.push(message);
-      if (message.type === 'api/request' && message.payload.path.includes('/side-question')) {
-        requests.push(message.payload);
-        return;
-      }
-      send(message);
-    };
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: {
-          type: 'server/status',
-          payload: { state: 'running', url: 'mock://opencode', apiVersion: 2 },
-        } satisfies ExtensionMessage,
-      })
-    );
-  });
-}
-
-async function answer(page: Page) {
-  await page.evaluate(() => {
-    // SAFETY: Requests are captured from the isolated harness bridge above.
-    const request = (window as SideQuestionHarnessWindow).sideQuestionRequests?.at(-1);
-    if (!request) throw new Error('No side question request');
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: {
-          type: 'api/response',
-          payload: {
-            id: request.id,
-            data: { text: '**The default was missing.**\n\nNo files were changed.' },
-          },
-        } satisfies ExtensionMessage,
-      })
-    );
-  });
+  await captureSideQuestions(page);
 }
 
 async function pasteSideImage(input: Locator, text = '') {
@@ -290,7 +247,7 @@ for (const width of [390, 1100]) {
     const composer = page.locator('.rich-composer').first();
     await composer.fill('/btw Explain @src/extra.ts with the selected code');
     await composer.press('Enter');
-    const dialog = page.getByRole('dialog', { name: 'Side question' });
+    const dialog = sidePanel(page);
     const question = dialog.locator('.side-question-question').first();
     await expect(question.locator('.message-attachment-chip').first()).toBeVisible();
     await expect(question).toContainText('chosen.ts');
@@ -392,7 +349,7 @@ for (const width of [390, 1100]) {
     expect(layout.right).toBeLessThanOrEqual(width);
     await page.screenshot({ path: test.info().outputPath(`side-question-overflow-${width}.png`) });
     await expect(composer).toContainText('/btw Why?');
-    await expect(page.getByRole('dialog', { name: 'Side question' })).toHaveCount(0);
+    await expect(sidePanel(page)).toHaveCount(0);
   });
 
   test(`incompatible inline content disables side questions at ${width}px`, async ({ page }) => {
@@ -410,7 +367,7 @@ for (const width of [390, 1100]) {
       await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
       const displayedDraft = await composer.textContent();
       await composer.press('Enter');
-      await expect(page.getByRole('dialog', { name: 'Side question' })).toHaveCount(0);
+      await expect(sidePanel(page)).toHaveCount(0);
       expect(await composer.textContent()).toBe(displayedDraft);
     }
     await composer.fill('$[docs] Explain');
@@ -487,7 +444,7 @@ for (const width of [390, 1100]) {
       await composer.fill(`/btw ${prompt}`);
       const messages = await page.locator('.user-message-card').count();
       await composer.press('Enter');
-      const dialog = page.getByRole('dialog', { name: 'Side question' });
+      const dialog = sidePanel(page);
       await expect(dialog.getByRole('status')).toBeVisible();
       expect(
         await page.evaluate(() => {
@@ -548,7 +505,7 @@ for (const width of [390, 1100]) {
     const composer = page.locator('.rich-composer').first();
     await composer.fill('/btw');
     await composer.press('Enter');
-    const dialog = page.getByRole('dialog', { name: 'Side question' });
+    const dialog = sidePanel(page);
     const input = dialog.getByRole('textbox');
     const multiline = 'First line\nSecond line\nThird line\nLast line';
     await fillMultilineDraft(input, multiline);
@@ -611,7 +568,7 @@ for (const width of [390, 1100]) {
     const composer = page.locator('.rich-composer').first();
     await composer.fill('/btw');
     await composer.press('Enter');
-    const dialog = page.getByRole('dialog', { name: 'Side question' });
+    const dialog = sidePanel(page);
     const input = dialog.getByRole('textbox');
     await input.fill('Keep this draft');
     expect(await pasteSideImage(input)).toBe(true);
@@ -693,7 +650,7 @@ for (const width of [390, 1100]) {
     await expect(action.locator('.ui-icon')).toBeVisible();
     await action.focus();
     await action.press('Enter');
-    const dialog = page.getByRole('dialog', { name: 'Side question' });
+    const dialog = sidePanel(page);
     await expect(dialog.getByRole('status')).toBeVisible();
     await expect(menu).toHaveCount(0);
     expect(
@@ -736,7 +693,7 @@ for (const width of [390, 1100]) {
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Send (Enter)', exact: true })).toBeEnabled();
     await page.getByRole('button', { name: 'Send (Enter)', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'Side question' });
+    const dialog = sidePanel(page);
     await expect(dialog.getByRole('status')).toBeVisible();
     await answer(page);
     await expect(dialog.locator('.side-question-answer')).toHaveCount(1);
@@ -767,10 +724,10 @@ for (const width of [390, 1100]) {
     const title = page.locator('.chat-header-session-title:visible');
     await title.click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Ask side-question', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'Side question' });
+    const dialog = sidePanel(page);
     await expect(dialog).toBeVisible();
     const header = await dialog.locator('.side-question-header').evaluate((element) => {
-      const close = element.querySelector('button')!;
+      const close = element.querySelector('[aria-label="Close side question"]')!;
       const style = getComputedStyle(close);
       return {
         height: element.getBoundingClientRect().height,
@@ -842,7 +799,7 @@ for (const width of [390, 1100]) {
     await expect(dialog.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
     await expect(dialog.locator('.side-question-composer')).toHaveCount(0);
     await expect(dialog.getByRole('textbox')).toHaveCount(0);
-    await expect(dialog.getByRole('button', { name: 'Close side question' })).toBeFocused();
+    await expect(dialog).toBeFocused();
     expect((await dialog.boundingBox())!.height).toBeGreaterThanOrEqual(welcomeHeight);
     await expect
       .poll(() =>
@@ -982,7 +939,7 @@ for (const width of [390, 1100]) {
     const messages = await page.locator('.user-message-card').count();
     await composer.fill('/btw Why did that fail?');
     await composer.press('Enter');
-    const dialog = page.getByRole('dialog', { name: 'Side question' });
+    const dialog = sidePanel(page);
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('status')).toBeVisible();
     await expect(composer).toHaveText('');
@@ -1005,7 +962,7 @@ for (const width of [390, 1100]) {
     const composer = page.locator('.rich-composer').first();
     await composer.fill('/btw Why did that fail?');
     await composer.press('Enter');
-    const dialog = page.getByRole('dialog', { name: 'Side question' });
+    const dialog = sidePanel(page);
     await expect(dialog.getByRole('status')).toBeVisible();
 
     await open('session-search-beta');
@@ -1019,7 +976,9 @@ for (const width of [390, 1100]) {
     await expect(dialog.locator('.side-question-answer')).toHaveCount(1);
     await expect(dialog.locator('strong')).toHaveText('The default was missing.');
     const input = dialog.getByLabel('Follow-up question');
-    await expect(input).toBeFocused();
+    // Beside the chat, the keyboard belongs to the composer of the chat you return to.
+    if (width < SIDE_COLUMN_MIN_WIDTH) await expect(input).toBeFocused();
+    else await expect(input).not.toBeFocused();
     await input.fill('Unsent follow-up');
     await open('session-search-beta');
     await expect(dialog).toHaveCount(0);
@@ -1035,12 +994,15 @@ for (const width of [390, 1100]) {
     await dialog.getByRole('button', { name: 'Close side question' }).click();
     await open('session-search-beta');
     await expect(title).toContainText('Beta rollout notes');
+    await expect(page.locator('.chat-side-question')).toHaveCount(0);
     await open('session-search-alpha');
     await expect(title).not.toContainText('Beta rollout notes');
     await expect(dialog).toHaveCount(0);
+    // The countdown runs on in the background.
+    await expect(page.locator('.chat-side-question')).toHaveCount(0);
   });
 
-  test(`returning with a main draft keeps typing in the side question at ${width}px`, async ({
+  test(`returning with a main draft keeps typing where the keyboard belongs at ${width}px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 800 });
@@ -1051,7 +1013,7 @@ for (const width of [390, 1100]) {
     const composer = page.locator('.rich-composer').first();
     await composer.fill('/btw Why did that fail?');
     await composer.press('Enter');
-    const dialog = page.getByRole('dialog', { name: 'Side question' });
+    const dialog = sidePanel(page);
     await answer(page);
     await expect(dialog.locator('.side-question-answer')).toHaveCount(1);
 
@@ -1072,10 +1034,13 @@ for (const width of [390, 1100]) {
       .click();
     await expect(dialog).toBeVisible();
     await page.waitForTimeout(500);
-    await expect(dialog.getByLabel('Follow-up question')).toBeFocused();
+    const isDialog = width < SIDE_COLUMN_MIN_WIDTH;
+    await expect(isDialog ? dialog.getByLabel('Follow-up question') : composer).toBeFocused();
     await page.keyboard.type('And why now?');
-    await expect(dialog.getByLabel('Follow-up question')).toHaveText('And why now?');
-    await expect(composer).toHaveText('Unsent main draft');
+    await expect(dialog.getByLabel('Follow-up question')).toHaveText(
+      isDialog ? 'And why now?' : ''
+    );
+    await expect(composer).toHaveText(isDialog ? 'Unsent main draft' : /Unsent main draft/);
   });
 
   test(`shared side composer supports multiline, undo, and request-local Stop at ${width}px`, async ({
@@ -1086,7 +1051,7 @@ for (const width of [390, 1100]) {
     const composer = page.locator('.rich-composer').first();
     await composer.fill('/btw');
     await composer.press('Enter');
-    const dialog = page.getByRole('dialog', { name: 'Side question' });
+    const dialog = sidePanel(page);
     const input = dialog.getByRole('textbox');
     await input.fill('Explain retries.');
     await input.press('Shift+Enter');

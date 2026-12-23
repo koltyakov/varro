@@ -29,15 +29,19 @@ function mount(initial: Partial<Record<ComposerBlockKind, number | null>>) {
     todos: createSignal(initial.todos ?? null),
     background: createSignal(initial.background ?? null),
     files: createSignal(initial.files ?? null),
+    side: createSignal(initial.side ?? null),
   };
+  const [selectKey, setSelectKey] = createSignal(0);
   const [goalStatus, setGoalStatus] = createSignal<ComposerBlockStatus>('running');
-  const kinds: ComposerBlockKind[] = ['queue', 'goal', 'todos', 'background', 'files'];
+  const kinds: ComposerBlockKind[] = ['side', 'queue', 'goal', 'todos', 'background', 'files'];
   const blocks: ComposerBlock[] = kinds.map((kind) => ({
     kind,
     count: () => signals[kind][0](),
     countLabel:
       kind === 'todos' ? () => `1/${signals.todos[0]()}` : kind === 'goal' ? () => null : undefined,
     status: kind === 'goal' ? goalStatus : undefined,
+    selectKey: kind === 'side' ? selectKey : undefined,
+    tabLabel: kind === 'side' ? () => 'Side question, answer ready' : undefined,
     render: () => <div data-testid={kind}>{kind}</div>,
   }));
   dispose = render(() => <ComposerBlockGroup blocks={blocks} />, container);
@@ -50,7 +54,13 @@ function mount(initial: Partial<Record<ComposerBlockKind, number | null>>) {
     setGoalStatus(status);
     flush();
   };
-  return { set, setGoal };
+  /** Shows the side question the way minimizing it does. */
+  const parkSide = () => {
+    signals.side[1](1);
+    setSelectKey((key) => key + 1);
+    flush();
+  };
+  return { set, setGoal, parkSide };
 }
 
 const tabs = () =>
@@ -77,7 +87,7 @@ describe('ComposerBlockGroup', () => {
 
     set('files', 2);
     expect(container.querySelector('[role="tablist"]')).toBeNull();
-    expect(visibleSlots()).toEqual(['queue', 'goal', 'todos', 'background', 'files']);
+    expect(visibleSlots()).toEqual(['side', 'queue', 'goal', 'todos', 'background', 'files']);
 
     set('goal', 1);
     expect(tabs()).toEqual(['Goal', 'Todos 1/3', 'Files 2']);
@@ -143,5 +153,40 @@ describe('ComposerBlockGroup', () => {
     set('queue', null);
     set('queue', 1);
     expect(selectedTab()).toBe('queue');
+  });
+
+  it('selects the side question tab when parked, and returns to the tab it replaced', () => {
+    const { set, parkSide } = mount({ queue: 1, todos: 3, files: 1 });
+    container.querySelector<HTMLButtonElement>('[data-kind="todos"][role="tab"]')!.click();
+    flush();
+    parkSide();
+    expect(selectedTab()).toBe('side');
+    expect(tabs()).toEqual(['Queue 1', 'Todos 1/3', 'Files 1', 'Side 1']);
+    const side = container.querySelector('[data-kind="side"][role="tab"]')!;
+    expect(side.getAttribute('aria-label')).toBe('Side question, answer ready');
+    expect(container.querySelector('.composer-block-menu')?.classList).toContain('is-compact');
+
+    set('side', null);
+    expect(selectedTab()).toBe('todos');
+    // A later click on the returned tab must not fall back to the first one.
+    container.querySelector<HTMLButtonElement>('[data-kind="todos"][role="tab"]')!.click();
+    flush();
+    expect(selectedTab()).toBe('todos');
+  });
+
+  it('keeps the tab the user picked when the side question goes away', () => {
+    const { set, parkSide } = mount({ queue: 1, todos: 3, files: 1 });
+    parkSide();
+    container.querySelector<HTMLButtonElement>('[data-kind="files"][role="tab"]')!.click();
+    flush();
+    set('side', null);
+    expect(selectedTab()).toBe('files');
+  });
+
+  it('selects the side question tab again when it is already present', () => {
+    const { parkSide } = mount({ queue: 1, todos: 3, side: 1 });
+    expect(selectedTab()).toBe('queue');
+    parkSide();
+    expect(selectedTab()).toBe('side');
   });
 });

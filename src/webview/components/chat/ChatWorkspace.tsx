@@ -21,8 +21,20 @@ import {
   setShowSkillSettings,
   state,
 } from '../../lib/state';
+import { isFunction } from '../../lib/runtime-values';
+import { SideQuestionDialog, type SideQuestionPlacement } from '../SideQuestionDialog';
+import { SideQuestionRow } from '../chat-input/SideQuestionRow';
 import { ManagedSubagentFooter } from './ManagedSubagentFooter';
 import { SettingsPanelBoundary } from './SettingsPanelBoundary';
+import {
+  closeSideQuestion,
+  minimizeSideQuestion,
+  openSideQuestionView,
+  parkedSideQuestionView,
+} from './side-question';
+
+/** From here the chat has room for a side question beside it. */
+const SIDE_COLUMN_MEDIA_QUERY = '(min-width: 960px)';
 
 const LazyRalphDashboard = lazy(() =>
   import('../ralph/RalphDashboard').then((module) => ({ default: module.RalphDashboard }))
@@ -81,6 +93,17 @@ function ComposerHost(props: { onQuotaResetSection(section: QuotaResetSection | 
   );
 }
 
+/** Views without the chat input have no composer blocks, so the row stands alone there. */
+function StandaloneSideQuestionRow() {
+  return (
+    <Show when={parkedSideQuestionView()}>
+      <div class="side-question-standalone-row">
+        <SideQuestionRow />
+      </div>
+    </Show>
+  );
+}
+
 function Conversation(props: {
   managedParentId: string | null;
   parentTitle: string | null;
@@ -95,6 +118,7 @@ function Conversation(props: {
         when={props.managedParentId}
         fallback={<ComposerHost onQuotaResetSection={setQuotaResetSection} />}
       >
+        <StandaloneSideQuestionRow />
         <ManagedSubagentFooter
           parentTitle={props.parentTitle}
           onReturnToParent={props.onReturnToParent}
@@ -215,6 +239,26 @@ export function ChatWorkspace(props: {
       for (const cleanup of cleanups.toReversed()) cleanup();
     };
   });
+  const [hasSideColumnRoom, setHasSideColumnRoom] = createSignal(false);
+  onSettled(() => {
+    if (!isFunction(window.matchMedia)) return;
+    const query = window.matchMedia(SIDE_COLUMN_MEDIA_QUERY);
+    const update = () => setHasSideColumnRoom(query.matches);
+    update();
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  });
+  const sideQuestion = createMemo(() =>
+    props.shouldRenderWorkspace ? openSideQuestionView() : null
+  );
+  const sideQuestionPlacement = createMemo((): SideQuestionPlacement | null => {
+    const view = sideQuestion();
+    if (!view) return null;
+    if (!hasSideColumnRoom()) return 'dialog';
+    return view.thread.expanded() ? 'expanded' : 'column';
+  });
+  const isChatCovered = () =>
+    sideQuestionPlacement() !== null && sideQuestionPlacement() !== 'column';
   const sidebarSubagentParentId = () =>
     props.showSessionPicker ? props.subagentParentId : props.sidebarSubagentParentId;
   const sidebarFilterLabel = () =>
@@ -342,7 +386,7 @@ export function ChatWorkspace(props: {
           </div>
         </div>
       </Show>
-      <div class="chat-main-column-shell">
+      <div class="chat-main-column-shell" inert={isChatCovered()}>
         <Show
           when={activeRalphSessionId()}
           fallback={
@@ -354,18 +398,34 @@ export function ChatWorkspace(props: {
           }
         >
           {(sessionId) => (
-            <Loading>
-              <LazyRalphDashboard sessionId={sessionId()} />
-            </Loading>
+            <>
+              <Loading>
+                <LazyRalphDashboard sessionId={sessionId()} />
+              </Loading>
+              <StandaloneSideQuestionRow />
+            </>
           )}
         </Show>
       </div>
+      <Show when={sideQuestion()} keyed>
+        {(view) => (
+          <SideQuestionDialog
+            sessionID={view.sessionID}
+            directory={view.directory}
+            thread={view.thread}
+            placement={sideQuestionPlacement() ?? 'dialog'}
+            onMinimize={() => minimizeSideQuestion(view)}
+            onClose={() => closeSideQuestion(view)}
+          />
+        )}
+      </Show>
     </div>
   );
 
   return (
     <div
       class={`interactive-session${props.showModels ? ' interactive-session-showing-models' : ''}${props.showMcpSettings || props.showSkillSettings ? ' interactive-session-showing-mcp-settings' : ''}`}
+      data-side-question={sideQuestionPlacement() ?? undefined}
     >
       <WindowChatThemeToggle />
       <Show when={props.showSessionHeader}>

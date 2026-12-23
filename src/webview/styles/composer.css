@@ -2394,6 +2394,16 @@
   opacity: 0.7;
 }
 
+.composer-block-tab-status.is-ready {
+  color: var(--color-vscode-link);
+  opacity: 1;
+}
+
+.composer-block-tab-status.is-failed {
+  color: var(--color-vscode-error);
+  opacity: 1;
+}
+
 .todo-block-header {
   display: flex;
   align-items: center;

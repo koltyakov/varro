@@ -358,6 +358,28 @@ With an OpenCode V2 conversation open, type `/btw Why did that test fail?`
 or choose **Ask side-question** from the conversation's title menu. `/btw`
 without a question opens an empty form.
 
+Under 960px, the side question opens as a dialog over the chat, below the chat header.
+Back, the title menu, the running badge, and New chat keep working while it is open.
+From 960px, it opens in a column to the right of the chat instead, and you can keep
+reading and sending messages next to it. The session list stays where it is on either
+side. **Expand** gives the side question the whole chat area, and **Collapse** puts it
+back beside the chat. Resizing the window keeps the draft, scroll position, and
+running request.
+
+**Minimize** turns the side question into a row above the input and keeps its request
+running. The row shows **Running**, **Answer ready**, or **Failed**; select it to
+return to the same answers, draft, and scroll position.
+
+X or Escape closes the side question. The row then offers **Undo** for 5 seconds,
+paused while the pointer or keyboard focus is on it. A running request is canceled only
+when that time ends. An empty side question closes at once.
+
+When the input's panels are grouped into tabs, the row is in the **Side** tab, which
+also shows its status or the seconds left to undo. Minimizing or closing selects the tab.
+
+Asking again with `/btw` while a side question is open or minimized continues it, with
+the context captured for the new question. After closing one, `/btw` starts another.
+
 Before the first question is sent, the dialog shows the independently centered
 Varro logo with the same hover effects as new chat and one dim caption below it.
 The welcome disappears when you submit, but its height remains the dialog's minimum,
@@ -367,7 +389,7 @@ During active work, the send-options menu also offers **Side question** above
 **Stop and Send**. This asks the current draft without needing `/btw`, queueing it,
 or interrupting the main task. Existing attachments stay in the main composer.
 
-The temporary dialog uses the chat's message bubbles and rich prompt composer,
+The side question uses the chat's message bubbles and rich prompt composer,
 without repeated Question/Answer labels. Question bubbles show at most two lines,
 with longer text scrolling inside the bubble. Main-chat bubbles are unchanged.
 Enter sends; Shift+Enter adds a line, and
@@ -383,15 +405,15 @@ centered while typing or moving between lines. Neighboring lines can peek into
 the padding above and below rather than expanding the composer. These edges fade
 smoothly, and the scrollbar is hidden without disabling scrolling. Each response's divider
 shows elapsed request time, measured from sending the question to receiving the
-completed answer. The native endpoint does not return token usage, so token counts
-and tokens per second are unavailable for side answers.
+completed answer. Varro does not show token counts for side answers.
 
 Side questions accept text only. Pasting an image shows a warning and does not
 attach it. If the clipboard also contains plain text, that text is still pasted.
 
 Text contexts, captured editor/terminal selections, diagnostics, pasted text, and
 file/line references use the main chat's attachment formatting and chips. Context
-is captured when the dialog opens and retained in its local history. File and line
+is captured when you open or continue the side question and retained in its local
+history. Unchanged context is not sent again. File and line
 references do not automatically read files; contents are available only when captured
 text or the existing conversation provides them.
 
@@ -403,10 +425,12 @@ share a 128,000-character budget. Unsaved text from the current file is captured
 automatically and counts toward the budget. If a question does not fit, Varro keeps the
 main draft and attachments and names the largest item with a way to remove it, such as
 saving the file, clicking its chip to exclude it, or removing the attachment. Context is
-captured when the dialog opens, so reopen the dialog after changing attachments.
+captured when you ask with `/btw` or the menu, so ask that way again after changing
+attachments.
 
-While the first answer is pending, the dialog shows just the question and animated
-Thinking indicator, without an input or Stop button. Close with X to cancel.
+While the first answer is pending, the side question shows just the question and animated
+Thinking indicator, without an input or Stop button. Close with X to cancel, or minimize
+it to keep waiting.
 After the first answer, the follow-up composer stays available, with request-local
 Stop while a follow-up is pending. Native V2 transient generation returns a completed answer,
 not token deltas, so side answers do not stream. Stopping the request does not
@@ -419,17 +443,16 @@ from the main conversation's context window;
 when full, start another side conversation instead of silently losing earlier context.
 
 The menu preserves your composer draft and attachments. The slash action consumes
-only its command text, leaving existing attachments in the composer. Closing the
-dialog cancels only its request where supported, never the main task. Errors stay
-in the dialog with a Retry action. If you already started another question, Retry
+only its command text, leaving existing attachments in the composer. Closing a side
+question cancels only its request where supported, never the main task. Errors stay
+in the side question with a Retry action. If you already started another question, Retry
 repeats the failed one and leaves the new draft in the composer.
 
-Opening another conversation, for example from a notification, hides the dialog
-without closing it. A pending answer keeps generating, and returning to the
-conversation shows the dialog again with its answers and unsent draft. Each
-conversation keeps one side question, in memory only. Closing the dialog with X or
-Escape, deleting the conversation, changing its directory, disconnecting or changing
-the server, or reloading the window discards it.
+Opening another conversation hides the side question without closing it. A pending
+answer keeps generating, and returning to the conversation shows it again with its
+answers and unsent draft. Each conversation keeps one side question, in memory only.
+Deleting the conversation, changing its directory, disconnecting or changing the
+server, or reloading the window discards it at once.
 
 Side questions work while the main task is running or waiting for input. `/btw`
 shows only Send, never Queue, Steer, or Stop and Send. It uses a read-only snapshot

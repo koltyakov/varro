@@ -22,6 +22,7 @@ import clipboardCheckIcon from 'iconoir/icons/clipboard-check.svg';
 import codeBracketsSquareIcon from 'iconoir/icons/code-brackets-square.svg';
 import codeIcon from 'iconoir/icons/code.svg';
 import coinsIcon from 'iconoir/icons/coins.svg';
+import collapseIcon from 'iconoir/icons/collapse.svg';
 import compressIcon from 'iconoir/icons/compress.svg';
 import copyIcon from 'iconoir/icons/copy.svg';
 import dashboardDotsIcon from 'iconoir/icons/dashboard-dots.svg';
@@ -56,6 +57,7 @@ import menuIcon from 'iconoir/icons/menu.svg';
 import messageTextIcon from 'iconoir/icons/message-text.svg';
 import microphoneIcon from 'iconoir/icons/microphone.svg';
 import microphoneSpeakingSolidIcon from 'iconoir/icons/microphone-speaking-solid.svg';
+import minusIcon from 'iconoir/icons/minus.svg';
 import navArrowDownIcon from 'iconoir/icons/nav-arrow-down.svg';
 import navArrowLeftIcon from 'iconoir/icons/nav-arrow-left.svg';
 import navArrowRightIcon from 'iconoir/icons/nav-arrow-right.svg';
@@ -131,6 +133,7 @@ export {
   codeBracketsSquareIcon,
   codeIcon,
   coinsIcon,
+  collapseIcon,
   compressIcon,
   copyIcon,
   dashboardDotsIcon,
@@ -160,6 +163,7 @@ export {
   messageTextIcon,
   microphoneIcon,
   microphoneSpeakingSolidIcon,
+  minusIcon,
   navArrowDownIcon,
   navArrowLeftIcon,
   navArrowRightIcon,

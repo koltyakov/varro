@@ -123,6 +123,7 @@ import { RichComposerArea } from './chat-input/RichComposerArea';
 import { DropOverlay } from './chat-input/DropOverlay';
 import { PendingSteers, QueuedMessages } from './chat-input/QueuedMessages';
 import { BackgroundServices } from './chat-input/BackgroundServices';
+import { SideQuestionRow } from './chat-input/SideQuestionRow';
 import { SessionGoalRow } from './chat-input/SessionGoalRow';
 import { ComposerBlockGroup, type ComposerBlock } from './chat-input/ComposerBlockGroup';
 import { SessionRewindRow } from './chat-input/SessionRewindRow';
@@ -151,7 +152,12 @@ import {
   getAgentBadgeLine,
   getCompletionSelection,
 } from './chat-input/completion';
-import { SIDE_QUESTION_IMAGE_HINT } from './chat/side-question';
+import {
+  holdSideQuestionUndo,
+  parkedSideQuestionView,
+  sideQuestionParkedKey,
+  SIDE_QUESTION_IMAGE_HINT,
+} from './chat/side-question';
 import { readFileAsDataUrl } from './chat-input/drop-paths';
 import { logError } from '../lib/log';
 import {
@@ -1263,7 +1269,8 @@ export function ChatInput(
     if (focusKey === 0) return;
 
     queueMicrotask(() => {
-      if (richEditorRef) {
+      // An open side question covers this composer and answers the request itself.
+      if (richEditorRef && !richEditorRef.closest('.chat-main-column-shell[inert]')) {
         richEditorRef.focus();
         setCaretPosition(inputText().length);
         setIsFocused(true);
@@ -1902,7 +1909,44 @@ export function ChatInput(
       <ChangedFilesList onSummaryChange={setChangedFilesSummary} />
     </Show>
   );
+  const parkedSideQuestion = createMemo(() =>
+    showComposerSessionRows() ? (parkedSideQuestionView()?.thread ?? null) : null
+  );
+  const sideQuestionStatus = () => {
+    const thread = parkedSideQuestion();
+    if (!thread || thread.undoSeconds() !== null) return null;
+    if (thread.pending()) return 'running';
+    const unseen = thread.unseen();
+    return unseen === 'answer' ? 'ready' : unseen === 'error' ? 'failed' : null;
+  };
   const composerBlocks: ComposerBlock[] = [
+    {
+      kind: 'side',
+      count: () => (parkedSideQuestion() ? 1 : null),
+      // Only a closed side question counts anything: the seconds left to restore it.
+      countLabel: () => {
+        const seconds = parkedSideQuestion()?.undoSeconds() ?? null;
+        return seconds === null ? null : `${seconds}s`;
+      },
+      status: sideQuestionStatus,
+      tabLabel: () => {
+        const status = sideQuestionStatus();
+        const detail =
+          (parkedSideQuestion()?.undoSeconds() ?? null) !== null
+            ? 'closed'
+            : status === 'ready'
+              ? 'answer ready'
+              : status;
+        return detail ? `Side question, ${detail}` : 'Side question';
+      },
+      selectKey: sideQuestionParkedKey,
+      tabRef: holdSideQuestionUndo,
+      render: () => (
+        <Show when={parkedSideQuestion()}>
+          <SideQuestionRow />
+        </Show>
+      ),
+    },
     {
       kind: 'queue',
       count: queueCount,

@@ -7,6 +7,7 @@ import {
   For,
   onSettled,
   Show,
+  untrack,
 } from 'solid-js';
 import { Portal, type JSX } from '@solidjs/web';
 import { ariaBoolean } from '../../lib/aria';
@@ -19,15 +20,17 @@ import {
   pauseIcon,
   runningIcon,
   triangleFlagIcon,
+  chatBubbleQuestionIcon,
+  warningCircleIcon,
 } from '../../lib/ui-icons';
 import { prepareForComposerCollapse } from '../../lib/message-list-layout';
 import { observePopupViewport } from '../../lib/popup-position';
 import { UiIcon } from '../UiIcon';
 import { registerComposerOverlayDismiss } from './composer-overlay-dismiss';
 
-export type ComposerBlockKind = 'queue' | 'goal' | 'todos' | 'background' | 'files';
+export type ComposerBlockKind = 'queue' | 'goal' | 'todos' | 'background' | 'files' | 'side';
 
-export type ComposerBlockStatus = 'running' | 'paused' | 'achieved';
+export type ComposerBlockStatus = 'running' | 'paused' | 'achieved' | 'ready' | 'failed';
 
 export type ComposerBlock = {
   kind: ComposerBlockKind;
@@ -37,19 +40,37 @@ export type ComposerBlock = {
   countLabel?: () => string | null;
   /** A dimmed status shown in place of the counter, such as for the goal. */
   status?: () => ComposerBlockStatus | null;
+  /** The tab's full name when its visible label is shortened. */
+  tabLabel?: () => string;
+  /** Selects this tab when it changes, until the user picks another or the block goes away. */
+  selectKey?: () => number;
+  /** Receives each of the block's tab and overflow menu elements. */
+  tabRef?: (element: HTMLElement) => void;
   /** The block stays mounted while another tab is selected so it keeps its own state. */
   render: () => JSX.Element;
 };
 
 /** Fewer blocks fit without a menu, so they stay ungrouped. */
 const MIN_TABS = 3;
+/** From here the tabs need tighter spacing to fit one line of a sidebar. */
+const COMPACT_TABS = 4;
 
-const BLOCK_ORDER: readonly ComposerBlockKind[] = ['queue', 'goal', 'todos', 'background', 'files'];
+/** Order of the tabs. Ungrouped blocks keep the order of the `blocks` prop. */
+const BLOCK_ORDER: readonly ComposerBlockKind[] = [
+  'queue',
+  'goal',
+  'todos',
+  'background',
+  'files',
+  'side',
+];
 
 const STATUS_ICONS: Record<ComposerBlockStatus, string> = {
   running: runningIcon,
   paused: pauseIcon,
   achieved: checkIcon,
+  ready: checkIcon,
+  failed: warningCircleIcon,
 };
 
 const BLOCK_TABS: Record<ComposerBlockKind, { label: string; icon: string }> = {
@@ -58,6 +79,7 @@ const BLOCK_TABS: Record<ComposerBlockKind, { label: string; icon: string }> = {
   todos: { label: 'Todos', icon: checkSquareIcon },
   background: { label: 'Background', icon: activityIcon },
   files: { label: 'Files', icon: folderIcon },
+  side: { label: 'Side', icon: chatBubbleQuestionIcon },
 };
 
 /**
@@ -76,10 +98,12 @@ export function ComposerBlockGroup(props: { blocks: readonly ComposerBlock[] }) 
   );
   const tabbed = () => present().length >= MIN_TABS;
   const [selected, setSelected] = createSignal<ComposerBlockKind | null>(null);
+  // The tab to return to when one that selected itself goes away.
+  const [replaced, setReplaced] = createSignal<ComposerBlockKind | null>(null);
   const active = createMemo(() => {
     const kinds = present();
-    const choice = selected();
-    return choice && kinds.includes(choice) ? choice : (kinds[0] ?? null);
+    const choice = [selected(), replaced()].find((kind) => kind && kinds.includes(kind));
+    return choice ?? kinds[0] ?? null;
   });
   const [layout, setLayout] = createSignal<TabLayout | null>(null);
   const visibleTabs = createMemo(() => fitTabs(present(), active(), layout()));
@@ -95,7 +119,22 @@ export function ComposerBlockGroup(props: { blocks: readonly ComposerBlock[] }) 
   createEffect(
     () => blockFor('queue')?.count() ?? 0,
     (count, previous) => {
-      if (previous !== undefined && count > previous) setSelected('queue');
+      if (previous !== undefined && count > previous) {
+        setSelected('queue');
+        setReplaced(null);
+      }
+    }
+  );
+
+  createEffect(
+    () => props.blocks.map((block) => block.selectKey?.() ?? 0),
+    (keys, previous) => {
+      const index = previous ? keys.findIndex((key, at) => key !== previous[at]) : -1;
+      const kind = props.blocks[index]?.kind;
+      if (!kind) return;
+      const current = untrack(selected);
+      if (current !== kind) setReplaced(current);
+      setSelected(kind);
     }
   );
 
@@ -172,7 +211,12 @@ export function ComposerBlockGroup(props: { blocks: readonly ComposerBlock[] }) 
   };
 
   const select = (kind: ComposerBlockKind) => {
-    if (kind !== active()) changeView(() => setSelected(kind));
+    const choose = () => {
+      setSelected(kind);
+      setReplaced(null);
+    };
+    if (kind === active()) choose();
+    else changeView(choose);
   };
 
   const focusTab = (kind: ComposerBlockKind) => {
@@ -200,10 +244,12 @@ export function ComposerBlockGroup(props: { blocks: readonly ComposerBlock[] }) 
     focusTab(next);
   };
 
+  const counter = (block: ComposerBlock | undefined) =>
+    block?.countLabel ? block.countLabel() : String(block?.count() ?? '');
   const tabContent = (kind: ComposerBlockKind) => (
     <TabContent
       kind={kind}
-      counter={blockFor(kind)?.countLabel?.() ?? String(blockFor(kind)?.count() ?? '')}
+      counter={counter(blockFor(kind))}
       status={blockFor(kind)?.status?.() ?? null}
     />
   );
@@ -221,7 +267,7 @@ export function ComposerBlockGroup(props: { blocks: readonly ComposerBlock[] }) 
           ref={(element) => {
             menuRowRef = element;
           }}
-          class={`composer-block-menu${present().length >= 5 ? ' is-compact' : ''}`}
+          class={`composer-block-menu${present().length >= COMPACT_TABS ? ' is-compact' : ''}`}
         >
           <div
             class="composer-block-tabs"
@@ -237,6 +283,9 @@ export function ComposerBlockGroup(props: { blocks: readonly ComposerBlock[] }) 
                   id={tabId(kind)}
                   class="composer-block-tab"
                   data-kind={kind}
+                  ref={(element) => blockFor(kind)?.tabRef?.(element)}
+                  aria-label={blockFor(kind)?.tabLabel?.()}
+                  title={blockFor(kind)?.tabLabel?.()}
                   aria-selected={ariaBoolean(active() === kind)}
                   aria-controls={panelId}
                   tabindex={active() === kind ? 0 : -1}
@@ -288,6 +337,7 @@ export function ComposerBlockGroup(props: { blocks: readonly ComposerBlock[] }) 
             anchor={anchor()}
             kinds={overflowTabs()}
             content={tabContent}
+            blockFor={blockFor}
             onSelect={(kind) => {
               setMenuOpen(false);
               select(kind);
@@ -385,7 +435,7 @@ function TabContent(props: {
         {(status) => (
           <UiIcon
             source={status().source}
-            class="composer-block-tab-status"
+            class={`composer-block-tab-status is-${props.status}`}
             width={12}
             height={12}
             role="img"
@@ -401,6 +451,7 @@ function OverflowMenu(props: {
   anchor: HTMLElement;
   kinds: ComposerBlockKind[];
   content: (kind: ComposerBlockKind) => JSX.Element;
+  blockFor: (kind: ComposerBlockKind) => ComposerBlock | undefined;
   onSelect: (kind: ComposerBlockKind) => void;
   onClose: (restoreFocus: boolean) => void;
 }) {
@@ -473,6 +524,8 @@ function OverflowMenu(props: {
               role="menuitem"
               class="composer-block-overflow-item"
               data-kind={kind}
+              ref={(element) => props.blockFor(kind)?.tabRef?.(element)}
+              aria-label={props.blockFor(kind)?.tabLabel?.()}
               onClick={() => props.onSelect(kind)}
             >
               {props.content(kind)}

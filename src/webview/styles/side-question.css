@@ -1,7 +1,38 @@
+/* The panel shares a grid with the chat, so changing its place never remounts it:
+   chat header, side column
+   chat,        side column */
+.interactive-session[data-side-question] .chat-main-shell {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.interactive-session[data-side-question='column'] .chat-main-shell {
+  grid-template-columns: minmax(0, 1fr) min(40%, 420px);
+}
+
+.interactive-session[data-side-question] .chat-header-chat-desktop {
+  grid-area: 1 / 1;
+}
+
+.interactive-session[data-side-question] .chat-main-column-shell {
+  grid-area: 2 / 1;
+}
+
+/* Contain the covered chat's own layers, so header menus stay above the panel and those below it. */
+.interactive-session:is([data-side-question='dialog'], [data-side-question='expanded'])
+  .chat-main-column-shell {
+  isolation: isolate;
+}
+
+.interactive-session[data-side-question='column'] .chat-main-shell::after {
+  grid-column: 1;
+}
+
 .side-question-overlay {
-  position: fixed;
+  position: absolute;
   inset: 0;
-  z-index: var(--z-modal);
+  z-index: var(--z-raised);
+  grid-area: 2 / 1;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -9,17 +40,43 @@
   background: rgba(0, 0, 0, 0.68);
 }
 
+.side-question-overlay[data-placement='column'] {
+  position: static;
+  grid-area: 1 / 2 / 3 / 3;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border-left: 1px solid color-mix(in srgb, var(--color-vscode-border) 26%, transparent);
+  background: color-mix(in srgb, var(--color-vscode-sidebar) 90%, var(--color-vscode-widget-bg));
+}
+
+.side-question-overlay[data-placement='expanded'] {
+  padding: 0;
+  background: var(--color-vscode-list-bg);
+}
+
 .side-question-dialog {
   width: min(100%, 640px);
   height: auto;
-  min-height: min(var(--side-question-min-height, 336px), calc(100vh - 32px));
-  max-height: calc(100vh - 32px);
+  min-height: min(var(--side-question-min-height, 336px), 100%);
+  max-height: 100%;
   overflow: hidden;
   border: 1px solid var(--color-vscode-border);
   border-radius: var(--radius-card);
   background: var(--color-vscode-sidebar);
   color: var(--color-vscode-fg);
   box-shadow: var(--shadow-popover);
+  outline: none;
+}
+
+.side-question-overlay:not([data-placement='dialog']) .side-question-dialog {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .side-question-header {
@@ -30,6 +87,16 @@
   gap: 12px;
   padding: 6px 6px 6px 12px;
   border-bottom: 1px solid var(--color-vscode-border);
+}
+
+.side-question-overlay:not([data-placement='dialog']) .side-question-header {
+  border-bottom-color: color-mix(in srgb, var(--color-vscode-border) 50%, transparent);
+}
+
+.side-question-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .side-question-header h2 {
@@ -158,6 +225,89 @@
 
 .side-question-composer .session-action-feedback.is-input-anchored {
   bottom: calc(100% - 8px);
+}
+
+/* Line the expanded side question up with the chat that it covers. */
+.side-question-overlay[data-placement='expanded']
+  :is(.side-question-header, .side-question-body, .side-question-composer) {
+  --side-question-gutter: max(0px, calc((100% - var(--chat-content-max-width)) / 2));
+  padding-inline: calc(var(--side-question-gutter) + var(--chat-horizontal-padding));
+}
+
+.side-question-overlay[data-placement='expanded'] .side-question-header {
+  padding-right: calc(var(--side-question-gutter) + 6px);
+}
+
+/* A detached window's theme toggle floats where the panel has its own buttons. */
+.interactive-session[data-side-question] > .window-chat-theme-toolbar {
+  visibility: hidden;
+}
+
+/* The turn navigation needs the margin that the column takes from the chat. */
+@media (max-width: 1839px) {
+  .interactive-session[data-side-question='column'] .turn-navigation {
+    display: none;
+  }
+}
+
+/* Beside the column the chat no longer centers, so its title lines up with the narrower chat. */
+@media (max-width: 1399px) {
+  .interactive-session[data-side-question='column'] > .chat-header-centered .chat-header-inner {
+    --header-max-width: 100%;
+  }
+}
+
+.side-question-standalone-row {
+  width: min(100%, var(--chat-content-max-width));
+  margin-inline: auto;
+  padding: 8px var(--chat-horizontal-padding) 0;
+}
+
+.chat-side-question .chat-queue-body {
+  height: 100%;
+  padding: 0;
+  text-align: left;
+}
+
+.chat-side-question button.chat-queue-body:focus-visible {
+  outline: 1px solid var(--color-vscode-accent);
+  outline-offset: -1px;
+}
+
+.chat-side-question .is-ready {
+  border-color: color-mix(in srgb, var(--color-vscode-link) 55%, transparent);
+  color: var(--color-vscode-link);
+}
+
+.chat-side-question .is-failed {
+  border-color: color-mix(in srgb, var(--color-vscode-error) 55%, transparent);
+  color: var(--color-vscode-error);
+}
+
+.chat-side-question.is-closed .chat-queue-label {
+  color: var(--color-vscode-muted);
+}
+
+.side-question-countdown {
+  flex-shrink: 0;
+  min-width: 3ch;
+  color: var(--color-vscode-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.composer-block-group.is-tabbed .side-question-countdown {
+  display: none;
+}
+
+.side-question-undo {
+  width: auto;
+  gap: 4px;
+  padding: 0 6px;
+  color: var(--color-vscode-fg);
+  font-size: 12px;
+  line-height: 1.2;
 }
 
 .side-question-dialog :focus-visible:not(.rich-composer) {

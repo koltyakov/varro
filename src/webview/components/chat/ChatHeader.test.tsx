@@ -27,7 +27,7 @@ import {
 } from '../../lib/state';
 import { ActiveChatHeader, SessionPickerHeader } from './ChatHeader';
 import { SessionActionFeedback } from './SessionActionFeedback';
-import { closeSideQuestions, sideQuestionView } from './side-question';
+import { discardSideQuestions, sideQuestionView } from './side-question';
 import * as locationActions from './session-location-actions';
 
 const deleteSessionMock = vi.hoisted(() => vi.fn());
@@ -144,7 +144,7 @@ afterEach(() => {
   flushSolid();
   vi.restoreAllMocks();
   flushSolid();
-  closeSideQuestions();
+  discardSideQuestions();
   flushSolid();
 });
 

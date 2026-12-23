@@ -5113,7 +5113,15 @@ describe('header status badges', () => {
     flushSolid();
     applyState(storePath('activeSessionId', 'session-2'));
     applyState(storePath('activeSessionId', 'session-1'));
-    expect(sideQuestionView()).toBeNull();
+    expect(document.querySelector('.side-question-dialog')).toBeNull();
+    expect(document.querySelector('.chat-side-question')?.textContent).toContain(
+      'Side question closed'
+    );
+    document.querySelector<HTMLButtonElement>('.side-question-undo')!.click();
+    flushSolid();
+    expect(document.querySelector('.side-question-dialog .rich-composer')?.textContent).toBe(
+      'Unsent follow-up'
+    );
   });
 
   it.each(['directory', 'server', 'recycle bin', 'deleted'] as const)(
@@ -5121,10 +5129,10 @@ describe('header status badges', () => {
     async (change) => {
       openSideQuestionInSession1();
       await runNextFrame();
-      const abort = vi.spyOn(sideQuestionView()!.thread, 'abort');
+      const dispose = vi.spyOn(sideQuestionView()!.thread, 'dispose');
       applyState(storePath('activeSessionId', 'session-2'));
       await runNextFrame();
-      expect(abort).not.toHaveBeenCalled();
+      expect(dispose).not.toHaveBeenCalled();
       if (change === 'directory') {
         applyState(storePath('sessions', (entry) => entry.id === 'session-1', 'directory', '/new'));
       } else if (change === 'server') {
@@ -5148,7 +5156,7 @@ describe('header status badges', () => {
         );
         flushSolid();
       }
-      expect(abort).toHaveBeenCalledOnce();
+      expect(dispose).toHaveBeenCalledOnce();
       applyState(storePath('activeSessionId', 'session-1'));
       expect(sideQuestionView()).toBeNull();
     }

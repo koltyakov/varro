@@ -10,6 +10,7 @@ on:
         required: false
         default: '12'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/opencode-compatibility.yml'
       - 'package.json'
@@ -39,6 +40,7 @@ concurrency:
 
 jobs:
   compatibility:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

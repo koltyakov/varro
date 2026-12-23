@@ -1,4 +1,4 @@
-import { flush as flushSolid } from 'solid-js';
+import { createSignal, flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
@@ -10,6 +10,7 @@ import {
   error,
   inputText,
   isLoading,
+  requestComposerFocus,
   resetDefaultAppState,
   setInputText,
   setIsLoading,
@@ -24,6 +25,7 @@ import { flushInputDraft } from '../lib/input-draft-persistence';
 import type { Session } from '../types';
 import { fixture } from '../test-fixtures';
 import { SideQuestionDialog } from './SideQuestionDialog';
+import type { SideQuestionPlacement } from './SideQuestionDialog';
 
 let container: HTMLDivElement;
 let cleanup: (() => void) | undefined;
@@ -49,9 +51,9 @@ function unmount() {
   flushSolid();
 }
 
-function mountThread(thread: SideQuestionThread) {
+function mountThread(thread: SideQuestionThread, placement?: () => SideQuestionPlacement) {
   const onClose = vi.fn(() => {
-    thread.abort();
+    thread.dispose();
     cleanup?.();
     cleanup = undefined;
   });
@@ -61,6 +63,8 @@ function mountThread(thread: SideQuestionThread) {
         sessionID="ses_side"
         directory="/repo"
         thread={thread}
+        placement={placement?.() ?? 'dialog'}
+        onMinimize={() => {}}
         onClose={onClose}
       />
     ),
@@ -486,9 +490,6 @@ describe('SideQuestionDialog', () => {
     expect(clipboard.writeClipboard).toHaveBeenCalledWith('**Because** the default was missing.');
     expect(copy.getAttribute('aria-label')).toBe('Answer copied');
     expect(copy.classList.contains('assistant-dialog-summary-copy')).toBe(true);
-    expect(
-      dialog().querySelector('.side-question-close')?.classList.contains('provider-connect-close')
-    ).toBe(true);
     expect(dialog().querySelector('.chat-input-toolbars')).toBeNull();
     expect(dialog().querySelector('.interactive-request .user-message-card')).not.toBeNull();
     expect(
@@ -506,7 +507,6 @@ describe('SideQuestionDialog', () => {
     const opener = document.createElement('button');
     document.body.append(opener);
     opener.focus();
-    flushSolid();
     const onClose = mount();
     flushSolid();
     await settle();
@@ -525,9 +525,9 @@ describe('SideQuestionDialog', () => {
     );
     flushSolid();
     expect(onClose).toHaveBeenCalledOnce();
+    await settle();
     expect(document.activeElement).toBe(opener);
     opener.remove();
-    flushSolid();
     expect(inputText()).toBe('Unsent task draft');
   });
 
@@ -776,16 +776,127 @@ describe('SideQuestionDialog', () => {
     expect(document.activeElement).toBe(dialog().querySelector('.rich-composer'));
   });
 
-  it('returns focus to the question, not Close, when the main composer reclaims it', async () => {
-    const main = document.createElement('div');
-    main.contentEditable = 'true';
-    main.tabIndex = 0;
-    document.body.append(main);
+  it('answers a composer focus request while it covers the chat', async () => {
     mount();
     flushSolid();
     await settle();
     flushSolid();
+    button('Minimize').focus();
+    requestComposerFocus();
+    flushSolid();
+    await settle();
+    expect(document.activeElement).toBe(dialog().querySelector('.rich-composer'));
+  });
+
+  it('closes on Escape after a click on the dimmed chat, but not from another control', async () => {
+    const header = document.createElement('button');
+    document.body.append(header);
+    const onClose = mount();
+    flushSolid();
+    await settle();
+    flushSolid();
+    const escape = () =>
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      );
+    header.focus();
+    escape();
+    expect(onClose).not.toHaveBeenCalled();
+    header.blur();
+    expect(document.activeElement).toBe(document.body);
+    escape();
+    expect(onClose).toHaveBeenCalledOnce();
+    header.remove();
+  });
+
+  it.each(['column', 'expanded'] as const)(
+    'is not a dialog in the %s placement, and leaves the keyboard elsewhere',
+    async (placement) => {
+      let complete!: (answer: { text: string }) => void;
+      vi.mocked(bridge.apiCall).mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            complete = resolve;
+          })
+      );
+      const main = document.createElement('button');
+      document.body.append(main);
+      const onClose = mountThread(
+        createSideQuestionThread({ sessionID: 'ses_side', directory: '/repo', question: 'Why?' }),
+        () => placement
+      );
+      flushSolid();
+      await settle();
+      flushSolid();
+      expect(dialog().getAttribute('role')).toBe('complementary');
+      expect(document.activeElement).toBe(dialog());
+      main.focus();
+      main.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      );
+      expect(onClose).not.toHaveBeenCalled();
+      complete({ text: 'Because.' });
+      await settle();
+      flushSolid();
+      await settle();
+      expect(dialog().querySelector('.side-question-answer')).not.toBeNull();
+      expect(document.activeElement).toBe(main);
+      main.remove();
+    }
+  );
+
+  it('keeps the same panel, draft, and caret when the placement changes', async () => {
+    const [placement, setPlacement] = createSignal<SideQuestionPlacement>('dialog');
+    const thread = createSideQuestionThread({
+      sessionID: 'ses_side',
+      directory: '/repo',
+      question: '',
+    });
+    mountThread(thread, placement);
+    flushSolid();
+    await settle();
+    flushSolid();
+    edit('Unsent question');
+    const element = dialog();
+    expect([...element.querySelectorAll('header button')].map((entry) => entry.ariaLabel)).toEqual([
+      'Minimize',
+      'Close side question',
+    ]);
+    setPlacement('column');
+    flushSolid();
+    button('Expand').click();
+    flushSolid();
+    expect(thread.expanded()).toBe(true);
+    setPlacement('expanded');
+    flushSolid();
+    expect(button('Collapse')).not.toBeNull();
+    expect(dialog()).toBe(element);
+    expect(element.querySelector('.rich-composer')?.textContent).toBe('Unsent question');
+  });
+
+  it('takes focus when the user opens it, but not on returning to its conversation', async () => {
+    const thread = createSideQuestionThread({
+      sessionID: 'ses_side',
+      directory: '/repo',
+      question: '',
+    });
+    const main = document.createElement('button');
+    document.body.append(main);
+    mountThread(thread, () => 'column');
+    flushSolid();
+    await settle();
+    expect(document.activeElement).toBe(dialog().querySelector('.rich-composer'));
+    unmount();
     main.focus();
+    mountThread(thread, () => 'column');
+    flushSolid();
+    await settle();
+    expect(document.activeElement).toBe(main);
+    unmount();
+    thread.reopen();
+    mountThread(thread, () => 'column');
+    flushSolid();
+    await settle();
     expect(document.activeElement).toBe(dialog().querySelector('.rich-composer'));
     main.remove();
   });
@@ -888,7 +999,7 @@ describe('SideQuestionDialog', () => {
     expect(dialog().querySelectorAll('.side-question-turn')).toHaveLength(2);
   });
 
-  it('shows only the first question and Thinking while pending, with Close focused and no composer or Stop', async () => {
+  it('shows only the first question and Thinking while pending, with the panel focused and no composer or Stop', async () => {
     vi.mocked(bridge.apiCall).mockImplementation(() => new Promise(() => {}));
     mount('Why?');
     flushSolid();
@@ -902,7 +1013,7 @@ describe('SideQuestionDialog', () => {
     expect(dialog().querySelector('.side-question-composer')).toBeNull();
     expect(dialog().querySelector('.rich-composer')).toBeNull();
     expect(dialog().querySelector('[aria-label="Stop"]')).toBeNull();
-    expect(document.activeElement).toBe(button('Close side question'));
+    expect(document.activeElement).toBe(dialog());
     expect(isLoading()).toBe(false);
   });
 

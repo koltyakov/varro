@@ -6,6 +6,7 @@ on:
       - main
       - master
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -15,6 +16,7 @@ jobs:
 
   build-and-test:
     name: Linux build and test
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 
@@ -63,6 +65,7 @@ jobs:
 
   windows:
     name: Windows build and test
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: windows-latest
     timeout-minutes: 15
 
@@ -99,6 +102,8 @@ jobs:
         run: npm run package:vsix
 
   e2e-history:
+    # Skipping this job on draft PRs also skips the dependent E2E jobs.
+    if: ${{ !github.event.pull_request.draft }}
     # Select once so all shards use the same immutable timing snapshot.
     runs-on: ubuntu-24.04
     timeout-minutes: 5

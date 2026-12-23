@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent, Session } from '../../types/index';
 import type { ClipboardImage, NativePdfAttachment } from '../../lib/app-state-types';
 import { fixture } from '../../test-fixtures';
+import * as bridge from '../../lib/bridge';
 import * as feedback from './SessionActionFeedback';
 import {
   MAX_SIDE_QUESTION_CONTEXT_LENGTH,
@@ -11,8 +12,15 @@ import {
   formatSideQuestion,
 } from '../../../shared/side-question';
 import {
-  closeSideQuestions,
+  SIDE_QUESTION_UNDO_SECONDS,
+  closeSideQuestion,
+  discardSideQuestions,
+  holdSideQuestionUndo,
+  minimizeSideQuestion,
   openSideQuestion,
+  openSideQuestionView,
+  parkedSideQuestionView,
+  sideQuestionParkedKey,
   sideQuestionUnavailableReason,
   sideQuestionView,
   staleSideQuestions,
@@ -24,7 +32,7 @@ beforeEach(() => {
   flushSolid();
   setInputText('');
   flushSolid();
-  closeSideQuestions();
+  discardSideQuestions();
   flushSolid();
   setState(storePath('serverStatus', { state: 'running', url: 'mock://opencode', apiVersion: 2 }));
   flushSolid();
@@ -42,7 +50,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  closeSideQuestions();
+  discardSideQuestions();
   flushSolid();
   vi.restoreAllMocks();
   flushSolid();
@@ -226,7 +234,7 @@ describe('side-question prompt compatibility and context', () => {
     expect(openSideQuestion('[Problems] Explain')).toBe(true);
     flushSolid();
     expect(sideQuestionView()?.context).toContain('Expected a number');
-    closeSideQuestions();
+    discardSideQuestions();
     flushSolid();
     expect(openSideQuestion()).toBe(true);
     flushSolid();
@@ -251,7 +259,7 @@ describe('side-question prompt compatibility and context', () => {
     expect(openSideQuestion('Second')).toBe(true);
     flushSolid();
     expect(sideQuestionView()?.question).toBe('Second');
-    closeSideQuestions((view) => view.sessionID === 'ses_other');
+    discardSideQuestions((view) => view.sessionID === 'ses_other');
     flushSolid();
     expect(sideQuestionView()).toBeNull();
     setState(storePath('activeSessionId', 'ses_side'));
@@ -313,7 +321,7 @@ describe('side-question prompt compatibility and context', () => {
     setUnsavedText('x'.repeat(16 * 1024));
     expect(openSideQuestion('q'.repeat(MAX_SIDE_QUESTION_LENGTH))).toBe(true);
     flushSolid();
-    closeSideQuestions();
+    discardSideQuestions();
     flushSolid();
     expect(openSideQuestion('q'.repeat(MAX_SIDE_QUESTION_LENGTH + 1))).toBe(false);
     flushSolid();
@@ -331,13 +339,13 @@ describe('side-question prompt compatibility and context', () => {
     expect(openSideQuestion('Why?')).toBe(true);
     flushSolid();
     const overhead = formatSideQuestion(sideQuestionView()!).length - 1;
-    closeSideQuestions();
+    discardSideQuestions();
     flushSolid();
 
     setUnsavedText('x'.repeat(MAX_SIDE_QUESTION_CONTEXT_LENGTH - overhead));
     expect(openSideQuestion('Why?')).toBe(true);
     flushSolid();
-    closeSideQuestions();
+    discardSideQuestions();
     flushSolid();
 
     setInputText('/btw Why?');
@@ -382,5 +390,223 @@ describe('side-question prompt compatibility and context', () => {
     expect(vi.mocked(feedback.showSessionActionFeedback).mock.calls[0]![0]).toContain(
       'the Tests terminal selection'
     );
+  });
+});
+
+describe('minimizing, closing, and continuing a side question', () => {
+  type Answer = { text: string };
+  let requests: Array<{
+    body: unknown;
+    signal: AbortSignal;
+    resolve: (answer: Answer) => void;
+    reject: (cause: Error) => void;
+  }>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    requests = [];
+    vi.spyOn(bridge, 'apiCall').mockImplementation(
+      (_method, _path, body, options) =>
+        new Promise((resolve, reject) => {
+          requests.push({
+            body,
+            signal: options!.signal!,
+            resolve,
+            reject,
+          });
+        })
+    );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function open(question = '') {
+    expect(openSideQuestion(question)).toBe(true);
+    flushSolid();
+    const view = sideQuestionView()!;
+    return { view, thread: view.thread };
+  }
+
+  async function answer(text = 'Because.') {
+    requests.at(-1)!.resolve({ text });
+    await vi.advanceTimersByTimeAsync(0);
+    flushSolid();
+  }
+
+  async function wait(seconds: number) {
+    await vi.advanceTimersByTimeAsync(seconds * 1000);
+    flushSolid();
+  }
+
+  function attachDroppedFile(path: string) {
+    setState(
+      storePath('droppedFiles', [{ path: `/repo/${path}`, relativePath: path, type: 'file' }])
+    );
+    flushSolid();
+  }
+
+  it('minimizes to a row, keeps the request, and reports its answer until it is seen', async () => {
+    const { view, thread } = open('Why?');
+    thread.ask();
+    flushSolid();
+    const key = sideQuestionParkedKey();
+    minimizeSideQuestion(view);
+    flushSolid();
+    expect(sideQuestionParkedKey()).toBe(key + 1);
+    expect(openSideQuestionView()).toBeNull();
+    expect(parkedSideQuestionView()).toBe(view);
+    expect(thread.label()).toBe('Why?');
+    await answer();
+    expect(requests[0]!.signal.aborted).toBe(false);
+    expect(thread.unseen()).toBe('answer');
+    thread.reopen();
+    flushSolid();
+    expect(openSideQuestionView()).toBe(view);
+    thread.attach({
+      isFollowingLatest: () => true,
+      revealLatest: () => {},
+      focusInput: () => {},
+      answerArrived: () => {},
+    });
+    flushSolid();
+    expect(thread.unseen()).toBeNull();
+    expect(thread.label()).toBe('Why?');
+  });
+
+  it('reports a request that failed while minimized and keeps its question', async () => {
+    const { view, thread } = open('Why?');
+    thread.ask();
+    minimizeSideQuestion(view);
+    flushSolid();
+    requests[0]!.reject(new Error('Provider unavailable'));
+    await wait(0);
+    expect(thread.unseen()).toBe('error');
+    expect(thread.label()).toBe('Why?');
+    expect(thread.question()).toBe('Why?');
+  });
+
+  it('keeps a closed thread and its request until the countdown ends, then cancels both', async () => {
+    const { view, thread } = open('Why?');
+    thread.ask();
+    flushSolid();
+    closeSideQuestion(view);
+    flushSolid();
+    expect(parkedSideQuestionView()).toBe(view);
+    expect(thread.undoSeconds()).toBe(SIDE_QUESTION_UNDO_SECONDS);
+    await wait(SIDE_QUESTION_UNDO_SECONDS - 1);
+    expect(thread.undoSeconds()).toBe(1);
+    expect(requests[0]!.signal.aborted).toBe(false);
+    await wait(1);
+    expect(sideQuestionView()).toBeNull();
+    expect(requests[0]!.signal.aborted).toBe(true);
+  });
+
+  it.each([false, true])('undoes a close to where it was (minimized: %s)', async (minimized) => {
+    const { view, thread } = open('Why?');
+    thread.ask();
+    if (minimized) minimizeSideQuestion(view);
+    flushSolid();
+    closeSideQuestion(view);
+    flushSolid();
+    await wait(SIDE_QUESTION_UNDO_SECONDS - 1);
+    await answer();
+    thread.undoClose();
+    flushSolid();
+    expect(thread.minimized()).toBe(minimized);
+    expect(openSideQuestionView()).toBe(minimized ? null : view);
+    expect(thread.turns()).toHaveLength(1);
+    await wait(30);
+    expect(sideQuestionView()).toBe(view);
+  });
+
+  it('closes an empty side question without a countdown', () => {
+    const { view } = open();
+    closeSideQuestion(view);
+    flushSolid();
+    expect(sideQuestionView()).toBeNull();
+  });
+
+  it('pauses the countdown under the pointer or keyboard focus, only for the visible chat', async () => {
+    const row = document.createElement('button');
+    document.body.append(row);
+    holdSideQuestionUndo(row);
+    const { view, thread } = open('Why?');
+    closeSideQuestion(view);
+    flushSolid();
+    row.dispatchEvent(new Event('pointerenter'));
+    await wait(20);
+    expect(thread.undoSeconds()).toBe(5);
+    row.dispatchEvent(new Event('pointerleave'));
+    row.focus();
+    await wait(20);
+    expect(thread.undoSeconds()).toBe(5);
+    row.blur();
+    await wait(1);
+    expect(thread.undoSeconds()).toBe(4);
+    row.dispatchEvent(new Event('pointerenter'));
+    // A row removed under the pointer reports no leave event.
+    row.remove();
+    await wait(1);
+    expect(thread.undoSeconds()).toBe(3);
+    document.body.append(row);
+    setState(storePath('activeSessionId', null));
+    flushSolid();
+    await wait(1);
+    expect(thread.undoSeconds()).toBe(2);
+    row.remove();
+  });
+
+  it('starts over when asked during the countdown', async () => {
+    const { view } = open('First');
+    view.thread.ask();
+    flushSolid();
+    closeSideQuestion(view);
+    flushSolid();
+    const next = open('Second');
+    expect(next.view).not.toBe(view);
+    expect(requests[0]!.signal.aborted).toBe(true);
+    await wait(20);
+    expect(sideQuestionView()).toBe(next.view);
+  });
+
+  it('continues a minimized thread with the context of the new question', async () => {
+    attachDroppedFile('src/one.ts');
+    const { view, thread } = open('First');
+    thread.ask();
+    flushSolid();
+    await answer('One.');
+    minimizeSideQuestion(view);
+    flushSolid();
+    attachDroppedFile('src/two.ts');
+    expect(open('Second').view).toBe(view);
+    expect(openSideQuestionView()).toBe(view);
+    expect(requests[1]!.body).toEqual({
+      question: 'Second',
+      context: expect.stringContaining('src/two.ts'),
+      history: [
+        { question: 'First', context: expect.stringContaining('src/one.ts'), answer: 'One.' },
+      ],
+    });
+    await answer('Two.');
+    // Unchanged context is already in the history, so it is not sent again.
+    open('Third');
+    expect(requests[2]!.body).toMatchObject({ question: 'Third' });
+    expect(requests[2]!.body).not.toHaveProperty('context');
+  });
+
+  it('keeps an unsent draft when continuing, and queues behind a running question', async () => {
+    const { thread } = open('First');
+    thread.ask();
+    flushSolid();
+    open('Second');
+    expect(requests).toHaveLength(1);
+    expect(thread.question()).toBe('Second');
+    await answer();
+    expect(thread.question()).toBe('Second');
+    open('Third');
+    expect(requests[1]!.body).toMatchObject({ question: 'Third' });
+    expect(thread.question()).toBe('Second');
   });
 });

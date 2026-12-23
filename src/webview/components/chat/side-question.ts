@@ -31,12 +31,18 @@ import type { ComposerHistoryAction, ComposerSnapshot } from '../../lib/composer
 export const SIDE_QUESTION_IMAGE_HINT =
   'Images are not included in side questions. Kept attached for your next regular message.';
 
-type SideQuestionSource = {
+/** How long a closed side question can still be restored. */
+export const SIDE_QUESTION_UNDO_SECONDS = 5;
+
+type CapturedContext = {
+  context?: string;
+  largestContext?: SideQuestionContextSource;
+};
+
+type SideQuestionSource = CapturedContext & {
   sessionID: string;
   directory: string;
   question: string;
-  context?: string;
-  largestContext?: SideQuestionContextSource;
 };
 
 type SideQuestionView = SideQuestionSource & {
@@ -46,11 +52,13 @@ type SideQuestionView = SideQuestionSource & {
 
 type TimedSideQuestionTurn = SideQuestionTurn & { durationMs: number };
 
-/** The mounted dialog. A thread has none while its conversation is in the background. */
+/** The mounted panel. A minimized, closed, or background thread has none. */
 type SideQuestionThreadHost = {
   isFollowingLatest: () => boolean;
   revealLatest: () => void;
   focusInput: () => void;
+  /** The panel decides whether an answer may take the keyboard. */
+  answerArrived: () => void;
 };
 
 export type SideQuestionThread = ReturnType<typeof createSideQuestionThread>;
@@ -65,6 +73,23 @@ export function sideQuestionView(): SideQuestionView | null {
   return sideQuestionViews().find((view) => view.sessionID === state.activeSessionId) ?? null;
 }
 
+/** The active conversation's side question while its panel shows. */
+export function openSideQuestionView(): SideQuestionView | null {
+  const view = sideQuestionView();
+  return view && !view.thread.parked() ? view : null;
+}
+
+/** The active conversation's side question while it is a row above the composer. */
+export function parkedSideQuestionView(): SideQuestionView | null {
+  const view = sideQuestionView();
+  return view?.thread.parked() ? view : null;
+}
+
+/** Changes when the user minimizes or closes a side question, so its row can come into view. */
+export const [sideQuestionParkedKey, setSideQuestionParkedKey] = createSignal(0, {
+  ownedWrite: true,
+});
+
 /** Threads that can no longer be continued, whether or not their conversation is active. */
 export function staleSideQuestions(): SideQuestionView[] {
   const status = state.serverStatus;
@@ -78,13 +103,18 @@ export function staleSideQuestions(): SideQuestionView[] {
   });
 }
 
+/** Already sent, but its largest item still explains why a conversation is full. */
+function withoutContext({ largestContext }: CapturedContext): CapturedContext {
+  return { largestContext };
+}
+
 function serverUnavailableReason(): string | null {
   if (state.serverStatus.state !== 'running') return 'Connect to OpenCode';
   if (state.serverStatus.apiVersion !== 2) return 'Requires OpenCode V2';
   return null;
 }
 
-/** Owns the thread and its request, so both outlive the dialog while another chat is active. */
+/** Owns the thread and its request, so both outlive the panel while it is not shown. */
 export function createSideQuestionThread(source: SideQuestionSource) {
   const [question, setQuestion] = createSignal(source.question);
   const [caret, setCaret] = createSignal(source.question.length);
@@ -95,9 +125,20 @@ export function createSideQuestionThread(source: SideQuestionSource) {
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal('');
   const [minimumHeight, setMinimumHeight] = createSignal(0);
+  const [minimized, setMinimized] = createSignal(false);
+  const [expanded, setExpanded] = createSignal(false);
+  // What arrived while no panel was mounted to show it.
+  const [unseen, setUnseen] = createSignal<'answer' | 'error' | null>(null);
+  // Set while the closed thread can still be restored. The chat shell's cleanup clears it.
+  const [undoSeconds, setUndoSeconds] = createSignal<number | null>(null, { ownedWrite: true });
   let submittedDraft = '';
-  let contextSent = false;
+  // Sent with the next question only. Its turn then carries it in the history.
+  let captured: CapturedContext = source;
   let initialQuestionPending = !!source.question.trim();
+  let focusPending = true;
+  // Null follows the latest answer.
+  let readingPosition: number | null = null;
+  let undoTimer: ReturnType<typeof setInterval> | undefined;
   let controller: AbortController | undefined;
   let host: SideQuestionThreadHost | undefined;
 
@@ -159,14 +200,14 @@ export function createSideQuestionThread(source: SideQuestionSource) {
     }
     const history = turns();
     const prompt: SideQuestionPrompt = { question: draft };
-    if (source.context && !contextSent) prompt.context = source.context;
+    if (captured.context) prompt.context = captured.context;
     const body: SideQuestionRequest = { ...prompt };
     if (history.length) {
       body.history = history.map(({ durationMs: _, ...turn }) => turn);
     }
-    const limitError = getSideQuestionLimitError(body, source.largestContext);
+    const limitError = getSideQuestionLimitError(body, captured.largestContext);
     if (limitError) {
-      // Context was captured on open, so removing an attachment needs a new dialog.
+      // Context was captured on open, so removing an attachment needs a new side question.
       setError(prompt.context ? `${limitError} Then reopen the side question.` : limitError);
       return false;
     }
@@ -176,6 +217,7 @@ export function createSideQuestionThread(source: SideQuestionSource) {
     setSubmittedQuestion(formatSideQuestion(prompt));
     setFailedQuestion('');
     submittedDraft = draft;
+    readingPosition = null;
     void requestAnswer(controller, prompt, body, history);
     return true;
   }
@@ -197,7 +239,7 @@ export function createSideQuestionThread(source: SideQuestionSource) {
             signal: request.signal,
             timeoutMs: SIDE_QUESTION_TIMEOUT_MS,
             retries: 0,
-            // The dialog shows its own progress, and another chat may be active by now.
+            // The panel shows its own progress, and another chat may be active by now.
             reportSlow: false,
           }
         )
@@ -215,17 +257,20 @@ export function createSideQuestionThread(source: SideQuestionSource) {
         ...history,
         { ...prompt, answer: result.text, durationMs: performance.now() - startedAt },
       ]);
-      contextSent = true;
+      // A question asked meanwhile may have captured newer context for the next one.
+      if (captured.context === prompt.context) captured = withoutContext(captured);
       setSubmittedQuestion('');
+      if (!host) setUnseen('answer');
       if (followingLatest) host?.revealLatest();
-      host?.focusInput();
+      host?.answerArrived();
     } catch (cause) {
       if (controller !== request || request.signal.aborted) return;
       setError(cause instanceof Error ? cause.message : String(cause));
       if (question()) setFailedQuestion(submittedDraft);
       else resetDraft(submittedDraft);
       setSubmittedQuestion('');
-      host?.focusInput();
+      if (!host) setUnseen('error');
+      host?.answerArrived();
     } finally {
       if (controller === request) {
         controller = undefined;
@@ -249,9 +294,98 @@ export function createSideQuestionThread(source: SideQuestionSource) {
 
   function attach(next: SideQuestionThreadHost): () => void {
     host = next;
+    if (untrack(unseen) === 'answer') readingPosition = null;
+    setUnseen(null);
     return () => {
       if (host === next) host = undefined;
     };
+  }
+
+  /** True once after the user opens the panel, but not when switching back to its conversation. */
+  function takeFocusRequest(): boolean {
+    const take = focusPending;
+    focusPending = false;
+    return take;
+  }
+
+  /** Where to scroll when the panel mounts or changes width. Null means the latest answer. */
+  function getReadingPosition(): number | null {
+    return readingPosition;
+  }
+
+  function rememberReadingPosition(position: number | null) {
+    readingPosition = position;
+  }
+
+  /** The minimized or closed thread shows as a row above the composer. */
+  const parked = () => minimized() || undoSeconds() !== null;
+
+  /** Nothing would be lost by discarding it. */
+  function isEmpty(): boolean {
+    return !turns().length && !pending() && !question().trim() && !failedQuestion();
+  }
+
+  /** The question that identifies the thread in its row. */
+  function label(): string {
+    const latest = pending()
+      ? submittedDraft
+      : failedQuestion() || (error() && question()) || turns().at(-1)?.question || question();
+    return latest.trim() || 'Side question';
+  }
+
+  function minimize() {
+    setMinimized(true);
+  }
+
+  /** Shows the panel again. */
+  function reopen() {
+    focusPending = !host;
+    setMinimized(false);
+  }
+
+  function stopUndoTimer() {
+    clearInterval(undoTimer);
+    undoTimer = undefined;
+    setUndoSeconds(null);
+  }
+
+  /** Keeps the thread and its request until the countdown ends. */
+  function startUndoCountdown(isHeld: () => boolean, onExpire: () => void) {
+    stopUndoTimer();
+    let left = SIDE_QUESTION_UNDO_SECONDS;
+    setUndoSeconds(left);
+    undoTimer = setInterval(() => {
+      if (isHeld()) return;
+      left -= 1;
+      if (left > 0) setUndoSeconds(left);
+      else onExpire();
+    }, 1000);
+  }
+
+  /** Returns to the panel or the minimized row, whichever was closed. */
+  function undoClose() {
+    focusPending = true;
+    stopUndoTimer();
+  }
+
+  function dispose() {
+    stopUndoTimer();
+    abort();
+  }
+
+  /** Asks in the existing thread, with the context of the moment instead of the first question's. */
+  function continueWith(text: string, context: CapturedContext) {
+    // A repeat of what the model already has would only use up the conversation's limit.
+    const known = turns().some((turn) => turn.context === context.context);
+    captured = known ? withoutContext(context) : context;
+    if (text && !submit(text)) {
+      // Wait behind the running question, or let the user fix what stopped this one.
+      const draft = [question(), text].filter((part) => part.trim()).join('\n');
+      updateDraft(draft, draft.length);
+    }
+    reopen();
+    host?.revealLatest();
+    host?.focusInput();
   }
 
   /** True once, so returning to a conversation never repeats the question it opened with. */
@@ -278,10 +412,26 @@ export function createSideQuestionThread(source: SideQuestionSource) {
     unavailableReason,
     ask,
     retry,
-    abort,
     stop,
     attach,
     takeInitialQuestion,
+    takeFocusRequest,
+    getReadingPosition,
+    rememberReadingPosition,
+    minimized,
+    parked,
+    expanded,
+    setExpanded,
+    unseen,
+    undoSeconds,
+    isEmpty,
+    label,
+    minimize,
+    reopen,
+    startUndoCountdown,
+    undoClose,
+    continueWith,
+    dispose,
   };
 }
 
@@ -351,10 +501,7 @@ function describeContextSource(
   };
 }
 
-function captureSideQuestionContext(
-  question: string,
-  sessionID: string
-): Pick<SideQuestionView, 'context' | 'largestContext'> {
+function captureSideQuestionContext(question: string, sessionID: string): CapturedContext {
   const sourcePrompt = question || (getSideQuestionText(inputText()) ?? inputText());
   // Reuse attachment formatting, not model/agent routing or main-send side effects.
   const payload = buildSessionSendBody(
@@ -415,7 +562,7 @@ export function openSideQuestion(question = '', draft = inputText()): boolean {
   if (reason || state.serverStatus.state !== 'running') return false;
   const session = state.sessions.find((entry) => entry.id === state.activeSessionId);
   if (!session) return false;
-  let captured: ReturnType<typeof captureSideQuestionContext>;
+  let captured: CapturedContext;
   try {
     captured = captureSideQuestionContext(prompt, session.id);
     const limitError = getSideQuestionLimitError(
@@ -430,13 +577,19 @@ export function openSideQuestion(question = '', draft = inputText()): boolean {
     showSessionActionFeedback(cause instanceof Error ? cause.message : String(cause), 'warning');
     return false;
   }
+  const current = untrack(sideQuestionView);
+  if (current && untrack(current.thread.undoSeconds) === null) {
+    untrack(() => current.thread.continueWith(prompt, captured));
+    return true;
+  }
   const source: SideQuestionSource = {
     sessionID: session.id,
     directory: session.directory,
     question: prompt,
     ...captured,
   };
-  closeSideQuestions((view) => view.sessionID === source.sessionID);
+  // A conversation keeps one side question, so a new one ends the countdown of a closed one.
+  discardSideQuestions((view) => view.sessionID === source.sessionID);
   const view: SideQuestionView = {
     ...source,
     serverURL: state.serverStatus.url,
@@ -447,9 +600,43 @@ export function openSideQuestion(question = '', draft = inputText()): boolean {
 }
 
 /** Discards matching threads and cancels their requests. Without a filter, discards them all. */
-export function closeSideQuestions(matches: (view: SideQuestionView) => boolean = () => true) {
+export function discardSideQuestions(matches: (view: SideQuestionView) => boolean = () => true) {
   for (const view of untrack(sideQuestionViews)) {
-    if (matches(view)) view.thread.abort();
+    if (matches(view)) view.thread.dispose();
   }
   setSideQuestionViews((views) => views.filter((view) => !matches(view)));
+}
+
+export function minimizeSideQuestion(view: SideQuestionView) {
+  view.thread.minimize();
+  setSideQuestionParkedKey((key) => key + 1);
+}
+
+/** Closes the thread, and discards it once its undo countdown ends. */
+export function closeSideQuestion(view: SideQuestionView) {
+  const discard = () => discardSideQuestions((entry) => entry === view);
+  if (untrack(view.thread.isEmpty)) {
+    discard();
+    return;
+  }
+  view.thread.startUndoCountdown(
+    () => view.sessionID === state.activeSessionId && isUndoHeld(),
+    discard
+  );
+  setSideQuestionParkedKey((key) => key + 1);
+}
+
+let pointerHolder: HTMLElement | undefined;
+let focusHolder: HTMLElement | undefined;
+
+// An element can be removed or hidden without a leave or blur event, so check it on use.
+function isUndoHeld(): boolean {
+  return !!pointerHolder?.isConnected || !!focusHolder?.contains(document.activeElement);
+}
+
+/** Pauses the countdown while the pointer or keyboard focus is on the element. */
+export function holdSideQuestionUndo(element: HTMLElement) {
+  element.addEventListener('pointerenter', () => (pointerHolder = element));
+  element.addEventListener('pointerleave', () => (pointerHolder = undefined));
+  element.addEventListener('focusin', () => (focusHolder = element));
 }

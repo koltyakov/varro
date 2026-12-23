@@ -76,7 +76,6 @@ export function RichComposerArea(props: {
   placeholder: string;
   ariaLabel?: string;
   /** Names this editor as the entry focus target of the modal that contains it. */
-  modalAutofocus?: boolean;
   slashCommandNames?: ReadonlySet<string>;
   commandArgumentHint?: string;
   centerCaret?: boolean;
@@ -1303,7 +1302,6 @@ export function RichComposerArea(props: {
         }}
         class="rich-composer"
         contenteditable="true"
-        data-autofocus={props.modalAutofocus ? '' : undefined}
         role="textbox"
         aria-label={props.ariaLabel ?? 'Message composer'}
         aria-multiline="true"
