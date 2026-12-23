@@ -58,13 +58,22 @@ export function BackgroundProcessDialog(props: {
     disposed = true;
     actionController.abort();
   });
-  const selectedProcess = createMemo(() =>
-    processes().find((process) => process.id === selectedID())
-  );
+  const selectedIndex = createMemo(() => processes().findIndex((item) => item.id === selectedID()));
+  const selectedProcess = createMemo(() => processes()[selectedIndex()]);
   const selectedStatus = createMemo(() =>
     availableIDs().has(selectedID() ?? '') ? selectedProcess()?.status : undefined
   );
   const selectedLog = createMemo(() => logs().get(selectedID() ?? ''));
+  const commandOffsets = createMemo(() => sharedCommandOffsets(processes()));
+  const waitHint = () =>
+    selectedProcess()?.service
+      ? 'Runs independently. Chat does not wait for this process.'
+      : 'Chat waits for this process and its completion response.';
+  createEffect(selectedIndex, () => {
+    dialogElement?.querySelector('.background-process-list-item.is-selected')?.scrollIntoView?.({
+      block: 'nearest',
+    });
+  });
   createEffect(selectedID, () => {
     setFollowOutput(true);
     setCommandExpanded(false);
@@ -298,10 +307,7 @@ export function BackgroundProcessDialog(props: {
         }}
       >
         <section
-          class={[
-            'background-process-dialog',
-            { 'has-process-target': props.processID !== undefined },
-          ]}
+          class={['background-process-dialog', { 'has-multiple': processes().length > 1 }]}
           role="dialog"
           aria-modal="true"
           aria-labelledby="background-process-title"
@@ -311,7 +317,12 @@ export function BackgroundProcessDialog(props: {
           }}
         >
           <header class="background-process-dialog-header">
-            <h2 id="background-process-title">Background processes</h2>
+            <h2 id="background-process-title">
+              Background processes
+              <Show when={processes().length > 1}>
+                <span class="background-process-count"> ({processes().length})</span>
+              </Show>
+            </h2>
             <button
               type="button"
               class="background-process-close"
@@ -356,15 +367,40 @@ export function BackgroundProcessDialog(props: {
                             'background-process-list-item',
                             { 'is-selected': selectedID() === id },
                           ]}
+                          title={process().command}
                           aria-pressed={ariaBoolean(selectedID() === id)}
                           onClick={() => setSelectedID(id)}
                         >
-                          <span class="background-process-command">{process().command}</span>
+                          <span class="background-process-command">
+                            <Show
+                              when={commandOffsets().get(process().command)}
+                              fallback={process().command}
+                            >
+                              {(offset) => (
+                                <>
+                                  <span class="background-process-prefix">
+                                    {process().command.slice(0, offset())}
+                                  </span>
+                                  <span class="background-process-ellipsis" aria-hidden="true">
+                                    …{' '}
+                                  </span>
+                                  {process().command.slice(offset())}
+                                </>
+                              )}
+                            </Show>
+                          </span>
                           <span class="background-process-meta">
-                            {statusLabel(process())} ·{' '}
-                            {availableIDs().has(id) || process().time.completed !== undefined
-                              ? elapsed(process())
-                              : 'Log retained'}
+                            <span>
+                              {statusLabel(process())} ·{' '}
+                              <span class="background-process-list-duration">
+                                {availableIDs().has(id) || process().time.completed !== undefined
+                                  ? elapsed(process())
+                                  : 'Log retained'}
+                              </span>
+                            </span>
+                            <Show when={process().pid !== undefined}>
+                              <span class="background-process-pid">PID {process().pid}</span>
+                            </Show>
                           </span>
                         </button>
                       )}
@@ -388,6 +424,10 @@ export function BackgroundProcessDialog(props: {
                           <UiIcon source={terminalIcon} class="tool-call-icon" aria-hidden="true" />
                           <span class="background-process-detail-command tool-invocation-title">
                             {process().command}
+                          </span>
+                          <span class="background-process-command-label">Command</span>
+                          <span class="background-process-directory" title={process().cwd}>
+                            {process().cwd}
                           </span>
                           <Show
                             when={
@@ -421,8 +461,10 @@ export function BackgroundProcessDialog(props: {
                     <div class="background-process-meta background-process-detail-meta">
                       {statusLabel(process())} · {process().cwd}
                       <Show when={process().pid !== undefined}> · PID {process().pid}</Show>
-                      <Show when={process().signal}> · Signal {process().signal}</Show>
                     </div>
+                    <Show when={process().signal}>
+                      <div class="background-process-meta">Signal {process().signal}</div>
+                    </Show>
                     <Show when={!availableIDs().has(process().id)}>
                       <p>Removed by server. Output retained.</p>
                     </Show>
@@ -441,7 +483,7 @@ export function BackgroundProcessDialog(props: {
                       )}
                     </Show>
                     <div class="background-process-controls">
-                      <label>
+                      <label title={waitHint()}>
                         <input
                           type="checkbox"
                           checked={!process().service}
@@ -472,10 +514,8 @@ export function BackgroundProcessDialog(props: {
                         </button>
                       </div>
                     </div>
-                    <div class="background-process-meta">
-                      {process().service
-                        ? 'Runs independently. Chat does not wait for this process.'
-                        : 'Chat waits for this process and its completion response.'}
+                    <div class="background-process-meta background-process-wait-hint">
+                      {waitHint()}
                     </div>
                     <Show when={actionError()}>
                       {(error) => (
@@ -564,6 +604,28 @@ export function BackgroundProcessDialog(props: {
       </div>
     </Portal>
   );
+}
+
+// Adjacent distinct commands in sorted order share the longest prefixes. Keep a few
+// words of context before the difference when the narrow list folds a long prefix.
+function sharedCommandOffsets(processes: BackgroundProcess[]): Map<string, number> {
+  const commands = [...new Set(processes.map((process) => process.command))].toSorted();
+  const offsets = new Map<string, number>();
+  for (let i = 1; i < commands.length; i++) {
+    const a = commands[i - 1]!;
+    const b = commands[i]!;
+    let shared = 0;
+    while (shared < a.length && a[shared] === b[shared]) shared++;
+    if (shared < 24) continue;
+    const start = shared - 20;
+    const space = a.slice(start, shared).search(/\s/);
+    const offset = space < 0 ? start : start + space + 1;
+    for (const command of [a, b]) {
+      if (offset < command.length && offset > (offsets.get(command) ?? 0))
+        offsets.set(command, offset);
+    }
+  }
+  return offsets;
 }
 
 function sameProcess(a: BackgroundProcess, b: BackgroundProcess): boolean {

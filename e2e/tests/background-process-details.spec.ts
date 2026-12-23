@@ -17,6 +17,82 @@ type ProcessHarnessWindow = Window & {
   };
 };
 
+test('narrow process lists show complete rows and distinguish jobs with long shared commands', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 477, height: 1265 });
+  const created = Date.now() - 10_000;
+  const session: Session = {
+    id: 'ses_process_list',
+    projectID: 'project-test',
+    directory: '/workspace',
+    title: 'Parallel checks',
+    version: '1.0.0',
+    time: { created, updated: created },
+  };
+  const processes: BackgroundProcess[] = ['beelink', 'ubuntu', 'desktop', 'linux', 'windows'].map(
+    (name, index) => ({
+      id: name,
+      status: 'running',
+      command: `cd artifacts/checks/20261223T015854Z-dfd53e9e; control task wait ${name} > ${name}.json`,
+      cwd: '/workspace',
+      pid: 28065 + index,
+      time: { started: created - index * 1000 },
+    })
+  );
+  await page.addInitScript(
+    ({ capture, fixture }) => {
+      // SAFETY: Only the isolated playback page consumes these synthetic processes.
+      const host = window as ProcessHarnessWindow;
+      host.varroPlaybackCapture = capture;
+      host.varroBackgroundProcessFixture = fixture;
+    },
+    {
+      capture: { session, initialMessages: [] },
+      fixture: {
+        sessionID: session.id,
+        processes,
+        output: { windows: 'Windows checks started' },
+      },
+    }
+  );
+  await page.goto('/e2e/harness/index.html?scenario=session-playback');
+  await page.evaluate((sessionID) => {
+    // SAFETY: Only this page's synthetic session status is changed.
+    (window as ProcessHarnessWindow).__varroE2E!.replayServerEvent({
+      type: 'session.status',
+      properties: {
+        sessionID,
+        status: { type: 'busy', background: true, backgroundCommand: 'checks' },
+      },
+    });
+  }, session.id);
+  await page.getByRole('button', { name: 'View background process details' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Background processes' });
+  const list = dialog.getByRole('navigation');
+  const rows = list.getByRole('button');
+  await expect(dialog.getByRole('heading')).toHaveText('Background processes (5)');
+  await expect(rows).toHaveCount(5);
+  await expect(rows.last()).toBeInViewport({ ratio: 1 });
+  await expect(rows.first().getByText('PID 28065')).toBeVisible();
+  await expect(rows.first().locator('.background-process-prefix')).toHaveCSS('width', '0px');
+  await expect(dialog.locator('.background-process-detail-command')).toBeHidden();
+  await expect(dialog.locator('.background-process-detail-meta')).toBeHidden();
+  await expect(dialog.locator('.background-process-directory')).toHaveText('/workspace');
+  await expect(dialog.locator('.background-process-wait-hint')).toBeHidden();
+  await page.setViewportSize({ width: 320, height: 580 });
+  await expect(rows.nth(1)).toBeInViewport({ ratio: 1 });
+  await expect(rows.nth(2).locator('.background-process-command')).not.toBeInViewport();
+  expect(await list.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await rows.last().press('Enter');
+  await expect(dialog.getByLabel('Process output')).toHaveText('Windows checks started');
+  await dialog.getByRole('button', { name: 'Expand command' }).click();
+  await expect(dialog.getByLabel('Full command')).toHaveText(processes[4]!.command);
+  await page.setViewportSize({ width: 1100, height: 794 });
+  await expect(rows.last().locator('.background-process-ellipsis')).toBeHidden();
+  await expect(rows.last()).toHaveAttribute('aria-pressed', 'true');
+});
+
 for (const width of [486, 1100]) {
   test(`clicked service details stay compact with a single direct stop button at ${width}px`, async ({
     page,
@@ -72,20 +148,18 @@ for (const width of [486, 1100]) {
       'python3 tools/serve.py 8767'
     );
     await expect(dialog.getByLabel('Process output')).toHaveText('Serving on port 8767\n');
-    const duration = dialog.locator('.background-process-detail .background-process-duration');
+    const duration = dialog.locator(
+      '.background-process-list-item.is-selected .background-process-list-duration'
+    );
     await expect(duration).toHaveText('24m 59s');
     const list = dialog.getByRole('navigation', {
       name: 'Background processes',
       includeHidden: true,
     });
-    if (width <= 600) {
-      await expect(list).toBeHidden();
-      await expect(duration).toBeVisible();
-    } else {
-      await expect(list).toBeVisible();
-      await expect(duration).toBeHidden();
-      await expect(list.getByRole('button')).toHaveCount(3);
-    }
+    await expect(list).toBeVisible();
+    await expect(duration).toBeVisible();
+    await expect(list.getByRole('button')).toHaveCount(3);
+    await expect(list.getByRole('button', { pressed: true })).toContainText('serve.py 8767');
     await expect(dialog.locator('.background-process-actions button')).toHaveCount(1);
     await expect(dialog.getByRole('button', { name: 'Steer stop', exact: true })).toHaveCount(0);
     const button = dialog.getByRole('button', { name: 'Stop process', exact: true });
@@ -117,20 +191,15 @@ for (const width of [486, 1100]) {
     expect(centerOffset).toBeLessThanOrEqual(1);
     // Crossing the breakpoint must preserve the selected process without reopening the dialog.
     await page.setViewportSize({ width: width <= 600 ? 1100 : 486, height: 794 });
-    if (width <= 600) {
-      await expect(list).toBeVisible();
-      await expect(duration).toBeHidden();
-    } else {
-      await expect(list).toBeHidden();
-      await expect(duration).toBeVisible();
-    }
+    await expect(list).toBeVisible();
+    await expect(duration).toBeVisible();
     await expect(dialog.locator('.background-process-detail-command')).toHaveText(
       'python3 tools/serve.py 8767'
     );
-    // Verify both layouts return to a narrow focused view before the minute rollover.
+    // Verify the compact header stays still through the minute rollover.
     await page.setViewportSize({ width: 486, height: 794 });
     await expect(duration).toBeVisible();
-    const metadata = dialog.locator('.background-process-detail-meta');
+    const metadata = dialog.locator('.background-process-directory');
     const beforeMetadata = (await metadata.boundingBox())!;
     const beforeDuration = (await duration.boundingBox())!;
     await page.clock.setFixedTime(created + 8767 + 25 * 60_000);
@@ -140,19 +209,13 @@ for (const width of [486, 1100]) {
     expect(afterMetadata).toEqual(beforeMetadata);
     expect(afterDuration).toEqual(beforeDuration);
     await page.setViewportSize({ width, height: 794 });
-    if (width <= 600) {
-      await dialog.getByRole('button', { name: 'Close background process details' }).click();
-      await page
-        .getByRole('button', { name: /Inspect background service: python3 -/ })
-        .first()
-        .click();
-    } else {
-      await list
-        .getByRole('button', { name: /python3 -/ })
-        .first()
-        .click();
-    }
-    const command = dialog.locator('.background-process-detail-command');
+    await list
+      .getByRole('button', { name: /python3 -/ })
+      .first()
+      .click();
+    const command = dialog.locator(
+      width <= 600 ? '.background-process-directory' : '.background-process-detail-command'
+    );
     const expand = dialog.getByRole('button', { name: 'Expand command', exact: true });
     await expect(expand).toHaveAttribute('aria-expanded', 'false');
     const card = dialog.locator('.background-process-command-card');
@@ -287,6 +350,11 @@ for (const width of [486, 1100]) {
     const dialog = page.getByRole('dialog', { name: 'Background processes' });
     const wait = dialog.getByRole('checkbox', { name: 'Wait for completion' });
     await expect(dialog.getByLabel('Process output')).toContainText('Serving on port 18765');
+    if (width <= 600) {
+      await expect(dialog.getByRole('navigation', { includeHidden: true })).toBeHidden();
+      await expect(dialog.locator('.background-process-detail-command')).toBeVisible();
+      await expect(dialog.locator('.background-process-duration')).toBeVisible();
+    }
     await wait.click();
     await expect(wait).not.toBeChecked();
     await expect(page.locator('.background-process')).toHaveCount(0);

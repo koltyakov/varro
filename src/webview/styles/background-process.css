@@ -34,6 +34,13 @@
   margin: 0;
   font-size: 14px;
 }
+.background-process-count,
+.background-process-ellipsis,
+.background-process-command-label,
+.background-process-directory,
+.background-process-pid {
+  display: none;
+}
 .background-process-close {
   display: flex;
   padding: 6px;
@@ -249,21 +256,94 @@
 }
 
 @media (max-width: 600px) {
-  .background-process-dialog.has-process-target .background-process-list {
+  /* Keep the remaining job selectable if the requested process has already gone. */
+  .background-process-dialog:not(.has-multiple) .background-process-list:not(:only-child) {
     display: none;
   }
-  .background-process-dialog.has-process-target .background-process-duration {
+  .background-process-dialog:not(.has-multiple) .background-process-duration {
     display: block;
   }
   .background-process-dialog-body {
     flex-direction: column;
     height: 75vh;
   }
+  .background-process-count {
+    display: inline;
+    color: var(--color-vscode-muted);
+    font-weight: 400;
+  }
   .background-process-list {
+    /* Each step includes the gap below the button. Fit two to five complete rows. */
+    --row-step: 46px;
     flex-basis: auto;
-    max-height: 160px;
     flex-shrink: 0;
     border-right: 0;
     border-bottom: 1px solid var(--color-vscode-border);
+    box-sizing: content-box;
+    max-height: calc(3 * var(--row-step));
+    max-height: clamp(2 * var(--row-step), round(down, 22vh, var(--row-step)), 5 * var(--row-step));
+    display: flex;
+    flex-direction: column;
+    padding: 6px 8px 4px;
+    scroll-padding-block: 6px;
+    overscroll-behavior: contain;
+  }
+  .background-process-list-item {
+    flex: 0 0 calc(var(--row-step) - 2px);
+    justify-content: center;
+    gap: 2px;
+    padding: 4px 8px;
+    margin-bottom: 2px;
+  }
+  .background-process-command {
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    line-height: 16px;
+  }
+  .background-process-prefix {
+    display: inline-block;
+    width: 0;
+    vertical-align: bottom;
+    overflow: hidden;
+  }
+  .background-process-ellipsis {
+    display: inline;
+  }
+  .background-process-list .background-process-meta {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    line-height: 14px;
+    font-variant-numeric: tabular-nums;
+  }
+  .background-process-pid {
+    display: block;
+    white-space: nowrap;
+  }
+  .background-process-list-duration {
+    display: inline-block;
+    min-width: 9ch;
+  }
+  .background-process-dialog.has-multiple .background-process-detail {
+    padding: 10px 16px 16px;
+  }
+  .background-process-dialog.has-multiple .background-process-detail-command,
+  .background-process-dialog.has-multiple .background-process-detail-meta,
+  .background-process-dialog.has-multiple .background-process-wait-hint {
+    display: none;
+  }
+  .background-process-dialog.has-multiple .background-process-command-label {
+    display: inline;
+  }
+  .background-process-dialog.has-multiple .background-process-directory {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    font-size: 11px;
+    color: var(--color-vscode-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }

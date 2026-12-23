@@ -228,7 +228,9 @@ describe('BackgroundProcessDialog', () => {
     flushSolid();
     await settle();
     flushSolid();
-    expect(dialog().classList.contains('has-process-target')).toBe(true);
+    expect(
+      dialog().querySelector('.background-process-list-item.is-selected')?.textContent
+    ).toContain('npm run build');
     expect(dialog().querySelector('.background-process-detail-command')?.textContent).toBe(
       'npm run build'
     );
