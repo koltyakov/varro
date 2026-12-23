@@ -356,11 +356,14 @@ for (const distance of [4_000, 0]) {
     await page.evaluate(() => {
       // Hold the pending switch open for painted frames, like a real folder lookup.
       const send = window.postMessage.bind(window);
-      window.postMessage = ((message: unknown, ...rest: [never]) => {
-        const failed = JSON.stringify(message)?.includes('Unknown session: missing-chat');
-        if (failed) setTimeout(() => send(message, ...rest), 300);
-        else send(message, ...rest);
-      }) as typeof window.postMessage;
+      window.postMessage = (
+        reply: MessageEvent['data'],
+        options?: string | WindowPostMessageOptions
+      ) => {
+        const delay = JSON.stringify(reply)?.includes('Unknown session: missing-chat') ? 300 : 0;
+        // SAFETY: Harness replies pass a target origin or options object straight through.
+        setTimeout(() => send(reply, options as WindowPostMessageOptions), delay);
+      };
     });
     await postWebviewMessage(page, {
       type: 'command/open-session',

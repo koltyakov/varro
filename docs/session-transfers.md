@@ -56,6 +56,13 @@ explanation.
   folder, the tooltip shows the full path. The menu offers "Open in Editor", which opens the location
   in a separate VS Code window, and "Open in Terminal", which opens an integrated terminal there.
   Neither action moves the conversation.
+- The location menu and worktree group menus offer "Worktree files" for Git worktrees outside the open
+  workspace. It lists that worktree in a "Worktree Files" section of the Explorer, one worktree at a
+  time, without moving the conversation or changing the workspace. The host verifies the session's
+  canonical folder before showing it. The section refreshes when files are added or deleted in a folder
+  it has listed; other folders are not watched. It closes when the worktree is deleted or joins the
+  workspace, and always before "Remove worktree…" runs, because open watchers can block folder removal
+  on Windows.
 - V2 session lists carry presentation-only worktree metadata, read once per project inventory rather
   than once per row. Worktree paths use the same Git icon and just the directory name in the list, without
   `Moved to` or `Worktree:` prefixes. This metadata never grants

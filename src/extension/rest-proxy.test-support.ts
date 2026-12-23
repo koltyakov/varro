@@ -138,6 +138,8 @@ export function createCallbacks(overrides: Partial<RestProxyCallbacks> = {}): Re
       ),
     },
     activateSession: vi.fn(() => Promise.resolve()),
+    showWorktreeFiles: vi.fn(() => Promise.resolve()),
+    closeWorktreeFiles: vi.fn(() => Promise.resolve()),
     sessionState: {
       handleServerEvent: vi.fn(),
       getSessionWorkspaceMatch: vi.fn(() => true),

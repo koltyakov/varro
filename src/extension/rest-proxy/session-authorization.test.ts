@@ -474,6 +474,11 @@ describe('transferred session authorization', () => {
       { directory: moved.directory },
       { directory: '/repo', signal: expect.any(AbortSignal) }
     );
+    const removal = serverRequest.mock.calls.findIndex(([method]) => method === 'DELETE');
+    expect(callbacks.closeWorktreeFiles).toHaveBeenCalledExactlyOnceWith(moved.directory);
+    expect(vi.mocked(callbacks.closeWorktreeFiles).mock.invocationCallOrder[0]).toBeLessThan(
+      serverRequest.mock.invocationCallOrder[removal]!
+    );
   });
 
   it('refuses to delete worktrees on v1, which force-removes them and deletes their branch', async () => {
@@ -582,6 +587,38 @@ describe('transferred session authorization', () => {
     await proxy.handleRequest(makePayload(9052, 'POST', '/varro/session/moved/terminal'));
     expectApiResponse(callbacks, { id: 9052, error: 'Session folder is unavailable' });
     expect(mocks.vscode.window.createTerminal).not.toHaveBeenCalled();
+  });
+
+  it('shows files only for the verified folder of a known session', async () => {
+    const { proxy, callbacks } = createWorktreeProxy();
+    await proxy.handleRequest(
+      makePayload(9053, 'POST', '/varro/session/moved/files?directory=%2Fworktrees%2Ffeature')
+    );
+    expectApiResponse(callbacks, { id: 9053, data: true });
+    expect(callbacks.showWorktreeFiles).toHaveBeenCalledExactlyOnceWith('/worktrees/feature');
+
+    vi.mocked(callbacks.showWorktreeFiles).mockClear();
+    await proxy.handleRequest(makePayload(9054, 'POST', '/varro/session/moved/files'));
+    expectApiResponse(callbacks, { id: 9054, error: 'Session folder is unavailable' });
+    await proxy.handleRequest(
+      makePayload(9055, 'POST', '/varro/session/moved/files?directory=%2Funrelated')
+    );
+    expect(callbacks.postApiResponse).toHaveBeenLastCalledWith(1, {
+      id: 9055,
+      error: expect.any(String),
+    });
+    expect(callbacks.showWorktreeFiles).not.toHaveBeenCalled();
+  });
+
+  it('reports why worktree files could not be shown', async () => {
+    const { proxy, callbacks } = createWorktreeProxy();
+    vi.mocked(callbacks.showWorktreeFiles).mockRejectedValue(
+      new Error('The worktree folder no longer exists')
+    );
+    await proxy.handleRequest(
+      makePayload(9056, 'POST', '/varro/session/moved/files?directory=%2Fworktrees%2Ffeature')
+    );
+    expectApiResponse(callbacks, { id: 9056, error: 'The worktree folder no longer exists' });
   });
 
   it('does not read metadata for an unrelated transfer directory', async () => {

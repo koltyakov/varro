@@ -12,10 +12,12 @@ import { isSameWorkspacePath } from '../../../shared/workspace-path';
 import { Tooltip } from '../Tooltip';
 import { UiIcon } from '../UiIcon';
 import {
+  canShowWorktreeFiles,
   copySessionFolderPath,
   mergeSessionWorktree,
   moveSessionWorktreeResults,
   openSessionTerminal,
+  showWorktreeFiles,
 } from './session-location-actions';
 
 export function SessionLocationIndicator(props: {
@@ -180,6 +182,21 @@ export function SessionLocationIndicator(props: {
               >
                 Copy path
               </button>
+              <Show when={isGitWorktree() && canShowWorktreeFiles(props.directory)}>
+                <div class="session-item-actions-separator" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const sessionId = props.sessionId;
+                    const directory = props.directory;
+                    close();
+                    void showWorktreeFiles(sessionId, directory);
+                  }}
+                >
+                  Worktree files
+                </button>
+              </Show>
               <Show when={isGitWorktree()}>
                 <div class="session-item-actions-separator" role="separator" />
                 <button

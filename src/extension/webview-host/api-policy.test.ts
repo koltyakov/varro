@@ -133,6 +133,10 @@ describe('API route policy', () => {
       true
     );
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/terminal')).toBe(false);
+    expect(isAllowedApiRequest('POST', '/varro/session/session-1/files?directory=%2Frepo')).toBe(
+      true
+    );
+    expect(isAllowedApiRequest('GET', '/varro/session/session-1/files')).toBe(false);
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/diff-summary')).toBe(true);
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/followup-usage')).toBe(true);
     expect(isAllowedApiRequest('GET', '/varro/session/session-1/step-files')).toBe(true);

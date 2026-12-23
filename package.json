@@ -172,6 +172,14 @@
       ]
     },
     "views": {
+      "explorer": [
+        {
+          "icon": "assets/workbench-icon.svg",
+          "id": "varro.worktreeFiles",
+          "name": "Worktree Files",
+          "when": "varro:worktreeFilesOpen"
+        }
+      ],
       "varro": [
         {
           "icon": "assets/workbench-icon.svg",
@@ -312,6 +320,18 @@
       {
         "command": "varro.openSourceControl",
         "title": "Varro: Open Source Control"
+      },
+      {
+        "command": "varro.worktreeFiles.refresh",
+        "title": "Varro: Refresh Worktree Files",
+        "shortTitle": "Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "varro.worktreeFiles.close",
+        "title": "Varro: Close Worktree Files",
+        "shortTitle": "Close",
+        "icon": "$(close)"
       },
       {
         "command": "varro.generateCommitMessage",
@@ -465,6 +485,16 @@
           "submenu": "varro.viewActions",
           "when": "view == varro.chat",
           "group": "navigation@2"
+        },
+        {
+          "command": "varro.worktreeFiles.refresh",
+          "when": "view == varro.worktreeFiles",
+          "group": "navigation@0"
+        },
+        {
+          "command": "varro.worktreeFiles.close",
+          "when": "view == varro.worktreeFiles",
+          "group": "navigation@1"
         }
       ],
       "varro.viewActions": [
@@ -512,6 +542,14 @@
         },
         {
           "command": "varro.chat.addProblemsToContext",
+          "when": "false"
+        },
+        {
+          "command": "varro.worktreeFiles.refresh",
+          "when": "false"
+        },
+        {
+          "command": "varro.worktreeFiles.close",
           "when": "false"
         },
         {

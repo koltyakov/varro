@@ -1,7 +1,11 @@
 import { sendMessage } from '../../hooks/useOpenCode';
-import { isSameWorkspacePath } from '../../../shared/workspace-path';
+import {
+  getRelativePathWithinWorkspace,
+  isSameWorkspacePath,
+} from '../../../shared/workspace-path';
+import { supportsEditors } from '../../host/extensions';
 import { client } from '../../lib/client';
-import { setError } from '../../lib/state';
+import { setError, state } from '../../lib/state';
 import { writeClipboard } from '../../lib/write-clipboard';
 import { showSessionActionFeedback } from './SessionActionFeedback';
 
@@ -30,6 +34,25 @@ export async function openSessionTerminal(sessionId: string, directory: string):
     return await client.varro.session.openTerminal(sessionId, { directory });
   } catch (error) {
     setError(error instanceof Error ? error.message : 'Failed to open terminal');
+    return false;
+  }
+}
+
+/** Folders inside the workspace are already in the Explorer. */
+export function canShowWorktreeFiles(directory: string): boolean {
+  const { workspaceFolders, workspacePath } = state.editorContext;
+  const roots = [workspacePath, ...(workspaceFolders ?? []).map((folder) => folder.path)];
+  return (
+    supportsEditors() &&
+    roots.every((root) => getRelativePathWithinWorkspace(directory, root) === null)
+  );
+}
+
+export async function showWorktreeFiles(sessionId: string, directory: string): Promise<boolean> {
+  try {
+    return await client.varro.session.showFiles(sessionId, { directory });
+  } catch (error) {
+    setError(error instanceof Error ? error.message : 'Failed to show files');
     return false;
   }
 }

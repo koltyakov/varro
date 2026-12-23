@@ -3936,6 +3936,7 @@ describe('SessionListView actions', () => {
       'Open in Editor',
       'Open in Terminal',
       'Copy path',
+      'Worktree files',
       'Archive sessions',
       'Remove worktree…',
     ]);
@@ -3945,6 +3946,37 @@ describe('SessionListView actions', () => {
       type: 'vscode/open-folder',
       payload: { sessionId: 'worktree-session', directory: '/worktrees/feature' },
     });
+    expect(document.querySelector('[aria-label="Worktree actions"]')).toBeNull();
+  });
+
+  it('shows worktree files from its group header menu', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+    });
+    const showFiles = vi.spyOn(locationActions, 'showWorktreeFiles').mockResolvedValue(true);
+    openRepoWorkspace();
+    seedSessions([
+      session('main-session', Date.now(), { directory: '/repo' }),
+      session('worktree-session', Date.now() - 1, {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      }),
+    ]);
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(2)
+    );
+    const header = Array.from(
+      container.querySelectorAll<HTMLElement>('.session-worktree-group-header')
+    ).find((element) => element.textContent?.includes('feature'))!;
+    header.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })
+    );
+    flushSolid();
+    clickMenuItem('Worktree files');
+
+    expect(showFiles).toHaveBeenCalledExactlyOnceWith('worktree-session', '/worktrees/feature');
     expect(document.querySelector('[aria-label="Worktree actions"]')).toBeNull();
   });
 
@@ -4006,6 +4038,7 @@ describe('SessionListView actions', () => {
     flushSolid();
     const menu = document.querySelector<HTMLElement>('[aria-label="Worktree actions"]');
     expect(menu?.textContent).not.toContain('Open in Editor');
+    expect(menu?.textContent).not.toContain('Worktree files');
     expect(menu?.textContent).toContain('Open in Terminal');
     clickMenuItem('Open in Terminal');
 

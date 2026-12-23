@@ -135,9 +135,11 @@ import { Tooltip } from '../Tooltip';
 import { clampPopupToViewport } from '../../lib/popup-position';
 import { sessionDiffSummaries } from './session-diff-summaries';
 import {
+  canShowWorktreeFiles,
   copySessionFolderPath,
   deleteSessionWorktree,
   openSessionTerminal,
+  showWorktreeFiles,
 } from './session-location-actions';
 import { sessionStore } from '../../lib/stores/session-store';
 import { sessionGoalStore } from '../../lib/stores/session-goal-store';
@@ -3205,6 +3207,25 @@ export function SessionListView(props: {
                     >
                       Copy path
                     </button>
+                    <Show
+                      when={menu().group.isWorktree && canShowWorktreeFiles(menu().group.directory)}
+                    >
+                      <div class="session-item-actions-separator" role="separator" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          const current = menu();
+                          setWorktreeMenu(null);
+                          void showWorktreeFiles(
+                            current.group.sessions[0]!.id,
+                            current.group.directory
+                          );
+                        }}
+                      >
+                        Worktree files
+                      </button>
+                    </Show>
                     <Show when={canArchiveGroup(menu().group) || canRemoveWorktree(menu().group)}>
                       <div class="session-item-actions-separator" role="separator" />
                       <Show when={canArchiveGroup(menu().group)}>

@@ -325,11 +325,13 @@ export function registerCommands(
     vscode.commands.registerCommand('varro.chat.navigateBack', async () => {
       sidebar.navigateHistory('back');
       await revealSidebar();
+      sidebar.requestInputFocus();
     }),
 
     vscode.commands.registerCommand('varro.chat.navigateForward', async () => {
       sidebar.navigateHistory('forward');
       await revealSidebar();
+      sidebar.requestInputFocus();
     }),
 
     vscode.commands.registerCommand('varro.about', async () => {

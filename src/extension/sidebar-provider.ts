@@ -180,6 +180,7 @@ import { EditorMcp } from './editor-mcp';
 import { SessionCleanupService } from './session-cleanup-service';
 import { getWorkspaceSessionIdsForEvent } from './sidebar-provider-utils';
 import { resolveServerLaunch } from './util/server-launch';
+import { WorktreeFilesView } from './worktree-files-view';
 
 function differsByMajorOrMinor(left: string, right: string) {
   const [leftMajor, leftMinor] = left.split('.').map(Number);
@@ -318,6 +319,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly usageReportService: UsageReportService;
   private readonly contextInspector: ContextInspector;
   private readonly editorMcp: EditorMcp;
+  private worktreeFilesView: WorktreeFilesView | null = null;
   private readonly contextFilesState: SidebarProviderContextFiles;
   private readonly bridge: SidebarProviderBridge;
   private readonly runtime: SidebarProviderRuntime;
@@ -1102,6 +1104,13 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       simulateNoProviders: this.simulateNoProviders,
       getRequestGeneration: () => webviewSession.getRequestGeneration(),
       getStatus: () => this.serverEventBridge.getStatus(),
+      showWorktreeFiles: (directory) => {
+        this.worktreeFilesView ??= new WorktreeFilesView();
+        return this.worktreeFilesView.show(directory);
+      },
+      closeWorktreeFiles: async (directory) => {
+        await this.worktreeFilesView?.closeWithin(directory);
+      },
       getSessionHistoryScope: (root) => this.sessionHistoryScopes.getForRoot(root),
       getSessionHistoryScopeByKey: (key) => this.sessionHistoryScopes.get(key),
       associateSessionHistoryScope: (root, key) => this.sessionHistoryScopes.associate(root, key),
@@ -4170,6 +4179,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     this.editorPanels.clear();
     this.restProxy.dispose();
     await this.setMermaidPreviewOpen(false);
+    await this.worktreeFilesView?.dispose();
     if (this.permissionModeFallbackRetryTimer) {
       clearTimeout(this.permissionModeFallbackRetryTimer);
       this.permissionModeFallbackRetryTimer = null;

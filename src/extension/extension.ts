@@ -19,6 +19,7 @@ import {
 } from './extension-config';
 import { migrateRenamedSettings } from './renamed-settings';
 import { configurePromptTrace } from './prompt-trace';
+import { WORKTREE_FILES_OPEN_CONTEXT } from './worktree-files-view';
 
 const CONTEXT_RESCOPE_RETRY_MS = 50;
 const CONTEXT_RESTART_GRACE_MS = 3000;
@@ -461,6 +462,8 @@ async function activateExtension(context: vscode.ExtensionContext) {
   })();
 
   void vscode.commands.executeCommand('setContext', 'varro:activated', true);
+  // Context keys outlive an extension host crash, which would leave the section without a provider.
+  void vscode.commands.executeCommand('setContext', WORKTREE_FILES_OPEN_CONTEXT, false);
   sidebarProvider.startProviderFileObservation();
   void (async () => {
     try {

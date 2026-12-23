@@ -27,7 +27,10 @@ export function matchSessionHistory(
     explicitWorkspaceDirectory,
     requestSignal,
   }: RouteContext,
-  callbacks: Pick<RestProxyCallbacks, 'postApiResponse' | 'activateSession' | 'server'>,
+  callbacks: Pick<
+    RestProxyCallbacks,
+    'postApiResponse' | 'activateSession' | 'server' | 'showWorktreeFiles' | 'closeWorktreeFiles'
+  >,
   catalog: Pick<
     SessionCatalog,
     | 'handleSessionHistoryScopeRequest'
@@ -210,6 +213,7 @@ export function matchSessionHistory(
       if (!(await detectGitWorktree(projectID, sessionDirectory, root))) {
         throw new Error('The worktree could not be verified. Refresh before removing it.');
       }
+      await callbacks.closeWorktreeFiles(sessionDirectory);
       await scope.request(
         'DELETE',
         `/experimental/worktree?projectID=${encodeURIComponent(projectID)}`,
@@ -232,6 +236,17 @@ export function matchSessionHistory(
         cwd: sessionDirectory,
       });
       terminal.show(false);
+      callbacks.postApiResponse(requestGeneration, { id: payload.id, data: true });
+    };
+
+  const showFilesMatch =
+    method === 'POST' && requestPathname.match(/^\/varro\/session\/([^/]+)\/files$/);
+  if (showFilesMatch)
+    return async () => {
+      if (!explicitWorkspaceDirectory) throw new Error('Session folder is unavailable');
+      const sessionID = decodeURIComponent(showFilesMatch[1]!);
+      const { sessionDirectory } = await readSessionLocation(sessionID);
+      await callbacks.showWorktreeFiles(sessionDirectory);
       callbacks.postApiResponse(requestGeneration, { id: payload.id, data: true });
     };
 

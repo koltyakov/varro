@@ -231,6 +231,8 @@ the shared invariants below remain true.
   ordinary reserve consumption and host resizing still release it.
 - The trailing Thinking, empty-reserve, and Worked states share one bottom slot outside virtual row
   prefixes. Switching states must not briefly mount both the loading label and dialog summary.
+  The background-waiting card is taller than the rows that replace it, so a followed transcript holds
+  the difference as append reserve. `scroll-background-handoff.spec.ts` covers each way it can end.
 - Asynchronous content must reserve its final layout space where practical. Images are the primary
   example: loading an image after its row remounts must not add hundreds of pixels to the row.
 - Remote Markdown images default to `ask`; `off` shows alt text and application-scoped `on` loads

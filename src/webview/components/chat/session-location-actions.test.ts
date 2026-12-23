@@ -1,16 +1,20 @@
 /* oxlint-disable anti-slop/no-module-mocking -- The action is tested at its chat-send, clipboard, and feedback boundaries without executing Git operations. */
+import { storePath } from '@solidjs/signals';
+import { flush as flushSolid } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sendMessage } from '../../hooks/useOpenCode';
 import { client } from '../../lib/client';
-import { error, setError } from '../../lib/state';
+import { error, setError, setState } from '../../lib/state';
 import { writeClipboard } from '../../lib/write-clipboard';
 import { showSessionActionFeedback } from './SessionActionFeedback';
 import {
+  canShowWorktreeFiles,
   copySessionFolderPath,
   deleteSessionWorktree,
   mergeSessionWorktree,
   moveSessionWorktreeResults,
   openSessionTerminal,
+  showWorktreeFiles,
 } from './session-location-actions';
 
 vi.mock('../../hooks/useOpenCode', () => ({ sendMessage: vi.fn() }));
@@ -146,6 +150,32 @@ describe('worktree location actions', () => {
     openTerminal.mockRejectedValueOnce(new Error('Session folder is unavailable'));
     expect(await openSessionTerminal('session-1', '/worktrees/feature')).toBe(false);
     expect(error()).toContain('Session folder is unavailable');
+  });
+
+  it('shows files in a worktree and reports host failures', async () => {
+    const showFiles = vi.spyOn(client.varro.session, 'showFiles').mockResolvedValueOnce(true);
+    expect(await showWorktreeFiles('session-1', '/worktrees/feature')).toBe(true);
+    expect(showFiles).toHaveBeenCalledWith('session-1', { directory: '/worktrees/feature' });
+    showFiles.mockRejectedValueOnce(new Error('The worktree folder no longer exists'));
+    expect(await showWorktreeFiles('session-1', '/worktrees/feature')).toBe(false);
+    expect(error()).toBe('The worktree folder no longer exists');
+  });
+
+  it('offers files only for folders outside every workspace folder', () => {
+    setState(storePath('editorContext', 'workspacePath', '/repo'));
+    setState(
+      storePath('editorContext', 'workspaceFolders', [
+        { name: 'repo', path: '/repo' },
+        { name: 'open', path: '/worktrees/open' },
+      ])
+    );
+    flushSolid();
+    expect(canShowWorktreeFiles('/worktrees/feature')).toBe(true);
+    expect(canShowWorktreeFiles('/worktrees/open')).toBe(false);
+    expect(canShowWorktreeFiles('/repo/.worktrees/feature')).toBe(false);
+    setState(storePath('editorContext', 'workspacePath', null));
+    setState(storePath('editorContext', 'workspaceFolders', []));
+    flushSolid();
   });
 
   it('copies full paths for moved folders as well as worktrees', async () => {

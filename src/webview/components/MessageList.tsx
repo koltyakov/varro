@@ -9776,6 +9776,39 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
   );
 
+  // The waiting card is taller than the Thinking or Worked row that replaces it. Hold the difference
+  // as bottom reserve, or the shorter range clamps the followed transcript downward.
+  createEffect(
+    () => {
+      const sessionId = state.activeSessionId;
+      const waiting = waitingForBackground() && !isSessionCompacting() && !managedChildWorking();
+      return { sessionId, waiting, heldTop: untrack(() => containerRef?.scrollTop ?? 0) };
+    },
+    ({ sessionId, waiting, heldTop }, previous) => {
+      if (!previous?.waiting || waiting || previous.sessionId !== sessionId) return;
+      if (
+        !containerRef ||
+        containerRef.clientHeight <= 1 ||
+        !pinnedToBottom ||
+        pointerScrollOwnershipActive ||
+        !untrack(autoScroll) ||
+        untrack(hydratingSession) ||
+        untrack(stickyNavigationOwnsScroll) ||
+        inlinePreviewOwnsBottom() ||
+        fontReflowOwnsBottom()
+      )
+        return;
+      const shortfall = heldTop - (containerRef.scrollHeight - containerRef.clientHeight);
+      if (shortfall <= 0.5) return;
+      appendBottomReserveTarget = heldTop;
+      setAppendBottomReserve((reserve) => reserve + Math.ceil(shortfall));
+      queueMicrotask(() => {
+        if (!disposed && state.activeSessionId === sessionId && autoScroll())
+          setPreservedScrollTop(heldTop);
+      });
+    }
+  );
+
   // These renderer-local marks include the existing geometry/viewport-fill hold.
   // They observe readiness without shortening it or taking scroll ownership.
   let measuredHydration = false;

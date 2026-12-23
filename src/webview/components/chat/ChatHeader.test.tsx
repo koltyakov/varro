@@ -206,10 +206,10 @@ describe('ActiveChatHeader', () => {
         'Open in Editor',
         'Open in Terminal',
         'Copy path',
-        ...(worktree ? ['Merge changes', 'Move changes'] : []),
+        ...(worktree ? ['Worktree files', 'Merge changes', 'Move changes'] : []),
       ]);
       expect(document.body.querySelectorAll('[role="menu"] [role="separator"]')).toHaveLength(
-        worktree ? 1 : 0
+        worktree ? 2 : 0
       );
       items.find((item) => item.textContent?.trim() === 'Copy path')!.click();
       flushSolid();
@@ -231,6 +231,24 @@ describe('ActiveChatHeader', () => {
     const menu = document.body.querySelector('[aria-label="Session actions"]')!;
     expect(menu.textContent).toContain('Copy session ID');
     expect(menu.textContent).not.toMatch(/worktree|Merge changes|Move changes/i);
+  });
+
+  it('shows the files of the active worktree chat', () => {
+    const showFiles = vi.spyOn(locationActions, 'showWorktreeFiles').mockResolvedValue(true);
+    setState(
+      storePath('sessions', [session({ directory: '/worktrees/feature', isGitWorktree: true })])
+    );
+    flushSolid();
+    renderHeader();
+    flushSolid();
+    container.querySelector<HTMLButtonElement>('.chat-header-location')!.click();
+    flushSolid();
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+      .find((item) => item.textContent?.trim() === 'Worktree files')!
+      .click();
+    flushSolid();
+    expect(showFiles).toHaveBeenCalledExactlyOnceWith('session-1', '/worktrees/feature');
+    expect(document.body.querySelector('[aria-label="Session folder actions"]')).toBeNull();
   });
 
   it('opens a terminal in the active worktree chat', () => {

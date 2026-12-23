@@ -225,6 +225,8 @@ export interface RestProxyCallbacks {
     signal?: AbortSignal
   ): Promise<unknown>;
   openReferencedSession?(session: SessionLookup): Promise<void>;
+  showWorktreeFiles(directory: string): Promise<void>;
+  closeWorktreeFiles(directory: string): Promise<void>;
   sessionTransferred?(
     sessionID: string,
     directory: string,

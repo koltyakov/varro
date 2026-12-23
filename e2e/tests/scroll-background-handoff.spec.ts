@@ -4,8 +4,14 @@ import type { AssistantMessage, MessageEntry, Session } from '../../src/webview/
 import { installPlaybackCapture } from './helpers';
 
 for (const measured of [false, true]) {
-  for (const split of [false, true]) {
-    test(`background completion preserves painted content: ${split ? 'split' : 'batched'} notice, ${measured ? 'measured' : 'short'}`, async ({
+  for (const completion of [
+    'batched notice',
+    'split notice',
+    'resume',
+    'idle',
+    'idle while scrolled up',
+  ] as const) {
+    test(`background completion preserves painted content: ${completion}, ${measured ? 'measured' : 'short'}`, async ({
       page,
     }) => {
       await page.setViewportSize({ width: 486, height: 794 });
@@ -137,8 +143,13 @@ for (const measured of [false, true]) {
         )
         .toBeLessThanOrEqual(1);
       await page.waitForTimeout(400);
+      if (completion === 'idle while scrolled up') {
+        await page.locator('.interactive-list').hover();
+        await page.mouse.wheel(0, -120);
+        await page.waitForTimeout(400);
+      }
       const result = await page.evaluate(
-        async ({ sessionID, assistant: resumedFrom, split: splitNotice }) => {
+        async ({ sessionID, assistant: resumedFrom, completion: ending }) => {
           // SAFETY: This isolated page installs the production-event replay transport.
           const harness = (
             window as Window & { __varroE2E?: { replayServerEvent(event: ServerEvent): void } }
@@ -156,51 +167,57 @@ for (const measured of [false, true]) {
             worked: list.querySelectorAll('.assistant-dialog-summary').length,
           });
           const samples = [sample()];
-          harness.replayServerEvent({
-            type: 'message.updated',
-            properties: {
-              info: {
-                id: 'background-notice',
-                sessionID,
-                role: 'user',
-                time: { created: Date.now() },
-                agent: 'build',
-                model: { providerID: 'openai', modelID: 'gpt-5' },
+          if (ending === 'batched notice' || ending === 'split notice') {
+            harness.replayServerEvent({
+              type: 'message.updated',
+              properties: {
+                info: {
+                  id: 'background-notice',
+                  sessionID,
+                  role: 'user',
+                  time: { created: Date.now() },
+                  agent: 'build',
+                  model: { providerID: 'openai', modelID: 'gpt-5' },
+                },
               },
-            },
-          });
-          if (splitNotice) {
-            await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-            samples.push(sample());
+            });
+            if (ending === 'split notice') {
+              await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+              samples.push(sample());
+            }
+            harness.replayServerEvent({
+              type: 'message.part.updated',
+              properties: {
+                part: {
+                  id: 'notice-text',
+                  messageID: 'background-notice',
+                  sessionID,
+                  type: 'text',
+                  synthetic: true,
+                  text: '<shell id="background-shell" state="completed" command="npm test">\nAll checks passed.\n</shell>',
+                },
+              },
+            });
           }
           harness.replayServerEvent({
-            type: 'message.part.updated',
-            properties: {
-              part: {
-                id: 'notice-text',
-                messageID: 'background-notice',
-                sessionID,
-                type: 'text',
-                synthetic: true,
-                text: '<shell id="background-shell" state="completed" command="npm test">\nAll checks passed.\n</shell>',
-              },
-            },
-          });
-          harness.replayServerEvent({
             type: 'session.status',
-            properties: { sessionID, status: { type: 'busy' } },
-          });
-          harness.replayServerEvent({
-            type: 'message.updated',
             properties: {
-              info: {
-                ...resumedFrom,
-                id: 'resumed-answer',
-                finish: undefined,
-                time: { created: Date.now() },
-              },
+              sessionID,
+              status: { type: ending.startsWith('idle') ? 'idle' : 'busy' },
             },
           });
+          if (!ending.startsWith('idle'))
+            harness.replayServerEvent({
+              type: 'message.updated',
+              properties: {
+                info: {
+                  ...resumedFrom,
+                  id: 'resumed-answer',
+                  finish: undefined,
+                  time: { created: Date.now() },
+                },
+              },
+            });
           const deadline = performance.now() + 1200;
           while (performance.now() < deadline) {
             await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -208,7 +225,7 @@ for (const measured of [false, true]) {
           }
           return { samples, connected: marker.isConnected };
         },
-        { sessionID: session.id, assistant, split }
+        { sessionID: session.id, assistant, completion }
       );
       await test.info().attach('background-handoff-frames', {
         body: JSON.stringify(result),
@@ -217,14 +234,40 @@ for (const measured of [false, true]) {
       expect(result.connected).toBe(true);
       expect(result.samples.at(-1)?.background).toBe(false);
       expect(result.samples.at(-1)?.loading).toBe(24);
-      expect(result.samples.every((sample) => sample.worked <= result.samples[0]!.worked)).toBe(
-        true
-      );
+      const worked = result.samples[0]!.worked + (completion.startsWith('idle') ? 1 : 0);
+      expect(result.samples.every((sample) => sample.worked <= worked)).toBe(true);
       expect(
         result.samples
           .slice(1)
           .filter((sample, index) => sample.top > result.samples[index]!.top + 0.1)
       ).toEqual([]);
+      if (completion === 'idle while scrolled up') {
+        // Nothing holds a detached reader's bottom, so neither direction may move.
+        expect(result.samples.at(-1)!.top).toBeCloseTo(result.samples[0]!.top, 0);
+        await expect(page.locator('.append-scroll-bottom-reserve')).toHaveCount(0);
+      }
+      if (completion !== 'resume') return;
+      // The held height is only a stand-in. The resumed answer takes it over.
+      await page.evaluate((sessionID) => {
+        // SAFETY: This isolated page installs the production-event replay transport.
+        const harness = (
+          window as Window & { __varroE2E?: { replayServerEvent(event: ServerEvent): void } }
+        ).__varroE2E!;
+        harness.replayServerEvent({
+          type: 'message.part.updated',
+          properties: {
+            part: {
+              id: 'resumed-text',
+              messageID: 'resumed-answer',
+              sessionID,
+              type: 'text',
+              text: Array.from({ length: 6 }, (_, index) => `Resumed line ${index}.`).join('\n\n'),
+            },
+          },
+        });
+      }, session.id);
+      await expect(page.getByText('Resumed line 5.')).toBeInViewport();
+      await expect(page.locator('.append-scroll-bottom-reserve')).toHaveCount(0);
     });
   }
 }
