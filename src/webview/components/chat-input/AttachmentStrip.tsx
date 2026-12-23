@@ -9,6 +9,10 @@ import { getDroppedFileLabel } from '../../lib/path-display';
 import { AttachmentChip } from './AttachmentChip';
 import { ProblemsTooltip } from '../ProblemsTooltip';
 import { getProblemsSeverity } from '../../lib/editor-problems';
+import {
+  getFollowupAttachmentLabel,
+  readFollowupAttachment,
+} from '../../../shared/followup-attachment';
 import { getChatAnnotationLabel, readChatAnnotation } from '../../../shared/chat-annotation';
 import { AnnotationTooltip } from './AnnotationTooltip';
 
@@ -180,6 +184,7 @@ export function AttachmentStrip(props: {
           if (item.type === 'file') {
             const database = () => item.value.database;
             const annotation = () => readChatAnnotation(item.value);
+            const followup = () => readFollowupAttachment(item.value);
             const lineRange = () => {
               const source = database();
               return source
@@ -191,22 +196,27 @@ export function AttachmentStrip(props: {
                 label={
                   annotation()
                     ? getChatAnnotationLabel(annotation()!.note)
-                    : getDroppedFileLabel(item.value)
+                    : followup()
+                      ? getFollowupAttachmentLabel(followup()!.title)
+                      : getDroppedFileLabel(item.value)
                 }
-                preserveExtension={annotation() ? false : undefined}
+                preserveExtension={annotation() || followup() ? false : undefined}
                 path={item.value.relativePath || item.value.path}
                 detail={lineRange()}
                 icon={
                   annotation()
                     ? 'message-text'
-                    : database()
-                      ? 'table'
-                      : item.value.type === 'directory'
-                        ? 'folder'
-                        : 'file'
+                    : followup()
+                      ? 'followup'
+                      : database()
+                        ? 'table'
+                        : item.value.type === 'directory'
+                          ? 'folder'
+                          : 'file'
                 }
                 title={(() => {
                   if (annotation()) return undefined;
+                  if (followup()) return followup()!.prompt;
                   const source = database();
                   if (source)
                     return `${source.name}${source.dataSource ? ` · ${source.dataSource}` : ''} · ${lineRange()}`;

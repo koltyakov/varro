@@ -1,5 +1,9 @@
 import { ariaBoolean } from '../../lib/aria';
 import { createEffect, For, Show, createSignal, onCleanup, untrack } from 'solid-js';
+import {
+  getFollowupAttachmentLabel,
+  readFollowupAttachment,
+} from '../../../shared/followup-attachment';
 import { getChatAnnotationLabel, readChatAnnotation } from '../../../shared/chat-annotation';
 import { setHostDragImage } from '../../host/extensions';
 import type { QueuedMessage } from '../../lib/app-state-types';
@@ -44,7 +48,7 @@ export type QueuedMessageItem = Pick<
   | 'queuedContext'
 > & {
   /** Display labels from canonical pending-message file parts, not composer attachments. */
-  annotationLabels?: Record<string, string>;
+  attachmentLabels?: Record<string, string>;
 };
 
 function bindQueueOverflowFade(trackItemCount: () => number) {
@@ -96,7 +100,7 @@ export function PendingSteers(props: {
       >
         <For each={props.items}>
           {(item) => {
-            const label = () => getAnnotationPreviewText(item) || 'Attached context';
+            const label = () => getAttachmentPreviewText(item) || 'Attached context';
             return (
               <div class="chat-queue-item" role="listitem" data-steered-message-id={item.id}>
                 <div class="chat-queue-body">
@@ -207,7 +211,7 @@ export function QueuedMessages(props: {
                     problemReferenceMarker(reference),
                     `${problemReferenceLabel(reference)} ${problemReferenceLocation(reference)}`
                   ),
-                getAnnotationPreviewText(item())
+                getAttachmentPreviewText(item())
               ) ||
               [
                 imageCount() > 0
@@ -451,15 +455,17 @@ export function QueuedMessages(props: {
   );
 }
 
-function getAnnotationPreviewText(
-  item: Pick<QueuedMessageItem, 'text' | 'droppedFiles' | 'annotationLabels'>
+function getAttachmentPreviewText(
+  item: Pick<QueuedMessageItem, 'text' | 'droppedFiles' | 'attachmentLabels'>
 ): string {
   let text = item.text;
-  const labels = new Map(Object.entries(item.annotationLabels ?? {}));
+  const labels = new Map(Object.entries(item.attachmentLabels ?? {}));
   for (const file of item.droppedFiles ?? []) {
+    const marker = `@${file.relativePath || file.path}`;
     const annotation = readChatAnnotation(file);
-    if (!annotation) continue;
-    labels.set(`@${file.relativePath || file.path}`, getChatAnnotationLabel(annotation.note));
+    const followup = readFollowupAttachment(file);
+    if (annotation) labels.set(marker, getChatAnnotationLabel(annotation.note));
+    else if (followup) labels.set(marker, getFollowupAttachmentLabel(followup.title));
   }
   for (const [marker, label] of labels) text = text.replaceAll(marker, () => `[${label}]`);
   return text;

@@ -21,6 +21,10 @@ import {
   getChatAnnotationLabel,
   readChatAnnotationFilePart,
 } from '../../../shared/chat-annotation';
+import {
+  getFollowupAttachmentLabel,
+  readFollowupFilePart,
+} from '../../../shared/followup-attachment';
 import { AnnotationTooltip } from '../chat-input/AnnotationTooltip';
 import type { InlineProblemAttachment } from '../../../shared/protocol';
 import {
@@ -79,7 +83,7 @@ import { AgentChip } from './AgentChip';
 import { InlineMessageImage } from '../InlineMessageImage';
 import { MaterialChipIcon } from '../MaterialChipIcon';
 import { isFunction } from '../../lib/runtime-values';
-import { messageTextIcon, navArrowLeftIcon, navArrowRightIcon } from '../../lib/ui-icons';
+import { messageTextIcon, navArrowLeftIcon, navArrowRightIcon, playIcon } from '../../lib/ui-icons';
 import { UiIcon } from '../UiIcon';
 import { formatSkillReference } from '../../lib/skill-reference';
 import {
@@ -2292,6 +2296,7 @@ function getInlineFileMarker(part: FilePart): string | null {
 
 function MessageFileAttachment(props: { part: FilePart; inline?: boolean; marker?: string }) {
   const annotation = createMemo(() => readChatAnnotationFilePart(props.part));
+  const followup = createMemo(() => readFollowupFilePart(props.part));
   const label = () => getMessageFileAttachmentLabel(props.part);
   const path = () => props.part.source?.path || props.part.filename;
   const canOpen = () =>
@@ -2335,7 +2340,7 @@ function MessageFileAttachment(props: { part: FilePart; inline?: boolean; marker
           : 'chat-attachment-chip message-attachment-chip'
       }
       data-copy-marker={props.marker}
-      title={annotation() ? undefined : error() || label()}
+      title={annotation() ? undefined : error() || followup()?.prompt || label()}
       aria-label={error() ? `${label()}: ${error()}. Click to retry` : label()}
       aria-busy={ariaBoolean(loading())}
       role={canOpen() ? 'button' : undefined}
@@ -2353,10 +2358,18 @@ function MessageFileAttachment(props: { part: FilePart; inline?: boolean; marker
         }
       }}
     >
-      <Show when={annotation()} fallback={<FileTypeIcon path={path()} class="chip-icon" />}>
-        <UiIcon source={messageTextIcon} class="chip-icon" width={12} height={12} />
+      <Show
+        when={annotation() || followup()}
+        fallback={<FileTypeIcon path={path()} class="chip-icon" />}
+      >
+        <UiIcon
+          source={annotation() ? messageTextIcon : playIcon}
+          class="chip-icon"
+          width={12}
+          height={12}
+        />
       </Show>
-      <AttachmentLabel label={label()} preserveExtension={!annotation()} />
+      <AttachmentLabel label={label()} preserveExtension={!annotation() && !followup()} />
     </span>
   );
   return (
@@ -2369,6 +2382,8 @@ function MessageFileAttachment(props: { part: FilePart; inline?: boolean; marker
 function getMessageFileAttachmentLabel(part: FilePart): string {
   const annotation = readChatAnnotationFilePart(part);
   if (annotation) return getChatAnnotationLabel(annotation.note);
+  const followup = readFollowupFilePart(part);
+  if (followup) return getFollowupAttachmentLabel(followup.title);
   const path = part.source?.path || part.filename;
   return path ? formatDisplayPath(path, state.editorContext.workspacePath) : '(file)';
 }

@@ -21,8 +21,8 @@ describe('prompt text attachments', () => {
     });
   });
 
-  it('round-trips attachments without prompt text', () => {
-    const attachments = [{ name: 'annotation-a781acb7.txt', text: 'note' }];
+  it.each(['annotation', 'followup'])('round-trips %s attachments without prompt text', (kind) => {
+    const attachments = [{ name: `${kind}-a781acb7.txt`, text: 'note' }];
     expect(splitPromptTextAttachments(appendPromptTextAttachments('', attachments))).toEqual({
       text: '',
       attachments,

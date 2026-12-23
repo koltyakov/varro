@@ -4,10 +4,27 @@ import { getBoundedMessageFileChanges, getToolFileChanges } from '../shared/tool
 import type { FilePart, ToolPart } from '../shared/opencode-types';
 import { getSearchResultCount } from '../shared/tool-summary';
 import { createChatAnnotation } from '../shared/chat-annotation';
+import { createFollowupAttachment } from '../shared/followup-attachment';
 import { pastedTextDataUrl } from '../shared/pasted-text';
 
 describe('deferred history content', () => {
   const base = { id: 'part-1', sessionID: 'session-1', messageID: 'message-1' };
+
+  it('keeps follow-up display context when deferring the full attachment', () => {
+    const action = { title: 'Fix the parser', prompt: 'Fix the empty-token bug.' };
+    const file = createFollowupAttachment(action);
+    const projected = projectDeferredPart({
+      id: 'part-1',
+      sessionID: 'session-1',
+      messageID: 'message-1',
+      type: 'file',
+      mime: 'text/plain',
+      filename: file.relativePath,
+      url: pastedTextDataUrl(file.pastedText!),
+    });
+    expect(projected).toMatchObject({ followup: action });
+    expect(projected.url).toContain('varro-content:');
+  });
 
   it('keeps bounded annotation display context when deferring the full attachment', () => {
     const file = createChatAnnotation(

@@ -7,6 +7,7 @@ import { client } from '../../lib/client';
 import type { FollowupSuggestionSet } from '../../../shared/followups';
 import { checkIcon, xmarkIcon } from '../../lib/ui-icons';
 import { error, replaceMessages, setError, setState, state } from '../../lib/state';
+import { registerFollowupPromptTarget } from '../../lib/followup-prompt-target';
 import * as clipboard from '../../lib/write-clipboard';
 import {
   assistantMessage,
@@ -592,6 +593,54 @@ describe('FollowupSuggestions', () => {
     expect(client.varro.dismissFollowups).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    'adds an action to the prompt with the composer focused: %s',
+    async (composerFocused) => {
+      await mountCompleted();
+      const composer = document.createElement('div');
+      composer.className = 'interactive-input-part';
+      composer.innerHTML = '<div contenteditable="true" tabindex="0"></div>';
+      document.body.append(composer);
+      const editor = composer.querySelector<HTMLElement>('div')!;
+      const target = vi.fn(() => true);
+      const unregister = registerFollowupPromptTarget(target);
+      try {
+        const button = container.querySelector<HTMLButtonElement>(
+          '.followup-suggestions-actions button'
+        )!;
+        if (composerFocused) editor.focus();
+        const press = new MouseEvent('mousedown', { button: 2, bubbles: true, cancelable: true });
+        button.dispatchEvent(press);
+        expect(press.defaultPrevented).toBe(composerFocused);
+        button.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        await flush();
+        flushSolid();
+        menuItem('Add to prompt').click();
+        flushSolid();
+        expect(target).toHaveBeenCalledExactlyOnceWith({
+          sessionId: 'session-1',
+          action: actions[0],
+          inline: composerFocused,
+        });
+        if (composerFocused) expect(document.activeElement).toBe(editor);
+        expect(container.querySelector('.followup-suggestions')).not.toBeNull();
+        expect(mocks.send).not.toHaveBeenCalled();
+      } finally {
+        unregister();
+        composer.remove();
+      }
+    }
+  );
+
+  it('reports an action that no composer accepts', async () => {
+    await mountCompleted();
+    await openActionMenu();
+    flushSolid();
+    menuItem('Add to prompt').click();
+    flushSolid();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Could not add');
+  });
+
   it('queues multiple actions paused while keeping the remaining suggestions available', async () => {
     await mountCompleted();
     vi.mocked(client.varro.followups).mockResolvedValue(suggestions);
@@ -699,6 +748,11 @@ describe('FollowupSuggestions', () => {
     flushSolid();
     expect(document.activeElement).toBe(menuItem('Copy description'));
     menuItem('Copy description').dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })
+    );
+    flushSolid();
+    expect(document.activeElement).toBe(menuItem('Add to prompt'));
+    menuItem('Add to prompt').dispatchEvent(
       new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })
     );
     flushSolid();

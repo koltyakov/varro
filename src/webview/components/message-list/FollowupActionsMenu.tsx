@@ -8,6 +8,7 @@ export function FollowupActionsMenu(props: {
   y: number;
   onClose: () => void;
   onCopy: () => void;
+  onAddToPrompt: () => void;
   onQueue: () => void;
   /** Omitted for the combined All action, which has no single session link. */
   onRunInNewSession?: () => void;
@@ -17,6 +18,7 @@ export function FollowupActionsMenu(props: {
   const items = (): ActionsMenuItem[] => {
     const result: ActionsMenuItem[] = [
       { label: 'Copy description', onSelect: props.onCopy },
+      { label: 'Add to prompt', onSelect: props.onAddToPrompt },
       { label: 'Add to queue (paused)', onSelect: props.onQueue },
     ];
     if (props.onRunInNewSession)

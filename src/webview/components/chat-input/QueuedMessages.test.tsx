@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import { createChatAnnotation, getChatAnnotationLabel } from '../../../shared/chat-annotation';
+import { createFollowupAttachment } from '../../../shared/followup-attachment';
 import { PendingSteers, QueuedMessages, type QueuedMessageItem } from './QueuedMessages';
 
 let container: HTMLDivElement;
@@ -108,7 +109,7 @@ describe('queued annotation previews', () => {
           id: 'pending',
           sessionId: 'session-1',
           text,
-          annotationLabels: { [`@${file.relativePath}`]: 'Check this' },
+          attachmentLabels: { [`@${file.relativePath}`]: 'Check this' },
         },
       ]
     );
@@ -116,6 +117,13 @@ describe('queued annotation previews', () => {
       [...container.querySelectorAll('.chat-queue-label')].map((label) => label.textContent)
     ).toEqual(['Steer [Check this]', 'Steer [Check this]']);
     expect(container.querySelector('.chat-queue-label .ui-icon')).toBeNull();
+  });
+
+  it('formats follow-up references with their titles', () => {
+    const file = createFollowupAttachment({ title: 'Fix `parse()`', prompt: 'Fix it.' });
+    const text = `Then @${file.relativePath}`;
+    mount([{ id: 'queued-1', sessionId: 'session-1', text, droppedFiles: [file] }]);
+    expect(container.querySelector('.chat-queue-label')?.textContent).toBe('Then [Fix parse()]');
   });
 
   it('leaves ordinary file mentions and missing annotation attachments unchanged', () => {

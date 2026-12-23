@@ -271,16 +271,18 @@ describe('trimmed transcript archive', () => {
     expect(progress.at(-1)).toContain('committing archive');
   });
 
-  it('hydrates only pasted-text and annotation blobs, not image blobs', async () => {
+  it('hydrates only prompt text attachment blobs, not image blobs', async () => {
     const f = await fixture();
     const pastedHash = 'a'.repeat(64);
     const annotationHash = 'b'.repeat(64);
+    const followupHash = 'd'.repeat(64);
     const history = [
       {
         ...user('prompt'),
         files: [
           { mime: 'text/plain', name: 'pasted-text-1234abcd.txt', uri: `media:${pastedHash}` },
           { mime: 'text/plain', name: 'annotation-1234abcd.txt', uri: `media:${annotationHash}` },
+          { mime: 'text/plain', name: 'followup-1234abcd.txt', uri: `media:${followupHash}` },
           // No matching image blob exists. Reading it would fail this archive.
           { mime: 'image/png', name: 'image.png', uri: `media:${'c'.repeat(64)}` },
         ],
@@ -292,6 +294,7 @@ describe('trimmed transcript archive', () => {
     const insert = database.prepare('INSERT INTO blob VALUES (?, ?)');
     insert.run(pastedHash, Buffer.from('Pasted request\n精确'));
     insert.run(annotationHash, Buffer.from('Selected text and comment'));
+    insert.run(followupHash, Buffer.from('Follow-up request'));
     await f.archive.archive([f.session]);
     expect(f.request).not.toHaveBeenCalled();
     expect(readArchive().turns).toMatchObject([
@@ -302,6 +305,7 @@ describe('trimmed transcript archive', () => {
               attachments: [
                 { text: 'Pasted request\n精确', omitted: false },
                 { text: 'Selected text and comment', omitted: false },
+                { text: 'Follow-up request', omitted: false },
                 { name: 'image.png', omitted: true },
               ],
             },

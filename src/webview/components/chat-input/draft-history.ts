@@ -8,6 +8,10 @@ import {
   MAX_PASTED_TEXT_BYTES,
   MAX_PASTED_TEXT_TOTAL_BYTES,
 } from '../../../shared/pasted-text';
+import {
+  createFollowupAttachment,
+  type FollowupAttachment,
+} from '../../../shared/followup-attachment';
 import { writeStored } from '../../lib/state-storage';
 import { draftProblemsKey } from '../../lib/input-draft-persistence';
 import type { DroppedFile } from '../../../shared/protocol';
@@ -193,6 +197,37 @@ export function createDraftHistory(options: HistoryOptions) {
     queueMicrotask(() => options.richEditorRef?.focus({ preventScroll: true }));
   }
 
+  /** Inserts a follow-up chip at the caret, or attaches it when there is no draft caret to use. */
+  function attachFollowup(action: FollowupAttachment, inline: boolean) {
+    const file = createFollowupAttachment(action);
+    if (composerFiles().some((item) => item.pastedText === file.pastedText)) {
+      showSessionActionFeedback('This follow-up is already in the prompt', 'warning');
+      return;
+    }
+    const totalBytes = composerFiles().reduce(
+      (sum, item) => sum + pastedTextBytes(item.pastedText ?? ''),
+      pastedTextBytes(file.pastedText ?? '')
+    );
+    if (totalBytes > MAX_PASTED_TEXT_TOTAL_BYTES) {
+      showSessionActionFeedback(
+        'Follow-ups and pasted text are limited to 256 KB per draft.',
+        'warning'
+      );
+      return;
+    }
+    const text = inputText();
+    addContextFile(file);
+    // Like a pasted image, an empty draft keeps the chip in the attachment strip.
+    if (!inline || !text.trim()) return;
+    const caret = Math.min(caretPosition(), text.length);
+    const before = text.slice(0, caret);
+    const prefix = shouldPadInlineInsertion(before.at(-1)) ? ' ' : '';
+    const insertion = `${prefix}@${file.relativePath}${getInlineInsertionSuffix(text, caret)}`;
+    setInputText(`${before}${insertion}${text.slice(caret)}`);
+    setCaretPosition(caret + insertion.length);
+    queueMicrotask(() => options.richEditorRef?.focus({ preventScroll: true }));
+  }
+
   const composerHistory = createComposerHistory();
   createEffect(
     () => (state.inlineProblems.length ? cloneInlineProblems(state.inlineProblems) : null),
@@ -258,6 +293,7 @@ export function createDraftHistory(options: HistoryOptions) {
     attachLargePaste,
     captureComposerSnapshot,
     attachChatAnnotation,
+    attachFollowup,
     composerHistory,
     applyComposerHistoryAction,
     get applyingComposerHistory() {

@@ -160,6 +160,7 @@ import {
   steeringQueuedMessageIds,
 } from './chat-input/queued-steer';
 import { LspPicker } from './LspPicker';
+import { registerFollowupPromptTarget } from '../lib/followup-prompt-target';
 import { ChatTextAnnotation } from './chat-input/ChatTextAnnotation';
 import { McpPicker } from './McpPicker';
 import { ModelPicker } from './ModelPicker';
@@ -629,9 +630,18 @@ export function ChatInput(
     attachPlanText,
     captureComposerSnapshot,
     attachChatAnnotation,
+    attachFollowup,
     composerHistory,
     applyComposerHistoryAction,
   } = history;
+  onCleanup(
+    registerFollowupPromptTarget(({ sessionId, action, inline }) => {
+      if (props.newSession || composerSessionId() !== sessionId || composerEditingMessage())
+        return false;
+      attachFollowup(action, inline);
+      return true;
+    })
+  );
 
   const currentModel = createComposerModel({ editSelectedModel, composerEditingMessage });
 

@@ -657,6 +657,8 @@ Generating suggestions sends the current request and answer for extra inference 
 
 Hover a suggestion to preview its prompt. Click to send it, preserving your agent, permissions, draft, and attachments. When two or more suggestions are compatible, an **All** button (also **Send all follow-ups** in an action's context menu) sends them as one combined request.
 
+Right-click a suggestion and choose **Add to prompt** to combine it with your own instructions. If you are typing in the composer, the follow-up becomes a chip at the cursor. Otherwise, or when the draft is empty, it is attached above the input. Hover the chip to see the full prompt.
+
 ### Inline prompt completion
 
 Inline prompt completion is off by default and requires v2 with a supported direct API-key connection. Right-click an eligible model in the Models view and choose **Use for prompt completion**, or set `varro.promptCompletion.model`. Choose **Don't use for prompt completion** to disable it.

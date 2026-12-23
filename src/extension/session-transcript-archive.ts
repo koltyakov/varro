@@ -3,7 +3,10 @@ import { dirname, join, parse } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { asRecord, type UnknownRecord } from '../shared/type-utils';
 import { readPastedTextDataUrl } from '../shared/pasted-text';
-import { splitPromptTextAttachments } from '../shared/prompt-text-attachments';
+import {
+  isPromptTextAttachmentName,
+  splitPromptTextAttachments,
+} from '../shared/prompt-text-attachments';
 import type { OpenCodeServer } from './server';
 import { LocalSessionTranscriptReader } from './local-session-transcript';
 import { usageDatabasePaths } from './usage-database-paths';
@@ -385,8 +388,7 @@ function readAttachment(value: unknown): TranscriptAttachment {
   if (!file || typeof file.mime !== 'string') throw new Error('Malformed transcript attachment.');
   const name = file.name ?? file.filename ?? 'Attachment';
   if (typeof name !== 'string') throw new Error('Malformed transcript attachment name.');
-  const inlineText =
-    file.mime === 'text/plain' && /^(?:pasted-text|annotation)-[a-f0-9]{8}\.txt$/.test(name);
+  const inlineText = file.mime === 'text/plain' && isPromptTextAttachmentName(name);
   let text: string | undefined;
   if (inlineText) {
     text =

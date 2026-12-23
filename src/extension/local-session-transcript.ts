@@ -169,17 +169,17 @@ const read = (session) => {
         for (const file of fileMetadata.iterate(row.id, session.id)) {
           if (!file.valid || typeof file.mime !== 'string') throw new Error('Malformed transcript file.');
           const attachment = { mime: file.mime, name: file.name ?? undefined };
-          if (file.mime === 'text/plain' && typeof file.name === 'string' && /^(?:pasted-text|annotation)-[a-f0-9]{8}\.txt$/.test(file.name)) {
+          if (file.mime === 'text/plain' && typeof file.name === 'string' && /^(?:pasted-text|annotation|followup)-[a-f0-9]{8}\.txt$/.test(file.name)) {
             const prefix = '$.files[' + file.key + ']';
             const values = JSON.parse(fileData.get(prefix + '.data', prefix + '.uri', prefix + '.url', row.id, session.id).data);
             if (typeof values[0] === 'string') attachment.data = values[0];
             else if (typeof values[1] === 'string' && /^media:[a-f0-9]{64}$/.test(values[1])) {
               if (!has('blob', ['hash', 'data'])) throw new ApiRequired();
               const blob = database.prepare('SELECT data FROM blob WHERE hash = ? AND length(data) <= 65536').get(values[1].slice(6));
-              if (!blob || !(blob.data instanceof Uint8Array)) throw new Error('Pasted-text or annotation blob is missing or exceeds 64 KB.');
+              if (!blob || !(blob.data instanceof Uint8Array)) throw new Error('Prompt text attachment blob is missing or exceeds 64 KB.');
               attachment.data = Buffer.from(blob.data).toString('base64');
             } else if (typeof values[2] === 'string') attachment.url = values[2];
-            else throw new Error('Pasted-text or annotation content is unavailable.');
+            else throw new Error('Prompt text attachment content is unavailable.');
           }
           message.files.push(attachment);
         }
@@ -208,7 +208,7 @@ const readLegacy = (session) => {
   if (!has('part',['id','session_id','message_id','time_created','data']) || !has('message',['id','session_id','time_created','data'])) throw new Error('Unsupported legacy transcript layout.');
   const messages = [];
   let count = 0;
-  const parts = database.prepare("SELECT json_valid(data) AS valid, json_extract(data,'$.type','$.synthetic','$.ignored','$.mime','$.filename','$.name') AS fields, CASE WHEN json_extract(data,'$.type')='text' THEN json_extract(data,'$.text') END AS text, CASE WHEN json_extract(data,'$.type')='file' AND json_extract(data,'$.mime')='text/plain' THEN CASE WHEN coalesce(json_extract(data,'$.name'),json_extract(data,'$.filename')) GLOB 'pasted-text-*.txt' OR coalesce(json_extract(data,'$.name'),json_extract(data,'$.filename')) GLOB 'annotation-*.txt' THEN json_extract(data,'$.url','$.data') END END AS attachment FROM part WHERE message_id=? AND session_id=? ORDER BY time_created,id LIMIT ?");
+  const parts = database.prepare("SELECT json_valid(data) AS valid, json_extract(data,'$.type','$.synthetic','$.ignored','$.mime','$.filename','$.name') AS fields, CASE WHEN json_extract(data,'$.type')='text' THEN json_extract(data,'$.text') END AS text, CASE WHEN json_extract(data,'$.type')='file' AND json_extract(data,'$.mime')='text/plain' THEN CASE WHEN coalesce(json_extract(data,'$.name'),json_extract(data,'$.filename')) GLOB 'pasted-text-*.txt' OR coalesce(json_extract(data,'$.name'),json_extract(data,'$.filename')) GLOB 'annotation-*.txt' OR coalesce(json_extract(data,'$.name'),json_extract(data,'$.filename')) GLOB 'followup-*.txt' THEN json_extract(data,'$.url','$.data') END END AS attachment FROM part WHERE message_id=? AND session_id=? ORDER BY time_created,id LIMIT ?");
   for (const row of database.prepare("SELECT id,json_valid(data) AS valid,json_extract(data,'$.role','$.time','$.providerID','$.modelID','$.finish','$.summary') AS fields FROM message WHERE session_id=? ORDER BY time_created,id LIMIT ?").iterate(session.id,workerData.maxMessages+1)) {
     if (!row.valid || messages.length >= workerData.maxMessages) throw new Error('Malformed or oversized legacy transcript.');
     const values = JSON.parse(row.fields);

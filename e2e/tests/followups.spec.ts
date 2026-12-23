@@ -318,6 +318,64 @@ test('opens and closes a sent All follow-up in place without changing its collap
   await expect.poll(async () => (await row.boundingBox())!.y).toBeGreaterThan(expanded!.y + 100);
 });
 
+test('adds follow-ups at the composer caret, or attaches them without one', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 498, height: 860 });
+  const messages = history();
+  messages.at(-1)!.info = assistant('answer', 'prompt');
+  await installPlaybackCapture(page, {
+    session: {
+      id: sessionId,
+      projectID: 'test',
+      directory: '/workspace',
+      title: 'Follow-ups',
+      version: '1',
+      time: { created, updated: created },
+    },
+    initialMessages: messages,
+    followups: {
+      cached: {
+        ...openingSuggestions,
+        actions: [
+          ...openingSuggestions.actions,
+          { title: 'Add coverage', prompt: 'Add focused regression tests.' },
+        ],
+      },
+      cacheDelayMs: 0,
+    },
+  });
+  await page.goto('/e2e/harness/index.html?scenario=session-playback');
+  const composer = page.getByRole('textbox', { name: 'Message composer' });
+  const suggestions = page.getByRole('group', { name: 'Suggested next actions' });
+  const addToPrompt = async (title: string) => {
+    await suggestions.getByRole('button', { name: title, exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Add to prompt', exact: true }).click();
+  };
+  await expect(suggestions).toBeVisible();
+  await composer.fill('Stage changes and commit');
+  for (let i = 0; i < 'commit'.length; i += 1) await composer.press('ArrowLeft');
+  await addToPrompt('Inspect parser failures');
+  await expect(composer.locator('.inline-chip')).toHaveText('Inspect parser failures');
+  await expect(composer).toBeFocused();
+  await page.keyboard.type('then ');
+  await expect(composer).toHaveText(
+    /^Stage changes and \u200b?Inspect parser failures\u200b? then commit$/
+  );
+  await page.screenshot({ path: testInfo.outputPath('followup-inline.png') });
+
+  await composer.blur();
+  await addToPrompt('Add coverage');
+  await expect(composer.locator('.inline-chip')).toHaveCount(1);
+  const attached = page.locator('.chat-attachment-chip').filter({ hasText: 'Add coverage' });
+  await expect(attached).toHaveCount(1);
+  await expect(suggestions).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('followup-attached.png') });
+  await attached.locator('.chip-remove').click();
+  await expect(attached).toHaveCount(0);
+  await expect(composer.locator('.inline-chip')).toHaveCount(1);
+});
+
 for (const cached of [false, true]) {
   test(`opens a completed chat at its final position on the first visible frame, cached follow-ups=${cached}`, async ({
     page,

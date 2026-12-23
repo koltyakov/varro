@@ -1,7 +1,7 @@
 import { createEffect, For, Show, createMemo, createSignal, onSettled, onCleanup } from 'solid-js';
 import { Portal } from '@solidjs/web';
 import { splitExternalLinkText } from '../../lib/external-link';
-import { emptyPageIcon, folderIcon, gymIcon, messageTextIcon } from '../../lib/ui-icons';
+import { emptyPageIcon, folderIcon, gymIcon, messageTextIcon, playIcon } from '../../lib/ui-icons';
 import { createFileTypeIconElement } from '../FileTypeIcon';
 import {
   createMaterialChipIconElement,
@@ -43,6 +43,7 @@ export type RichComposerChip = {
   icon?:
     | 'file'
     | 'message-text'
+    | 'followup'
     | 'table'
     | 'folder'
     | 'image'
@@ -1590,11 +1591,13 @@ function getChipIcon(icon?: string): HTMLSpanElement {
   return createUiIconElement(
     icon === 'message-text'
       ? messageTextIcon
-      : icon === 'table'
-        ? getMaterialChipIcon('table')
-        : icon === 'folder'
-          ? folderIcon
-          : emptyPageIcon,
+      : icon === 'followup'
+        ? playIcon
+        : icon === 'table'
+          ? getMaterialChipIcon('table')
+          : icon === 'folder'
+            ? folderIcon
+            : emptyPageIcon,
     {
       className: 'inline-chip-icon',
       width: 11,

@@ -248,6 +248,8 @@ export type FilePart = {
   url: string;
   /** Bounded display context supplied by the host before deferring annotation contents. */
   annotation?: { selectedText: string; note: string; sourceSessionId?: string };
+  /** Bounded display context supplied by the host before deferring follow-up contents. */
+  followup?: { title: string; prompt: string };
   source?: {
     text: { value: string; start: number; end: number };
     type: 'file' | 'symbol' | 'resource';

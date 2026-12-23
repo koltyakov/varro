@@ -73,6 +73,7 @@ import {
   planImplementationDraftRequest,
   requestPlanImplementationDraft,
 } from '../lib/plan-implementation-draft';
+import { addFollowupToPrompt } from '../lib/followup-prompt-target';
 import { client } from '../lib/client';
 import {
   editingMessage,
@@ -16515,6 +16516,62 @@ describe('ChatInput agent model selection', () => {
     expect(state.selectedModel).toEqual(GPT_4O);
     expect(inputText()).toBe('session:ses_plan Implement it.');
     expect(planImplementationDraftRequest()).toBeNull();
+  });
+
+  const attachedLabels = () =>
+    Array.from(
+      container!.querySelectorAll('.chat-attachment-chip'),
+      (chip) => chip.textContent ?? ''
+    );
+
+  it('inserts a follow-up chip at the caret and attaches it without one', () => {
+    setStateAndFlush('activeSessionId', 'followup-session');
+    setStateAndFlush('droppedFiles', []);
+    setInputTextAndFlush('Stage changes and commit');
+    renderChatInput();
+    const add = (title: string, inline: boolean, sessionId = 'followup-session') => {
+      const accepted = addFollowupToPrompt({
+        sessionId,
+        action: { title, prompt: `${title} now.` },
+        inline,
+      });
+      flushSolid();
+      return accepted;
+    };
+    expect(add('Wrong chat', true, 'other-session')).toBe(false);
+    expect(state.droppedFiles).toHaveLength(0);
+
+    keyUpInDraft(undefined, 'Stage changes and '.length);
+    expect(add('Fix `parse()`', true)).toBe(true);
+    const marker = `@${state.droppedFiles[0]!.relativePath}`;
+    expect(inputText()).toBe(`Stage changes and ${marker} commit`);
+    const chip = composerEditor().querySelector('.inline-chip');
+    expect(chip?.textContent).toBe('Fix parse()');
+    expect(chip?.getAttribute('title')).toBe('Fix `parse()` now.');
+    expect(attachedLabels()).not.toContain('Fix parse()');
+
+    add('Add tests', false);
+    expect(inputText()).toBe(`Stage changes and ${marker} commit`);
+    expect(attachedLabels()).toContain('Add tests');
+
+    add('Add tests', true);
+    expect(state.droppedFiles).toHaveLength(2);
+  });
+
+  it('attaches a follow-up to an empty draft even when the composer is focused', () => {
+    setStateAndFlush('activeSessionId', 'followup-session');
+    setStateAndFlush('droppedFiles', []);
+    setInputTextAndFlush('');
+    renderChatInput();
+    focusComposer();
+    addFollowupToPrompt({
+      sessionId: 'followup-session',
+      action: { title: 'Add tests', prompt: 'Add tests now.' },
+      inline: true,
+    });
+    flushSolid();
+    expect(inputText()).toBe('');
+    expect(attachedLabels()).toContain('Add tests');
   });
 
   it('attaches the plan text ahead of a new chat implementation prompt', () => {

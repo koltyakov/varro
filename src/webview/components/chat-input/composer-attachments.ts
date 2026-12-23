@@ -63,6 +63,10 @@ import { SIDE_QUESTION_IMAGE_HINT } from '../chat/side-question';
 import { getSideQuestionText } from '../../../shared/side-question';
 import { formatSkillReference, getSkillReferences } from '../../lib/skill-reference';
 import { logError } from '../../lib/log';
+import {
+  getFollowupAttachmentLabel,
+  readFollowupAttachment,
+} from '../../../shared/followup-attachment';
 import { getChatAnnotationLabel, readChatAnnotation } from '../../../shared/chat-annotation';
 import {
   composerFiles,
@@ -269,9 +273,12 @@ export function createComposerAttachments(options: AttachmentsOptions) {
 
     for (const file of composerFiles()) {
       const annotation = readChatAnnotation(file);
+      const followup = readFollowupAttachment(file);
       const label = annotation
         ? getChatAnnotationLabel(annotation.note)
-        : (file.database?.name ?? getLeafPathName(file.relativePath || file.path));
+        : followup
+          ? getFollowupAttachmentLabel(followup.title)
+          : (file.database?.name ?? getLeafPathName(file.relativePath || file.path));
       const marker = `@${file.relativePath || file.path}`;
       const directoryMarker = marker.endsWith('/') ? marker : `${marker}/`;
       const hasDirectorySlash = file.type === 'directory' && text.includes(directoryMarker);
@@ -289,16 +296,18 @@ export function createComposerAttachments(options: AttachmentsOptions) {
           type: 'mention-file',
           label: hasDirectorySlash ? `${label}/` : label,
           path: file.relativePath || file.path,
-          title: annotation ? undefined : title,
+          title: annotation ? undefined : (followup?.prompt ?? title),
           annotation: annotation ?? undefined,
           detail: lineRange || undefined,
           icon: annotation
             ? 'message-text'
-            : file.database
-              ? 'table'
-              : file.type === 'directory'
-                ? 'folder'
-                : 'file',
+            : followup
+              ? 'followup'
+              : file.database
+                ? 'table'
+                : file.type === 'directory'
+                  ? 'folder'
+                  : 'file',
           textMarker: hasDirectorySlash ? directoryMarker : marker,
         });
       }
@@ -915,6 +924,7 @@ export function createComposerAttachments(options: AttachmentsOptions) {
       const pasted = pastedFileChipText.get(file.path);
       try {
         text =
+          readFollowupAttachment(file)?.prompt ??
           file.pastedText ??
           (pasted?.ranges === formatContextLineRanges(file.lineRanges)
             ? pasted.text

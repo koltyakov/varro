@@ -27,6 +27,7 @@ import { formatDatabaseAttachmentReference } from '../../../shared/database-cont
 import { formatInlineProblem, problemReferenceMarker } from '../../lib/editor-problems';
 import { pastedTextDataUrl } from '../../../shared/pasted-text';
 import { createChatAnnotation } from '../../../shared/chat-annotation';
+import { createFollowupAttachment } from '../../../shared/followup-attachment';
 import { citationPathChecks } from '../../lib/citation-path-checks';
 import { isAssistantActivityPart } from '../../lib/assistant-activity';
 import { client } from '../../lib/client';
@@ -516,6 +517,30 @@ afterEach(() => {
 });
 
 describe('UserMessageContent', () => {
+  it.each([false, true])('renders sent follow-up chips with deferred content: %s', (deferred) => {
+    const action = { title: 'Fix `parse()`', prompt: 'Fix the empty-token bug.' };
+    const file = createFollowupAttachment(action);
+    renderUserContent([
+      textPart('prompt', `Commit, then @${file.relativePath}`),
+      {
+        id: 'followup-1',
+        sessionID: 'session-1',
+        messageID: 'message-1',
+        type: 'file',
+        mime: 'text/plain',
+        filename: file.relativePath,
+        url: deferred
+          ? 'varro-content:/session/session-1/message/message-1/part/followup-1'
+          : pastedTextDataUrl(file.pastedText!),
+        followup: deferred ? action : undefined,
+      },
+    ]);
+    flushSolid();
+    const chip = container!.querySelector<HTMLElement>('.inline-chip');
+    expect(chip?.textContent).toBe('Fix parse()');
+    expect(chip?.getAttribute('title')).toBe(action.prompt);
+  });
+
   it.each([false, true])(
     'renders annotation comments and the message-text icon with deferred content: %s',
     async (deferred) => {

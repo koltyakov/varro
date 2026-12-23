@@ -22,6 +22,7 @@ import {
 } from '../../lib/state';
 import { deriveSelectedModelFromSession } from '../../hooks/routing-state';
 import { prepareForMessageBlockRemoval } from '../../lib/message-list-layout';
+import { addFollowupToPrompt, isPromptComposerFocused } from '../../lib/followup-prompt-target';
 import { writeClipboard } from '../../lib/write-clipboard';
 import { rememberDirectSessionReturn } from '../../lib/session-navigation';
 import { forkSession, renameSession, selectSession, sendMessage } from '../../hooks/useOpenCode';
@@ -56,6 +57,8 @@ export function FollowupSuggestions(props: {
     action: FollowupAction | null;
     x: number;
     y: number;
+    /** The composer held the caret when the menu opened. */
+    composerFocused: boolean;
   } | null>(null);
   // oxlint-disable-next-line no-unassigned-vars -- Assigned by Solid's ref binding.
   let element: HTMLDivElement | undefined;
@@ -492,7 +495,26 @@ export function FollowupSuggestions(props: {
     event.stopPropagation();
     if (sending() || !current()) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    setMenu({ action, x: event.clientX || rect.left, y: event.clientY || rect.bottom });
+    setMenu({
+      action,
+      x: event.clientX || rect.left,
+      y: event.clientY || rect.bottom,
+      composerFocused: isPromptComposerFocused(),
+    });
+  };
+  // Opening the menu must not take the caret from the composer; Add to prompt inserts there.
+  const keepComposerCaret = (event: MouseEvent) => {
+    if ((event.button === 2 || event.ctrlKey) && isPromptComposerFocused()) event.preventDefault();
+  };
+  const addToPrompt = (group: readonly FollowupAction[], inline: boolean) => {
+    const value = current();
+    if (!value || !group.length) return;
+    const action = group.length > 1 ? combineFollowupActions(group) : group[0]!;
+    setError(
+      addFollowupToPrompt({ sessionId: value.sessionId, action, inline })
+        ? ''
+        : 'Could not add this follow-up to the prompt.'
+    );
   };
 
   return (
@@ -534,6 +556,7 @@ export function FollowupSuggestions(props: {
                           type="button"
                           disabled={sending() || !current()}
                           onClick={() => void send([action])}
+                          onMouseDown={keepComposerCaret}
                           onContextMenu={(event) => openMenu(event, action)}
                         >
                           <InlineCodeText text={action.title} />
@@ -559,6 +582,7 @@ export function FollowupSuggestions(props: {
                     aria-label={`Send all ${combinableActions().length} follow-ups`}
                     disabled={sending() || !current()}
                     onClick={() => void send(combinableActions())}
+                    onMouseDown={keepComposerCaret}
                     onContextMenu={(event) => openMenu(event, null)}
                   >
                     All
@@ -588,6 +612,10 @@ export function FollowupSuggestions(props: {
                     target ? target.prompt : combineFollowupActions(combinableActions()).prompt
                   );
                   setMenu(null);
+                }}
+                onAddToPrompt={() => {
+                  setMenu(null);
+                  addToPrompt(target ? [target] : combinableActions(), value.composerFocused);
                 }}
                 onQueue={() => {
                   setMenu(null);

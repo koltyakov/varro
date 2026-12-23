@@ -10,6 +10,10 @@ import {
   getChatAnnotationLabel,
   readChatAnnotationFilePart,
 } from '../../../shared/chat-annotation';
+import {
+  getFollowupAttachmentLabel,
+  readFollowupFilePart,
+} from '../../../shared/followup-attachment';
 import type { createContextUsage } from './context-usage';
 
 interface SteeringOptions {
@@ -60,18 +64,21 @@ export function createQueuedSteering(options: SteeringOptions) {
         )
         .map((entry) => {
           const parsed = parseUserMessageContent(entry.parts);
-          const annotationLabels: Record<string, string> = {};
+          const attachmentLabels: Record<string, string> = {};
           for (const part of parsed.fileParts) {
             const annotation = readChatAnnotationFilePart(part);
-            if (annotation && part.filename) {
-              annotationLabels[`@${part.filename}`] = getChatAnnotationLabel(annotation.note);
+            const followup = readFollowupFilePart(part);
+            if (annotation) {
+              attachmentLabels[`@${part.filename}`] = getChatAnnotationLabel(annotation.note);
+            } else if (followup) {
+              attachmentLabels[`@${part.filename}`] = getFollowupAttachmentLabel(followup.title);
             }
           }
           return {
             id: entry.info.id,
             sessionId: entry.info.sessionID,
             text: parsed.messageTexts.join('\n'),
-            annotationLabels,
+            attachmentLabels,
             imageCount: parsed.fileParts.filter((part) => part.mime.startsWith('image/')).length,
             attachmentCount:
               parsed.attachments.length +

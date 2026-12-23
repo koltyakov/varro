@@ -1,7 +1,7 @@
 import { ariaBoolean } from '../../lib/aria';
 import { createEffect, Show, createSignal, onCleanup, untrack } from 'solid-js';
 import { Portal } from '@solidjs/web';
-import { gymIcon, messageTextIcon, pinIcon, xmarkIcon } from '../../lib/ui-icons';
+import { gymIcon, messageTextIcon, pinIcon, playIcon, xmarkIcon } from '../../lib/ui-icons';
 import { AttachmentLabel } from '../AttachmentLabel';
 import { FileTypeIcon } from '../FileTypeIcon';
 import { FolderIcon } from '../FolderIcon';
@@ -17,7 +17,15 @@ export function AttachmentChip(props: {
   path?: string;
   detail?: string | null;
   disabled?: boolean;
-  icon?: 'file' | 'folder' | 'image' | 'terminal' | 'warning' | 'table' | 'message-text';
+  icon?:
+    | 'file'
+    | 'folder'
+    | 'image'
+    | 'terminal'
+    | 'warning'
+    | 'table'
+    | 'message-text'
+    | 'followup';
   severity?: EditorDiagnostic['severity'];
   toggle?: boolean;
   onClick?: () => void;
@@ -159,6 +167,9 @@ export function AttachmentChip(props: {
       </Show>
       <Show when={props.icon === 'message-text'}>
         <UiIcon source={messageTextIcon} class="chip-icon" width={12} height={12} />
+      </Show>
+      <Show when={props.icon === 'followup'}>
+        <UiIcon source={playIcon} class="chip-icon" width={12} height={12} />
       </Show>
       <Show when={props.icon === 'warning'}>
         <ProblemsIcon severity={props.severity} />

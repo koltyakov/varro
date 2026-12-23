@@ -3,17 +3,17 @@ export type PromptTextWithAttachments = { text: string; attachments: PromptTextA
 
 const OPEN_PREFIX = '<attached-text name="';
 const OPEN =
-  /<attached-text name="((?:pasted-text|annotation)-[a-f0-9]{8}\.txt)" length="(\d+)">\n/y;
+  /<attached-text name="((?:pasted-text|annotation|followup)-[a-f0-9]{8}\.txt)" length="(\d+)">\n/y;
 const CLOSE = '\n</attached-text>';
 const SEPARATOR = '\n\n';
 
 export function isPromptTextAttachmentName(name: string): boolean {
-  return /^(?:pasted-text|annotation)-[a-f0-9]{8}\.txt$/.test(name);
+  return /^(?:pasted-text|annotation|followup)-[a-f0-9]{8}\.txt$/.test(name);
 }
 
 /**
  * OpenCode v2 compaction keeps recent prompts verbatim but reduces attachments to their names,
- * so pasted text and annotations travel as length-prefixed blocks after the prompt text.
+ * so pasted text, annotations, and follow-ups travel as length-prefixed blocks after the prompt text.
  */
 export function appendPromptTextAttachments(
   text: string,

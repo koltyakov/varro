@@ -5,6 +5,10 @@ import { getToolKind, isStepFilesTool } from '../shared/tool-normalization';
 import { projectStepFilesSummary } from './step-files-summary';
 import { getSearchResultCount } from '../shared/tool-summary';
 import { isChatAnnotationFilename, readChatAnnotation } from '../shared/chat-annotation';
+import {
+  isFollowupAttachmentFilename,
+  readFollowupAttachment,
+} from '../shared/followup-attachment';
 import { readPastedTextDataUrl } from '../shared/pasted-text';
 
 export function projectPartAttachments<T extends UnknownRecord>(part: T, directory?: string): T {
@@ -37,7 +41,23 @@ export function projectDeferredPart<T extends UnknownRecord>(
           })
         : null;
     const projected = { ...part, url: `varro-content:${deferredPartPath(part, directory)}` };
-    if (!annotation) return projected;
+    if (!annotation) {
+      const followup =
+        part.mime === 'text/plain' &&
+        isString(part.filename) &&
+        isFollowupAttachmentFilename(part.filename)
+          ? readFollowupAttachment({
+              relativePath: part.filename,
+              pastedText: readPastedTextDataUrl(part.url) ?? undefined,
+            })
+          : null;
+      return followup
+        ? {
+            ...projected,
+            followup: { title: followup.title, prompt: followup.prompt.slice(0, 1200) },
+          }
+        : projected;
+    }
     return {
       ...projected,
       annotation: {
