@@ -2,19 +2,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => {
-  const refreshHandlers = new Map<string, () => unknown>();
+  const refreshHandlers = new Map<string, () => void>();
   const treeView = { description: '', dispose: vi.fn() };
   return {
     refreshHandlers,
     treeView,
     commands: {
       executeCommand: vi.fn((..._args: unknown[]) => Promise.resolve()),
-      registerCommand: vi.fn((id: string, handler: () => unknown) => {
+      registerCommand: vi.fn((id: string, handler: () => void) => {
         refreshHandlers.set(id, handler);
         return { dispose: vi.fn() };
       }),
     },
     workspace: {
+      // SAFETY: The mocked workspace exposes these test fixture folders to the provider.
       workspaceFolders: [] as Array<{ uri: { fsPath: string } }>,
       onDidChangeWorkspaceFolders: vi.fn((_listener: () => void) => ({ dispose: vi.fn() })),
       fs: {

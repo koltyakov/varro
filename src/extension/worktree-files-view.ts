@@ -93,7 +93,7 @@ export class WorktreeFilesView
           name,
           directory: (type & vscode.FileType.Directory) !== 0,
         }))
-        .sort(
+        .toSorted(
           (left, right) =>
             Number(right.directory) - Number(left.directory) || left.name.localeCompare(right.name)
         );
