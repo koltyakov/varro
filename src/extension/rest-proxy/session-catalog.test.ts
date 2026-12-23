@@ -1124,7 +1124,7 @@ describe('RestProxy session-catalog', () => {
       data: { nested: false, worktree: false, worktrees: ['/first'] },
     });
     directories = ['/second'];
-    proxy.invalidateProjectGitWorktrees('project');
+    proxy.invalidateProjectWorktreeLabels('project');
     await read(808);
     expectApiResponse(callbacks, {
       id: 808,
