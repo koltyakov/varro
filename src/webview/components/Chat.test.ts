@@ -377,6 +377,7 @@ afterEach(() => {
   clearStateRecord('providerLimits');
   applyState(storePath('editorTabsOpen', false));
   applyState(storePath('editorSessionIds', []));
+  applyState(storePath('openEditorSessionIds', []));
   applyState(storePath('activeSessionId', null));
   clearStateRecord('transferredSessions');
   applyState(storePath('messages', []));
@@ -4055,6 +4056,48 @@ describe('header status badges', () => {
     expect(selectSessionSpy).toHaveBeenCalledWith('attention-target');
     expect(container?.querySelector('.chat-header-filter-chip')).toBeNull();
   });
+
+  it.each([
+    { title: 'reveals the editor tab', openEditorSessionIds: ['running'], inEditor: true },
+    { title: 'opens in place', openEditorSessionIds: ['other'], inEditor: false },
+  ])(
+    '$title from the running badge with $openEditorSessionIds open in editors',
+    ({ openEditorSessionIds, inEditor }) => {
+      const selectSessionSpy = vi
+        .spyOn(openCodeModule, 'selectSession')
+        .mockResolvedValue(undefined);
+      applyState(storePath('sessions', [session('active', 500), session('running', 400)]));
+      applyState(storePath('activeSessionId', 'active'));
+      applyState(storePath('sessionStatus', { running: { type: 'busy' } }));
+      applyState(storePath('openEditorSessionIds', openEditorSessionIds));
+
+      captureBridgeMessages((sent) => {
+        renderChat();
+        click(queryButton('.chat-header-running-badge'));
+
+        const opened = sent.filter((message) => message.type === 'session/open-in-editor');
+        if (inEditor) {
+          expect(opened).toEqual([
+            {
+              type: 'session/open-in-editor',
+              payload: {
+                sessionId: 'running',
+                directory: '/repo',
+                rootSessionId: 'running',
+                title: 'running',
+                model: undefined,
+              },
+            },
+          ]);
+          expect(selectSessionSpy).not.toHaveBeenCalled();
+        } else {
+          expect(opened).toEqual([]);
+          expect(selectSessionSpy).toHaveBeenCalledWith('running');
+        }
+      });
+      expect(showSessionPicker()).toBe(false);
+    }
+  );
 
   it('opens a failed session when the attention command has no pending prompts', async () => {
     // SAFETY: The fixture provides the never fields read by this statement.

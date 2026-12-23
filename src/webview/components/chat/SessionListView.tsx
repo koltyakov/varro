@@ -571,6 +571,30 @@ function openSessionWithDisplayedModel(session: Session, diffSummary: SessionDif
   }
 }
 
+function openSessionInEditor(session: Session, diffSummary: SessionDiffSummary | null) {
+  postMessage({
+    type: 'session/open-in-editor',
+    payload: {
+      sessionId: session.id,
+      directory: session.directory,
+      rootSessionId: getSessionTreeRootId(session.id) || session.id,
+      title: session.title,
+      model: getSessionDisplayModel(session, diffSummary) ?? undefined,
+    },
+  });
+}
+
+/** Reveals the editor tab that already shows this session tree. Returns false when none does. */
+export function revealSessionEditor(
+  session: Session,
+  diffSummary: SessionDiffSummary | null = null
+): boolean {
+  const treeRootId = getSessionTreeRootId(session.id) || session.id;
+  if (!supportsEditors() || !state.openEditorSessionIds.includes(treeRootId)) return false;
+  openSessionInEditor(session, diffSummary);
+  return true;
+}
+
 export type SessionStatusIndicatorKind =
   | 'failed'
   | 'attention'
@@ -3822,21 +3846,11 @@ function SessionListItem(props: {
     );
   };
   const openSession = (openInEditor = false) => {
-    const sessionRootId = getSessionTreeRootId(props.session.id) || props.session.id;
-    if (supportsEditors() && (openInEditor || state.openEditorSessionIds.includes(sessionRootId))) {
-      const model = getSessionDisplayModel(props.session, props.diffSummary);
-      postMessage({
-        type: 'session/open-in-editor',
-        payload: {
-          sessionId: props.session.id,
-          directory: props.session.directory,
-          rootSessionId: sessionRootId,
-          title: props.session.title,
-          model: model ?? undefined,
-        },
-      });
+    if (openInEditor && supportsEditors()) {
+      openSessionInEditor(props.session, props.diffSummary);
       return;
     }
+    if (revealSessionEditor(props.session, props.diffSummary)) return;
     if (isActive()) {
       props.onActiveSessionReselect?.();
       return;
