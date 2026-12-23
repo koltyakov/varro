@@ -206,6 +206,7 @@ function SessionHistoryScopePicker(props: {
   directory: string;
   hidden: boolean;
   onScopeChange: (scope: SessionHistoryScope, projectID?: string) => void;
+  onWorktreesChange: (worktrees: readonly string[]) => void;
 }) {
   const [scope, setScope] = createSignal<SessionHistoryScope>('directory');
   const [available, setAvailable] = createSignal<SessionHistoryOptions>();
@@ -223,9 +224,12 @@ function SessionHistoryScopePicker(props: {
   const options = createMemo(() =>
     SESSION_HISTORY_SCOPE_OPTIONS.filter((option) => {
       if (option.scope === 'directory') return true;
-      return option.scope === 'descendants' ? available()?.nested : available()?.worktree;
+      return option.scope === 'descendants'
+        ? available()?.nested
+        : available()?.worktree || Boolean(available()?.worktrees?.length);
     })
   );
+  createEffect(() => props.onWorktreesChange(available()?.worktrees ?? []));
   const selected = createMemo(() =>
     SESSION_HISTORY_SCOPE_OPTIONS.find((option) => option.scope === scope())!
   );
@@ -1484,6 +1488,7 @@ export function SessionListView(props: {
   const [sessionHistoryScope, setSessionHistoryScope] =
     createSignal<SessionHistoryScope>('directory');
   const [historyProjectID, setHistoryProjectID] = createSignal<string>();
+  const [historyWorktrees, setHistoryWorktrees] = createSignal<readonly string[]>([]);
   const [allSessionsForSubagent, setAllSessionsForSubagent] = createSignal<Session[] | null>(null);
   const [isResolvingSubagents, setIsResolvingSubagents] = createSignal(false);
   const [nativeSearchResults, setNativeSearchResults] = createSignal<Session[] | null>(null);
@@ -1579,7 +1584,10 @@ export function SessionListView(props: {
   );
   const isWorktreeGroupExpanded = (group: WorktreeSessionGroup) =>
     expandedWorktreeGroups().has(group.key);
-  const arrangeWorktreeRows = (sessions: readonly Session[]) => {
+  const arrangeWorktreeRows = (
+    sessions: readonly Session[],
+    emptyWorktreeDirectories: readonly string[] = []
+  ) => {
     const mainDirectory = sessionHistoryDirectory() ?? state.editorContext.workspacePath ?? null;
     const pinnedIds = new Set(state.pinnedSessionIds);
     const pinnedSessions: Session[] = [];
@@ -1602,6 +1610,16 @@ export function SessionListView(props: {
         isWorktree: session.isGitWorktree === true,
         isMain: isSameWorkspacePath(session.directory, mainDirectory),
         sessions: [session],
+      });
+    }
+    for (const directory of emptyWorktreeDirectories) {
+      const key = normalizeWorkspaceIdentity(directory) ?? directory;
+      groups.set(key, {
+        key,
+        directory,
+        isWorktree: true,
+        isMain: false,
+        sessions: [],
       });
     }
     const orderedGroups = [...groups.values()].toSorted((left, right) => {
@@ -1870,6 +1888,16 @@ export function SessionListView(props: {
   const visibleSessionsForList = createMemo(() =>
     state.sessions.filter((session) => isVisibleSession(session) && matchesFolderFilter(session))
   );
+  const emptyWorktrees = createMemo(() => {
+    if (!worktreeGrouped() || !sessionHistoryDirectory()) return [];
+    const primary = visibleSessionsForList().filter(isPrimarySession);
+    return historyWorktrees().filter(
+      (directory) =>
+        !primary.some(
+          (session) => getRelativePathWithinWorkspace(session.directory, directory) !== null
+        )
+    );
+  });
   createEffect(
     () =>
       props.onPrimarySessionsCountChange
@@ -2004,7 +2032,7 @@ export function SessionListView(props: {
   const surfacedSessions = createMemo(() => sortSessionsForDisplay(recentSessions(), ageNow()));
   const availableGroupedSections = createMemo(() => {
     const sections: SessionListGroupedSection[] = [];
-    if (surfacedSessions().length > 0) sections.push('recent');
+    if (surfacedSessions().length > 0 || emptyWorktrees().length > 0) sections.push('recent');
     if (olderSessions().length > 0 || state.sessionsHasMore) sections.push('older');
     if (archivedSessions().length > 0) sections.push('archive');
     if (recycleBinEntries().length > 0) sections.push('recycle-bin');
@@ -2267,6 +2295,7 @@ export function SessionListView(props: {
   const canRemoveWorktree = (group: WorktreeSessionGroup) =>
     group.isWorktree &&
     !group.isMain &&
+    group.sessions.length > 0 &&
     state.serverStatus.state === 'running' &&
     state.serverStatus.apiVersion === 2;
   const deleteWorktreeGroup = async (group: WorktreeSessionGroup) => {
@@ -2514,7 +2543,8 @@ export function SessionListView(props: {
     indexOffset = 0,
     separatePinnedSessions = false,
     reorderPinnedSessions = false,
-    grouped = false
+    grouped = false,
+    emptyWorktreeGroups: () => readonly string[] = () => []
   ) => {
     const orderedSessions = createMemo(() => {
       const items = sessions();
@@ -2529,7 +2559,7 @@ export function SessionListView(props: {
     });
     const rows = createMemo<SessionListRowData[]>(() =>
       grouped
-        ? arrangeWorktreeRows(orderedSessions()).rows
+        ? arrangeWorktreeRows(orderedSessions(), emptyWorktreeGroups()).rows
         : orderedSessions().map((session) => ({
             kind: 'session' as const,
             key: session.id,
@@ -2791,7 +2821,8 @@ export function SessionListView(props: {
                   0,
                   recent && !worktreeGrouped(),
                   recent,
-                  worktreeGrouped()
+                  worktreeGrouped(),
+                  recent ? emptyWorktrees : undefined
                 )}
                 <Show when={!recent}>
                   <SessionListContinuation
@@ -3086,6 +3117,7 @@ export function SessionListView(props: {
                   setHistoryProjectID(projectID);
                   setSessionHistoryScope(scope);
                 }}
+                onWorktreesChange={(worktrees) => setHistoryWorktrees(worktrees)}
               />
             )}
           </Show>
@@ -3218,7 +3250,13 @@ export function SessionListView(props: {
                 when={menu().confirming}
                 fallback={
                   <>
-                    <Show when={!menu().group.isMain && supportsEditors()}>
+                    <Show
+                      when={
+                        !menu().group.isMain &&
+                        menu().group.sessions.length > 0 &&
+                        supportsEditors()
+                      }
+                    >
                       <button
                         type="button"
                         role="menuitem"
@@ -3237,7 +3275,7 @@ export function SessionListView(props: {
                         Open in Editor
                       </button>
                     </Show>
-                    <Show when={supportsTerminals()}>
+                    <Show when={menu().group.sessions.length > 0 && supportsTerminals()}>
                       <button
                         type="button"
                         role="menuitem"

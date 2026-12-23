@@ -1026,7 +1026,12 @@ export type SessionHistorySelection = {
   projectID?: string;
 };
 /** null means there may still be matches in unchecked history. */
-export type SessionHistoryOptions = { nested: boolean | null; worktree: boolean | null };
+export type SessionHistoryOptions = {
+  nested: boolean | null;
+  worktree: boolean | null;
+  /** Registered Git worktrees for the project, excluding the current checkout. */
+  worktrees?: string[];
+};
 
 export type WebviewRoute =
   | {
