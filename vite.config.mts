@@ -74,7 +74,12 @@ export default defineConfig(({ mode }) => ({
       output: {
         entryFileNames: 'webview.mjs',
         chunkFileNames: 'chunks/[name]-[hash].js',
-        assetFileNames: 'webview.[ext]',
+        // Same-name assets get numeric suffixes in emission order, which varies between builds.
+        // Content hashes keep the font names, and so webview.version, reproducible.
+        assetFileNames: ({ names }) =>
+          names.some((name) => /\.(?:woff2?|ttf)$/.test(name))
+            ? 'webview-[hash].[ext]'
+            : 'webview.[ext]',
         codeSplitting: {
           groups: [
             // Share Mermaid helpers but keep optional layout engines lazy.

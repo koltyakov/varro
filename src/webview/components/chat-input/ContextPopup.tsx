@@ -1,6 +1,7 @@
 import { ariaBoolean } from '../../lib/aria';
 import { For, createEffect, createMemo, createSignal, onCleanup, onSettled, Show } from 'solid-js';
 import { CONTEXT_COLORS, type ContextSnapshot } from '../../../shared/context-inspector';
+import { supportsEditors } from '../../host/extensions';
 import { state } from '../../lib/state';
 import { client } from '../../lib/client';
 import {
@@ -511,14 +512,16 @@ export function ContextPopup(props: {
                   ? `${data().buckets.length - 3} more categories`
                   : 'Estimated share'}
               </span>
-              <button
-                type="button"
-                class="context-inspect"
-                disabled={opening()}
-                onClick={() => void inspect()}
-              >
-                Inspect ↗
-              </button>
+              <Show when={supportsEditors()}>
+                <button
+                  type="button"
+                  class="context-inspect"
+                  disabled={opening()}
+                  onClick={() => void inspect()}
+                >
+                  Inspect ↗
+                </button>
+              </Show>
             </div>
           )}
         </Show>

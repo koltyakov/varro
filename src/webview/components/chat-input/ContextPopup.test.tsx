@@ -114,6 +114,46 @@ describe('ContextPopup prompt cache', () => {
       setState(storePath('serverStatus', { state: 'stopped' }));
     }
   });
+  it('keeps Retry but omits Inspect when the host has no editors', async () => {
+    const usage: ContextSnapshot = {
+      sessionID: 'ses_a',
+      throughSeq: 1,
+      estimatedTotal: 230,
+      measured: 5400,
+      limit: 10000,
+      compactionTrigger: 8400,
+      buckets: [{ id: 'files', label: 'Files', tokens: 230, count: 1, items: [] }],
+    };
+    const load = vi
+      .spyOn(client.session, 'contextUsage')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(usage);
+    Object.assign(window, { __initialWebviewState: { hostCapabilities: { editors: false } } });
+    try {
+      setState(
+        storePath('serverStatus', { state: 'running', url: 'http://localhost', apiVersion: 2 })
+      );
+      flushSolid();
+      mount(
+        () => null,
+        () => 'ses_a'
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      const retry = container.querySelector<HTMLButtonElement>('.context-inspect');
+      expect(retry?.textContent).toContain('Retry');
+      retry?.click();
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(container.textContent).toContain('Estimated share');
+      expect(container.textContent).not.toContain('Inspect');
+    } finally {
+      load.mockRestore();
+      Reflect.deleteProperty(window, '__initialWebviewState');
+      setState(storePath('serverStatus', { state: 'stopped' }));
+    }
+  });
   it('counts down the estimated warm window and then reports it as likely expired', async () => {
     mount(() => ({ lastUsedAt: 1_000_000 - 60_000, inUse: false, ...LIFETIME }));
     expect(cacheStatus()).toBe('Warm 4:00');
