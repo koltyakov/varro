@@ -16,14 +16,17 @@
   gap: 8px;
 }
 
-.chat-header.chat-header-centered .chat-header-inner {
-  width: min(100%, var(--chat-content-max-width));
-  margin-inline: auto;
+.chat-header.chat-header-centered .chat-header-inner,
+.chat-header-chat-desktop .chat-header-inner {
+  --header-max-width: var(--chat-content-max-width);
+  width: min(100%, var(--header-max-width));
+  /* The rotating ring snaps to pixels, but its digit can paint at a half-pixel offset. */
+  margin-inline: max(0px, round(nearest, (100% - var(--header-max-width)) / 2, 1px)) auto;
 }
 
 @media (min-width: 1400px) {
   .chat-header.chat-header-centered .chat-header-inner {
-    width: min(100%, calc(var(--chat-content-max-width) + var(--chat-sidebar-width)));
+    --header-max-width: calc(var(--chat-content-max-width) + var(--chat-sidebar-width));
     padding-left: 0;
   }
 }

@@ -550,6 +550,23 @@ test('uses duty-cycled animations only for persistent session statuses', async (
   await expect(page.locator('.chat-header-running-spinner')).toHaveCSS('animation-name', 'spin');
 });
 
+test('keeps the running badge on whole pixels in a centered chat header', async ({ page }) => {
+  await page.setViewportSize({ width: 1209, height: 800 });
+  await page.goto('/e2e/harness/index.html?scenario=status-filters');
+  await page.locator('[data-session-id="session-completed"] .session-item-main').click();
+  const badge = page.locator('.chat-header-centered .chat-header-running-badge');
+  await expect(badge).toBeVisible();
+
+  for (const width of [1115, 1208, 1209, 1210]) {
+    await page.setViewportSize({ width, height: 800 });
+    const center = await badge.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return box.left + box.width / 2;
+    });
+    expect(center, `viewport width ${width}`).toBe(Math.round(center));
+  }
+});
+
 test('centers the running-session counter across font metrics', async ({ page }) => {
   await page.setViewportSize({ width: 490, height: 800 });
   await page.goto('/e2e/harness/index.html?scenario=status-filters');

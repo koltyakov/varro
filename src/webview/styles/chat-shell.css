@@ -322,13 +322,6 @@ input:focus-visible {
     display: block;
   }
 
-  .chat-header-chat-desktop .chat-header-inner {
-    width: min(100%, var(--chat-content-max-width));
-    margin-inline: auto;
-    padding-left: 16px;
-    padding-right: 10px;
-  }
-
   .chat-transport-banner.chat-main-column {
     width: max(
       0px,
