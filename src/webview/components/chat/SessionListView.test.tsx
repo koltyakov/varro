@@ -1544,7 +1544,9 @@ describe('SessionListView model details', () => {
       expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(2)
     );
     flushSolid();
-    expect(container.querySelector('.session-list-section-toggle')?.textContent).toContain('Recent');
+    expect(container.querySelector('.session-list-section-toggle')?.textContent).toContain(
+      'Recent'
+    );
     expect(
       Array.from(
         container.querySelectorAll('.session-worktree-group-name'),
@@ -1568,6 +1570,112 @@ describe('SessionListView model details', () => {
     expect(showSessionPicker()).toBe(false);
     expect(getComposerWorkspacePath()).toBe('/worktrees/empty');
     clearNewChatDraftDirectory();
+  });
+
+  describe('empty worktree groups', () => {
+    const groupLabels = () =>
+      Array.from(container.querySelectorAll('.session-worktree-group-label'), (element) =>
+        element.textContent?.trim()
+      );
+    const expandedSection = () =>
+      container.querySelector('.session-list-section.expanded .session-list-section-toggle')
+        ?.textContent;
+    const openScope = (scope: 'directory' | 'project') => {
+      vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({ scope, git: true });
+      vi.mocked(client.varro.sessionHistoryScope.options).mockResolvedValue({
+        nested: false,
+        worktree: false,
+        worktrees: ['/worktrees/feature'],
+      });
+      openRepoWorkspace();
+    };
+    const featureSession = () =>
+      session('feature-session', Date.now(), {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      });
+
+    it.each(['sessionsLoadError', 'recycleBinLoadError'] as const)(
+      'keeps the retry action visible after %s',
+      async (key) => {
+        openScope('project');
+        renderSessionList();
+        await vi.waitFor(() => expect(groupLabels()).toEqual(['feature (0)']));
+        applyState(storePath(key, 'Failed to load'));
+        expect(groupLabels()).toEqual([]);
+        expect(container.querySelector('.session-load-error-retry')).not.toBeNull();
+        applyState(storePath(key, null));
+        expect(groupLabels()).toEqual(['feature (0)']);
+      }
+    );
+
+    it('waits for the saved scope to load its sessions', async () => {
+      const reload = deferred<void>();
+      reloadSessionsMock.mockReturnValueOnce(reload.promise);
+      openScope('project');
+      renderSessionList();
+      await vi.waitFor(() =>
+        expect(container.querySelector('.session-history-scope-trigger')).not.toBeNull()
+      );
+      expect(groupLabels()).toEqual([]);
+      reload.resolve();
+      await vi.waitFor(() => expect(groupLabels()).toEqual(['feature (0)']));
+    });
+
+    it('does not show a worktree as empty while a scope switch loads its sessions', async () => {
+      const reload = deferred<void>();
+      openScope('directory');
+      vi.spyOn(client.varro.sessionHistoryScope, 'set').mockResolvedValue({
+        scope: 'project',
+        git: true,
+      });
+      const main = session('main', Date.now());
+      seedSessions([main]);
+      renderSessionList();
+      await vi.waitFor(() =>
+        expect(container.querySelector('.session-history-scope-trigger')).not.toBeNull()
+      );
+      reloadSessionsMock.mockClear();
+      reloadSessionsMock.mockReturnValueOnce(reload.promise);
+      click(container.querySelector<HTMLButtonElement>('.session-history-scope-trigger')!);
+      click(
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>('.session-history-scope-option')
+        ).at(-1)!
+      );
+      await vi.waitFor(() => expect(reloadSessionsMock).toHaveBeenCalledOnce());
+      flushSolid();
+      expect(groupLabels()).toEqual(['repo (1)']);
+      seedSessions([main, featureSession()]);
+      reload.resolve();
+      await reload.promise;
+      flushSolid();
+      expect(groupLabels().toSorted()).toEqual(['feature (1)', 'repo (1)']);
+    });
+
+    it('omits the count until every session page is loaded', async () => {
+      openScope('project');
+      seedSessions([session('main', Date.now())]);
+      applyState(storePath('sessionsHasMore', true));
+      renderSessionList();
+      await vi.waitFor(() => expect(groupLabels()).toEqual(['repo (1)', 'feature']));
+      applyState(storePath('sessionsHasMore', false));
+      expect(groupLabels()).toEqual(['repo (1)', 'feature (0)']);
+    });
+
+    it('opens older sessions by default when Recent has only empty worktrees', async () => {
+      openScope('project');
+      seedSessions([session('old', Date.now() - 60 * 86_400_000)]);
+      renderSessionList();
+      await vi.waitFor(() =>
+        expect(container.querySelectorAll('.session-list-section')).toHaveLength(2)
+      );
+      expect(expandedSection()).toContain('Older');
+      expect(groupLabels()).toEqual(['repo (1)']);
+      click(container.querySelector<HTMLButtonElement>('.session-list-section-toggle')!);
+      expect(expandedSection()).toContain('Recent');
+      expect(groupLabels()).toEqual(['feature (0)']);
+    });
   });
 
   it('keeps pinned sessions above worktree groups and excludes them from group counts', async () => {

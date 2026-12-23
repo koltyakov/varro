@@ -211,6 +211,8 @@ function SessionHistoryScopePicker(props: {
   const [scope, setScope] = createSignal<SessionHistoryScope>('directory');
   const [available, setAvailable] = createSignal<SessionHistoryOptions>();
   const [checkingOlder, setCheckingOlder] = createSignal(false);
+  // Until the scoped rows load, a worktree with sessions looks the same as an empty one.
+  const [scopedRowsLoaded, setScopedRowsLoaded] = createSignal(false);
   const unchecked = () => available()?.nested === null || available()?.worktree === null;
   const [open, setOpen] = createSignal(false);
   let root: HTMLDivElement | undefined;
@@ -229,7 +231,12 @@ function SessionHistoryScopePicker(props: {
         : available()?.worktree || Boolean(available()?.worktrees?.length);
     })
   );
-  createEffect(() => props.onWorktreesChange(available()?.worktrees ?? []));
+  createEffect(
+    () => (scopedRowsLoaded() ? (available()?.worktrees ?? []) : []),
+    (worktrees) => {
+      props.onWorktreesChange(worktrees);
+    }
+  );
   const selected = createMemo(() =>
     SESSION_HISTORY_SCOPE_OPTIONS.find((option) => option.scope === scope())!
   );
@@ -298,6 +305,7 @@ function SessionHistoryScopePicker(props: {
       saveKey += 1;
       setOpen(false);
       setAvailable(undefined);
+      setScopedRowsLoaded(false);
       setScope('directory');
       props.onScopeChange('directory');
       void (async () => {
@@ -309,7 +317,10 @@ function SessionHistoryScopePicker(props: {
           props.onScopeChange(result.scope, projectID);
           scopeLoaded = true;
           refreshOptions();
-          if (result.scope !== 'directory') await reloadSessions();
+          if (result.scope !== 'directory') {
+            await reloadSessions();
+            if (key === requestKey && directory === props.directory) setScopedRowsLoaded(true);
+          }
         } catch (error: unknown) {
           if (key === requestKey && directory === props.directory) {
             setError(error instanceof Error ? error.message : String(error));
@@ -348,10 +359,12 @@ function SessionHistoryScopePicker(props: {
       return;
     }
     const previous = scope();
+    const previousRowsLoaded = scopedRowsLoaded();
     const directory = props.directory;
     const key = ++saveKey;
     requestKey += 1;
     setScope(next);
+    setScopedRowsLoaded(false);
     props.onScopeChange(next, projectID);
     setOpen(false);
     try {
@@ -360,10 +373,13 @@ function SessionHistoryScopePicker(props: {
       setScope(result.scope);
       projectID = result.projectID;
       props.onScopeChange(result.scope, projectID);
-      void reloadSessions();
+      void reloadSessions().then(() => {
+        if (key === saveKey && directory === props.directory) setScopedRowsLoaded(true);
+      });
     } catch (error: unknown) {
       if (key !== saveKey || directory !== props.directory) return;
       setScope(previous);
+      setScopedRowsLoaded(previousRowsLoaded);
       props.onScopeChange(previous, projectID);
       setError(error instanceof Error ? error.message : String(error));
     }
@@ -1889,7 +1905,8 @@ export function SessionListView(props: {
     state.sessions.filter((session) => isVisibleSession(session) && matchesFolderFilter(session))
   );
   const emptyWorktrees = createMemo(() => {
-    if (!worktreeGrouped() || !sessionHistoryDirectory()) return [];
+    // After a failed load, missing rows do not mean that a worktree is empty.
+    if (!worktreeGrouped() || !sessionHistoryDirectory() || state.sessionsLoadError) return [];
     const primary = visibleSessionsForList().filter(isPrimarySession);
     return historyWorktrees().filter(
       (directory) =>
@@ -2043,7 +2060,9 @@ export function SessionListView(props: {
     const active = activeGroupedSection();
     if (active === 'collapsed') return null;
     if (active && sections.includes(active)) return active;
-    return sections.includes('recent') ? 'recent' : (sections[0] ?? null);
+    // Empty worktrees alone do not take the default view from older sessions.
+    if (surfacedSessions().length === 0 && sections.includes('older')) return 'older';
+    return sections[0] ?? null;
   });
   const isDefaultGroupedView = createMemo(
     () => !props.sessionFilter && !props.subagentParentId && !trimmedSearchQuery()
@@ -3047,7 +3066,11 @@ export function SessionListView(props: {
     if (trimmedSearchQuery()) return visibleSessions().length > 0;
     if (props.subagentParentId) return subagentSessions().length > 0;
     if (props.sessionFilter) return filteredSessions().length > 0;
-    return availableGroupedSections().length > 0;
+    const sections = availableGroupedSections();
+    // Empty worktrees alone must not replace a load error and its Retry button.
+    if (loadErrorMessage() && surfacedSessions().length === 0)
+      return sections.some((section) => section !== 'recent');
+    return sections.length > 0;
   });
 
   return (
@@ -3440,7 +3463,10 @@ function SessionWorktreeGroupHeader(props: {
           <span class="session-worktree-group-name" title={props.group().directory}>
             {getDirectoryName(props.group().directory)}
           </span>{' '}
-          <span class="session-worktree-group-count">({props.group().sessions.length})</span>
+          {/* Unloaded pages may still hold sessions for a group that looks empty. */}
+          <Show when={props.group().sessions.length > 0 || !state.sessionsHasMore}>
+            <span class="session-worktree-group-count">({props.group().sessions.length})</span>
+          </Show>
         </span>
       </button>
       <Tooltip content={newSessionLabel()} delay={500}>
