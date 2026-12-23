@@ -745,6 +745,15 @@ Direct input acquires ownership only when it can affect the transcript:
   nested scroller cannot consume it. Suppress the rest of that fling after the jump.
 - Initial positioning also requires consecutive stable frames. Keep initial measurement corrections
   immediate until then, so row sizing delivered after the first frame does not start animated follow.
+- Settlement compares against the position the browser can reach, not the one requested. At fractional
+  zoom, `scrollHeight - clientHeight` can exceed the maximum `scrollTop` by more than the 1 px
+  tolerance, which kept the loading cover up forever (#87). A clamped bottom write records that
+  shortfall for its exact geometry, and `getDistanceFromBottom` subtracts it. Do not widen the
+  tolerance instead. A viewport that grows during initial positioning also moves the bottom without
+  changing the track height, so refresh the recorded bottom in both cases.
+- Every path that puts the loading cover up must leave a scheduled owner that takes it down. A failed
+  folder switch returns the old rows when the pending selection clears, so positioning waits for that
+  change as well as for message loading.
 - Returning from a hidden editor catches bottom-follow up before paint, without easing through output
   accumulated while hidden. Keep late restoration measurements immediate until consecutive stable
   frames agree, then restore normal easing. A follow-frame gap of at least 1,000 ms also catches up
@@ -1105,7 +1114,9 @@ Direct input acquires ownership only when it can affect the transcript:
   directly when another ungrouped tool in the same segment is running or has a known duration of at
   least 500 ms. Keep short previews when no such alternative exists, and never guess unknown
   durations or interrupt an already painted preview. Tools joining an existing burst do not extend its deadline. Already-running
-  activity discovered on initial hydration keeps the 500 ms display delay and 2,000 ms retention.
+  activity discovered on initial hydration takes its slot at once, with 2,000 ms retention. Delaying it
+  paints Thinking below the revealed transcript, then scrolls the tool into view.
+  `scroll-session-return.spec.ts` checks every frame after reopening a session with a running command.
   Following text or standalone content immediately groups preceding completed tools, including queued
   and exiting tools. An explicitly opened tool stays visible until closed. Completed history does not
   replay previews.

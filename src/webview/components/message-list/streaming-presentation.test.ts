@@ -440,7 +440,7 @@ describe('StreamingPresentation', () => {
     const tools = [tool('long', true, now - 10_000), tool('two', true, now)];
     update(tools);
     flushSolid();
-    await vi.advanceTimersByTimeAsync(1_099);
+    await vi.advanceTimersByTimeAsync(599);
     flushSolid();
     expect([...queue.visibleActivity()]).toEqual([tools[0]!.key]);
     await vi.advanceTimersByTimeAsync(1);
@@ -648,6 +648,21 @@ describe('StreamingPresentation', () => {
     flushSolid();
     expect([...queue.visibleActivity()]).toEqual(['message\u0000two']);
     expect(queue.hiddenParts().has('message\u0000three')).toBe(true);
+  });
+
+  it('shows a hydrated running tool at once and keeps its preview after it finishes', async () => {
+    update([tool('one')]);
+    flushSolid();
+    expect([...queue.visibleActivity()]).toEqual(['message\u0000one']);
+    expect(queue.hiddenParts().size).toBe(0);
+    update([tool('one', false)]);
+    flushSolid();
+    await vi.advanceTimersByTimeAsync(1_999);
+    flushSolid();
+    expect([...queue.retainedActivity()]).toEqual(['message\u0000one']);
+    await vi.advanceTimersByTimeAsync(1);
+    flushSolid();
+    expect(queue.retainedActivity().size).toBe(0);
   });
 
   it('limits hydrated running tools to one slot', async () => {

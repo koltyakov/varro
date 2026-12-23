@@ -2784,6 +2784,18 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     uiStore.setStartupAddonWarning(null);
   }
 
+  /** Drops a cross-folder switch. Its request no longer owns the loading state it set. */
+  function cancelSessionActivation() {
+    sessionActivationGeneration += 1;
+    const controller = sessionActivationController;
+    if (!controller) return;
+    sessionActivationController = null;
+    sessionActivationDirectory = null;
+    controller.abort();
+    appStore.setState(storePath('pendingSessionSelectionId', null));
+    appStore.setState(storePath('messagesLoading', false));
+  }
+
   function invalidateWorkspaceAsyncWork(
     preserveWorkspaceCatalog = false,
     preserveSessionActivation = false
@@ -2793,12 +2805,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     permissionSyncGeneration += 1;
     latestPermissionSyncGeneration = permissionSyncGeneration;
     permissionSnapshotGeneration += 1;
-    if (!preserveSessionActivation) {
-      sessionActivationGeneration += 1;
-      sessionActivationController?.abort();
-      sessionActivationController = null;
-      sessionActivationDirectory = null;
-    }
+    if (!preserveSessionActivation) cancelSessionActivation();
     invalidateWorkspace({ preserveSessionCatalog: preserveWorkspaceCatalog });
     statusSnapshots.clear();
     messageSyncGenerations.clear();
@@ -2841,10 +2848,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     executionDirectoryChanged?: boolean;
   }) {
     if (options?.workspaceMembershipChanged && !options.executionDirectoryChanged) {
-      sessionActivationGeneration += 1;
-      sessionActivationController?.abort();
-      sessionActivationController = null;
-      sessionActivationDirectory = null;
+      cancelSessionActivation();
       invalidateClientWorkspaceState();
       workspaceGeneration += 1;
       appStore.setState(storePath('workspaceCatalogReloadPending', true));

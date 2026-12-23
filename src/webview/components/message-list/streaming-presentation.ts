@@ -12,7 +12,6 @@ const LONG_TOOL_MS = 3_000;
 const TOOL_ROTATION_MS = 1_000;
 const ACTIVITY_PAINT_FALLBACK_MS = 250;
 const MIN_ACTIVITY_PREVIEW_MS = 600;
-const INITIAL_ACTIVITY_DELAY_MS = 500;
 const PREVIEW_MS = 1_200;
 const INITIAL_PREVIEW_MS = 2_000;
 const TEXT_INTERVAL_MS = 32;
@@ -350,7 +349,9 @@ export class StreamingPresentation {
           const [pending, setPending] = createPresentationState<boolean>(false);
           const burst: Burst | null = activity
             ? (previousBurst ?? {
-                showAt: now + (snapshot ? INITIAL_ACTIVITY_DELAY_MS : COLLECT_MS),
+                // A tool already running when the chat opens belongs in its first painted frame.
+                // Waiting here shows Thinking first, then scrolls the tool in over it.
+                showAt: snapshot ? now : now + COLLECT_MS,
                 visibleAt: null,
                 duration: snapshot ? INITIAL_PREVIEW_MS : PREVIEW_MS,
                 nextAdmissionAt: 0,

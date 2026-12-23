@@ -34,10 +34,30 @@ export function recoverScrollAnchorDescendant(args: {
   );
 }
 
+/**
+ * Chromium rounds `scrollHeight` and `clientHeight` separately. At fractional zoom the bottom they
+ * describe can be more than a pixel past the last position it scrolls to. Keep the shortfall seen
+ * by the last bottom write, for as long as the geometry it was measured against.
+ */
+const unreachableBottoms = new WeakMap<
+  HTMLElement,
+  { scrollHeight: number; clientHeight: number; shortfall: number }
+>();
+
+function getUnreachableBottom(container: HTMLElement) {
+  const measured = unreachableBottoms.get(container);
+  return measured?.scrollHeight === container.scrollHeight &&
+    measured.clientHeight === container.clientHeight
+    ? measured.shortfall
+    : 0;
+}
+
+/** Distance to the last position the browser can scroll to. */
 export function getDistanceFromBottom(container: HTMLElement | null | undefined) {
   if (!container) return Number.POSITIVE_INFINITY;
 
-  return Math.max(0, container.scrollHeight - container.scrollTop - container.clientHeight);
+  const distance = container.scrollHeight - container.clientHeight - container.scrollTop;
+  return Math.max(0, distance - getUnreachableBottom(container));
 }
 
 export function performScrollToBottom(args: {
@@ -52,7 +72,8 @@ export function performScrollToBottom(args: {
   const { container } = args;
   if (!container) return null;
 
-  const target = Math.max(0, container.scrollHeight - container.clientHeight);
+  const { scrollHeight, clientHeight } = container;
+  const target = Math.max(0, scrollHeight - clientHeight);
   if (args.elapsedMs === undefined) args.motion?.reset();
   const nextScrollTop =
     args.motion && args.elapsedMs !== undefined
@@ -73,6 +94,14 @@ export function performScrollToBottom(args: {
       : 1;
   if (Math.abs(container.scrollTop - nextScrollTop) >= writeThreshold) {
     container.scrollTop = nextScrollTop;
+    if (nextScrollTop === target) {
+      const shortfall = target - container.scrollTop;
+      if (shortfall > 0) {
+        unreachableBottoms.set(container, { scrollHeight, clientHeight, shortfall });
+      } else {
+        unreachableBottoms.delete(container);
+      }
+    }
   }
   return {
     nextScrollTop,

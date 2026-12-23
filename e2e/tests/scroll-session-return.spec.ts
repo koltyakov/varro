@@ -7,6 +7,7 @@ const SESSION_ID = 'session-cold-large-history';
 const SESSION_TITLE = 'Cold large paginated history';
 const AWAY_TITLE = 'History switch target';
 const EDIT_MESSAGE_ID = 'message-session-return-edit';
+const RUNNING_MESSAGE_ID = 'message-session-return-running';
 
 type Frame = { gap: number; row: number; files: number };
 
@@ -159,6 +160,101 @@ function stopPaintSampler(page: Page) {
   });
 }
 
+type RunningToolFrame = {
+  gap: number;
+  thinking: boolean;
+  tool: boolean;
+  toolTop: number | null;
+};
+
+type RunningToolWindow = SessionReturnWindow & {
+  runningToolPaint?: { frames: RunningToolFrame[]; stop: () => void };
+};
+
+/** Leaves the last assistant step of a busy session on a command that is still running. */
+async function streamRunningCommand(page: Page) {
+  await page.evaluate(
+    ({ sessionID, messageId }) => {
+      // SAFETY: The cold-large-history harness installs these test hooks before the page settles.
+      const host = window as SessionReturnWindow;
+      const source = host.__varroE2E.getSessionMessages(sessionID).at(-1)!.info;
+      const event = (type: string, properties: ServerEventProperties) =>
+        window.postMessage({ type: 'server/event', payload: { type, properties } }, '*');
+      const status: SessionStatus = { type: 'busy' };
+      host.__varroE2E.updateSessionStatus(sessionID, status);
+      event('session.status', { sessionID, status });
+      const info: Message = { ...source, id: messageId, time: { created: Date.now() } };
+      host.__varroE2E.updateMessageInfo(info);
+      event('message.updated', { info });
+      const part: ToolPart = {
+        id: `${messageId}-command`,
+        callID: `${messageId}-command`,
+        sessionID,
+        messageID: messageId,
+        type: 'tool',
+        tool: 'bash',
+        state: {
+          status: 'running',
+          input: { command: 'npm run test:e2e' },
+          time: { start: Date.now() - 70_000 },
+        },
+      };
+      host.__varroE2E.updateMessagePart(part);
+      event('message.part.updated', { part });
+    },
+    { sessionID: SESSION_ID, messageId: RUNNING_MESSAGE_ID }
+  );
+}
+
+/** Records every painted frame of the reopened transcript once its loading cover is gone. */
+async function startRunningToolSampler(page: Page) {
+  await page.evaluate((id) => {
+    // SAFETY: The sampler stores its frames on this window until stopRunningToolSampler reads them.
+    const host = window as RunningToolWindow;
+    const frames: RunningToolFrame[] = [];
+    const probe = document.body.appendChild(document.createElement('div'));
+    probe.style.cssText = 'position: fixed; width: 1px; height: 1px; visibility: hidden';
+    let active = true;
+    // A late ResizeObserver reads each frame after its animation callbacks, just before paint.
+    const observer = new ResizeObserver(() => {
+      const list = document.querySelector<HTMLElement>('.interactive-list');
+      if (!active || !list || list.classList.contains('is-session-hydrating')) return;
+      if (!list.querySelector(`[data-msg-id="${id}"]`)) return;
+      const tool = list.querySelector('.assistant-active-activity-item');
+      frames.push({
+        gap: list.scrollHeight - list.clientHeight - list.scrollTop,
+        thinking: !!list.querySelector('.interactive-loading-row:not(.is-reserved)'),
+        tool: !!tool,
+        toolTop: tool?.getBoundingClientRect().top ?? null,
+      });
+    });
+    observer.observe(probe);
+    const tick = () => {
+      if (!active) return;
+      probe.style.width = probe.style.width === '1px' ? '2px' : '1px';
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    host.runningToolPaint = {
+      frames,
+      stop: () => {
+        active = false;
+        observer.disconnect();
+        probe.remove();
+      },
+    };
+  }, RUNNING_MESSAGE_ID);
+}
+
+function stopRunningToolSampler(page: Page) {
+  return page.evaluate(() => {
+    // SAFETY: startRunningToolSampler installed the sampler on this window.
+    const host = window as RunningToolWindow;
+    host.runningToolPaint!.stop();
+    return host.runningToolPaint!.frames;
+  });
+}
+
 test.describe('session return', () => {
   // AI-08 R1 step 1: the reloaded detail arrived in the frame after the reopened transcript
   // painted at the bottom. It pushed the last step 136px offscreen and follow eased for 680ms.
@@ -217,4 +313,41 @@ test.describe('session return', () => {
       ).toBe(true);
     });
   }
+
+  // The reopened tool used to wait 500ms for its preview slot. Thinking filled in below the last
+  // reply meanwhile, then the tool replaced it and scrolled into view.
+  test('shows a running tool in the first painted frame after returning', async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 486, height: 799 });
+    await page.goto('/e2e/harness/index.html?scenario=cold-large-history');
+    const list = page.locator('.interactive-list');
+    await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    await streamRunningCommand(page);
+    const tool = list.locator('.assistant-active-activity-item');
+    await expect(tool).toBeVisible();
+
+    await page.getByLabel('Back to sessions').click();
+    await page.locator('.session-item').filter({ hasText: AWAY_TITLE }).click();
+    await expect(
+      page.getByText('The history switch target is ready.', { exact: true })
+    ).toBeVisible();
+    await page.getByLabel('Back to sessions').click();
+    await startRunningToolSampler(page);
+    await page.locator('.session-item').filter({ hasText: SESSION_TITLE }).click();
+    await expect(tool).toBeVisible();
+    await waitForAnimationFrames(page, 60);
+    const frames = await stopRunningToolSampler(page);
+    await testInfo.attach('running-tool-return-frames', {
+      body: JSON.stringify(frames),
+      contentType: 'application/json',
+    });
+
+    expect(frames.length).toBeGreaterThan(30);
+    expect(frames.filter((frame) => frame.thinking || !frame.tool)).toEqual([]);
+    expect(frames.filter((frame) => frame.gap > 1)).toEqual([]);
+    const toolTops = frames.map((frame) => frame.toolTop!);
+    expect(Math.max(...toolTops) - Math.min(...toolTops)).toBeLessThanOrEqual(1);
+  });
 });

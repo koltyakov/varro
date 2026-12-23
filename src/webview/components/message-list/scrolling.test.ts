@@ -500,6 +500,48 @@ describe('performScrollToBottom', () => {
   });
 });
 
+describe('unreachable bottom', () => {
+  function zoomedContainer(reachable: number) {
+    const container = document.createElement('div');
+    const metrics = { scrollHeight: 463, clientHeight: 269, top: 0, reachable };
+    Object.defineProperties(container, {
+      scrollHeight: { get: () => metrics.scrollHeight },
+      clientHeight: { get: () => metrics.clientHeight },
+      scrollTop: {
+        get: () => metrics.top,
+        set: (value: number) => {
+          metrics.top = Math.min(value, metrics.reachable);
+        },
+      },
+    });
+    return { container, metrics };
+  }
+
+  it('counts the last reachable position as the bottom', () => {
+    const { container, metrics } = zoomedContainer(192.96);
+
+    performScrollToBottom({ container, now: 0, programmaticScrollWindowMs: 200 });
+
+    expect(getDistanceFromBottom(container)).toBe(0);
+    metrics.top = 150;
+    expect(getDistanceFromBottom(container)).toBeCloseTo(42.96);
+  });
+
+  it('forgets the shortfall when the geometry changes or the bottom is reached', () => {
+    const { container, metrics } = zoomedContainer(192.96);
+    performScrollToBottom({ container, now: 0, programmaticScrollWindowMs: 200 });
+
+    metrics.scrollHeight = 500;
+    expect(getDistanceFromBottom(container)).toBeCloseTo(38.04);
+
+    metrics.scrollHeight = 463;
+    metrics.reachable = 194;
+    performScrollToBottom({ container, now: 0, programmaticScrollWindowMs: 200 });
+    metrics.top = 192.96;
+    expect(getDistanceFromBottom(container)).toBeCloseTo(1.04);
+  });
+});
+
 describe('resolveAutoScrollOnUserScroll', () => {
   const baseInput = {
     autoScroll: true,

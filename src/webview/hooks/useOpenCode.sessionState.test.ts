@@ -614,6 +614,60 @@ describe('useOpenCode session state flows', () => {
     }
   });
 
+  // Issue #87: the aborted activation no longer owned its loading state, so nothing cleared it.
+  it('stops loading when a folder change cancels a cross-folder session switch', async () => {
+    const bridge = captureBridgeHandler();
+    mockRuntimeBootstrap();
+    const folders = [
+      { name: 'Repo A', path: '/repo-a' },
+      { name: 'Repo B', path: '/repo-b' },
+    ];
+    const siblingSession = { ...session('session-b'), directory: '/repo-b' };
+    const activation = deferred<typeof siblingSession>();
+    clientMocks.sessionActivate.mockReturnValue(activation.promise);
+    // SAFETY: The fixture provides the initial context snapshot read by the runtime.
+    (window as { __initialWebviewState?: unknown }).__initialWebviewState = {
+      editorContext: {
+        workspacePath: '/repo-a',
+        workspaceFolders: folders,
+        activeFile: null,
+        selection: null,
+        diagnostics: [],
+      },
+    };
+
+    const { stateModule, hookModule, dispose } = await loadAndMountUseOpenCode();
+
+    try {
+      stateModule.setState(storePath('sessions', [siblingSession]));
+      flushSolid();
+      const selection = hookModule.selectSession('session-b', { directory: '/repo-b' });
+      flushSolid();
+      expect(stateModule.state.pendingSessionSelectionId).toBe('session-b');
+      expect(stateModule.state.messagesLoading).toBe(true);
+
+      bridge.send({
+        type: 'context/update',
+        payload: {
+          workspacePath: '/repo-a',
+          workspaceFolders: [...folders, { name: 'Repo C', path: '/repo-c' }],
+          activeFile: null,
+          selection: null,
+          diagnostics: [],
+        },
+      });
+      activation.resolve(siblingSession);
+      await selection;
+      flushSolid();
+
+      expect(stateModule.state.pendingSessionSelectionId).toBeNull();
+      expect(stateModule.state.messagesLoading).toBe(false);
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
+
   it('keeps the chat connected when the event stream is degraded', async () => {
     const bridge = captureBridgeHandler();
 

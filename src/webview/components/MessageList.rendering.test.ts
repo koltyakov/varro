@@ -47,6 +47,7 @@ import {
   setStateRecord,
   flushFrame,
   mockElementRects,
+  mockTrackRects,
   defineLayoutMetrics,
   backScrollTop,
   openSession,
@@ -1031,7 +1032,7 @@ describe('MessageList loading states', () => {
   const loadingIndicator = () => container!.querySelector('[aria-label="Loading messages"]');
 
   /** Opens an idle session up to the point where its first positioning frame is queued. */
-  async function openSettledSession(
+  async function openPositioningSession(
     sessionId: string,
     prepare?: (list: HTMLElement) => void
   ): Promise<void> {
@@ -1149,7 +1150,7 @@ describe('MessageList loading states', () => {
     const reachableBottom = 192.9600067138672;
     const scrollTop = { value: 0 };
     const writes: number[] = [];
-    await openSettledSession('session-1', (list) => {
+    await openPositioningSession('session-1', (list) => {
       defineLayoutMetrics(list, { scrollHeight: 463, clientHeight: 269 });
       backScrollTop(list, scrollTop, (value) => {
         writes.push(value);
@@ -1174,11 +1175,11 @@ describe('MessageList loading states', () => {
     const scrollTop = { value: 0 };
     let clientHeight = 400;
     let list!: HTMLElement;
-    await openSettledSession('session-1', (element) => {
+    mockTrackRects(() => 400);
+    await openPositioningSession('session-1', (element) => {
       list = element;
       defineLayoutMetrics(element, { scrollHeight: 408 }, { clientHeight: () => clientHeight });
       backScrollTop(element, scrollTop);
-      mockElementRect(element.querySelector('.interactive-list-track')!, 0, 400);
     });
     expect(scrollTop.value).toBe(8);
 
@@ -1194,7 +1195,7 @@ describe('MessageList loading states', () => {
 
   it('reveals the previous session when a switch fails after its own load finished', async () => {
     const frames = installQueuedAnimationFrameMocks();
-    await openSettledSession('session-1');
+    await openPositioningSession('session-1');
     for (let frame = 0; frame < 8; frame += 1) flushFrame(frames);
     expect(loadingIndicator()).toBeNull();
 
@@ -1956,13 +1957,6 @@ describe('MessageList compact activity', () => {
     mountList();
     await Promise.resolve();
     flushSolid();
-    expect(container?.querySelector('[data-activity-part-id="search-1"]')).toBeNull();
-    await vi.advanceTimersByTimeAsync(499);
-    flushSolid();
-    expect(container?.querySelector('[data-activity-part-id="search-1"]')).toBeNull();
-    await vi.advanceTimersByTimeAsync(1);
-    flushSolid();
-
     expect(container?.querySelector('.assistant-activity-summary')?.textContent).toContain(
       'Explored: 1 file'
     );
@@ -3544,9 +3538,7 @@ describe('MessageList compact activity', () => {
       expect(inlineCards()).toHaveLength(0);
       expect(summaryText()).not.toContain('edit');
 
-      // Hydrated running activity takes the tray after the standard display delay.
-      await vi.advanceTimersByTimeAsync(500);
-      flushSolid();
+      // Hydrated running activity takes the tray at once.
       expect(trayItem()).not.toBeNull();
       expect(trayItem()?.querySelector('.diff-view-file')).toBeNull();
 
@@ -5843,7 +5835,7 @@ describe('MessageList loading row', () => {
     expect(row?.getAttribute('aria-hidden')).toBe('true');
   });
 
-  it('shows the loading row while a visible tool is still running', async () => {
+  it('opens on a tool that is already running without showing the loading row first', async () => {
     openSession([
       {
         info: assistantMessage('message-1'),
@@ -5857,10 +5849,11 @@ describe('MessageList loading row', () => {
     await Promise.resolve();
     flushSolid();
 
+    expect(container?.querySelector('[data-activity-part-id="tool-1"]')).not.toBeNull();
     const row = container?.querySelector('.interactive-loading-row');
     expect(row).toBeInstanceOf(HTMLDivElement);
-    expect(row?.classList.contains('is-reserved')).toBe(false);
-    expect(row?.getAttribute('aria-hidden')).toBeNull();
+    expect(row?.classList.contains('is-reserved')).toBe(true);
+    expect(row?.getAttribute('aria-hidden')).toBe('true');
   });
 
   it('hides the loading label while an active edit tool is shown inline', async () => {
@@ -5952,12 +5945,6 @@ describe('MessageList loading row', () => {
 
     mountList();
     await Promise.resolve();
-    flushSolid();
-    expect(container?.querySelector('.interactive-loading-row')?.classList).not.toContain(
-      'is-reserved'
-    );
-
-    await vi.advanceTimersByTimeAsync(500);
     flushSolid();
 
     expect(container?.querySelector('[data-activity-part-id="tool-active"]')).not.toBeNull();
