@@ -2305,7 +2305,8 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
 .rendered-markdown > :first-child {
   margin-top: 0;
 }
-.rendered-markdown > p:last-child {
+.rendered-markdown > p:last-child,
+.rendered-markdown blockquote > p:last-child {
   margin-bottom: 0;
 }
 
@@ -2349,12 +2350,7 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
   bottom: 0;
   width: 2px;
   border-radius: var(--radius-xs);
-  background: linear-gradient(
-    to bottom,
-    color-mix(in srgb, var(--color-vscode-muted) 28%, transparent) 0%,
-    color-mix(in srgb, var(--color-vscode-muted) 14%, transparent) 55%,
-    color-mix(in srgb, var(--color-vscode-muted) 2%, transparent) 100%
-  );
+  background: color-mix(in srgb, var(--color-vscode-muted) 28%, transparent);
 }
 
 .rendered-markdown h1 {
