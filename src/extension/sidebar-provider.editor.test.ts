@@ -390,7 +390,7 @@ describe('SidebarProvider editor panels', () => {
       await readOptions(9151);
       expect(posted).toContainEqual({
         type: 'api/response',
-        payload: { id: 9151, data: { nested: false, worktree: true } },
+        payload: { id: 9151, data: { nested: false, worktree: true, worktrees: ['/linked'] } },
       });
       expect(posted).not.toContainEqual(
         expect.objectContaining({
@@ -404,7 +404,7 @@ describe('SidebarProvider editor panels', () => {
       await readOptions(9152);
       expect(posted).toContainEqual({
         type: 'api/response',
-        payload: { id: 9152, data: { nested: true, worktree: true } },
+        payload: { id: 9152, data: { nested: true, worktree: true, worktrees: ['/linked'] } },
       });
     } finally {
       await provider.dispose();

@@ -817,11 +817,13 @@ export const client = {
         if (
           !value ||
           (value.nested !== null && !isBoolean(value.nested)) ||
-          (value.worktree !== null && !isBoolean(value.worktree))
+          (value.worktree !== null && !isBoolean(value.worktree)) ||
+          (value.worktrees !== undefined &&
+            (!Array.isArray(value.worktrees) || !value.worktrees.every(isString)))
         ) {
           throw new Error(`Malformed response from ${path}`);
         }
-        return { nested: value.nested, worktree: value.worktree };
+        return { nested: value.nested, worktree: value.worktree, worktrees: value.worktrees };
       },
       async get(directory: string) {
         const params = new URLSearchParams({ directory });

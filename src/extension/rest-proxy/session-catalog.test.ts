@@ -1051,7 +1051,10 @@ describe('RestProxy session-catalog', () => {
         );
       await Promise.all([request(801), request(802)]);
       await request(803);
-      expectApiResponse(callbacks, { id: 803, data: { nested, worktree } });
+      expectApiResponse(callbacks, {
+        id: 803,
+        data: { nested, worktree, worktrees: ['/linked', '/repo/.trees/topic'] },
+      });
       expect(
         serverRequest.mock.calls.filter(([, path]) => path.startsWith('/experimental/session?'))
       ).toHaveLength(1);
@@ -1063,6 +1066,71 @@ describe('RestProxy session-catalog', () => {
       ).toHaveLength(2);
     }
   );
+
+  it('lists other Git worktrees without the current checkout', async () => {
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') return { id: 'project', worktree: '/repo', vcs: 'git' };
+      if (path === '/experimental/worktree?projectID=project')
+        return [
+          { strategy: 'git', directory: '/linked' },
+          { strategy: 'git', directory: '/linked-other' },
+        ];
+      if (path.startsWith('/experimental/session?')) return { data: [] };
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const { proxy, callbacks } = createProxy({
+      getSessionHistoryScope: () => 'project',
+      contextProvider: callbackPart('contextProvider', {
+        context: workspaceContext({
+          workspacePath: '/linked',
+          workspaceFolders: [{ name: 'linked', path: '/linked' }],
+        }),
+        getOpenWorkspaceRoot: vi.fn((path: string) => (path === '/linked' ? '/linked' : null)),
+      }),
+      server: callbackPart('server', {
+        apiVersion: 2,
+        isAttachOnly: true,
+        request: serverRequest,
+      }),
+    });
+    await proxy.handleRequest(
+      makePayload(806, 'GET', '/varro/session-history-scope?directory=%2Flinked&options=true')
+    );
+    expectApiResponse(callbacks, {
+      id: 806,
+      data: { nested: false, worktree: false, worktrees: ['/linked-other'] },
+    });
+  });
+
+  it('reloads worktree options after the inventory is invalidated within the cache window', async () => {
+    let directories = ['/first'];
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') return { id: 'project', worktree: '/repo', vcs: 'git' };
+      if (path === '/experimental/worktree?projectID=project')
+        return directories.map((directory) => ({ strategy: 'git', directory }));
+      if (path.startsWith('/experimental/session?')) return { data: [] };
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const { proxy, callbacks } = createProxy({
+      server: callbackPart('server', { apiVersion: 2, isAttachOnly: true, request: serverRequest }),
+    });
+    const read = (id: number) =>
+      proxy.handleRequest(
+        makePayload(id, 'GET', '/varro/session-history-scope?directory=%2Frepo&options=true')
+      );
+    await read(807);
+    expectApiResponse(callbacks, {
+      id: 807,
+      data: { nested: false, worktree: false, worktrees: ['/first'] },
+    });
+    directories = ['/second'];
+    proxy.invalidateProjectGitWorktrees('project');
+    await read(808);
+    expectApiResponse(callbacks, {
+      id: 808,
+      data: { nested: false, worktree: false, worktrees: ['/second'] },
+    });
+  });
 
   it('shares one local directory read without loading another session list', async () => {
     const read = vi.spyOn(localDirectories, 'readLocalSessionDirectories').mockResolvedValue([
@@ -1093,7 +1161,10 @@ describe('RestProxy session-catalog', () => {
       proxy.handleRequest(makePayload(id, 'GET', `${path}&options=true`));
     await Promise.all([request(811), request(812)]);
     await request(813);
-    expectApiResponse(callbacks, { id: 813, data: { nested: true, worktree: true } });
+    expectApiResponse(callbacks, {
+      id: 813,
+      data: { nested: true, worktree: true, worktrees: ['/branch'] },
+    });
     expect(serverRequest).toHaveBeenCalledTimes(2);
     proxy.invalidateSessionCatalog({ scopeChanged: true });
     await proxy.handleRequest(
@@ -1253,9 +1324,15 @@ describe('RestProxy session-catalog', () => {
     });
     const path = '/varro/session-history-scope?directory=%2Frepo&options=true';
     await proxy.handleRequest(makePayload(820, 'GET', path));
-    expectApiResponse(callbacks, { id: 820, data: { nested: true, worktree: null } });
+    expectApiResponse(callbacks, {
+      id: 820,
+      data: { nested: true, worktree: null, worktrees: ['/linked'] },
+    });
     await proxy.handleRequest(makePayload(821, 'GET', `${path}&older=true`));
-    expectApiResponse(callbacks, { id: 821, data: { nested: true, worktree: true } });
+    expectApiResponse(callbacks, {
+      id: 821,
+      data: { nested: true, worktree: true, worktrees: ['/linked'] },
+    });
     expect(globalPages).toBe(4);
     expect(proxy.isSessionCatalogInventoryAuthorized('old')).toBe(false);
   });

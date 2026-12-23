@@ -226,7 +226,7 @@ export class SessionCatalog {
 
   private readonly projectGitWorktrees = new Map<
     string,
-    { expiresAt: number; request: Promise<ReadonlySet<string>> }
+    { expiresAt: number; request: Promise<ReadonlyMap<string, string>> }
   >();
   // Projects whose worktree labels or scope options this view received. Tracked apart from
   // the inventory cache because removal drops that cache without reloading the list.
@@ -1762,7 +1762,7 @@ export class SessionCatalog {
     if (projectID && worktrees) this.rememberWorktreeLabels(projectID);
     const checkout = (directory: string) => {
       let match: string | undefined;
-      for (const path of worktrees ?? []) {
+      for (const path of worktrees?.keys() ?? []) {
         if (
           path.length > (match?.length ?? 0) &&
           getRelativePathWithinWorkspace(directory, path) !== null
@@ -1790,7 +1790,7 @@ export class SessionCatalog {
       }
       return relative !== null ? 'descendants' : undefined;
     };
-    return { projectID, classify, canHaveWorktrees, hiddenTransfers, worktrees };
+    return { projectID, classify, canHaveWorktrees, hiddenTransfers, worktrees, current };
   }
 
   // Discovery must not authorize, remember or return sessions outside the selected scope.
@@ -1805,8 +1805,15 @@ export class SessionCatalog {
       nested: previous?.options.nested === true,
       worktree: previous?.options.worktree === true,
     };
-    const { projectID, classify, canHaveWorktrees, hiddenTransfers } =
+    const { projectID, classify, canHaveWorktrees, hiddenTransfers, worktrees, current } =
       await this.sessionScopeMatcher(root, project, batch);
+    const worktreeDirectories = worktrees
+      ? [...worktrees.entries()]
+          .filter(([identity]) => identity !== current)
+          .map(([, directory]) => directory)
+          .toSorted()
+      : [];
+    if (worktreeDirectories.length) options.worktrees = worktreeDirectories;
     const inspect = (rows: unknown[], directories?: SessionHistoryInventory['directories']) => {
       for (const row of rows) {
         const session = asRecord(row);
@@ -2328,6 +2335,10 @@ export class SessionCatalog {
 
   invalidateProjectGitWorktrees(projectID: string): void {
     this.projectGitWorktrees.delete(projectID);
+    for (const [key, entry] of this.scopeOptions) {
+      if (entry.projectID === projectID)
+        this.scopeOptions.set(key, { root: entry.root, projectID: entry.projectID, expiresAt: 0 });
+    }
   }
 
   rememberWorktreeLabels(projectID: string): void {
@@ -2398,7 +2409,7 @@ export class SessionCatalog {
     root: string,
     signal?: AbortSignal,
     budget?: HistoryBudget
-  ): Promise<ReadonlySet<string>> {
+  ): Promise<ReadonlyMap<string, string>> {
     let cached = this.projectGitWorktrees.get(projectID);
     if (!cached || cached.expiresAt <= Date.now()) {
       const entry = {
@@ -2416,14 +2427,14 @@ export class SessionCatalog {
           )
           .then((value) => {
             if (!Array.isArray(value)) throw new Error('Malformed project worktree inventory');
-            return new Set(
+            return new Map(
               value.flatMap((item) => {
                 const info = asRecord(item);
-                const directory =
-                  typeof info?.directory === 'string'
-                    ? normalizeWorkspaceIdentity(info.directory)
-                    : null;
-                return info?.strategy === 'git' && directory ? [directory] : [];
+                const directory = typeof info?.directory === 'string' ? info.directory : null;
+                const identity = directory ? normalizeWorkspaceIdentity(directory) : null;
+                return info?.strategy === 'git' && directory && identity
+                  ? [[identity, directory] as const]
+                  : [];
               })
             );
           }),
@@ -2464,7 +2475,7 @@ export class SessionCatalog {
         })
       ),
     ];
-    const inventories = new Map<string, ReadonlySet<string>>();
+    const inventories = new Map<string, ReadonlyMap<string, string>>();
     await mapWithConcurrency(projectIDs, 4, async (projectID) => {
       try {
         // Mark before and after the read, as in `sessionScopeMatcher`.

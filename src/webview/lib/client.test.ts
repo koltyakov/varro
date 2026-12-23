@@ -54,12 +54,18 @@ it('keeps the selected Git project when reading and changing the history scope',
 
 it('reads scope availability separately from the saved selection', async () => {
   const { client } = await loadClient();
-  const options = { nested: false, worktree: true };
-  bridgeMocks.apiCall.mockResolvedValueOnce(options).mockResolvedValueOnce({ nested: 'false' });
+  const options = { nested: false, worktree: true, worktrees: ['/worktrees/feature'] };
+  bridgeMocks.apiCall
+    .mockResolvedValueOnce(options)
+    .mockResolvedValueOnce({ nested: 'false' })
+    .mockResolvedValueOnce({ nested: false, worktree: false, worktrees: 'feature' });
   await expect(client.varro.sessionHistoryScope.options('/repo')).resolves.toEqual(options);
   expect(bridgeMocks.apiCall).toHaveBeenCalledWith(
     'GET',
     '/varro/session-history-scope?directory=%2Frepo&options=true'
+  );
+  await expect(client.varro.sessionHistoryScope.options('/repo')).rejects.toThrow(
+    'Malformed response'
   );
   await expect(client.varro.sessionHistoryScope.options('/repo')).rejects.toThrow(
     'Malformed response'

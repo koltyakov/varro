@@ -1526,6 +1526,50 @@ describe('SessionListView model details', () => {
     clearNewChatDraftDirectory();
   });
 
+  it('shows empty worktrees in Worktree scope and starts a session from them', async () => {
+    clearNewChatDraftDirectory();
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+    });
+    vi.mocked(client.varro.sessionHistoryScope.options).mockResolvedValue({
+      nested: true,
+      worktree: false,
+      worktrees: ['/worktrees/empty', '/worktrees/pinned-only'],
+    });
+    openRepoWorkspace();
+    setShowSessionPicker(true);
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(2)
+    );
+    flushSolid();
+    expect(container.querySelector('.session-list-section-toggle')?.textContent).toContain('Recent');
+    expect(
+      Array.from(
+        container.querySelectorAll('.session-worktree-group-name'),
+        (element) => element.textContent
+      )
+    ).toEqual(['empty', 'pinned-only']);
+    applyState(storePath('pinnedSessionIds', ['pinned-only']));
+    seedSessions([
+      session('pinned-only', Date.now(), {
+        directory: '/worktrees/pinned-only',
+        isGitWorktree: true,
+      }),
+    ]);
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(1)
+    );
+    flushSolid();
+    expect(container.querySelector('.session-worktree-group-name')?.textContent).toBe('empty');
+    expect(container.querySelector('.session-worktree-group-count')?.textContent).toBe('(0)');
+    click(container.querySelector<HTMLButtonElement>('.session-worktree-group-new')!);
+    expect(showSessionPicker()).toBe(false);
+    expect(getComposerWorkspacePath()).toBe('/worktrees/empty');
+    clearNewChatDraftDirectory();
+  });
+
   it('keeps pinned sessions above worktree groups and excludes them from group counts', async () => {
     vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
       scope: 'project',
