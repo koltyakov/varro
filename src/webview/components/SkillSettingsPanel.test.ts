@@ -183,16 +183,17 @@ function rule(permission: string, pattern: string, action: PermissionRule['actio
 describe('SkillSettingsPanel', () => {
   it('opens with the context menu key, restores focus on Escape, and opens SKILL.md', async () => {
     await renderPanel();
-    const open = button('review', 'Open')!;
-    open.focus();
-    open.dispatchEvent(new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true }));
+    expect(button('review', 'Open')).toBeUndefined();
+    const input = checkbox('review');
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true }));
     flushSolid();
     expect(document.activeElement).toBe(menuItem('Show definition'));
     const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
     document.activeElement!.dispatchEvent(escape);
     flushSolid();
     expect(escape.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(open);
+    expect(document.activeElement).toBe(input);
     expect(showSkillSettings()).toBe(true);
     expect(document.querySelector('[role="menu"]')).toBeNull();
     openMenu('review');
@@ -431,18 +432,6 @@ describe('SkillSettingsPanel', () => {
 
     expect(hideDisabledToggle().querySelector('input')!.checked).toBe(true);
     expect(listedSkills()).toEqual(['review']);
-  });
-
-  it('opens SKILL.md for local skills only', async () => {
-    await renderPanel();
-
-    expect(button('legacy', 'Open')).toBeUndefined();
-    button('review', 'Open')!.click();
-
-    expect(mocks.postMessage).toHaveBeenCalledWith({
-      type: 'vscode/open',
-      payload: { path: '/skills/review/SKILL.md', kind: 'file' },
-    });
   });
 
   it('shows skills read-only when permission config cannot load', async () => {

@@ -48,6 +48,121 @@ delete, or repair production lock files to unblock a test. Database isolation an
 verified endpoint checks are still required. See [server ownership](server-ownership.md#editor-distributions-and-test-isolation)
 for mixed-version limitations.
 
+## Run long work through the supervisor
+
+Every AI, fuzzy, streaming, or parity step that can take more than two minutes goes through
+`scripts/ai-run.mjs`, on the controller and on each worker. This replaces hand-written `spawnSync`
+chains and `until`/`while ... sleep` waits. In one run, a scenario printed `done 27 pass 1 fail`
+but a leaked debugger socket kept its process alive. The driver had no timeout and the controller
+waited silently, so finished results from two other machines went unreported for over two hours.
+
+Generate the standard plans, then add run-specific steps to the JSON when needed:
+
+```sh
+node scripts/ai-standard-plan.mjs preflight --out <preflight.json>
+node scripts/ai-standard-plan.mjs live --manifest <manifest> --launch <launch.json> --out <live.json>
+```
+
+`live` covers AI-07, AI-08, AI-17, AI-18, and AI-19, and `--scenarios AI-07,AI-19` narrows it. When the
+user names a model outside the default list, pass `--user-requested-model <provider/model>`; do not
+patch the controller. The live plan leaves out cleanup, because interactive scenarios still need the
+editor and its sessions. Run cleanup as the last plan.
+
+Commands are argument arrays, not shell strings. Keep one scenario per step, so that a stuck one
+cannot hide the results of the others:
+
+```json
+{
+  "budgetMinutes": 90,
+  "steps": [
+    {
+      "id": "ai07",
+      "command": ["node", "scripts/ai-fuzzy-live.mjs", "run", "--scenario", "AI-07", "--manifest", "<manifest>", "--launch", "<launch.json>"],
+      "timeoutMinutes": 12
+    },
+    { "id": "custom", "command": ["node", "<probe.mjs>"], "doneMarker": "^done \\d+ pass", "timeoutMinutes": 8 },
+    { "id": "cleanup", "command": ["node", "scripts/ai-fuzzy-preconditions.mjs", "cleanup", "--manifest", "<manifest>"], "always": true }
+  ]
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `budgetMinutes` | 90 | Limit for the whole run. Remaining steps are recorded as skipped. |
+| `timeoutMinutes` | 15 | Limit for one step. The step's whole process tree is stopped. |
+| `quietMinutes` | 3 | Marks a step without new output as `QUIET`. It does not stop the step. |
+| `doneMarker` | none | Final-output regular expression. If the process has not exited 15 seconds (`lingerSeconds`) after printing it, it is stopped and recorded as `lingered`. |
+| `needs` | none | Earlier steps that must pass. `lingered` does not count. Leave it out for independent cases. |
+| `always` | false | Runs even after a stop request, an interrupt, or an exhausted budget. Use it for cleanup. |
+| `cleanupMinutes` | 15 | Shared limit for all `always` steps, on top of the budget. |
+
+A step fails on a nonzero exit, so custom probes must exit nonzero when a check fails. A step that
+exits normally may leave a detached process running, as the editor launcher does intentionally.
+Record those and stop them in cleanup. Time that a machine spends asleep does not count toward any
+limit. The runner prevents idle sleep on macOS, but closing the lid still suspends it.
+
+1. Start the run in a background shell on its machine. Use a new `--out` directory for each attempt.
+   On a worker, use a tracked Control task with a timeout above the run and cleanup limits combined:
+
+   ```sh
+   node scripts/ai-run.mjs run --plan <plan.json> --out artifacts/ai-fuzzy/<run>/mac-1
+   ```
+
+2. List all machines in one sources file. A remote command prints that worker's status, and output
+   wrapped by `control call` is accepted:
+
+   ```json
+   [
+     { "name": "mac", "out": "artifacts/ai-fuzzy/<run>/mac-1" },
+     {
+       "name": "ubuntu",
+       "command": ["control", "call", "ubuntu", "exec.run", "{\"command\":\"<node>\",\"args\":[\"<checkout>/scripts/ai-run.mjs\",\"status\",\"--json\",\"--out\",\"<worker-out>\"]}"]
+     }
+   ]
+   ```
+
+   The remote status command needs a free execution slot on the worker, in addition to the run's own.
+
+3. Watch in the **foreground**, with a shell timeout of at least 360000 ms:
+
+   ```sh
+   node scripts/ai-run.mjs watch --sources <sources.json>
+   ```
+
+   It polls every machine at once and returns within four minutes, or sooner when a step fails, times
+   out, lingers, or goes quiet, or when a machine finishes, dies, or becomes unreachable. The last
+   line says what to do next.
+4. After **every** watch, tell the user in one or two sentences what finished, what is running, and what
+   needs attention, even if the answer is that one step is still working. Then watch again. Do not end the
+   turn while a run is active: a finished worker does not wake the controller by itself.
+5. Look at a failure when it is reported, while the other steps continue. Rerun only what changed with
+   `--only <id,id>` and a new `--out`. This also repeats `always` steps.
+
+A `QUIET` step may still be healthy. Check its log and process. If it is stuck, run
+`node scripts/ai-run.mjs skip --out <directory> --step <id>` to continue with the next step; `stop`
+ends the run but still performs `always` steps. `left a process behind` means that a stopped step may
+still be using the editor. If the step's own process survives, the runner skips to cleanup. Verify and
+stop leftovers before starting more scenarios. After
+`RUNNER DIED`, verify that no process from the interrupted step remains, then rerun the unfinished
+steps with `--only`.
+
+A timeout or `lingered` result is a controller problem until evidence shows otherwise. Read the log:
+the checks printed before the stop still count, and the rest are `BLOCKED`.
+
+For any other long Control task, `control task get` reports `outputProgress.silentSeconds` on current
+workers. `state: running` alone does not show that work is progressing.
+
+### Keep the run in proportion
+
+- State the plan before starting: machines, steps, time budget, and what is left out.
+- Run the complete preflight once per source revision. After a fix, run its focused tests. Run the
+  complete suites once more at the end, not after every fix.
+- Report results as they arrive. A slow machine never holds back another machine's findings.
+- When the budget ends, clean up and report the untested cases as `BLOCKED`. Offer a follow-up run
+  instead of extending the current one without asking.
+- Use the maintained controllers and extend them when a scenario is missing. Do not copy an earlier
+  run's harness from `artifacts/`; its fixes and leaks are not maintained.
+
 ## Choose the input that exercises the behavior
 
 | Behavior | Input in the isolated VS Code host |

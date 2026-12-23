@@ -389,30 +389,17 @@ export function SkillSettingsPanel() {
                           />
                           <span>{skill.id}</span>
                         </label>
-                        <div class="skill-settings-actions">
-                          <Show when={scope() === 'project' && hasOverride(skill.id)}>
-                            <button
-                              type="button"
-                              class="mcp-settings-reset"
-                              aria-label={`Use global setting for ${skill.id}`}
-                              disabled={!canEdit()}
-                              onClick={() => void saveSkill(skill.id, 'project', null)}
-                            >
-                              Use global
-                            </button>
-                          </Show>
-                          <Show when={skill.path}>
-                            <button
-                              type="button"
-                              class="mcp-settings-reset"
-                              aria-label={`Open ${skill.id} SKILL.md`}
-                              title={skill.path}
-                              onClick={() => openSkill(skill)}
-                            >
-                              Open
-                            </button>
-                          </Show>
-                        </div>
+                        <Show when={scope() === 'project' && hasOverride(skill.id)}>
+                          <button
+                            type="button"
+                            class="mcp-settings-reset"
+                            aria-label={`Use global setting for ${skill.id}`}
+                            disabled={!canEdit()}
+                            onClick={() => void saveSkill(skill.id, 'project', null)}
+                          >
+                            Use global
+                          </button>
+                        </Show>
                         <Show when={skill.description}>
                           <p
                             class="mcp-settings-server-detail mcp-settings-note skill-settings-description"

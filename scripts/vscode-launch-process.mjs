@@ -7,6 +7,9 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 const DEFAULT_CDP_REQUEST_TIMEOUT_MS = 15_000;
 
+const CDP_CONNECT_TIMEOUT_MS = 5_000;
+const PROCESS_PROBE = { timeout: 5_000 };
+
 export function createCdpRequestClient(socket, timeoutMs = DEFAULT_CDP_REQUEST_TIMEOUT_MS) {
   let requestId = 0;
   let disposed = false;
@@ -84,17 +87,30 @@ export function createCdpRequestClient(socket, timeoutMs = DEFAULT_CDP_REQUEST_T
 }
 
 export const listCdpTargets = (port) =>
-  fetch(`http://127.0.0.1:${String(port)}/json/list`).then((response) => response.json());
+  fetch(`http://127.0.0.1:${String(port)}/json/list`, {
+    signal: AbortSignal.timeout(CDP_CONNECT_TIMEOUT_MS),
+  }).then((response) => response.json());
 
 export const isVscodeWorkbenchTarget = (target) =>
   target.type === 'page' && target.title.includes('[Extension Development Host]');
 
-export async function openCdpSocket(url) {
+export async function openCdpSocket(url, timeoutMs = CDP_CONNECT_TIMEOUT_MS) {
   const socket = new WebSocket(url);
-  await new Promise((resolve, reject) => {
-    socket.addEventListener('open', resolve, { once: true });
-    socket.addEventListener('error', reject, { once: true });
-  });
+  let timer;
+  try {
+    await new Promise((resolve, reject) => {
+      const fail = (reason) => () => reject(new Error(`CDP socket ${reason}: ${url}`));
+      socket.addEventListener('open', resolve, { once: true });
+      socket.addEventListener('error', fail('failed to open'), { once: true });
+      socket.addEventListener('close', fail('closed before it opened'), { once: true });
+      timer = setTimeout(fail(`did not open within ${String(timeoutMs)}ms`), timeoutMs);
+    });
+  } catch (error) {
+    socket.close();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
   return socket;
 }
 
@@ -196,7 +212,7 @@ export async function verifyVscodeLaunchIdentity(launch) {
         ])
       : await Promise.all([
           readProcessBirthIdentity(launch.pid),
-          execFileAsync('ps', ['-p', String(launch.pid), '-o', 'command=']),
+          execFileAsync('ps', ['-p', String(launch.pid), '-o', 'command='], PROCESS_PROBE),
         ]);
   if (birthIdentity !== launch.birthIdentity) {
     throw new Error(`VS Code process ${String(launch.pid)} no longer matches its launch identity`);
@@ -205,9 +221,9 @@ export async function verifyVscodeLaunchIdentity(launch) {
   if (!vscodeLaunchCommandMatches(command, launch)) {
     throw new Error(`VS Code process ${String(launch.pid)} no longer matches its launch metadata`);
   }
-  const targets = await fetch(
-    `http://127.0.0.1:${String(launch.remoteDebuggingPort)}/json/list`
-  ).then((response) => {
+  const targets = await fetch(`http://127.0.0.1:${String(launch.remoteDebuggingPort)}/json/list`, {
+    signal: AbortSignal.timeout(CDP_CONNECT_TIMEOUT_MS),
+  }).then((response) => {
     if (!response.ok) throw new Error(`CDP endpoint returned HTTP ${String(response.status)}`);
     return response.json();
   });
@@ -476,7 +492,10 @@ export async function waitForVscodeProcess(executable, userDataDir, timeoutMs = 
   const deadline = Date.now() + timeoutMs;
 
   while (Date.now() < deadline) {
-    const { stdout } = await execFileAsync('ps', ['axww', '-o', 'pid=,command=']);
+    const { stdout } = await execFileAsync('ps', ['axww', '-o', 'pid=,command='], {
+      ...PROCESS_PROBE,
+      maxBuffer: 8 * 1024 * 1024,
+    });
     const candidates = stdout
       .split('\n')
       .map((line) => line.trim())
@@ -632,7 +651,7 @@ async function readProcessBirthIdentity(pid) {
     if (!processInfo) throw new Error(`VS Code process ${String(pid)} is unavailable`);
     return `win32:${processInfo.birthIdentity}`;
   }
-  const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'lstart=']);
+  const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'lstart='], PROCESS_PROBE);
   const startedAt = stdout.trim();
   if (!startedAt) throw new Error(`Could not read start time for VS Code process ${String(pid)}`);
   return `${process.platform}:${startedAt}`;

@@ -13,6 +13,7 @@ import {
   vscodeLaunchCommandMatches,
   waitForVscodeProcess,
   writeVscodeLaunchMetadata,
+  openCdpSocket,
 } from './vscode-launch-process.mjs';
 
 class FakeSocket {
@@ -399,4 +400,27 @@ test('times out a CDP request without retaining its pending entry', async () => 
   assert.equal(client.pendingCount(), 0);
   client.dispose();
   assert.equal(socket.listenerCount('message'), 0);
+});
+
+test('a CDP socket that never opens is closed instead of waiting forever', async (t) => {
+  const originalWebSocket = globalThis.WebSocket;
+  t.after(() => {
+    globalThis.WebSocket = originalWebSocket;
+  });
+  const sockets = [];
+  globalThis.WebSocket = class extends FakeSocket {
+    constructor() {
+      super();
+      sockets.push(this);
+    }
+    close() {
+      this.closed = true;
+    }
+  };
+  await assert.rejects(openCdpSocket('ws://127.0.0.1/test', 20), /did not open within 20ms/);
+  assert.equal(sockets[0].closed, true);
+
+  const early = openCdpSocket('ws://127.0.0.1/test', 60_000);
+  sockets[1].emit('close');
+  await assert.rejects(early, /closed before it opened/);
 });

@@ -187,7 +187,8 @@ export async function startAiTestServer(workspace) {
     } catch (cleanupError) {
       throw new AggregateError(
         [error, cleanupError],
-        `AI test server startup and cleanup failed: ${error.message}; ${cleanupError.message}`, { cause: cleanupError }
+        `AI test server startup and cleanup failed: ${error.message}; ${cleanupError.message}`,
+        { cause: cleanupError }
       );
     } finally {
       inspector?.dispose();

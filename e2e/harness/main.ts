@@ -2728,6 +2728,13 @@ function createScenarioState(name: ScenarioName): ScenarioState {
       beta.directory = '/worktrees/feature';
       beta.isGitWorktree = true;
     }
+    // The user picked Plan after a turn that ran with Build.
+    if (new URLSearchParams(window.location.search).has('planAfterBuild')) {
+      for (const session of [alpha, beta]) {
+        session.agent = 'build';
+        session.metadata = { varro: { agent: 'plan' } };
+      }
+    }
     state.sessions = [alpha, beta, gamma];
     state.sessionStatuses[alpha.id] = { type: 'idle' };
     state.sessionStatuses[beta.id] = { type: 'idle' };

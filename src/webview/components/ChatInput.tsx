@@ -65,6 +65,7 @@ import {
   getModelDisplayName,
   toggleCurrentDocumentEnabled,
   getSessionTreeRootId,
+  getOpeningAgentForSession,
   getStoredVariantForModel,
   isSessionCompacting,
   setNativePdfContextFile,
@@ -325,6 +326,12 @@ export function ChatInput(
     composerEditingMessage()
       ? (editSelectedAgent() ?? composerEditingMessage()?.agent ?? state.selectedAgent)
       : state.selectedAgent;
+  // A chat in another folder takes over the view before its folder is active. Show its agent
+  // without selecting it, so a failed switch leaves the previous chat's choice alone.
+  const toolbarAgent = () =>
+    (!props.newSession && !composerEditingMessage() && state.pendingSessionSelectionId
+      ? getOpeningAgentForSession(state.pendingSessionSelectionId)
+      : null) ?? composerSelectedAgent();
   const [submittingEdit, setSubmittingEdit] = createSignal<MessageEditRequest | null>(null);
   const editReconciliationPending = () => {
     const editing = composerEditingMessage();
@@ -1524,7 +1531,7 @@ export function ChatInput(
 
   const toolbarFitDependencies = createMemo(() => ({
     agents: state.agents.length,
-    selectedAgent: composerSelectedAgent(),
+    selectedAgent: toolbarAgent(),
     modelProvider: currentModel().providerID,
     modelId: currentModel().modelID,
     modelName: currentModel().modelName,
@@ -1615,7 +1622,7 @@ export function ChatInput(
     });
 
   const selectedAgentLabel = () => {
-    const name = composerSelectedAgent();
+    const name = toolbarAgent();
     if (!name) return 'Agent';
     const agent = state.agents.find((a) => a.name === name);
     const label = formatAgentLabel(agent?.name || name);
@@ -2535,7 +2542,7 @@ export function ChatInput(
             autoApproveJudgeModel={autoApproveJudgeModel()}
             showPermissionPicker={showPermissionModePicker()}
             agents={state.agents}
-            selectedAgent={composerSelectedAgent()}
+            selectedAgent={toolbarAgent()}
             selectedAgentLabel={selectedAgentLabel() ?? ''}
             agentCompacted={isToolbarControlCompacted(toolbarCompactMode(), 'agent')}
             agentFocusIndex={agentFocusIndex()}
@@ -2668,7 +2675,7 @@ export function ChatInput(
           autoApproveJudgeModel={autoApproveJudgeModel()}
           showPermissionPicker={showPermissionModePicker()}
           agents={state.agents}
-          selectedAgent={composerSelectedAgent()}
+          selectedAgent={toolbarAgent()}
           selectedAgentLabel={selectedAgentLabel() ?? ''}
           agentFocusIndex={agentFocusIndex()}
           showAgentPicker={showAgentPicker()}

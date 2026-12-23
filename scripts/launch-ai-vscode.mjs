@@ -30,6 +30,7 @@ const testServerUrl = testServerOrigin(
 );
 // A failed editor launch must not leave its automatically provisioned server running.
 let launchComplete = false;
+let editorMetadataPath = null;
 process.once('beforeExit', () => {
   if (!launchComplete)
     managedServer?.stop().catch((error) => {
@@ -40,6 +41,8 @@ process.once('beforeExit', () => {
 process.once('uncaughtException', (error) => {
   const fail = () => {
     process.stderr.write(`${error.stack || error.message}\n`);
+    if (editorMetadataPath)
+      process.stderr.write(`The editor is still running. Launch metadata: ${editorMetadataPath}\n`);
     process.exit(1);
   };
   (managedServer?.stop() ?? Promise.resolve()).then(fail, (cleanupError) => {
@@ -216,6 +219,7 @@ const metadata = await writeVscodeLaunchMetadata(metadataPath, {
   workspace,
   remoteDebuggingPort,
 });
+editorMetadataPath = metadataPath;
 metadata.testServerUrl = testServerUrl;
 metadata.varroTestStateRoot = environment.VARRO_TEST_STATE_ROOT;
 metadata.isolation = isolation ?? { kind: 'read-only-replay' };

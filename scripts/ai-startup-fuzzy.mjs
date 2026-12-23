@@ -12,12 +12,14 @@ import { CdpController } from './ai-fuzzy-live.mjs';
 import { cleanupOwnedHost, loopbackPortOpen } from './ai-streaming.mjs';
 import { requireIsolatedTestServer } from './ai-test-isolation.mjs';
 import { AdapterProcessCleanup } from './opencode-compatibility/process-cleanup.mjs';
+import { exitAfterWork } from './process-tree.mjs';
 import { isolateVarroTestState } from './varro-test-state.mjs';
 import {
   createCdpRequestClient,
   executeVscodeCommand,
   isVscodeWorkbenchTarget,
   listCdpTargets,
+  openCdpSocket,
   reserveLoopbackPort,
   reloadVscodeWindow,
   writeVscodeLaunchMetadata,
@@ -285,7 +287,11 @@ let input='';process.stdin.on('data',chunk=>{input+=chunk;let n;while((n=input.i
         assert.equal((await sample()).ready, true, 'A failed MCP must not hide a ready composer');
       }
       assert.equal(
-        (await fetch(`${url}/api/info`, { headers }).then((item) => item.json())).pid,
+        (
+          await fetch(`${url}/api/info`, { headers, signal: AbortSignal.timeout(5_000) }).then(
+            (item) => item.json()
+          )
+        ).pid,
         server.pid,
         'Reload/retry must not replace a healthy server'
       );
@@ -318,9 +324,15 @@ let input='';process.stdin.on('data',chunk=>{input+=chunk;let n;while((n=input.i
       if (error.code !== 'ENOENT') result.launchRecoveryError = error.message;
     }
     try {
-      await recordProcesses();
-      if (host) result.hostCleanup = await cleanupOwnedHost(host);
-      await recordProcesses();
+      try {
+        await recordProcesses();
+        if (host) result.hostCleanup = await cleanupOwnedHost(host);
+        await recordProcesses();
+      } catch (error) {
+        // Continue to the server, which would otherwise outlive this run.
+        result.cleanupError = error.stack || error.message;
+        result.state = 'FAIL';
+      }
       if (server && server.exitCode === null && server.signalCode === null) {
         const current = (await inventory.inventory()).find((entry) => entry.pid === server.pid);
         assert.equal(
@@ -376,7 +388,9 @@ let input='';process.stdin.on('data',chunk=>{input+=chunk;let n;while((n=input.i
           );
           if (!fresh) continue;
           if (process.platform === 'win32')
-            await execute('taskkill.exe', ['/PID', String(entry.pid), '/T', '/F']);
+            await execute('taskkill.exe', ['/PID', String(entry.pid), '/T', '/F'], {
+              timeout: 10_000,
+            });
           else process.kill(entry.pid, 'SIGKILL');
         }
         result.state = 'FAIL';
@@ -385,7 +399,9 @@ let input='';process.stdin.on('data',chunk=>{input+=chunk;let n;while((n=input.i
           .map(safeProcess);
       }
     } catch (error) {
-      result.cleanupError = error.stack || error.message;
+      result.cleanupError = [result.cleanupError, error.stack || error.message]
+        .filter(Boolean)
+        .join('\n');
       result.state = 'FAIL';
     }
     result.addonEvents = await readEvents();
@@ -513,8 +529,7 @@ let input='';process.stdin.on('data',chunk=>{input+=chunk;let n;while((n=input.i
     const targets = await listCdpTargets(host.remoteDebuggingPort);
     const workbenches = targets.filter(isVscodeWorkbenchTarget);
     assert.equal(workbenches.length, 1, 'Read only the exact isolated workbench');
-    const socket = new WebSocket(workbenches[0].webSocketDebuggerUrl);
-    await once(socket, 'open');
+    const socket = await openCdpSocket(workbenches[0].webSocketDebuggerUrl);
     const client = createCdpRequestClient(socket);
     try {
       return (await client.call('Runtime.evaluate', { expression, returnByValue: true })).result
@@ -556,7 +571,10 @@ process.stdout.write(
     2
   ) + '\n'
 );
+// Blocked cases verified nothing, so a supervisor must not record them as passed.
 if (results.some((result) => result.state === 'FAIL')) process.exitCode = 1;
+else if (results.some((result) => result.state !== 'PASS')) process.exitCode = 2;
+exitAfterWork();
 
 function safeProcess(entry) {
   return { pid: entry.pid, parent: entry.parent, birth: entry.birth, group: entry.group };

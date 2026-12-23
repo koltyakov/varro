@@ -42,6 +42,7 @@ import {
   shouldRetryNestedHandoff,
   summarizeCanonicalDelivery,
   summarizeQueuedDelivery,
+  resolveLiveModel,
   validateLiveModel,
   verifyActionEffect,
   waitForLiveGate,
@@ -954,6 +955,34 @@ test('accepts the current Sol model without substituting a different model', () 
   assert.equal(modelDisplayName('openai/gpt-6.1-sol'), 'GPT-6.1 Sol');
   assert.throws(() => validateLiveModel('other/gpt-6.1-sol'), /--model/);
   assert.throws(() => validateLiveModel('openai/gpt-6.1-sol-fast'), /--model/);
+});
+
+test('accepts another model only through the option for user requests', () => {
+  const requested = 'zai-coding-plan/glm-5.3-flash';
+  assert.throws(() => resolveLiveModel({ model: requested }), /--user-requested-model/);
+  assert.equal(resolveLiveModel({ 'user-requested-model': requested }), requested);
+  assert.throws(() => resolveLiveModel({ 'user-requested-model': 'glm' }), /provider\/model/);
+  assert.equal(resolveLiveModel({}), 'openai/gpt-6-luna-fast');
+});
+
+test('a controller closed during a reconnect does not keep the new socket', async (t) => {
+  const socket = () => ({
+    closed: false,
+    addEventListener() {},
+    removeEventListener() {},
+    close() {
+      this.closed = true;
+    },
+  });
+  const replacement = new CdpController(1, socket(), 1);
+  const controller = new CdpController(1, socket(), 1);
+  controller.targetContext = { viewId: 'sidebar' };
+  t.mock.method(CdpController, 'connect', async () => {
+    controller.close();
+    return replacement;
+  });
+  await assert.rejects(controller.rebind(), /closed while it was reconnecting/);
+  assert.equal(replacement.socket.closed, true);
 });
 
 test('keeps live-only gates explicit for AI-07 and AI-08', () => {

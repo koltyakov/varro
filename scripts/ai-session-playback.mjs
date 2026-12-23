@@ -1,11 +1,12 @@
 /* oxlint-disable anti-slop/no-runtime-typeof -- This script validates captured JSON and SQLite rows at their I/O boundaries. */
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+
+import { killProcessTree } from './process-tree.mjs';
 
 const DEFAULT_DATABASE = 'varro-playback.db';
 export const DEFAULT_SHORT_GAP_MS = 250;
@@ -484,56 +485,7 @@ export async function replay(filePath, id, options) {
         stopping = true;
         clearTimeout(timer);
         try {
-          if (child.pid) {
-            if (process.platform === 'win32') {
-              await promisify(execFile)('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-                timeout: 5_000,
-                killSignal: 'SIGKILL',
-                windowsHide: true,
-              });
-            } else {
-              const owned = [child.pid];
-              const groups = new Set([child.pid]);
-              let cleanupError;
-              try {
-                // Playwright can detach its web server, so the root process group is not enough.
-                const { stdout } = await promisify(execFile)(
-                  'ps',
-                  ['-A', '-o', 'pid=,ppid=,pgid='],
-                  {
-                    timeout: 5_000,
-                    killSignal: 'SIGKILL',
-                    maxBuffer: 4 * 1024 * 1024,
-                  }
-                );
-                const rows = stdout
-                  .trim()
-                  .split('\n')
-                  .map((row) => row.trim().split(/\s+/).map(Number));
-                for (const parent of owned) {
-                  for (const [pid, ppid] of rows) {
-                    if (ppid === parent) owned.push(pid);
-                  }
-                }
-                for (const [pid, , pgid] of rows) {
-                  if (owned.includes(pid) && owned.includes(pgid)) groups.add(pgid);
-                }
-              } catch (discoveryError) {
-                cleanupError = discoveryError;
-              }
-              for (const pid of [
-                ...owned.toReversed(),
-                ...[...groups].toReversed().map((group) => -group),
-              ]) {
-                try {
-                  process.kill(pid, 'SIGKILL');
-                } catch (killError) {
-                  if (killError.code !== 'ESRCH') cleanupError ??= killError;
-                }
-              }
-              if (cleanupError) throw cleanupError;
-            }
-          }
+          if (child.pid) await killProcessTree(child.pid);
           reject(error);
         } catch (cleanupError) {
           reject(

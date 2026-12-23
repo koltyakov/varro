@@ -275,7 +275,8 @@ try {
     return status.playbackState === 'paused' ? status : false;
   }, 'replay checkpoint');
   const delivered = await fetch(
-    `${paused.replayUrl}/session/${paused.sessionID}/message?limit=1000`
+    `${paused.replayUrl}/session/${paused.sessionID}/message?limit=1000`,
+    { signal: AbortSignal.timeout(15_000) }
   ).then((r) => r.json());
   result.messageCount = delivered.length;
   await goToLatest(cdp, { sessionId: paused.sessionID, messageId: delivered.at(-1).info.id });

@@ -1,7 +1,8 @@
 # AI streaming tests in VS Code
 
 Start with the [controller workflow](ai-test-workflow.md). The controller handles launch, native input,
-and recovery without asking the user to perform routine setup.
+and recovery without asking the user to perform routine setup. Use its
+[supervisor](ai-test-workflow.md#run-long-work-through-the-supervisor) for series of captures.
 
 Use this playbook when the user asks to **Run streaming tests**, case-insensitively. This is a
 separate extension of [AI/fuzzy testing](ai-fuzzy-verification.md), not an alias for its live-model

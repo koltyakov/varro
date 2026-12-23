@@ -498,12 +498,6 @@
   font-size: 12px;
 }
 
-.skill-settings-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
 /* Overflow clips at the padding edge, so keep the row spacing outside the clamped box. */
 .mcp-settings-content .skill-settings-description {
   display: -webkit-box;

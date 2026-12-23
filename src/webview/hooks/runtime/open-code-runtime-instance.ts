@@ -3125,7 +3125,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       clearDraftCurrentDocumentState: composerStore.clearDraftCurrentDocumentState,
       resetToolCallExpansionState,
       resolvePersistedAgent: (sessionId) => ({
-        persistedAgent: routingStore.getSelectedAgentForSession(sessionId),
+        persistedAgent: routingStore.getOpeningAgentForSession(sessionId),
         fallbackAgent:
           routingStore.getPersistedSelectedAgent() || getDefaultPrimaryAgentNameFromState(),
       }),

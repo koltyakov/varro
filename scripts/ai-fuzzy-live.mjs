@@ -27,10 +27,13 @@ import { AiOpenCodeClient } from './ai-opencode-client.mjs';
 import { normalizeCapturedEvents, savePlaybackCapture } from './ai-session-playback.mjs';
 import { installObserver, readRouteEvidence } from './ai-streaming.mjs';
 import { goToLatest } from './ai-fuzzy-navigation.mjs';
+import { exitAfterWork } from './process-tree.mjs';
 import { ReversibleFixtureEdit } from './ai-fuzzy-fixture-edit.mjs';
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_MODEL = 'openai/gpt-6-luna-fast';
+const GIT_PROBE = { timeout: 30_000 };
+const MAX_GATE_TIMEOUT_MS = 600_000;
 const DEFAULT_MAX_PROMPTS = 3;
 const DEFAULT_GATE_TIMEOUT_MS = 90_000;
 // Running tool labels share the summary class but have no disclosure to activate.
@@ -52,10 +55,19 @@ export function modelDisplayName(value) {
 export function validateLiveModel(value) {
   if (!['openai/gpt-6-luna-fast', 'openai/gpt-6-sol', 'openai/gpt-6.1-sol'].includes(value)) {
     throw new Error(
-      '--model must be openai/gpt-6-luna-fast, openai/gpt-6-sol, or openai/gpt-6.1-sol'
+      '--model must be openai/gpt-6-luna-fast, openai/gpt-6-sol, or openai/gpt-6.1-sol; pass any other model that the user asked for as --user-requested-model'
     );
   }
   return value;
+}
+
+/** The default list keeps test traffic on the intended subscription; only the user widens it. */
+export function resolveLiveModel(options) {
+  const requested = options['user-requested-model'];
+  if (requested === undefined) return validateLiveModel(options.model ?? DEFAULT_MODEL);
+  if (options.model) throw new Error('Use either --model or --user-requested-model');
+  parseModel(requested);
+  return requested;
 }
 
 export function parseRestartCount(value) {
@@ -621,6 +633,7 @@ export class CdpController {
     this.targetContext = null;
     this.mainContextId = null;
     this.requests = createCdpRequestClient(socket, 20_000);
+    this.closed = false;
   }
 
   static async connect(port, requested = {}, timeoutMs = 20_000) {
@@ -802,6 +815,11 @@ export class CdpController {
     const viewId = this.targetContext?.viewId;
     if (!viewId) throw new Error('Cannot rebind a Varro iframe without a stable viewId');
     const rebound = await CdpController.connect(this.port, { viewId }, 20_000);
+    if (this.closed) {
+      // Adopting the new socket now would leave it open with no owner to close it.
+      rebound.close();
+      throw new Error('CDP controller was closed while it was reconnecting');
+    }
     this.requests.dispose();
     this.socket.close();
     this.socket = rebound.socket;
@@ -1769,6 +1787,7 @@ export class CdpController {
   }
 
   close() {
+    this.closed = true;
     this.requests.dispose();
     this.socket.close();
   }
@@ -1792,16 +1811,17 @@ export function parseGitStatusPaths(status) {
 
 async function fixtureStatus(workspace) {
   const [{ stdout: status }, { stdout: porcelain }, { stdout: commit }] = await Promise.all([
-    execFileAsync('git', ['-C', workspace, 'status', '--short', '--untracked-files=all']),
-    execFileAsync('git', [
-      '-C',
-      workspace,
-      'status',
-      '--porcelain=v1',
-      '-z',
-      '--untracked-files=all',
-    ]),
-    execFileAsync('git', ['-C', workspace, 'rev-parse', 'HEAD']),
+    execFileAsync(
+      'git',
+      ['-C', workspace, 'status', '--short', '--untracked-files=all'],
+      GIT_PROBE
+    ),
+    execFileAsync(
+      'git',
+      ['-C', workspace, 'status', '--porcelain=v1', '-z', '--untracked-files=all'],
+      GIT_PROBE
+    ),
+    execFileAsync('git', ['-C', workspace, 'rev-parse', 'HEAD'], GIT_PROBE),
   ]);
   const changedPaths = parseGitStatusPaths(porcelain);
   const contents = await Promise.all(
@@ -1826,6 +1846,14 @@ async function fixtureStatus(workspace) {
     changedPaths,
     contentHash: contentHash.digest('hex'),
   };
+}
+
+/**
+ * Live scenarios print their result only at the end, which can take 15 minutes. Phase changes keep
+ * a running scenario distinguishable from a stuck one. Stdout stays reserved for the result JSON.
+ */
+function reportPhase(message) {
+  process.stderr.write(`[${new Date().toISOString()}] ${message}\n`);
 }
 
 async function writeJsonAtomic(filePath, value) {
@@ -3125,8 +3153,13 @@ async function openSessionEditorWithRetry(
 ) {
   try {
     const existing = await waitForTarget(port, { surface: 'editor', sessionId }, 1_000);
-    if (await existing.isDocumentVisible()) return existing;
-    existing.close();
+    let visible = false;
+    try {
+      visible = await existing.isDocumentVisible();
+    } finally {
+      if (!visible) existing.close();
+    }
+    if (visible) return existing;
   } catch {}
 
   let lastError = null;
@@ -3265,6 +3298,7 @@ async function runMultiWebviewScenario({
       launch.remoteDebuggingPort,
       runSessionTitles
     );
+  reportPhase('AI-18 waiting for the root session to become quiet');
   await openTrackedSession();
   if (!(await waitForSessionQuiescence(client, sidebar, tracked.id, timeoutMs * 3))) {
     throw new Error('AI-18 root session and queue did not become quiescent before replay');
@@ -3282,6 +3316,7 @@ async function runMultiWebviewScenario({
     : null;
   let child = existingChild;
   if (!child) {
+    reportPhase('AI-18 requesting a real child session');
     // V2's compatibility parent annotation is private to the creating client.
     // Use real delegation so the editor and controller see the same ancestry.
     await sidebar.selectExactModel(requestedModel);
@@ -3421,6 +3456,7 @@ async function runMultiWebviewScenario({
     await openTrackedSession();
     await sidebar.selectPermissionMode(permissionMode);
     await sampleConfiguration(sidebar, 'sidebar-source');
+    reportPhase('AI-18 starting the root stream');
     const streamPrompt = `${streamMarker} Produce 120 numbered paragraphs of 35-45 words each. Emit every paragraph in order and end with ${responseMarker}-STREAM-END. Do not use tools, spawn subagents, delegate work, or change files.`;
     markModelMayEdit();
     if (!(await sendComposerPromptWithRetry(sidebar, streamPrompt))) {
@@ -3449,6 +3485,7 @@ async function runMultiWebviewScenario({
       tracked.id,
       launch.remoteDebuggingPort
     );
+    reportPhase('AI-18 editor opened, queueing and hiding it');
     evidence.editor.samples.push({ phase: 'opened-root', snapshot: openedRoot });
     evidence.editor.rootTitleRouted =
       openedRoot.title === tracked.title && openedRoot.routeSessionId === tracked.id;
@@ -3497,6 +3534,7 @@ async function runMultiWebviewScenario({
       child.id,
       launch.remoteDebuggingPort
     );
+    reportPhase('AI-18 child session opened in the editor');
     evidence.editor.samples.push({ phase: 'child', snapshot: childSnapshot });
     evidence.editor.childTitleRouted =
       childSnapshot.title === childTitle && childSnapshot.routeSessionId === child.id;
@@ -3656,6 +3694,7 @@ async function runMultiWebviewScenario({
       tracked.id,
       launch.remoteDebuggingPort
     );
+    reportPhase('AI-18 returned to the root, reloading the window');
     evidence.editor.samples.push({ phase: 'returned-root', snapshot: returnedRoot });
     evidence.editor.rootTitleRouted &&=
       returnedRoot.title === tracked.title && returnedRoot.routeSessionId === tracked.id;
@@ -3692,6 +3731,7 @@ async function runMultiWebviewScenario({
       restoredRoot.routeSessionId === tracked.id;
     await sampleConfiguration(editor, 'editor-reload');
 
+    reportPhase('AI-18 waiting for the first two queued turns');
     const initialDelivery = await waitForQueuedDelivery(
       client,
       tracked.id,
@@ -3711,6 +3751,7 @@ async function runMultiWebviewScenario({
         : 0);
     })()`);
 
+    reportPhase('AI-18 testing the closed-editor queue handoff');
     const closeStreamPrompt = `${closeStreamMarker} Produce 120 numbered paragraphs of 35-45 words each and end with ${responseMarker}-CLOSE-STREAM-END. Do not use tools, spawn subagents, delegate work, or change files.`;
     if (!(await sendComposerPromptWithRetry(editor, closeStreamPrompt))) {
       throw new Error('AI-18 could not start the close-handoff stream from the editor');
@@ -3745,6 +3786,7 @@ async function runMultiWebviewScenario({
     };
     evidence.queues.samples.push({ phase: 'closed-handoff', state: closedQueue });
 
+    reportPhase('AI-18 waiting for every queued turn');
     const queuedDelivery = await waitForQueuedDelivery(
       client,
       tracked.id,
@@ -3977,6 +4019,7 @@ async function runLifecycleScenario({
       throw new Error('AI-19 could not restore the root in the sidebar');
     }
 
+    reportPhase('AI-19 changing permission modes from both views');
     await sidebar.selectPermissionMode('full');
     const editorFull = await waitForObservation(
       () => editor.readComposerConfiguration(),
@@ -3994,6 +4037,7 @@ async function runLifecycleScenario({
     evidence.permissions.editorAutoReachedSidebar = sidebarAuto?.permissionMode === 'auto';
 
     markModelMayEdit();
+    reportPhase('AI-19 starting the root stream');
     const streamPrompt = `${streamMarker} Produce 120 numbered paragraphs of 35-45 words each and end with VFZ-AI19-R${String(promptRun)}-STREAM-END. Do not use tools, spawn subagents, delegate work, or change files.`;
     if (!(await sendComposerPromptWithRetry(sidebar, streamPrompt))) {
       throw new Error('AI-19 could not start the root stream');
@@ -4019,6 +4063,7 @@ async function runLifecycleScenario({
     if (!queued.item?.id) throw new Error('AI-19 could not identify the editor queue row');
     evidence.queue.id = queued.item.id;
     evidence.queue.initialOwner = queued.item.ownerViewId === editorViewId;
+    reportPhase('AI-19 pausing and editing the queued message');
     evidence.queue.samples.push({ phase: 'enqueued', row: queued.item });
 
     if (!(await editor.clickQueueControl(queued.item.id, 'Pause queued message'))) {
@@ -4055,6 +4100,7 @@ async function runLifecycleScenario({
     );
     evidence.queue.transferredToSidebar =
       transferred?.ownerViewId === 'sidebar' && transferred.paused === true;
+    reportPhase('AI-19 queue moved to the sidebar, sending it as a steer');
     evidence.queue.samples.push({ phase: 'hidden-transfer', row: transferred });
 
     await executeVscodeCommand(launch.remoteDebuggingPort, 'View: Focus into Secondary Side Bar');
@@ -4119,6 +4165,7 @@ async function runLifecycleScenario({
     evidence.editor.orphanedDraftCleared =
       cleared?.row === null && !cleared.composerText.includes(queueTurn.promptMarker);
 
+    reportPhase('AI-19 waiting for the steer and streams to finish');
     const queuedDelivery = await waitForQueuedDelivery(
       client,
       tracked.id,
@@ -4460,8 +4507,10 @@ async function runLive(options) {
   if (!Number.isInteger(maxPrompts) || maxPrompts < 1 || maxPrompts > 4) {
     throw new Error('--max-prompts must be an integer from 1 through 4');
   }
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 15_000 || timeoutMs > 180_000) {
-    throw new Error('--gate-timeout-ms must be an integer from 15000 through 180000');
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 15_000 || timeoutMs > MAX_GATE_TIMEOUT_MS) {
+    throw new Error(
+      `--gate-timeout-ms must be an integer from 15000 through ${String(MAX_GATE_TIMEOUT_MS)}`
+    );
   }
   const [manifest, launch] = await Promise.all([
     readFile(manifestPath, 'utf8').then(JSON.parse),
@@ -4508,7 +4557,7 @@ async function runLive(options) {
     });
     await writeJsonAtomic(manifestPath, manifest);
   }
-  const requestedModel = validateLiveModel(options.model ?? DEFAULT_MODEL);
+  const requestedModel = resolveLiveModel(options);
   const targetSurface = options.surface ?? 'sidebar';
   if (!['sidebar', 'editor'].includes(targetSurface)) {
     throw new Error('--surface must be sidebar or editor');
@@ -4540,6 +4589,9 @@ async function runLive(options) {
   let observationOwner;
   let activityObservationStarted = false;
   try {
+    // Save the attempt number before its marker is sent. A stopped run would otherwise reuse the
+    // marker, and the next one would report its own prompt as a duplicate.
+    await writeJsonAtomic(manifestPath, manifest);
     let childEdit;
     if (scenario === 'AI-18') {
       childEdit = new ReversibleFixtureEdit(
@@ -4782,6 +4834,7 @@ async function runLive(options) {
         handoff = null;
         actions = [];
         activityExecution = null;
+        reportPhase(`${scenario} prompt ${String(attempt)}/${String(maxPrompts)}: preparing`);
         const idleDeadline = Date.now() + timeoutMs;
         while (await client.isBusy(tracked.id)) {
           if (Date.now() >= idleDeadline) {
@@ -4831,6 +4884,9 @@ async function runLive(options) {
         if (promptSeen && !gate.sawBusy && gate.missing.length === 0) {
           gate.missing = ['active model stream'];
         }
+        reportPhase(
+          `${scenario} prompt ${String(attempt)}/${String(maxPrompts)}: ${gate.missing.length > 0 ? `missing ${gate.missing.join(', ')}` : 'live gate reached, running actions'}`
+        );
         best = gate;
         gate.marker = marker;
         const attemptRecord = {
@@ -4904,6 +4960,9 @@ async function runLive(options) {
           {
             results: actions,
             onActionStart: (action) => {
+              reportPhase(
+                `${scenario} action ${String(action.step)}/${String(manifest.actionPlan.length)}: ${action.action}`
+              );
               attemptRecord.lastActionStarted = {
                 ...action,
                 targetId: cdp.targetId,
@@ -4923,6 +4982,7 @@ async function runLive(options) {
         const attemptActionFailure = actions.find((action) => !action.executed);
         if (!shouldRetryAi08WithFreshStream(attemptActionFailure, attempt, maxPrompts)) break;
       }
+      reportPhase(`${scenario} waiting for the stream to settle`);
       const settled = await waitForIdle(client, tracked.id, timeoutMs);
       let activityObservation = null;
       if (activityExecution) {
@@ -5180,8 +5240,10 @@ async function main() {
 }
 
 if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
-  main().catch((error) => {
-    process.stderr.write(`${controllerErrorMessage(error)}\n`);
-    process.exitCode = 1;
-  });
+  main()
+    .catch((error) => {
+      process.stderr.write(`${controllerErrorMessage(error)}\n`);
+      process.exitCode = 1;
+    })
+    .finally(() => exitAfterWork());
 }

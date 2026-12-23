@@ -1989,22 +1989,58 @@ test('keeps a debounced trailing tool row at zero height until the tool is visib
 }) => {
   await page.clock.install();
   await page.clock.pauseAt(new Date('2030-01-01T00:00:00Z'));
+  // Tools already running when a chat opens show at once, so the tool must arrive afterwards.
   await page.goto(
-    '/e2e/harness/index.html?scenario=tool-cards-large-transcript&activeTray=1&activeTrayIndex=69'
+    '/e2e/harness/index.html?scenario=tool-cards-large-transcript&activeTray=1&activeTrayIndex=69&activeTrayCount=0'
   );
   const row = page.locator('[data-msg-id="message-tool-cards-assistant-69"]');
   const activeItem = page.locator('[data-activity-part-id="message-tool-cards-assistant-69-tool"]');
+  await expect(row).toBeAttached();
+  await page.clock.runFor(1_000);
+  await expect(page.getByLabel('Loading messages')).toHaveCount(0);
+
+  await page.evaluate(async () => {
+    const delivered = new Promise((resolve) =>
+      window.addEventListener('message', resolve, { once: true })
+    );
+    window.postMessage(
+      {
+        type: 'server/event',
+        payload: {
+          type: 'message.part.updated',
+          properties: {
+            part: {
+              id: 'message-tool-cards-assistant-69-tool',
+              sessionID: 'session-tool-cards-large-transcript',
+              messageID: 'message-tool-cards-assistant-69',
+              type: 'tool',
+              callID: 'message-tool-cards-assistant-69-tool-call',
+              tool: 'grep',
+              state: {
+                status: 'running',
+                input: { pattern: 'virtualized-activity', path: 'src/webview' },
+                title: 'Search virtualized activity',
+                time: { start: Date.now() },
+              },
+            },
+          },
+        },
+      },
+      '*'
+    );
+    await delivered;
+  });
+
+  // Event batching adds a few frames to the 100 ms display delay.
+  await page.clock.runFor(100);
   await expect(row).toHaveClass(/interactive-item-render-empty/);
   expect((await row.boundingBox())?.height).toBe(0);
   await expect(activeItem).toHaveCount(0);
 
-  await page.clock.fastForward(499);
-  await expect(row).toHaveClass(/interactive-item-render-empty/);
-  expect((await row.boundingBox())?.height).toBe(0);
-
-  await page.clock.fastForward(1);
+  await page.clock.runFor(100);
   await expect(row).not.toHaveClass(/interactive-item-render-empty/);
   await expect(activeItem).toHaveCount(1);
+  expect((await row.boundingBox())?.height).toBeGreaterThan(0);
 });
 
 test('image previews reserve stable 16:9 frames before loading', async ({ page }) => {

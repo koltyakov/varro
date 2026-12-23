@@ -28,7 +28,9 @@ export async function startPaintTrace(
   }
   if (!categories.length || categories.some((value) => !value))
     throw new Error('Trace categories must be nonempty strings');
-  const version = await fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.json());
+  const version = await fetch(`http://127.0.0.1:${port}/json/version`, {
+    signal: AbortSignal.timeout(5_000),
+  }).then((r) => r.json());
   const socket = await openCdpSocket(version.webSocketDebuggerUrl);
   const client = createCdpRequestClient(socket, 20_000);
   let resolveComplete;

@@ -1694,6 +1694,47 @@ describe('state helpers', () => {
     expect(stateModule.getSavedModelForSession('session-1')).toBeNull();
   });
 
+  it('opens a chat with its saved agent instead of the agent that last ran', async () => {
+    const stateModule = await loadState();
+    const setChosenAgent = (agent: string | null) =>
+      stateModule.setState(
+        storePath('sessions', [
+          {
+            id: 'session-1',
+            projectID: 'project-1',
+            directory: '/workspace',
+            title: 'Session 1',
+            version: '1',
+            time: { created: 1, updated: 1 },
+            agent: 'build',
+            metadata: agent ? { varro: { agent } } : undefined,
+          },
+        ])
+      );
+    setChosenAgent('plan');
+    stateModule.applySessionSelectedAgentUpdate('session-1', 'plan');
+    flushSolid();
+    stateModule.hydrateSessionSelectedAgents({ 'session-1': 'build' });
+    flushSolid();
+    expect(stateModule.getSelectedAgentForSession('session-1')).toBe('build');
+    expect(stateModule.getOpeningAgentForSession('session-1')).toBe('plan');
+
+    stateModule.applySessionSelectedAgentUpdate('session-1', 'ask', 'another-webview');
+    flushSolid();
+    expect(stateModule.getOpeningAgentForSession('session-1')).toBe('ask');
+
+    // Without a choice stored on the session, loading keeps the agent that last ran.
+    stateModule.hydrateSessionSelectedAgents({ 'session-1': 'build' });
+    setChosenAgent(null);
+    flushSolid();
+    expect(stateModule.getOpeningAgentForSession('session-1')).toBe('build');
+
+    setChosenAgent('ask');
+    stateModule.clearSelectedAgentForSession('session-1');
+    flushSolid();
+    expect(stateModule.getOpeningAgentForSession('session-1')).toBeNull();
+  });
+
   it('keeps local model choices until the latest selection is acknowledged', async () => {
     const stateModule = await loadState();
     stateModule.setState(storePath('activeSessionId', 'session-1'));

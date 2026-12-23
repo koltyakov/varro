@@ -74,7 +74,10 @@ test(
         () =>
           crossSpawn('opencode', ['--version'], {
             cwd: root,
-            env: { ...process.env, [pathKey]: `${directory}${path.delimiter}${process.env[pathKey] ?? ''}` },
+            env: {
+              ...process.env,
+              [pathKey]: `${directory}${path.delimiter}${process.env[pathKey] ?? ''}`,
+            },
             windowsHide: true,
           }),
         rejection

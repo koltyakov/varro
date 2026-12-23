@@ -8,7 +8,7 @@ import {
   currentDraftKey,
   finishNewChatDraft,
   getPersistedSelectedAgent,
-  getSelectedAgentForSession,
+  getOpeningAgentForSession,
   readLatestDraftText,
   isSessionAwaitingInput,
   manualWorkspaceSelection,
@@ -142,7 +142,7 @@ export function restoreComposerSelectionForView(
   draftAgent: string | null
 ) {
   if (!sessionListVisible) {
-    const sessionAgent = getSelectedAgentForSession(sessionId);
+    const sessionAgent = getOpeningAgentForSession(sessionId);
     if (sessionAgent) setSelectedAgent(sessionAgent, { persistGlobal: false });
     // Closing the picker already restores the destination model. Widening leaves it open.
     if (showSessionPicker()) restoreSelectedModelForComposer(sessionId);

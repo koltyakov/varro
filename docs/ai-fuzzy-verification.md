@@ -51,6 +51,9 @@ For an unqualified **Run AI tests** or **Run fuzzy tests** request:
 
 1. Check the worktree and record the tested commit plus existing uncommitted changes. Do not discard
    or modify unrelated changes.
+   Run the preflight, scenarios, and cleanup through the
+   [supervisor](ai-test-workflow.md#run-long-work-through-the-supervisor), and update the user after
+   every watch.
 2. Run the automated preflight and the standard real-editor scenarios `AI-01` through `AI-08`.
 3. Use the OpenAI subscription for all AI test model calls. Use GPT-6 Luna Fast
    (`openai/gpt-6-luna-fast`) for repeatable synthetic height streams and GPT-6 Luna Fast or GPT-6 Sol
