@@ -149,6 +149,8 @@ import { QuotaContinuations } from './quota-continuations';
 import { WalkthroughService } from './walkthrough-service';
 import { RalphHost } from './ralph-host';
 import { InternalHelperCleanupCoordinator } from './rest-proxy/helper-cleanup';
+import { buildScopedSessionPath } from './rest-proxy/request-parsers';
+import { isNotFoundError } from './rest-proxy/session-utils';
 import { RestProxy } from './rest-proxy';
 import type { OpenCodeServer } from './server';
 import { ServerEventBridge } from './server-event-bridge';
@@ -461,7 +463,22 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       return planName === 'pro 5x' || planName === 'pro 20x';
     };
     this.bridge = new SidebarProviderBridge(extensionUri);
-    this.sessionTrash = new SessionTrashManager(persistence);
+    this.sessionTrash = new SessionTrashManager(
+      persistence,
+      async (root) => {
+        try {
+          return await server.request('GET', buildScopedSessionPath(root.id, root.directory));
+        } catch (error) {
+          if (isNotFoundError(error)) return null;
+          throw error;
+        }
+      },
+      (newlyHiddenIds) => {
+        if (this.disposing) return;
+        this.sessionState.removeSessions(newlyHiddenIds);
+        this.invalidateRecycleBinViews();
+      }
+    );
     this.pinnedSessions = new PinnedSessionManager(persistence, (sessionIds) => {
       // A timed-out RPC can still finish persisting. Keep every view authoritative
       // independently of whether its original response is still being awaited.
@@ -749,7 +766,19 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       {
         isHidden: (sessionID) =>
           this.sessionTrash.isHidden(sessionID) || this.hiddenSessions.isHidden(sessionID),
-        observeEvent: (event) => this.hiddenSessions.observeEvent(event),
+        observeEvent: (event) => {
+          this.hiddenSessions.observeEvent(event);
+          // Events of binned chats go no further, but their marks are shared and must not outlive them.
+          if (event.type === 'session.deleted') {
+            this.clearTodoSessionForEvent(event);
+            const id = event.properties?.info?.id || event.properties?.sessionID;
+            if (id && this.pinnedSessions.list().includes(id))
+              // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Promise rejection reasons are only logged here.
+              void this.pinnedSessions.setPinned(id, false).catch((error: unknown) => {
+                logger.warn(`Failed to unpin deleted session ${id}`, error);
+              });
+          }
+        },
       },
       this.providerLimitService,
       (message) => this.post(message),
@@ -834,7 +863,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         this.quotaContinuations.cancelSession(parsed.properties.info.id);
     };
 
-    void this.sessionReadState.refresh();
+    this.refreshSharedSessionState();
     this.windowStateDisposable = vscode.window.onDidChangeWindowState(() => {
       this.quotaContinuations.wake();
       this.updateStatusBarItem();
@@ -842,7 +871,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       for (const endpoint of this.endpoints) endpoint.webviewSession.postAttention();
       // Worktrees removed outside OpenCode are reconciled when the user returns.
       if (vscode.window.state.focused) {
-        void this.sessionReadState.refresh();
+        this.refreshSharedSessionState();
         for (const endpoint of this.endpoints)
           void endpoint.restProxy.refreshOpenProjectWorktrees();
       }
@@ -4196,6 +4225,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     await this.sessionPlanState.dispose();
     await this.modelPreferences.dispose();
     await this.sessionReadState.dispose();
+    await this.sessionTrash.dispose();
+    await this.pinnedSessions.dispose();
+    await this.todoSessions.dispose();
     this.configDisposable.dispose();
     this.windowStateDisposable.dispose();
     this.providerFileRefresh.dispose();
@@ -4420,8 +4452,29 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     );
   }
 
+  /** Picks up changes from other windows and hosts that a file watcher may have missed. */
+  private refreshSharedSessionState() {
+    void this.sessionReadState.refresh();
+    void this.sessionTrash.refresh();
+    void this.pinnedSessions.refresh();
+    void this.todoSessions.refresh();
+  }
+
+  /** Runs in the background: requests await this, and expired chats are hidden either way. */
   private async cleanupExpiredRecycleBin() {
-    await this.runtime.cleanupExpiredRecycleBin(this.serverEventBridge.getStatus());
+    void this.runtime
+      .cleanupExpiredRecycleBin(this.serverEventBridge.getStatus())
+      .then((removed) => {
+        if (removed && !this.disposing) this.invalidateRecycleBinViews();
+      })
+      // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Promise rejection reasons are only logged here.
+      .catch((error: unknown) => logger.warn('Could not clean up the recycle bin', error));
+  }
+
+  /** Reloads the sessions and bin of every view after a change that none of them requested. */
+  private invalidateRecycleBinViews() {
+    for (const endpoint of this.endpoints) endpoint.restProxy.invalidateSessionCatalog();
+    this.post({ type: 'session/catalog-invalidated' });
   }
 
   private postConfigState() {

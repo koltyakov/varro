@@ -448,6 +448,170 @@ describe('useOpenCode initialization', () => {
     }
   });
 
+  it.each([
+    ['closes the open chat', 'session-1', null],
+    ['keeps another chat open', 'session-2', 'session-2'],
+  ])('%s when another window moves a chat to the recycle bin', async (_label, active, expected) => {
+    const fixture = await startupFixture();
+    flushSolid();
+    // With more pages to load, a chat missing from this one is otherwise kept.
+    clientMocks.sessionList.mockResolvedValue({
+      items: [session('session-1'), session('session-2')],
+      hasMore: true,
+    });
+    try {
+      fixture.start();
+      flushSolid();
+      await waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
+      fixture.stateModule.setState(storePath('activeSessionId', active));
+      flushSolid();
+
+      const root = session('session-1');
+      clientMocks.sessionList.mockResolvedValue({ items: [session('session-2')], hasMore: true });
+      clientMocks.recycleBinList.mockResolvedValue([
+        { rootID: root.id, deletedAt: 1, expiresAt: 2, root, sessions: [root] },
+      ]);
+      fixture.invalidateCatalog();
+      await waitFor(() => {
+        flushSolid();
+        expect(fixture.stateModule.state.recycleBinEntries).toHaveLength(1);
+        expect(fixture.stateModule.state.activeSessionId).toBe(expected);
+        expect(fixture.stateModule.state.sessions.map(({ id }) => id)).toEqual(['session-2']);
+      });
+    } finally {
+      fixture.dispose();
+      flushSolid();
+    }
+  });
+
+  it('keeps a restored chat when the recycle bin fails to reload', async () => {
+    const fixture = await startupFixture();
+    flushSolid();
+    const root = session('session-1');
+    clientMocks.sessionList.mockResolvedValue([]);
+    clientMocks.recycleBinList.mockResolvedValue([
+      { rootID: root.id, deletedAt: 1, expiresAt: 2, root, sessions: [root] },
+    ]);
+    try {
+      fixture.start();
+      flushSolid();
+      await waitFor(() => {
+        flushSolid();
+        expect(fixture.stateModule.state.recycleBinEntries).toHaveLength(1);
+      });
+
+      clientMocks.sessionList.mockResolvedValue([root]);
+      clientMocks.recycleBinList.mockRejectedValue(new Error('offline'));
+      fixture.invalidateCatalog();
+      await waitFor(() => {
+        flushSolid();
+        expect(fixture.stateModule.state.recycleBinLoadError).not.toBeNull();
+        expect(fixture.stateModule.state.sessions).toHaveLength(1);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      flushSolid();
+      expect(fixture.stateModule.state.sessions.map(({ id }) => id)).toEqual(['session-1']);
+    } finally {
+      fixture.dispose();
+      flushSolid();
+    }
+  });
+
+  it('keeps a restored chat when a newer bin load fails while sessions are loading', async () => {
+    const fixture = await startupFixture();
+    flushSolid();
+    const root = session('session-1');
+    const { state } = fixture.stateModule;
+    clientMocks.sessionList.mockResolvedValue([]);
+    clientMocks.recycleBinList.mockResolvedValue([
+      { rootID: root.id, deletedAt: 1, expiresAt: 2, root, sessions: [root] },
+    ]);
+    try {
+      fixture.start();
+      flushSolid();
+      await waitFor(() => {
+        flushSolid();
+        expect(state.recycleBinEntries).toHaveLength(1);
+      });
+
+      let finishSessions: ((sessions: ReturnType<typeof session>[]) => void) | undefined;
+      clientMocks.sessionList.mockImplementation(
+        () => new Promise<ReturnType<typeof session>[]>((resolve) => (finishSessions = resolve))
+      );
+      const binLoads = clientMocks.recycleBinList.mock.calls.length;
+      fixture.invalidateCatalog();
+      await waitFor(() => {
+        expect(clientMocks.recycleBinList.mock.calls.length).toBeGreaterThan(binLoads);
+        expect(finishSessions).toBeDefined();
+      });
+      // The first reload now holds the old bin, and the chat is restored elsewhere.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      clientMocks.recycleBinList.mockRejectedValue(new Error('offline'));
+      fixture.invalidateCatalog();
+      await waitFor(() => {
+        flushSolid();
+        expect(state.recycleBinLoadError).not.toBeNull();
+      });
+      clientMocks.sessionList.mockResolvedValue([root]);
+      finishSessions?.([root]);
+      await waitFor(() => {
+        flushSolid();
+        expect(state.sessions).toHaveLength(1);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      flushSolid();
+      expect(state.sessions.map(({ id }) => id)).toEqual(['session-1']);
+    } finally {
+      fixture.dispose();
+      flushSolid();
+    }
+  });
+
+  it('drops a chat binned elsewhere when an ordinary reload overtakes the bin load', async () => {
+    const fixture = await startupFixture();
+    flushSolid();
+    const root = session('session-1');
+    const { state } = fixture.stateModule;
+    clientMocks.sessionList.mockResolvedValue([root]);
+    clientMocks.recycleBinList.mockResolvedValue([]);
+    try {
+      fixture.start();
+      flushSolid();
+      await waitFor(() => {
+        flushSolid();
+        expect(state.sessions).toHaveLength(1);
+      });
+
+      // The partial page neither lists the binned chat nor proves that it is gone.
+      const partialPage = { items: [], hasMore: true };
+      let finishSessions: ((page: typeof partialPage) => void) | undefined;
+      clientMocks.sessionList.mockImplementationOnce(
+        () => new Promise((resolve) => (finishSessions = resolve))
+      );
+      clientMocks.sessionList.mockResolvedValue(partialPage);
+      const entries = [{ rootID: root.id, deletedAt: 1, expiresAt: 2, root, sessions: [root] }];
+      clientMocks.recycleBinList.mockResolvedValueOnce(entries);
+      fixture.invalidateCatalog();
+      await waitFor(() => expect(finishSessions).toBeDefined());
+      let finishBin: ((loaded: typeof entries) => void) | undefined;
+      clientMocks.recycleBinList.mockImplementationOnce(
+        () => new Promise((resolve) => (finishBin = resolve))
+      );
+      const reload = fixture.hookModule.reloadSessions();
+      await waitFor(() => expect(finishBin).toBeDefined());
+      finishSessions?.(partialPage);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      finishBin?.(entries);
+      await reload;
+      flushSolid();
+
+      expect(state.sessions).toEqual([]);
+    } finally {
+      fixture.dispose();
+      flushSolid();
+    }
+  });
+
   it('restarts with more than one page of sessions while the open list preloads the next', async () => {
     const fixture = await startupFixture();
     flushSolid();

@@ -114,7 +114,8 @@ server. Compatible builds retain the version-1 lease and existing legacy paths.
 AI and sandbox launchers instead supply an absolute `VARRO_TEST_STATE_ROOT` inside
 their disposable profile. Server records live in its `servers/` directory; v2
 annotations and session locks live in `opencode-v2/`; quota coordination uses
-`provider-quota-v2/`. Test discovery never falls
+`provider-quota-v2/`; the shared recycle bin, pins, and ToDo marks use
+`session-marks/`. Test discovery never falls
 back to production or legacy temp records, even for the same port or session ID.
 A test endpoint without an isolated state root fails before default state access.
 This complements, rather than replaces, database isolation and endpoint checks.

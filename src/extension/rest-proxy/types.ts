@@ -38,9 +38,10 @@ type ApiResponsePayload = { id: number; data?: unknown; error?: string };
 
 export type RecycleBinRequest =
   | { kind: 'list' }
-  | { kind: 'empty' }
+  /** Permanent deletions name the entries the user saw, by the time each was moved to the bin. */
+  | { kind: 'empty'; deletedAt: ReadonlyMap<string, number> }
   | { kind: 'restore'; rootID: string }
-  | { kind: 'delete'; rootID: string };
+  | { kind: 'delete'; rootID: string; deletedAt: number };
 
 export type PermanentDeleteRequest = { sessionID: string };
 

@@ -1250,14 +1250,20 @@ export const client = {
           `${VARRO_API_ENDPOINTS.sessionTrash}/${encodeURIComponent(rootID)}/restore`
         );
       },
-      async delete(rootID: string): Promise<boolean> {
+      /** Deletes exactly this entry. A chat restored and moved to the bin again is another one. */
+      async delete({ rootID, deletedAt }: RecycleBinEntry): Promise<boolean> {
         return apiCall(
           'DELETE',
-          `${VARRO_API_ENDPOINTS.sessionTrash}/${encodeURIComponent(rootID)}/delete`
+          `${VARRO_API_ENDPOINTS.sessionTrash}/${encodeURIComponent(rootID)}/delete`,
+          { deletedAt }
         );
       },
-      async empty(): Promise<boolean> {
-        return apiCall('DELETE', VARRO_API_ENDPOINTS.sessionTrash);
+      /** Deletes the given entries and returns the root IDs that were actually deleted. */
+      async empty(entries: readonly RecycleBinEntry[]): Promise<string[]> {
+        const removed = await apiCall('DELETE', VARRO_API_ENDPOINTS.sessionTrash, {
+          deletedAt: Object.fromEntries(entries.map((entry) => [entry.rootID, entry.deletedAt])),
+        });
+        return Array.isArray(removed) ? removed.filter(isString) : [];
       },
     },
   },

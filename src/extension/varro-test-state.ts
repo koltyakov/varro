@@ -6,6 +6,7 @@ export type VarroStateKind =
   | 'provider-quota-v2'
   | 'scratch'
   | 'followups'
+  | 'session-marks'
   | 'thumbnails';
 
 /** Test hosts must not discover or write a production editor's ownership state. */

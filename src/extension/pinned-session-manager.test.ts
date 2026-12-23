@@ -1,80 +1,79 @@
-/* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/require-safety-comment-for-type-assertion -- SAFETY: The Memento fixture stores opaque persisted values and the tests inspect controlled private state. */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Persistence } from '../shared/persistence';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PinnedSessionManager } from './pinned-session-manager';
+import {
+  createSharedDirectory,
+  createWorkspacePersistence,
+  settleWatchers,
+} from './shared-marks.test-support';
 
-const stored = { value: undefined as unknown };
-const persistence = {
-  get<T>(_key: string): T | undefined {
-    return stored.value as T | undefined;
-  },
-  set: vi.fn(async (_key: string, value: unknown) => {
-    stored.value = value;
-  }),
-  remove: vi.fn((_key: string) => undefined),
-} satisfies Persistence;
+// oxlint-disable-next-line anti-slop/no-module-mocking -- The manager runs outside VS Code's output channel.
+vi.mock('./logger', () => ({ logger: { warn: vi.fn() } }));
+
+const LEGACY_KEY = 'varro.pinnedSessionIds';
+let shared: ReturnType<typeof createSharedDirectory>;
+const opened: PinnedSessionManager[] = [];
+
+function openWindow(options: { legacy?: unknown[]; changed?: (ids: string[]) => void } = {}) {
+  const workspace = createWorkspacePersistence(
+    options.legacy === undefined ? {} : { [LEGACY_KEY]: options.legacy }
+  );
+  const manager = new PinnedSessionManager(
+    workspace.persistence,
+    options.changed,
+    shared.directory
+  );
+  opened.push(manager);
+  return { manager, ...workspace };
+}
 
 describe('PinnedSessionManager', () => {
   beforeEach(() => {
-    stored.value = undefined;
-    vi.clearAllMocks();
+    shared = createSharedDirectory();
+  });
+
+  afterEach(async () => {
+    await Promise.all(opened.splice(0).map((manager) => manager.dispose()));
+    shared.remove();
   });
 
   it('loads unique valid session ids', () => {
-    stored.value = ['session-1', '', 42, 'session-1', 'session-2'];
+    const { manager } = openWindow({ legacy: ['session-1', '', 42, 'session-1', 'session-2'] });
 
-    expect(new PinnedSessionManager(persistence).list()).toEqual(['session-1', 'session-2']);
+    expect(manager.list()).toEqual(['session-1', 'session-2']);
   });
 
-  it('persists pin and unpin changes', async () => {
-    const manager = new PinnedSessionManager(persistence);
+  it('saves pin and unpin changes with the removal time', async () => {
+    const { manager } = openWindow();
 
     await expect(manager.setPinned('session-1', true)).resolves.toEqual(['session-1']);
     await expect(manager.setPinned('session-2', true)).resolves.toEqual(['session-2', 'session-1']);
     await expect(manager.setPinned('session-1', false)).resolves.toEqual(['session-2']);
-    expect(stored.value).toEqual(['session-2']);
+    expect(shared.read('pins.json')).toEqual({
+      version: 1,
+      pinned: ['session-2'],
+      removed: { 'session-1': expect.any(Number) },
+    });
   });
 
-  it('publishes committed pins even when the caller stopped waiting for its response', async () => {
-    let finishWrite: (() => void) | undefined;
-    persistence.set.mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          finishWrite = resolve;
-        })
-    );
+  it('publishes serialized snapshots that callers cannot modify', async () => {
     const changed = vi.fn();
-    const manager = new PinnedSessionManager(persistence, changed);
-    const pending = manager.setPinned('session-1', true);
-    await Promise.resolve();
-    expect(changed).not.toHaveBeenCalled();
-    expect(manager.list()).toEqual([]);
+    const { manager } = openWindow({ changed });
+    await manager.setPinned('session-2', true);
+    await manager.setPinned('session-1', true);
+    changed.mockClear();
 
-    finishWrite?.();
-    await pending;
-    expect(changed).toHaveBeenCalledExactlyOnceWith(['session-1']);
-    // The broadcast is a detached snapshot, not the manager's mutable state.
-    changed.mock.calls[0]![0].push('foreign-session');
-    expect(manager.list()).toEqual(['session-1']);
-  });
-
-  it('publishes serialized reorder and unpin snapshots, but not failed writes', async () => {
-    stored.value = ['session-1', 'session-2'];
-    const changed = vi.fn();
-    const manager = new PinnedSessionManager(persistence, changed);
     await Promise.all([
       manager.reorder('session-1', 'session-2'),
       manager.setPinned('session-2', false),
     ]);
+
     expect(changed.mock.calls).toEqual([[['session-2', 'session-1']], [['session-1']]]);
-    persistence.set.mockRejectedValueOnce(new Error('write failed'));
-    await expect(manager.setPinned('session-3', true)).rejects.toThrow('write failed');
-    expect(changed).toHaveBeenCalledTimes(2);
+    changed.mock.calls[1]![0].push('foreign-session');
+    expect(manager.list()).toEqual(['session-1']);
   });
 
   it('reorders pinned sessions', async () => {
-    stored.value = ['session-1', 'session-2', 'session-3'];
-    const manager = new PinnedSessionManager(persistence);
+    const { manager } = openWindow({ legacy: ['session-1', 'session-2', 'session-3'] });
 
     await expect(manager.reorder('session-1', 'session-3')).resolves.toEqual([
       'session-2',
@@ -86,34 +85,45 @@ describe('PinnedSessionManager', () => {
       'session-2',
       'session-3',
     ]);
-    expect(stored.value).toEqual(['session-1', 'session-2', 'session-3']);
+    expect(shared.read('pins.json')).toMatchObject({
+      pinned: ['session-1', 'session-2', 'session-3'],
+    });
   });
 
-  it('rejects reorder requests for unpinned sessions', async () => {
-    stored.value = ['session-1'];
-    const manager = new PinnedSessionManager(persistence);
+  it('rejects reordering a session that another window unpinned', async () => {
+    const first = openWindow({ legacy: ['session-1', 'session-2'] });
+    await first.manager.refresh();
+    const second = openWindow();
+    await second.manager.setPinned('session-2', false);
 
-    await expect(manager.reorder('session-1', 'session-2')).rejects.toThrow(
+    await expect(first.manager.reorder('session-1', 'session-2')).rejects.toThrow(
       'Pinned session not found'
     );
-    expect(persistence.set).not.toHaveBeenCalled();
+    expect(first.manager.list()).toEqual(['session-1']);
   });
 
-  it('keeps memory unchanged when persistence fails', async () => {
-    stored.value = ['session-1'];
-    const manager = new PinnedSessionManager(persistence);
-    persistence.set.mockRejectedValueOnce(new Error('write failed'));
+  it('shows pins and their order in every open window', async () => {
+    const changed = vi.fn();
+    const first = openWindow();
+    const second = openWindow({ changed });
+    await settleWatchers(second.manager);
 
-    await expect(manager.setPinned('session-2', true)).rejects.toThrow('write failed');
-    expect(manager.list()).toEqual(['session-1']);
+    await first.manager.setPinned('session-1', true);
+    await first.manager.setPinned('session-2', true);
+
+    await vi.waitFor(() => expect(changed).toHaveBeenLastCalledWith(['session-2', 'session-1']));
   });
 
-  it('keeps reorder state unchanged when persistence fails', async () => {
-    stored.value = ['session-1', 'session-2'];
-    const manager = new PinnedSessionManager(persistence);
-    persistence.set.mockRejectedValueOnce(new Error('write failed'));
+  it('appends pins from other workspaces once without reviving removed ones', async () => {
+    const first = openWindow({ legacy: ['session-1', 'session-2'] });
+    await first.manager.refresh();
+    await first.manager.setPinned('session-1', false);
 
-    await expect(manager.reorder('session-1', 'session-2')).rejects.toThrow('write failed');
-    expect(manager.list()).toEqual(['session-1', 'session-2']);
+    const second = openWindow({ legacy: ['session-1', 'session-3', 'session-2'] });
+    await second.manager.refresh();
+
+    expect(second.manager.list()).toEqual(['session-2', 'session-3']);
+    expect(second.values.has(LEGACY_KEY)).toBe(false);
+    expect(shared.read('pins.json')).toMatchObject({ pinned: ['session-2', 'session-3'] });
   });
 });

@@ -127,11 +127,23 @@ export function parseAttentionReplyRequestID(method: string, path: string): stri
   return requestID ? decodeURIComponent(requestID) : null;
 }
 
-export function parseRecycleBinRequest(method: string, path: string): RecycleBinRequest | null {
+export function parseRecycleBinRequest(
+  method: string,
+  path: string,
+  body?: unknown
+): RecycleBinRequest | null {
   const url = new URL(path, 'http://localhost');
   if (url.pathname === VARRO_API_ENDPOINTS.sessionTrash) {
     if (method === 'GET') return { kind: 'list' };
-    if (method === 'DELETE') return { kind: 'empty' };
+    if (method === 'DELETE') {
+      const entries = Object.entries(asRecord(asRecord(body)?.deletedAt) ?? {});
+      return {
+        kind: 'empty',
+        deletedAt: new Map(
+          entries.filter((entry): entry is [string, number] => typeof entry[1] === 'number')
+        ),
+      };
+    }
     return null;
   }
 
@@ -142,7 +154,9 @@ export function parseRecycleBinRequest(method: string, path: string): RecycleBin
 
   const deleteMatch = url.pathname.match(/^\/varro\/session-trash\/([^/]+)\/delete$/);
   if (deleteMatch && method === 'DELETE') {
-    return { kind: 'delete', rootID: decodeURIComponent(deleteMatch[1]!) };
+    const deletedAt = asRecord(body)?.deletedAt;
+    if (typeof deletedAt !== 'number') throw new Error('Missing recycle bin entry time');
+    return { kind: 'delete', rootID: decodeURIComponent(deleteMatch[1]!), deletedAt };
   }
 
   return null;

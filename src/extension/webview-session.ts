@@ -717,6 +717,15 @@ export class WebviewSession {
         type: 'session-read-state/sync',
         payload: { state: Object.fromEntries(reads) },
       });
+    // Pins and ToDo marks can change in another window in the same interval.
+    this.bridge.post({
+      type: 'pinned-sessions/sync',
+      payload: { sessionIds: this.pinnedSessions.list() },
+    });
+    this.bridge.post({
+      type: 'todo-sessions/sync',
+      payload: { sessionIds: this.deps.todoSessionIds() },
+    });
     this.bridge.post({
       type: 'session-plan-state/sync',
       payload: {

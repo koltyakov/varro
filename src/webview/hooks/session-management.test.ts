@@ -54,6 +54,39 @@ describe('session list actions', () => {
     expect(loadRecycleBin).toHaveBeenCalledOnce();
   });
 
+  it('does not delete a chat that was binned again while the batch was running', async () => {
+    const entry = (id: string, deletedAt: number): RecycleBinEntry => ({
+      rootID: id,
+      deletedAt,
+      expiresAt: 1_000,
+      root: session(id),
+      sessions: [session(id)],
+    });
+    let entries = [entry('one', 100), entry('two', 100)];
+    const deleteRecycleBinEntry = vi.fn(async () => {
+      entries = [entry('two', 200)];
+      return true;
+    });
+    const deps = {
+      getSessions: () => [],
+      getActiveSessionId: () => null,
+      getNewChatDraftGeneration: () => 0,
+      getRecycleBinEntries: () => entries,
+      deleteRecycleBinEntry,
+      clearDeletedSessionState: vi.fn(),
+      forgetSession: vi.fn(),
+      loadRecycleBin: vi.fn(),
+    };
+    const operations = new SessionManagementOperations(fixture<OperationsDependencies>(deps));
+
+    await expect(
+      operations.applySessionListAction('delete-permanently', ['one', 'two'], () => true)
+    ).rejects.toThrow('1 of 2 updated. A selected session changed in the Recycle Bin.');
+
+    expect(deleteRecycleBinEntry).toHaveBeenCalledExactlyOnceWith(entry('one', 100));
+    expect(deps.forgetSession.mock.calls).toEqual([['one']]);
+  });
+
   it('requires an archive acknowledgement and discards replies after a workspace change', async () => {
     let workspace = 1;
     const pending = deferred<Session>();
@@ -629,16 +662,74 @@ describe('session management helpers', () => {
       },
     ];
 
-    await emptyRecycleBinWithDependencies({
-      getRecycleBinEntries: () => entries,
-      emptyRecycleBin: vi.fn(async () => true),
-      loadRecycleBin: vi.fn(async () => {}),
-      clearDeletedSessionState,
-      logError: vi.fn(),
-    });
+    const restoredElsewhere: RecycleBinEntry = {
+      ...entries[0]!,
+      rootID: 'session-2',
+      root: session('session-2'),
+      sessions: [session('session-2')],
+    };
+    const emptyRecycleBin = vi.fn(async () => ['session-1']);
 
-    expect(clearDeletedSessionState).toHaveBeenCalledWith('session-1');
-    expect(clearDeletedSessionState).toHaveBeenCalledWith('child-1');
+    await emptyRecycleBinWithDependencies(
+      {
+        emptyRecycleBin,
+        loadRecycleBin: vi.fn(async () => {}),
+        clearDeletedSessionState,
+        logError: vi.fn(),
+      },
+      [...entries, restoredElsewhere]
+    );
+
+    expect(emptyRecycleBin).toHaveBeenCalledWith([...entries, restoredElsewhere]);
+    expect(clearDeletedSessionState.mock.calls).toEqual([['session-1'], ['child-1']]);
+  });
+
+  it('reloads the recycle bin when emptying it fails part way', async () => {
+    const loadRecycleBin = vi.fn(async () => {});
+    const setError = vi.fn();
+
+    await emptyRecycleBinWithDependencies(
+      {
+        emptyRecycleBin: vi.fn().mockRejectedValue(new Error('busy')),
+        loadRecycleBin,
+        clearDeletedSessionState: vi.fn(),
+        setError,
+        logError: vi.fn(),
+      },
+      []
+    );
+
+    expect(setError).toHaveBeenCalledWith('busy');
+    expect(loadRecycleBin).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the state of a chat that the host declined to delete', async () => {
+    const clearDeletedSessionState = vi.fn();
+    const loadRecycleBin = vi.fn(async () => {});
+    const setError = vi.fn();
+    const entry: RecycleBinEntry = {
+      rootID: 'session-1',
+      deletedAt: 1,
+      expiresAt: 2,
+      root: session('session-1'),
+      sessions: [session('session-1')],
+    };
+
+    await deleteSessionPermanentlyWithDependencies(
+      {
+        getRecycleBinEntries: () => [entry],
+        deleteRecycleBinEntry: vi.fn(async () => false),
+        loadRecycleBin,
+        clearDeletedSessionState,
+        setError,
+        logError: vi.fn(),
+      },
+      'session-1'
+    );
+
+    expect(loadRecycleBin).toHaveBeenCalledOnce();
+    expect(setError).toHaveBeenCalledWith(expect.stringContaining('changed in the Recycle Bin'));
+    expect(clearDeletedSessionState).not.toHaveBeenCalled();
   });
 
   it('returns null and reports a create error', async () => {

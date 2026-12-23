@@ -101,8 +101,8 @@ export class SessionManagementOperations {
     await deleteSessionPermanentlyWithDependencies(this.deps, rootID);
   };
 
-  readonly emptyRecycleBin = async () => {
-    await emptyRecycleBinWithDependencies(this.deps);
+  readonly emptyRecycleBin = async (entries: readonly RecycleBinEntry[]) => {
+    await emptyRecycleBinWithDependencies(this.deps, entries);
   };
 
   // Revalidate each target just before writing. Refresh the catalog once per batch,
@@ -118,6 +118,12 @@ export class SessionManagementOperations {
     const active = deps.getActiveSessionId();
     const selection = deps.getSessionSelectionGeneration?.();
     const draft = deps.getNewChatDraftGeneration();
+    // The user confirmed these entries. The bin can reload while earlier ones are being deleted.
+    const confirmedAt = new Map(
+      action === 'delete-permanently'
+        ? deps.getRecycleBinEntries().map((entry) => [entry.rootID, entry.deletedAt])
+        : []
+    );
     let deletedActive = false;
     let completed = 0;
     try {
@@ -147,7 +153,9 @@ export class SessionManagementOperations {
             if ((await deps.restoreRecycleBinEntry(id)) === false)
               throw new Error(`Could not restore ${id}.`);
           } else {
-            if ((await deps.deleteRecycleBinEntry(id)) === false)
+            if (confirmedAt.get(id) !== entry.deletedAt)
+              throw new Error('A selected session changed in the Recycle Bin.');
+            if ((await deps.deleteRecycleBinEntry(entry)) === false)
               throw new Error(`Could not permanently delete ${id}.`);
             if (!currentWorkspace()) return false;
             for (const session of entry.sessions.length ? entry.sessions : [entry.root]) {
@@ -555,7 +563,7 @@ export async function restoreSessionWithDependencies(
 export async function deleteSessionPermanentlyWithDependencies(
   deps: {
     getRecycleBinEntries(): RecycleBinEntry[];
-    deleteRecycleBinEntry(rootID: string): Promise<void | boolean | object>;
+    deleteRecycleBinEntry(entry: RecycleBinEntry): Promise<void | boolean | object>;
     loadRecycleBin(): Promise<void | boolean | object>;
     clearDeletedSessionState(sessionId: string): void;
     setError?(message: string): void;
@@ -565,16 +573,12 @@ export async function deleteSessionPermanentlyWithDependencies(
 ) {
   try {
     const entry = deps.getRecycleBinEntries().find((item) => item.rootID === rootID);
-    await deps.deleteRecycleBinEntry(rootID);
+    const deleted = entry ? await deps.deleteRecycleBinEntry(entry) : false;
     await deps.loadRecycleBin();
+    if (!entry || deleted === false)
+      throw new Error('This session changed in the Recycle Bin. Check it and try again.');
 
-    // SAFETY: The surrounding shape or discriminator check establishes the Session contract used below.
-    const deletedSessions = entry?.sessions?.length
-      ? entry.sessions
-      : entry?.root
-        ? [entry.root]
-        : [{ id: rootID } as Session];
-    for (const session of deletedSessions) {
+    for (const session of entry.sessions.length ? entry.sessions : [entry.root]) {
       deps.clearDeletedSessionState(session.id);
     }
   } catch (err) {
@@ -583,19 +587,23 @@ export async function deleteSessionPermanentlyWithDependencies(
   }
 }
 
-export async function emptyRecycleBinWithDependencies(deps: {
-  getRecycleBinEntries(): RecycleBinEntry[];
-  emptyRecycleBin(): Promise<void | boolean | object>;
-  loadRecycleBin(): Promise<void | boolean | object>;
-  clearDeletedSessionState(sessionId: string): void;
-  setError?(message: string): void;
-  logError(context: string, cause: unknown): void;
-}) {
+export async function emptyRecycleBinWithDependencies(
+  deps: {
+    emptyRecycleBin(entries: readonly RecycleBinEntry[]): Promise<readonly string[]>;
+    loadRecycleBin(): Promise<void | boolean | object>;
+    clearDeletedSessionState(sessionId: string): void;
+    setError?(message: string): void;
+    logError(context: string, cause: unknown): void;
+  },
+  entries: readonly RecycleBinEntry[]
+) {
   try {
-    const entries = [...deps.getRecycleBinEntries()];
-    await deps.emptyRecycleBin();
+    const listed = [...entries];
+    const removed = new Set(await deps.emptyRecycleBin(listed));
     await deps.loadRecycleBin();
-    for (const entry of entries) {
+    for (const entry of listed) {
+      // Another window can restore a chat before its turn.
+      if (!removed.has(entry.rootID)) continue;
       for (const session of entry.sessions) {
         deps.clearDeletedSessionState(session.id);
       }
@@ -603,5 +611,7 @@ export async function emptyRecycleBinWithDependencies(deps: {
   } catch (err) {
     deps.setError?.(err instanceof Error ? err.message : 'Failed to empty the recycle bin');
     deps.logError('emptyRecycleBin', err);
+    // Entries deleted before the failure are gone.
+    await deps.loadRecycleBin();
   }
 }

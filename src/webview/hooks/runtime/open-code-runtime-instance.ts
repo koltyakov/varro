@@ -1,6 +1,7 @@
 import { storePath } from '@solidjs/signals';
 import { createEffect, createSignal, flush, onSettled, untrack } from 'solid-js';
 import type {
+  RecycleBinEntry,
   QuestionAnswer,
   AutoApproveJudgeReference,
   AutoApproveJudgeRequest,
@@ -241,7 +242,7 @@ export interface OpenCodeRuntime {
   deleteSessionImmediately(id: string, options?: { directory?: string }): Promise<void>;
   restoreSession(rootID: string): Promise<void>;
   deleteSessionPermanently(rootID: string): Promise<void>;
-  emptyRecycleBin(): Promise<void>;
+  emptyRecycleBin(entries: readonly RecycleBinEntry[]): Promise<void>;
   reloadSessions(options?: { fresh?: boolean }): Promise<void>;
   loadMoreSessions(): Promise<void>;
   sendMessage(text: string, options?: SendMessageOptions): Promise<boolean>;
@@ -2619,9 +2620,14 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     refreshProviderLimit,
     loadSessions,
     loadMoreSessions,
-    loadRecycleBin,
     invalidateWorkspace,
   } = dataLoaders;
+  let catalogReloads = 0;
+  let recycleBinReconciliationPending = false;
+  const loadRecycleBin = async () => {
+    await dataLoaders.loadRecycleBin();
+    reconcileRecycleBin();
+  };
   const hydrateSessionStatuses = hydratePolledSessionStatuses;
 
   async function loadLsps() {
@@ -3510,9 +3516,9 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     loadSessions,
     hydrateSessionStatuses,
     getRecycleBinEntries: () => appStore.state.recycleBinEntries,
-    deleteRecycleBinEntry: (rootID) => client.varro.recycleBin.delete(rootID),
+    deleteRecycleBinEntry: (entry) => client.varro.recycleBin.delete(entry),
     clearDeletedSessionState,
-    emptyRecycleBin: () => client.varro.recycleBin.empty(),
+    emptyRecycleBin: (entries) => client.varro.recycleBin.empty(entries),
   });
 
   function isLoadedActiveSession(id: string, directory?: string) {
@@ -3832,8 +3838,8 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     for (const sessionId of sessionIds) sessionMessageSyncCoordinator.forget(sessionId);
   }
 
-  async function emptyRecycleBin() {
-    await sessionManagementOperations.emptyRecycleBin();
+  async function emptyRecycleBin(entries: readonly RecycleBinEntry[]) {
+    await sessionManagementOperations.emptyRecycleBin(entries);
   }
 
   async function reloadSessions(options?: { fresh?: boolean }) {
@@ -3841,7 +3847,37 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
   }
 
   async function reloadSessionCatalog() {
-    await Promise.all([dataLoaders.reloadSessionsAfterChange(), loadRecycleBin()]);
+    recycleBinReconciliationPending = true;
+    catalogReloads += 1;
+    try {
+      await Promise.all([dataLoaders.reloadSessionsAfterChange(), loadRecycleBin()]);
+    } finally {
+      catalogReloads -= 1;
+    }
+    reconcileRecycleBin();
+  }
+
+  /** Drops chats that another window moved to the bin, once both sides have been reloaded. */
+  function reconcileRecycleBin() {
+    if (!recycleBinReconciliationPending || catalogReloads > 0) return;
+    // An outdated bin can still list a chat that was just restored. If a newer load is running
+    // or failed, the next successful one gets here again.
+    if (!dataLoaders.isRecycleBinCurrent()) return;
+    recycleBinReconciliationPending = false;
+    // Another window can move a chat to the bin while it is loaded here. A partial session
+    // page does not prove that an omitted chat is gone, so the reload alone would keep it.
+    const { sessions, queuedMessages, activeSessionId, recycleBinEntries } = appStore.state;
+    const inUse = new Set([
+      activeSessionId,
+      ...sessions.map((session) => session.id),
+      ...queuedMessages.map((message) => message.sessionId),
+    ]);
+    const binned = new Set(
+      recycleBinEntries.flatMap((entry) => entry.sessions.map((session) => session.id))
+    );
+    for (const id of binned) if (inUse.has(id)) clearDeletedSessionState(id);
+    if (sessions.some((session) => binned.has(session.id)))
+      sessionStore.setSessions(sessions.filter((session) => !binned.has(session.id)));
   }
 
   function loadOlderSessionPromptsForCurrentWorkspace(

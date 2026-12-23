@@ -5,7 +5,7 @@ import {
   type OpenCodeRuntime,
   type SendMessageOptions,
 } from './open-code-runtime-instance';
-import type { QuestionAnswer, PermissionMode } from '../../../shared/protocol';
+import type { PermissionMode, QuestionAnswer, RecycleBinEntry } from '../../../shared/protocol';
 import type { SessionSelectionOptions } from '../../lib/app-state-types';
 import type { SessionCommandOptions } from '../session/session-actions';
 
@@ -112,8 +112,8 @@ export async function deleteSessionPermanently(rootID: string) {
   await getCurrentOpenCodeRuntime().deleteSessionPermanently(rootID);
 }
 
-export async function emptyRecycleBin() {
-  await getCurrentOpenCodeRuntime().emptyRecycleBin();
+export async function emptyRecycleBin(entries: readonly RecycleBinEntry[]) {
+  await getCurrentOpenCodeRuntime().emptyRecycleBin(entries);
 }
 
 export async function reloadSessions(options?: { fresh?: boolean }) {

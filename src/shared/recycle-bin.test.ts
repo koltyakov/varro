@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { RecycleBinEntry, RecycleBinSession } from './protocol';
-import { normalizeRecycleBinEntries, normalizeRecycleBinEntry } from './recycle-bin';
+import {
+  limitRecycleBinEntries,
+  normalizeRecycleBinEntries,
+  normalizeRecycleBinEntry,
+} from './recycle-bin';
 
 function session(id: string, parentID?: string): RecycleBinSession {
   const value: RecycleBinSession = {
@@ -144,5 +148,18 @@ describe('normalizeRecycleBinEntry', () => {
         },
       ])
     ).toEqual([]);
+  });
+
+  it('limits an oversized bin to its newest entries instead of hiding all of them', () => {
+    const entries = Array.from({ length: 1_001 }, (_, index) => {
+      const root = session(`root-${index}`);
+      return { rootID: root.id, deletedAt: index, expiresAt: index + 1, root, sessions: [root] };
+    });
+
+    const limited = limitRecycleBinEntries(entries);
+
+    expect(limited).toHaveLength(1_000);
+    expect(limited[0]?.rootID).toBe('root-1000');
+    expect(normalizeRecycleBinEntries(limited)).toHaveLength(1_000);
   });
 });

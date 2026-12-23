@@ -6664,7 +6664,7 @@ async function handleApiRequest(
     const match = path.match(/^\/varro\/session-trash\/([^/]+)\/delete$/);
     const rootID = match ? decodeURIComponent(match[1]!) : null;
     const entry = rootID ? state.recycleBinEntries.find((item) => item.rootID === rootID) : null;
-    if (!entry) return false;
+    if (!entry || asRecord(body)?.deletedAt !== entry.deletedAt) return false;
     state.recycleBinEntries = state.recycleBinEntries.filter((item) => item.rootID !== rootID);
     for (const session of entry.sessions) {
       delete state.messagesBySessionId[session.id];
@@ -6674,14 +6674,18 @@ async function handleApiRequest(
   }
 
   if (method === 'DELETE' && path === '/varro/session-trash') {
-    for (const entry of state.recycleBinEntries) {
+    const requested = asRecord(asRecord(body)?.deletedAt);
+    const removed = state.recycleBinEntries.filter(
+      (entry) => requested?.[entry.rootID] === entry.deletedAt
+    );
+    for (const entry of removed) {
       for (const session of entry.sessions) {
         delete state.messagesBySessionId[session.id];
         delete state.sessionStatuses[session.id];
       }
     }
-    state.recycleBinEntries = [];
-    return true;
+    state.recycleBinEntries = state.recycleBinEntries.filter((entry) => !removed.includes(entry));
+    return removed.map((entry) => entry.rootID);
   }
 
   const partMatch = path.match(/^\/session\/([^/]+)\/message\/([^/]+)\/part\/([^/]+)$/);

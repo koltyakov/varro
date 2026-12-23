@@ -135,8 +135,12 @@ describe('RestProxy sessions', () => {
 
     await proxy.handleRequest(makePayload(211, 'GET', '/varro/session-trash'));
     await proxy.handleRequest(makePayload(212, 'POST', '/varro/session-trash/sibling/restore'));
-    await proxy.handleRequest(makePayload(213, 'DELETE', '/varro/session-trash/sibling/delete'));
-    await proxy.handleRequest(makePayload(214, 'DELETE', '/varro/session-trash'));
+    await proxy.handleRequest(
+      makePayload(213, 'DELETE', '/varro/session-trash/sibling/delete', { deletedAt: 1 })
+    );
+    await proxy.handleRequest(
+      makePayload(214, 'DELETE', '/varro/session-trash', { deletedAt: { sibling: 1, foreign: 1 } })
+    );
 
     expectApiResponse(callbacks, { id: 211, data: [sibling] });
     expect(restore).toHaveBeenCalledWith('sibling', '/worktrees/feature');
@@ -158,7 +162,7 @@ describe('RestProxy sessions', () => {
       ) => {
         const id = directory === '/repo/a' ? 's1' : 's2';
         await deleteSession({ id, directory });
-        return [{ sessions: [{ id }] } as never];
+        return [{ rootID: id, sessions: [{ id }] } as never];
       }
     );
     const serverRequest = vi.fn(() => Promise.resolve(true));
@@ -170,7 +174,9 @@ describe('RestProxy sessions', () => {
         list: vi.fn(() => [recycleBinEntry('s1', '/repo/a'), recycleBinEntry('s2', '/repo/b')]),
       }),
     });
-    await proxy.handleRequest(makePayload(3, 'DELETE', '/varro/session-trash'));
+    await proxy.handleRequest(
+      makePayload(3, 'DELETE', '/varro/session-trash', { deletedAt: { s1: 1, s2: 1 } })
+    );
     expect(callbacks.sessionTrash.empty).toHaveBeenCalledWith(expect.any(Function), '/repo/a', [
       's1',
     ]);
@@ -181,7 +187,69 @@ describe('RestProxy sessions', () => {
       ['DELETE', '/session/s1?directory=%2Frepo%2Fa'],
       ['DELETE', '/session/s2?directory=%2Frepo%2Fb'],
     ]);
-    expectApiResponse(callbacks, { id: 3, data: true });
+    expectApiResponse(callbacks, { id: 3, data: ['s1', 's2'] });
+  });
+
+  it('reports a failed empty only after every folder has finished', async () => {
+    let finishSecond: (() => void) | undefined;
+    const empty = vi.fn(async (_deleteSession: () => void, directory: string) => {
+      if (directory === '/repo/a') throw new Error('busy');
+      await new Promise<void>((resolve) => (finishSecond = resolve));
+      return [recycleBinEntry('s2', '/repo/b')];
+    });
+    const { proxy, callbacks } = createProxy({
+      getSessionHistoryScope: () => 'descendants',
+      sessionTrash: callbackPart('sessionTrash', {
+        empty: empty as never,
+        list: vi.fn(() => [recycleBinEntry('s1', '/repo/a'), recycleBinEntry('s2', '/repo/b')]),
+      }),
+    });
+
+    const request = proxy.handleRequest(
+      makePayload(3, 'DELETE', '/varro/session-trash', { deletedAt: { s1: 1, s2: 1 } })
+    );
+    await vi.waitFor(() => expect(finishSecond).toBeDefined());
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(callbacks.postApiResponse).not.toHaveBeenCalled();
+    finishSecond?.();
+    await request;
+
+    expect(callbacks.sessionState.removeSessions).toHaveBeenCalledExactlyOnceWith(['s2']);
+    expectApiResponse(callbacks, { id: 3, error: 'busy' });
+  });
+
+  it('permanently deletes only the entries the view showed', async () => {
+    const deletePermanently = vi.fn();
+    const empty = vi.fn(async () => []);
+    // The view showed "rebinned" before it was restored and moved to the bin again, and never
+    // showed "omitted".
+    const { proxy, callbacks } = createProxy({
+      sessionTrash: callbackPart('sessionTrash', {
+        list: vi.fn(() => [
+          { ...recycleBinEntry('rebinned', '/repo'), deletedAt: 2 },
+          recycleBinEntry('shown', '/repo'),
+          recycleBinEntry('omitted', '/repo'),
+        ]),
+        deletePermanently,
+        empty,
+      }),
+    });
+    const path = '/varro/session-trash';
+
+    await proxy.handleRequest(
+      makePayload(1, 'DELETE', `${path}/rebinned/delete`, { deletedAt: 1 })
+    );
+    await proxy.handleRequest(makePayload(2, 'DELETE', `${path}/rebinned/delete`));
+    await proxy.handleRequest(
+      makePayload(3, 'DELETE', path, { deletedAt: { rebinned: 1, shown: 1 } })
+    );
+    await proxy.handleRequest(makePayload(4, 'DELETE', path));
+
+    expectApiResponse(callbacks, { id: 1, data: false });
+    expectApiResponse(callbacks, { id: 2, error: 'Missing recycle bin entry time' });
+    expectApiResponse(callbacks, { id: 4, data: [] });
+    expect(deletePermanently).not.toHaveBeenCalled();
+    expect(empty).toHaveBeenCalledExactlyOnceWith(expect.any(Function), '/repo', ['shown']);
   });
 
   it('routes recycle bin restore request', async () => {
@@ -217,7 +285,9 @@ describe('RestProxy sessions', () => {
         list: vi.fn(() => [recycleBinEntry('abc', '/repo', ['s1', 's2'])]),
       }),
     });
-    await proxy.handleRequest(makePayload(5, 'DELETE', '/varro/session-trash/abc/delete'));
+    await proxy.handleRequest(
+      makePayload(5, 'DELETE', '/varro/session-trash/abc/delete', { deletedAt: 1 })
+    );
     expect(callbacks.sessionTrash.deletePermanently).toHaveBeenCalledWith(
       'abc',
       expect.any(Function),
@@ -255,7 +325,9 @@ describe('RestProxy sessions', () => {
         list: vi.fn(() => [recycleBinEntry('legacy-1', '/repo')]),
       }),
     });
-    await proxy.handleRequest(makePayload(6, 'DELETE', '/varro/session-trash/legacy-1/delete'));
+    await proxy.handleRequest(
+      makePayload(6, 'DELETE', '/varro/session-trash/legacy-1/delete', { deletedAt: 1 })
+    );
     expect(callbacks.sessionState.removeSessions).toHaveBeenCalledWith(['legacy-1']);
     expectApiResponse(callbacks, { id: 6, data: true });
   });
@@ -281,7 +353,9 @@ describe('RestProxy sessions', () => {
         list: vi.fn(() => [recycleBinEntry('busy-1', '/repo')]),
       }),
     });
-    await proxy.handleRequest(makePayload(7, 'DELETE', '/varro/session-trash/busy-1/delete'));
+    await proxy.handleRequest(
+      makePayload(7, 'DELETE', '/varro/session-trash/busy-1/delete', { deletedAt: 1 })
+    );
     expectApiResponse(callbacks, { id: 7, error: '500 Unexpected server error' });
   });
 

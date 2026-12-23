@@ -1,34 +1,34 @@
 /* oxlint-disable anti-slop/no-unknown-parameters -- Fake OpenCode requests decode protocol-shaped test bodies. */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Session } from '../shared/opencode-types';
 import { asRecord } from '../shared/type-utils';
+import { acquireFileLock } from './file-lock';
+import type { SessionStateManager } from './session-state-manager';
+import { createWorkspacePersistence } from './shared-marks.test-support';
 import {
   attachTestView,
   createServer,
   createSidebarProviderInstance,
-  createStoredWorkspaceState,
-  createWorkspaceState,
+  getServerListener,
   waitFor,
 } from './sidebar-provider.test-support';
+import { getVarroStateDirectory } from './varro-state-paths';
 
 describe('session selection metadata', () => {
   it('broadcasts a committed pin after its API caller cancels', async () => {
-    const workspaceState = createWorkspaceState();
-    const update = workspaceState.update;
-    let finishWrite: (() => void) | undefined;
-    workspaceState.update = vi.fn(async (key: string, value: unknown) => {
-      if (key === 'varro.pinnedSessionIds') {
-        await new Promise<void>((resolve) => {
-          finishWrite = resolve;
-        });
-      }
-      await update(key, value);
-    });
     const server = createServer({
       request: vi.fn(async () => ({ id: 'session-1', directory: '/repo' })),
     });
-    const { provider } = await createSidebarProviderInstance({ workspaceState, server });
+    const { provider } = await createSidebarProviderInstance({ server });
     const { posted } = attachTestView(provider);
+    const pinSyncs = () =>
+      posted.filter((message) => asRecord(message)?.type === 'pinned-sessions/sync');
+    // Hold the shared file as another window would, so the change cannot be saved yet.
+    const release = await acquireFileLock(
+      join(getVarroStateDirectory('session-marks'), 'pins.json.lock')
+    );
     const pending = provider.handleMessage({
       type: 'api/request',
       payload: {
@@ -39,28 +39,130 @@ describe('session selection metadata', () => {
         body: { pinned: true },
       },
     });
-    await waitFor(() => expect(finishWrite).toBeDefined());
-    expect(posted.some((message) => asRecord(message)?.type === 'pinned-sessions/sync')).toBe(
-      false
-    );
+    await waitFor(() => expect(server.request).toHaveBeenCalled());
+    expect(pinSyncs()).toEqual([]);
     await provider.handleMessage({
       type: 'api/cancel',
       payload: { id: 1, cancelKey: 'pin-request' },
     });
-    finishWrite?.();
+    await release();
     await pending;
-    expect(posted.filter((message) => asRecord(message)?.type === 'pinned-sessions/sync')).toEqual([
-      { type: 'pinned-sessions/sync', payload: { sessionIds: ['session-1'] } },
-    ]);
-    expect(workspaceState.update).toHaveBeenCalledWith('varro.pinnedSessionIds', ['session-1']);
+    await waitFor(() =>
+      expect(pinSyncs()).toEqual([
+        { type: 'pinned-sessions/sync', payload: { sessionIds: ['session-1'] } },
+      ])
+    );
+    await provider.dispose();
+  });
+
+  it('applies pins, ToDo marks and recycle bin changes from another window', async () => {
+    const chat = {
+      id: 'session-1',
+      projectID: 'project-1',
+      directory: '/repo',
+      title: 'Chat',
+      version: '1',
+      time: { created: 1, updated: 2 },
+    };
+    const { provider } = await createSidebarProviderInstance();
+    const { posted } = attachTestView(provider);
+    // SAFETY: SidebarProvider owns this private SessionStateManager for its whole lifetime.
+    // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- The test observes private state.
+    const state = (provider as unknown as { sessionState: SessionStateManager }).sessionState;
+    state.setSessionUnreadState('session-1', 'completed', true, '/repo', 200);
+    // Imported here because the provider fixture replaces the logger these modules load.
+    const { SessionTrashManager } = await import('./session-trash-manager');
+    const { PinnedSessionManager } = await import('./pinned-session-manager');
+    const { TodoSessionManager } = await import('./todo-session-manager');
+    const other = createWorkspacePersistence().persistence;
+    const trash = new SessionTrashManager(other, async () => chat);
+    const pins = new PinnedSessionManager(other);
+    const todos = new TodoSessionManager(other);
+    try {
+      await pins.setPinned('session-1', true);
+      await todos.setTodo('session-1', true);
+      await trash.moveToTrash('session-1', [chat]);
+
+      await waitFor(() => {
+        expect(posted).toContainEqual({
+          type: 'pinned-sessions/sync',
+          payload: { sessionIds: ['session-1'] },
+        });
+        expect(posted).toContainEqual({
+          type: 'todo-sessions/sync',
+          payload: { sessionIds: ['session-1'] },
+        });
+        expect(posted).toContainEqual({ type: 'session/catalog-invalidated' });
+      });
+      expect(state.completed.has('session-1')).toBe(false);
+    } finally {
+      await provider.dispose();
+    }
+  });
+
+  it('answers requests while expired chats are still being deleted', async () => {
+    const chat = {
+      id: 'expired',
+      projectID: 'project-1',
+      directory: '/repo',
+      title: 'Chat',
+      version: '1',
+      time: { created: 1, updated: 2 },
+    };
+    const { SessionTrashManager } = await import('./session-trash-manager');
+    const trash = new SessionTrashManager(
+      createWorkspacePersistence().persistence,
+      async () => chat
+    );
+    await trash.moveToTrash('expired', [chat], 1_000);
+    const { TodoSessionManager } = await import('./todo-session-manager');
+    const todos = new TodoSessionManager(createWorkspacePersistence().persistence);
+    await todos.setTodo('expired', true);
+    let finishDelete: ((deleted: boolean) => void) | undefined;
+    const server = createServer({
+      request: vi.fn((method: string, path: string) =>
+        path.startsWith('/session/expired?') && method === 'GET'
+          ? Promise.resolve(chat)
+          : method === 'DELETE'
+            ? new Promise<boolean>((resolve) => (finishDelete = resolve))
+            : Promise.resolve({ id: 'session-1', directory: '/repo' })
+      ),
+    });
+    const { provider } = await createSidebarProviderInstance({ server });
+    const { posted } = attachTestView(provider);
+    const request = (id: number) =>
+      provider.handleMessage({
+        type: 'api/request',
+        payload: { id, method: 'GET', path: '/session/session-1' },
+      });
+    try {
+      getServerListener(server, 'status')?.({ state: 'running', url: server.url });
+      // The first request starts the cleanup pass and must not wait for it.
+      await request(1);
+      await waitFor(() => expect(finishDelete).toBeDefined());
+      expect(posted.some((message) => asRecord(message)?.type === 'api/response')).toBe(true);
+      expect(posted).not.toContainEqual({ type: 'session/catalog-invalidated' });
+      // The chat is still hidden when OpenCode reports its deletion.
+      const eventHandler = server.on.mock.calls.find(([event]) => event === 'event')?.[1];
+      eventHandler?.({ type: 'session.deleted', properties: { info: { id: 'expired' } } });
+      await waitFor(async () => {
+        await todos.refresh();
+        expect(todos.list()).toEqual([]);
+      });
+      // No view asked for this deletion, so all of them must be told to reload the bin.
+      finishDelete?.(true);
+      await waitFor(() => expect(posted).toContainEqual({ type: 'session/catalog-invalidated' }));
+    } finally {
+      finishDelete?.(true);
+      await provider.dispose();
+    }
   });
 
   it('keeps a todo mark until a later prompt reaches the session', async () => {
-    const workspaceState = createStoredWorkspaceState(new Map());
     const server = createServer({
       request: vi.fn(async () => ({ id: 'session-1', directory: '/repo' })),
     });
-    const { provider } = await createSidebarProviderInstance({ workspaceState, server });
+    const { provider } = await createSidebarProviderInstance({ server });
     const { posted } = attachTestView(provider);
     await provider.handleMessage({
       type: 'api/request',
@@ -78,7 +180,13 @@ describe('session selection metadata', () => {
         { type: 'todo-sessions/sync', payload: { sessionIds: ['session-1'] } },
       ])
     );
-    const markedAt = asRecord(workspaceState.get('varro.todoSessions'))?.['session-1'];
+    const readMarks = () =>
+      asRecord(
+        JSON.parse(
+          readFileSync(join(getVarroStateDirectory('session-marks'), 'todos.json'), 'utf8')
+        )
+      )?.marked;
+    const markedAt = asRecord(readMarks())?.['session-1'];
     expect(markedAt).toEqual(expect.any(Number));
 
     const eventHandler = server.on.mock.calls.find(([event]) => event === 'event')?.[1];
@@ -100,7 +208,7 @@ describe('session selection metadata', () => {
         payload: { sessionIds: [] },
       })
     );
-    expect(workspaceState.get('varro.todoSessions')).toEqual({});
+    expect(readMarks()).toEqual({});
   });
 
   it('acknowledges each rapid agent switch with its originating selection id', async () => {

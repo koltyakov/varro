@@ -109,6 +109,11 @@
   gap: 6px;
   overflow: auto;
 }
+.background-process-dialog .background-process-detail .background-process-command-card,
+.background-process-console {
+  border: 1px solid var(--color-vscode-border);
+  border-radius: 4px;
+}
 .background-process-command-card {
   flex-shrink: 0;
   font-size: 12px;
@@ -191,8 +196,6 @@
   min-height: 100px;
   min-width: 0;
   overflow: hidden;
-  border: 1px solid var(--color-vscode-border);
-  border-radius: 4px;
   background: var(--vscode-editor-background, var(--color-vscode-sidebar));
 }
 .background-process-output-toolbar {

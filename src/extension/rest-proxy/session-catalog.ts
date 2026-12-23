@@ -6,6 +6,7 @@ import {
   buildSessionSetupSystemPrompt,
   getSessionSetupGuideFromMetadata,
 } from '../../shared/session-setup';
+import { limitRecycleBinEntries } from '../../shared/recycle-bin';
 import type { SessionSetupGuide } from '../../shared/session-setup';
 import {
   createSessionWorkspaceMetadata,
@@ -3150,7 +3151,7 @@ export class SessionCatalog {
       .filter((entry) => scopes.some((scope) => this.isSessionInCatalogScope(entry.root, scope)));
     switch (request.kind) {
       case 'list':
-        return entries;
+        return limitRecycleBinEntries(entries);
       case 'restore': {
         const entry = entries.find((candidate) => candidate.rootID === request.rootID);
         if (!entry) return false;
@@ -3162,7 +3163,10 @@ export class SessionCatalog {
         return Boolean(restored);
       }
       case 'delete': {
-        const entry = entries.find((candidate) => candidate.rootID === request.rootID);
+        const entry = entries.find(
+          (candidate) =>
+            candidate.rootID === request.rootID && candidate.deletedAt === request.deletedAt
+        );
         if (!entry) return false;
         const removed = await this.callbacks.sessionTrash.deletePermanently(
           request.rootID,
@@ -3177,27 +3181,33 @@ export class SessionCatalog {
       case 'empty': {
         const roots = new Map<string, string[]>();
         for (const entry of entries) {
+          if (request.deletedAt.get(entry.rootID) !== entry.deletedAt) continue;
           const rootIDs = roots.get(entry.root.directory) ?? [];
           rootIDs.push(entry.rootID);
           roots.set(entry.root.directory, rootIDs);
         }
-        const removed = (
-          await Promise.all(
-            [...roots].map(([root, rootIDs]) =>
-              this.callbacks.sessionTrash.empty(
-                (session) => this.deleteSessionForDirectory(session),
-                root,
-                rootIDs
-              )
+        // Wait for every folder, even after a failure: the view reloads the bin once this
+        // returns, and would keep showing chats that are deleted later.
+        const results = await Promise.allSettled(
+          [...roots].map(([root, rootIDs]) =>
+            this.callbacks.sessionTrash.empty(
+              (session) => this.deleteSessionForDirectory(session),
+              root,
+              rootIDs
             )
           )
-        ).flat();
+        );
+        const removed = results.flatMap((result) =>
+          result.status === 'fulfilled' ? result.value : []
+        );
         if (removed.length > 0) {
           this.callbacks.sessionState.removeSessions(
             removed.flatMap((entry) => entry.sessions.map((session) => session.id))
           );
         }
-        return true;
+        const failure = results.find((result) => result.status === 'rejected');
+        if (failure) throw failure.reason;
+        return removed.map((entry) => entry.rootID);
       }
     }
   }
@@ -3285,18 +3295,19 @@ export class SessionCatalog {
       if (result !== true && (await this.sessionExistsOnServer(session.id, session.directory))) {
         throw new Error('OpenCode did not confirm session deletion');
       }
-      await this.callbacks.removeSessionImages([session.id]);
-      this.sessionWorkspaceScopes.delete(session.id);
-      return result;
     } catch (err) {
       // Sessions can predate the server's current ID format (legacy ULIDs get
       // a 500, not a 404), which would leave their trash entries undeletable.
       // Only propagate the failure when the session still exists server-side.
       if (await this.sessionExistsOnServer(session.id, session.directory)) throw err;
-      await this.callbacks.removeSessionImages([session.id]);
-      this.sessionWorkspaceScopes.delete(session.id);
-      return true;
     }
+    // A successful DELETE can outlive the event stream. Clear the pin even if the
+    // session.deleted event never arrives, including for children deleted with their root.
+    await this.callbacks.pinnedSessions.setPinned(session.id, false).catch((error: unknown) => {
+      logger.warn(`Failed to unpin deleted session ${session.id}`, error);
+    });
+    await this.callbacks.removeSessionImages([session.id]);
+    this.sessionWorkspaceScopes.delete(session.id);
   }
 
   private async sessionExistsOnServer(sessionID: string, directory?: string) {

@@ -63,11 +63,12 @@ export class SidebarProviderRuntime {
     }
   }
 
-  async cleanupExpiredRecycleBin(status: ServerStatus) {
-    if (this.server.isAttachOnly) return;
-    if (this.recycleBinMaintenanceInFlight || status.state !== 'running') return;
+  /** Returns whether any expired chat was deleted. */
+  async cleanupExpiredRecycleBin(status: ServerStatus): Promise<boolean> {
+    if (this.server.isAttachOnly) return false;
+    if (this.recycleBinMaintenanceInFlight || status.state !== 'running') return false;
     const now = Date.now();
-    if (now - this.lastRecycleBinCleanupAt < this.recycleBinCleanupIntervalMs) return;
+    if (now - this.lastRecycleBinCleanupAt < this.recycleBinCleanupIntervalMs) return false;
     this.recycleBinMaintenanceInFlight = true;
     this.lastRecycleBinCleanupAt = now;
     try {
@@ -90,6 +91,7 @@ export class SidebarProviderRuntime {
           removed.flatMap((entry) => entry.sessions.map((session) => session.id))
         );
       }
+      return removed.length > 0;
     } finally {
       this.recycleBinMaintenanceInFlight = false;
     }

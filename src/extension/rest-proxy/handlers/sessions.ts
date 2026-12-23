@@ -23,7 +23,7 @@ export function matchSessionChanges(
     | 'requireAuthorizedSessionDirectory'
   >
 ): RouteHandler | undefined {
-  const recycleBinRequest = parseRecycleBinRequest(method, payload.path);
+  const recycleBinRequest = parseRecycleBinRequest(method, payload.path, payload.body);
   if (recycleBinRequest)
     return async () => {
       const data = await catalog.handleRecycleBinRequest(recycleBinRequest);

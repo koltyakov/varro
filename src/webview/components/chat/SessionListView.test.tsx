@@ -19,7 +19,7 @@ import {
   showSessionPicker,
   state as appState,
 } from '../../lib/state';
-import { applySessionListAction, selectSession } from '../../hooks/useOpenCode';
+import { applySessionListAction, emptyRecycleBin, selectSession } from '../../hooks/useOpenCode';
 import { clearNewChatDraftDirectory, getComposerWorkspacePath } from '../../lib/new-chat-draft';
 import {
   getSessionDiffSummaryStateForTests,
@@ -3294,6 +3294,74 @@ describe('SessionListView multi-selection', () => {
     expect(count()).toBe('0 selected');
     click(toolbarAction('Exit selection mode'));
     expect(count()).toBeUndefined();
+  });
+
+  it('withdraws permanent-delete confirmations when a chat in the bin is replaced', () => {
+    const now = Date.now();
+    const deleted = session('deleted', now);
+    const setBin = (deletedAt: number) =>
+      applyState(
+        storePath('recycleBinEntries', [
+          {
+            rootID: deleted.id,
+            root: deleted,
+            sessions: [deleted],
+            deletedAt,
+            expiresAt: now + 60_000,
+          },
+        ])
+      );
+    const find = (selector: string) => container.querySelector<HTMLElement>(selector);
+    const confirmEmpty = '[aria-label="Confirm empty Recycle Bin"]';
+    seedSessions([session('one', now)]);
+    setBin(now - 2);
+    cleanup = render(() => <SessionListView embedded />, container);
+    flushSolid();
+
+    click(find('[aria-label="Empty Recycle Bin"]')!);
+    expect(find(confirmEmpty)).not.toBeNull();
+    setBin(now - 1);
+    expect(find(confirmEmpty)).toBeNull();
+    click(find('[aria-label="Empty Recycle Bin"]')!);
+    click(find(confirmEmpty)!);
+    expect(emptyRecycleBin).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ rootID: 'deleted', deletedAt: now - 1 }),
+    ]);
+
+    const bin = find('[aria-label="Expand Recycle Bin"]')!;
+    click(bin);
+    bin.focus();
+    press('a', { ctrlKey: true });
+    press('a', { ctrlKey: true });
+    click(toolbarAction('Delete permanently'));
+    const confirmSelected = '.session-list-selection .session-list-section-confirm';
+    expect(find(confirmSelected)).not.toBeNull();
+    setBin(now);
+    expect(find(confirmSelected)).toBeNull();
+    expect(applySessionListAction).not.toHaveBeenCalled();
+  });
+
+  it('shows a restored chat while an outdated bin could not be reloaded', () => {
+    const now = Date.now();
+    const restored = session('restored', now);
+    seedSessions([restored]);
+    applyState(
+      storePath('recycleBinEntries', [
+        {
+          rootID: restored.id,
+          root: restored,
+          sessions: [restored],
+          deletedAt: now,
+          expiresAt: now + 60_000,
+        },
+      ])
+    );
+    renderSessionList();
+    expect(row('restored')).toBeFalsy();
+
+    applyState(storePath('recycleBinLoadError', 'Failed to load the recycle bin'));
+
+    expect(row('restored')).toBeTruthy();
   });
 
   it('drops newly running or pinned automatic picks and supports manual picks of pins', () => {

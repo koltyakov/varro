@@ -1982,15 +1982,25 @@ describe('client', () => {
   it('forwards recycleBin restore, delete, and empty calls', async () => {
     const { client } = await loadClient();
     bridgeMocks.apiCall.mockResolvedValue(true);
+    const root = {
+      id: 'root-2',
+      projectID: 'project-1',
+      directory: '/repo',
+      title: 'Chat',
+      version: '1',
+      time: { created: 1, updated: 2 },
+    };
+    const entry = { rootID: 'root-2', deletedAt: 5, expiresAt: 6, root, sessions: [root] };
 
     await client.varro.recycleBin.restore('root-1');
-    await client.varro.recycleBin.delete('root-2');
-    await client.varro.recycleBin.empty();
+    await client.varro.recycleBin.delete(entry);
+    bridgeMocks.apiCall.mockResolvedValue(['root-2']);
+    await expect(client.varro.recycleBin.empty([entry])).resolves.toEqual(['root-2']);
 
     expect(bridgeMocks.apiCall.mock.calls).toEqual([
       ['POST', '/varro/session-trash/root-1/restore'],
-      ['DELETE', '/varro/session-trash/root-2/delete'],
-      ['DELETE', '/varro/session-trash'],
+      ['DELETE', '/varro/session-trash/root-2/delete', { deletedAt: 5 }],
+      ['DELETE', '/varro/session-trash', { deletedAt: { 'root-2': 5 } }],
     ]);
   });
 

@@ -1,12 +1,11 @@
 /* oxlint-disable anti-slop/no-unknown-parameters -- Legacy workspace values and disk JSON are validated at this storage boundary. */
-import { randomUUID } from 'node:crypto';
-import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import type { Persistence } from '../shared/persistence';
 import type { FollowupAction, FollowupSuggestionSet } from '../shared/followups';
 import { EMPTY_FOLLOWUP_SUGGESTIONS, parseFollowupSuggestions } from '../shared/followups';
 import { asRecord, isNumber, isString } from '../shared/type-utils';
+import { writeFileAtomic } from './atomic-file';
 import { acquireFileLock } from './file-lock';
 import { getVarroStateDirectory } from './varro-state-paths';
 
@@ -206,41 +205,13 @@ export class FollowupCache {
   }
 
   private async write(entries: Entries): Promise<void> {
-    const temporary = `${this.path}.${randomUUID()}.tmp`;
-    try {
-      // Bound generated text, not admission. Evicting admission could bill an old turn again.
-      for (const [, entry] of Object.entries(entries).slice(0, -MAX_PRESENTATIONS)) {
-        entry.dismissed = true;
-        delete entry.pendingSince;
-        entry.suggestions = EMPTY_FOLLOWUP_SUGGESTIONS;
-      }
-      await writeFile(
-        temporary,
-        JSON.stringify({
-          version: 1,
-          entries,
-        }),
-        { flag: 'wx', mode: 0o600 }
-      );
-      for (let attempt = 0; ; attempt++) {
-        try {
-          await rename(temporary, this.path);
-          break;
-        } catch (error) {
-          // Windows readers and antivirus can briefly deny replacement. Keep the lock and
-          // the committed file intact; never unlink the destination to force a replacement.
-          if (
-            process.platform !== 'win32' ||
-            !['EPERM', 'EACCES', 'EBUSY'].includes(String(asRecord(error)?.code)) ||
-            attempt >= 7
-          )
-            throw error;
-          await delay(Math.min(10 * 2 ** attempt, 200));
-        }
-      }
-    } finally {
-      await rm(temporary, { force: true });
+    // Bound generated text, not admission. Evicting admission could bill an old turn again.
+    for (const [, entry] of Object.entries(entries).slice(0, -MAX_PRESENTATIONS)) {
+      entry.dismissed = true;
+      delete entry.pendingSince;
+      entry.suggestions = EMPTY_FOLLOWUP_SUGGESTIONS;
     }
+    await writeFileAtomic(this.path, JSON.stringify({ version: 1, entries }));
   }
 }
 

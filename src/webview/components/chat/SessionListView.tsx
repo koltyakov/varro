@@ -59,6 +59,7 @@ import {
   reloadSessions,
 } from '../../hooks/useOpenCode';
 import type { SessionListAction } from '../../hooks/session/session-management';
+import { MAX_RECYCLE_BIN_ENTRIES } from '../../../shared/recycle-bin';
 import { normalizeSessionTitle } from '../../../shared/session-title';
 import {
   getRelativePathWithinWorkspace,
@@ -1120,8 +1121,17 @@ export function SessionListSectionHeader(props: {
   onToggle: () => void;
   onArchive?: () => void;
   archiveLabel?: string;
+  /** Identifies what the action applies to. A change withdraws an open confirmation. */
+  archiveTargets?: string;
 }) {
   const [isConfirmingArchive, setIsConfirmingArchive] = createSignal(false);
+  createEffect(
+    () => props.archiveTargets,
+    () => {
+      setIsConfirmingArchive(false);
+    },
+    { defer: true }
+  );
   const archiveActionLabel = () => props.archiveLabel || 'Archive';
   const archiveTargetLabel = () =>
     archiveActionLabel().toLowerCase() === props.title.toLowerCase() ? 'sessions' : props.title;
@@ -1797,9 +1807,16 @@ export function SessionListView(props: {
     (state.recycleBinEntries || []).filter((entry) => matchesFolderFilter(entry.root))
   );
   const recycleBinSessionIds = createMemo(() => getRecycleBinSessionIds(recycleBinEntries()));
+  const recycleBinIdentity = createMemo(() =>
+    recycleBinEntries()
+      .map((entry) => `${entry.rootID}:${entry.deletedAt}`)
+      .join(' ')
+  );
   const isVisibleSession = (session: Session) => {
     if (isSessionTransferHidden(session, sessionHistoryDirectory())) return false;
-    if (recycleBinSessionIds().has(session.id)) return false;
+    // After a failed reload the bin can still list chats that were restored. The loaded sessions
+    // never include binned ones.
+    if (!state.recycleBinLoadError && recycleBinSessionIds().has(session.id)) return false;
     return !shouldHideEmptySessionFromList(session, {
       isQueued: (sessionId) => queuedMessageCounts().has(sessionId),
       isAwaitingInput: isSessionAwaitingInput,
@@ -2261,9 +2278,12 @@ export function SessionListView(props: {
       return next;
     });
   };
-  createEffect(selectedIds, () => {
-    setConfirmingDelete(false);
-  });
+  createEffect(
+    () => [selectedIds(), selectionSection() === 'recycle-bin' ? recycleBinIdentity() : ''],
+    () => {
+      setConfirmingDelete(false);
+    }
+  );
   createEffect(
     () => [
       expandedGroupedSection(),
@@ -2754,10 +2774,12 @@ export function SessionListView(props: {
             <SessionListSectionHeader
               title="Recycle Bin"
               count={recycleBinEntries().length}
+              incomplete={(state.recycleBinEntries?.length ?? 0) >= MAX_RECYCLE_BIN_ENTRIES}
               expanded={expanded()}
               onToggle={() => toggleGroupedSection('recycle-bin')}
-              onArchive={selecting() ? undefined : () => void emptyRecycleBin()}
+              onArchive={selecting() ? undefined : () => void emptyRecycleBin(recycleBinEntries())}
               archiveLabel="Empty"
+              archiveTargets={recycleBinIdentity()}
             />
             <Show when={expanded()}>
               <div class="session-list-scroll session-list-section-scroll">

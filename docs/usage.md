@@ -150,6 +150,7 @@ Varro uses one per-user state root for files shared across editor windows and di
 Relative or empty `LOCALAPPDATA` and `XDG_STATE_HOME` values are ignored for new paths.
 The root contains `scratch/` for no-project files, `servers/` for server ownership records, `opencode-v2/` for
 `<sessionID>.json` annotations and session locks, `followups/` for follow-up suggestions and admission records,
+`session-marks/` for the recycle bin, pins and ToDo marks,
 and `provider-quota-v2/` for shared quota snapshots and polling locks. Annotation JSON includes `generationTiming`,
 the text/reasoning boundaries used with OpenCode's token counts to estimate tok/s.
 Quota disk sharing remains disabled on Windows until private ACL handling is supported.
@@ -160,6 +161,23 @@ older suggestions. Closing a card, accepting its action, or accepting a new prom
 while retaining admission records so it cannot be generated again. At most 512 turns retain suggestion
 text; older turns retain only admission and dismissal metadata. Tests redirect this directory through
 `VARRO_TEST_STATE_ROOT`, with no fallback to the normal state root.
+
+The recycle bin, pins and ToDo marks use `session-marks/trash.json`, `pins.json` and `todos.json`, so
+every editor window and Varro host of the same OS user shows the same marks. Each file has its own
+cross-process lock, atomic replacement and a watcher for live updates. Removed marks keep the time of
+removal, so a workspace that migrates later cannot bring them back. Varro keeps the newest 10,000
+removals of each kind. Once older ones are dropped, a workspace that has not migrated yet loses its
+old pins, and any bin entries and ToDo marks older than the dropped removals. Each workspace's old
+marks are merged once and then removed from VS Code storage; migrated recycle bin entries get a new 24-hour
+period because other hosts may still have been using those chats. Older Varro versions do not read
+these files. Varro never replaces a file it cannot read or whose version it does not support.
+
+Varro deletes a chat permanently only while holding the recycle bin's lock and after rereading the
+entry, so a chat restored in another window is kept, even if it was moved to the recycle bin again
+since. Before deleting a chat or its children, Varro checks that the connected OpenCode server
+has the matching chat. If it cannot verify the chat, the entry and its pin stay in place.
+Automatic cleanup skips a busy bin or an unverified chat and retries later. Permanent deletion
+clears the pin. Moving a chat to the bin and restoring it keeps the pin.
 
 Saved, still-current suggestion results survive reloads and can be restored without another model call.
 Once generation is admitted, closing the originating chat editor does not cancel its bounded attempt
@@ -545,7 +563,7 @@ cleared by a failed read.
 - Search uses OpenCode's native root-session search across loaded and older history and returns up to 30 results. Matching fields depend on the installed OpenCode version. Run `Varro: Search Sessions` to open and focus search directly.
 - Filter or jump to `Running`, `Needs attention`, `Failed`, `Plan ready`, and `Completed` sessions from the header badges.
 - Open sub-agent sessions from the parent session row when they exist.
-- Top-level sessions can be renamed, pinned, or moved to the recycle bin. Drag a pinned session's handle, or focus it and press `ArrowUp` or `ArrowDown`, to reorder pinned sessions. Any session can open in the sidebar, an editor tab, or the OpenCode TUI, and its ID can be copied. Opening an editor session in the sidebar closes its matching editor tab. OpenCode has discontinued sharing. Existing v1 share links retain an **Unshare session** action to clear the local link.
+- Top-level sessions can be renamed, pinned, or moved to the recycle bin. Drag a pinned session's handle, or focus it and press `ArrowUp` or `ArrowDown`, to reorder pinned sessions. Pins, ToDo marks, and the recycle bin stay in sync across windows. Any session can open in the sidebar, an editor tab, or the OpenCode TUI, and its ID can be copied. Opening an editor session in the sidebar closes its matching editor tab. OpenCode has discontinued sharing. Existing v1 share links retain an **Unshare session** action to clear the local link.
 - Deleted session roots move into a recycle bin section where you can restore them or delete them permanently for 24 hours before they expire.
 - Stop the active run with `Varro: Abort Session`.
 - Use `/export` to open the current session as JSON in the editor.

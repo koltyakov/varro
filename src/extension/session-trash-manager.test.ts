@@ -1,12 +1,27 @@
-/* oxlint-disable anti-slop/no-known-value-widening, anti-slop/no-unsafe-dictionary-type, anti-slop/require-safety-comment-for-type-assertion -- SAFETY: These tests feed opaque persisted recycle-bin values and inspect controlled private state. */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+/* oxlint-disable anti-slop/no-unsafe-dictionary-type, anti-slop/require-safety-comment-for-type-assertion -- SAFETY: These tests feed opaque persisted recycle-bin values and inspect controlled private state. */
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as AtomicFile from './atomic-file';
+import { writeFileAtomic } from './atomic-file';
+import { acquireFileLock } from './file-lock';
 import {
   SESSION_TRASH_RETENTION_MS,
   SessionTrashManager,
   type SessionDeleteTarget,
 } from './session-trash-manager';
+import {
+  createSharedDirectory,
+  createWorkspacePersistence,
+  settleWatchers,
+} from './shared-marks.test-support';
 
-type StoredEntry = Awaited<ReturnType<SessionTrashManager['list']>>[number];
+/* oxlint-disable anti-slop/no-module-mocking -- Only save failures are injected; storage and locking use real isolated files. */
+vi.mock('./logger', () => ({ logger: { warn: vi.fn() } }));
+vi.mock('./atomic-file', async (importOriginal) => {
+  const actual = await importOriginal<typeof AtomicFile>();
+  return { writeFileAtomic: vi.fn(actual.writeFileAtomic) };
+});
+/* oxlint-enable anti-slop/no-module-mocking */
 
 function session(id: string, updated: number, overrides: Record<string, unknown> = {}) {
   return {
@@ -20,28 +35,41 @@ function session(id: string, updated: number, overrides: Record<string, unknown>
   };
 }
 
-const mementoState = {
-  stored: [] as unknown,
-};
+const LEGACY_KEY = 'varro.sessionTrash';
+let shared: ReturnType<typeof createSharedDirectory>;
+const opened: SessionTrashManager[] = [];
 
-const workspaceState = {
-  get: vi.fn(() => mementoState.stored),
-  set: vi.fn(async (_key: string, value: StoredEntry[]) => {
-    mementoState.stored = value;
-  }),
-  remove: vi.fn(async () => {
-    mementoState.stored = [];
-  }),
-};
+function openWindow(options: { legacy?: unknown; changed?: (ids: string[]) => void } = {}) {
+  const workspace = createWorkspacePersistence(
+    options.legacy === undefined ? {} : { [LEGACY_KEY]: options.legacy }
+  );
+  const manager = new SessionTrashManager(
+    workspace.persistence,
+    async (root) => root,
+    options.changed,
+    shared.directory
+  );
+  opened.push(manager);
+  return { manager, ...workspace };
+}
+
+/** Makes the next save of the shared bin fail while leaving reads intact. */
+function failNextSave() {
+  vi.mocked(writeFileAtomic).mockRejectedValueOnce(new Error('write failed'));
+}
 
 describe('SessionTrashManager', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    mementoState.stored = [];
+    shared = createSharedDirectory();
+  });
+
+  afterEach(async () => {
+    await Promise.all(opened.splice(0).map((manager) => manager.dispose()));
+    shared.remove();
   });
 
   it('permanently deletes every session in a trashed tree', async () => {
-    const manager = new SessionTrashManager(workspaceState as never);
+    const { manager } = openWindow();
     const sessions = [
       session('root', 3_000),
       session('child-1', 2_000, { parentID: 'root' }),
@@ -62,7 +90,7 @@ describe('SessionTrashManager', () => {
   });
 
   it('ignores missing sessions while emptying the recycle bin', async () => {
-    const manager = new SessionTrashManager(workspaceState as never);
+    const { manager } = openWindow();
     const sessions = [session('root', 2_000), session('child', 1_000, { parentID: 'root' })];
     const deleteSession = vi.fn(async (target: { id: string; directory?: string }) => {
       if (target.id === 'child') throw new Error('404 Session not found');
@@ -80,7 +108,7 @@ describe('SessionTrashManager', () => {
   });
 
   it('restores trashed trees and unhides their sessions', async () => {
-    const manager = new SessionTrashManager(workspaceState as never);
+    const { manager } = openWindow();
     const sessions = [
       session('root', 3_000, { summary: { additions: 1, deletions: 2, files: 3 } }),
       session('child', 2_000, { parentID: 'root' }),
@@ -118,7 +146,7 @@ describe('SessionTrashManager', () => {
   });
 
   it('persists completed deletions when emptying fails on a later entry', async () => {
-    const manager = new SessionTrashManager(workspaceState as never);
+    const { manager } = openWindow();
     await manager.moveToTrash('first', [session('first', 1_000)], 6_000);
     await manager.moveToTrash('second', [session('second', 2_000)], 5_000);
     const deleteSession = vi.fn(async ({ id }: SessionDeleteTarget) => {
@@ -133,7 +161,7 @@ describe('SessionTrashManager', () => {
     expect(manager.isHidden('second')).toBe(true);
     await expect(manager.restore('first')).resolves.toBeNull();
 
-    const reloaded = new SessionTrashManager(workspaceState as never);
+    const { manager: reloaded } = openWindow();
     expect(reloaded.list().map(({ rootID }) => rootID)).toEqual(['second']);
     deleteSession.mockClear();
     deleteSession.mockResolvedValue(undefined);
@@ -143,7 +171,7 @@ describe('SessionTrashManager', () => {
   });
 
   it('replaces a child-first trash entry with its ancestor and restores the merged tree', async () => {
-    const manager = new SessionTrashManager(workspaceState as never);
+    const { manager } = openWindow();
     const sessions = [session('root', 3_000), session('child', 2_000, { parentID: 'root' })];
 
     await manager.moveToTrash('child', sessions, 4_000);
@@ -158,7 +186,7 @@ describe('SessionTrashManager', () => {
   });
 
   it('deletes a child-first tree once after replacing it with its ancestor', async () => {
-    const manager = new SessionTrashManager(workspaceState as never);
+    const { manager } = openWindow();
     const sessions = [session('root', 3_000), session('child', 2_000, { parentID: 'root' })];
     const deleteSession = vi.fn(async (_target: SessionDeleteTarget) => undefined);
 
@@ -171,8 +199,8 @@ describe('SessionTrashManager', () => {
   });
 
   it('does not hide or unhide sessions when persistence fails', async () => {
-    const manager = new SessionTrashManager(workspaceState as never);
-    workspaceState.set.mockRejectedValueOnce(new Error('write failed'));
+    const { manager } = openWindow();
+    failNextSave();
 
     await expect(manager.moveToTrash('root', [session('root', 1_000)], 5_000)).rejects.toThrow(
       'write failed'
@@ -180,20 +208,20 @@ describe('SessionTrashManager', () => {
     expect(manager.list()).toEqual([]);
 
     const entry = await manager.moveToTrash('root', [session('root', 1_000)], 5_000);
-    workspaceState.set.mockRejectedValueOnce(new Error('write failed'));
+    failNextSave();
     await expect(manager.restore('root')).rejects.toThrow('write failed');
     expect(manager.list()).toEqual([entry]);
     expect(manager.isHidden('root')).toBe(true);
   });
 
   it('keeps a recoverable trash entry when persistence fails after remote deletion', async () => {
-    const manager = new SessionTrashManager(workspaceState as never);
+    const { manager } = openWindow();
     await manager.moveToTrash('root', [session('root', 1_000)], 5_000);
     const deleteSession = vi
       .fn(async () => undefined)
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error('404 Session not found'));
-    workspaceState.set.mockRejectedValueOnce(new Error('write failed'));
+    failNextSave();
 
     await expect(manager.deletePermanently('root', deleteSession)).rejects.toThrow('write failed');
     expect(manager.list()).toMatchObject([{ rootID: 'root' }]);
@@ -206,7 +234,7 @@ describe('SessionTrashManager', () => {
   });
 
   it('cleans up only expired entries and retries failed evictions later', async () => {
-    const manager = new SessionTrashManager(workspaceState as never);
+    const { manager } = openWindow();
     await manager.moveToTrash('expired', [session('expired', 1_000)], 10_000);
     await manager.moveToTrash('fresh', [session('fresh', 2_000)], 50_000);
 
@@ -229,7 +257,7 @@ describe('SessionTrashManager', () => {
   });
 
   it('scopes UI list, restore, delete, and empty operations to one workspace', async () => {
-    const manager = new SessionTrashManager(workspaceState as never);
+    const { manager } = openWindow();
     await manager.moveToTrash('repo-root', [session('repo-root', 1_000)], 5_000);
     await manager.moveToTrash(
       'other-root',
@@ -256,7 +284,7 @@ describe('SessionTrashManager', () => {
   });
 
   it('empties only selected entries when projects share a directory', async () => {
-    const manager = new SessionTrashManager(workspaceState as never);
+    const { manager } = openWindow();
     await manager.moveToTrash('current', [session('current', 1_000)], 5_000);
     await manager.moveToTrash(
       'older-project',
@@ -271,11 +299,11 @@ describe('SessionTrashManager', () => {
 
     expect(deleteSession).toHaveBeenCalledExactlyOnceWith({ id: 'current', directory: '/repo' });
     expect(manager.list().map(({ rootID }) => rootID)).toEqual(['older-project']);
-    expect(new SessionTrashManager(workspaceState as never).isHidden('older-project')).toBe(true);
+    expect(openWindow().manager.isHidden('older-project')).toBe(true);
   });
 
   it('keeps expiration cleanup global across workspace roots', async () => {
-    const manager = new SessionTrashManager(workspaceState as never);
+    const { manager } = openWindow();
     await manager.moveToTrash('repo-root', [session('repo-root', 1_000)], 5_000);
     await manager.moveToTrash(
       'other-root',
@@ -301,7 +329,7 @@ describe('SessionTrashManager', () => {
     ['Windows drive', 'C:\\Projects\\Varro', 'c:/projects/VARRO/'],
     ['UNC share', '\\\\BuildServer\\Projects\\Varro', '//buildserver/PROJECTS/varro/'],
   ])('scopes trash operations using normalized %s identity', async (_label, stored, selected) => {
-    const manager = new SessionTrashManager(workspaceState as never);
+    const { manager } = openWindow();
     await manager.moveToTrash('root', [session('root', 1_000, { directory: stored })], 5_000);
 
     expect(manager.list(selected).map(({ rootID }) => rootID)).toEqual(['root']);
@@ -310,7 +338,7 @@ describe('SessionTrashManager', () => {
   });
 
   it('drops corrupted persisted entries while loading valid recycle-bin state', () => {
-    mementoState.stored = [
+    const legacy = [
       {
         rootID: 'broken-root',
         deletedAt: 1,
@@ -338,7 +366,7 @@ describe('SessionTrashManager', () => {
       } as never,
     ];
 
-    const manager = new SessionTrashManager(workspaceState as never);
+    const { manager } = openWindow({ legacy });
 
     expect(manager.list()).toMatchObject([
       {
@@ -350,7 +378,7 @@ describe('SessionTrashManager', () => {
 
   it('drops all persisted entries that overlap', () => {
     const child = session('child', 2_000, { parentID: 'root' });
-    mementoState.stored = [
+    const legacy = [
       {
         rootID: 'root',
         deletedAt: 10,
@@ -367,11 +395,11 @@ describe('SessionTrashManager', () => {
       },
     ];
 
-    expect(new SessionTrashManager(workspaceState as never).list()).toEqual([]);
+    expect(openWindow({ legacy }).manager.list()).toEqual([]);
   });
 
   it('rejects a persisted tree containing an unrelated session before deletion', async () => {
-    mementoState.stored = [
+    const legacy = [
       {
         rootID: 'root',
         deletedAt: 10,
@@ -380,7 +408,7 @@ describe('SessionTrashManager', () => {
         sessions: [session('root', 3_000), session('unrelated', 2_000)],
       },
     ];
-    const manager = new SessionTrashManager(workspaceState as never);
+    const { manager } = openWindow({ legacy });
     const deleteSession = vi.fn(async (_target: SessionDeleteTarget) => undefined);
 
     await manager.empty(deleteSession);
@@ -390,9 +418,230 @@ describe('SessionTrashManager', () => {
   });
 
   it('ignores a malformed persisted recycle-bin container', () => {
-    mementoState.stored = { rootID: 'not-an-array' };
+    expect(openWindow({ legacy: { rootID: 'not-an-array' } }).manager.list()).toEqual([]);
+  });
 
-    expect(() => new SessionTrashManager(workspaceState as never)).not.toThrow();
-    expect(new SessionTrashManager(workspaceState as never).list()).toEqual([]);
+  it('shows moves and restores from other windows as they happen', async () => {
+    const changed = vi.fn();
+    const { manager } = openWindow();
+    const { manager: other } = openWindow({ changed });
+    await settleWatchers(manager, other);
+    const sessions = [session('root', 2_000), session('child', 1_000, { parentID: 'root' })];
+
+    await manager.moveToTrash('root', sessions);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledExactlyOnceWith(['root', 'child']));
+    expect(other.isHidden('child')).toBe(true);
+
+    await expect(other.restore('root')).resolves.toMatchObject({ rootID: 'root' });
+    expect(changed).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(manager.isHidden('root')).toBe(false));
+  });
+
+  it.each(['cleanup', 'delete', 'empty'] as const)(
+    'does not permanently delete a chat restored in another window (%s)',
+    async (action) => {
+      const { manager } = openWindow();
+      await manager.moveToTrash('root', [session('root', 1_000)], 5_000);
+      // Never refreshed, so it still lists the chat after the restore.
+      const { manager: stale } = openWindow();
+      await manager.restore('root');
+      expect(stale.isHidden('root')).toBe(true);
+      const deleteSession = vi.fn(async (_target: SessionDeleteTarget) => true);
+
+      if (action === 'cleanup') await stale.cleanupExpired(deleteSession);
+      else if (action === 'delete') await stale.deletePermanently('root', deleteSession);
+      else await stale.empty(deleteSession);
+
+      expect(deleteSession).not.toHaveBeenCalled();
+      expect(stale.isHidden('root')).toBe(false);
+    }
+  );
+
+  it('does not delete an expired chat that was restored and moved to the bin again', async () => {
+    const { manager } = openWindow();
+    await manager.moveToTrash('root', [session('root', 1_000)], 5_000);
+    const { manager: stale } = openWindow();
+    await manager.restore('root');
+    await manager.moveToTrash('root', [session('root', 1_000)]);
+    const deleteSession = vi.fn(async (_target: SessionDeleteTarget) => true);
+
+    await expect(stale.cleanupExpired(deleteSession)).resolves.toEqual([]);
+
+    expect(deleteSession).not.toHaveBeenCalled();
+    expect(stale.isHidden('root')).toBe(true);
+  });
+
+  it('makes a restore wait for a deletion in progress and report that the chat is gone', async () => {
+    const { manager } = openWindow();
+    await manager.moveToTrash('root', [session('root', 1_000)]);
+    const { manager: other } = openWindow();
+    let finishDelete: (() => void) | undefined;
+    const deletion = manager.deletePermanently(
+      'root',
+      () => new Promise<void>((resolve) => (finishDelete = resolve))
+    );
+    await vi.waitFor(() => expect(finishDelete).toBeDefined());
+
+    const settled = vi.fn();
+    const restore = other.restore('root').finally(settled);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(settled).not.toHaveBeenCalled();
+    finishDelete?.();
+
+    await expect(deletion).resolves.toMatchObject({ rootID: 'root' });
+    await expect(restore).resolves.toBeNull();
+  });
+
+  it('skips cleanup while another window holds the bin instead of delaying requests', async () => {
+    const { manager } = openWindow();
+    await manager.moveToTrash('first', [session('first', 1_000)], 5_000);
+    await manager.moveToTrash('second', [session('second', 1_000)], 5_000);
+    const deleteSession = vi.fn(async (_target: SessionDeleteTarget) => true);
+    const release = await acquireFileLock(join(shared.directory, 'trash.json.lock'));
+    try {
+      await expect(manager.cleanupExpired(deleteSession)).resolves.toEqual([]);
+      expect(deleteSession).not.toHaveBeenCalled();
+    } finally {
+      await release();
+    }
+    await expect(manager.cleanupExpired(deleteSession)).resolves.toHaveLength(2);
+  });
+
+  it('keeps an expired chat for a while when this OpenCode server does not know it', async () => {
+    const { manager } = openWindow();
+    await manager.moveToTrash('root', [session('root', 1_000)], 5_000);
+    const deleteSession = vi.fn(async (_target: SessionDeleteTarget) => {
+      throw new Error('404 Session not found');
+    });
+    const expired = 5_000 + SESSION_TRASH_RETENTION_MS + 1;
+
+    await expect(manager.cleanupExpired(deleteSession, expired)).resolves.toEqual([]);
+    expect(manager.isHidden('root')).toBe(true);
+    await expect(
+      manager.cleanupExpired(deleteSession, expired + 7 * SESSION_TRASH_RETENTION_MS)
+    ).resolves.toMatchObject([{ rootID: 'root' }]);
+  });
+
+  it('gives migrated chats a full retention period and never hides restored ones again', async () => {
+    const entry = (id: string, deletedAt: number) => ({
+      rootID: id,
+      deletedAt,
+      expiresAt: deletedAt + SESSION_TRASH_RETENTION_MS,
+      root: session(id, 1_000),
+      sessions: [session(id, 1_000)],
+    });
+    const legacy = [entry('expired', 5_000), entry('restored', 5_000)];
+    const first = openWindow({ legacy });
+    await first.manager.refresh();
+    expect(first.values.has(LEGACY_KEY)).toBe(false);
+    await first.manager.restore('restored');
+
+    const second = openWindow({ legacy });
+    const deleteSession = vi.fn(async (_target: SessionDeleteTarget) => true);
+    await second.manager.refresh();
+    await expect(second.manager.cleanupExpired(deleteSession)).resolves.toEqual([]);
+
+    expect(deleteSession).not.toHaveBeenCalled();
+    expect(second.manager.list().map(({ rootID }) => rootID)).toEqual(['expired']);
+    expect(second.manager.list()[0]?.expiresAt).toBeGreaterThan(Date.now());
+  });
+
+  it.each(['delete', 'empty'] as const)(
+    'does not delete a chat that was restored, continued and moved to the bin again (%s)',
+    async (action) => {
+      const { manager } = openWindow();
+      await manager.moveToTrash('root', [session('root', 1_000)], 5_000);
+      const { manager: stale } = openWindow();
+      await manager.restore('root');
+      await manager.moveToTrash(
+        'root',
+        [session('root', 3_000), session('new-child', 2_000, { parentID: 'root' })],
+        6_000
+      );
+      const deleteSession = vi.fn(async (_target: SessionDeleteTarget) => true);
+
+      if (action === 'delete')
+        await expect(stale.deletePermanently('root', deleteSession)).resolves.toBeNull();
+      else await expect(stale.empty(deleteSession)).resolves.toEqual([]);
+
+      expect(deleteSession).not.toHaveBeenCalled();
+      // The window now lists the current entry, so asking again deletes it.
+      expect(stale.isHidden('new-child')).toBe(true);
+      await expect(stale.deletePermanently('root', deleteSession)).resolves.not.toBeNull();
+      expect(deleteSession).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('stops cleanup after the current chat when the window closes', async () => {
+    const { manager } = openWindow();
+    await manager.moveToTrash('first', [session('first', 1_000)], 5_000);
+    await manager.moveToTrash('second', [session('second', 1_000)], 5_000);
+    let finishDelete: (() => void) | undefined;
+    const deleteSession = vi.fn(() => new Promise<void>((resolve) => (finishDelete = resolve)));
+    const cleanup = manager.cleanupExpired(deleteSession);
+    await vi.waitFor(() => expect(finishDelete).toBeDefined());
+
+    const disposed = manager.dispose();
+    finishDelete?.();
+    await disposed;
+
+    await expect(cleanup).resolves.toHaveLength(1);
+    expect(deleteSession).toHaveBeenCalledOnce();
+  });
+
+  it('reports a chat that came back to the bin as a new entry', async () => {
+    const changed = vi.fn();
+    const { manager } = openWindow();
+    await manager.moveToTrash('root', [session('root', 1_000)], 5_000);
+    const { manager: other } = openWindow({ changed });
+    await manager.restore('root');
+    await manager.moveToTrash('root', [session('root', 3_000)], 6_000);
+
+    await other.refresh();
+
+    expect(changed).toHaveBeenCalledExactlyOnceWith([]);
+    expect(other.list()).toMatchObject([{ rootID: 'root', deletedAt: 6_000 }]);
+  });
+
+  it('continues cleanup after an entry that used up the previous pass', async () => {
+    const { manager } = openWindow();
+    await manager.moveToTrash('old', [session('old', 1_000)], 5_000);
+    await manager.moveToTrash('stuck', [session('stuck', 1_000)], 6_000);
+    let clock = 0;
+    const performanceNow = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const deleteSession = vi.fn(async ({ id }: SessionDeleteTarget) => {
+      clock += 1_100;
+      if (id === 'stuck') throw new Error('busy');
+    });
+    try {
+      await expect(manager.cleanupExpired(deleteSession)).resolves.toEqual([]);
+      await expect(manager.cleanupExpired(deleteSession)).resolves.toMatchObject([
+        { rootID: 'old' },
+      ]);
+    } finally {
+      performanceNow.mockRestore();
+    }
+    expect(deleteSession.mock.calls.map(([{ id }]) => id)).toEqual(['stuck', 'old']);
+  });
+
+  it('does not start cleanup that waited too long for other work on the bin', async () => {
+    const { manager } = openWindow();
+    await manager.moveToTrash('first', [session('first', 1_000)], 5_000);
+    await manager.moveToTrash('second', [session('second', 1_000)], 6_000);
+    let clock = 0;
+    const performanceNow = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const cleanupDelete = vi.fn(async (_target: SessionDeleteTarget) => undefined);
+    try {
+      const manual = manager.deletePermanently('first', async () => {
+        clock += 1_100;
+      });
+      const cleanup = manager.cleanupExpired(cleanupDelete);
+      await manual;
+      await expect(cleanup).resolves.toEqual([]);
+    } finally {
+      performanceNow.mockRestore();
+    }
+    expect(cleanupDelete).not.toHaveBeenCalled();
+    expect(manager.list()).toHaveLength(1);
   });
 });

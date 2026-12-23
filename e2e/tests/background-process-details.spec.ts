@@ -221,6 +221,12 @@ for (const width of [486, 1100]) {
     const card = dialog.locator('.background-process-command-card');
     await expect(card).toHaveClass(/chat-tool-invocation-part/);
     await expect(card).toHaveCSS('border-top-width', '1px');
+    const outputStyle = await dialog.locator('.background-process-console').evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { border: style.border, radius: style.borderRadius };
+    });
+    await expect(card).toHaveCSS('border', outputStyle.border);
+    await expect(card).toHaveCSS('border-radius', outputStyle.radius);
     const copy = card.getByRole('button', { name: /^Copy command:/ });
     await expect(copy).toBeVisible();
     await expect(copy).toHaveCSS('opacity', '1');
@@ -237,6 +243,7 @@ for (const width of [486, 1100]) {
     await page.keyboard.press('Enter');
     const collapse = dialog.getByRole('button', { name: 'Collapse command', exact: true });
     await expect(collapse).toHaveAttribute('aria-expanded', 'true');
+    await expect(card).toHaveCSS('border', outputStyle.border);
     const fullCommand = dialog.getByLabel('Full command', { exact: true });
     await expect(fullCommand).toHaveCSS('white-space', 'pre-wrap');
     expect((await fullCommand.boundingBox())!.height).toBeGreaterThan(collapsedHeight * 10);

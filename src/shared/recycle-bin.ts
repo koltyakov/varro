@@ -4,7 +4,7 @@ import { asRecord, isNumber, isString } from './type-utils';
 import type { UnknownRecord } from './type-utils';
 import { isSameWorkspacePath } from './workspace-path';
 
-const MAX_RECYCLE_BIN_ENTRIES = 1_000;
+export const MAX_RECYCLE_BIN_ENTRIES = 1_000;
 const MAX_RECYCLE_BIN_SESSIONS_PER_ENTRY = 10_000;
 const MAX_RECYCLE_BIN_TOTAL_SESSIONS = 50_000;
 
@@ -25,6 +25,19 @@ export function normalizeRecycleBinEntries<T>(value: T): RecycleBinEntry[] {
   return entries.filter((entry) =>
     entry.sessions.every((session) => sessionIDCounts.get(session.id) === 1)
   );
+}
+
+/** The newest entries that `normalizeRecycleBinEntries` accepts, instead of none of them. */
+export function limitRecycleBinEntries(entries: readonly RecycleBinEntry[]): RecycleBinEntry[] {
+  const limited: RecycleBinEntry[] = [];
+  let totalSessions = 0;
+  for (const entry of entries.toSorted((left, right) => right.deletedAt - left.deletedAt)) {
+    totalSessions += entry.sessions.length;
+    if (limited.length >= MAX_RECYCLE_BIN_ENTRIES || totalSessions > MAX_RECYCLE_BIN_TOTAL_SESSIONS)
+      break;
+    limited.push(entry);
+  }
+  return limited;
 }
 
 export function normalizeRecycleBinEntry<T>(value: T): RecycleBinEntry | null {

@@ -1038,6 +1038,14 @@ describe('WebviewSession', () => {
       payload: { state: { 'other-window': 200 } },
     });
     expect(bridge.post).toHaveBeenCalledWith({
+      type: 'pinned-sessions/sync',
+      payload: { sessionIds: ['pinned-session'] },
+    });
+    expect(bridge.post).toHaveBeenCalledWith({
+      type: 'todo-sessions/sync',
+      payload: { sessionIds: ['todo-session'] },
+    });
+    expect(bridge.post).toHaveBeenCalledWith({
       type: 'composer/images-sync',
       payload: { images: [draftImage] },
     });

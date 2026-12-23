@@ -262,6 +262,7 @@ export function createDataLoaderOperations(deps: {
   let providerLoadGeneration = 0;
   let compatibilityLoadGeneration = 0;
   let recycleBinLoadGeneration = 0;
+  let loadedRecycleBinGeneration = -1;
   let inFlightMcpLoad: { sessionId: string | null; promise: Promise<boolean> } | null = null;
   let inFlightSessionPageLoad: Promise<void> | null = null;
   let inFlightSessionLoad: Promise<boolean | undefined> | null = null;
@@ -821,7 +822,11 @@ export function createDataLoaderOperations(deps: {
     );
     if (workspace !== workspaceGeneration || generation !== recycleBinLoadGeneration) return;
     deps.setRecycleBinLoadError?.(loaded ? null : 'Failed to load the recycle bin');
+    if (loaded) loadedRecycleBinGeneration = generation;
   };
+
+  /** Whether the latest bin load has finished successfully. */
+  const isRecycleBinCurrent = () => loadedRecycleBinGeneration === recycleBinLoadGeneration;
 
   const hydrateSessionStatuses = async () => {
     const workspace = workspaceGeneration;
@@ -882,6 +887,7 @@ export function createDataLoaderOperations(deps: {
     loadEssentialSnapshots,
     loadMoreSessions,
     loadRecycleBin,
+    isRecycleBinCurrent,
     hydrateSessionStatuses,
     invalidateWorkspace,
   };

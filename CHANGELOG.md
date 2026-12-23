@@ -6,6 +6,7 @@
 - Set up OpenCode in Varro and start chats with suggestions based on your project.
 - **New Chat** remembers the last model you chose for each agent.
 - Reading a reply in one VS Code window clears its unread indicator in other windows.
+- The recycle bin, pins, and ToDo marks stay in sync across windows and projects.
 - Inspect context usage and optionally [let agents look up VS Code diagnostics and references](docs/usage.md#models-agents-reasoning-and-mcps).
 - Jump to either end of an answer with Ctrl+scroll (Cmd+scroll on macOS).
 - On OpenCode v2, **Auto approve** now checks both project and agent permission rules.

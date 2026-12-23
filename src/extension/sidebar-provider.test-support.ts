@@ -1,5 +1,7 @@
 /* oxlint-disable anti-slop/no-module-mocking, anti-slop/no-object-parameters, anti-slop/no-unknown-parameters, anti-slop/require-safety-comment-for-type-assertion -- This support module supplies extension-host import fakes and protocol-shaped fixtures shared by sidebar tests. */
+import { join } from 'node:path';
 import { beforeAll, beforeEach, vi } from 'vitest';
+import type { RmOptions } from 'fs';
 import type * as FsPromises from 'fs/promises';
 import type * as ChildProcessModule from 'child_process';
 import type { EditorContext } from '../shared/protocol';
@@ -204,6 +206,10 @@ vi.mock('./error-hub', () => ({
   },
 }));
 
+const fileStateRoot = process.env.VARRO_TEST_STATE_ROOT;
+if (!fileStateRoot) throw new Error('Provider tests need an isolated state root');
+let testCount = 0;
+
 export function createWorkspaceState() {
   return {
     get: vi.fn((_key: string, fallback?: unknown) => fallback),
@@ -400,6 +406,10 @@ beforeEach(async () => {
     return chunks ? Buffer.concat(chunks).toString('utf8') : undefined;
   });
   const actualFs = await vi.importActual<typeof FsPromises>('fs/promises');
+  // Marks are shared by every window of one state root. Providers from earlier tests can still be
+  // writing theirs, so give each test a new root inside the file's isolated one.
+  const stateRoot = join(fileStateRoot, `test-${++testCount}`);
+  process.env.VARRO_TEST_STATE_ROOT = stateRoot;
   mocks.stat.mockReset();
   mocks.stat.mockImplementation((...args: Parameters<typeof actualFs.stat>) => {
     const chunks = mocks.exportFileChunks.get(String(args[0]));
@@ -413,7 +423,10 @@ beforeEach(async () => {
     Object.assign(new Error('missing'), { code: 'ENOENT' })
   );
   mocks.rm.mockReset();
-  mocks.rm.mockResolvedValue(undefined);
+  mocks.rm.mockImplementation(async (path: string, options?: RmOptions) => {
+    // File locks must be able to clean up in the isolated state directory.
+    if (path.startsWith(stateRoot)) await actualFs.rm(path, options);
+  });
 
   mocks.logger.info.mockReset();
   mocks.logger.warn.mockReset();
