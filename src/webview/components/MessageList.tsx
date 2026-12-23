@@ -6383,7 +6383,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     cancelDeferredLayoutAnchor(true);
     virtualPlaceholderReleaseBlockedUntil = lastWheelAt + USER_SCROLL_IDLE_MS;
     if (deltaY > 0.5) lastWheelUpAt = Number.NEGATIVE_INFINITY;
-    if (initialScrollRafId) {
+    // A gesture that started in the previous chat keeps reaching this list while its transcript is
+    // still covered. Downward input agrees with initial positioning, and nothing would reschedule
+    // the frame that takes the cover down. Upward input releases the cover below.
+    if (initialScrollRafId && initialPositioningSessionId() !== state.activeSessionId) {
       cancelAnimationFrame(initialScrollRafId);
       initialScrollRafId = 0;
       activeFollowLoopSessionId = null;
@@ -7363,8 +7366,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       rememberThinkingReadingAnchor(anchor);
       if (widthResizeActive) {
         publishPendingWidthMeasurements({ preserveVisibleAnchor: false });
+        const resumeFollow = pendingWidthFollowCorrection && autoScroll();
         cancelWidthResize(anchor?.messageId ?? null);
         restoreVisibleScrollAnchor(anchor);
+        // The reflow suspended the follower and its settlement no longer runs to restart it.
+        const sessionId = state.activeSessionId;
+        if (resumeFollow && sessionId) startFollowLoop(sessionId);
       } else {
         setWidthResizePinnedMessageId(anchor?.messageId ?? null);
       }

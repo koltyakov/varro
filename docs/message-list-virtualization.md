@@ -753,7 +753,10 @@ Direct input acquires ownership only when it can affect the transcript:
   changing the track height, so refresh the recorded bottom in both cases.
 - Every path that puts the loading cover up must leave a scheduled owner that takes it down. A failed
   folder switch returns the old rows when the pending selection clears, so positioning waits for that
-  change as well as for message loading.
+  change as well as for message loading. Chromium keeps an in-flight wheel gesture on the list it
+  started in, even while that list is hidden, so the end of a trackpad scroll reaches the next
+  session. Downward input must not cancel the initial positioning frame; upward input releases the
+  cover. A width reflow that ends early must restart the follower it suspended.
 - Returning from a hidden editor catches bottom-follow up before paint, without easing through output
   accumulated while hidden. Keep late restoration measurements immediate until consecutive stable
   frames agree, then restore normal easing. A follow-frame gap of at least 1,000 ms also catches up

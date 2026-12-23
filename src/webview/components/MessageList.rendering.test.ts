@@ -17,6 +17,7 @@ import {
   setSessions,
   setShowFileDiffs,
   setShowThinkingPreference,
+  showThinking,
   setState,
   state,
   startLoading,
@@ -31,6 +32,7 @@ import { MessageList, getNewlyAppendedMessageIds, getPromptNumberMap } from './M
 import { getRenderEmptyMessageIds } from './message-list/row-layout';
 import { getVisibleThreadMessages } from './message-list/thread-visibility';
 import { createAppState } from '../lib/app-state';
+import { applyChatFontConfig } from '../lib/chat-font-config';
 import { markSessionHistoryLoadFailed, setSessionHistoryCursor } from '../lib/message-window';
 import { fixture } from '../test-fixtures';
 import { STORAGE_KEYS, readStored, writeStored } from '../lib/state-storage';
@@ -1190,6 +1192,54 @@ describe('MessageList loading states', () => {
     for (let frame = 0; frame < 8; frame += 1) flushFrame(frames);
 
     expect(loadingIndicator()).toBeNull();
+    frames.restore();
+  });
+
+  // Chromium keeps an in-flight gesture on the list it started in, so the slow end of a trackpad
+  // scroll reaches the next session while its transcript is still covered.
+  it.each([
+    { deltaY: 0.2, top: 500 },
+    { deltaY: 40, top: 450 },
+  ])(
+    'reveals a session when a downward scroll of $deltaY px carries over from the previous one',
+    async ({ deltaY, top }) => {
+      const frames = installQueuedAnimationFrameMocks();
+      const scrollTop = { value: 0 };
+      let list!: HTMLElement;
+      await openPositioningSession('session-1', (element) => {
+        list = element;
+        defineLayoutMetrics(element, { scrollHeight: 900, clientHeight: 400 });
+        backScrollTop(element, scrollTop);
+      });
+      flushFrame(frames);
+      expect(loadingIndicator()).not.toBeNull();
+      // The second case also grew after the first bottom write, so the list is short of its end.
+      scrollTop.value = top;
+
+      list.dispatchEvent(new WheelEvent('wheel', { deltaY }));
+      for (let frame = 0; frame < 8; frame += 1) flushFrame(frames);
+
+      expect(loadingIndicator()).toBeNull();
+      expect(scrollTop.value).toBe(500);
+      frames.restore();
+    }
+  );
+
+  it('reveals a session when toggling thinking ends a width reflow early', async () => {
+    const frames = installQueuedAnimationFrameMocks();
+    const font = { chatFontSize: 13, chatEditorFontSize: 12, chatFontFamily: 'default' };
+    applyChatFontConfig(font);
+    await openPositioningSession('session-1');
+    applyChatFontConfig({ ...font, chatFontSize: 15 });
+    flushSolid();
+
+    setShowThinkingPreference(!showThinking());
+    flushSolid();
+    await vi.advanceTimersByTimeAsync(200);
+    for (let frame = 0; frame < 8; frame += 1) flushFrame(frames);
+
+    expect(loadingIndicator()).toBeNull();
+    applyChatFontConfig(font);
     frames.restore();
   });
 
