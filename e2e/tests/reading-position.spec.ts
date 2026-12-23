@@ -349,6 +349,35 @@ for (const otherDirectory of [directory, '/worktrees/feature']) {
   });
 }
 
+for (const distance of [4_000, 0]) {
+  test(`a slow switch that fails returns to ${distance}px from the end`, async ({ page }) => {
+    await open(page, history(reading, 160, shortAnswer));
+    const block = distance ? await readAt(page, distance) : await firstBlock(page);
+    await page.evaluate(() => {
+      // Hold the pending switch open for painted frames, like a real folder lookup.
+      const send = window.postMessage.bind(window);
+      window.postMessage = ((message: unknown, ...rest: [never]) => {
+        const failed = JSON.stringify(message)?.includes('Unknown session: missing-chat');
+        if (failed) setTimeout(() => send(message, ...rest), 300);
+        else send(message, ...rest);
+      }) as typeof window.postMessage;
+    });
+    await postWebviewMessage(page, {
+      type: 'command/open-session',
+      payload: { sessionId: 'missing-chat', directory: '/worktrees/gone' },
+    });
+    await expect(page.locator('.interactive-list [data-msg-id]')).toHaveCount(0);
+    await sampleReveal(page, block);
+    await expect(page.getByText('Unknown session: missing-chat')).toBeVisible();
+    await expect.poll(async () => (await samples(page)).length).toBe(45);
+    // The end follows small composer changes; a scroll through the chat moves much further.
+    for (const top of await samples(page)) {
+      expect(top).not.toBeNull();
+      expect(Math.abs(top! - block.top)).toBeLessThanOrEqual(distance ? 1 : 4);
+    }
+  });
+}
+
 test('a question that arrives while the saved place is restored is shown instead', async ({
   page,
 }) => {

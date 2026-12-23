@@ -208,6 +208,9 @@ describe('ActiveChatHeader', () => {
         'Copy path',
         ...(worktree ? ['Merge changes', 'Move changes'] : []),
       ]);
+      expect(document.body.querySelectorAll('[role="menu"] [role="separator"]')).toHaveLength(
+        worktree ? 1 : 0
+      );
       items.find((item) => item.textContent?.trim() === 'Copy path')!.click();
       flushSolid();
       expect(copy).toHaveBeenCalledExactlyOnceWith('/outside');

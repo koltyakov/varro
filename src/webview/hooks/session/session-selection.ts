@@ -182,6 +182,10 @@ export async function selectSessionWithDependencies(
       goalReadController.signal
     )
     ?.catch(() => {});
+  // A waiting question replaces a saved reading position, so it has to be known before the reveal.
+  const questionRead = deps.hasReadingPosition?.(id)
+    ? deps.loadQuestions().catch(() => {})
+    : undefined;
   // Start an unknown quota read for the model chosen so far; it joins provider polling.
   void deps.loadProviderLimitForReveal?.()?.catch(() => {});
   const mcpSync = deps.syncSessionMcps(id).catch(() => {});
@@ -270,10 +274,6 @@ export async function selectSessionWithDependencies(
   // These reads started with the transcript load; bound only the extra wait after messages.
   // The loaded model may differ from the one chosen before messages, so ask again: the same
   // model joins the read in flight, and a known quota needs no wait.
-  // A waiting question replaces a saved reading position, so it has to be known before the reveal.
-  const questionRead = deps.hasReadingPosition?.(id)
-    ? deps.loadQuestions().catch(() => {})
-    : undefined;
   await Promise.all([
     todoSync,
     waitForReveal(questionRead, STARTUP_GOAL_TIMEOUT_MS, 'Question lookup'),

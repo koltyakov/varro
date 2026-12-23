@@ -181,6 +181,7 @@ export function SessionLocationIndicator(props: {
                 Copy path
               </button>
               <Show when={isGitWorktree()}>
+                <div class="session-item-actions-separator" role="separator" />
                 <button
                   type="button"
                   role="menuitem"

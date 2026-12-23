@@ -8056,6 +8056,28 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
   );
 
+  // A chat in another folder that cannot be opened gives this transcript back. Its rows were removed
+  // while the switch was pending, so it opens at its saved position or its end like any other return.
+  createEffect(
+    () => ({ active: state.activeSessionId, pending: state.pendingSessionSelectionId }),
+    ({ active, pending }, previous) => {
+      if (
+        !previous?.pending ||
+        pending ||
+        active !== previous.active ||
+        active === previous.pending
+      )
+        return;
+      if (!active || untrack(editingMessage)) return;
+      const reading = untrack(() => openReadingRestore(active));
+      if (!reading && !followRequested) return;
+      setReadingRestore(reading);
+      if (!reading) pendingInitialScrollSessionId = active;
+      setOpeningRange('tail');
+      setInitialPositioningSessionId(active);
+    }
+  );
+
   // A staged rewind hides every loaded message when its prompt is on an older page. Nothing is left
   // to scroll, so load the pages before the boundary through the ordinary history owner.
   const rewindHidesLoadedHistory = createMemo(
