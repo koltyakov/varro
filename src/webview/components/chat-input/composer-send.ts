@@ -101,7 +101,7 @@ interface SendOptions {
     | 'reportBlockedSend'
   >;
   routing: Pick<ReturnType<typeof createModelSelection>, 'effectiveVariant' | 'queueOnlySelection'>;
-  props: { newSession?: boolean; onBeforeSend?: () => void };
+  props: { newSession?: boolean; onBeforeSend?: () => void; onCommandAccepted?: () => void };
   setShowBusyMenu: Setter<boolean>;
   pickedEditAgent: { messageId: string; originalAgent: string | null; agent: string } | null;
   setWorkspaceSendPending: Setter<boolean>;
@@ -455,7 +455,7 @@ export function createComposerSend(options: SendOptions) {
           ? {
               targetSessionId: sendSessionId,
               newSessionWorkspace,
-              onAccepted: props.onBeforeSend,
+              onAccepted: props.onCommandAccepted,
             }
           : undefined
       );
@@ -615,7 +615,7 @@ export function createComposerSend(options: SendOptions) {
               noReply: false,
               queuedAttachments: props.newSession ? queuedAttachments : undefined,
               newSessionWorkspace,
-              onOptimisticPublish: props.newSession ? props.onBeforeSend : undefined,
+              detachComposer: props.newSession ? true : undefined,
             };
       if (capturedTarget !== undefined) sendOptions.targetSessionId = capturedTarget;
       if (hasImagePreviewErrors || currentDraftKey() !== sendDraftKey)
@@ -629,6 +629,8 @@ export function createComposerSend(options: SendOptions) {
             : [],
         };
       traceQueue('send.direct', sendSessionId, { mode: mode ?? 'default' });
+      // This can unmount the list composer. Everything the send needs is captured above.
+      if (props.newSession) props.onBeforeSend?.();
       const pendingSend = sendMessage(sendableText, sendOptions);
       sent = await pendingSend;
     } catch {

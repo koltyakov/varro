@@ -249,6 +249,7 @@ export function ChatInput(
   props: {
     newSession?: boolean;
     onBeforeSend?: () => void;
+    onCommandAccepted?: () => void;
     onQuotaResetSection?: (section: QuotaResetSection | null) => void;
   } = {}
 ) {

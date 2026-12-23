@@ -1,6 +1,7 @@
 import { flush as flushSolid, createSignal, reconcile } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { deferred } from '../test-fixtures';
 import { render } from '@solidjs/web';
 import type { AssistantMessage, MessageEntry, Session } from '../types';
 import type { WebviewMessage } from '../../shared/protocol';
@@ -3257,6 +3258,51 @@ describe('header status badges', () => {
     setInputText('');
     flushSolid();
   });
+
+  it.each([
+    ['succeeds', true],
+    ['fails', false],
+  ] as const)(
+    'opens a blank chat while a message sent from the sessions screen is pending, then %s',
+    async (_outcome, sent) => {
+      setConnectionInitialized(true);
+      flushSolid();
+      const previous = assistantMessageEntry('assistant-previous');
+      previous.info.sessionID = 'existing';
+      applyState(storePath('sessions', [session('existing', 500)]));
+      applyState(storePath('activeSessionId', 'existing'));
+      applyState(storePath('messages', [previous]));
+      openSessionPicker();
+      setInputText('Start something new');
+      flushSolid();
+      const pending = deferred<boolean>();
+      let activeWhenSent: string | null | undefined;
+      const send = vi.spyOn(openCodeModule, 'sendMessage').mockImplementation(async () => {
+        activeWhenSent = state.activeSessionId;
+        return await pending.promise;
+      });
+
+      renderChat();
+      click(container?.querySelector<HTMLButtonElement>('[aria-label="Send (Enter)"]'));
+      await waitFor(() => expect(send).toHaveBeenCalledOnce());
+      flushSolid();
+
+      // Session creation captures this value. A stale one would leave the new session inactive.
+      expect(activeWhenSent).toBeNull();
+      expect(container?.querySelector('.session-list-new-session')).toBeNull();
+      expect(container?.querySelector('.chat-main-shell')).not.toBeNull();
+      expect(container?.querySelector('[data-msg-id="assistant-previous"]')).toBeNull();
+      expect(state.messages).toEqual([]);
+      expect(inputText()).toBe('');
+
+      pending.resolve(sent);
+      await waitFor(() => expect(inputText()).toBe(sent ? '' : 'Start something new'));
+      flushSolid();
+      expect(container?.querySelector('.session-list-new-session')).toBeNull();
+      setInputText('');
+      flushSolid();
+    }
+  );
 
   it('removes a busy streaming transcript when the new-chat button receives a pointer click', async () => {
     const streamingMessage = assistantMessageEntry('assistant-streaming');

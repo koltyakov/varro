@@ -168,6 +168,7 @@ export function ChatWorkspace(props: {
   onOpenRunningSessions: () => void;
   onOpenPendingSessions: () => void;
   onSendFromPicker: () => void;
+  onCommandFromPicker: () => void;
   onCreateSession: () => void;
 }) {
   let chatContentRef: HTMLDivElement | undefined;
@@ -514,7 +515,11 @@ export function ChatWorkspace(props: {
               onMarkAllReadChange={updateMarkAllRead}
             />
             <div class="session-list-new-session">
-              <ChatInput newSession onBeforeSend={props.onSendFromPicker} />
+              <ChatInput
+                newSession
+                onBeforeSend={props.onSendFromPicker}
+                onCommandAccepted={props.onCommandFromPicker}
+              />
             </div>
           </>
         }

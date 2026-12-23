@@ -154,6 +154,9 @@ type SessionSendOptions = SendFlowOptions & {
   newSessionWorkspace?: SessionWorkspaceTarget;
   queuedMessageDispatch?: { itemId: string; lease: number };
   onOptimisticPublish?: () => void;
+  // The sending composer closes before its session exists. Take its attachments now, so the
+  // composer replacing it can't show or resend them, and return them if the send fails.
+  detachComposer?: boolean;
   validateBeforeSend?: () => Promise<boolean>;
 };
 
@@ -1162,7 +1165,15 @@ export class SessionSendOperations {
       ? { ...options.newSessionWorkspace }
       : undefined;
     let clearedAttachments: ClearedComposerAttachments | null = null;
-    return (beforeOptimisticPublish?: () => void) =>
+    const clearAttachments = () => {
+      clearedAttachments ??= clearCapturedComposerAttachments(capturedAttachments, draftKey);
+    };
+    const restoreAttachments = () => {
+      if (!clearedAttachments) return;
+      restoreClearedComposerAttachments(clearedAttachments, draftKey);
+      clearedAttachments = null;
+    };
+    const send = (beforeOptimisticPublish?: () => void) =>
       sendMessageWithDependencies(
         {
           getActiveSessionId: () => appStore.state.activeSessionId,
@@ -1214,9 +1225,7 @@ export class SessionSendOperations {
           clearClipboardImages: composerStore.clearClipboardImages,
           postFilesClear: () => postMessage({ type: 'files/clear' }),
           postTerminalSelectionClear: () => postMessage({ type: 'terminal-selection/clear' }),
-          clearSentComposerAttachments: () => {
-            clearedAttachments ??= clearCapturedComposerAttachments(capturedAttachments, draftKey);
-          },
+          clearSentComposerAttachments: clearAttachments,
           commitSentComposerAttachments: (sentSessionId) => {
             if (!clearedAttachments) return;
             const imagePaths = [
@@ -1234,11 +1243,7 @@ export class SessionSendOperations {
             commitClearedComposerAttachments(clearedAttachments, sentSessionId, draftKey);
             clearedAttachments = null;
           },
-          restoreSentComposerAttachments: () => {
-            if (!clearedAttachments) return;
-            restoreClearedComposerAttachments(clearedAttachments, draftKey);
-            clearedAttachments = null;
-          },
+          restoreSentComposerAttachments: restoreAttachments,
           syncSession: this.deps.syncSession,
           syncSessionMessages: this.deps.syncSessionMessages,
           recheckSessionStatus: this.deps.recheckSessionStatus,
@@ -1249,6 +1254,17 @@ export class SessionSendOperations {
         text,
         options
       );
+    if (!options?.detachComposer || options.preserveComposer) return send;
+    return async (beforeOptimisticPublish?: () => void) => {
+      clearAttachments();
+      let sent = false;
+      try {
+        sent = await send(beforeOptimisticPublish);
+        return sent;
+      } finally {
+        if (!sent) restoreAttachments();
+      }
+    };
   };
 
   readonly sendMessage = async (text: string, options?: SessionSendOptions) => {

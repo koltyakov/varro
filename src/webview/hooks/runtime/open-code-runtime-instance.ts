@@ -202,6 +202,7 @@ export type SendMessageOptions = {
   workspaceDirectory?: string;
   newSessionWorkspace?: SessionWorkspaceTarget;
   queuedMessageDispatch?: { itemId: string; lease: number };
+  detachComposer?: boolean;
   onOptimisticPublish?: () => void;
   validateBeforeSend?: () => Promise<boolean>;
 };

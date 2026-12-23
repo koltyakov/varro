@@ -4541,10 +4541,7 @@ describe('ChatInput', () => {
       setState(storePath('activeSessionId', null));
       setState(storePath('droppedFiles', []));
     });
-    sendMessageMock.mockImplementation(async (_text, options) => {
-      options?.onOptimisticPublish?.();
-      return true;
-    });
+    sendMessageMock.mockResolvedValue(true);
 
     renderChatInput({ newSession: true, onBeforeSend });
 
@@ -4579,7 +4576,7 @@ describe('ChatInput', () => {
         attachedDiagnostics: undefined,
       },
       newSessionWorkspace: { scope: 'folder', directory: null },
-      onOptimisticPublish: expect.any(Function),
+      detachComposer: true,
       targetSessionId: null,
     });
   });
@@ -5648,7 +5645,8 @@ describe('ChatInput', () => {
       setStateAndFlush('commands', [{ name: commandName, template: '', source }]);
       setInputTextAndFlush(`/${commandName} ${args}`);
       const onBeforeSend = vi.fn();
-      renderChatInput({ newSession: true, onBeforeSend });
+      const onCommandAccepted = vi.fn();
+      renderChatInput({ newSession: true, onBeforeSend, onCommandAccepted });
       if (source === 'skill')
         expect(container?.querySelector('[data-chip-type="mention-skill"]')?.textContent).toBe(
           commandName
@@ -5666,9 +5664,10 @@ describe('ChatInput', () => {
       expect(runSlashCommandByNameMock).toHaveBeenCalledWith(commandName, args, {
         targetSessionId: null,
         newSessionWorkspace: { scope: 'folder', directory: null },
-        onAccepted: onBeforeSend,
+        onAccepted: onCommandAccepted,
       });
       expect(sendMessageMock).not.toHaveBeenCalled();
+      expect(onBeforeSend).not.toHaveBeenCalled();
       expect(inputText()).toBe('');
     }
   );
@@ -10180,8 +10179,7 @@ describe('ChatInput', () => {
     expect(sequence).toEqual(['select:/repo-b', 'send', 'select:/repo-a']);
   });
 
-  it('keeps the selected folder until the first message is ready to replace the composer', async () => {
-    let publishOptimisticMessage: (() => void) | undefined;
+  it('sends to the selected folder when sending replaces the composer', async () => {
     let resolveSend: ((value: boolean) => void) | undefined;
     setStateAndFlush('editorContext', {
       workspacePath: '/repo-a',
@@ -10205,9 +10203,8 @@ describe('ChatInput', () => {
     flushSolid();
     setInputTextAndFlush('Stay in Repo B');
     sendMessageMock.mockImplementation(
-      (_text, options) =>
+      () =>
         new Promise<boolean>((resolve) => {
-          publishOptimisticMessage = options?.onOptimisticPublish;
           resolveSend = resolve;
         })
     );
@@ -10217,20 +10214,16 @@ describe('ChatInput', () => {
     clickSelectorAndFlush('[aria-label="Send (Enter)"]');
     await settle();
 
-    expect(manualWorkspaceSelection()).toBe(true);
+    expect(manualWorkspaceSelection()).toBe(false);
     expect(sendMessageMock).toHaveBeenCalledWith(
       'Stay in Repo B',
       expect.objectContaining({
         noReply: false,
         queuedAttachments: expect.any(Object),
         newSessionWorkspace: { scope: 'folder', directory: '/repo-b' },
-        onOptimisticPublish: expect.any(Function),
+        detachComposer: true,
       })
     );
-
-    publishOptimisticMessage?.();
-    flushSolid();
-    expect(manualWorkspaceSelection()).toBe(false);
 
     resolveSend?.(true);
     await settle();

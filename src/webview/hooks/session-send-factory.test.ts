@@ -63,6 +63,42 @@ function createOperations(
 }
 
 describe('SessionSendOperations', () => {
+  it.each([true, false])(
+    'takes attachments from a detached composer before the session exists (created: %s)',
+    async (created) => {
+      const file = { path: '/repo/new.ts', relativePath: 'new.ts', type: 'file' as const };
+      appStore.setState((draft) => {
+        draft.activeSessionId = null;
+      });
+      flushSolid();
+      composerStore.clearDroppedFiles();
+      composerStore.addContextFile(file);
+      flushSolid();
+      const creation = deferred<string | null>();
+      const sendAsync = vi.fn<SendAsync>(async () => {});
+      const sending = createOperations(sendAsync, undefined, {
+        createSession: () => creation.promise,
+      }).sendMessage('Read this', { targetSessionId: null, detachComposer: true });
+      flushSolid();
+      expect(appStore.state.droppedFiles).toEqual([]);
+
+      creation.resolve(created ? 'session-2' : null);
+      expect(await sending).toBe(created);
+      flushSolid();
+      expect(appStore.state.droppedFiles.map((entry) => entry.path)).toEqual(
+        created ? [] : [file.path]
+      );
+      expect(sendAsync).toHaveBeenCalledTimes(created ? 1 : 0);
+      if (created)
+        expect(sendAsync.mock.calls[0]?.[1].parts).toContainEqual({
+          type: 'text',
+          text: '[Attached file: /repo/new.ts]',
+        });
+      composerStore.clearDroppedFiles();
+      flushSolid();
+    }
+  );
+
   it('sends captured queued image/PDF capabilities without changing the displayed catalog', async () => {
     appStore.setState((draft) => {
       draft.activeSessionId = 'session-1';

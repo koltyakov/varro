@@ -46,6 +46,7 @@ import { createProviderSetupPrompt } from './chat/provider-setup-prompt';
 import { ralphStore } from '../lib/stores/ralph-store';
 import {
   getDiscardableActiveBlankSessionId,
+  openNewChatForListSend,
   startNewChatDraft,
   restoreComposerSelectionForView,
 } from '../lib/new-chat-draft';
@@ -1333,7 +1334,8 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
           onOpenCompletedSessions={openCompletedSessions}
           onOpenRunningSessions={openRunningSessions}
           onOpenPendingSessions={openPendingSessions}
-          onSendFromPicker={() => setShowSessionPicker(false)}
+          onSendFromPicker={openNewChatForListSend}
+          onCommandFromPicker={() => setShowSessionPicker(false)}
           onCreateSession={startNewChatDraft}
         />
       </Show>

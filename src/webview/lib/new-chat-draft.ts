@@ -1,5 +1,5 @@
 import { storePath } from '@solidjs/signals';
-import { createSignal } from 'solid-js';
+import { createSignal, flush } from 'solid-js';
 import type { SessionSetupGuide } from '../../shared/session-setup';
 import { isSameWorkspacePath } from '../../shared/workspace-path';
 import { getDefaultPrimaryAgentName } from '../hooks/routing-state';
@@ -13,6 +13,7 @@ import {
   isSessionAwaitingInput,
   manualWorkspaceSelection,
   persistActiveSessionId,
+  persistLastOpenedView,
   requestComposerFocus,
   restoreSelectedModelForComposer,
   setError,
@@ -20,6 +21,7 @@ import {
   setSelectedAgent,
   setShowModelPicker,
   setShowModels,
+  setShowSessionPicker,
   setState,
   showSessionPicker,
   state,
@@ -207,4 +209,26 @@ export function startNewChatDraft(directory?: string | null, isWorktree = false)
       }, 0);
     });
   }
+}
+
+/**
+ * Replaces the session list with a blank chat before its first message is sent. Creating the
+ * session takes several requests, and the list has no way to show that a send is pending.
+ * The list composer already edits the new-chat draft, so its text, agent, model, and folder stay.
+ */
+export function openNewChatForListSend() {
+  // A selection still loading must not take over the new chat.
+  newChatDraftGeneration += 1;
+  // The list covers the transcript, so no mounted row can still read these messages.
+  clearMessages();
+  setState(storePath('messagesLoading', false));
+  setState(storePath('pendingSessionSelectionId', null));
+  setState(storePath('activeSessionId', null));
+  persistActiveSessionId(null);
+  setError(null);
+  stopLoading();
+  setShowSessionPicker(false);
+  persistLastOpenedView({ type: 'new-session' });
+  // Session creation reads the active session in this tick to detect later navigation.
+  flush();
 }
