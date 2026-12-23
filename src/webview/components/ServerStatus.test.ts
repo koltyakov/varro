@@ -51,6 +51,7 @@ describe('ServerStatus', () => {
   afterEach(() => {
     cleanup?.();
     flushSolid();
+    Reflect.deleteProperty(window, '__initialWebviewState');
     container.remove();
     resetDefaultAppState();
     flushSolid();
@@ -332,6 +333,37 @@ describe('ServerStatus', () => {
       type: 'terminal/run',
       payload: { command, title: 'OpenCode Update' },
     });
+  });
+
+  it('keeps manual setup and update commands without terminal actions the host cannot perform', () => {
+    Object.assign(window, { __initialWebviewState: { hostCapabilities: { terminals: false } } });
+    failure('Missing', { kind: 'cli-missing' });
+    click('Set up OpenCode');
+    expect(container.textContent).toContain('Run this command in a terminal');
+    expect(container.querySelector('.server-status-command-text')?.textContent).toContain(
+      '@opencode/cli'
+    );
+    expect(container.textContent).not.toContain('Run install in terminal');
+    click('Check again');
+    expect(post).toHaveBeenCalledExactlyOnceWith({
+      type: 'server/setup',
+      payload: { action: 'check' },
+    });
+
+    cleanup();
+    failure('The automatic update failed.', {
+      kind: 'update-failed',
+      cause: 'windows-file-locked',
+      suggestedCommand: 'npm install -g opencode-ai@latest',
+    });
+    expect(container.querySelector('.server-status-command-text')?.textContent).toBe(
+      'npm install -g opencode-ai@latest'
+    );
+    expect(container.textContent).not.toContain('Run update in terminal');
+    expect(container.textContent).toContain(
+      'When the manual update finishes, select Restart OpenCode.'
+    );
+    expect(container.textContent).not.toContain('Close the update terminal');
   });
 
   it.each(['active-sessions', 'foreign-owner', 'verify-failed', 'auto-start-disabled'] as const)(

@@ -386,6 +386,7 @@ afterEach(() => {
   cleanup?.();
   flushSolid();
   cleanup = undefined;
+  Reflect.deleteProperty(window, '__initialWebviewState');
   container?.remove();
   flushSolid();
   container = null;
@@ -1617,6 +1618,27 @@ describe('ModelsPanel', () => {
     expect(providerSetupMocks.openProviderSetup).toHaveBeenCalledOnce();
     expect(providerSetupMocks.openProviderLogout).toHaveBeenCalledOnce();
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it.each([
+    ['Add provider', 'Connect provider'],
+    ['Disconnect provider', 'Disconnect provider'],
+  ])('opens the %s dialog on Option-click when the host has no terminals', async (label, title) => {
+    Object.assign(window, { __initialWebviewState: { hostCapabilities: { terminals: false } } });
+    clientMocks.providerCatalog.mockResolvedValue({ all: [], default: {}, connected: [] });
+    renderPanel();
+
+    click(container?.querySelector<HTMLButtonElement>('[aria-label="Provider actions"]'));
+    findButton(container, label)?.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, altKey: true })
+    );
+    flushSolid();
+
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.querySelector('.provider-connect-title')?.textContent).toBe(title);
+    expect(findButton(dialog, 'Use terminal setup')).toBeUndefined();
+    expect(providerSetupMocks.openProviderSetup).not.toHaveBeenCalled();
+    expect(providerSetupMocks.openProviderLogout).not.toHaveBeenCalled();
   });
 
   it('disconnects the selected provider credential and reports the auth change', async () => {

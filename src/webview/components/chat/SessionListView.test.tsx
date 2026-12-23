@@ -400,6 +400,7 @@ beforeEach(() => {
 
 afterEach(() => {
   unmount();
+  Reflect.deleteProperty(window, '__initialWebviewState');
   window.localStorage.clear();
   container.remove();
   flushSolid();
@@ -1823,6 +1824,29 @@ describe('SessionListView model details', () => {
       },
     });
     expect(selectSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an Alt-click', true, []],
+    ['a session the host reports open in an editor', false, ['session-1']],
+  ])('opens %s in place when the host has no editors', (_, altKey, openEditorSessionIds) => {
+    Object.assign(window, { __initialWebviewState: { hostCapabilities: { editors: false } } });
+    const send = installBridgeSender();
+    applyState(storePath('openEditorSessionIds', openEditorSessionIds));
+    applyState(storePath('sessions', [session('session-1', Date.now())]));
+    vi.mocked(selectSession).mockClear();
+
+    renderSessionList();
+    container
+      .querySelector<HTMLButtonElement>('.session-item-main')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true, altKey }));
+    flushSolid();
+
+    expect(selectSession).toHaveBeenCalledOnce();
+    expect(vi.mocked(selectSession).mock.calls[0]?.[0]).toBe('session-1');
+    expect(send).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'session/open-in-editor' })
+    );
   });
 
   it('does not show an unread completion dot for a session visible in an editor tab', () => {

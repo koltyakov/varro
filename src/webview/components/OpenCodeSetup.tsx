@@ -6,6 +6,7 @@ import {
 } from '../../shared/opencode-install';
 import type { ServerErrorDetail, SetupAction } from '../../shared/protocol';
 import flight from '../assets/onboarding-flight.svg';
+import { supportsTerminals } from '../host/extensions';
 import { postMessage } from '../lib/bridge';
 import { state } from '../lib/state';
 import {
@@ -280,9 +281,11 @@ export function OpenCodeSetup(props: { detail: ServerErrorDetail }) {
             <p>
               {wsl()
                 ? 'Install OpenCode inside WSL, even if you have it on Windows.'
-                : host()?.remote
-                  ? 'Install OpenCode on the remote host using this window’s terminal.'
-                  : 'Use the VS Code terminal to install OpenCode on this computer.'}
+                : !supportsTerminals()
+                  ? 'Run this command in a terminal on the computer that hosts this project.'
+                  : host()?.remote
+                    ? 'Install OpenCode on the remote host using this window’s terminal.'
+                    : 'Use the VS Code terminal to install OpenCode on this computer.'}
             </p>
             <SetupCommand
               label={location()}
@@ -293,12 +296,16 @@ export function OpenCodeSetup(props: { detail: ServerErrorDetail }) {
                   : 'This adds OpenCode to your npm tools. --allow-scripts lets only OpenCode run its setup step, which npm 12 skips by default.'
               }
             />
-            <button type="button" class="server-status-action-button" onClick={install}>
-              Run install in terminal <UiIcon source={terminalIcon} />
-            </button>
+            <Show when={supportsTerminals()}>
+              <button type="button" class="server-status-action-button" onClick={install}>
+                Run install in terminal <UiIcon source={terminalIcon} />
+              </button>
+            </Show>
             <SetupLink label="Other ways to install" url={OPENCODE_INSTALL_DOCS_URL} />
             <p class="text-vscode-muted">
-              When the command finishes, come back here. Varro will check for OpenCode.
+              {supportsTerminals()
+                ? 'When the command finishes, come back here. Varro will check for OpenCode.'
+                : 'When the command finishes, come back here and choose Check again.'}
             </p>
             <button type="button" class="setup-link" onClick={() => setupAction('check')}>
               Check again

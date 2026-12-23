@@ -2,6 +2,7 @@ import { Match, Show, Switch, createMemo, createSignal, onCleanup } from 'solid-
 import { OPENCODE_UPDATE_REQUIRED_PREFIX } from '../../shared/opencode-compatibility';
 import { describeInstallMethod, OPENCODE_UPGRADE_COMMAND } from '../../shared/opencode-install';
 import type { ServerErrorDetail } from '../../shared/protocol';
+import { supportsTerminals } from '../host/extensions';
 import { postMessage } from '../lib/bridge';
 import { defaultAppState } from '../lib/state';
 import { statusIcons } from '../lib/status-icons';
@@ -278,21 +279,25 @@ function UpdateState(props: { message: string; detail: ServerErrorDetail }) {
               }
               text={text()}
             />
-            <button
-              type="button"
-              class="server-status-action-button"
-              onClick={() =>
-                postMessage({
-                  type: 'terminal/run',
-                  payload: { command: text(), title: 'OpenCode Update' },
-                })
-              }
-            >
-              Run update in terminal <UiIcon source={terminalIcon} />
-            </button>
+            <Show when={supportsTerminals()}>
+              <button
+                type="button"
+                class="server-status-action-button"
+                onClick={() =>
+                  postMessage({
+                    type: 'terminal/run',
+                    payload: { command: text(), title: 'OpenCode Update' },
+                  })
+                }
+              >
+                Run update in terminal <UiIcon source={terminalIcon} />
+              </button>
+            </Show>
             <p class="text-vscode-muted">
               {locked()
-                ? 'Close the update terminal when it finishes so Varro can start OpenCode again.'
+                ? supportsTerminals()
+                  ? 'Close the update terminal when it finishes so Varro can start OpenCode again.'
+                  : 'When the manual update finishes, select Restart OpenCode.'
                 : 'When the command finishes, restart OpenCode to use the new version.'}
             </p>
           </>

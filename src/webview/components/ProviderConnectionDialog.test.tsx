@@ -314,6 +314,7 @@ afterEach(() => {
   cleanup?.();
   flushSolid();
   cleanup = undefined;
+  Reflect.deleteProperty(window, '__initialWebviewState');
   container?.remove();
   flushSolid();
   container = null;
@@ -701,6 +702,28 @@ describe('ProviderConnectionDialog method selection', () => {
       'This provider has no embedded authentication methods. Use terminal setup instead.'
     );
     expect(findButton('Use terminal setup')).toBeInstanceOf(HTMLButtonElement);
+  });
+
+  it('omits terminal actions the host cannot perform', () => {
+    Object.assign(window, { __initialWebviewState: { hostCapabilities: { terminals: false } } });
+    applyState(storePath('providerAuthMethods', { 'legacy-idp': [] }));
+    renderDialog({
+      catalogProviders: [
+        catalogProvider('legacy-idp', 'Legacy'),
+        catalogProvider('claude-agent', 'Claude Agent'),
+      ],
+    });
+
+    chooseProvider('Legacy');
+    expect(dialog()?.textContent).toContain('Run opencode auth login in a terminal instead.');
+    expect(findButton('Use terminal setup')).toBeUndefined();
+
+    click(findButton('Back to providers')!);
+    chooseProvider('Claude Agent');
+    if (!dialog()?.textContent?.includes('Claude Code manages')) chooseMethod('Claude Code login');
+    expect(dialog()?.textContent).toContain('Run claude auth login in the terminal');
+    expect(findButton('Run claude auth login')).toBeUndefined();
+    expect(primaryButton().textContent).toBe("I've signed in");
   });
 
   it('returns to the provider list from the methods step', () => {

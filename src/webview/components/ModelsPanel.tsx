@@ -10,7 +10,7 @@ import {
   untrack,
 } from 'solid-js';
 import { storePath } from '@solidjs/signals';
-import { setHostDragImage } from '../host/extensions';
+import { setHostDragImage, supportsTerminals } from '../host/extensions';
 import { Portal } from '@solidjs/web';
 import { asRecord } from '../../shared/type-utils';
 import type { PromptCompletionAvailability } from '../../shared/prompt-completion';
@@ -799,7 +799,7 @@ export function ModelsPanel() {
                   role="menuitem"
                   onClick={(event) => {
                     setShowProviderActions(false);
-                    if (event.altKey) openProviderSetup();
+                    if (event.altKey && supportsTerminals()) openProviderSetup();
                     else void openProviderConnection();
                   }}
                 >
@@ -824,7 +824,7 @@ export function ModelsPanel() {
                   role="menuitem"
                   onClick={(event) => {
                     setShowProviderActions(false);
-                    if (event.altKey) openProviderLogout();
+                    if (event.altKey && supportsTerminals()) openProviderLogout();
                     else void openProviderDisconnection();
                   }}
                 >

@@ -35,7 +35,7 @@ await import('./webview/index');
   and configuration are copied at registration. State inside supplied services remains host-owned.
 - With no adapter, Varro uses its existing VS Code transport, browser storage, per-view state,
   product metadata, and editor, window, and terminal actions. A missing capability retains this default.
-- `capabilities` hides menu actions the host cannot perform: `editors` for editor tabs, folders, and
+- `capabilities` hides actions the host cannot perform: `editors` for editor tabs, folders, and
   windows; `detachedEditors` for separate chat windows only; `terminals` for terminal actions. A host
   that reuses the packaged webview without an adapter can set the same object as `hostCapabilities`
   in `__initialWebviewState` before the app loads. A registered adapter takes precedence.

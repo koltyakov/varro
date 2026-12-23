@@ -17,6 +17,7 @@ import type {
   ProviderAuthPromptText,
 } from '../../shared/opencode-types';
 import type { Provider } from '../types';
+import { supportsTerminals } from '../host/extensions';
 import { postMessage } from '../lib/bridge';
 import { client } from '../lib/client';
 import { codexLoginWarningDismissal } from '../lib/codex-login-warning';
@@ -589,8 +590,10 @@ export function ProviderConnectionDialog(props: {
                       </For>
                       <Show when={(selectedProvider()?.methods.length ?? 0) === 0}>
                         <div class="provider-connect-empty">
-                          This provider has no embedded authentication methods. Use terminal setup
-                          instead.
+                          This provider has no embedded authentication methods.{' '}
+                          {supportsTerminals()
+                            ? 'Use terminal setup instead.'
+                            : 'Run opencode auth login in a terminal instead.'}
                         </div>
                       </Show>
                     </div>
@@ -627,14 +630,16 @@ export function ProviderConnectionDialog(props: {
                               Claude Code manages this login. Run <code>claude auth login</code> in
                               the terminal, then return here to confirm you've signed in.
                             </div>
-                            <button
-                              type="button"
-                              class="provider-connect-secondary"
-                              disabled={isSubmitting()}
-                              onClick={() => openProviderSetup('claude-agent')}
-                            >
-                              Run claude auth login
-                            </button>
+                            <Show when={supportsTerminals()}>
+                              <button
+                                type="button"
+                                class="provider-connect-secondary"
+                                disabled={isSubmitting()}
+                                onClick={() => openProviderSetup('claude-agent')}
+                              >
+                                Run claude auth login
+                              </button>
+                            </Show>
                           </div>
                         </Show>
                         <Show when={method().type === 'oauth' && visiblePrompts().length === 0}>
@@ -843,12 +848,14 @@ export function ProviderConnectionDialog(props: {
             </Show>
           </div>
 
-          <div class="provider-connect-footer">
-            <span>Provider not listed or having trouble?</span>
-            <button type="button" onClick={useTerminal} disabled={isSubmitting()}>
-              Use terminal setup
-            </button>
-          </div>
+          <Show when={supportsTerminals()}>
+            <div class="provider-connect-footer">
+              <span>Provider not listed or having trouble?</span>
+              <button type="button" onClick={useTerminal} disabled={isSubmitting()}>
+                Use terminal setup
+              </button>
+            </div>
+          </Show>
         </div>
       </div>
     </Portal>

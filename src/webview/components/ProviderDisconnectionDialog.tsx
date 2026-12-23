@@ -1,5 +1,5 @@
 import { createEffect, For, Show, createMemo, createSignal, onSettled, untrack } from 'solid-js';
-import { hostMetadata } from '../host/extensions';
+import { hostMetadata, supportsTerminals } from '../host/extensions';
 import { Portal } from '@solidjs/web';
 import type { Provider } from '../types';
 import { postMessage } from '../lib/bridge';
@@ -312,12 +312,14 @@ export function ProviderDisconnectionDialog(props: {
             </Show>
           </div>
 
-          <div class="provider-connect-footer">
-            <span>Provider not listed or having trouble?</span>
-            <button type="button" onClick={useTerminal} disabled={isDeleting()}>
-              Use terminal setup
-            </button>
-          </div>
+          <Show when={supportsTerminals()}>
+            <div class="provider-connect-footer">
+              <span>Provider not listed or having trouble?</span>
+              <button type="button" onClick={useTerminal} disabled={isDeleting()}>
+                Use terminal setup
+              </button>
+            </div>
+          </Show>
         </div>
       </div>
     </Portal>
