@@ -89,6 +89,20 @@ describe('follow-ups validation', () => {
     expect(combinedFollowupPrompts(title, prompt.replace('2. ', '4. '))).toBeNull();
     expect(combinedFollowupPrompts(title, 'An edited prompt.')).toBeNull();
   });
+  it('keeps numbered paragraphs inside the prompt they belong to', () => {
+    const prompts = [
+      'Fix the parser.\n\n1. Reproduce it.\n\n2. Patch it.',
+      'Add tests.\n\n3. Cover errors.\n    indented code\n\n4. Run them.',
+    ];
+    const { title, prompt } = combineFollowupActions(
+      prompts.map((text, index) => ({ title: `Action ${index}`, prompt: text }))
+    );
+    expect(prompt.split('\n').filter((line) => /^\d/.test(line))).toEqual([
+      '1. Fix the parser.',
+      '2. Add tests.',
+    ]);
+    expect(combinedFollowupPrompts(title, prompt)).toEqual(prompts);
+  });
   it.each([
     'not json',
     '[]',

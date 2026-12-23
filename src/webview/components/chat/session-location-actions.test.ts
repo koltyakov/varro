@@ -109,7 +109,7 @@ describe('worktree location actions', () => {
       expect.objectContaining({
         targetSessionId: 'session-1',
         workspaceDirectory: '/worktrees/feature',
-        followupTitle: 'Migrate changes',
+        followupTitle: 'Move changes',
         preserveComposer: true,
         omitContext: true,
       })

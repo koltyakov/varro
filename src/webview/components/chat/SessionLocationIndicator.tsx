@@ -205,7 +205,7 @@ export function SessionLocationIndicator(props: {
                     void moveSessionWorktreeResults(sessionId, directory);
                   }}
                 >
-                  Migrate changes
+                  Move changes
                 </button>
               </Show>
             </div>

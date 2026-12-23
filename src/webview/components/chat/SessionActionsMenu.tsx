@@ -19,7 +19,6 @@ import {
   copySessionFolderPath,
   mergeSessionWorktree,
   moveSessionWorktreeResults,
-  openSessionTerminal,
 } from './session-location-actions';
 
 type RenameSelection = { start: number; end: number };
@@ -89,6 +88,8 @@ export function SessionActionsMenu(props: {
   isPinned: boolean;
   showOpenInSidebar?: boolean;
   showOpenAsEditor?: boolean;
+  /** For views without a separate folder menu. The chat header has one beside the title. */
+  showLocationActions?: boolean;
   inputIdPrefix: string;
   onMenuRef: (element: HTMLDivElement) => void;
   onEscape: () => void;
@@ -348,33 +349,16 @@ export function SessionActionsMenu(props: {
               </Show>
               <Show
                 when={
-                  props.session.isGitWorktree ||
-                  (props.session.transfer &&
-                    !isSameWorkspacePath(
-                      props.session.directory,
-                      props.session.transfer.originDirectory
-                    ))
+                  props.showLocationActions &&
+                  (props.session.isGitWorktree ||
+                    (props.session.transfer &&
+                      !isSameWorkspacePath(
+                        props.session.directory,
+                        props.session.transfer.originDirectory
+                      )))
                 }
               >
                 <div class="session-item-actions-separator" role="separator" />
-                <Show when={supportsEditors()}>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      const payload = {
-                        sessionId: props.session.id,
-                        directory: props.session.directory,
-                      };
-                      props.state.close();
-                      postMessage({ type: 'vscode/open-folder', payload });
-                    }}
-                  >
-                    {props.session.isGitWorktree
-                      ? 'Open worktree in new window'
-                      : 'Open folder in new window'}
-                  </button>
-                </Show>
                 <button
                   type="button"
                   role="menuitem"
@@ -386,22 +370,6 @@ export function SessionActionsMenu(props: {
                 >
                   {props.session.isGitWorktree ? 'Copy worktree path' : 'Copy folder path'}
                 </button>
-                <Show when={supportsTerminals()}>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      const sessionId = props.session.id;
-                      const directory = props.session.directory;
-                      props.state.close();
-                      void openSessionTerminal(sessionId, directory);
-                    }}
-                  >
-                    {props.session.isGitWorktree
-                      ? 'Open terminal in worktree'
-                      : 'Open terminal in folder'}
-                  </button>
-                </Show>
                 <Show when={props.session.isGitWorktree}>
                   <button
                     type="button"
@@ -427,7 +395,7 @@ export function SessionActionsMenu(props: {
                       void moveSessionWorktreeResults(sessionId, directory);
                     }}
                   >
-                    Migrate changes
+                    Move changes
                   </button>
                 </Show>
               </Show>

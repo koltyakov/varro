@@ -16,7 +16,10 @@ import { sessionListOwnsComposer, setState, state } from './app-state';
 import { postMessage } from './bridge';
 import { providerRequiresReconnection } from './provider-connection-state';
 import { STORAGE_KEYS, writeStored } from './state-storage';
-import { writeStoredSelectedModelForWorkspace } from './state-stored-values';
+import {
+  readInitialWebviewState,
+  writeStoredSelectedModelForWorkspace,
+} from './state-stored-values';
 import { isActiveSessionWorking, isSessionTreeStatusWorking } from './state-session-lifecycle';
 import { reconcileStoreField } from './store-reconcile';
 
@@ -25,6 +28,11 @@ const MANAGED_MODEL_CATALOG_MARKER = '*';
 const pendingAgentSelections = new Map<string, string>();
 const pendingModelSelections = new Map<string, string>();
 const activeTurnComposerModels = new Map<string, SelectedModel>();
+// Choices made here or reported by the host. Opening a chat also writes `sessionSelectedModels`, so
+// that record cannot tell a saved choice from the model a list row happened to show.
+let savedSessionModels = new Map<string, SelectedModel>(
+  Object.entries(readInitialWebviewState().sessionSelectedModels ?? {})
+);
 const activeTurnComposerAgents = new Map<string, string>();
 
 function getProtectedSessionAgent(sessionId: string) {
@@ -54,6 +62,10 @@ export function getSelectedModelForSession(
 ): SelectedModel | null {
   if (!sessionId) return null;
   return state.sessionSelectedModels[sessionId] || null;
+}
+
+export function getSavedModelForSession(sessionId: string): SelectedModel | null {
+  return savedSessionModels.get(sessionId) ?? null;
 }
 
 export function getModelVariantSelectionKey(providerID: string, modelID: string) {
@@ -100,7 +112,11 @@ export function setSelectedModel(
   const preferencesBase = persistGlobal ? getModelPreferencesSnapshot() : null;
   let preferencesChanged = false;
   const sessionId = options?.sessionId;
-  if (sessionId && options?.selectionId) pendingModelSelections.set(sessionId, options.selectionId);
+  if (sessionId && options?.selectionId) {
+    pendingModelSelections.set(sessionId, options.selectionId);
+    if (model) savedSessionModels.set(sessionId, { ...model });
+    else savedSessionModels.delete(sessionId);
+  }
   if (sessionId) {
     const activeTurnModel = getActiveTurnComposerModel(sessionId);
     if (options?.selectionId && model) activeTurnComposerModels.set(sessionId, { ...model });
@@ -164,6 +180,7 @@ export function setSelectedModel(
 }
 
 export function clearSelectedModelForSession(sessionId: string) {
+  savedSessionModels.delete(sessionId);
   pendingModelSelections.delete(sessionId);
   activeTurnComposerModels.delete(sessionId);
   setState((draft) => {
@@ -197,6 +214,9 @@ export function applySessionSelectedModelsSnapshot(
     const pending = state.sessionSelectedModels[sessionId];
     if (pending) models[sessionId] = { ...pending };
   }
+  savedSessionModels = new Map(
+    Object.entries(models).map(([sessionId, model]) => [sessionId, { ...model }])
+  );
   if (!selectedModelRecordsEqual(state.sessionSelectedModels, models)) {
     setState((draft) => reconcileStoreField(draft, 'sessionSelectedModels', models));
     writeStored(STORAGE_KEYS.sessionSelectedModels, models);

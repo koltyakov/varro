@@ -1965,13 +1965,18 @@ function deferTrailingBoldHeading(html: string) {
   return `${html.slice(0, start)}<p>${html.slice(start + heading.length)}`;
 }
 
-// The marker ends the source, so its last occurrence is the visible one. Earlier occurrences are
-// copies in attributes, such as a quotation's copy text. Pending markup there would break the tag
-// and paint the attribute as prose.
+// Attributes can hold copies of the marker, such as a quotation's copy text. Pending markup there
+// would break the tag and paint the attribute as prose. A link definition renders no text, so an
+// attribute can even hold the only copy.
+const SERIALIZED_TAG = /<[a-z](?:"[^"]*"|[^">])*>/gi;
+
 function keepOnlyVisibleMarker(html: string, marker: string) {
-  const visible = html.lastIndexOf(marker);
-  if (visible <= 0) return html;
-  return html.slice(0, visible).replaceAll(marker, '') + html.slice(visible);
+  if (!html.includes(marker)) return html;
+  const text = html.replace(SERIALIZED_TAG, (tag) => tag.replaceAll(marker, ''));
+  // The marker ends the source, so its last occurrence in the text is the visible one.
+  const visible = text.lastIndexOf(marker);
+  if (visible <= 0) return text;
+  return text.slice(0, visible).replaceAll(marker, '') + text.slice(visible);
 }
 
 // A list item holding only hidden pending text has no line box, but its marker still paints

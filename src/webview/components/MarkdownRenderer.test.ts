@@ -4316,6 +4316,26 @@ $$`,
     }
   );
 
+  it.each([
+    '> [ref]: https://example.com',
+    '> Intro words\n>\n> [ref]: https://example.com/a "Title"',
+    '> See [ref]\n>\n> [ref]: https://example.com/a\n>\n> after',
+  ])('never paints pending syntax from the attributes of %j', async (text) => {
+    const [content, setContent] = createSignal('>');
+    mountLive(content, { forceStreaming: true });
+    for (let end = 2; end <= text.length; end += 1) {
+      setContent(text.slice(0, end));
+      flushSolid();
+      await nextFrame();
+      flushSolid();
+      expect(container?.textContent, text.slice(0, end)).not.toMatch(
+        /"\}|VARROPENDING|aria-hidden/
+      );
+      for (const quote of container!.querySelectorAll('blockquote'))
+        expect(quote.getAttribute('data-vscode-context') ?? '').not.toMatch(/VARROPENDING|<span/);
+    }
+  });
+
   it('treats a trailing bold paragraph as prose until the next block arrives', async () => {
     const [content, setContent] = createSignal('Intro.\n\n**Lead.**');
     mountLive(content, { forceStreaming: true });

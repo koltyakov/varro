@@ -7861,10 +7861,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     saveReadingPosition(revealed.sessionId, { anchor: reading, tail: revealed.tail });
   }
   // The compute phase runs before rendering replaces the outgoing rows, while their geometry and
-  // the plain fields above still describe what the reader last saw.
+  // the plain fields above still describe what the reader last saw. Opening a chat in another
+  // folder removes the rows while its selection is pending, before the active session changes.
   createEffect(
     (previous: string | null | undefined) => {
-      const sessionId = state.activeSessionId;
+      const sessionId = state.pendingSessionSelectionId ?? state.activeSessionId;
       if (previous && previous !== sessionId) untrack(rememberReadingPosition);
       return sessionId;
     },
@@ -7936,6 +7937,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     let previousTop = -1;
     const settle = () => {
       if (!isCurrent() || !containerRef) return;
+      // A prompt can also arrive while the saved position is being measured.
+      if (hasActivePermission() || hasActiveQuestion()) {
+        finishReadingRestore(restore, 'latest');
+        return;
+      }
       if (directScrollInputEpoch !== restore.inputEpoch) {
         finishReadingRestore(restore, 'position');
         return;

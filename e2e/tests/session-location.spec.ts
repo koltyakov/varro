@@ -157,7 +157,7 @@ for (const [width, isGitWorktree] of [
     );
     await page.keyboard.press('Escape');
     await location.click({ button: 'right' });
-    await expect(page.getByRole('menuitem', { name: 'Migrate changes', exact: true })).toHaveCount(
+    await expect(page.getByRole('menuitem', { name: 'Move changes', exact: true })).toHaveCount(
       isGitWorktree ? 1 : 0
     );
     await page.keyboard.press('Escape');

@@ -1672,6 +1672,28 @@ describe('state helpers', () => {
     });
   });
 
+  it('tells a saved model choice from the model applied while opening a chat', async () => {
+    const stateModule = await loadState();
+    const chosen = { providerID: 'openai', modelID: 'chosen' };
+    const lastRun = { providerID: 'openai', modelID: 'last-run' };
+    stateModule.setSelectedModel(lastRun, { sessionId: 'session-1', persistGlobal: false });
+    flushSolid();
+    expect(stateModule.getSavedModelForSession('session-1')).toBeNull();
+    stateModule.setSelectedModel(chosen, { sessionId: 'session-1', selectionId: 'pick' });
+    stateModule.setSelectedModel(lastRun, { sessionId: 'session-1', persistGlobal: false });
+    flushSolid();
+    expect(stateModule.getSavedModelForSession('session-1')).toEqual(chosen);
+    stateModule.applySessionSelectedModelsSnapshot(
+      { 'session-1': lastRun, 'session-2': chosen },
+      { sessionId: 'session-1', selectionId: 'pick' }
+    );
+    flushSolid();
+    expect(stateModule.getSavedModelForSession('session-1')).toEqual(lastRun);
+    expect(stateModule.getSavedModelForSession('session-2')).toEqual(chosen);
+    stateModule.clearSelectedModelForSession('session-1');
+    expect(stateModule.getSavedModelForSession('session-1')).toBeNull();
+  });
+
   it('keeps local model choices until the latest selection is acknowledged', async () => {
     const stateModule = await loadState();
     stateModule.setState(storePath('activeSessionId', 'session-1'));

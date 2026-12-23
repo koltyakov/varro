@@ -10,7 +10,8 @@ import type { NativePdfAttachment } from '../../shared/native-pdf';
 
 export type SelectedModel = ChatModelSelection;
 export type SessionSelectionOptions = {
-  markSeen?: boolean;
+  /** `attended` marks the chat only while someone is looking, for chats opened automatically. */
+  markSeen?: boolean | 'attended';
   selectedModel?: SelectedModel;
   directory?: string;
   reportActivationError?: boolean;

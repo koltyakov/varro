@@ -3878,8 +3878,7 @@ describe('SessionListView actions', () => {
     }
   );
 
-  it('opens a worktree in a new window from its row menu', () => {
-    const send = installBridgeSender();
+  it('leaves opening the worktree folder to the group menu', () => {
     mockEmptyDiffSummary();
     seedSessions([
       session('worktree', Date.now(), {
@@ -3891,16 +3890,18 @@ describe('SessionListView actions', () => {
 
     openSessionActions(container.querySelector<HTMLElement>('.session-item')!);
     const menu = document.querySelector<HTMLElement>('[aria-label="Session actions"]');
-    expect(menu?.textContent).toContain('Open worktree in new window');
-    expect(menu?.textContent).toContain('Copy worktree path');
-    expect(menu?.textContent).toContain('Open terminal in worktree');
-    clickMenuItem('Open worktree in new window');
-
-    expect(send).toHaveBeenCalledWith({
-      type: 'vscode/open-folder',
-      payload: { sessionId: 'worktree', directory: '/worktrees/feature' },
-    });
-    expect(document.querySelector('[role="menu"]')).toBeNull();
+    const labels = Array.from(menu!.querySelectorAll('[role="menuitem"]')).map((item) =>
+      item.textContent?.trim()
+    );
+    expect(labels).toEqual(
+      expect.arrayContaining(['Copy worktree path', 'Merge changes', 'Move changes'])
+    );
+    expect(labels.filter((label) => label?.startsWith('Open'))).toEqual([
+      'Open',
+      'Open in Editor',
+      'Open in Window',
+      'Open in Terminal',
+    ]);
   });
 
   it('opens a worktree in a new window from its group header menu', async () => {

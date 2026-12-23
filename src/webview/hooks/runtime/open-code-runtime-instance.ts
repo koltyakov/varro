@@ -2929,6 +2929,8 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     selectSession: (sessionId, directory) =>
       selectSession(sessionId, {
         directory,
+        // Nobody asked for this chat to open, so an unwatched window must not acknowledge it.
+        markSeen: 'attended',
         reportActivationError: false,
         throwOnLoadFailure: true,
         waitForMcpSync: false,
@@ -3121,6 +3123,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       getSession: (sessionId) =>
         appStore.state.sessions.find((session) => session.id === sessionId),
       resolveSessionModel: deriveSelectedModelFromSession,
+      resolveSavedModel: routingStore.getSavedModelForSession,
       resolvePersistedModel: routingStore.getSelectedModelForSession,
       resolveFallbackModel: routingStore.getPersistedSelectedModel,
       applySelectedModel: (model, sessionId) =>

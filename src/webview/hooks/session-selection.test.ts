@@ -4,6 +4,7 @@ import {
   selectSessionWithDependencies,
   syncSessionMessagesWithDependencies,
 } from './session/session-selection';
+import { setHostAttention } from '../lib/view-attention';
 import { deferred } from '../test-fixtures';
 import { waitFor } from './wait-for.test-support';
 
@@ -143,6 +144,66 @@ describe('selection outcomes', () => {
       state: 'loaded',
     });
     expect(deps.requestMessageListScrollToBottom).toHaveBeenCalledTimes(saved ? 0 : 1);
+  });
+
+  it.each([true, false])(
+    'reads waiting questions before revealing a saved reading position, saved=%s',
+    async (saved) => {
+      const questions = deferred<void>();
+      const deps = createSelectionDependencies({
+        getActiveSessionId: () => 'read',
+        hasReadingPosition: () => saved,
+        loadQuestions: vi.fn(() => questions.promise),
+      });
+      const selection = selectSessionWithDependencies(deps, { next: () => 1 }, 'read');
+      await vi.waitFor(() => expect(deps.loadQuestions).toHaveBeenCalledOnce());
+      expect(deps.setMessagesLoading).toHaveBeenLastCalledWith(saved);
+      questions.resolve();
+      await selection;
+      expect(deps.setMessagesLoading).toHaveBeenLastCalledWith(false);
+      expect(deps.loadQuestions).toHaveBeenCalledOnce();
+    }
+  );
+
+  it.each([true, false])(
+    'acknowledges an automatically opened chat only while attended, attended=%s',
+    async (attended) => {
+      const deps = createSelectionDependencies({ getActiveSessionId: () => 'session-1' });
+      setHostAttention({ present: attended, active: attended });
+      try {
+        await selectSessionWithDependencies(deps, { next: () => 1 }, 'session-1', {
+          markSeen: 'attended',
+        });
+        expect(deps.markSessionSeen).toHaveBeenCalledTimes(attended ? 1 : 0);
+      } finally {
+        setHostAttention({ present: true, active: true });
+      }
+    }
+  );
+
+  it('opens with the saved model instead of the one its list row shows', async () => {
+    const saved = { providerID: 'openai', modelID: 'saved' };
+    const lastRun = { providerID: 'openai', modelID: 'last-run' };
+    const loaded = loadedSession('session-1');
+    const deps = createSelectionDependencies({
+      getActiveSessionId: () => 'session-1',
+      resolveSavedModel: () => saved,
+      resolvePersistedModel: () => lastRun,
+      loadSession: async () => ({
+        ...loaded,
+        session: {
+          ...loaded.session,
+          metadata: { varro: { model: { provider: 'openai', model: 'saved' } } },
+        },
+      }),
+    });
+    await selectSessionWithDependencies(deps, { next: () => 1 }, 'session-1', {
+      selectedModel: lastRun,
+    });
+    expect(vi.mocked(deps.applySelectedModel).mock.calls.map(([model]) => model)).toEqual([
+      saved,
+      saved,
+    ]);
   });
 
   it('captures unread intent before activation and seen acknowledgement', async () => {

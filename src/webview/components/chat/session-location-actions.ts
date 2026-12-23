@@ -90,7 +90,7 @@ async function requestWorktreeAction(
     return await sendMessage(prompt, {
       targetSessionId: sessionId,
       workspaceDirectory: directory,
-      followupTitle: action === 'merge' ? 'Merge worktree changes' : 'Migrate changes',
+      followupTitle: action === 'merge' ? 'Merge worktree changes' : 'Move changes',
       delivery: 'queue',
       omitContext: true,
       preserveComposer: true,

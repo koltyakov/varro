@@ -73,7 +73,8 @@ async function open(
     cacheDelayMs: number;
     generationDelayMs: number;
     cached: { summary: string; actions: { title: string; prompt: string }[] };
-  }
+  },
+  otherDirectory = directory
 ) {
   await page.setViewportSize({ width: 480, height: 850 });
   await installPlaybackCapture(page, {
@@ -82,7 +83,7 @@ async function open(
     followups,
     childSessions: [
       {
-        session: session(other, 'Other chat'),
+        session: { ...session(other, 'Other chat'), directory: otherDirectory },
         messages: history(other, 40, shortAnswer),
         status: { type: 'idle' },
       },
@@ -330,20 +331,61 @@ test('a notification opens the latest message and drops the saved place', async 
   await expect.poll(() => bottomDistance(page)).toBeLessThanOrEqual(1);
 });
 
-test('a notification leaving the chat still restores it on an ordinary return', async ({
+for (const otherDirectory of [directory, '/worktrees/feature']) {
+  test(`a notification leaving for a chat in ${otherDirectory} keeps the place`, async ({
+    page,
+  }) => {
+    await open(page, history(reading, 160, shortAnswer), '', undefined, otherDirectory);
+    const block = await readAt(page, 4_000);
+    // A direct switch replaces the rows in place, without going through the session list.
+    await postWebviewMessage(page, {
+      type: 'command/open-session',
+      payload: { sessionId: other, directory: otherDirectory },
+    });
+    await expect(page.locator(`[data-msg-id="${other}-0039"]`)).toBeInViewport();
+    await sampleReveal(page, block);
+    await openFromList(page, 'Reading chat');
+    await expectSteadyReveal(page, block);
+  });
+}
+
+test('a question that arrives while the saved place is restored is shown instead', async ({
   page,
 }) => {
-  await open(page, history(reading, 160, shortAnswer));
-  const block = await readAt(page, 4_000);
-  // A direct switch replaces the rows in place, without going through the session list.
-  await postWebviewMessage(page, {
-    type: 'command/open-session',
-    payload: { sessionId: other, directory },
+  // The card's lookup holds the restore open long enough for the question to arrive during it.
+  await open(page, history(reading, 40, shortAnswer), '', {
+    cacheDelayMs: 1_000,
+    generationDelayMs: 1_000,
+    cached: {
+      summary: 'The parser issue remains unresolved. An investigation would find the next fix.',
+      actions: [{ title: 'Inspect parser failures', prompt: 'Investigate the parser issue.' }],
+    },
   });
-  await expect(page.locator(`[data-msg-id="${other}-0039"]`)).toBeInViewport();
-  await sampleReveal(page, block);
+  await expect(page.locator('.followup-suggestions')).toBeVisible();
+  await readAt(page, 2_000);
+  await visitOther(page);
   await openFromList(page, 'Reading chat');
-  await expectSteadyReveal(page, block);
+  await expect(page.locator(`[data-msg-id^="${reading}"]`).first()).toBeAttached();
+  await expect(page.locator('.chat-messages-loading')).toBeVisible();
+  await postWebviewMessage(page, {
+    type: 'server/event',
+    payload: {
+      type: 'question.asked',
+      properties: {
+        id: 'question-while-opening',
+        sessionID: reading,
+        questions: [
+          {
+            header: 'Rollout',
+            question: 'Which rollout should we use?',
+            options: [{ label: 'Canary', description: 'Small group first' }],
+          },
+        ],
+      },
+    },
+  });
+  await expect(page.getByText('Which rollout should we use?').first()).toBeInViewport();
+  await expect.poll(() => bottomDistance(page)).toBeLessThanOrEqual(1);
 });
 
 test('a saved place on an older page is loaded before the chat is shown', async ({ page }) => {

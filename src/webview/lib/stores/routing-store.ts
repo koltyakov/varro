@@ -14,6 +14,7 @@ import {
   getPersistedSelectedAgent,
   getPersistedSelectedModel,
   getProviderLimit,
+  getSavedModelForSession,
   getSelectedAgentForSession,
   getSelectedMcpsForSession,
   getSelectedModelForSession,
@@ -56,6 +57,7 @@ function releaseWorkspaceCatalogReloadLock() {
 export const routingStore = {
   getPersistedSelectedModel,
   getPersistedSelectedAgent,
+  getSavedModelForSession,
   getSelectedModelForSession,
   getSelectedAgentForSession,
   getSelectedMcpsForSession,

@@ -206,13 +206,29 @@ describe('ActiveChatHeader', () => {
         'Open in Editor',
         'Open in Terminal',
         'Copy path',
-        ...(worktree ? ['Merge changes', 'Migrate changes'] : []),
+        ...(worktree ? ['Merge changes', 'Move changes'] : []),
       ]);
       items.find((item) => item.textContent?.trim() === 'Copy path')!.click();
       flushSolid();
       expect(copy).toHaveBeenCalledExactlyOnceWith('/outside');
     }
   );
+
+  it('keeps folder actions out of the title menu', () => {
+    setState(
+      storePath('sessions', [session({ directory: '/worktrees/feature', isGitWorktree: true })])
+    );
+    flushSolid();
+    renderHeader();
+    flushSolid();
+    container
+      .querySelector('.chat-header-session-title')!
+      .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSolid();
+    const menu = document.body.querySelector('[aria-label="Session actions"]')!;
+    expect(menu.textContent).toContain('Copy session ID');
+    expect(menu.textContent).not.toMatch(/worktree|Merge changes|Move changes/i);
+  });
 
   it('opens a terminal in the active worktree chat', () => {
     const openTerminal = vi.spyOn(locationActions, 'openSessionTerminal').mockResolvedValue(true);
@@ -269,7 +285,7 @@ describe('ActiveChatHeader', () => {
       flushSolid();
       const moveAction = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
-      ).find((item) => item.textContent?.trim() === 'Migrate changes')!;
+      ).find((item) => item.textContent?.trim() === 'Move changes')!;
       expect(moveAction.disabled).toBe(readOnly);
       moveAction.click();
       flushSolid();

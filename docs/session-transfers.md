@@ -74,7 +74,7 @@ explanation.
   migration, or tests. Commands then use explicit source and target paths. A failed move stops the
   workflow without changing or deleting either checkout. Clicking the menu does not run
   Git directly or bypass tool permissions.
-- "Migrate changes" uses the same prompt delivery but transfers task files into the target working tree,
+- "Move changes" uses the same prompt delivery but transfers task files into the target working tree,
   leaving tracked changes unstaged and new files untracked. It must not change the target's branch,
   HEAD, or index, integrate commits, or overwrite existing changes. Source-only snapshot commits may
   retain a recovery copy before verified cleanup; target commits are forbidden.

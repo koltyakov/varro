@@ -777,7 +777,9 @@ Direct input acquires ownership only when it can affect the transcript:
   latest reply on every visible frame.
 - Leaving a session while detached saves a DOM-free anchor and the newest message ID in
   `lib/reading-positions.ts`. Capture in an effect's compute phase or on list cleanup, while the
-  outgoing rows are still mounted, and only for a transcript that was revealed. Unmounting removes the
+  outgoing rows are still mounted, and only for a transcript that was revealed. A switch to a session
+  in another folder removes them when `pendingSessionSelectionId` is set, before the active session
+  changes. Unmounting removes the
   composer first, so the list has already grown and may be clamped to its new bottom: correct the
   distance and anchor to the last observed viewport before judging them. Leaving at the bottom deletes
   the entry. An ordinary return makes `readingRestore` the only scroll owner behind the loading
@@ -786,7 +788,8 @@ Direct input acquires ownership only when it can affect the transcript:
   bottom follow must also yield to it, or it records an anchor at the unpositioned `scrollTop`. It loads
   at most two older pages, then falls back to the bottom. Direct input or a scroll-to-bottom request ends
   it. After the reveal, a structural anchor holds late row work. Host-opened sessions, sends, waiting
-  permissions, and waiting questions open at the bottom. `reading-position.spec.ts` checks the same
+  permissions, and waiting questions open at the bottom, including a prompt that arrives while the
+  position settles. Selection reads questions before the reveal when a position is saved. `reading-position.spec.ts` checks the same
   text block on every visible frame.
 - User-detached follow reattaches after genuine downward movement reaches the reattachment threshold, or
   an explicit outer downward wheel at the physical bottom. That wheel resumes disclosure-paused follow

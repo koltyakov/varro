@@ -187,7 +187,7 @@ const SESSION_HISTORY_SCOPE_OPTIONS = [
   {
     scope: 'project',
     label: 'Worktree',
-    description: 'Group by worktree. Search for * to show only other worktrees.',
+    description: 'Group by worktree.',
     icon: gitIcon,
   },
 ] as const;
@@ -4293,6 +4293,7 @@ function SessionListItem(props: {
           isPinned={props.isPinned}
           showOpenInSidebar
           showOpenAsEditor
+          showLocationActions
           inputIdPrefix="session-rename"
           onMenuRef={(element) => {
             actionsMenuRef = element;

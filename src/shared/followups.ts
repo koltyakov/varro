@@ -161,7 +161,10 @@ export function combineFollowupActions(actions: readonly FollowupAction[]): Foll
     title: FOLLOWUP_ALL_TITLE,
     prompt: [
       FOLLOWUP_ALL_INTRO,
-      ...actions.map((action, index) => `${index + 1}. ${action.prompt}`),
+      // Indent continuation lines so a prompt's own numbered paragraph is not read as an item.
+      ...actions.map(
+        (action, index) => `${index + 1}. ${action.prompt.replace(/\n(?=[^\n])/g, '\n   ')}`
+      ),
     ].join('\n\n'),
   };
 }
@@ -176,7 +179,7 @@ export function combinedFollowupPrompts(title: string, prompt: string): string[]
   for (const [index, item] of items.entries()) {
     const prefix = `${index + 1}. `;
     if (!item.startsWith(prefix) || !item.slice(prefix.length).trim()) return null;
-    prompts.push(item.slice(prefix.length));
+    prompts.push(item.slice(prefix.length).replace(/\n {3}/g, '\n'));
   }
   return prompts;
 }
