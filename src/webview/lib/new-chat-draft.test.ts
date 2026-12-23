@@ -6,6 +6,7 @@ import {
   adoptFirstSend,
   beginFirstSend,
   firstSendPending,
+  listSendPending,
   getComposerWorkspacePath,
   setNewChatDraftSetup,
   startNewChatDraft,
@@ -101,6 +102,26 @@ describe('startNewChatDraft', () => {
     finishNext?.();
     flushSolid();
     expect(firstSendPending()).toBe(false);
+  });
+
+  it('tracks only first sends started from the session list as list sends', () => {
+    startNewChatDraft();
+    flushSolid();
+    const finishChatSend = beginFirstSend(null);
+    flushSolid();
+    expect(listSendPending()).toBe(false);
+    finishChatSend?.();
+
+    const finishListSend = beginFirstSend(null, true);
+    flushSolid();
+    expect(listSendPending()).toBe(true);
+    setState(storePath('activeSessionId', 'created'));
+    adoptFirstSend('created');
+    flushSolid();
+    expect(listSendPending()).toBe(true);
+    finishListSend?.();
+    flushSolid();
+    expect(listSendPending()).toBe(false);
   });
 
   it('remembers the new chat instead of the session it just left', () => {

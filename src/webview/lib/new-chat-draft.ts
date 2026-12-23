@@ -37,12 +37,14 @@ const [newChatOpened, setNewChatOpened] = createSignal(0);
 export { newChatOpened };
 // Clearing a submitted draft precedes lazy session creation and the first
 // optimistic message. Keep that interval distinct from an intentional clear.
-const [firstSends, setFirstSends] = createSignal<{ id: symbol; sessionId: string | null }[]>([]);
+const [firstSends, setFirstSends] = createSignal<
+  { id: symbol; sessionId: string | null; fromList: boolean }[]
+>([]);
 
-export function beginFirstSend(sessionId: string | null) {
+export function beginFirstSend(sessionId: string | null, fromList = false) {
   if (sessionId && (sessionId !== state.activeSessionId || state.messages.length)) return;
   const id = Symbol();
-  setFirstSends((pending) => [...pending, { id, sessionId }]);
+  setFirstSends((pending) => [...pending, { id, sessionId, fromList }]);
   return () => setFirstSends((pending) => pending.filter((send) => send.id !== id));
 }
 
@@ -54,6 +56,11 @@ export function adoptFirstSend(sessionId: string) {
 
 export function firstSendPending() {
   return firstSends().some((send) => send.sessionId === state.activeSessionId);
+}
+
+/** The blank chat only bridges the list and the sent message, so it hides the logo and Shortcuts. */
+export function listSendPending() {
+  return firstSends().some((send) => send.fromList && send.sessionId === state.activeSessionId);
 }
 
 let newChatDraftSetup: { guide: SessionSetupGuide; generation: number } | null = null;

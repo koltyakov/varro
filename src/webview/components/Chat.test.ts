@@ -39,6 +39,7 @@ import { openBackgroundProcessView } from '../lib/background-process-view';
 import { openSubagentSessionsView, subagentSessionsRequest } from '../lib/subagent-sessions-view';
 import { openSideQuestion, sideQuestionView } from './chat/side-question';
 import { EMPTY_SESSION_PRUNE_GRACE_MS } from '../lib/empty-session';
+import { adoptFirstSend } from '../lib/new-chat-draft';
 import {
   requestOpenAttentionSessions,
   requestOpenCompletedSessions,
@@ -3272,6 +3273,7 @@ describe('header status badges', () => {
       applyState(storePath('sessions', [session('existing', 500)]));
       applyState(storePath('activeSessionId', 'existing'));
       applyState(storePath('messages', [previous]));
+      applyState(storePath('emptyStateLogoUri', 'https://example.test/logo.svg'));
       openSessionPicker();
       setInputText('Start something new');
       flushSolid();
@@ -3294,15 +3296,92 @@ describe('header status badges', () => {
       expect(container?.querySelector('[data-msg-id="assistant-previous"]')).toBeNull();
       expect(state.messages).toEqual([]);
       expect(inputText()).toBe('');
+      expect(container?.querySelector('.chat-empty-state')).not.toBeNull();
+      expect(container?.querySelector('.chat-empty-logo')).toBeNull();
+      expect(container?.querySelector('.chat-shortcuts')).toBeNull();
 
       pending.resolve(sent);
       await waitFor(() => expect(inputText()).toBe(sent ? '' : 'Start something new'));
       flushSolid();
       expect(container?.querySelector('.session-list-new-session')).toBeNull();
+      if (!sent) expect(container?.querySelector('.chat-empty-logo')).not.toBeNull();
+      expect(container?.querySelector('.chat-shortcuts')).not.toBeNull();
       setInputText('');
+      applyState(storePath('emptyStateLogoUri', ''));
       flushSolid();
     }
   );
+
+  it('hides the logo and Shortcuts while a command accepted from the sessions screen has no messages yet', async () => {
+    setConnectionInitialized(true);
+    applyState(storePath('sessions', [session('existing', 500)]));
+    applyState(storePath('commands', [{ name: 'goal', template: '', source: 'command' }]));
+    applyState(storePath('emptyStateLogoUri', 'https://example.test/logo.svg'));
+    openSessionPicker();
+    setInputText('/goal Wait for 1 minute');
+    flushSolid();
+    const accepted = deferred<void>();
+    const synced = deferred<boolean>();
+    const run = vi
+      .spyOn(openCodeModule, 'runSlashCommandByName')
+      .mockImplementation(async (_name, _args, options) => {
+        applyState(
+          storePath('sessions', [
+            untouchedSession('created', 600, 'New session'),
+            session('existing', 500),
+          ])
+        );
+        applyState(storePath('activeSessionId', 'created'));
+        adoptFirstSend('created');
+        await accepted.promise;
+        options?.onAccepted?.();
+        return await synced.promise;
+      });
+
+    renderChat();
+    click(container?.querySelector<HTMLButtonElement>('[aria-label="Send (Enter)"]'));
+    await waitFor(() => expect(run).toHaveBeenCalledOnce());
+    flushSolid();
+    expect(container?.querySelector('.session-list-new-session')).not.toBeNull();
+
+    accepted.resolve();
+    await waitFor(() => expect(container?.querySelector('.session-list-new-session')).toBeNull());
+    flushSolid();
+    expect(state.messages).toEqual([]);
+    expect(container?.querySelector('.chat-empty-state')).not.toBeNull();
+    expect(container?.querySelector('.chat-empty-logo')).toBeNull();
+    expect(container?.querySelector('.chat-shortcuts')).toBeNull();
+
+    synced.resolve(true);
+    await waitFor(() => expect(container?.querySelector('.chat-shortcuts')).not.toBeNull());
+    applyState(storePath('commands', []));
+    applyState(storePath('emptyStateLogoUri', ''));
+    flushSolid();
+  });
+
+  it('keeps the logo and Shortcuts while a message sent from an open blank chat is pending', async () => {
+    setConnectionInitialized(true);
+    applyState(storePath('emptyStateLogoUri', 'https://example.test/logo.svg'));
+    setShowSessionPicker(false);
+    setInputText('Start something new');
+    flushSolid();
+    const pending = deferred<boolean>();
+    const send = vi.spyOn(openCodeModule, 'sendMessage').mockImplementation(() => pending.promise);
+
+    renderChat();
+    click(container?.querySelector<HTMLButtonElement>('[aria-label="Send (Enter)"]'));
+    await waitFor(() => expect(send).toHaveBeenCalledOnce());
+    flushSolid();
+    expect(inputText()).toBe('');
+    expect(container?.querySelector('.chat-empty-logo')).not.toBeNull();
+    expect(container?.querySelector('.chat-shortcuts')).not.toBeNull();
+
+    pending.resolve(false);
+    await waitFor(() => expect(inputText()).toBe('Start something new'));
+    setInputText('');
+    applyState(storePath('emptyStateLogoUri', ''));
+    flushSolid();
+  });
 
   it('removes a busy streaming transcript when the new-chat button receives a pointer click', async () => {
     const streamingMessage = assistantMessageEntry('assistant-streaming');

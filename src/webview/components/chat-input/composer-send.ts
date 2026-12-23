@@ -594,7 +594,7 @@ export function createComposerSend(options: SendOptions) {
     invalidatePendingPdfAttachments();
     animateSubmittedContent();
     hideSubmittedAttachments(sendSessionId);
-    const finishFirstSend = beginFirstSend(sendSessionId);
+    const finishFirstSend = beginFirstSend(sendSessionId, props.newSession);
     const finishDraft = clearDraftForSend(sendDraftKey);
     resetPastedImageIndex();
     clearUsageLimitsForSessionTree(sendSessionId);

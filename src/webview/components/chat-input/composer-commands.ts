@@ -317,7 +317,9 @@ export function createComposerCommands(deps: CommandsOptions) {
         : undefined;
     const serverCommandName = fallbackCommand?.serverCommand ?? skillCommand?.name;
     if (builtInCommand === null && !fallbackCommand && !serverCommandName) return false;
-    const finishFirstSend = serverCommandName ? beginFirstSend(composerSessionId()) : undefined;
+    const finishFirstSend = serverCommandName
+      ? beginFirstSend(composerSessionId(), props.newSession)
+      : undefined;
     setHistoryIndex(null);
     setHistoryDraft('');
     invalidatePendingPdfAttachments();

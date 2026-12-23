@@ -16,6 +16,7 @@ import { onMessage, postMessage } from '../../lib/bridge';
 import {
   firstSendPending,
   getComposerWorkspacePath,
+  listSendPending,
   newChatOpened,
 } from '../../lib/new-chat-draft';
 import {
@@ -417,7 +418,11 @@ export function EmptyChat() {
         <Show when={!quiet() && scene() !== 'logo'}>
           <Suggestions insert={insert} hide={() => toggleQuiet(true)} onReady={suggestionsReady} />
         </Show>
-        <Show when={state.emptyStateLogoUri && (quiet() || scene() !== 'starters')}>
+        <Show
+          when={
+            state.emptyStateLogoUri && !listSendPending() && (quiet() || scene() !== 'starters')
+          }
+        >
           <StarterLogo
             sweepKey={quiet() && newChatOpened() !== hiddenAt ? newChatOpened() : undefined}
             splashKey={splashKey()}
@@ -440,7 +445,9 @@ export function EmptyChat() {
           </button>
           <span class="chat-starter-divider" />
         </Show>
-        <Shortcuts />
+        <Show when={!listSendPending()}>
+          <Shortcuts />
+        </Show>
       </div>
     </div>
   );
