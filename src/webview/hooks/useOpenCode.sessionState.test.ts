@@ -2185,7 +2185,7 @@ describe('useOpenCode session state flows', () => {
     ]);
   });
 
-  it.each(['assistant', 'steer', 'inferred-steer', 'notice', 'followup'] as const)(
+  it.each(['assistant', 'steer', 'inferred-steer', 'notice', 'followup', 'incoming'] as const)(
     'finds the original prompt beyond full %s history pages without loading transcript rows',
     async (kind) => {
       const latest: MessageEntry[] & { nextCursor?: string } = Array.from(
@@ -2199,6 +2199,10 @@ describe('useOpenCode session state flows', () => {
       );
       if (kind !== 'assistant') {
         const info = userMessage('intervening-user');
+        if (info.role === 'user' && kind === 'incoming') {
+          info.originSessionID = 'ses_sender';
+          info.delivery = 'queue';
+        }
         if (info.role === 'user' && kind === 'steer') info.delivery = 'steer';
         if (info.role === 'user' && kind === 'followup') {
           info.followupTitle = 'Investigate the stall';

@@ -20,8 +20,8 @@ import { isPlanImplementationMessage } from './plan-actions';
 import { getFollowupActionTitle } from '../../../shared/followups';
 import { getStopProcessActionLabel } from '../../lib/background-process-action';
 import {
-  getCrossSessionExpansionKey,
   getFollowupExpansionKey,
+  getPromptExpansionKey,
 } from '../../lib/tool-call-expansion-state';
 
 export type StreamingLayoutProjection = {
@@ -129,11 +129,9 @@ export function getMessageBlockBoundaryMap(
         getFollowupActionTitle(message.info, message.parts) !== null;
       const expandedFollowup =
         followup && options.expandedActivityGroup(getFollowupExpansionKey(messageId));
-      const origin = message.info.originSessionID
-        ? options.expandedActivityGroup(getCrossSessionExpansionKey(messageId))
-          ? ':origin-open'
-          : ':origin'
-        : '';
+      const origin = message.info.originSessionID ? ':origin' : '';
+      const expandedPrompt =
+        !followup && options.expandedActivityGroup(getPromptExpansionKey(messageId));
       const hasBorder =
         hasContent &&
         (!!origin ||
@@ -147,7 +145,7 @@ export function getMessageBlockBoundaryMap(
       boundaries.set(messageId, {
         startsBordered: hasBorder && !interruptedStart,
         endsBordered: hasBorder && !interruptedEnd,
-        signature: `user:${hasContent ? 'content' : 'empty'}:${hasBorder && !interruptedStart ? 'b' : 'u'}:${hasBorder && !interruptedEnd ? 'b' : 'u'}${origin}${expandedFollowup ? ':followup-open' : ''}${parsed.automaticActions.length ? `:${parsed.automaticActions.join('|')}` : ''}`,
+        signature: `user:${hasContent ? 'content' : 'empty'}:${hasBorder && !interruptedStart ? 'b' : 'u'}:${hasBorder && !interruptedEnd ? 'b' : 'u'}${origin}${expandedPrompt ? ':prompt-open' : ''}${expandedFollowup ? ':followup-open' : ''}${parsed.automaticActions.length ? `:${parsed.automaticActions.join('|')}` : ''}`,
       });
       continue;
     }

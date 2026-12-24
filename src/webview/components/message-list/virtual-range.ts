@@ -9,6 +9,7 @@ import {
 } from './virtualization';
 import type { VisibleScrollAnchor } from './anchor-capture';
 import type { HistoryLoadingOwner, PendingOlderHistoryAnchor } from './history-loading';
+import type { HeldRows } from './selection-hold';
 import type { createSegments } from './transcript-segments';
 
 function visibleRangesEqual(previous: VisibleRange, next: VisibleRange) {
@@ -21,7 +22,9 @@ function visibleRangesEqual(previous: VisibleRange, next: VisibleRange) {
     previous.coreEnd === next.coreEnd &&
     previous.pinnedIndex === next.pinnedIndex &&
     previous.pinnedGapStart === next.pinnedGapStart &&
-    previous.pinnedGapEnd === next.pinnedGapEnd
+    previous.pinnedGapEnd === next.pinnedGapEnd &&
+    previous.selectedStart === next.selectedStart &&
+    previous.selectedEnd === next.selectedEnd
   );
 }
 interface VirtualWindowOptions {
@@ -60,6 +63,7 @@ interface VirtualWindowOptions {
   pendingInlineDiffLoads: Set<object>;
   shouldVirtualize: Accessor<boolean>;
   virtualMetrics: Accessor<VirtualMetrics>;
+  selectedRows: Accessor<HeldRows | null>;
   heldPrependHeadId: string | undefined;
   knownZeroHeightMessageIds: Accessor<ReadonlySet<string>>;
   forgetDetachedAnchor: () => void;
@@ -87,12 +91,13 @@ export function createVirtualWindow(host: VirtualWindowOptions) {
     pendingInlineDiffLoads,
     shouldVirtualize,
     virtualMetrics,
+    selectedRows,
     knownZeroHeightMessageIds,
   } = host;
   const { messageIndexById } = host.segments;
 
   let rangeMessageIds: readonly string[] | undefined;
-  const visibleRange = createMemo<VisibleRange>(
+  const viewportRange = createMemo<VisibleRange>(
     (previous) => {
       const msgs = messages();
       const ids = messageIds();
@@ -320,6 +325,37 @@ export function createVirtualWindow(host: VirtualWindowOptions) {
         pinnedIndex: anchorIndex,
         pinnedGapStart,
         pinnedGapEnd,
+        topPad: metrics.prefix.at(start) ?? 0,
+        bottomPad: metrics.totalHeight - (metrics.prefix.at(end) ?? 0),
+      };
+    },
+    { equals: visibleRangesEqual, lazy: true }
+  );
+
+  // Kept apart from the viewport range so a released selection leaves no rows behind.
+  const visibleRange = createMemo<VisibleRange>(
+    () => {
+      const range = viewportRange();
+      const held = selectedRows();
+      if (!held || !shouldVirtualize()) return range;
+      const count = messageIds().length;
+      const selectedStart = messageIndexById().get(held.first);
+      const lastIndex = held.last === null ? count - 1 : messageIndexById().get(held.last);
+      if (selectedStart === undefined || lastIndex === undefined) return range;
+      const metrics = virtualMetrics();
+      const selectedEnd = lastIndex + 1;
+      const start = Math.min(range.start, selectedStart);
+      const end = Math.max(range.end, selectedEnd);
+      // Fill any pinned gap. The rows between the selection and the viewport are the ones
+      // a drag extends across next.
+      return {
+        start,
+        end,
+        coreStart: range.coreStart,
+        coreEnd: range.coreEnd,
+        pinnedIndex: range.pinnedIndex,
+        selectedStart,
+        selectedEnd,
         topPad: metrics.prefix.at(start) ?? 0,
         bottomPad: metrics.totalHeight - (metrics.prefix.at(end) ?? 0),
       };

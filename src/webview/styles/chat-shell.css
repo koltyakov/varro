@@ -976,8 +976,8 @@ input:focus-visible {
 
 .session-sender,
 .session-sender-link,
-.cross-session-actions,
-.cross-session-actions button {
+.prompt-actions,
+.prompt-actions button {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1002,7 +1002,7 @@ input:focus-visible {
 }
 
 .session-sender-link,
-.cross-session-actions button {
+.prompt-actions button {
   flex-shrink: 1;
   font: inherit;
   cursor: pointer;
@@ -1021,7 +1021,7 @@ input:focus-visible {
 }
 
 .session-sender-link:hover .session-sender-name,
-.cross-session-actions button:hover {
+.prompt-actions button:hover {
   text-decoration: underline;
 }
 
@@ -1041,24 +1041,49 @@ input:focus-visible {
   mask-image: none;
 }
 
-.chat-turn-user .cross-session-message:has(.cross-session-toggle[aria-expanded='true']) {
+.chat-turn-user .user-message-card:has(.prompt-toggle[aria-expanded='true']),
+.user-message-image-text-bubble:has(.prompt-toggle[aria-expanded='true']) {
   width: 100%;
   max-width: 100%;
 }
 
-.cross-session-message:has(.cross-session-toggle[aria-expanded='true']) .user-message-text-scroll {
-  max-height: none;
-  overflow: visible;
+.user-message-text-scroll.prompt-preview {
+  line-height: 1.6;
+  max-height: 6lh;
+  overflow: clip;
 }
 
-.cross-session-actions {
+.user-message-text-scroll.prompt-preview.has-more-below {
+  mask-image: linear-gradient(#000 calc(100% - 1lh), rgb(0 0 0 / 48%));
+}
+
+.prompt-preview.has-more-below .prompt-clipped {
+  visibility: hidden;
+}
+
+.cross-session-message:has(.prompt-toggle[aria-expanded='true']) .user-message-text-scroll,
+.user-message-text-scroll.prompt-expanded {
+  max-height: none;
+  overflow: visible;
+  mask-image: none;
+}
+
+:is(.prompt-preview, .prompt-expanded)
+  .user-message-code-block:not(.user-message-terminal-code-block)
+  pre.code-block {
+  max-height: none;
+  overflow-x: auto;
+}
+
+.prompt-actions {
   margin-top: 8px;
   justify-content: space-between;
+  font-family: var(--font-sans);
   font-size: 12px;
   line-height: 18px;
 }
 
-.cross-session-actions button {
+.prompt-actions button {
   color: var(--color-vscode-fg-muted);
 }
 

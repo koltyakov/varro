@@ -27,6 +27,8 @@ export function VirtualizedContent(
     pinnedIndex: props.visibleRange?.pinnedIndex,
     pinnedGapStart: props.visibleRange?.pinnedGapStart,
     pinnedGapEnd: props.visibleRange?.pinnedGapEnd,
+    selectedStart: props.visibleRange?.selectedStart,
+    selectedEnd: props.visibleRange?.selectedEnd,
   }));
   const mountedStart = createMemo(() => visibleRange().start);
   const mountedEnd = createMemo(() => visibleRange().end);
@@ -35,6 +37,8 @@ export function VirtualizedContent(
   const pinnedIndex = createMemo(() => visibleRange().pinnedIndex);
   const pinnedGapStart = createMemo(() => visibleRange().pinnedGapStart);
   const pinnedGapEnd = createMemo(() => visibleRange().pinnedGapEnd);
+  const selectedStart = createMemo(() => visibleRange().selectedStart ?? 0);
+  const selectedEnd = createMemo(() => visibleRange().selectedEnd ?? 0);
   const hasPinnedGap = createMemo(
     () =>
       pinnedGapStart() !== undefined &&
@@ -238,9 +242,19 @@ export function VirtualizedContent(
       }
       return lastMessage;
     });
-    const nearViewport = createMemo(() => {
+    const isSelected = createMemo(() => {
       const index = absoluteIndex();
-      return (index >= coreStart() && index < coreEnd()) || index === pinnedIndex();
+      return index >= selectedStart() && index < selectedEnd();
+    });
+    // Leaving the core rewrites code blocks without colors, which would drop a selection
+    // inside them. A selected row keeps the rendering it was selected in.
+    const nearViewport = createMemo<boolean>((wasNear) => {
+      const index = absoluteIndex();
+      return (
+        (index >= coreStart() && index < coreEnd()) ||
+        index === pinnedIndex() ||
+        (!!wasNear && isSelected())
+      );
     });
     const virtualHeight = createMemo(() => {
       const metrics = props.virtualMetrics;
@@ -250,7 +264,10 @@ export function VirtualizedContent(
       return metrics.prefix.at(index + 1)! - metrics.prefix.at(index)!;
     });
     const forceVirtualContent = createMemo(
-      () => !!props.forceVirtualContent?.(messageId) || needsPinnedActivityContent(messageId)
+      () =>
+        !!props.forceVirtualContent?.(messageId) ||
+        needsPinnedActivityContent(messageId) ||
+        isSelected()
     );
     const previousVisibleIndex = createMemo(() => {
       const index = absoluteIndex();

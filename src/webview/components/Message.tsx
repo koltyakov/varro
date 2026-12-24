@@ -229,7 +229,8 @@ export function Message(props: {
     (isUserMessageHoverActive() && hoverTimestampMessageId() === props.info.id);
   const notifyUserMessageHoverChange = (hovering: boolean) => {
     if (isUser()) {
-      if (!isSteeringMessage()) props.onTurnHoverChange?.(props.info.id, hovering);
+      if (!originSessionID() && !isSteeringMessage())
+        props.onTurnHoverChange?.(props.info.id, hovering);
     } else props.onResponseHoverChange?.(props.info.id, hovering);
     if (hoverIntentTimer) {
       clearTimeout(hoverIntentTimer);
@@ -278,7 +279,8 @@ export function Message(props: {
     if (timestampTransitionTimer) clearTimeout(timestampTransitionTimer);
     if (hoveredUserMessageId) onUserMessageHoverChange?.(hoveredUserMessageId, false);
     if (isUser()) {
-      if (!isSteeringMessage()) props.onTurnHoverChange?.(props.info.id, false);
+      if (!originSessionID() && !isSteeringMessage())
+        props.onTurnHoverChange?.(props.info.id, false);
     } else props.onResponseHoverChange?.(props.info.id, false);
   });
   const sentTimestamp = createMemo(() => formatMessageSentTime(props.info.time.created));
@@ -583,10 +585,16 @@ export function Message(props: {
       const group = compactActivityPartKeys().get(getAssistantActivityPartKey(part));
       return !group || group.ownerMessageId === props.info.id || isCompactActivityExpanded(group);
     });
+  const isWrapperlessUserMessage = createMemo(() => {
+    if (originSessionID()) return false;
+    const parsed = parsedUserContent();
+    return isCompactUserAction() || (parsed ? isWrapperlessUserMessageContent(parsed) : false);
+  });
   const hasImageTextBubble = createMemo(() => {
     const parsed = parsedUserContent();
     return (
       !!parsed &&
+      !isWrapperlessUserMessage() &&
       parsed.messageTexts.length > 0 &&
       parsed.fileParts.some((part) => part.mime.startsWith('image/'))
     );
@@ -601,11 +609,6 @@ export function Message(props: {
   });
   const hasOmittedDiffs = () =>
     props.info.role === 'user' && props.info.summary?.diffsOmitted === true;
-  const isWrapperlessUserMessage = createMemo(() => {
-    if (originSessionID()) return false;
-    const parsed = parsedUserContent();
-    return isCompactUserAction() || (parsed ? isWrapperlessUserMessageContent(parsed) : false);
-  });
   const isEditingUserMessage = () => isUser() && editingMessageId() === props.info.id;
   const isSteeringMessage = () =>
     isUser() &&
@@ -799,6 +802,12 @@ export function Message(props: {
                     fallback={
                       <UserMessageContent
                         parts={normalizedParts()}
+                        attachmentOnly={isWrapperlessUserMessage()}
+                        promptId={
+                          isWrapperlessUserMessage() || isSteeringMessage()
+                            ? undefined
+                            : props.info.id
+                        }
                         leadingAgent={
                           props.info.role === 'user' && props.info.agent === 'plan'
                             ? 'plan'

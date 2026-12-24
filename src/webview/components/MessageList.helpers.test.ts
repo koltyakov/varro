@@ -141,6 +141,27 @@ describe('MessageList prompt numbers', () => {
     ]);
   });
 
+  it('skips agent messages in prompt numbers, navigation and active turn selection', () => {
+    const messages: MessageEntry[] = [
+      { info: userMessage('user-1'), parts: [textPart('first', 'First prompt')] },
+      { info: assistantMessage('answer'), parts: [] },
+      {
+        info: { ...userMessage('agent'), originSessionID: 'ses_sender', delivery: 'queue' },
+        parts: [textPart('incoming', 'Agent update')],
+      },
+      { info: userMessage('user-2'), parts: [textPart('second', 'Second prompt')] },
+    ];
+    expect([...getPromptNumberMap(messages)]).toEqual([
+      ['user-1', 1],
+      ['user-2', 2],
+    ]);
+    expect(getUserMessageNavigationPreviews(messages).map(({ id }) => id)).toEqual([
+      'user-1',
+      'user-2',
+    ]);
+    expect(getActiveTurnMessageId(messages, 2, null, null)).toBe('user-1');
+  });
+
   it('numbers user prompts in transcript order', () => {
     const numbers = getPromptNumberMap([
       { info: userMessage('user-1'), parts: [textPart('first', 'First prompt')] },

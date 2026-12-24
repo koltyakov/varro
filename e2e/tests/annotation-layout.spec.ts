@@ -103,6 +103,13 @@ for (const width of [360, 1042]) {
         expect(last.top >= first.bottom || last.left >= first.right).toBe(true);
       }
       if (variant !== 'with-text') {
+        await expect(card).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+        await expect(card).toHaveCSS('border-width', '0px');
+        await expect(chips.first()).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+        await expect(chips.first()).toHaveCSS('border-style', 'dashed');
+        await expect(card.locator('.user-message-image-text-bubble, .prompt-actions')).toHaveCount(
+          0
+        );
         const cardBox = await card.boundingBox();
         const right = overflows
           ? await card
@@ -112,8 +119,10 @@ for (const width of [360, 1042]) {
         expect(Math.abs(right - (cardBox!.x + cardBox!.width))).toBeLessThanOrEqual(2);
       } else {
         await expect(card.locator('.user-message-text')).toHaveCSS('text-align', 'start');
+        await expect(chips.first()).toHaveCSS('border-style', 'solid');
       }
       await chips.first().hover();
+      await expect(chips.first()).toHaveCSS('border-style', 'solid');
       await expect(page.getByRole('tooltip').locator('.chat-annotation-tooltip-note')).toHaveText(
         'Проверь фронт, сейчас такое ограничение мешает работе'
       );

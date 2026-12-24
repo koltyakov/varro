@@ -1412,6 +1412,9 @@ Direct input acquires ownership only when it can affect the transcript:
   prefetched history. Automatic user entries do not consume numbers or split a group. The left
   navigation has one dot per turn and targets its original prompt. Only original turn prompts receive
   sticky previews; steering messages never replace them. Steering badges remain muted, including image captions.
+- Messages from other sessions (`originSessionID`) have no turn number or steering ordinal. Keep
+  the preceding local prompt sticky as they pass beneath it. Skip them during collision checks,
+  turn navigation and boundary prompt prefetch, even when their delivery mode is `queue`.
 - The navigation rail keeps fixed-size dots within its available height, using earlier/later controls
   when the full set does not fit. Keep visible groups in the displayed navigation window.
   Wheel and trackpad input over an overflowing rail move its dot window, with delta-mode normalization

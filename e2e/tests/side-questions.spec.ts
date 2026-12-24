@@ -502,7 +502,10 @@ for (const width of [390, 1100]) {
     const mainMaxHeight = await mainBubble.evaluate(
       (element) => getComputedStyle(element).maxHeight
     );
-    expect(mainMaxHeight).toContain('280px');
+    const lineHeight = await mainBubble.evaluate((element) =>
+      parseFloat(getComputedStyle(element).lineHeight)
+    );
+    expect(parseFloat(mainMaxHeight) / lineHeight).toBeCloseTo(6, 1);
     const composer = page.locator('.rich-composer').first();
     await composer.fill('/btw');
     await composer.press('Enter');

@@ -26,6 +26,7 @@ export function countPlanningTurns(sessionId: string, messages: readonly Message
     (entry) =>
       entry.info.sessionID === sessionId &&
       entry.info.role === 'user' &&
+      !entry.info.originSessionID &&
       entry.parts.some(isTypedText)
   ).length;
 }

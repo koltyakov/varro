@@ -789,7 +789,7 @@ describe('Message user prompt rendering', () => {
     expect(container?.textContent).toContain('Implement the plan with my changes');
   });
 
-  it('wraps user prompt text in a scroll container', () => {
+  it('keeps short multi-part prompts together without expansion controls', () => {
     mount(() =>
       Message({
         info: userMessage('message-1'),
@@ -800,6 +800,7 @@ describe('Message user prompt rendering', () => {
     const scrollContainer = container?.querySelector('.user-message-text-scroll');
     expect(scrollContainer).toBeInstanceOf(HTMLDivElement);
     expect(scrollContainer?.querySelectorAll('.user-message-text')).toHaveLength(2);
+    expect(container?.querySelector('.prompt-actions')).toBeNull();
   });
 
   it('shows the plan agent above planning prompts only', () => {
@@ -838,13 +839,13 @@ describe('Message user prompt rendering', () => {
     expect(cards?.[1]?.querySelector('.message-attachment-chip')).toBeNull();
   });
 
-  it('fades overflowing user prompt text until it is scrolled to the end', () => {
-    mount(() =>
+  it('remembers prompt expansion across remounts and clears the controls when the text fits', () => {
+    const view = () =>
       Message({
         info: userMessage('message-1'),
         parts: [textPart('text-1', 'A long prompt')],
-      })
-    );
+      });
+    mount(view);
 
     const scrollContainer = container?.querySelector<HTMLElement>('.user-message-text-scroll');
     expect(scrollContainer).not.toBeNull();
@@ -857,11 +858,20 @@ describe('Message user prompt rendering', () => {
     scrollContainer!.dispatchEvent(new Event('scroll'));
     flushSolid();
     expect(scrollContainer?.classList.contains('has-more-below')).toBe(true);
-
-    scrollContainer!.scrollTop = 140;
-    scrollContainer!.dispatchEvent(new Event('scroll'));
+    const toggle = () => container!.querySelector<HTMLButtonElement>('.prompt-toggle');
+    expect(toggle()?.textContent).toContain('Show more');
+    toggle()!.click();
     flushSolid();
-    expect(scrollContainer?.classList.contains('has-more-below')).toBe(false);
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('true');
+    cleanup?.();
+    flushSolid();
+    mount(view);
+    expect(toggle()?.textContent).toContain('Show less');
+    toggle()!.click();
+    flushSolid();
+    container!.querySelector('.user-message-text-scroll')!.dispatchEvent(new Event('scroll'));
+    flushSolid();
+    expect(toggle()).toBeNull();
   });
 
   it('renders fenced user prompt text as a clipped code block with an overflow fade', async () => {
@@ -1915,7 +1925,7 @@ describe('Message user rendering', () => {
     expect(notice?.textContent).not.toContain('-0');
   });
 
-  it('copies inline attachment mentions using their original marker text', () => {
+  it('copies inline attachment mentions using their original marker text without preview controls', () => {
     mount(() =>
       Message({
         info: userMessage('message-copy-inline-attachment'),
@@ -1932,6 +1942,14 @@ describe('Message user rendering', () => {
     );
 
     const messageCard = container?.querySelector<HTMLElement>('.rendered-markdown');
+    const preview = messageCard!.querySelector<HTMLElement>('.user-message-text-scroll')!;
+    Object.defineProperties(preview, {
+      clientHeight: { value: 100 },
+      scrollHeight: { value: 240 },
+    });
+    preview.dispatchEvent(new Event('scroll'));
+    flushSolid();
+    expect(messageCard?.querySelector('.prompt-actions')).not.toBeNull();
     const selection = window.getSelection();
     const range = document.createRange();
     range.selectNodeContents(messageCard!);

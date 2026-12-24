@@ -1,9 +1,16 @@
 import { isSessionResumeMessage } from '../../shared/session-pauses';
-import type { Message, Part } from '../types';
+import type { Message, Part, UserMessage } from '../types';
 import { isContinuationAssistantFinish } from './message-metrics';
 import { parseSkillAttachment } from './skill-reference';
 
 type SteeringEntry = { info: Message; parts?: Part[] };
+
+/** Incoming agent messages use the user role but never start or steer a local turn. */
+export function isDeliveredLocalPrompt(
+  info: Message | undefined
+): info is UserMessage & { pendingDelivery?: undefined; originSessionID?: undefined } {
+  return info?.role === 'user' && !info.pendingDelivery && !info.originSessionID;
+}
 
 /** The read-only panel above the composer owns these until delivery. */
 export function isPendingComposerMessage(info: Message) {
@@ -43,7 +50,7 @@ export function collectSteeringMessages(
       assistantStartsBySessionId.set(info.sessionID, info.time.created);
       continue;
     }
-    if (info.pendingDelivery) continue;
+    if (!isDeliveredLocalPrompt(info)) continue;
     if (parts && isSessionResumeMessage(parts)) {
       endsBySessionId.set(info.sessionID, null);
       continue;

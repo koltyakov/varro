@@ -164,6 +164,7 @@ import type {
 } from './message-list/history-loading';
 import { createHistoryLoading } from './message-list/history-loading';
 import { createLoadingRow } from './message-list/loading-row';
+import { SelectionHold } from './message-list/selection-hold';
 import { createVirtualWindow } from './message-list/virtual-range';
 import { createDialogSummaries } from './message-list/dialog-summaries';
 import { createItemEntrances } from './message-list/item-entrances';
@@ -2261,6 +2262,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   const virtualMetrics = createMemo(readVirtualMetrics, { lazy: true });
   let heldPrependHeadId: string | undefined;
 
+  const selectionHold = new SelectionHold({
+    container: () => containerRef,
+    track: () => trackRef,
+    mountedMessageRows,
+    messageIds,
+    shouldVirtualize,
+    mountHeldRows,
+  });
   const { visibleRange } = createVirtualWindow({
     segments,
     autoScroll,
@@ -2310,6 +2319,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     pendingInlineDiffLoads,
     shouldVirtualize,
     virtualMetrics,
+    selectedRows: selectionHold.rows,
     get heldPrependHeadId() {
       return heldPrependHeadId;
     },
@@ -4514,8 +4524,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     // Above the viewport the whole answer moved. Layout may already have clamped
     // part of the way, so compensate only the residual viewport displacement.
     if (!containerRef || anchor.top > containerRef.getBoundingClientRect().top) return;
+    moveFollowPrefix(anchor.scrollTop, delta);
+  }
+
+  function moveFollowPrefix(previousScrollTop: number, delta: number) {
+    if (!containerRef) return;
     if (Math.abs(delta) > 0.5) setPreservedScrollTop(containerRef.scrollTop + delta);
-    const offset = containerRef.scrollTop - anchor.scrollTop;
+    const offset = containerRef.scrollTop - previousScrollTop;
     lastAutoScrolledBottomScrollTop += offset;
     bottomFollowMotion.translate(offset);
   }
@@ -5775,6 +5790,20 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     flushPendingMountedRowMeasurements(scrollDestination);
   }
 
+  function mountHeldRows() {
+    // Measurement already compensates a detached reader. A followed bottom would take the
+    // rows mounted above it for new output, and ease toward the end of them.
+    const row = autoScroll()
+      ? mountedMessageRows.get(messageIds()[visibleRange().coreStart] ?? '')
+      : undefined;
+    const rowTop = row?.getBoundingClientRect().top ?? 0;
+    const previousScrollTop = containerRef?.scrollTop ?? 0;
+    flushScrollMounts();
+    alignRowsBeforeScrollDestination();
+    if (row?.isConnected)
+      moveFollowPrefix(previousScrollTop, row.getBoundingClientRect().top - rowTop);
+  }
+
   function onScroll() {
     if (!containerRef) return;
     applyPendingScrollFloor();
@@ -6856,13 +6885,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       }
     }
     const isDiffToggle = control.matches('.diff-view-toggle, .diff-view-item-expandable');
-    // The sender stays at the top while the disclosure button moves to the end of the text.
-    const incoming = control.matches('.cross-session-toggle')
-      ? control.closest<HTMLElement>('.cross-session-message')
+    // The disclosure button moves to the end of the text. Keep the bubble's top in place.
+    const prompt = control.matches('.prompt-toggle')
+      ? control.closest<HTMLElement>('.user-message-image-text-bubble, .user-message-card')
       : null;
     const anchor = isDiffToggle
       ? (control.closest<HTMLElement>('.diff-view-item') ?? control)
-      : (incoming ?? followup ?? control);
+      : (prompt ?? followup ?? control);
     const expandsCompactActivity =
       control.matches('.assistant-activity-summary') &&
       control.getAttribute('aria-expanded') === 'false';
@@ -6878,7 +6907,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       control.matches('.tool-invocation-header') &&
       control.getAttribute('aria-expanded') === 'false';
     const expandsPrompt =
-      !!(followup || incoming) && control.getAttribute('aria-expanded') === 'false';
+      !!(followup || prompt) && control.getAttribute('aria-expanded') === 'false';
     const resumeBottomFollow =
       (expandsCompactActivity || expandsActiveActivity || expandsToolDetails || expandsPrompt) &&
       (autoScroll() || pinnedToBottom || followModeLocked);
@@ -7406,6 +7435,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     document.addEventListener('keydown', handleKeyDownCapture, true);
     document.addEventListener('pointerup', releasePointerScrollOwnership);
     document.addEventListener('pointercancel', releasePointerScrollOwnership);
+    cleanups.push(selectionHold.bind());
     lastContainerClientHeight = containerRef.clientHeight;
     lastHostViewportWidth = window.innerWidth;
     lastHostViewportHeight = window.innerHeight;

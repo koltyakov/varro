@@ -1,15 +1,7 @@
 import { createMemo, createSignal, Show } from 'solid-js';
-import { ariaBoolean } from '../../lib/aria';
-import {
-  getCrossSessionExpansionKey,
-  getMessageBlockExpanded,
-  setMessageBlockExpanded,
-  trackMessageBlockExpansionState,
-} from '../../lib/tool-call-expansion-state';
-import { navArrowDownIcon, navArrowUpIcon } from '../../lib/ui-icons';
+import { isPromptExpanded } from '../../lib/tool-call-expansion-state';
 import type { Part } from '../../types';
-import { CopyIconButton } from '../CopyIconButton';
-import { UiIcon } from '../UiIcon';
+import { PromptActions } from './PromptActions';
 import { SessionSender } from './SessionSender';
 import { UserMessageContent } from './UserMessageContent';
 
@@ -19,11 +11,7 @@ export function CrossSessionMessage(props: {
   text: string;
   parts: Part[];
 }) {
-  const key = () => getCrossSessionExpansionKey(props.messageId);
-  const expanded = createMemo(() => {
-    trackMessageBlockExpansionState();
-    return getMessageBlockExpanded(key()) ?? false;
-  });
+  const expanded = createMemo(() => isPromptExpanded(props.messageId));
   // Avoid mounting the entire document for long prompts. CSS also limits wrapping
   // within these lines, including a single paragraph in a narrow sidebar.
   const preview = createMemo(() => {
@@ -45,22 +33,7 @@ export function CrossSessionMessage(props: {
         <div class="rendered-markdown cross-session-preview">{preview()}</div>
       </Show>
       <Show when={preview() || wrapped() || expanded()}>
-        <div class="cross-session-actions">
-          <button
-            type="button"
-            class="cross-session-toggle"
-            aria-expanded={ariaBoolean(expanded())}
-            onClick={() => setMessageBlockExpanded(key(), !expanded())}
-          >
-            {expanded() ? 'Show less' : 'Show more'}
-            <UiIcon
-              source={expanded() ? navArrowUpIcon : navArrowDownIcon}
-              width={14}
-              height={14}
-            />
-          </button>
-          <CopyIconButton text={props.text} label="full message" />
-        </div>
+        <PromptActions messageId={props.messageId} expanded={expanded()} text={props.text} />
       </Show>
     </>
   );

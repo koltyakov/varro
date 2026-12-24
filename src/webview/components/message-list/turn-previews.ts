@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, type Accessor } from 'solid-js';
 import { state } from '../../lib/state';
 import { isSessionResumeMessage } from '../../../shared/session-pauses';
-import { collectSteeringMessages } from '../../lib/message-steering';
+import { collectSteeringMessages, isDeliveredLocalPrompt } from '../../lib/message-steering';
 import type { SteeringMessages } from '../../lib/message-steering';
 import type { MessageEntry } from '../../types';
 import { hasUserMessageContent, parseUserMessageContent } from '../../lib/user-message-content';
@@ -33,7 +33,7 @@ function numberPrompts(messages: readonly MessageEntry[], previous?: PromptNumbe
   const turnsBySessionId = new Map(previous?.turnsBySessionId);
   const steering = collectSteeringMessages(messages, previous?.steering);
   for (const message of messages) {
-    if (message.info.role !== 'user' || message.info.pendingDelivery) continue;
+    if (!isDeliveredLocalPrompt(message.info)) continue;
     if (isSessionResumeMessage(message.parts)) continue;
     if (getFollowupActionTitle(message.info, message.parts) !== null) continue;
     const parsed = parseUserMessageContent(message.parts);
@@ -64,10 +64,11 @@ export function getActiveTurnMessageId(
 ): string | null {
   if (firstVisibleIndex === null) return stickyTurnId ?? fallbackTurnId;
   const firstVisibleMessage = messages[firstVisibleIndex];
-  if (firstVisibleMessage?.info.role === 'user') return firstVisibleMessage.info.id;
+  if (isDeliveredLocalPrompt(firstVisibleMessage?.info)) return firstVisibleMessage.info.id;
   if (stickyTurnId) return stickyTurnId;
   for (let index = firstVisibleIndex; index >= 0; index -= 1) {
-    if (messages[index]?.info.role === 'user') return messages[index]!.info.id;
+    const info = messages[index]?.info;
+    if (isDeliveredLocalPrompt(info)) return info.id;
   }
   return fallbackTurnId;
 }

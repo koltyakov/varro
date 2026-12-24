@@ -20,7 +20,7 @@ function resizeObserverEntry(target: Element): ResizeObserverEntry {
  * Installs a fake `ResizeObserver` with fake timers, observes two elements, and returns a way to
  * deliver resize entries for the given elements.
  */
-function observeTwoElements() {
+function observeTwoElements(timing: 'frame' | 'settled' = 'settled') {
   vi.useFakeTimers();
   let notifyResize: ResizeObserverCallback | undefined;
   const observe = vi.fn();
@@ -41,7 +41,7 @@ function observeTwoElements() {
   const second = document.createElement('div');
   const firstCallback = vi.fn();
   const secondCallback = vi.fn();
-  const disposeFirst = observeSettledResize(first, firstCallback);
+  const disposeFirst = observeSettledResize(first, firstCallback, timing);
   const disposeSecond = observeSettledResize(second, secondCallback);
   const notify = (...targets: Element[]) =>
     // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
@@ -60,6 +60,21 @@ function observeTwoElements() {
 }
 
 describe('observeSettledResize', () => {
+  it('coalesces disclosure measurements before resize settles and cancels on unmount', async () => {
+    const observed = observeTwoElements('frame');
+    observed.notify(observed.first, observed.second);
+    observed.notify(observed.first);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(observed.firstCallback).toHaveBeenCalledOnce();
+    expect(observed.secondCallback).not.toHaveBeenCalled();
+    observed.notify(observed.first);
+    observed.disposeFirst();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(observed.firstCallback).toHaveBeenCalledOnce();
+    expect(observed.secondCallback).toHaveBeenCalledOnce();
+    observed.disposeSecond();
+  });
+
   it('coalesces resize deliveries for each observed element', async () => {
     const observed = observeTwoElements();
 

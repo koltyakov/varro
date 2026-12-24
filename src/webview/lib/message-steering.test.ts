@@ -41,6 +41,18 @@ function response(
 }
 
 describe('collectSteeringMessages', () => {
+  it('does not let an incoming queued message turn the next local prompt into a steer', () => {
+    const incoming = prompt('incoming', 4);
+    incoming.info.originSessionID = 'ses_sender';
+    incoming.info.delivery = 'queue';
+    const history = collectSteeringMessages([
+      prompt('prompt', 1),
+      response('done', { finish: 'stop', time: { created: 2, completed: 3 } }),
+      incoming,
+    ]);
+    expect([...collectSteeringMessages([prompt('next', 5)], history).ids]).toEqual([]);
+  });
+
   it('uses retained delivery for background steering and queued follow-ups without full history', () => {
     const steer = prompt('background-steer', 10);
     steer.info.delivery = 'steer';

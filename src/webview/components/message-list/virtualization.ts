@@ -63,6 +63,9 @@ export type VisibleRange = {
   pinnedIndex?: number;
   pinnedGapStart?: number;
   pinnedGapEnd?: number;
+  /** Mounted rows that a text selection covers. */
+  selectedStart?: number;
+  selectedEnd?: number;
 };
 
 export function alignBlockSizeToPixel(blockSize: number) {

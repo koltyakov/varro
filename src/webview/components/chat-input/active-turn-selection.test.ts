@@ -69,6 +69,7 @@ describe('active turn selection', () => {
       user({ sessionID: 'child', agent: 'plan', model: changed }),
       user({ pendingDelivery: 'queue', model: changed }),
       user({ delivery: 'steer', model: changed }),
+      user({ originSessionID: 'ses_sender', delivery: 'queue', model: changed }),
     ];
     expect(matchesActiveTurnSelection(messages, 'session-1', 'build', model)).toBe(true);
     expect(matchesActiveTurnSelection(messages, 'session-1', 'build', changed)).toBe(false);

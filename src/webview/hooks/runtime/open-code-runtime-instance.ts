@@ -56,7 +56,7 @@ import {
   setMissedTranscriptPending,
   shouldRemovePermissionGroup,
 } from '../../lib/message-list-layout';
-import { collectSteeringMessages } from '../../lib/message-steering';
+import { collectSteeringMessages, isDeliveredLocalPrompt } from '../../lib/message-steering';
 import { isWorkspaceDirectoryText } from '../../lib/part-utils';
 import { parseSkillAttachment } from '../../lib/skill-reference';
 import { resolveTaskSessionId } from '../../lib/task-session';
@@ -955,8 +955,7 @@ const promptHistoryPageLoads = new Map<
 
 function hasPreviewablePromptContent(entry: MessageEntry, steeringIds: ReadonlySet<string>) {
   if (
-    entry.info.role !== 'user' ||
-    entry.info.pendingDelivery ||
+    !isDeliveredLocalPrompt(entry.info) ||
     steeringIds.has(entry.info.id) ||
     getFollowupActionTitle(entry.info, entry.parts) !== null
   ) {

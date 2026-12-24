@@ -1,5 +1,5 @@
 import { isSessionResumeMessage } from '../../../shared/session-pauses';
-import { collectSteeringMessages } from '../../lib/message-steering';
+import { collectSteeringMessages, isDeliveredLocalPrompt } from '../../lib/message-steering';
 import {
   getUserMessageMarkupSuffix,
   getUserMessagePreviewText,
@@ -72,7 +72,7 @@ export function getStickyUserMessagePreview(
   const firstVisibleEntry = messages[firstVisibleMessageIndex];
   if (!firstVisibleEntry) return null;
   if (
-    firstVisibleEntry.info.role === 'user' &&
+    isDeliveredLocalPrompt(firstVisibleEntry.info) &&
     !steeringMessageIds.has(firstVisibleEntry.info.id) &&
     !isSessionResumeMessage(firstVisibleEntry.parts) &&
     !isPlanImplementationMessage(firstVisibleEntry.info, firstVisibleEntry.parts) &&
@@ -89,7 +89,7 @@ export function getStickyUserMessagePreview(
   for (let i = firstVisibleMessageIndex; i >= 0; i--) {
     const entry = messages[i];
     if (!entry) continue;
-    if (entry.info.role !== 'user') continue;
+    if (!isDeliveredLocalPrompt(entry.info)) continue;
     if (steeringMessageIds.has(entry.info.id)) continue;
     if (isSessionResumeMessage(entry.parts)) continue;
     if (isPlanImplementationMessage(entry.info, entry.parts)) continue;
@@ -118,7 +118,8 @@ export function getUserMessageNavigationPreviews(
   const previews: StickyUserMessagePreview[] = [];
   for (const [position, entry] of messages.entries()) {
     const index = indexOffset + position;
-    if (entry.info.role !== 'user' || subagentSessionIds.has(entry.info.sessionID)) continue;
+    if (!isDeliveredLocalPrompt(entry.info) || subagentSessionIds.has(entry.info.sessionID))
+      continue;
     if (isSessionResumeMessage(entry.parts)) continue;
     if (getFollowupActionTitle(entry.info, entry.parts) !== null) continue;
     // Preview text and counts read the same parts; one parse serves both.

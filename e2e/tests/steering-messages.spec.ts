@@ -115,6 +115,9 @@ for (const theme of ['dark', 'light']) {
           mime: 'image/svg+xml',
           url: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNjAiIGhlaWdodD0iODAiPjxyZWN0IHdpZHRoPSIxNjAiIGhlaWdodD0iODAiIGZpbGw9IiM4ODgiLz48L3N2Zz4=',
         });
+      const incoming = prompt('agent-update', 4);
+      incoming.info.originSessionID = 'ses_sender';
+      incoming.info.delivery = 'queue';
       const messages: MessageEntry[] = [
         prompt('prompt', 1),
         {
@@ -130,6 +133,7 @@ for (const theme of ['dark', 'light']) {
           ],
         },
         prompt('steer-first', 4),
+        incoming,
         steer,
         {
           info: {
@@ -183,6 +187,9 @@ for (const theme of ['dark', 'light']) {
       );
       await page.keyboard.down('Alt');
       await expect(ordinary.locator('.prompt-number-badge')).toHaveText('1');
+      const agentCard = page.locator('[data-msg-id="agent-update"] .cross-session-message');
+      await expect(agentCard).toBeVisible();
+      await expect(agentCard.locator('.prompt-number-badge')).toHaveCount(0);
       await expect(page.locator('[data-msg-id="steer-first"] .prompt-number-badge')).toHaveText(
         '1.1'
       );
@@ -215,12 +222,21 @@ for (const theme of ['dark', 'light']) {
       });
       expect(geometry).toEqual({ width: 0, height: 0 });
 
+      // The incoming card must neither replace nor push away the original prompt.
+      await list.evaluate((element) => {
+        const agent = element.querySelector('.cross-session-message')!;
+        element.scrollTop +=
+          agent.getBoundingClientRect().top - element.getBoundingClientRect().top + 2;
+      });
+      const sticky = page.locator('[data-sticky-msg-id="prompt"] .latest-user-message-sticky');
+      await expect(sticky).toBeVisible();
+      await expect(agentCard).toBeInViewport();
+      await expect(page.locator('[data-sticky-msg-id="agent-update"]')).toHaveCount(0);
       await list.evaluate((element) => {
         const card = element.querySelector('[data-msg-id="steer"] .user-message-card')!;
         element.scrollTop +=
           card.getBoundingClientRect().bottom - element.getBoundingClientRect().top + 12;
       });
-      const sticky = page.locator('[data-sticky-msg-id="prompt"] .latest-user-message-sticky');
       await expect(sticky).not.toHaveClass(/user-message-steering/);
       await expect(sticky).toBeVisible();
       await expect(page.locator('[data-sticky-msg-id="steer-first"]')).toHaveCount(0);

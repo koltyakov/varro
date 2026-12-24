@@ -92,6 +92,23 @@ function mountList(): HTMLDivElement {
 }
 
 describe('getStickyUserMessagePreview', () => {
+  it.each(['queue', 'steer'] as const)(
+    'ignores an incoming %s and its response as sticky owners',
+    (delivery) => {
+      const messages: MessageEntry[] = [
+        textEntry(userMessage('root'), 'Local prompt'),
+        textEntry(
+          { ...userMessage('agent'), originSessionID: 'ses_sender', delivery },
+          'Agent update'
+        ),
+        textEntry(assistantMessage('answer', { parentID: 'agent' }), 'Response'),
+      ];
+      expect(getStickyUserMessagePreview(messages, 1)?.id).toBe('root');
+      expect(getStickyUserMessagePreview(messages, 2)?.id).toBe('root');
+      expect(getStickyUserMessagePreview(messages.slice(1), 1)).toBeNull();
+    }
+  );
+
   it.each([2, 3])(
     'keeps the turn prompt when steering or its response is visible at %s',
     (index) => {

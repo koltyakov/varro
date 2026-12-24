@@ -3312,12 +3312,18 @@ kbd {
   gap: 4px;
 }
 
-.user-message-card-wrapperless
-  > .rendered-markdown
-  > .user-message-text-scroll
-  > p.user-message-text
-  > .inline-chip {
+.user-message-card-wrapperless .inline-chip {
   margin: 0;
+  background: transparent;
+  border: 1px dashed var(--color-vscode-border-strong);
+  border-radius: var(--radius-chip);
+  color: var(--color-vscode-fg);
+}
+
+.user-message-card-wrapperless .inline-chip:hover {
+  background: var(--color-vscode-surface-hover);
+  border-style: solid;
+  border-color: var(--color-vscode-border-strong);
 }
 
 .user-message-card:hover .user-message-text-scroll {
@@ -3532,6 +3538,7 @@ kbd {
   background: transparent;
 }
 
+.user-message-card:has(> .reserve-preview-strip),
 .user-message-card:has(.message-file-attachments.message-attachments-leading):not(
     :has(.user-message-leading-content)
   ) {

@@ -9,7 +9,11 @@ export function getActiveTurnSelection(messages: readonly MessageEntry[], sessio
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const info = messages[index]!.info;
     if (info.sessionID !== sessionId) continue;
-    if (info.role === 'user' && (info.pendingDelivery || info.delivery === 'steer')) continue;
+    if (
+      info.role === 'user' &&
+      (info.pendingDelivery || info.originSessionID || info.delivery === 'steer')
+    )
+      continue;
     // The active prompt is normally near the tail. Scanning from the beginning also makes
     // the caller track metadata for every unrelated historical message on each selection check.
     const parent =

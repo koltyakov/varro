@@ -46,12 +46,15 @@ afterEach(() => {
 
 describe('countPlanningTurns', () => {
   it('counts typed prompts in the session and ignores synthetic reminders', () => {
+    const incoming = userTurn('incoming', 'Agent update');
+    if (incoming.info.role === 'user') incoming.info.originSessionID = 'ses_sender';
     const messages = [
       userTurn('reminder', 'You are in Plan mode.', true),
       userTurn('first', 'Plan the change'),
       planReply('reply-1', 'Step 1'),
       userTurn('second', 'Also cover tests'),
       userTurn('other', 'Elsewhere', false, 'other'),
+      incoming,
     ];
     expect(countPlanningTurns('plan-session', messages)).toBe(2);
     expect(countPlanningTurns('plan-session', messages.slice(0, 3))).toBe(1);

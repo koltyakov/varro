@@ -115,6 +115,7 @@ export function createContextUsage(options: UsageOptions) {
       // Automatic records continue the existing turn, even when their parts arrive later.
       if (
         entry.info.pendingDelivery ||
+        entry.info.originSessionID ||
         entry.info.delivery === 'steer' ||
         (!isSessionResumeMessage(entry.parts) &&
           !hasUserMessageContent(parseUserMessageContent(entry.parts)))

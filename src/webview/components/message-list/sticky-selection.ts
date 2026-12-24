@@ -1,6 +1,7 @@
 import { createMemo, untrack, type Accessor } from 'solid-js';
 
 import type { MessageEntry } from '../../types';
+import { isDeliveredLocalPrompt } from '../../lib/message-steering';
 import {
   getStickyUserMessagePreview,
   isMessageHiddenBehindStickyPreview,
@@ -111,7 +112,9 @@ export function createStickySelection(host: StickySelectionOptions) {
       const rowBottom = rowRect.bottom - containerRect.top;
       if (rowBottom <= 0 || rowTop >= currentViewportHeight) continue;
       firstVisibleMessageIndex =
-        index > 0 && rowTop > 0 && visibleMessages[index]?.info.role === 'user' ? index - 1 : index;
+        index > 0 && rowTop > 0 && isDeliveredLocalPrompt(visibleMessages[index]?.info)
+          ? index - 1
+          : index;
       break;
     }
 
@@ -153,7 +156,9 @@ export function createStickySelection(host: StickySelectionOptions) {
     ) {
       const loadedMessageIds = messageIndexById();
       const boundaryPrompts = (olderPromptsOutsideTranscript() ?? [])
-        .filter((entry) => entry.info.role === 'user' && !loadedMessageIds.has(entry.info.id))
+        .filter(
+          (entry) => isDeliveredLocalPrompt(entry.info) && !loadedMessageIds.has(entry.info.id)
+        )
         .toSorted((left, right) => left.info.time.created - right.info.time.created);
       if (boundaryPrompts.length > 0) {
         const boundaryPreview = getStickyUserMessagePreview(
@@ -246,7 +251,7 @@ export function createStickySelection(host: StickySelectionOptions) {
     const steeringIds = steeringMessageIds();
     for (let index = messageIndex + 1; index < currentMessages.length; index += 1) {
       const nextMessage = currentMessages[index];
-      if (nextMessage?.info.role !== 'user') continue;
+      if (!isDeliveredLocalPrompt(nextMessage?.info)) continue;
       if (steeringIds.has(nextMessage.info.id)) continue;
       if (isPlanImplementationMessage(nextMessage.info, nextMessage.parts)) continue;
       if (getFollowupActionTitle(nextMessage.info, nextMessage.parts) !== null) continue;
@@ -281,6 +286,7 @@ export function createStickySelection(host: StickySelectionOptions) {
       if (rowMessageId && steeringIds.has(rowMessageId)) continue;
       const rowMessageIndex = rowMessageId ? messageIndexById().get(rowMessageId) : undefined;
       const rowMessage = rowMessageIndex === undefined ? undefined : messages()[rowMessageIndex];
+      if (rowMessage && !isDeliveredLocalPrompt(rowMessage.info)) continue;
       if (rowMessage && isPlanImplementationMessage(rowMessage.info, rowMessage.parts)) continue;
       if (rowMessage && getFollowupActionTitle(rowMessage.info, rowMessage.parts) !== null)
         continue;

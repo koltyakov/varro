@@ -1,10 +1,9 @@
 # Changelog
 
-## 1.4.x - December 2026
+## 1.5.0 - December 2026
 
+- Choose **Show more** to expand a long prompt in place, or copy the full prompt without expanding it.
 - Messages from other OpenCode v2 chats appear above the composer while queued. Click the workspace name to open the sending chat, or choose **Show more** after delivery to read a long message at full width without losing your place.
-- On OpenCode v2, [side questions](docs/usage.md#side-questions) now open beside the main chat when there's room. Minimize the panel while you wait for an answer, or undo an accidental close within five seconds.
-- Use **Find File** in **Worktree Files** to search another worktree. Files with uncommitted changes appear first.
 - In **Worktree** scope, each expanded group shows up to five chats by default. **Show more** tells you if any hidden chats need input or failed.
 - Folder and worktree headers now show each distinct chat status, even when the group is collapsed.
 - Chats saved under a symlink and its target now appear together in the session list.
@@ -12,6 +11,11 @@
 - On OpenCode v2, the final reply still triggers an unread indicator and notification if you read an earlier step.
 - Before retrying an unconfirmed prompt, Varro checks whether it already appears in the chat history. This also works after a restart.
 - Pending permission requests stay visible when Varro groups edits into one card.
+
+## 1.4.x - December 2026
+
+- On OpenCode v2, [side questions](docs/usage.md#side-questions) now open beside the main chat when there's room. Minimize the panel while you wait for an answer, or undo an accidental close within five seconds.
+- Use **Find File** in **Worktree Files** to search another worktree. Files with uncommitted changes appear first.
 
 ## 1.3.x - December 2026
 
