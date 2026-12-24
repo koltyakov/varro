@@ -592,6 +592,10 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
   min-height: var(--session-skeleton-height);
 }
 
+.session-list-continuation .session-search-continue {
+  justify-self: center;
+}
+
 .session-list-continuation-status {
   animation: session-list-pulse 1.2s ease-in-out infinite alternate;
 }
@@ -890,12 +894,28 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
 }
 
 .session-worktree-group-label {
+  display: flex;
+  gap: 4px;
   min-width: 0;
-  overflow-wrap: anywhere;
   line-height: 1.3;
 }
 
+.session-worktree-group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-worktree-group-status {
+  display: inline-flex;
+  flex: 0 0 12px;
+  align-items: center;
+  justify-content: center;
+}
+
 .session-worktree-group-count {
+  flex: 0 0 auto;
   color: var(--color-vscode-muted);
   font-weight: 200;
   font-variant-numeric: tabular-nums;

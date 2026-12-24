@@ -1486,45 +1486,179 @@ describe('SessionListView model details', () => {
     expect(headers()[1]!.indicator?.getAttribute('aria-label')).toBe('Running');
   });
 
-  it('caps an expanded worktree group to the visible list height and reveals the rest on demand', async () => {
-    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
-      scope: 'project',
-      git: true,
+  describe('capped worktree groups', () => {
+    const inFeature = { directory: '/worktrees/feature', isGitWorktree: true };
+    const rowIds = () =>
+      Array.from(container.querySelectorAll('.session-item'), (row) =>
+        row.getAttribute('data-session-id')
+      );
+    const more = () => container.querySelector<HTMLButtonElement>('.session-worktree-group-more');
+    const toggle = () =>
+      container.querySelector<HTMLButtonElement>('.session-worktree-group-toggle')!;
+    const press = (key: string, init: KeyboardEventInit = {}) => {
+      const list = container.querySelector<HTMLElement>('.session-list-view')!;
+      list.focus();
+      list.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+      );
+      flushSolid();
+    };
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    beforeEach(() => {
+      HTMLElement.prototype.scrollIntoView = vi.fn();
     });
-    openRepoWorkspace();
-    const now = Date.now();
-    seedSessions(
-      Array.from({ length: 20 }, (_, index) =>
-        session(`feature-${index}`, now - index * 1000, {
-          directory: '/worktrees/feature',
-          isGitWorktree: true,
+    afterEach(() => {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      applyState(storePath('permissions', []));
+    });
+    const renderGroups = async (sessions: Session[]) => {
+      vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+        scope: 'project',
+        git: true,
+      });
+      openRepoWorkspace();
+      seedSessions(sessions);
+      renderSessionList();
+      await vi.waitFor(() => expect(toggle()).not.toBeNull());
+      flushSolid();
+    };
+    const featureSessions = (count: number, now = Date.now()) =>
+      Array.from({ length: count }, (_, index) =>
+        session(`feature-${index}`, now - index * 60_000, inFeature)
+      );
+    const requestPermission = (sessionID: string) => {
+      applyState(
+        storePath('permissions', [
+          {
+            id: `permission-${sessionID}`,
+            type: 'bash',
+            messageID: 'message-1',
+            sessionID,
+            title: 'Run tests',
+            metadata: {},
+            time: { created: 1 },
+          },
+        ])
+      );
+      flushSolid();
+    };
+
+    it('shows five sessions and resets the revealed rest when the group collapses', async () => {
+      await renderGroups(featureSessions(20));
+      click(toggle());
+      expect(rowIds()).toHaveLength(5);
+      expect(more()!.textContent).toBe('Show 15 more');
+
+      click(more()!);
+      expect(rowIds()).toHaveLength(20);
+      expect(more()).toBeNull();
+
+      click(toggle());
+      click(toggle());
+      expect(rowIds()).toHaveLength(5);
+    });
+
+    it('reports hidden sessions that need input without moving rows or focus', async () => {
+      await renderGroups(featureSessions(8));
+      click(toggle());
+      press('ArrowDown');
+      press('ArrowDown');
+      const focused = () =>
+        container.querySelector('.session-item.keyboard-focus')?.getAttribute('data-session-id');
+      const before = rowIds();
+      expect(focused()).toBe('feature-1');
+
+      requestPermission('feature-7');
+
+      expect(rowIds()).toEqual(before);
+      expect(focused()).toBe('feature-1');
+      expect(more()!.textContent).toBe('Show 3 more · 1 needs input');
+    });
+
+    it('keeps keyboard focus on the same session when rows move', async () => {
+      const now = Date.now();
+      const sessions = featureSessions(3, now - 3_600_000);
+      await renderGroups(sessions);
+      click(toggle());
+      press('ArrowDown');
+      press('ArrowDown');
+
+      seedSessions([...sessions, session('newest', now, inFeature)]);
+
+      expect(rowIds()).toEqual(['newest', 'feature-0', 'feature-1', 'feature-2']);
+      expect(
+        container.querySelector('.session-item.keyboard-focus')?.getAttribute('data-session-id')
+      ).toBe('feature-1');
+    });
+
+    it('shows every session of an expanded group while selecting', async () => {
+      await renderGroups(featureSessions(8));
+      click(toggle());
+      press('a', { ctrlKey: true });
+      press('a', { ctrlKey: true });
+
+      expect(rowIds()).toHaveLength(8);
+      expect(container.querySelector('.session-selection-all')?.textContent).toBe('8 selected');
+    });
+
+    it('prefers active work over background waits and pending input over failures', async () => {
+      const now = Date.now();
+      await renderGroups(featureSessions(3, now));
+      applyState(
+        storePath('sessionStatus', {
+          'feature-0': { type: 'busy' },
+          'feature-1': { type: 'busy', background: true, backgroundStartedAt: now - 120_000 },
         })
-      )
-    );
-    renderSessionList();
-    await vi.waitFor(() =>
-      expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(1)
-    );
-    flushSolid();
-    click(container.querySelector<HTMLButtonElement>('.session-worktree-group-toggle')!);
-    expect(container.querySelectorAll('.session-item')).toHaveLength(20);
+      );
+      flushSolid();
+      const label = () =>
+        container.querySelector('.session-worktree-group-indicator')?.getAttribute('aria-label');
+      expect(label()).toBe('Running');
 
-    const scroll = container.querySelector<HTMLElement>('.session-list-scroll')!;
-    Object.defineProperties(scroll, {
-      clientHeight: { configurable: true, value: 200 },
-      scrollHeight: { configurable: true, value: 1000 },
+      applyState(storePath('failedSessionIds', ['feature-2']));
+      applyState(storePath('failedSessionUpdatedAt', { 'feature-2': now + 1_000 }));
+      flushSolid();
+      expect(label()).toBe('Failed');
+
+      requestPermission('feature-1');
+      expect(label()).toBe('Attention needed');
     });
-    window.dispatchEvent(new Event('resize'));
-    flushSolid();
-    await Promise.resolve();
-    flushSolid();
-    expect(container.querySelectorAll('.session-item')).toHaveLength(3);
-    const more = container.querySelector<HTMLButtonElement>('.session-worktree-group-more')!;
-    expect(more.textContent).toBe('Show 17 more');
 
-    click(more);
-    expect(container.querySelectorAll('.session-item')).toHaveLength(20);
-    expect(container.querySelector('.session-worktree-group-more')).toBeNull();
+    it('loads older sessions only on request', async () => {
+      const observed = new Map<Element, IntersectionObserverCallback>();
+      class TestIntersectionObserver {
+        constructor(private readonly callback: IntersectionObserverCallback) {}
+        observe(target: Element) {
+          observed.set(target, this.callback);
+        }
+        unobserve(target: Element) {
+          observed.delete(target);
+        }
+        disconnect() {
+          for (const [target, callback] of observed)
+            if (callback === this.callback) observed.delete(target);
+        }
+      }
+      globalThis.IntersectionObserver =
+        fixture<typeof IntersectionObserver>(TestIntersectionObserver);
+      applyState(storePath('sessionsHasMore', true));
+      await renderGroups(featureSessions(60, Date.now() - 30 * 86_400_000));
+      const continuation = container.querySelector('.session-list-continuation')!;
+      loadMoreSessionsMock.mockClear();
+
+      observed.get(continuation)!(
+        [fixture<IntersectionObserverEntry>({ target: continuation, isIntersecting: true })],
+        fixture<IntersectionObserver>({})
+      );
+      flushSolid();
+      expect(loadMoreSessionsMock).not.toHaveBeenCalled();
+      expect(continuation.querySelector('.session-list-skeleton-row')).toBeNull();
+
+      const button = continuation.querySelector<HTMLButtonElement>('.session-search-continue')!;
+      expect(button.textContent?.trim()).toBe('Load more sessions');
+      click(button);
+      expect(loadMoreSessionsMock).toHaveBeenCalledOnce();
+    });
   });
 
   it('remembers expanded and collapsed groups by directory when reopening the list', async () => {
