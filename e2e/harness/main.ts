@@ -260,6 +260,8 @@ type HarnessWindow = Window & {
     releaseStartup?: () => void;
     releaseNextHistoryRequest?: () => boolean;
     pendingHistoryRequestCount?: () => number;
+    /** While set, transcript reads wait for it. A rejection loses the reply. */
+    transcriptReplyGate?: Promise<void>;
     getSessionMessages?: (sessionId: string) => MessageEntry[];
     getPendingPermissions?: () => Array<Record<string, unknown>>;
     getStartupState?: () => { initialized: boolean; loading: boolean };
@@ -6737,6 +6739,7 @@ async function handleApiRequest(
   const messageMatch = path.match(/^\/session\/([^/]+)\/message$/);
   if (messageMatch && method === 'GET') {
     const sessionId = decodeURIComponent(messageMatch[1]!);
+    await (window as HarnessWindow).__varroE2E?.transcriptReplyGate;
     const stalePromptSnapshot = state.stalePromptMessageSnapshotBySessionId[sessionId];
     let messages = state.messagesBySessionId[sessionId] || [];
     if (stalePromptSnapshot) {

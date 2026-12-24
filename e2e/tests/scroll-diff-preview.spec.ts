@@ -1927,6 +1927,81 @@ test.describe('diff preview anchoring', () => {
     expect((await getScrollMetrics(page, '.interactive-list')).scrollTop).toBe(movedTop);
   });
 
+  test('wheeling up over newly shown, never measured diff rows moves content only as far as the wheel', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 496, height: 900 });
+    await page.goto(
+      '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1&diffPreviewCompleted=1&diffPreviewInline=0'
+    );
+    const list = page.locator('.interactive-list');
+    await expect(list).toBeVisible();
+    // Two lines of prose keep a loading row shorter than the 160px estimate but tall enough that
+    // its correction does not always mount the row above, which would hide the double correction.
+    await installPartialDiffTail(
+      page,
+      8,
+      3,
+      1,
+      false,
+      'The next edit adds the shared constants that all of the following files import from this module, step'
+    );
+    await waitForAnimationFrames(page, 20);
+    // A reply longer than the overscan leaves the edit rows unmounted when previews are enabled.
+    await page.evaluate(() => {
+      const host = window as PartialDiffWindow & LateDiffStepWindow;
+      const sessionID = 'session-diff-preview-large-transcript';
+      const messageID = 'message-long-reply';
+      const template = host.__varroE2E.getSessionMessages(sessionID).at(-1)!.info;
+      const info = { ...template, id: messageID, time: { created: Date.now() + 1_000 } };
+      const part = {
+        id: `${messageID}-text`,
+        messageID,
+        sessionID,
+        type: 'text',
+        text: Array.from({ length: 130 }, (_, line) => `${line + 1}. Water the raised beds.`).join(
+          '\n'
+        ),
+      };
+      host.__varroE2E.updateMessageInfo(info);
+      host.__varroE2E.updateMessagePart(part);
+      for (const [type, properties] of [
+        ['message.updated', { info }],
+        ['message.part.updated', { part }],
+      ])
+        window.postMessage({ type: 'server/event', payload: { type, properties } }, '*');
+      host.partialDiffProbe.gate = true;
+    });
+    const reply = page.locator('[data-msg-id="message-long-reply"]');
+    await expect(reply).toBeVisible();
+    await scrollToBottom(list);
+    await waitForAnimationFrames(page, 30);
+    await setShowFileDiffs(page, true);
+    await waitForAnimationFrames(page, 30);
+    await scrollToBottom(list);
+    await waitForAnimationFrames(page, 30);
+    const editRows = page.locator('[data-msg-id^="message-partial-diff-"]');
+    await expect(editRows).toHaveCount(0);
+
+    const box = await list.boundingBox();
+    if (!box) throw new Error('Missing transcript');
+    await page.mouse.move(box.x + 8, box.y + box.height / 2);
+    const replyTop = async () => (await getVisibleMessageAnchor(list, 'message-long-reply')).top;
+    while ((await replyTop()) < -2_000) {
+      await page.mouse.wheel(0, -420);
+      await waitForAnimationFrames(page, 6);
+    }
+    const movements: number[] = [];
+    for (let notch = 0; notch < 14; notch++) {
+      const before = await replyTop();
+      await page.mouse.wheel(0, -120);
+      await waitForAnimationFrames(page, 12);
+      movements.push(Math.round((await replyTop()) - before));
+    }
+    expect(await editRows.count()).toBeGreaterThan(3);
+    expect(movements).toEqual(movements.map(() => 120));
+  });
+
   test('positions delayed diff hydration immediately after enabling previews', async ({ page }) => {
     await page.setViewportSize({ width: 486, height: 794 });
     await page.goto(

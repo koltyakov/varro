@@ -233,8 +233,8 @@ export function createComposerSend(options: SendOptions) {
     const savePaused = mode === 'queue-paused';
     if (savePaused) {
       if (!composerSessionId()) return;
-      if (getSendBlockedReason()) {
-        reportBlockedSend();
+      if (getSendBlockedReason(true)) {
+        reportBlockedSend(true);
         return;
       }
       if (composerEditingMessage()) {

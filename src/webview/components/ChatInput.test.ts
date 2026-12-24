@@ -6601,7 +6601,7 @@ describe('ChatInput', () => {
       expect(sendMessageMock).not.toHaveBeenCalled();
     });
 
-    it.each(['/pause', '/stop', '/mcp', '/btw later', '/compact', '/problems'])(
+    it.each(['/pause', '/stop', '/mcp', '/btw later', '/btw /compact', '/compact', '/problems'])(
       'saves %s as draft text without executing it',
       async (text) => {
         vi.useFakeTimers();
@@ -11681,6 +11681,30 @@ describe('ChatInput', () => {
     expect(action?.title).toContain(reason);
     expect(sendMessageMock).not.toHaveBeenCalled();
     expect(abortSessionMock).not.toHaveBeenCalled();
+    expect(state.queuedMessages).toEqual([]);
+  });
+
+  it.each([
+    ['a command', '/compact now', 'Side questions cannot run commands'],
+    ['an agent reference', 'Ask @explore to look', 'Side questions cannot call subagents'],
+    [
+      'a chat reference',
+      'Summarize session:ses_other',
+      'Side questions cannot load other conversations',
+    ],
+  ])('says why Enter cannot ask a side question with %s', async (_kind, question, reason) => {
+    applyModelState();
+    viewSession1OnV2Server();
+    setStateAndFlush('allAgents', [fixture<Agent>({ name: 'explore' })]);
+    setInputTextAndFlush(`/btw ${question}`);
+    renderChatInput();
+    pressComposerEnter();
+    await settle();
+
+    expect(showSessionActionFeedbackMock).toHaveBeenCalledExactlyOnceWith(reason, 'warning');
+    expect(inputText()).toBe(`/btw ${question}`);
+    expect(sideQuestionView()).toBeNull();
+    expect(sendMessageMock).not.toHaveBeenCalled();
     expect(state.queuedMessages).toEqual([]);
   });
 

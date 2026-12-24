@@ -21,6 +21,7 @@ import { setExpandedDiffOverlay } from '../lib/diff-overlay-state';
 import {
   notifyInlineDiffMount,
   prepareForComposerCollapse,
+  setMissedTranscriptPending,
   trackInlineDiffLoad,
 } from '../lib/message-list-layout';
 import { onBeforeShowThinkingPreferenceChange } from '../lib/state-ui-preferences';
@@ -386,6 +387,69 @@ describe('MessageList auto-scroll', () => {
       layout.trackHeight += 20;
       flushFrame(animationFrames);
       expect(scrollTop.value).toBe(layout.scrollHeight - list!.clientHeight);
+      animationFrames.restore();
+    }
+  );
+
+  it.each([false, true])(
+    'snaps to output missed while away however late it arrives, detached=%s',
+    async (detached) => {
+      const animationFrames = installQueuedAnimationFrameMocks();
+      let hidden = false;
+      vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+      let height = 1200;
+      mockTrackRects(() => height);
+      openSession(promptAndResponse('Prompt', 'Response'));
+      const list = mountList();
+      defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => height });
+      const runFrames = async (count: number) => {
+        for (let frame = 0; frame < count; frame += 1) {
+          await Promise.resolve();
+          flushFrame(animationFrames);
+        }
+      };
+      const grow = async (text: string, by: number) => {
+        height += by;
+        upsertPart({ ...textPart('response-text', text), messageID: 'assistant-1' });
+        flushSolid();
+        await Promise.resolve();
+        flushFrame(animationFrames);
+      };
+      startLoading();
+      await runFrames(4);
+      expect(list.scrollTop).toBe(800);
+      if (detached) wheelThenScroll(list, -400, 200);
+      flushSolid();
+
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      setMissedTranscriptPending('session-1', true);
+      flushSolid();
+      // The restored layout is stable long before the reply crosses a slow connection.
+      await runFrames(30);
+
+      await grow('Response with everything missed', 2400);
+      expect(list.scrollTop).toBe(detached ? 200 : height - 400);
+      setMissedTranscriptPending('session-1', false);
+      flushSolid();
+      await grow('Response with everything missed, measured late', 300);
+      expect(list.scrollTop).toBe(detached ? 200 : height - 400);
+      await runFrames(4);
+
+      const settledTop = list.scrollTop;
+      await grow('Response with everything missed, then live again', 300);
+      if (detached) {
+        expect(list.scrollTop).toBe(200);
+      } else {
+        await runFrames(1);
+        expect(list.scrollTop).toBeGreaterThanOrEqual(settledTop);
+        expect(list.scrollTop).toBeLessThan(height - 400);
+        settleBottomFollow(animationFrames, list);
+        expect(list.scrollTop).toBe(height - 400);
+      }
+      stopLoading();
       animationFrames.restore();
     }
   );

@@ -13,6 +13,8 @@ export function getNewlyAppendedMessageIds(
 interface ItemEntrancesOptions {
   readonly followRequested: boolean;
   readonly nativeScrollbarActive: boolean;
+  /** Output that arrived while nobody was looking appears in place instead of entering. */
+  readonly awaitingMissedTranscript: boolean;
   mountedMessageRows: Map<string, HTMLDivElement>;
   messageIds: Accessor<string[]>;
   onMeasuredAppend: (messageId: string) => void;
@@ -106,7 +108,7 @@ export function createItemEntrances(host: ItemEntrancesOptions) {
       return false;
     }
     claimedEntranceMessageIds.add(messageId);
-    return true;
+    return !host.awaitingMissedTranscript;
   }
 
   function claimAssistantItemReveal(messageId: string, renderKey: string) {
@@ -121,7 +123,9 @@ export function createItemEntrances(host: ItemEntrancesOptions) {
     keys.add(renderKey);
     // Claim history mounted by the thumb without playing a streamed entrance.
     return (
-      assistantItemRevealReady && (!host.nativeScrollbarActive || mountedMessageRows.has(messageId))
+      assistantItemRevealReady &&
+      !host.awaitingMissedTranscript &&
+      (!host.nativeScrollbarActive || mountedMessageRows.has(messageId))
     );
   }
   return { claimMessageEntrance, claimAssistantItemReveal };

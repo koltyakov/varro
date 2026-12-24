@@ -762,6 +762,14 @@ Direct input acquires ownership only when it can affect the transcript:
   frames agree, then restore normal easing. A follow-frame gap of at least 1,000 ms also catches up
   immediately because host occlusion can suspend frames without a visibility event. This must not
   reattach detached readers or override editing, navigation, diff, or pointer ownership.
+- Stable frames do not mean the reader is caught up. Over a remote connection, output missed while
+  hidden or disconnected arrives with the next transcript, long after the layout settled. Until a
+  transcript requested since the return has been rendered, follow stays immediate and new text, tools,
+  and rows skip pacing and entrance animations. A failed, discarded, or older request does not end
+  that state, so nothing may leave it waiting on chance: a reply discarded by a new message is
+  requested again at once, and a failed request is retried after 1, 4, and 15 seconds while the same
+  session is open. `scroll-missed-transcript.spec.ts` delays, loses, and discards the reply, checks
+  every painted frame, and checks that live text eases again afterwards.
 - Resumed bottom-follow retires pre-suspension activity-collapse targets and trailing reserves before
   choosing its destination, including late restore measurements until the follower settles. A completed
   turn can otherwise remain at the physical bottom with every real row above the viewport. Check the

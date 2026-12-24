@@ -52,6 +52,7 @@ import {
 import { uiStore } from '../../lib/stores/ui-store';
 import { toApprovedPermissionReference, toPlainJudgeModel } from '../../lib/judge-request';
 import { resetMessageEditState } from '../../lib/message-edit-state';
+import { setMissedTranscriptPending } from '../../lib/message-list-layout';
 import { collectSteeringMessages } from '../../lib/message-steering';
 import { isWorkspaceDirectoryText } from '../../lib/part-utils';
 import { parseSkillAttachment } from '../../lib/skill-reference';
@@ -439,6 +440,7 @@ function clearReviewingAutoApproveActivity(permission: Pick<Permission, 'id' | '
 }
 
 const FULL_ACCESS_REPLY_RETRY_DELAYS_MS = [1_000, 4_000, 15_000] as const;
+const MISSED_TRANSCRIPT_RETRY_DELAYS_MS = [1_000, 4_000, 15_000] as const;
 const RESOLVED_FULL_ACCESS_REPLY_LIMIT = 500;
 
 function showPermissionAfterJudge(
@@ -1382,6 +1384,12 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
   const statusSnapshotStartedAt = new WeakMap<Record<string, SessionStatus>, number>();
   const statusSnapshots = createSessionStatusSnapshotCoordinator(() => client.session.status());
   const messageSyncGenerations = createPerSessionMessageSyncGenerations();
+  type MissedTranscript = {
+    sessionId: string;
+    failures: number;
+    retryTimer?: ReturnType<typeof setTimeout>;
+  };
+  let missedTranscript: MissedTranscript | null = null;
   // Diagnostics only: why the running message-history request for each session was made.
   const activeMessageSyncReasons = new Map<string, readonly string[]>();
   const sessionMessageSyncCoordinator = createSessionMessageSyncCoordinator((sessionId, reasons) =>
@@ -1538,6 +1546,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         syncSession: sessionSyncOperations.syncSession,
         syncSessionMessages: (sessionId) => syncSessionMessages(sessionId),
         noteMessageSyncReason: sessionMessageSyncCoordinator.noteReason,
+        expectMissedTranscript,
       },
       repairSessionTitle,
       userMessageUpdated: recordPermissionDecisionTurn,
@@ -1778,6 +1787,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
           void recheckSessionStatus(sessionId);
         },
         syncSessionMessages: (sessionId) => {
+          expectMissedTranscript(sessionId);
           void syncSessionMessages(sessionId, 'visibility').catch((err) =>
             logError('visibilitySessionSync', err)
           );
@@ -2810,6 +2820,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     statusSnapshots.clear();
     messageSyncGenerations.clear();
     sessionMessageSyncCoordinator.clear();
+    clearTimeout(missedTranscript?.retryTimer);
     sessionMcpOperations.invalidate();
     pendingAbortRetryAttempts.clear();
     stuckSessionTimers.clear();
@@ -3679,11 +3690,66 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     return selected;
   }
 
-  function runSessionMessageSync(sessionId: string, reasons: readonly string[]): Promise<boolean> {
+  async function runSessionMessageSync(
+    sessionId: string,
+    reasons: readonly string[]
+  ): Promise<boolean> {
     activeMessageSyncReasons.set(sessionId, reasons);
-    return messageSyncGenerations.run(sessionId, (token) =>
-      sessionSyncOperations.syncSessionMessages(sessionId, token)
+    const missed = missedTranscript?.sessionId === sessionId ? missedTranscript : null;
+    let applied: boolean;
+    try {
+      applied = await messageSyncGenerations.run(sessionId, (token) =>
+        sessionSyncOperations.syncSessionMessages(sessionId, token)
+      );
+    } catch (err) {
+      if (missed) retryFailedMissedTranscript(missed);
+      throw err;
+    }
+    if (!missed || missed !== missedTranscript) return applied;
+    if (applied) {
+      clearTimeout(missed.retryTimer);
+      missedTranscript = null;
+      // Render the missed output while it still counts as missed.
+      flush();
+      setMissedTranscriptPending(sessionId, false);
+    } else {
+      // A new message discarded this reply. Each discard needs another event, so this cannot spin.
+      requestMissedTranscript(missed);
+    }
+    return applied;
+  }
+
+  /**
+   * Over a slow or replaced connection, output missed while away arrives well after the view is back
+   * on screen. Only a transcript requested from here on includes all of it, so a failed, discarded,
+   * or older request leaves the expectation in place and another request follows.
+   */
+  function expectMissedTranscript(sessionId: string) {
+    clearTimeout(missedTranscript?.retryTimer);
+    missedTranscript = { sessionId, failures: 0 };
+    setMissedTranscriptPending(sessionId, true);
+  }
+
+  function requestMissedTranscript(missed: MissedTranscript) {
+    if (
+      !initialized ||
+      missed !== missedTranscript ||
+      missed.sessionId !== appStore.state.activeSessionId
+    )
+      return;
+    void syncSessionMessages(missed.sessionId, 'missed transcript retry').catch((err) =>
+      logError('missedTranscriptSync', err)
     );
+  }
+
+  /** After the last retry the expectation stays, so any later sync still lands without easing. */
+  function retryFailedMissedTranscript(missed: MissedTranscript) {
+    if (!initialized || missed !== missedTranscript) return;
+    const delay = MISSED_TRANSCRIPT_RETRY_DELAYS_MS[missed.failures];
+    if (delay === undefined) return;
+    missed.failures += 1;
+    clearTimeout(missed.retryTimer);
+    missed.retryTimer = setTimeout(() => requestMissedTranscript(missed), delay);
   }
 
   function takeMessageSyncReasons(sessionId: string): readonly string[] {

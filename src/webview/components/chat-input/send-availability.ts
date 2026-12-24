@@ -235,7 +235,8 @@ export function createSendAvailability(options: AvailabilityOptions) {
             !!state.attachedDiagnostics)));
   // A silently disabled send button is undebuggable in the field; when the user
   // tries to send actual content, name the global gate that is blocking it.
-  const getSendBlockedReason = () => {
+  // Saving a paused message keeps /btw as text, so only a send needs an answerable question.
+  const getSendBlockedReason = (savePaused = false) => {
     const hasContent =
       getSendableInputText().trim().length > 0 ||
       state.droppedFiles.length > 0 ||
@@ -246,6 +247,9 @@ export function createSendAvailability(options: AvailabilityOptions) {
     if (!hasContent) return null;
     if (!connectionInitialized()) return 'Still connecting to the server';
     if (state.messagesLoading) return 'Messages are still loading';
+    if (!savePaused && isSideQuestionDraft()) {
+      return composerSessionId() ? sideQuestionSendUnavailableReason() : null;
+    }
     if (state.workspaceCatalogReloadPending) {
       return 'Waiting for the workspace catalog to reload';
     }
@@ -260,8 +264,8 @@ export function createSendAvailability(options: AvailabilityOptions) {
     if (pendingProblems()) return 'Preparing attachments: loading problems';
     return null;
   };
-  const reportBlockedSend = () => {
-    const blockedReason = getSendBlockedReason();
+  const reportBlockedSend = (savePaused = false) => {
+    const blockedReason = getSendBlockedReason(savePaused);
     if (!blockedReason) return;
     showSessionActionFeedback(blockedReason, 'warning');
     postMessage({

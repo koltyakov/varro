@@ -8,6 +8,7 @@ type PermissionRemovalHandler = (
 let queuedMessageRemovalHandler: QueuedMessageRemovalHandler | null = null;
 let permissionRemovalHandler: PermissionRemovalHandler | null = null;
 let presentationFlushHandler: ((sessionId: string) => void) | null = null;
+let missedTranscriptHandler: ((sessionId: string, pending: boolean) => void) | null = null;
 let todoCollapseHandler: ((element: HTMLElement) => void) | null = null;
 let composerCollapseHandler: ((element: HTMLElement, height: number) => void) | null = null;
 let messageBlockRemovalHandler: ((element: HTMLElement) => void) | null = null;
@@ -84,6 +85,20 @@ export function registerPresentationFlushHandler(handler: (sessionId: string) =>
 
 export function flushMessagePresentation(sessionId: string) {
   presentationFlushHandler?.(sessionId);
+}
+
+export function registerMissedTranscriptHandler(
+  handler: (sessionId: string, pending: boolean) => void
+) {
+  missedTranscriptHandler = handler;
+  return () => {
+    if (missedTranscriptHandler === handler) missedTranscriptHandler = null;
+  };
+}
+
+/** Output missed while hidden or disconnected can still arrive until this is called with `false`. */
+export function setMissedTranscriptPending(sessionId: string, pending: boolean) {
+  missedTranscriptHandler?.(sessionId, pending);
 }
 
 export function registerQueuedMessageRemovalHandler(handler: QueuedMessageRemovalHandler) {

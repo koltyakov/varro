@@ -1275,8 +1275,9 @@ export class OpenCodeV2Adapter {
               'File and line references do not imply file contents. Use only included text or existing conversation context, and do not claim to read files.',
               ...(turns.length
                 ? [
-                    'Previous side questions and answers, for context only:',
+                    'This is a follow-up in a side conversation. Its earlier questions and answers, oldest first:',
                     JSON.stringify(turns),
+                    'These earlier side questions and answers take priority over the main conversation. When the follow-up refers to something said earlier, look for it here first, and use the main conversation only if it is not here.',
                     'Answer the following follow-up:',
                   ]
                 : []),

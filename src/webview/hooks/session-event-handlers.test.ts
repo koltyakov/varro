@@ -845,12 +845,14 @@ describe('registerSessionEventHandlers', () => {
     flushSolid();
     const reconcileServerState = vi.fn().mockResolvedValue(undefined);
     const syncSessionMessages = vi.fn().mockResolvedValue(undefined);
+    const expectMissedTranscript = vi.fn();
 
     registerSessionEventHandlers(
       createDefaultDeps({
         getActiveSessionId: () => 'session-1',
         reconcileServerState,
         syncSessionMessages,
+        expectMissedTranscript,
       })
     );
 
@@ -864,6 +866,10 @@ describe('registerSessionEventHandlers', () => {
     expect(reconcileServerState).toHaveBeenCalledTimes(1);
     expect(syncSessionMessages).toHaveBeenCalledOnce();
     expect(syncSessionMessages).toHaveBeenCalledWith('session-1');
+    expect(expectMissedTranscript.mock.calls).toEqual([['session-1']]);
+    expect(expectMissedTranscript.mock.invocationCallOrder[0]).toBeLessThan(
+      syncSessionMessages.mock.invocationCallOrder[0]!
+    );
   });
 
   it('marks session.error events failed and stops active loading', () => {

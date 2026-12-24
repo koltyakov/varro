@@ -55,6 +55,7 @@ import {
   registerComposerCollapseHandler,
   registerMessageBlockRemovalHandler,
   registerInlineDiffLoadHandler,
+  registerMissedTranscriptHandler,
   registerPresentationFlushHandler,
 } from '../lib/message-list-layout';
 import {
@@ -1289,6 +1290,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     },
     get nativeScrollbarActive() {
       return nativeScrollbarActive;
+    },
+    get awaitingMissedTranscript() {
+      return untrack(awaitingMissedTranscript);
     },
     mountedMessageRows,
     messageIds,
@@ -5565,7 +5569,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         ) {
           performScroll({ force: true, immediate: true });
         }
-        bottomFollowResumePending = false;
+        // Output missed while away is still on its way, however long the layout has been stable.
+        bottomFollowResumePending = awaitingMissedTranscript();
         stopRestoreLayoutObserver();
         pendingInitialHistoryFillSessionId = null;
         if (shouldFillInitialViewport) {
@@ -5972,6 +5977,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     if (!autoScrollEnabled || now - lastWheelAt <= ACTIVE_WHEEL_WINDOW_MS || userScrolledUp) {
       lastUserScrollAt = now;
     }
+    const observedBeforeMounts = lastObservedScrollTop;
     if (!suppressSyncScrollTop) {
       // Mount the whole range before reading its geometry, but apply corrections
       // within this scroll event, before remembering the user's destination.
@@ -6002,6 +6008,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         if (lastCoreId && !mountedMessageRows.has(lastCoreId)) flushScrollMounts();
       }
     }
+    const mountsMovedScroll = lastObservedScrollTop !== observedBeforeMounts;
     scheduleStickyPreviewViewportState(top, currentViewportHeight);
     const pendingStickyHandoff = upwardStickyHandoff;
     const pendingStickySource = pendingStickyHandoff
@@ -6107,7 +6114,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       top >= containerRef.scrollHeight - containerRef.clientHeight - 1
         ? { from: lastObservedScrollTop, to: top, at: now, inputEpoch: directScrollInputEpoch }
         : null;
-    lastObservedScrollTop = decision.nextLastObservedScrollTop;
+    // Mount corrections already recorded their own destination. Restoring the older top would make
+    // the scroll event they cause look like more wheel movement and apply the correction twice.
+    if (!mountsMovedScroll) lastObservedScrollTop = decision.nextLastObservedScrollTop;
     lastObservedScrollInputEpoch = directScrollInputEpoch;
     expectedScrollTop = decision.nextExpectedScrollTop;
     ignoreScrollUntil = decision.nextIgnoreScrollUntil;
@@ -8039,6 +8048,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       cancelPendingScroll();
       pendingScrollToBottomRequest = false;
       bottomFollowResumePending = false;
+      setAwaitingMissedTranscript(false);
       deferredScrollToBottomRequestKey = null;
       expectedScrollTop = -1;
       ignoreScrollUntil = 0;
@@ -8841,31 +8851,35 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
   );
   const [presentationHidden, setPresentationHidden] = createSignal(document.hidden);
+  const [awaitingMissedTranscript, setAwaitingMissedTranscript] = createSignal(false, {
+    ownedWrite: true,
+  });
   const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   const [reducedMotion, setReducedMotion] = createSignal(motionQuery?.matches ?? false);
   let lastVisibilityHidden = document.hidden;
   let bottomBeforeHide:
     | { sessionId: string | null; scrollHeight: number; clientHeight: number }
     | undefined;
+  const canResumeFollow = () =>
+    autoScroll() &&
+    !editingMessage() &&
+    !diffFocusPauseActive &&
+    !pointerScrollOwnershipActive &&
+    !stickyNavigationOwnsScroll();
   const onVisibilityChange = () => {
     // Native events can arrive back-to-back before the presentation signal commits.
     const wasHidden = lastVisibilityHidden;
     const hidden = document.hidden;
     lastVisibilityHidden = hidden;
-    const canResumeFollow =
-      autoScroll() &&
-      !editingMessage() &&
-      !diffFocusPauseActive &&
-      !pointerScrollOwnershipActive &&
-      !stickyNavigationOwnsScroll();
-    if (hidden && !wasHidden && canResumeFollow && containerRef) {
+    const resumesFollow = canResumeFollow();
+    if (hidden && !wasHidden && resumesFollow && containerRef) {
       bottomBeforeHide = {
         sessionId: state.activeSessionId,
         scrollHeight: containerRef.scrollHeight,
         clientHeight: containerRef.clientHeight,
       };
     }
-    if (canResumeFollow && (hidden || wasHidden)) {
+    if (resumesFollow && (hidden || wasHidden)) {
       // Set this before flushing presentation so its layout corrections cannot ease.
       bottomFollowResumePending = true;
       bottomFollowMotion.reset();
@@ -8873,12 +8887,23 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
     setPresentationHidden(hidden);
     const sessionId = state.activeSessionId;
-    if (!hidden && wasHidden && canResumeFollow && sessionId) {
+    if (!hidden && wasHidden && resumesFollow && sessionId) {
       performScroll({ immediate: true, visibilityRestore: true });
       startFollowLoop(sessionId);
     }
     if (!hidden) bottomBeforeHide = undefined;
   };
+  const onMissedTranscript = (sessionId: string, pending: boolean) => {
+    if (sessionId !== state.activeSessionId) return;
+    setAwaitingMissedTranscript(pending);
+    if (pending) {
+      if (canResumeFollow()) bottomFollowResumePending = true;
+    } else if (bottomFollowResumePending && canResumeFollow()) {
+      // Late row measurements stay immediate until this follower settles.
+      startFollowLoop(sessionId);
+    }
+  };
+  onCleanup(registerMissedTranscriptHandler(onMissedTranscript));
   const onMotionChange = () => setReducedMotion(motionQuery?.matches ?? false);
   document.addEventListener('visibilitychange', onVisibilityChange);
   motionQuery?.addEventListener?.('change', onMotionChange);
@@ -8993,9 +9018,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       // Grouping is final, so a tool grouped while hidden would stay missing after the view returns.
       // Reduced motion drops pacing and rotation, not the running tool itself.
       keepRunningVisible:
-        presentationHidden() || reducedMotion() || hasActivePermission() || hasActiveQuestion(),
+        presentationHidden() ||
+        awaitingMissedTranscript() ||
+        reducedMotion() ||
+        hasActivePermission() ||
+        hasActiveQuestion(),
       immediate:
         presentationHidden() ||
+        awaitingMissedTranscript() ||
         reducedMotion() ||
         hasActivePermission() ||
         hasActiveQuestion() ||

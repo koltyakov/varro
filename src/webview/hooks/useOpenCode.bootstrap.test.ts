@@ -252,6 +252,64 @@ describe('useOpenCode initialization', () => {
     }
   });
 
+  it.each(['recovers', 'stops when the session closes', 'gives up'] as const)(
+    'retries a lost reply for output missed while hidden and %s',
+    async (outcome) => {
+      const fixture = await startupFixture();
+      flushSolid();
+      const pending: Array<[string, boolean]> = [];
+      const { registerMissedTranscriptHandler } = await import('../lib/message-list-layout');
+      const unregister = registerMissedTranscriptHandler((sessionId, waiting) =>
+        pending.push([sessionId, waiting])
+      );
+      try {
+        fixture.start();
+        flushSolid();
+        await waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
+        flushSolid();
+        vi.useFakeTimers();
+        const requests = () => clientMocks.sessionMessages.mock.calls.length;
+        const before = requests();
+        clientMocks.sessionMessages.mockRejectedValue(new Error('Connection lost'));
+        document.dispatchEvent(new Event('visibilitychange'));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(requests()).toBe(before + 1);
+        expect(pending).toEqual([['session-1', true]]);
+
+        if (outcome === 'stops when the session closes') {
+          fixture.stateModule.setState(storePath('activeSessionId', null));
+          flushSolid();
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(requests()).toBe(before + 1);
+          return;
+        }
+        if (outcome === 'recovers') {
+          clientMocks.sessionMessages.mockResolvedValue([
+            { info: userMessage('user-1'), parts: [] },
+          ]);
+        }
+        await vi.advanceTimersByTimeAsync(999);
+        expect(requests()).toBe(before + 1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(requests()).toBe(before + 2);
+        if (outcome === 'recovers') {
+          expect(pending).toEqual([
+            ['session-1', true],
+            ['session-1', false],
+          ]);
+        }
+        await vi.advanceTimersByTimeAsync(4_000 + 15_000 + 60_000);
+        // One request and three retries, or none after a reply arrived.
+        expect(requests()).toBe(before + (outcome === 'recovers' ? 2 : 4));
+      } finally {
+        unregister();
+        fixture.dispose();
+        flushSolid();
+        vi.useRealTimers();
+      }
+    }
+  );
+
   it('starts status loading with catalogs and reuses that snapshot for restoration', async () => {
     const fixture = await startupFixture();
     flushSolid();

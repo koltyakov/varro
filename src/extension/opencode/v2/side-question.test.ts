@@ -106,6 +106,35 @@ describe('native V2 side questions', () => {
     expect(wire.mock.calls.filter(([method]) => method !== 'GET')).toHaveLength(1);
   });
 
+  it('puts earlier side questions ahead of the main conversation only in follow-ups', async () => {
+    const wire = fixtureWire();
+    const adapter = new OpenCodeV2Adapter(wire);
+    const priority = 'take priority over the main conversation';
+    await ask(adapter, { question: 'Why?' });
+    expect(wire).toHaveBeenLastCalledWith(
+      'POST',
+      '/api/session/ses_side/generate',
+      { prompt: expect.not.stringContaining(priority) },
+      expect.anything()
+    );
+    await ask(adapter, {
+      question: 'And before that?',
+      history: [{ question: 'Why?', answer: 'Because' }],
+    });
+    expect(wire).toHaveBeenLastCalledWith(
+      'POST',
+      '/api/session/ses_side/generate',
+      { prompt: expect.stringContaining(priority) },
+      expect.anything()
+    );
+    expect(wire).not.toHaveBeenCalledWith(
+      'POST',
+      '/api/session/ses_side/generate',
+      { prompt: expect.stringContaining('for context only') },
+      expect.anything()
+    );
+  });
+
   it.each([
     null,
     'not a thread',
