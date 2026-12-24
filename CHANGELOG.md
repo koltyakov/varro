@@ -1,12 +1,30 @@
 # Changelog
 
+## 1.4.x - December 2026
+
+- On OpenCode v2, [side questions](docs/usage.md#side-questions) now open beside the main chat when there's room. Minimize the panel while you wait for an answer, or undo an accidental close within five seconds.
+- Use **Find File** in **Worktree Files** to search another worktree. Files with uncommitted changes appear first.
+
+## 1.3.x - December 2026
+
+- Browse another worktree in VS Code's Explorer and open its changes in Source Control without switching windows.
+- **Worktree** scope now includes worktrees with no chats. Start a chat from the worktree's group header.
+- Open a terminal directly in a chat's working folder.
+- Right-click a [follow-up suggestion](docs/usage.md#follow-up-suggestions) and choose **Add to prompt** to include your own instructions. Expand a sent follow-up to read or copy its full prompt.
+- Open definitions for MCP servers and local skills, hide entries without disabling them, or delete them after confirmation.
+- The recycle bin, pins, and ToDo marks stay in sync across windows and projects.
+- **Stop** is available as soon as you send a prompt, even while Varro is creating the chat.
+- Fixed a loading screen that could stay visible when you returned to a chat.
+
 ## 1.2.x - December 2026
 
 - Group chats by Git worktree, search subfolders, and archive chats in bulk.
 - Set up OpenCode in Varro and start chats with suggestions based on your project.
 - **New Chat** remembers the last model you chose for each agent.
+- Set `varro.chat.draftScope` to `perSession` to keep separate drafts and attachments for each chat.
+- File mentions and slash commands now support fuzzy matching and show the closest matches first.
+- Varro restores your reading position when you return to a chat.
 - Reading a reply in one VS Code window clears its unread indicator in other windows.
-- The recycle bin, pins, and ToDo marks stay in sync across windows and projects.
 - Inspect context usage and optionally [let agents look up VS Code diagnostics and references](docs/usage.md#models-agents-reasoning-and-mcps).
 - Jump to either end of an answer with Ctrl+scroll (Cmd+scroll on macOS).
 - On OpenCode v2, **Auto approve** now checks both project and agent permission rules.
