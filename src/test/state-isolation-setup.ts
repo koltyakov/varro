@@ -12,5 +12,6 @@ process.env.VARRO_TEST_STATE_ROOT = directory;
 afterAll(async () => {
   if (previous === undefined) delete process.env.VARRO_TEST_STATE_ROOT;
   else process.env.VARRO_TEST_STATE_ROOT = previous;
-  await rm(directory, { recursive: true, force: true });
+  // A provider from a finished test can still be writing here, which fails a single attempt.
+  await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });

@@ -359,6 +359,9 @@ export async function executeVscodeCommand(
       // F1 reaches whichever frame owns keyboard focus. Activate the workbench page first, as a
       // reload does, so a background window or busy webview cannot leave the shortcut unhandled.
       await requests.call('Page.bringToFront');
+      // A click just before this can hand focus back to its webview after the palette opens. The
+      // command would then be typed into the composer, so let that focus change finish first.
+      await new Promise((resolve) => setTimeout(resolve, 100));
       for (const type of ['keyDown', 'keyUp']) {
         await requests.call('Input.dispatchKeyEvent', {
           type,
