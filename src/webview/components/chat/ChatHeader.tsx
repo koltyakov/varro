@@ -548,14 +548,14 @@ export function SessionPickerHeader(props: {
             onClick={props.onOpenCompletedSessions}
           />
         </Show>
+        <Show when={props.showRunningBadge}>
+          <RunningSessionsBadge count={props.runningCount} onClick={props.onOpenRunningSessions} />
+        </Show>
         <Show when={props.showPendingBadge !== false}>
           <PendingSessionsBadge
             count={props.pendingCount ?? 0}
             onClick={props.onOpenPendingSessions}
           />
-        </Show>
-        <Show when={props.showRunningBadge}>
-          <RunningSessionsBadge count={props.runningCount} onClick={props.onOpenRunningSessions} />
         </Show>
         <Show when={hasNestedSubagents(props.subagentParentId)}>
           <SubagentLayoutToggle />

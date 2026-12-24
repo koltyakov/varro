@@ -908,10 +908,13 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
 }
 
 .session-worktree-group-status {
-  display: inline-flex;
-  flex: 0 0 12px;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  flex: 0 0 auto;
+  grid-auto-columns: 12px;
+  grid-auto-flow: column;
+  gap: 5px;
+  place-items: center;
+  min-width: 12px;
 }
 
 .session-worktree-group-count {
@@ -1692,7 +1695,8 @@ body:is(.vscode-light, .vscode-high-contrast-light) .session-item[data-selection
   color: var(--color-vscode-orange);
 }
 
-.session-item-indicator.is-todo {
+.session-item-indicator.is-todo,
+.session-status-indicator.is-todo {
   display: inline-flex;
   align-items: center;
   justify-content: center;

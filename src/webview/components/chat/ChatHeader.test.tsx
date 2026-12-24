@@ -987,6 +987,64 @@ describe('ActiveChatHeader', () => {
     ]);
   });
 
+  it('shows status badges in the same order in the chat and Sessions list headers', () => {
+    const badges = {
+      failedCount: 1,
+      attentionCount: 1,
+      planReadyCount: 1,
+      completedCount: 1,
+      runningCount: 1,
+      pendingCount: 1,
+      onOpenFailedSessions: vi.fn(),
+      onOpenAttentionSessions: vi.fn(),
+      onOpenPlanReadySessions: vi.fn(),
+      onOpenCompletedSessions: vi.fn(),
+      onOpenRunningSessions: vi.fn(),
+      onOpenPendingSessions: vi.fn(),
+      onCreateSession: vi.fn(),
+    };
+    cleanup = render(
+      () => (
+        <>
+          <ActiveChatHeader
+            {...badges}
+            title="Session one"
+            showBackButton={false}
+            backTitle="Back"
+            showActions
+            activeSubagentRootId={null}
+            activeSubagentCount={0}
+            activeSubagentLabel="Subagents"
+            onBack={vi.fn()}
+            onOpenSubagents={vi.fn()}
+          />
+          <SessionPickerHeader
+            {...badges}
+            filterLabel={null}
+            filterPrefix="Filtered:"
+            primarySessionsCount={6}
+            showFailedBadge
+            showAttentionBadge
+            showPlanReadyBadge
+            showCompletedBadge
+            showRunningBadge
+            onClearFilter={vi.fn()}
+          />
+        </>
+      ),
+      container
+    );
+    flushSolid();
+
+    const orders = Array.from(container.querySelectorAll('.chat-header-actions'), (actions) =>
+      Array.from(actions.querySelectorAll('button[class$="-badge"]'), (badge) => badge.className)
+    );
+    const expected = ['failed', 'attention', 'plan', 'completed', 'running', 'pending'].map(
+      (status) => `chat-header-${status}-badge`
+    );
+    expect(orders).toEqual([expected, expected]);
+  });
+
   it('offers the sub-agent layout toggle only for nested sub-agent lists', () => {
     cleanup = render(
       () => (

@@ -639,6 +639,24 @@ export type SessionStatusIndicatorKind =
   | 'plan-ready'
   | 'completed';
 
+type SessionGroupIndicator = SessionStatusIndicatorKind | 'stuck' | 'todo';
+
+/**
+ * Mirrors the badges of the chat title header, which sit at the opposite edge. Marks without a
+ * badge follow the status they refine.
+ */
+const SESSION_GROUP_INDICATOR_ORDER: readonly SessionGroupIndicator[] = [
+  'pending',
+  'stuck',
+  'running',
+  'compacting',
+  'completed',
+  'plan-ready',
+  'attention',
+  'failed',
+  'todo',
+];
+
 const RECENT_SESSION_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_HISTORY_PRELOAD_TARGET = 50;
 const SESSION_PAGE_SIZE = 100;
@@ -902,6 +920,33 @@ function getSessionStatusIndicatorClass(kind: SessionStatusIndicatorKind) {
       return 'is-plan-completed';
     case 'completed':
       return 'is-completed';
+  }
+}
+
+function getSessionGroupIndicatorClass(indicator: SessionGroupIndicator) {
+  if (indicator === 'todo') return 'is-todo';
+  if (indicator === 'stuck') return 'is-pending is-stuck';
+  return getSessionStatusIndicatorClass(indicator);
+}
+
+function getSessionGroupIndicatorTitle(indicator: SessionGroupIndicator) {
+  if (indicator === 'todo') return 'ToDo';
+  if (indicator === 'stuck') return 'Background process may be stuck';
+  return getSessionStatusIndicatorTitle(indicator);
+}
+
+function getSessionGroupIndicatorIcon(indicator: SessionGroupIndicator) {
+  switch (indicator) {
+    case 'stuck':
+      return warningCircleIcon;
+    case 'compacting':
+      return compressIcon;
+    case 'pending':
+      return hourglassIcon;
+    case 'todo':
+      return squareIcon;
+    default:
+      return null;
   }
 }
 
@@ -1903,6 +1948,39 @@ export function SessionListView(props: {
   };
   const hasUnreadFailure = (sessionId: string) =>
     sessionIndicators().failedIds.has(sessionId) && isSessionFailureUnread(sessionId);
+  /** The distinct marks that the rows of a group show. */
+  const getGroupIndicators = (sessions: readonly Session[]): SessionGroupIndicator[] => {
+    const indicators = sessionIndicators();
+    const todoIds = new Set(state.todoSessionIds);
+    const shown = new Set<SessionGroupIndicator>();
+    for (const session of sessions) {
+      const { id } = session;
+      const isPlan = indicators.planReadyIds.has(id);
+      const isUnreadCompletion =
+        indicators.newlyCompletedIds.has(id) ||
+        (isPlan && isSessionUnread(id, getSessionPlanUpdatedAt(id, session.time.updated)));
+      const hasPendingInput = isAwaitingUser(id);
+      const kind = getSessionStatusIndicatorKind({
+        isFailed: hasUnreadFailure(id),
+        hasPendingInput,
+        isRunning: indicators.runningIds.has(id),
+        isCompacting: indicators.compactingIds.has(id),
+        isPending: indicators.pendingIds.has(id),
+        isPlanReady: isPlan && isUnreadCompletion,
+        isCompleted: isUnreadCompletion,
+      });
+      // A failed row hides its own pending request, but the group must still report the decision.
+      if (hasPendingInput) shown.add('attention');
+      if (
+        kind === 'pending' &&
+        findStuckBackgroundReason(getSessionTreeIds(id), state.sessionStatus)
+      )
+        shown.add('stuck');
+      else if (kind) shown.add(kind);
+      else if (todoIds.has(id)) shown.add('todo');
+    }
+    return SESSION_GROUP_INDICATOR_ORDER.filter((indicator) => shown.has(indicator));
+  };
   const queuedMessageCounts = createMemo(() => {
     const counts = new Map<string, number>();
     for (const item of state.queuedMessages) {
@@ -2679,38 +2757,11 @@ export function SessionListView(props: {
                     ? !isWorktreeGroupExpanded(current.group)
                     : false;
                 }}
-                indicatorKind={() => {
+                indicators={() => {
                   const current = rowsByKey().get(rowKey);
-                  if (current?.kind !== 'worktree') return null;
-                  const members = current.group.sessions;
-                  const indicators = sessionIndicators();
-                  const has = (ids: Set<string>) => members.some(({ id }) => ids.has(id));
-                  const isUnreadCompletion = (session: Session) =>
-                    indicators.newlyCompletedIds.has(session.id) ||
-                    (indicators.planReadyIds.has(session.id) &&
-                      isSessionUnread(
-                        session.id,
-                        getSessionPlanUpdatedAt(session.id, session.time.updated)
-                      ));
-                  const hasPendingInput = members.some(({ id }) => isAwaitingUser(id));
-                  return getSessionStatusIndicatorKind({
-                    // A blocked session needs a decision, so a sibling's failure must not hide it.
-                    isFailed: !hasPendingInput && members.some(({ id }) => hasUnreadFailure(id)),
-                    hasPendingInput,
-                    isRunning: has(indicators.runningIds),
-                    isCompacting: has(indicators.compactingIds),
-                    // Active work wins over background waits, as it does within a session tree.
-                    isPending:
-                      has(indicators.pendingIds) &&
-                      !members.some(
-                        ({ id }) => indicators.runningIds.has(id) && !indicators.pendingIds.has(id)
-                      ),
-                    isPlanReady: members.some(
-                      (session) =>
-                        indicators.planReadyIds.has(session.id) && isUnreadCompletion(session)
-                    ),
-                    isCompleted: members.some(isUnreadCompletion),
-                  });
+                  return current?.kind === 'worktree'
+                    ? getGroupIndicators(current.group.sessions)
+                    : [];
                 }}
                 onToggle={() => {
                   const current = rowsByKey().get(rowKey);
@@ -3584,7 +3635,7 @@ function SessionWorktreeGroupHeader(props: {
   observe: (element: HTMLElement) => void;
   group: () => WorktreeSessionGroup;
   collapsed: () => boolean;
-  indicatorKind: () => SessionStatusIndicatorKind | null;
+  indicators: () => SessionGroupIndicator[];
   onToggle: () => void;
   onNewSession: () => void;
   onContextMenu: (event: MouseEvent, group: WorktreeSessionGroup) => void;
@@ -3625,22 +3676,19 @@ function SessionWorktreeGroupHeader(props: {
           </Show>
         </span>
         <span class="session-worktree-group-status">
-          <Show when={props.indicatorKind()}>
-            {(kind) => (
+          <For each={props.indicators()}>
+            {(indicator) => (
               <span
-                class={`session-worktree-group-indicator session-status-indicator ${getSessionStatusIndicatorClass(kind())}`}
-                title={getSessionStatusIndicatorTitle(kind())}
-                aria-label={getSessionStatusIndicatorTitle(kind())}
+                class={`session-worktree-group-indicator session-status-indicator ${getSessionGroupIndicatorClass(indicator)}`}
+                title={getSessionGroupIndicatorTitle(indicator)}
+                aria-label={getSessionGroupIndicatorTitle(indicator)}
               >
-                <Show when={kind() === 'pending'}>
-                  <UiIcon source={hourglassIcon} width={12} height={12} />
-                </Show>
-                <Show when={kind() === 'compacting'}>
-                  <UiIcon source={compressIcon} width={12} height={12} />
+                <Show when={getSessionGroupIndicatorIcon(indicator)}>
+                  {(icon) => <UiIcon source={icon()} width={12} height={12} />}
                 </Show>
               </span>
             )}
-          </Show>
+          </For>
         </span>
       </button>
       <Tooltip content={newSessionLabel()} delay={500}>

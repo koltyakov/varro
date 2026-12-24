@@ -605,7 +605,7 @@ The indicators at the top of the chat summarize activity in other sessions. Sele
 | Yellow dot | Completed plans you have not opened since the latest plan update. |
 | Green dot | Sessions with completed work you have not opened yet. |
 
-The session list uses the same status colors. Hover over any indicator to see its meaning.
+The session list uses the same status colors. Folder and worktree group headers show each distinct status among their sessions once. Hover over any indicator to see its meaning.
 
 Opening a session fetches the newest 200 messages. Scrolling to the top automatically prepends the next 200-message page while preserving the visible position. If an earlier page fails to load, the history boundary changes into a `Retry` action.
 

@@ -1603,27 +1603,79 @@ describe('SessionListView model details', () => {
       expect(container.querySelector('.session-selection-all')?.textContent).toBe('8 selected');
     });
 
-    it('prefers active work over background waits and pending input over failures', async () => {
+    const groupIndicators = () =>
+      Array.from(container.querySelectorAll('.session-worktree-group-indicator'), (indicator) =>
+        indicator.getAttribute('aria-label')
+      );
+
+    const backgroundWait = (now: number) => ({
+      type: 'busy' as const,
+      background: true,
+      backgroundStartedAt: now - 120_000,
+    });
+
+    it('shows each distinct session status once on the group header', async () => {
       const now = Date.now();
-      await renderGroups(featureSessions(3, now));
+      await renderGroups(featureSessions(5, now));
       applyState(
         storePath('sessionStatus', {
           'feature-0': { type: 'busy' },
-          'feature-1': { type: 'busy', background: true, backgroundStartedAt: now - 120_000 },
+          'feature-1': backgroundWait(now),
+          'feature-3': { type: 'busy' },
+          'feature-4': backgroundWait(now),
         })
       );
       flushSolid();
-      const label = () =>
-        container.querySelector('.session-worktree-group-indicator')?.getAttribute('aria-label');
-      expect(label()).toBe('Running');
+      expect(groupIndicators()).toEqual(['Pending background task', 'Running']);
+      const spinner = container.querySelector('.session-worktree-group-indicator.is-running');
 
       applyState(storePath('failedSessionIds', ['feature-2']));
       applyState(storePath('failedSessionUpdatedAt', { 'feature-2': now + 1_000 }));
       flushSolid();
-      expect(label()).toBe('Failed');
+      expect(groupIndicators()).toEqual(['Pending background task', 'Running', 'Failed']);
 
       requestPermission('feature-1');
-      expect(label()).toBe('Attention needed');
+      expect(groupIndicators()).toEqual([
+        'Pending background task',
+        'Running',
+        'Attention needed',
+        'Failed',
+      ]);
+      // Recreating the spinner would restart its animation.
+      expect(container.querySelector('.session-worktree-group-indicator.is-running')).toBe(spinner);
+
+      // The failed row hides its request, but the group still reports it.
+      requestPermission('feature-2');
+      expect(groupIndicators().slice(-2)).toEqual(['Attention needed', 'Failed']);
+    });
+
+    it('shows stuck background work and ToDo marks on the group header', async () => {
+      const now = Date.now();
+      await renderGroups(featureSessions(3, now));
+      applyState(storePath('todoSessionIds', ['feature-0', 'feature-2']));
+      applyState(
+        storePath('sessionStatus', {
+          'feature-0': backgroundWait(now),
+          'feature-1': { ...backgroundWait(now), backgroundStuck: 'gofmt waits on stdin.' },
+        })
+      );
+      flushSolid();
+      expect(groupIndicators()).toEqual([
+        'Pending background task',
+        'Background process may be stuck',
+        'ToDo',
+      ]);
+      expect(
+        Array.from(
+          container.querySelectorAll<HTMLElement>('.session-worktree-group-indicator .ui-icon'),
+          (icon) => icon.style.getPropertyValue('--ui-icon-mask')
+        )
+      ).toEqual([toCssUrl(hourglassIcon), toCssUrl(warningCircleIcon), toCssUrl(squareIcon)]);
+
+      // A row with a live status shows no ToDo mark, so neither does its group.
+      applyState(storePath('todoSessionIds', ['feature-0']));
+      flushSolid();
+      expect(groupIndicators()).not.toContain('ToDo');
     });
 
     it('loads older sessions only on request', async () => {
