@@ -4,6 +4,7 @@ import type { ExtensionMessage } from '../../src/shared/protocol';
 import { postWebviewMessage } from './helpers';
 import {
   SIDE_COLUMN_MIN_WIDTH,
+  SIDE_QUESTION_UNDO_MS,
   answerSideQuestion as answer,
   captureSideQuestions,
   sidePanel,
@@ -994,12 +995,20 @@ for (const width of [390, 1100]) {
     await dialog.getByRole('button', { name: 'Close side question' }).click();
     await open('session-search-beta');
     await expect(title).toContainText('Beta rollout notes');
-    await expect(page.locator('.chat-side-question')).toHaveCount(0);
+    const row = page.locator('.chat-side-question');
+    await expect(row).toHaveCount(0);
+    // Leaving discards nothing before the countdown ends.
     await open('session-search-alpha');
     await expect(title).not.toContainText('Beta rollout notes');
+    await expect(row).toContainText('Side question closed');
     await expect(dialog).toHaveCount(0);
     // The countdown runs on in the background.
-    await expect(page.locator('.chat-side-question')).toHaveCount(0);
+    await open('session-search-beta');
+    await page.waitForTimeout(SIDE_QUESTION_UNDO_MS + 500);
+    await open('session-search-alpha');
+    await expect(title).not.toContainText('Beta rollout notes');
+    await expect(row).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
   });
 
   test(`returning with a main draft keeps typing where the keyboard belongs at ${width}px`, async ({

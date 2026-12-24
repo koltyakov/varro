@@ -378,7 +378,9 @@ When the input's panels are grouped into tabs, the row is in the **Side** tab, w
 also shows its status or the seconds left to undo. Minimizing or closing selects the tab.
 
 Asking again with `/btw` while a side question is open or minimized continues it, with
-the context captured for the new question. After closing one, `/btw` starts another.
+the context captured for the new question. If a request is running, the question waits in
+the side question's input. If it does not fit there, or the side question is full, it stays
+in the main input with a warning. After closing one, `/btw` starts another.
 
 Before the first question is sent, the dialog shows the independently centered
 Varro logo with the same hover effects as new chat and one dim caption below it.
@@ -446,7 +448,7 @@ The menu preserves your composer draft and attachments. The slash action consume
 only its command text, leaving existing attachments in the composer. Closing a side
 question cancels only its request where supported, never the main task. Errors stay
 in the side question with a Retry action. If you already started another question, Retry
-repeats the failed one and leaves the new draft in the composer.
+repeats the failed one with its original context and leaves the new draft in the composer.
 
 Opening another conversation hides the side question without closing it. A pending
 answer keeps generating, and returning to the conversation shows it again with its

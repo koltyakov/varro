@@ -263,6 +263,10 @@
   padding: 8px var(--chat-horizontal-padding) 0;
 }
 
+.side-question-standalone-row.is-last {
+  padding-bottom: 12px;
+}
+
 .chat-side-question .chat-queue-body {
   height: 100%;
   padding: 0;

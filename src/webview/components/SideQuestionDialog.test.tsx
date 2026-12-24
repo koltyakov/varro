@@ -1,4 +1,4 @@
-import { createSignal, flush as flushSolid } from 'solid-js';
+import { createSignal, flush as flushSolid, Show } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
@@ -14,12 +14,20 @@ import {
   resetDefaultAppState,
   setInputText,
   setIsLoading,
+  setShowMcpSettings,
   setState,
   state,
 } from '../lib/state';
 import { MAX_SIDE_QUESTION_CONTEXT_LENGTH } from '../../shared/side-question';
 import type { SideQuestionContextSource } from '../../shared/side-question';
-import { createSideQuestionThread } from './chat/side-question';
+import {
+  SIDE_QUESTION_UNDO_SECONDS,
+  closeSideQuestion,
+  createSideQuestionThread,
+  discardSideQuestions,
+  openSideQuestion,
+  openSideQuestionView,
+} from './chat/side-question';
 import type { SideQuestionThread } from './chat/side-question';
 import { flushInputDraft } from '../lib/input-draft-persistence';
 import type { Session } from '../types';
@@ -299,7 +307,7 @@ describe('SideQuestionDialog', () => {
     flushSolid();
     expect(bridge.apiCall).not.toHaveBeenCalled();
     expect(dialog().querySelector('[role="alert"]')?.textContent?.trim()).toBe(
-      'The question and its context are 128,001 characters; the limit is 128,000. The largest item is big.txt (127,994 characters). Remove it. Then reopen the side question.'
+      'The question and its context are 128,001 characters; the limit is 128,000. The largest item is big.txt (127,994 characters). Remove it. Then enter /btw to refresh the context.'
     );
     expect(dialog().querySelector('.rich-composer')?.textContent).toBe('Why??');
     edit('Why?');
@@ -627,28 +635,57 @@ describe('SideQuestionDialog', () => {
     expect(state.queuedMessages).toEqual([]);
   });
 
-  it('cancels the request on close and ignores a late answer without task interruption', async () => {
-    let complete!: (value: { text: string }) => void;
-    vi.mocked(bridge.apiCall).mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          complete = resolve;
-        })
-    );
-    mount('Why?');
-    flushSolid();
-    await settle();
-    flushSolid();
-    const signal = vi.mocked(bridge.apiCall).mock.calls[0]![3]!.signal!;
-    dialog().querySelector<HTMLButtonElement>('[aria-label="Close side question"]')!.click();
-    flushSolid();
-    expect(signal.aborted).toBe(true);
-    complete({ text: 'Late answer' });
-    await settle();
-    flushSolid();
-    expect(document.querySelector('.side-question-dialog')).toBeNull();
-    expect(bridge.apiCall).toHaveBeenCalledTimes(1);
-    expect(inputText()).toBe('Unsent task draft');
+  it('cancels the request once the close can no longer be undone, without task interruption', async () => {
+    vi.useFakeTimers();
+    try {
+      let complete!: (value: { text: string }) => void;
+      vi.mocked(bridge.apiCall).mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            complete = resolve;
+          })
+      );
+      expect(openSideQuestion('Why?')).toBe(true);
+      flushSolid();
+      const view = openSideQuestionView()!;
+      cleanup = render(
+        () => (
+          <Show when={openSideQuestionView()} keyed>
+            {(open) => (
+              <SideQuestionDialog
+                sessionID={open.sessionID}
+                directory={open.directory}
+                thread={open.thread}
+                placement="dialog"
+                onMinimize={() => {}}
+                onClose={() => closeSideQuestion(open)}
+              />
+            )}
+          </Show>
+        ),
+        container
+      );
+      flushSolid();
+      await settle();
+      flushSolid();
+      const signal = vi.mocked(bridge.apiCall).mock.calls[0]![3]!.signal!;
+      button('Close side question').click();
+      flushSolid();
+      expect(document.querySelector('.side-question-dialog')).toBeNull();
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(SIDE_QUESTION_UNDO_SECONDS * 1000);
+      flushSolid();
+      expect(signal.aborted).toBe(true);
+      complete({ text: 'Late answer' });
+      await settle();
+      flushSolid();
+      expect(view.thread.turns()).toEqual([]);
+      expect(bridge.apiCall).toHaveBeenCalledTimes(1);
+      expect(inputText()).toBe('Unsent task draft');
+    } finally {
+      discardSideQuestions();
+      vi.useRealTimers();
+    }
   });
 
   it('finishes a request while hidden and shows its answer once on return', async () => {
@@ -804,9 +841,55 @@ describe('SideQuestionDialog', () => {
     expect(onClose).not.toHaveBeenCalled();
     header.blur();
     expect(document.activeElement).toBe(document.body);
+    // Settings cover the dialog, so this Escape is theirs.
+    setShowMcpSettings(true);
+    flushSolid();
+    escape();
+    expect(onClose).not.toHaveBeenCalled();
+    setShowMcpSettings(false);
+    flushSolid();
     escape();
     expect(onClose).toHaveBeenCalledOnce();
     header.remove();
+  });
+
+  it('leaves the keyboard on a control in the panel when an answer arrives, except Stop', async () => {
+    const answers: Array<(answer: { text: string }) => void> = [];
+    vi.mocked(bridge.apiCall).mockImplementation(
+      () => new Promise((resolve) => void answers.push(resolve))
+    );
+    const arrive = async () => {
+      answers.at(-1)!({ text: 'Because.' });
+      await settle();
+      flushSolid();
+      await settle();
+    };
+    mount('First question');
+    flushSolid();
+    await settle();
+    flushSolid();
+    button('Minimize').focus();
+    await arrive();
+    expect(document.activeElement).toBe(button('Minimize'));
+
+    edit('Second question');
+    button('Send (Enter)').focus();
+    button('Send (Enter)').click();
+    flushSolid();
+    await settle();
+    // Send is gone, so the keyboard moves on to the input.
+    expect(document.activeElement).toBe(dialog().querySelector('.rich-composer'));
+    button('Copy answer').focus();
+    await arrive();
+    expect(document.activeElement).toBe(button('Copy answer'));
+
+    edit('Third question');
+    button('Send (Enter)').click();
+    flushSolid();
+    await settle();
+    dialog().querySelector<HTMLButtonElement>('.side-question-composer-actions button')!.focus();
+    await arrive();
+    expect(document.activeElement).toBe(dialog().querySelector('.rich-composer'));
   });
 
   it.each(['column', 'expanded'] as const)(

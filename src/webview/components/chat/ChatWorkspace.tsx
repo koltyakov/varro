@@ -9,6 +9,7 @@ import type { SessionIndicatorSets } from './SessionListView';
 import type { SessionListFilter } from '../../lib/session-history';
 import type { SlowApiRequest } from '../../lib/bridge';
 import { onMessage } from '../../lib/bridge';
+import { hasExpandedDiffOverlay } from '../../lib/diff-overlay-state';
 import { editingMessage, inlineEditMount } from '../../lib/message-edit-state';
 import { MessageSnapshotsContext } from '../../lib/message-snapshots';
 import { createRecordSnapshots } from '../../lib/record-snapshots';
@@ -82,6 +83,10 @@ function ComposerHost(props: { onQuotaResetSection(section: QuotaResetSection | 
 
   return (
     <>
+      {/* The composer hides its blocks then, or is up in the edited message. */}
+      <Show when={editingMessage() || hasExpandedDiffOverlay()}>
+        <StandaloneSideQuestionRow isLast={!!inlineEditMount()} />
+      </Show>
       <div class="composer-bottom-slot" ref={setBottomMount} />
       <div hidden ref={setParkingMount} />
       <Show when={!!mountTarget()}>
@@ -93,11 +98,11 @@ function ComposerHost(props: { onQuotaResetSection(section: QuotaResetSection | 
   );
 }
 
-/** Views without the chat input have no composer blocks, so the row stands alone there. */
-function StandaloneSideQuestionRow() {
+/** Stands alone where the chat input is missing or shows no composer blocks. */
+function StandaloneSideQuestionRow(props: { isLast?: boolean }) {
   return (
     <Show when={parkedSideQuestionView()}>
-      <div class="side-question-standalone-row">
+      <div class={['side-question-standalone-row', { 'is-last': !!props.isLast }]}>
         <SideQuestionRow />
       </div>
     </Show>
@@ -402,7 +407,7 @@ export function ChatWorkspace(props: {
               <Loading>
                 <LazyRalphDashboard sessionId={sessionId()} />
               </Loading>
-              <StandaloneSideQuestionRow />
+              <StandaloneSideQuestionRow isLast />
             </>
           )}
         </Show>

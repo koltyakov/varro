@@ -211,12 +211,15 @@ export function ComposerBlockGroup(props: { blocks: readonly ComposerBlock[] }) 
   };
 
   const select = (kind: ComposerBlockKind) => {
-    const choose = () => {
+    if (kind === active()) {
+      // Clicking the tab that selected itself does not give up the one it replaced.
+      setSelected(kind);
+      return;
+    }
+    changeView(() => {
       setSelected(kind);
       setReplaced(null);
-    };
-    if (kind === active()) choose();
-    else changeView(choose);
+    });
   };
 
   const focusTab = (kind: ComposerBlockKind) => {

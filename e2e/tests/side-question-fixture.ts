@@ -10,6 +10,9 @@ export type SideQuestionHarnessWindow = {
 /** A dialog below this width, and a column beside the chat from it. */
 export const SIDE_COLUMN_MIN_WIDTH = 960;
 
+/** How long a closed side question can be restored. */
+export const SIDE_QUESTION_UNDO_MS = 5000;
+
 export function sidePanel(page: Page) {
   return page.locator('.side-question-dialog');
 }

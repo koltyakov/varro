@@ -11,7 +11,14 @@ import {
 } from 'solid-js';
 import { formatSideQuestion } from '../../shared/side-question';
 import { getComposerHistoryAction } from '../lib/composer-history';
-import { composerFocusKey, requestComposerFocus } from '../lib/state';
+import {
+  composerFocusKey,
+  requestComposerFocus,
+  showMcpSettings,
+  showModels,
+  showPermissionSettings,
+  showSkillSettings,
+} from '../lib/state';
 import { sideQuestionPromptUnavailableReason } from './chat/side-question';
 import type { SideQuestionThread } from './chat/side-question';
 import { formatTurnDuration } from '../lib/time-format';
@@ -103,11 +110,15 @@ export function SideQuestionDialog(props: {
       if (bodyRef?.isConnected) bodyRef.scrollTop = position;
     });
   };
-  /** Focus elsewhere means that the user is typing to the agent or using the header. */
+  /** Focus elsewhere means that the user is typing to the agent or using another control. */
   const answerArrived = () => {
     const active = document.activeElement;
     const isUnclaimed = props.placement === 'dialog' && active === document.body;
-    if (isUnclaimed || dialogRef?.contains(active)) focusInput();
+    // The panel holds the focus while the first question hides the input.
+    const isStandIn = active === dialogRef && !inputRef?.isConnected;
+    // Stop goes away together with the request.
+    const isInComposer = !!inputRef?.closest('.side-question-composer')?.contains(active);
+    if (isUnclaimed || isStandIn || isInComposer) focusInput();
   };
 
   function rememberWelcomeHeight() {
@@ -139,10 +150,9 @@ export function SideQuestionDialog(props: {
     rememberWelcomeHeight();
     if (!thread.ask()) return;
     revealLatest();
-    if (!turns().length) {
-      setFocused(false);
-      focusInput();
-    }
+    if (!turns().length) setFocused(false);
+    // The first question hides the input, and Send gives way to Stop.
+    focusInput();
   }
 
   function retry() {
@@ -177,14 +187,17 @@ export function SideQuestionDialog(props: {
     return detach;
   });
 
-  // Wrapping changes with the width, so the latest answer can move out of view.
-  createEffect(
-    () => props.placement,
-    () => {
+  // Wrapping changes with the width, and a taller input takes space from the answers, so the
+  // latest one can move out of view.
+  onSettled(() => {
+    const body = bodyRef;
+    if (!body) return;
+    const observer = new ResizeObserver(() => {
       if (thread.getReadingPosition() === null) revealLatest();
-    },
-    { defer: true }
-  );
+    });
+    observer.observe(body);
+    return () => observer.disconnect();
+  });
 
   // The covered composer cannot take a focus request, so this input answers it.
   createEffect(
@@ -194,11 +207,17 @@ export function SideQuestionDialog(props: {
     }
   );
 
-  // Clicking the dimmed chat leaves nothing focused, and Esc must still close the dialog.
+  // Clicking the dimmed chat leaves nothing focused, and Esc must still close the dialog. Settings
+  // cover it and close first.
   createEffect(
-    () => props.placement === 'dialog',
-    (isDialog) => {
-      if (!isDialog) return;
+    () =>
+      props.placement === 'dialog' &&
+      !showModels() &&
+      !showPermissionSettings() &&
+      !showSkillSettings() &&
+      !showMcpSettings(),
+    (isTopmost) => {
+      if (!isTopmost) return;
       const onKeyDown = (event: KeyboardEvent) => {
         if (event.key !== 'Escape' || event.defaultPrevented) return;
         if (document.activeElement !== document.body) return;

@@ -9,6 +9,7 @@ import * as feedback from './SessionActionFeedback';
 import {
   MAX_SIDE_QUESTION_CONTEXT_LENGTH,
   MAX_SIDE_QUESTION_LENGTH,
+  MAX_SIDE_QUESTION_TURNS,
   formatSideQuestion,
 } from '../../../shared/side-question';
 import {
@@ -608,5 +609,130 @@ describe('minimizing, closing, and continuing a side question', () => {
     open('Third');
     expect(requests[1]!.body).toMatchObject({ question: 'Third' });
     expect(thread.question()).toBe('Second');
+  });
+
+  async function fail() {
+    requests.at(-1)!.reject(new Error('Provider unavailable'));
+    await vi.advanceTimersByTimeAsync(0);
+    flushSolid();
+  }
+
+  it('refuses a question that does not fit behind the waiting draft, and changes nothing', () => {
+    const { thread } = open('First');
+    thread.ask();
+    flushSolid();
+    const draft = 'x'.repeat(MAX_SIDE_QUESTION_LENGTH);
+    thread.updateDraft(draft, draft.length);
+    flushSolid();
+    attachDroppedFile('src/two.ts');
+    expect(openSideQuestion('Second')).toBe(false);
+    flushSolid();
+    expect(thread.question()).toBe(draft);
+    expect(requests).toHaveLength(1);
+    expect(feedback.showSessionActionFeedback).toHaveBeenCalledWith(
+      expect.stringContaining('exceed 8,000 characters'),
+      'warning',
+      undefined,
+      true
+    );
+  });
+
+  it('refuses a question for a full conversation instead of consuming it', async () => {
+    const { view, thread } = open('Question 1');
+    thread.ask();
+    flushSolid();
+    await answer();
+    for (let count = 2; count <= MAX_SIDE_QUESTION_TURNS; count += 1) {
+      open(`Question ${count}`);
+      await answer();
+    }
+    expect(thread.turns()).toHaveLength(MAX_SIDE_QUESTION_TURNS);
+    minimizeSideQuestion(view);
+    flushSolid();
+    expect(openSideQuestion('One too many')).toBe(false);
+    flushSolid();
+    expect(requests).toHaveLength(MAX_SIDE_QUESTION_TURNS);
+    expect(thread.question()).toBe('');
+    expect(thread.minimized()).toBe(true);
+    expect(feedback.showSessionActionFeedback).toHaveBeenCalledWith(
+      expect.stringContaining('This side conversation is full'),
+      'warning',
+      undefined,
+      true
+    );
+  });
+
+  it.each(['Second', ''])(
+    'retries a failed question with its own context after newer context arrived (asked: "%s")',
+    async (second) => {
+      attachDroppedFile('src/one.ts');
+      const { thread } = open('First');
+      thread.ask();
+      flushSolid();
+      attachDroppedFile('src/two.ts');
+      open(second);
+      await fail();
+      expect(thread.failedQuestion()).toBe('First');
+      expect(thread.question()).toBe(second);
+      thread.retry();
+      flushSolid();
+      expect(requests[1]!.body).toEqual({
+        question: 'First',
+        context: expect.stringContaining('src/one.ts'),
+      });
+      await answer();
+      // The newer context still waits for the question it was captured for.
+      thread.updateDraft('Second', 6);
+      flushSolid();
+      thread.ask();
+      flushSolid();
+      expect(requests[2]!.body).toMatchObject({
+        question: 'Second',
+        context: expect.stringContaining('src/two.ts'),
+      });
+    }
+  );
+
+  it('sends context again when it returns after a change', async () => {
+    attachDroppedFile('src/one.ts');
+    const { thread } = open('First');
+    thread.ask();
+    flushSolid();
+    await answer();
+    attachDroppedFile('src/two.ts');
+    open('Second');
+    await answer();
+    attachDroppedFile('src/one.ts');
+    open('Third');
+    expect(requests[2]!.body).toMatchObject({ context: expect.stringContaining('src/one.ts') });
+    await answer();
+    open('Fourth');
+    expect(requests[3]!.body).not.toHaveProperty('context');
+    await answer();
+    // Also after it was removed for a while.
+    setState(storePath('droppedFiles', []));
+    flushSolid();
+    open('Fifth');
+    expect(requests[4]!.body).not.toHaveProperty('context');
+    await answer();
+    attachDroppedFile('src/one.ts');
+    open('Sixth');
+    expect(requests[5]!.body).toMatchObject({ context: expect.stringContaining('src/one.ts') });
+  });
+
+  it('keeps unsent context when a question that shares it fails', async () => {
+    attachDroppedFile('src/one.ts');
+    const { thread } = open('First');
+    thread.ask();
+    flushSolid();
+    open('Second');
+    await fail();
+    expect(thread.question()).toBe('Second');
+    thread.ask();
+    flushSolid();
+    expect(requests[1]!.body).toEqual({
+      question: 'Second',
+      context: expect.stringContaining('src/one.ts'),
+    });
   });
 });

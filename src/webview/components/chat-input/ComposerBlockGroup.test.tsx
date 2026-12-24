@@ -174,6 +174,18 @@ describe('ComposerBlockGroup', () => {
     expect(selectedTab()).toBe('todos');
   });
 
+  it('still returns to the replaced tab after a click on the side question tab', () => {
+    const { set, parkSide } = mount({ queue: 1, todos: 3, files: 1 });
+    container.querySelector<HTMLButtonElement>('[data-kind="todos"][role="tab"]')!.click();
+    flush();
+    parkSide();
+    container.querySelector<HTMLButtonElement>('[data-kind="side"][role="tab"]')!.click();
+    flush();
+    expect(selectedTab()).toBe('side');
+    set('side', null);
+    expect(selectedTab()).toBe('todos');
+  });
+
   it('keeps the tab the user picked when the side question goes away', () => {
     const { set, parkSide } = mount({ queue: 1, todos: 3, files: 1 });
     parkSide();

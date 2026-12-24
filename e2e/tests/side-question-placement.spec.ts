@@ -5,16 +5,18 @@ import {
   getListDistanceFromBottom,
   getVisibleMessageAnchor,
   postWebviewMessage,
-  sampleMessageTopAcrossFrames,
   scrollToBottom,
   waitForAnimationFrames,
 } from './helpers';
+import type { VisibleMessageAnchor } from './helpers';
 import {
   answerSideQuestion,
   captureSideQuestions,
   sidePanel,
   sideRow,
 } from './side-question-fixture';
+
+type SampledWindow = Window & { steadyTops?: Array<number | null>; steadySampling?: boolean };
 
 const chatInput = (page: Page) => page.getByRole('textbox', { name: 'Message composer' });
 const act = (page: Page, name: string) =>
@@ -38,6 +40,48 @@ async function ask(page: Page, question = 'Why did that fail?') {
   await chatInput(page).fill(`/btw ${question}`);
   await chatInput(page).press('Enter');
   await expect(sidePanel(page)).toBeVisible();
+}
+
+/** Fails when the message leaves its place in any painted frame from the action until it settles. */
+async function expectSteadyMessage(
+  page: Page,
+  anchor: VisibleMessageAnchor,
+  action: () => Promise<void>
+) {
+  await page.evaluate((id) => {
+    // SAFETY: Only this test reads and writes these fields.
+    const host = window as SampledWindow;
+    host.steadyTops = [];
+    host.steadySampling = true;
+    const sample = () => {
+      if (!host.steadySampling) return;
+      requestAnimationFrame(() => {
+        // Runs after the frame is painted, so corrections made before that are not reported.
+        setTimeout(() => {
+          const list = document.querySelector('.interactive-list')!;
+          const row = list.querySelector(`[data-msg-id="${CSS.escape(id)}"]`);
+          host.steadyTops!.push(
+            row ? row.getBoundingClientRect().top - list.getBoundingClientRect().top : null
+          );
+          sample();
+        });
+      });
+    };
+    sample();
+  }, anchor.id);
+  await waitForAnimationFrames(page, 3);
+  await action();
+  await waitForAnimationFrames(page, 20);
+  const tops = await page.evaluate(() => {
+    // SAFETY: Only this test reads and writes these fields.
+    const host = window as SampledWindow;
+    host.steadySampling = false;
+    return host.steadyTops!;
+  });
+  expect(tops.length).toBeGreaterThan(10);
+  expect(tops).not.toContain(null);
+  const drift = Math.max(...tops.map((top) => Math.abs((top ?? 0) - anchor.top)));
+  expect(drift).toBeLessThanOrEqual(2);
 }
 
 for (const width of [420, 1200, 1500]) {
@@ -172,10 +216,108 @@ test('beside the chat, an answer and Escape leave the chat composer alone', asyn
   await expect(sidePanel(page).locator('.side-question-answer')).toHaveCount(1);
   await page.keyboard.type('please');
   await expect(chatInput(page)).toHaveText('Keep going please');
+  // Escape in the chat goes back to the list, as without a side question, and closes nothing.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.session-list-view')).toBeVisible();
+  await expect(sidePanel(page)).toHaveCount(0);
+  await page.locator('.session-item').first().click();
+  await expect(sidePanel(page).locator('.side-question-answer')).toHaveCount(1);
+  await expect(sideRow(page)).toHaveCount(0);
   await sidePanel(page).getByLabel('Follow-up question').click();
   await page.keyboard.press('Escape');
   await expect(sidePanel(page)).toHaveCount(0);
+  await expect(sideRow(page)).toContainText('Side question closed');
   await expect(chatInput(page)).toBeFocused();
+});
+
+test('resizing keeps the end of the latest answer in view, or the place being read', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1050, height: 800 });
+  await openChat(page);
+  await ask(page);
+  await answerSideQuestion(
+    page,
+    'A paragraph of the answer that wraps in the column.\n\n'.repeat(60)
+  );
+  const body = sidePanel(page).locator('.side-question-body');
+  const distance = () => body.evaluate((e) => e.scrollHeight - e.clientHeight - e.scrollTop);
+  await expect.poll(distance).toBeLessThanOrEqual(1);
+  // The column stays a column, crosses the session list's breakpoint, and becomes a dialog.
+  for (const width of [960, 1390, 1500, 1010, 420, 700]) {
+    await page.setViewportSize({ width, height: 800 });
+    await waitForAnimationFrames(page, 4);
+    await expect.poll(distance).toBeLessThanOrEqual(1);
+  }
+  // A taller input takes its space from the answers.
+  await sidePanel(page).getByLabel('Follow-up question').fill('One\nTwo\nThree\nFour\nFive');
+  await expect.poll(distance).toBeLessThanOrEqual(1);
+  await body.evaluate((element) => {
+    element.scrollTop = 200;
+  });
+  await waitForAnimationFrames(page, 2);
+  await page.setViewportSize({ width: 960, height: 800 });
+  await waitForAnimationFrames(page, 4);
+  expect(await distance()).toBeGreaterThan(500);
+});
+
+for (const width of [420, 1200]) {
+  test(`asking from the session list returns to the conversation at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await openChat(page);
+    await chatInput(page).fill('Draft of this chat');
+    await page.getByRole('button', { name: 'Back to sessions' }).first().click();
+    await expect(page.locator('.session-list-new-session')).toBeVisible();
+    await page.locator('.session-item').first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Ask side-question', exact: true }).click();
+    await expect(sidePanel(page)).toBeVisible();
+    await expect(page.locator('.session-list-new-session')).toHaveCount(0);
+    await expect(sidePanel(page).getByLabel('Question', { exact: true })).toBeFocused();
+    await expect(page.locator('.chat-main-column-shell .rich-composer')).toHaveText(
+      'Draft of this chat'
+    );
+  });
+}
+
+test('Escape closes settings before the side question they cover', async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 800 });
+  await openChat(page);
+  await ask(page);
+  await answerSideQuestion(page);
+  await postWebviewMessage(page, { type: 'command/open-mcp-settings' });
+  const settings = page.locator('.mcp-settings-panel');
+  await expect(settings).toBeVisible();
+  await expect(sidePanel(page)).toBeHidden();
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.keyboard.press('Escape');
+  await expect(settings).toHaveCount(0);
+  await expect(sidePanel(page).locator('.side-question-answer')).toBeVisible();
+  await expect(sideRow(page)).toHaveCount(0);
+});
+
+test('editing a message keeps the row reachable below the chat', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await openChat(page);
+  await ask(page);
+  await answerSideQuestion(page);
+  await page.locator('.interactive-list .user-message-card').first().click();
+  const inline = page.locator('.inline-edit-composer-slot .rich-composer');
+  await expect(inline).toBeVisible();
+  await act(page, 'Close side question');
+  await expect(sideRow(page)).toBeInViewport({ ratio: 1 });
+  await sideRow(page).getByRole('button', { name: 'Undo' }).click();
+  await act(page, 'Minimize');
+  await expect(inline).toBeFocused();
+  await expect(sideRow(page)).toBeInViewport({ ratio: 1 });
+  // It moves back above the composer when that returns.
+  await inline.press('Escape');
+  await expect(inline).toHaveCount(0);
+  await expect(sideRow(page)).toHaveCount(1);
+  await expect(page.locator('.composer-block-group .chat-side-question')).toBeVisible();
 });
 
 test('minimizing keeps the request, answers, draft, and scroll position', async ({ page }) => {
@@ -286,22 +428,19 @@ test('the column and the row keep the reading position of a long chat', async ({
   await page.mouse.wheel(0, -1500);
   await page.waitForTimeout(500);
   const anchor = await getVisibleMessageAnchor(list);
-  const expectAnchor = async () => {
-    const tops = await sampleMessageTopAcrossFrames(list, anchor.id, 20);
-    expect(Math.abs((tops.at(-1) ?? Number.POSITIVE_INFINITY) - anchor.top)).toBeLessThanOrEqual(2);
-  };
-  await ask(page);
-  await answerSideQuestion(page);
-  await expectAnchor();
-  await act(page, 'Expand');
-  await expectAnchor();
-  await act(page, 'Collapse');
-  await act(page, 'Minimize');
-  await expectAnchor();
-  await sideRow(page).getByRole('button', { name: 'Close side question' }).click();
-  await page.mouse.move(5, 300);
-  await expect(sideRow(page)).toHaveCount(0, { timeout: 8000 });
-  await expectAnchor();
+  const steady = (action: () => Promise<void>) => expectSteadyMessage(page, anchor, action);
+  await steady(async () => {
+    await ask(page);
+    await answerSideQuestion(page);
+  });
+  await steady(() => act(page, 'Expand'));
+  await steady(() => act(page, 'Collapse'));
+  await steady(() => act(page, 'Minimize'));
+  await steady(async () => {
+    await sideRow(page).getByRole('button', { name: 'Close side question' }).click();
+    await page.mouse.move(5, 300);
+    await expect(sideRow(page)).toHaveCount(0, { timeout: 8000 });
+  });
 });
 
 test('the column and the row keep a chat that follows the latest reply at the bottom', async ({
@@ -344,6 +483,23 @@ test('a subagent chat without a composer keeps the minimized row above its foote
   await sideRow(page).getByRole('button', { name: 'Close side question' }).click();
   await sideRow(page).getByRole('button', { name: 'Undo' }).click();
   await expect(sideRow(page)).toContainText('What is it checking?');
+});
+
+test('a Ralph dashboard keeps the minimized row off its bottom edge', async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 800 });
+  await page.goto('/e2e/harness/index.html?scenario=ralph-dashboard');
+  await expect(page.locator('.ralph-dashboard')).toBeVisible();
+  await captureSideQuestions(page);
+  await page.locator('.chat-header-session-title:visible').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Ask side-question', exact: true }).click();
+  const input = sidePanel(page).getByLabel('Question', { exact: true });
+  await input.fill('Which task is left?');
+  await input.press('Enter');
+  await answerSideQuestion(page);
+  await act(page, 'Minimize');
+  await expect(sideRow(page)).toContainText('Which task is left?');
+  const row = (await sideRow(page).boundingBox())!;
+  expect(800 - row.y - row.height).toBeGreaterThanOrEqual(12);
 });
 
 test('a detached chat window without a header keeps the column controls free', async ({ page }) => {
@@ -394,4 +550,57 @@ test('the dialog keeps its own size after a column was narrowed', async ({ page 
   await page.setViewportSize({ width: 420, height: 800 });
   await expect(page.locator('.side-question-overlay')).toHaveAttribute('data-placement', 'dialog');
   expect((await sidePanel(page).boundingBox())!.height).toBeLessThan(500);
+});
+
+test('an expanded diff keeps the row reachable below it', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await openChat(page, 'diff-preview-large-transcript&expandedActivity=1');
+  await ask(page);
+  await answerSideQuestion(page);
+  await postWebviewMessage(page, {
+    type: 'server/event',
+    payload: {
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'message-diff-preview-assistant-59-patch',
+          sessionID: 'session-diff-preview-large-transcript',
+          messageID: 'message-diff-preview-assistant-59',
+          type: 'tool',
+          callID: 'patch-call',
+          tool: 'apply_patch',
+          state: {
+            status: 'running',
+            input: {
+              // Only a diff that does not fit its preview can be expanded.
+              patchText: [
+                '*** Begin Patch',
+                '*** Update File: src/report.ts',
+                '@@',
+                ...Array.from(
+                  { length: 60 },
+                  (_, index) => `+export const row${index} = ${index};`
+                ),
+                '*** End Patch',
+              ].join('\n'),
+            },
+            title: 'apply_patch',
+            metadata: {},
+            time: { start: 1 },
+          },
+        },
+      },
+    },
+  });
+  await page
+    .locator('[data-msg-id="message-diff-preview-assistant-59"] .diff-view-toggle')
+    .first()
+    .click();
+  const diff = page.locator('.diff-view-overlay');
+  await expect(diff).toBeVisible();
+  await act(page, 'Close side question');
+  await expect(sideRow(page)).toBeInViewport({ ratio: 1 });
+  await sideRow(page).getByRole('button', { name: 'Undo' }).click();
+  await expect(sidePanel(page)).toBeVisible();
+  await expect(diff).toBeVisible();
 });

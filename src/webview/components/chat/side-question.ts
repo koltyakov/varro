@@ -120,7 +120,8 @@ export function createSideQuestionThread(source: SideQuestionSource) {
   const [caret, setCaret] = createSignal(source.question.length);
   const [turns, setTurns] = createSignal<TimedSideQuestionTurn[]>([]);
   const [submittedQuestion, setSubmittedQuestion] = createSignal('');
-  // Kept apart from the draft only when a newer draft exists; otherwise it returns to the composer.
+  // Kept apart from the draft only when a newer draft or context exists; otherwise it returns to
+  // the composer.
   const [failedQuestion, setFailedQuestion] = createSignal('');
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal('');
@@ -134,6 +135,8 @@ export function createSideQuestionThread(source: SideQuestionSource) {
   let submittedDraft = '';
   // Sent with the next question only. Its turn then carries it in the history.
   let captured: CapturedContext = source;
+  let latestContext = source.context;
+  let failedContext: CapturedContext = {};
   let initialQuestionPending = !!source.question.trim();
   let focusPending = true;
   // Null follows the latest answer.
@@ -186,12 +189,19 @@ export function createSideQuestionThread(source: SideQuestionSource) {
     return true;
   }
 
-  /** Repeats a failed question without touching the newer draft. */
+  /** Repeats a failed question with its own context, without touching the newer draft. */
   function retry(): boolean {
-    return submit(failedQuestion());
+    return submit(failedQuestion(), failedContext);
   }
 
-  function submit(draft: string): boolean {
+  function limitError(draft: string, { context, largestContext }: CapturedContext) {
+    return getSideQuestionLimitError(
+      { question: draft, context, history: turns() },
+      largestContext
+    );
+  }
+
+  function submit(draft: string, sent = captured): boolean {
     if (!draft || controller) return false;
     const reason = serverUnavailableReason() ?? sideQuestionPromptUnavailableReason(draft);
     if (reason) {
@@ -200,15 +210,17 @@ export function createSideQuestionThread(source: SideQuestionSource) {
     }
     const history = turns();
     const prompt: SideQuestionPrompt = { question: draft };
-    if (captured.context) prompt.context = captured.context;
+    if (sent.context) prompt.context = sent.context;
     const body: SideQuestionRequest = { ...prompt };
     if (history.length) {
       body.history = history.map(({ durationMs: _, ...turn }) => turn);
     }
-    const limitError = getSideQuestionLimitError(body, captured.largestContext);
-    if (limitError) {
-      // Context was captured on open, so removing an attachment needs a new side question.
-      setError(prompt.context ? `${limitError} Then reopen the side question.` : limitError);
+    const limitReason = limitError(draft, sent);
+    if (limitReason) {
+      // The context is a snapshot, so removing an attachment does not change it by itself.
+      setError(
+        prompt.context ? `${limitReason} Then enter /btw to refresh the context.` : limitReason
+      );
       return false;
     }
     controller = new AbortController();
@@ -218,7 +230,7 @@ export function createSideQuestionThread(source: SideQuestionSource) {
     setFailedQuestion('');
     submittedDraft = draft;
     readingPosition = null;
-    void requestAnswer(controller, prompt, body, history);
+    void requestAnswer(controller, prompt, body, history, sent);
     return true;
   }
 
@@ -226,7 +238,8 @@ export function createSideQuestionThread(source: SideQuestionSource) {
     request: AbortController,
     prompt: SideQuestionPrompt,
     body: SideQuestionRequest,
-    history: TimedSideQuestionTurn[]
+    history: TimedSideQuestionTurn[],
+    sent: CapturedContext
   ) {
     const startedAt = performance.now();
     try {
@@ -258,7 +271,7 @@ export function createSideQuestionThread(source: SideQuestionSource) {
         { ...prompt, answer: result.text, durationMs: performance.now() - startedAt },
       ]);
       // A question asked meanwhile may have captured newer context for the next one.
-      if (captured.context === prompt.context) captured = withoutContext(captured);
+      if (captured.context === sent.context) captured = withoutContext(captured);
       setSubmittedQuestion('');
       if (!host) setUnseen('answer');
       if (followingLatest) host?.revealLatest();
@@ -266,8 +279,10 @@ export function createSideQuestionThread(source: SideQuestionSource) {
     } catch (cause) {
       if (controller !== request || request.signal.aborted) return;
       setError(cause instanceof Error ? cause.message : String(cause));
-      if (question()) setFailedQuestion(submittedDraft);
-      else resetDraft(submittedDraft);
+      if (question() || captured.context !== sent.context) {
+        setFailedQuestion(submittedDraft);
+        failedContext = sent;
+      } else resetDraft(submittedDraft);
       setSubmittedQuestion('');
       if (!host) setUnseen('error');
       host?.answerArrived();
@@ -373,19 +388,30 @@ export function createSideQuestionThread(source: SideQuestionSource) {
     abort();
   }
 
-  /** Asks in the existing thread, with the context of the moment instead of the first question's. */
-  function continueWith(text: string, context: CapturedContext) {
-    // A repeat of what the model already has would only use up the conversation's limit.
-    const known = turns().some((turn) => turn.context === context.context);
-    captured = known ? withoutContext(context) : context;
-    if (text && !submit(text)) {
-      // Wait behind the running question, or let the user fix what stopped this one.
-      const draft = [question(), text].filter((part) => part.trim()).join('\n');
-      updateDraft(draft, draft.length);
+  /**
+   * Asks in the existing thread, with the context of the moment instead of the first question's.
+   * Returns why the question cannot be taken, and changes nothing then.
+   */
+  function continueWith(text: string, context: CapturedContext): string | null {
+    // The model has unchanged context already, or gets it with the question that still holds it.
+    // A repeat would only use up the conversation's limit.
+    const next = context.context === latestContext ? captured : context;
+    const isRunning = !!controller;
+    // Waits behind the running question.
+    const draft = [question(), text].filter((part) => part.trim()).join('\n');
+    if (text && isRunning && draft.length > MAX_SIDE_QUESTION_LENGTH) {
+      return `The side question already has an unsent draft, and both together exceed ${MAX_SIDE_QUESTION_LENGTH.toLocaleString('en-US')} characters. Send or shorten that draft first.`;
     }
+    const reason = text && !isRunning ? limitError(text, next) : null;
+    if (reason) return reason;
+    captured = next;
+    latestContext = context.context;
+    if (text && isRunning) updateDraft(draft, draft.length);
+    else if (text) submit(text);
     reopen();
     host?.revealLatest();
     host?.focusInput();
+    return null;
   }
 
   /** True once, so returning to a conversation never repeats the question it opened with. */
@@ -579,8 +605,9 @@ export function openSideQuestion(question = '', draft = inputText()): boolean {
   }
   const current = untrack(sideQuestionView);
   if (current && untrack(current.thread.undoSeconds) === null) {
-    untrack(() => current.thread.continueWith(prompt, captured));
-    return true;
+    const refusal = untrack(() => current.thread.continueWith(prompt, captured));
+    if (refusal) showSessionActionFeedback(refusal, 'warning', undefined, true);
+    return !refusal;
   }
   const source: SideQuestionSource = {
     sessionID: session.id,
@@ -626,17 +653,22 @@ export function closeSideQuestion(view: SideQuestionView) {
   setSideQuestionParkedKey((key) => key + 1);
 }
 
-let pointerHolder: HTMLElement | undefined;
-let focusHolder: HTMLElement | undefined;
+// An element can be removed or hidden without a leave or blur event, so check it on use and do
+// not keep it alive.
+let pointerHolder: WeakRef<HTMLElement> | undefined;
+let focusHolder: WeakRef<HTMLElement> | undefined;
 
-// An element can be removed or hidden without a leave or blur event, so check it on use.
 function isUndoHeld(): boolean {
-  return !!pointerHolder?.isConnected || !!focusHolder?.contains(document.activeElement);
+  return (
+    !!pointerHolder?.deref()?.isConnected ||
+    !!focusHolder?.deref()?.contains(document.activeElement)
+  );
 }
 
 /** Pauses the countdown while the pointer or keyboard focus is on the element. */
 export function holdSideQuestionUndo(element: HTMLElement) {
-  element.addEventListener('pointerenter', () => (pointerHolder = element));
+  const holder = new WeakRef(element);
+  element.addEventListener('pointerenter', () => (pointerHolder = holder));
   element.addEventListener('pointerleave', () => (pointerHolder = undefined));
-  element.addEventListener('focusin', () => (focusHolder = element));
+  element.addEventListener('focusin', () => (focusHolder = holder));
 }

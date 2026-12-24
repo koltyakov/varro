@@ -1,4 +1,4 @@
-import { createEffect, Show, createSignal, untrack } from 'solid-js';
+import { createEffect, flush, Show, createSignal, untrack } from 'solid-js';
 import { supportsDetachedEditors, supportsEditors, supportsTerminals } from '../../host/extensions';
 import { HostActions } from '../HostActions';
 import { Portal } from '@solidjs/web';
@@ -10,7 +10,14 @@ import { postMessage } from '../../lib/bridge';
 import { observePopupViewport } from '../../lib/popup-position';
 import { unshareSession } from '../../lib/session-sharing';
 import { client } from '../../lib/client';
-import { getSelectedModelForSession, setError, setState, state } from '../../lib/state';
+import {
+  getSelectedModelForSession,
+  sessionListOwnsComposer,
+  setError,
+  setPersistentShowSessionPicker,
+  setState,
+  state,
+} from '../../lib/state';
 import { openSideQuestion, sideQuestionUnavailableReason } from './side-question';
 import { writeClipboard } from '../../lib/write-clipboard';
 import type { Session } from '../../types';
@@ -303,6 +310,14 @@ export function SessionActionsMenu(props: {
                   onClick={() => {
                     props.state.close();
                     props.onEscape();
+                    if (sessionListOwnsComposer()) {
+                      // The panel belongs to the conversation, which the list replaced.
+                      setPersistentShowSessionPicker(false);
+                      flush();
+                      // Its own draft can hold something that the list's draft did not.
+                      const reason = sideQuestionUnavailableReason();
+                      if (reason) showSessionActionFeedback(reason, 'warning');
+                    }
                     openSideQuestion();
                   }}
                 >
