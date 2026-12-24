@@ -398,7 +398,9 @@ export class RestProxy {
         if (method === 'POST') {
           if (!this.callbacks.openReferencedSession)
             throw new Error('Session opening is unavailable');
-          await this.callbacks.openReferencedSession(reference);
+          await this.callbacks.openReferencedSession(
+            asRecord(payload.body)?.reveal === true ? { ...reference, reveal: true } : reference
+          );
         }
         this.callbacks.postApiResponse(requestGeneration, {
           id: payload.id,

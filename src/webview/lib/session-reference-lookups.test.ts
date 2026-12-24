@@ -2,8 +2,14 @@ import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionLookup } from '../../shared/protocol';
+import { deferred } from '../test-fixtures';
 import { client } from './client';
-import { lookupSessionReference, lookupSessionReferences } from './session-reference-lookups';
+import {
+  lookupSessionReference,
+  lookupSessionReferences,
+  markSessionReferenceDeleted,
+  missingSessionReference,
+} from './session-reference-lookups';
 import { splitSessionReferenceText } from './session-reference';
 import { resetDefaultAppState, setState, state } from './state';
 
@@ -29,6 +35,21 @@ afterEach(() => {
 });
 
 describe('session reference lookups', () => {
+  it('does not revive a deleted sender when an earlier lookup finishes', async () => {
+    const id = 'ses_sender';
+    const request = deferred<SessionLookup>();
+    const fetch = vi.spyOn(client.varro.session, 'reference').mockReturnValue(request.promise);
+    const pending = lookupSessionReference(id);
+    await Promise.resolve();
+    expect(fetch).toHaveBeenCalledWith(id);
+    markSessionReferenceDeleted(id);
+    request.resolve(reference(id));
+    await expect(pending).resolves.toBeNull();
+    flushSolid();
+    expect(state.sessionLookups[id]).toBeUndefined();
+    expect(missingSessionReference(id)).toBeDefined();
+  });
+
   it('coalesces repeated IDs and caches metadata separately from the session list', async () => {
     const fetch = vi
       .spyOn(client.varro.session, 'reference')

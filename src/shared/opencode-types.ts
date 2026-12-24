@@ -25,6 +25,8 @@ export type UserMessage = {
   role: 'user';
   /** The prompt is waiting in OpenCode's inbox, outside the transcript. */
   pendingDelivery?: 'steer' | 'queue';
+  /** Source of a prompt sent through OpenCode's cross-session tools. */
+  originSessionID?: string;
   /** Original delivery mode, retained after the prompt leaves the inbox. */
   delivery?: 'steer' | 'queue';
   /** Short label for an explicitly clicked generated follow-up, retained in native metadata. */
@@ -1020,11 +1022,16 @@ export type ServerEventPropertiesByName = {
     delivery?: 'steer' | 'queue';
   };
   'session.next.prompt.admitted': {
+    originSessionID?: string;
     timestamp?: number;
     sessionID: string;
     messageID?: string;
     prompt?: UnknownRecord;
     delivery?: 'steer' | 'queue';
+  };
+  'session.next.inbox.updated': {
+    sessionID: string;
+    messageID: string;
   };
   'session.next.context.updated': {
     timestamp?: number;

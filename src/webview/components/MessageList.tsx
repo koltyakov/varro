@@ -6856,9 +6856,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       }
     }
     const isDiffToggle = control.matches('.diff-view-toggle, .diff-view-item-expandable');
+    // The sender stays at the top while the disclosure button moves to the end of the text.
+    const incoming = control.matches('.cross-session-toggle')
+      ? control.closest<HTMLElement>('.cross-session-message')
+      : null;
     const anchor = isDiffToggle
       ? (control.closest<HTMLElement>('.diff-view-item') ?? control)
-      : (followup ?? control);
+      : (incoming ?? followup ?? control);
     const expandsCompactActivity =
       control.matches('.assistant-activity-summary') &&
       control.getAttribute('aria-expanded') === 'false';
@@ -6873,9 +6877,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const expandsToolDetails =
       control.matches('.tool-invocation-header') &&
       control.getAttribute('aria-expanded') === 'false';
-    const expandsFollowup = !!followup && control.getAttribute('aria-expanded') === 'false';
+    const expandsPrompt =
+      !!(followup || incoming) && control.getAttribute('aria-expanded') === 'false';
     const resumeBottomFollow =
-      (expandsCompactActivity || expandsActiveActivity || expandsToolDetails || expandsFollowup) &&
+      (expandsCompactActivity || expandsActiveActivity || expandsToolDetails || expandsPrompt) &&
       (autoScroll() || pinnedToBottom || followModeLocked);
     // A running tool at the followed bottom grows its details below the fold. Keep following so
     // expanding it reveals that output, instead of anchoring the header above hidden content.

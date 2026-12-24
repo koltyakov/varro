@@ -46,12 +46,9 @@ import {
   getSessionReferenceLookupScope,
   lookupSessionReferences,
 } from '../../lib/session-reference-lookups';
-import { client } from '../../lib/client';
-import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
-import { rememberDirectSessionReturn } from '../../lib/session-navigation';
+import { openSessionReference } from './open-session-reference';
 import { state } from '../../lib/state';
 import { observeSettledResize } from '../../lib/settled-resize-observer';
-import { selectSession } from '../../hooks/useOpenCode';
 import type { AgentPart, FilePart, MessageEntry, Part, UserMessage } from '../../types';
 import {
   formatContextLineRanges,
@@ -145,13 +142,17 @@ type InlineTextSegment =
   | { type: 'session'; reference: SessionReference }
   | Extract<ExternalLinkTextSegment, { type: 'external-link' }>;
 const USER_CODE_FENCE_RE = /```([^\n`]*)\n([\s\S]*?)```/g;
-function bindUserMessageOverflowFade(trackText: () => string[]) {
+function bindUserMessageOverflowFade(
+  trackText: () => string[],
+  onOverflow?: (overflow: boolean) => void
+) {
   let element: HTMLElement | undefined;
   let stopObservingResize: (() => void) | undefined;
   const update = () => {
     if (!element) return;
     const hasMoreBelow = element.scrollTop + element.clientHeight < element.scrollHeight - 1;
     element.classList.toggle('has-more-below', hasMoreBelow);
+    onOverflow?.(hasMoreBelow);
     for (const codeBlock of element.querySelectorAll<HTMLElement>(
       '.user-message-code-block:not(.user-message-terminal-code-block) pre.code-block'
     )) {
@@ -532,6 +533,7 @@ export function getUserMessagePreviewTextFromContent(parsed: ParsedUserMessageCo
 
 export function UserMessageContent(props: {
   parts: Part[];
+  onTextOverflow?: (overflow: boolean) => void;
   leadingAgent?: string;
   promptNumber?: number | string;
   onMessageHoverChange?: (hovering: boolean) => void;
@@ -762,6 +764,7 @@ export function UserMessageContent(props: {
           when={hasImageTiles()}
           fallback={
             <UserMessageTextList
+              onTextOverflow={props.onTextOverflow}
               sessionID={props.parts[0]?.sessionID}
               messageTexts={messageTexts()}
               attachments={indexedAttachments()}
@@ -784,6 +787,7 @@ export function UserMessageContent(props: {
               )}
             </Show>
             <UserMessageTextList
+              onTextOverflow={props.onTextOverflow}
               sessionID={props.parts[0]?.sessionID}
               messageTexts={messageTexts()}
               attachments={indexedAttachments()}
@@ -828,6 +832,7 @@ export function UserMessageContent(props: {
 
 function UserMessageTextList(props: {
   sessionID?: string;
+  onTextOverflow?: (overflow: boolean) => void;
   messageTexts: string[];
   attachments: IndexedMessageAttachment[];
   fileParts: FilePart[];
@@ -838,7 +843,7 @@ function UserMessageTextList(props: {
   return (
     <div
       class="user-message-text-scroll"
-      ref={bindUserMessageOverflowFade(() => props.messageTexts)}
+      ref={bindUserMessageOverflowFade(() => props.messageTexts, props.onTextOverflow)}
     >
       <For each={props.messageTexts}>
         {(text) => (
@@ -1450,16 +1455,7 @@ function SessionReferenceLink(props: { reference: SessionReference }) {
   const openSession = (event: MouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
-    if (props.reference.external) {
-      void client.varro.session
-        .openReference(props.reference.id)
-        .catch(() => showSessionActionFeedback('Could not open the project window', 'warning'));
-      return;
-    }
-    if (state.activeSessionId) {
-      rememberDirectSessionReturn(props.reference.id, state.activeSessionId);
-    }
-    void selectSession(props.reference.id, { directory: props.reference.directory });
+    void openSessionReference(props.reference);
   };
 
   return (

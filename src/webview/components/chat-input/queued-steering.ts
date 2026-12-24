@@ -5,6 +5,7 @@ import { resumeSteering } from '../../hooks/useOpenCode';
 import { setError } from '../../lib/app-state';
 import { parseUserMessageContent } from '../../lib/user-message-content';
 import { logError } from '../../lib/log';
+import { isPendingComposerMessage } from '../../lib/message-steering';
 import { steeringQueuedMessageIds } from './queued-steer';
 import {
   getChatAnnotationLabel,
@@ -58,8 +59,7 @@ export function createQueuedSteering(options: SteeringOptions) {
         .filter(
           (entry) =>
             entry.info.sessionID === composerSessionId() &&
-            entry.info.role === 'user' &&
-            entry.info.pendingDelivery === 'steer' &&
+            isPendingComposerMessage(entry.info) &&
             !queuedMessageIds.has(entry.info.id)
         )
         .map((entry) => {
@@ -77,6 +77,8 @@ export function createQueuedSteering(options: SteeringOptions) {
           return {
             id: entry.info.id,
             sessionId: entry.info.sessionID,
+            originSessionID: entry.info.role === 'user' ? entry.info.originSessionID : undefined,
+            pendingDelivery: entry.info.role === 'user' ? entry.info.pendingDelivery : undefined,
             text: parsed.messageTexts.join('\n'),
             attachmentLabels,
             imageCount: parsed.fileParts.filter((part) => part.mime.startsWith('image/')).length,

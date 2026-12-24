@@ -10,6 +10,7 @@ import {
   v2PartId,
   v2ToolOutput,
   projectV2Message,
+  promptOriginSessionID,
   normalizeV2Error,
   type V2MessageContext,
 } from './projection';
@@ -176,8 +177,16 @@ export function projectV2Event(value: unknown, context: V2MessageContext = {}): 
       requestID: data.id,
     });
   }
-  if (event.type === 'session.inbox.enqueued')
+  if (event.type === 'session.inbox.enqueued') {
+    const item = asRecord(data.item);
+    if (item?.type === 'user') {
+      const origin = promptOriginSessionID(asRecord(item.payload)?.metadata, sessionID);
+      if (origin) properties.originSessionID = origin;
+    }
     return emit('session.next.prompt.admitted', { ...properties, messageID: data.inboxID });
+  }
+  if (event.type === 'session.inbox.cancelled' || event.type === 'session.inbox.delivery.changed')
+    return emit('session.next.inbox.updated', { sessionID, messageID: data.inboxID });
   if (event.type === 'session.inbox.delivered')
     return emit('session.next.prompted', { ...properties, messageID: data.inboxID });
   if (event.type === 'session.skill.activated') return emit('session.next.synthetic');

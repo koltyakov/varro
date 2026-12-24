@@ -1,5 +1,5 @@
 import { storePath } from '@solidjs/signals';
-import { untrack } from 'solid-js';
+import { createSignal, untrack } from 'solid-js';
 import type { SessionLookup } from '../../shared/protocol';
 import { isMissingWorkspaceDirectoryMessage } from '../../shared/workspace-directory-error';
 import { normalizeWorkspaceIdentity } from '../../shared/workspace-path';
@@ -14,8 +14,9 @@ const CONCURRENCY = 4;
 const pending = new Map<string, Promise<SessionLookup | null>>();
 const settled = new Map<
   string,
-  { expiresAt: number; outcome: 'found' | 'missing' | 'unavailable' }
+  { expiresAt: number; outcome: 'found' | 'missing' | 'unavailable'; directory?: string }
 >();
+const [missingVersion, setMissingVersion] = createSignal(0);
 // Insertion order of cached metadata. Store key order can keep a removed id's old slot when re-added.
 const lookupOrder = new Set<string>();
 const waiting: Array<() => void> = [];
@@ -42,8 +43,44 @@ function syncLookupScope(nextScope: string | null) {
   generation += 1;
   pending.clear();
   settled.clear();
+  setMissingVersion((version) => version + 1);
   lookupOrder.clear();
   setState((draft) => reconcileStoreField(draft, 'sessionLookups', {}));
+}
+
+/** A confirmed miss can still identify the workspace of a previously resolved sender. */
+export function missingSessionReference(id: string) {
+  missingVersion();
+  const entry = settled.get(id);
+  return entry?.outcome === 'missing' ? entry : undefined;
+}
+
+export function isSessionReferenceMissingError<T>(error: T) {
+  return (
+    error instanceof Error &&
+    /^404\b/.test(error.message) &&
+    !isMissingWorkspaceDirectoryMessage(error.message)
+  );
+}
+
+export function markSessionReferenceDeleted(id: string) {
+  syncLookupScope(getSessionReferenceLookupScope());
+  const directory =
+    state.sessions.find((session) => session.id === id)?.directory ??
+    state.sessionLookups[id]?.directory ??
+    settled.get(id)?.directory;
+  pending.delete(id);
+  lookupOrder.delete(id);
+  settled.delete(id);
+  settled.set(id, { outcome: 'missing', directory, expiresAt: Date.now() + CACHE_TTL_MS });
+  if (settled.size > CACHE_LIMIT) settled.delete(settled.keys().next().value!);
+  setMissingVersion((version) => version + 1);
+  setState(
+    storePath('sessionLookups', (lookups) => {
+      delete lookups[id];
+      return lookups;
+    })
+  );
 }
 
 export function lookupSessionReferences(
@@ -86,9 +123,12 @@ function lookupSessionReferenceInScope(
   // Bound queued work as well as cached metadata for arbitrary pasted transcripts.
   if (pending.size >= CACHE_LIMIT) return Promise.resolve(null);
   const currentGeneration = generation;
-  const isCurrent = () =>
-    generation === currentGeneration && getSessionReferenceLookupScope() === nextScope;
-  const request = (async () => {
+  const ownsRequest = (): boolean => pending.get(id) === request;
+  const isCurrent = (): boolean =>
+    generation === currentGeneration &&
+    getSessionReferenceLookupScope() === nextScope &&
+    ownsRequest();
+  const request: Promise<SessionLookup | null> = (async () => {
     // Let the pending map own the request even if a transport throws synchronously.
     await Promise.resolve();
     if (active >= CONCURRENCY) {
@@ -96,7 +136,7 @@ function lookupSessionReferenceInScope(
     } else {
       active += 1;
     }
-    let outcome: 'found' | 'missing' | 'unavailable' = 'unavailable';
+    let outcome: 'found' | 'unavailable' = 'unavailable';
     try {
       if (!isCurrent()) return null;
       const session = await client.varro.session.reference(id);
@@ -113,20 +153,8 @@ function lookupSessionReferenceInScope(
       return session;
     } catch (error) {
       if (!isCurrent()) return null;
-      if (
-        error instanceof Error &&
-        /^404\b/.test(error.message) &&
-        !isMissingWorkspaceDirectoryMessage(error.message)
-      ) {
-        outcome = 'missing';
-        lookupOrder.delete(id);
-        setState(
-          storePath('sessionLookups', (lookups) => {
-            delete lookups[id];
-
-            return lookups;
-          })
-        );
+      if (isSessionReferenceMissingError(error)) {
+        markSessionReferenceDeleted(id);
         return null;
       }
       // A transient failure is not evidence that the session disappeared.
@@ -135,15 +163,17 @@ function lookupSessionReferenceInScope(
       const next = waiting.shift();
       if (next) next();
       else active -= 1;
-      if (generation === currentGeneration) pending.delete(id);
       if (isCurrent()) {
+        const wasMissing = settled.get(id)?.outcome === 'missing';
         settled.delete(id);
         settled.set(id, {
           expiresAt: Date.now() + CACHE_TTL_MS,
           outcome,
         });
         if (settled.size > CACHE_LIMIT) settled.delete(settled.keys().next().value!);
+        if (wasMissing) setMissingVersion((version) => version + 1);
       }
+      if (ownsRequest()) pending.delete(id);
     }
   })();
   pending.set(id, request);

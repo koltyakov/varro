@@ -2823,6 +2823,27 @@ describe('registerSessionEventHandlers', () => {
     expect(syncSessionMessages).not.toHaveBeenCalled();
   });
 
+  it('refreshes the active inbox for a remote prompt without waiting for delivery', async () => {
+    const handlers = installHandlers();
+    const syncSessionMessages = vi.fn().mockResolvedValue(undefined);
+    registerSessionEventHandlers(
+      createDefaultDeps({
+        getActiveSessionId: () => 'session-1',
+        syncSessionMessages,
+      })
+    );
+    const admit = handlers.get('session.next.prompt.admitted')!;
+    admit({ properties: { sessionID: 'session-1' } });
+    admit({ properties: { sessionID: 'session-2', originSessionID: 'ses_source' } });
+    expect(syncSessionMessages).not.toHaveBeenCalled();
+    admit({ properties: { sessionID: 'session-1', originSessionID: 'ses_source' } });
+    expect(syncSessionMessages).toHaveBeenCalledExactlyOnceWith('session-1');
+    handlers.get('session.next.inbox.updated')!({
+      properties: { sessionID: 'session-1', messageID: 'msg_other' },
+    });
+    await waitFor(() => expect(syncSessionMessages).toHaveBeenCalledTimes(2));
+  });
+
   it('accepts a contiguous coalesced sequence range without gap recovery', () => {
     const handlers = installHandlers();
     flushSolid();

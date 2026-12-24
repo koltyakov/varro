@@ -1,5 +1,6 @@
 import { isMessageAtOrAfter } from '../../../shared/message-order';
 import { state } from '../../lib/state';
+import { isPendingComposerMessage } from '../../lib/message-steering';
 import { collectSessionTreeIds } from '../../lib/session-tree-index';
 import { shouldShowAssistantPartInline } from '../../lib/part-utils';
 import type { MessageEntry, Part, Session } from '../../types';
@@ -60,7 +61,7 @@ function shouldHideThreadMessage(
   childSessionIds: ReadonlySet<string>,
   revertBoundaries: ReadonlyMap<string, string>
 ) {
-  if (entry.info.role === 'user' && entry.info.pendingDelivery === 'steer') return true;
+  if (isPendingComposerMessage(entry.info)) return true;
   if (!activeTreeIds.has(entry.info.sessionID)) return true;
   if (isMessageBehindStagedRevert(entry.info.id, revertBoundaries.get(entry.info.sessionID)))
     return true;

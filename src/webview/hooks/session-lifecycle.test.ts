@@ -148,6 +148,7 @@ function createDeps(overrides?: {
       clearSessionStatusEntry: (sessionId: string) => {
         delete sessionStatus[sessionId];
       },
+      markSessionReferenceDeleted: vi.fn(),
       clearPendingAbort: vi.fn(),
       clearPendingAbortTree: vi.fn(),
       removePermissionModeForSession: vi.fn(),
@@ -621,6 +622,7 @@ describe('session-lifecycle helpers', () => {
     const deletedIds = removeDeletedSessionTree(setup.deps, 'root', setup.current.sessions);
 
     expect(deletedIds).toEqual(new Set(['root', 'child']));
+    expect(setup.deps.markSessionReferenceDeleted.mock.calls).toEqual([['root'], ['child']]);
     expect(setup.current.sessions.map((item) => item.id)).toEqual(['other']);
     expect(setup.deps.clearPendingAbort).toHaveBeenCalledWith('root');
     expect(setup.deps.clearPendingAbort).toHaveBeenCalledWith('child');

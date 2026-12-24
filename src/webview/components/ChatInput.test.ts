@@ -9102,6 +9102,51 @@ describe('ChatInput', () => {
     }
   );
 
+  it.each(['queue', 'steer'] as const)(
+    'keeps a cross-session %s in the pending panel until delivery',
+    async (pendingDelivery) => {
+      showLoadingSession1();
+      const info: UserMessage = {
+        id: 'msg_from_source',
+        sessionID: 'session-1',
+        role: 'user',
+        pendingDelivery,
+        originSessionID: 'ses_source',
+        time: { created: 1 },
+        agent: 'build',
+        model: { providerID: 'openai', modelID: 'test-model' },
+      };
+      const text = 'Please check the offline changes';
+      setStateAndFlush('messages', [
+        {
+          info,
+          parts: [
+            { id: 'part_1', sessionID: info.sessionID, messageID: info.id, type: 'text', text },
+          ],
+        },
+      ]);
+      renderChatInput();
+      const row = container!.querySelector('[data-origin-session="ses_source"]')!;
+      expect(row.querySelector('.session-sender')).toBeTruthy();
+      expect(row.querySelector('.chat-steer-icon')).toBeNull();
+      expect(row.querySelector('.chat-queue-label')?.getAttribute('title')).toBe(text);
+      expect(row.querySelector('.chat-queue-delivery-label')?.textContent).toBe(
+        pendingDelivery === 'queue' ? 'Queued' : 'Steering'
+      );
+      expect(getVisibleThreadMessages(state.messages, info.sessionID)).toEqual([]);
+      setStateAndFlush('activeSessionId', 'session-other');
+      expect(container!.querySelector('[data-origin-session]')).toBeNull();
+      setStateAndFlush('activeSessionId', info.sessionID);
+      upsertMessageInfo({ ...info, pendingDelivery: undefined });
+      await settle();
+      expect(container!.querySelector('[data-origin-session]')).toBeNull();
+      expect(
+        getVisibleThreadMessages(state.messages, info.sessionID).map((entry) => entry.info.id)
+      ).toEqual([info.id]);
+      expect(sendMessageMock).not.toHaveBeenCalled();
+    }
+  );
+
   it('shows inbox steers above the queue until the same message lands in the transcript', async () => {
     showLoadingSession1();
     setStateAndFlush('queuedMessages', [

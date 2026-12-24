@@ -1739,6 +1739,23 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
     })
   );
 
+  // A prompt from a different session has no optimistic send in this view. Refresh
+  // the inbox without treating admission as progress on the running assistant turn.
+  for (const name of ['session.next.prompt.admitted', 'session.next.inbox.updated'] as const) {
+    cleanups.push(
+      serverEvents.on(name, (event) => {
+        const sessionID = getServerEventSessionId(event);
+        if (!sessionID || !isSessionInActiveTree(sessionID)) return;
+        if (
+          name === 'session.next.prompt.admitted' &&
+          !getEventString(event.properties, 'originSessionID')
+        )
+          return;
+        scheduleMessageSync(sessionID, true, name);
+      })
+    );
+  }
+
   for (const eventName of ACTIVE_SESSION_PROGRESS_EVENTS) {
     cleanups.push(
       serverEvents.on(eventName, (data) => {

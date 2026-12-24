@@ -1,4 +1,7 @@
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/no-unknown-parameters, anti-slop/require-safety-comment-for-type-assertion -- The panel fixture implements the VS Code host boundary and inspects private lifecycle state used by these tests. */
+import type * as FsPromises from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   attachTestView,
@@ -140,6 +143,51 @@ it.each([undefined, { fsPath: '/private/lookup-state', scheme: 'file', authority
     }
   }
 );
+
+it('reveals the sending session once, in the window that owns its workspace', async () => {
+  const fs = await vi.importActual<typeof FsPromises>('node:fs/promises');
+  const storage = await fs.mkdtemp(join(tmpdir(), 'varro-sender-'));
+  const globalStorageUri = { fsPath: storage, scheme: 'file', authority: '' };
+  const reference = { id: 'ses_other', title: 'Other', directory: '/other' };
+  const server = createServer({ request: vi.fn(async () => reference) });
+  const { provider } = await createSidebarProviderInstance({ server, globalStorageUri });
+  attachTestView(provider);
+  const vscode = getVscodeMock();
+  try {
+    await provider.handleMessage({
+      type: 'api/request',
+      payload: {
+        id: 99,
+        method: 'POST',
+        path: '/varro/session/ses_other/reference',
+        body: { reveal: true },
+      },
+    });
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+      'vscode.openFolder',
+      expect.objectContaining({ fsPath: '/other' }),
+      { forceNewWindow: true }
+    );
+    expect(await fs.readdir(join(storage, 'session-opens'))).toHaveLength(1);
+    vscode.workspace.workspaceFolders = [{ name: 'other', uri: { fsPath: '/other' }, index: 0 }];
+    const target = await createSidebarProviderInstance({ server, globalStorageUri });
+    try {
+      const open = vi.spyOn(target.provider, 'openSessionInSidebar');
+      await waitFor(() =>
+        expect(open).toHaveBeenCalledExactlyOnceWith('ses_other', '/other', '/other')
+      );
+      expect(server.request).toHaveBeenCalledWith('GET', '/session/ses_other', undefined, {
+        directory: '/other',
+      });
+      expect(await fs.readdir(join(storage, 'session-opens'))).toEqual([]);
+    } finally {
+      await target.provider.dispose();
+    }
+  } finally {
+    await provider.dispose();
+    await fs.rm(storage, { recursive: true, force: true });
+  }
+});
 
 function lastEditorContext(messages: unknown[]) {
   return (messages as Array<{ type?: string; payload?: EditorContext }>)

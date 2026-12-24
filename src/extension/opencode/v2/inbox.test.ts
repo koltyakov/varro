@@ -7,6 +7,7 @@ import type {
   SessionMessageUser,
 } from '@opencode/client';
 import { OpenCodeV2Adapter } from './adapter';
+import { projectV2Event } from './events';
 import { projectV2Message } from './projection';
 
 vi.mock('../../logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -46,6 +47,52 @@ const original: SessionMessageUser = {
 };
 
 describe('v2 pending steering history', () => {
+  it.each(['queue', 'steer'] as const)(
+    'retains the sender across %s admission and delivery',
+    async (delivery) => {
+      const metadata = { sessionOrigin: { sessionID: 'ses_source' } };
+      const item = { ...pending, delivery, payload: { ...pending.payload, metadata } };
+      const data = { sessionID: pending.sessionID, inboxID: pending.id, item };
+      expect(projectV2Event({ type: 'session.inbox.enqueued', data })).toMatchObject([
+        {
+          type: 'session.next.prompt.admitted',
+          properties: { originSessionID: 'ses_source', messageID: pending.id },
+        },
+      ]);
+      const wire = vi.fn(async (_method: string, path: string) => ({
+        data: path.endsWith('/inbox') ? [item] : [original],
+      }));
+      const adapter = new OpenCodeV2Adapter(wire);
+      expect(await adapter.request('GET', '/session/ses_one/message', undefined)).toMatchObject([
+        { info: { id: original.id } },
+        { info: { id: pending.id, pendingDelivery: delivery, originSessionID: 'ses_source' } },
+      ]);
+      const message = projectV2Message({ ...delivered, metadata }, 'ses_one');
+      expect(message.info).toMatchObject({ id: pending.id, originSessionID: 'ses_source' });
+      expect(message.info).not.toHaveProperty('pendingDelivery');
+      for (const type of ['session.inbox.cancelled', 'session.inbox.delivery.changed']) {
+        expect(projectV2Event({ type, data })).toMatchObject([
+          { type: 'session.next.inbox.updated', properties: { messageID: pending.id } },
+        ]);
+      }
+    }
+  );
+
+  it.each([null, 'ses_one', 'ses_bad/path', 123])(
+    'ignores text claims and invalid origin %s',
+    (sessionID) => {
+      const message = projectV2Message(
+        {
+          ...original,
+          text: 'This comes from another session',
+          metadata: { sessionOrigin: { sessionID } },
+        },
+        'ses_one'
+      );
+      expect(message.info).not.toHaveProperty('originSessionID');
+    }
+  );
+
   it('restores a native lost-shell notice without waking its idle owner or creating a user input', async () => {
     const notice: SessionInboxInfo = {
       id: 'msg_lost_shell',

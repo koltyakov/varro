@@ -27,7 +27,10 @@ import {
   getThinkingLayoutSignatures,
 } from './message-list/row-layout';
 import { forgetReadingPosition } from '../lib/reading-positions';
-import { getFollowupExpansionKey } from '../lib/tool-call-expansion-state';
+import {
+  getCrossSessionExpansionKey,
+  getFollowupExpansionKey,
+} from '../lib/tool-call-expansion-state';
 import { startEditingMessage, stopEditingMessage } from '../lib/message-edit-state';
 import {
   cacheSessionHistoryPage,
@@ -466,6 +469,27 @@ describe('bordered message projection', () => {
         sameMessageBlockBoundaries(original, new Map([['answer', { ...boundary, ...change }]]))
       ).toBe(false);
     }
+  });
+
+  it('remeasures an incoming prompt when expanded and keeps its sender visible over follow-up metadata', () => {
+    const message = {
+      info: {
+        ...userMessage('incoming'),
+        originSessionID: 'ses_sender',
+        followupTitle: 'Check files',
+      },
+      parts: [textPart('incoming-text', 'Check the files.\n'.repeat(20))],
+    };
+    const boundaries = (expanded: boolean) =>
+      getMessageBlockBoundaryMap([message], new Map(), {
+        expandedActivityGroup: (key) => expanded && key === getCrossSessionExpansionKey('incoming'),
+        renderEmptyMessageIds: new Set(),
+        showThinking: true,
+      });
+    const collapsed = boundaries(false);
+    const open = boundaries(true);
+    expect(collapsed.get('incoming')).toMatchObject({ startsBordered: true, endsBordered: true });
+    expect(sameMessageBlockBoundaries(collapsed, open)).toBe(false);
   });
 
   it('treats follow-up labels as unbordered action chrome without changing message or part identities', () => {

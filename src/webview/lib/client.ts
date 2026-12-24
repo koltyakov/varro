@@ -855,8 +855,8 @@ export const client = {
           external: value.external,
         };
       },
-      async openReference(sessionID: string): Promise<void> {
-        await apiCall('POST', buildVarroSessionEndpoint(sessionID, 'reference'));
+      async openReference(sessionID: string, options?: { reveal: true }): Promise<void> {
+        await apiCall('POST', buildVarroSessionEndpoint(sessionID, 'reference'), options);
       },
       async location(
         sessionID: string,

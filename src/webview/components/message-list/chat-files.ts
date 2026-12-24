@@ -11,6 +11,7 @@ import {
 import { normalizeWorkspaceIdentity } from '../../../shared/workspace-path';
 import { getToolKind, isApplyPatchTool, isStepFilesTool } from '../../../shared/tool-normalization';
 import { getExplicitTaskSessionId } from '../../lib/task-session';
+import { isPendingComposerMessage } from '../../lib/message-steering';
 import { parseUserMessageContent } from '../../lib/user-message-content';
 
 /** The parts of an applied change that the list merges. Previews are not kept. */
@@ -85,7 +86,7 @@ export function getChatFileEvents(
     if (info.sessionID !== sessionId) continue;
     const created = info.time.created;
     if (info.role === 'user') {
-      if (info.pendingDelivery === 'steer') continue;
+      if (isPendingComposerMessage(info)) continue;
       const parsed = parseUserMessageContent(parts);
       for (const attachment of parsed.attachments) {
         if (

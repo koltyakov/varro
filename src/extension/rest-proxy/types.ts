@@ -235,7 +235,7 @@ export interface RestProxyCallbacks {
     catalogRoot: string,
     signal?: AbortSignal
   ): Promise<unknown>;
-  openReferencedSession?(session: SessionLookup): Promise<void>;
+  openReferencedSession?(session: SessionLookup & { reveal?: boolean }): Promise<void>;
   showWorktreeFiles(directory: string): Promise<void>;
   showWorktreeChanges(directory: string): Promise<void>;
   closeWorktreeFiles(directory: string): Promise<void>;

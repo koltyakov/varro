@@ -832,6 +832,7 @@ export const SERVER_EVENT_NAMES = [
   'session.next.moved',
   'session.next.prompted',
   'session.next.prompt.admitted',
+  'session.next.inbox.updated',
   'session.next.context.updated',
   'session.next.synthetic',
   'session.next.shell.started',

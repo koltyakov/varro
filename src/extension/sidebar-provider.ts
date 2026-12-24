@@ -99,6 +99,7 @@ import { AutoApproveJudge } from './auto-approve-judge';
 import { AttentionNotifications } from './attention-notifications';
 import { NativeNotifications } from './native-notifications';
 import { NotificationClickRelay } from './notification-click-relay';
+import { SessionOpenRequests } from './session-open-requests';
 import { MacOSTray, projectTraySessions } from './macos-tray';
 import type { TrayProject, TraySession } from './macos-tray';
 import { DecisionProviders } from './decision-providers';
@@ -291,6 +292,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly macOSTray: MacOSTray | undefined;
   private readonly notificationUriHandler: vscode.Disposable;
   private readonly notificationClickRelay?: NotificationClickRelay;
+  private readonly sessionOpenRequests?: SessionOpenRequests;
   private readonly notificationOrigin = randomUUID();
   private nativeNotificationErrorShown = false;
   private readonly sessionTrash: SessionTrashManager;
@@ -870,6 +872,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     };
 
     this.refreshSharedSessionState();
+    if (globalStorageUri?.fsPath) {
+      this.sessionOpenRequests = new SessionOpenRequests(globalStorageUri.fsPath);
+      if (vscode.window.state.focused) void this.claimSessionOpen();
+    }
     this.windowStateDisposable = vscode.window.onDidChangeWindowState(() => {
       this.quotaContinuations.wake();
       this.updateStatusBarItem();
@@ -877,6 +883,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       for (const endpoint of this.endpoints) endpoint.webviewSession.postAttention();
       // Worktrees removed outside OpenCode are reconciled when the user returns.
       if (vscode.window.state.focused) {
+        void this.claimSessionOpen();
         this.refreshSharedSessionState();
         for (const endpoint of this.endpoints)
           void endpoint.restProxy.refreshOpenProjectWorktrees();
@@ -1325,13 +1332,25 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         ),
       openReferencedSession: async (session) => {
         if (this.disposing) return;
-        await vscode.commands.executeCommand(
-          'vscode.openFolder',
-          vscode.Uri.file(session.directory),
-          {
-            forceNewWindow: true,
-          }
-        );
+        if (session.reveal && !session.external) {
+          await this.openSession(session.id, session.directory);
+          return;
+        }
+        const cancel = session.reveal
+          ? await this.sessionOpenRequests?.publish(session.directory, session.id)
+          : undefined;
+        try {
+          await vscode.commands.executeCommand(
+            'vscode.openFolder',
+            vscode.Uri.file(session.directory),
+            {
+              forceNewWindow: true,
+            }
+          );
+        } catch (error) {
+          await cancel?.();
+          throw error;
+        }
       },
       activateSession: async (sessionID, directory, catalogRoot, signal) => {
         const workspacePath = this.getOpenSessionDirectory(catalogRoot);
@@ -2052,6 +2071,20 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       void vscode.window.showWarningMessage(
         `Varro could not open the notification chat: ${message}`
       );
+    }
+  }
+
+  private async claimSessionOpen() {
+    if (!this.sessionOpenRequests || this.disposing) return;
+    const roots = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
+    try {
+      const request = await this.sessionOpenRequests.claim(roots);
+      if (!request || this.disposing) return;
+      if (this.sessionTrash.isHidden(request.id) || this.hiddenSessions.isHidden(request.id))
+        return;
+      await this.openSession(request.id, request.directory);
+    } catch (error) {
+      logger.warn('Could not open the sending session', error);
     }
   }
 

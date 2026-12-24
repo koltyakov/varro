@@ -87,6 +87,13 @@ function rows(messages: readonly MessageEntry[], directory: string | null = '/re
 }
 
 describe('chat files', () => {
+  it('lists files from a queued sender only after delivery', () => {
+    const info = { ...userMessage('incoming'), originSessionID: 'ses_sender' };
+    const parts = [textPart('file', '[Attached file: src/attached.ts]')];
+    expect(rows([{ info: { ...info, pendingDelivery: 'queue' }, parts }])).toEqual([]);
+    expect(rows([{ info, parts }])).toMatchObject([{ displayPath: 'src/attached.ts' }]);
+  });
+
   it('lists attached files first, then changed files, newest first and once per path', () => {
     const messages: MessageEntry[] = [
       prompt('user-1', 10, [

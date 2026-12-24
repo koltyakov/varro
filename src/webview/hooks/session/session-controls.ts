@@ -232,6 +232,10 @@ export async function editMessageWithDependencies(
   );
   const target = messages[targetIndex];
   if (!target || target.info.role !== 'user' || target.info.sessionID !== sessionId) return false;
+  if (target.info.originSessionID) {
+    deps.setError('Messages from another session cannot be edited.');
+    return false;
+  }
   const loadedIds = new Set(messages.map((entry) => entry.info.id));
   const earlier = collectSteeringMessages(
     getSessionHistoryPromptEntries(sessionId).filter((entry) => !loadedIds.has(entry.info.id))

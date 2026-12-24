@@ -959,6 +959,109 @@ input:focus-visible {
   border-color: transparent;
 }
 
+.session-sender,
+.cross-session-message {
+  --sender-color: color-mix(in srgb, #47b9aa 50%, var(--color-vscode-fg));
+}
+
+.user-message-card.cross-session-message {
+  max-width: min(88%, 720px);
+  --color-vscode-request-bubble: color-mix(
+    in srgb,
+    var(--sender-color) 7%,
+    var(--color-vscode-list-bg)
+  );
+  border-color: color-mix(in srgb, var(--sender-color) 20%, var(--color-vscode-list-bg));
+}
+
+.session-sender,
+.session-sender-link,
+.cross-session-actions,
+.cross-session-actions button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.session-sender {
+  color: var(--color-vscode-fg-muted);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.cross-session-message > .session-sender {
+  margin-bottom: 7px;
+}
+
+.session-sender > .ui-icon,
+.session-sender-link {
+  flex-shrink: 0;
+  color: var(--sender-color);
+}
+
+.session-sender-link,
+.cross-session-actions button {
+  flex-shrink: 1;
+  font: inherit;
+  cursor: pointer;
+  background: none;
+  padding: 0;
+  border: 0;
+}
+
+.session-sender-link {
+  font-weight: 600;
+}
+
+.session-sender-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-sender-link:hover .session-sender-name,
+.cross-session-actions button:hover {
+  text-decoration: underline;
+}
+
+.cross-session-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cross-session-message .cross-session-preview,
+.cross-session-message .user-message-text-scroll {
+  line-height: 1.6;
+  max-height: 4lh;
+  overflow: clip;
+}
+
+.cross-session-message .user-message-text-scroll.has-more-below {
+  mask-image: none;
+}
+
+.chat-turn-user .cross-session-message:has(.cross-session-toggle[aria-expanded='true']) {
+  width: 100%;
+  max-width: 100%;
+}
+
+.cross-session-message:has(.cross-session-toggle[aria-expanded='true']) .user-message-text-scroll {
+  max-height: none;
+  overflow: visible;
+}
+
+.cross-session-actions {
+  margin-top: 8px;
+  justify-content: space-between;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.cross-session-actions button {
+  color: var(--color-vscode-fg-muted);
+}
+
 .user-message-card.user-message-card-wrapperless {
   padding: 0;
   /* An invisible border would still widen the gap between stacked chip-only prompts. */

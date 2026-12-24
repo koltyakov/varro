@@ -21,6 +21,7 @@ import {
 } from '../../lib/ui-icons';
 import { observeSettledResize } from '../../lib/settled-resize-observer';
 import { UiIcon } from '../UiIcon';
+import { SessionSender } from '../message/SessionSender';
 import { RefreshIcon } from '../ControlIcons';
 import { isSamePath } from '../../lib/path-display';
 import {
@@ -76,7 +77,12 @@ function bindQueueOverflowFade(trackItemCount: () => number) {
 }
 
 export function PendingSteers(props: {
-  items: (QueuedMessageItem & { imageCount?: number; attachmentCount?: number })[];
+  items: (QueuedMessageItem & {
+    imageCount?: number;
+    attachmentCount?: number;
+    originSessionID?: string;
+    pendingDelivery?: 'steer' | 'queue';
+  })[];
   onResume?: () => void;
 }) {
   return (
@@ -95,18 +101,32 @@ export function PendingSteers(props: {
       <div
         class="chat-queue-list"
         role="list"
-        aria-label="Steered messages"
+        aria-label={
+          props.items.some((item) => item.originSessionID) ? 'Pending messages' : 'Steered messages'
+        }
         ref={bindQueueOverflowFade(() => props.items.length)}
       >
         <For each={props.items}>
           {(item) => {
             const label = () => getAttachmentPreviewText(item) || 'Attached context';
             return (
-              <div class="chat-queue-item" role="listitem" data-steered-message-id={item.id}>
+              <div
+                class="chat-queue-item"
+                role="listitem"
+                data-steered-message-id={item.pendingDelivery === 'queue' ? undefined : item.id}
+                data-origin-session={item.originSessionID}
+              >
                 <div class="chat-queue-body">
-                  <span class="chat-steer-icon" aria-hidden="true">
-                    <UiIcon source={hourglassIcon} width={12} height={12} />
-                  </span>
+                  <Show
+                    when={item.originSessionID}
+                    fallback={
+                      <span class="chat-steer-icon" aria-hidden="true">
+                        <UiIcon source={hourglassIcon} width={12} height={12} />
+                      </span>
+                    }
+                  >
+                    {(id) => <SessionSender id={id()} compact />}
+                  </Show>
                   <span class="chat-queue-label" title={label()}>
                     {label()}
                   </span>
@@ -122,6 +142,11 @@ export function PendingSteers(props: {
                       (item.attachedDiagnostics ? 1 : 0)
                   }
                 />
+                <Show when={item.originSessionID}>
+                  <span class="chat-queue-delivery-label">
+                    {item.pendingDelivery === 'queue' ? 'Queued' : 'Steering'}
+                  </span>
+                </Show>
               </div>
             );
           }}

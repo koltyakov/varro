@@ -2811,8 +2811,19 @@
   font-family: inherit;
 }
 .chat-queue-item.is-paused,
+.chat-queue-item[data-origin-session],
 .chat-background-service {
   padding-inline-end: 8px;
+}
+
+.chat-queue-item[data-origin-session] .chat-queue-body {
+  padding-left: 4px;
+  gap: 7px;
+}
+
+.chat-queue-body .session-sender {
+  max-width: 48%;
+  font-size: inherit;
 }
 .chat-background-service:focus-visible {
   outline: 1px solid var(--color-vscode-accent);
@@ -3044,6 +3055,7 @@
 
 /* Matches the outlined status markers in the Models panel, such as Hidden and renamed. */
 .chat-queue-paused-label,
+.chat-queue-delivery-label,
 .chat-background-service-status {
   flex-shrink: 0;
   padding: 1px 4px;

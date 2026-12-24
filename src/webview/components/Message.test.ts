@@ -7,6 +7,7 @@ import { client } from '../lib/client';
 import { citationPathChecks } from '../lib/citation-path-checks';
 import { installHighlightWorker } from '../lib/highlight-worker.test-support';
 import { editingMessage, resetMessageEditState } from '../lib/message-edit-state';
+import { markSessionReferenceDeleted } from '../lib/session-reference-lookups';
 import {
   providerConnectionRequest,
   providerRequiresReconnection,
@@ -534,6 +535,70 @@ describe('stripCompactionBoundaryMarkdown', () => {
 });
 
 describe('Message user prompt rendering', () => {
+  it('links a delivered sender, keeps its message read-only and retains the workspace on deletion', () => {
+    applyState(storePath('activeSessionId', 'session-1'));
+    applyState(
+      storePath('sessions', [
+        fixture<Session>({
+          id: 'ses_source',
+          directory: '/repo/varro-remote',
+          title: 'Offline changes',
+        }),
+      ])
+    );
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const text = 'Check offline changes.\n\nOne\nTwo\nFinal instruction';
+    mount(() =>
+      Message({
+        info: { ...userMessage('message-1'), originSessionID: 'ses_source' },
+        parts: [textPart('part', text)],
+      })
+    );
+    const card = container!.querySelector<HTMLElement>('.cross-session-message')!;
+    expect(card.classList).not.toContain('user-message-card-editable');
+    expect(card.textContent).not.toContain('Final instruction');
+    const sender = card.querySelector<HTMLButtonElement>('.session-sender-link')!;
+    expect(sender.textContent).toContain('varro-remote');
+    expect(sender.getAttribute('aria-label')).toContain('Offline changes');
+    sender.click();
+    flushSolid();
+    expect(selectSessionMock).toHaveBeenCalledWith('ses_source', {
+      directory: '/repo/varro-remote',
+    });
+    const toggle = card.querySelector<HTMLButtonElement>('[aria-expanded]')!;
+    toggle.click();
+    flushSolid();
+    expect(card.textContent).toContain('Final instruction');
+    card.querySelector<HTMLButtonElement>('.tool-copy-button')!.click();
+    flushSolid();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(text);
+    toggle.click();
+    flushSolid();
+    expect(card.textContent).not.toContain('Final instruction');
+    expect(editingMessage()).toBeNull();
+    markSessionReferenceDeleted('ses_source');
+    applyState(storePath('sessions', []));
+    expect(card.querySelector('.session-sender-link')).toBeNull();
+    expect(card.textContent).toContain('varro-remote · Deleted session');
+  });
+
+  it('keeps unknown and deleted senders distinct without a broken link', () => {
+    mount(() =>
+      Message({
+        info: { ...userMessage('message-1'), originSessionID: 'ses_unknown' },
+        parts: [textPart('part', 'Check offline changes.')],
+      })
+    );
+    const card = container!.querySelector<HTMLElement>('.cross-session-message')!;
+    expect(card.textContent).toContain('From another session');
+    expect(card.querySelector('button')).toBeNull();
+    markSessionReferenceDeleted('ses_unknown');
+    flushSolid();
+    expect(card.textContent).toContain('From a deleted session');
+    expect(card.textContent).toContain('Check offline changes.');
+  });
+
   it.each([42, undefined])(
     'renders a stop request as a compact non-editable action, PID=%s',
     (pid) => {

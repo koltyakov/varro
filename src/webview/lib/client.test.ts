@@ -157,7 +157,17 @@ it('looks up session metadata by exact ID and opens references without trusting 
   await expect(client.varro.session.reference('ses_other')).resolves.toEqual(reference);
   expect(bridgeMocks.apiCall).toHaveBeenCalledWith('GET', '/varro/session/ses_other/reference');
   await client.varro.session.openReference('ses_other');
-  expect(bridgeMocks.apiCall).toHaveBeenCalledWith('POST', '/varro/session/ses_other/reference');
+  expect(bridgeMocks.apiCall).toHaveBeenCalledWith(
+    'POST',
+    '/varro/session/ses_other/reference',
+    undefined
+  );
+  await client.varro.session.openReference('ses_other', { reveal: true });
+  expect(bridgeMocks.apiCall).toHaveBeenLastCalledWith(
+    'POST',
+    '/varro/session/ses_other/reference',
+    { reveal: true }
+  );
   bridgeMocks.apiCall.mockResolvedValueOnce({ ...reference, id: 'ses_wrong' });
   await expect(client.varro.session.reference('ses_other')).rejects.toThrow('Malformed response');
 });

@@ -62,6 +62,10 @@ export function getFollowupExpansionKey(messageId: string) {
   return `followup:${messageId}`;
 }
 
+export function getCrossSessionExpansionKey(messageId: string) {
+  return `cross-session:${messageId}`;
+}
+
 export function setMessageBlockExpanded(key: string, expanded: boolean) {
   writeEntry(messageBlockExpansionState, key, expanded);
   setMessageBlockExpansionVersion((version) => version + 1);

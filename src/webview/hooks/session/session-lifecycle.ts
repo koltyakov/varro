@@ -5,6 +5,7 @@ import { appStore } from '../../lib/stores/app-store';
 import { composerStore } from '../../lib/stores/composer-store';
 import { isSameWorkspacePath } from '../../../shared/workspace-path';
 import { compareSessionsByActivity } from '../../lib/session-order';
+import { markSessionReferenceDeleted } from '../../lib/session-reference-lookups';
 import { collectSessionTreeIds } from '../../lib/session-tree-index';
 import { permissionsStore } from '../../lib/stores/permissions-store';
 import { routingStore } from '../../lib/stores/routing-store';
@@ -33,6 +34,7 @@ type LifecycleDependencies = {
   setSessions(sessions: Session[], complete?: boolean): void;
   reconcileTransferredSessions?(sessions: Session[]): void;
   clearSessionStatusEntry(sessionId: string): void;
+  markSessionReferenceDeleted(sessionId: string): void;
   clearPendingAbort(sessionId: string | null | undefined): void;
   clearPendingAbortTree(sessionIds: string[]): void;
   removePermissionModeForSession(sessionId: string): void;
@@ -101,6 +103,7 @@ export class SessionLifecycleOperations {
         }
       },
       clearSessionStatusEntry: sessionStore.clearSessionStatusEntry,
+      markSessionReferenceDeleted,
       clearPendingAbort: deps.clearPendingAbort,
       clearPendingAbortTree: deps.clearPendingAbortTree,
       removePermissionModeForSession: permissionsStore.removePermissionModeForSession,
@@ -146,8 +149,7 @@ export class SessionLifecycleOperations {
   readonly hideDeletedSessionTree = (id: string, sessions = appStore.state.sessions) =>
     hideDeletedSessionTree(this.lifecycleDeps, id, sessions);
 
-  readonly removeDeletedSessionTree = (id: string, sessions = appStore.state.sessions) =>
-    removeDeletedSessionTree(this.lifecycleDeps, id, sessions);
+  readonly removeDeletedSessionTree = this.hideDeletedSessionTree;
 
   readonly upsertSession = (session: Session, createdIn?: string) =>
     upsertSession(this.lifecycleDeps, session, createdIn);
@@ -299,6 +301,7 @@ export function hideDeletedSessionTree(
   const deletedIds = getDeletedSessionTreeIds(id, sessions);
 
   for (const deletedId of deletedIds) {
+    deps.markSessionReferenceDeleted(deletedId);
     clearDeletedSessionState(deps, deletedId);
   }
   deps.setSessions(sessions.filter((session) => !deletedIds.has(session.id)));

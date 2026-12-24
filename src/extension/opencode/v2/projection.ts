@@ -23,6 +23,11 @@ export function v2PartId(messageID: string, type: string, ordinal: number): stri
   return `${messageID}:${type}:${ordinal}`;
 }
 
+export function promptOriginSessionID(metadata: unknown, sessionID: string): string | undefined {
+  const id = asRecord(asRecord(metadata)?.sessionOrigin)?.sessionID;
+  return isString(id) && id !== sessionID && /^ses_[A-Za-z0-9_-]+$/.test(id) ? id : undefined;
+}
+
 export function v2ModelRef(value: unknown): UnknownRecord | undefined {
   if (isString(value)) {
     const match = value.match(/^([^/]+)\/(.+?)(?:#([^#]+))?$/);
@@ -450,6 +455,8 @@ export function projectV2Message(
     },
   };
   if (message.type === 'user') {
+    const originSessionID = promptOriginSessionID(message.metadata, sessionID);
+    if (originSessionID) info.originSessionID = originSessionID;
     const followupTitle = parseFollowupTitle(message.metadata?.varroFollowupTitle);
     if (followupTitle) info.followupTitle = followupTitle;
     const delivery = message.metadata?.varroDelivery;

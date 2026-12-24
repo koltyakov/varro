@@ -5,6 +5,15 @@ import { parseSkillAttachment } from './skill-reference';
 
 type SteeringEntry = { info: Message; parts?: Part[] };
 
+/** The read-only panel above the composer owns these until delivery. */
+export function isPendingComposerMessage(info: Message) {
+  return (
+    info.role === 'user' &&
+    (info.pendingDelivery === 'steer' ||
+      (info.pendingDelivery === 'queue' && !!info.originSessionID))
+  );
+}
+
 export type SteeringMessages = {
   ids: ReadonlySet<string>;
   /** Null means unfinished; a timestamp marks the latest terminal response. */
