@@ -172,7 +172,7 @@ import {
   getActiveTurnNavigationMessageId,
   createTurnPreviews,
 } from './message-list/turn-previews';
-import { createRowMetrics } from './message-list/row-metrics';
+import { createCodeRowEstimates, createRowMetrics } from './message-list/row-metrics';
 import { createActivityGroups } from './message-list/activity-groups';
 import { createPromptVisibility } from './message-list/prompt-visibility';
 import { createSessionActivity } from './message-list/session-activity';
@@ -668,6 +668,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     );
   });
   const messageIds = createMemo(() => messageSnapshots().map((msg) => msg.info.id));
+  const codeRowHeights = createCodeRowEstimates(messageSnapshots);
   const messages = createMemo(() => {
     const sessionId = state.activeSessionId;
     const snapshots = canonicalMessageSnapshots();
@@ -678,6 +679,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       state.messages.filter((_entry, index) => visibleSnapshots.has(snapshots[index]!))
     );
     const currentIds = messageIds();
+    const virtualizeShortChat = codeRowHeights() !== null;
     // Anchor capture reads layout state such as visibleRange(), which derives from these
     // messages. Tracking it here forms a dependency cycle that Solid re-ranks forever.
     untrack(() => {
@@ -695,6 +697,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         pureAppend &&
         previousVisibleStructureSessionId === sessionId &&
         previousIds.length > 0 &&
+        !virtualizeShortChat &&
         previousIds.length < VIRTUALIZE_THRESHOLD &&
         currentIds.length >= VIRTUALIZE_THRESHOLD &&
         followRequested &&
@@ -709,7 +712,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         pureAppend &&
         structureChanged &&
         previousVisibleStructureSessionId === sessionId &&
-        previousIds.length >= VIRTUALIZE_THRESHOLD &&
+        (previousIds.length >= VIRTUALIZE_THRESHOLD || virtualizeShortChat) &&
         followRequested &&
         visibleMessages[previousIds.length]?.info.role === 'user'
       ) {
@@ -1274,10 +1277,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     previousAutoScrollEnabled = enabled;
   });
 
+  const shouldMeasureRows = createMemo(
+    () => messages().length >= VIRTUALIZE_THRESHOLD || codeRowHeights() !== null
+  );
   const rowMetrics = createRowMetrics({
     segments,
     measurementVersion,
     messageIds,
+    codeRowHeights,
     measuredHeights,
     shouldVirtualize: () => shouldVirtualize(),
     knownZeroHeightMessageIds: () => knownZeroHeightMessageIds(),
@@ -1296,6 +1303,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     },
     mountedMessageRows,
     messageIds,
+    shouldMeasureRows,
     onMeasuredAppend: (messageId) => {
       pendingMeasuredAppendScroll ??= 'append';
       if (!appendScrollRafId) appendScrollMessageId = messageId;
@@ -1681,10 +1689,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     // Publish the replacement space before releasing the hold, not after a browser clamp.
     flush();
   }
-  // Unmounted rows remain provisional. Measure the mounted range exactly before paint rather
-  // than mounting the entire initial page just to establish its offscreen heights.
-  const shouldMeasureRows = createMemo(() => messages().length >= VIRTUALIZE_THRESHOLD);
-
   function hasUnmeasuredMountedRows() {
     const zeroHeightIds = knownZeroHeightMessageIds();
     for (const [id, row] of mountedMessageRows) {

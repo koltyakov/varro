@@ -1,6 +1,5 @@
 import { createEffect, createSignal, type Accessor } from 'solid-js';
 import { state } from '../../lib/state';
-import { VIRTUALIZE_THRESHOLD } from './virtualization';
 
 export function getNewlyAppendedMessageIds(
   previousIds: readonly string[],
@@ -17,6 +16,7 @@ interface ItemEntrancesOptions {
   readonly awaitingMissedTranscript: boolean;
   mountedMessageRows: Map<string, HTMLDivElement>;
   messageIds: Accessor<string[]>;
+  shouldMeasureRows: Accessor<boolean>;
   onMeasuredAppend: (messageId: string) => void;
 }
 
@@ -55,8 +55,8 @@ export function createItemEntrances(host: ItemEntrancesOptions) {
   }
 
   createEffect(
-    () => [state.activeSessionId, messageIds()] as const,
-    ([sessionId, currentMessageIds]) => {
+    () => [state.activeSessionId, messageIds(), host.shouldMeasureRows()] as const,
+    ([sessionId, currentMessageIds, measured]) => {
       if (sessionId !== entranceSessionId) {
         entranceSessionId = sessionId;
         previousEntranceMessageIds = currentMessageIds;
@@ -84,10 +84,10 @@ export function createItemEntrances(host: ItemEntrancesOptions) {
       const appendedMessageIds = host.followRequested
         ? getNewlyAppendedMessageIds(previousEntranceMessageIds, currentMessageIds)
         : [];
-      if (appendedMessageIds.length > 0 && currentMessageIds.length >= VIRTUALIZE_THRESHOLD) {
+      if (appendedMessageIds.length > 0 && measured) {
         host.onMeasuredAppend(appendedMessageIds[0]!);
       }
-      const appendedIds = currentMessageIds.length < VIRTUALIZE_THRESHOLD ? appendedMessageIds : [];
+      const appendedIds = measured ? [] : appendedMessageIds;
       previousEntranceMessageIds = currentMessageIds;
       setEnteringMessageIds(new Set(appendedIds));
     }

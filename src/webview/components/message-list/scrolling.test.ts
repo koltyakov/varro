@@ -209,6 +209,20 @@ describe('bottom follow motion', () => {
     expect(400 - top).toBeLessThanOrEqual(64);
   });
 
+  it('brakes gradually at the end of a large text burst', () => {
+    const motion = new BottomFollowMotion();
+    let top = 0;
+    let previous = 0;
+    for (let frame = 0; frame < 60; frame++) {
+      const next = motion.next(top, 560, 1000 / 60, 64);
+      const step = next - top;
+      expect(previous - step).toBeLessThan(6);
+      previous = step;
+      top = next;
+    }
+    expect(top).toBe(560);
+  });
+
   it('limits movement after a suspended frame', () => {
     const motion = new BottomFollowMotion();
     expect(motion.next(0, 1_000, 10_000)).toBeLessThan(12);

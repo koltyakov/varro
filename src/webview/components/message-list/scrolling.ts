@@ -199,8 +199,13 @@ export class BottomFollowMotion {
       // Limit the actual frame speed, not the spring's end velocity. Apply this across
       // both branches so crossing the lag threshold cannot restart at catch-up speed.
       const maxAccelerationPxPerMs2 = 0.006;
+      // Brake before a burst ends. v² = 2ad gives the stopping speed at
+      // this distance; use the average speed over the frame.
+      const braking = 0.014;
+      const stoppingSpeed = Math.sqrt(2 * braking * distance) - (braking * elapsed) / 2;
       const speedLimit = Math.min(
         maxCatchupSpeedPxPerMs,
+        stoppingSpeed,
         this.frameSpeed + maxAccelerationPxPerMs2 * elapsed
       );
       const limited = start + speedLimit * elapsed;
