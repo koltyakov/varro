@@ -276,9 +276,8 @@ export const sessionStore = {
         return reconciledStatuses;
       })
     );
-    for (const id of completionBeforeRun.keys()) {
-      if (!isRunningSessionStatus(reconciledStatuses[id])) completionBeforeRun.delete(id);
-    }
+    // A snapshot can report idle before the idle event arrives. Keep the run's entry so that
+    // event still records the completion.
     for (const [id, status] of Object.entries(reconciledStatuses)) {
       if (isRunningSessionStatus(status) && !completionBeforeRun.has(id))
         completionBeforeRun.set(id, latestCompletion(id));
@@ -424,8 +423,8 @@ function recordStatusCompletionTransition(
     return;
   }
   const previousCompletion = completionBeforeRun.get(sessionId);
-  completionBeforeRun.delete(sessionId);
-  if (!isRunningSessionStatus(prev) || next.type !== 'idle') return;
+  const wasRunning = completionBeforeRun.delete(sessionId) || isRunningSessionStatus(prev);
+  if (!wasRunning || next.type !== 'idle') return;
   if (state.failedSessionIds.includes(sessionId)) return;
   if (hasActiveUsageLimit(sessionId)) return;
   if (isSessionAwaitingInput(sessionId)) return;
@@ -433,6 +432,8 @@ function recordStatusCompletionTransition(
   // V2 can finish without a message update. Use the same server time in every
   // window, even when one receives the idle event after another has read it.
   if (isActiveChatVisible(sessionId) && isViewAttended()) markSessionSeen(sessionId, idleAt);
-  else if (latestCompletion(sessionId) === previousCompletion)
+  // A step synced during the run can already have moved the marker, so a server time always counts.
+  // Local arrival time only fills in when no reply supplied a timestamp during this run.
+  else if (idleAt !== undefined || latestCompletion(sessionId) === previousCompletion)
     markSessionResponseCompleted(sessionId, idleAt);
 }

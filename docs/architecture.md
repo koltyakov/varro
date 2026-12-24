@@ -421,6 +421,7 @@ The webview adds more derived states on top of that data.
 - `plan ready` is derived from sessions whose selected agent is `plan` and have not been explicitly skipped.
 - `completed` uses unread state so old completed sessions do not keep looking new forever.
 - A reply that arrives in the open chat is marked read only while the view is attended: its window is focused and in use, and it shows the chat. The host reports this through `view-attention/update`. Otherwise the reply stays unread until the user returns. The same applies to a chat reopened automatically at startup.
+- A finished v2 run is identified by the server time on its idle status, not by the last step the webview synced. Reading an earlier step of a long run must not hide its finish, so an idle status published after re-checking background work carries the time its turn ended.
 - Parent sessions can surface sub-agent counts so the session list can branch into child work.
 
 ## Notable implementation details

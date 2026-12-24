@@ -221,6 +221,8 @@ export type V2MessageContext = {
   parentID?: string;
   directory?: string;
   hasAssistant?: boolean;
+  /** Server time the latest turn succeeded, until another one starts. */
+  executionEndedAt?: number;
   backgroundPending?: boolean;
   backgroundStartedAt?: number;
   backgroundCommand?: string;

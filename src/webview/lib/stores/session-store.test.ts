@@ -7,7 +7,10 @@ import {
   resetProviderConnectionState,
 } from '../provider-connection-state';
 import { upsertMessageInfo } from '../state-messages';
+import { isSessionCompletedResponseUnread } from '../state-session-lifecycle';
+import { setHostAttention } from '../view-attention';
 import {
+  acknowledgeVisibleChat,
   captureSessionStatusSnapshotTime,
   resetSessionStatusSnapshotTracking,
   sessionStore,
@@ -715,6 +718,52 @@ describe('sessionStore', () => {
     sessionStore.setSessionStatusEntry('session-1', { type: 'idle' });
     flushSolid();
     expect(state.completedSessionResponses['session-1']).toBeGreaterThan(201);
+  });
+
+  it('marks a finished run unread after one of its earlier steps was read', () => {
+    try {
+      sessionStore.setActiveSessionId('session-1');
+      sessionStore.setSessionStatusEntry('session-1', { type: 'busy' });
+      flushSolid();
+      // A step arrives while nobody is looking, then the user checks on the run and leaves.
+      setHostAttention({ present: false, active: false });
+      setMessagesIncremental([{ info: completedAssistantMessage(), parts: [] }]);
+      flushSolid();
+      setHostAttention({ present: true, active: true });
+      acknowledgeVisibleChat();
+      sessionStore.setActiveSessionId('other-session');
+      flushSolid();
+      expect(isSessionCompletedResponseUnread('session-1')).toBe(false);
+
+      sessionStore.setSessionStatusEntry('session-1', { type: 'idle' }, 9_000);
+      flushSolid();
+
+      expect(state.completedSessionResponses['session-1']).toBe(9_000);
+      expect(isSessionCompletedResponseUnread('session-1')).toBe(true);
+    } finally {
+      setHostAttention({ present: true, active: true });
+    }
+  });
+
+  it('marks a finished run unread when a snapshot reports idle before its event', () => {
+    sessionStore.setActiveSessionId('other-session');
+    sessionStore.setSessionStatusEntry('session-1', { type: 'busy' });
+    flushSolid();
+    sessionStore.setSessionStatuses(
+      { 'session-1': { type: 'idle' } },
+      { snapshotStartedAt: captureSessionStatusSnapshotTime() }
+    );
+    flushSolid();
+    expect(state.sessionStatus['session-1']).toEqual({ type: 'idle' });
+
+    sessionStore.setSessionStatusEntry('session-1', { type: 'idle' }, 9_000);
+    flushSolid();
+    expect(state.completedSessionResponses['session-1']).toBe(9_000);
+
+    // Later status events belong to no run, so they leave the marker alone.
+    sessionStore.setSessionStatusEntry('session-1', { type: 'idle' }, 10_000);
+    flushSolid();
+    expect(state.completedSessionResponses['session-1']).toBe(9_000);
   });
 
   it('marks active running sessions completed when the session list is open', () => {

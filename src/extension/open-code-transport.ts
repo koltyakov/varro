@@ -197,14 +197,18 @@ export class OpenCodeTransport {
               sessionID
             ]
           ) ?? { type: 'idle' };
+        const context = this.v2.eventContext(sessionID);
         const event = {
           type: 'session.status',
           workspaceDirectory: directory,
           properties: {
             sessionID,
+            // The turn's own end event still said busy, so this idle carries its server time.
+            // Without it, views and notifications cannot tell this reply from an earlier one.
+            timestamp: current.type === 'idle' ? context?.executionEndedAt : undefined,
             status: {
               ...current,
-              backgroundServices: this.v2.eventContext(sessionID)?.backgroundServices ?? 0,
+              backgroundServices: context?.backgroundServices ?? 0,
             },
           },
         };

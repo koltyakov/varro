@@ -2,10 +2,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import type { SessionInfo } from '@opencode/client';
+import type { JobInfo, SessionInfo } from '@opencode/client';
 import { OpenCodeTransport } from './open-code-transport';
 import { OpenCodeV2SessionState } from './opencode/v2/session-state';
+import { SessionStateManager } from './session-state-manager';
 
+vi.mock('vscode', () => ({}));
 vi.mock('./logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 const directories: string[] = [];
@@ -118,5 +120,95 @@ describe('v2 session response budgets', () => {
     await expect(
       client.request('GET', '/experimental/session?limit=1000000', undefined, options)
     ).rejects.toThrow('4096-byte safety limit');
+  });
+});
+
+describe('v2 turns woken by background subagents', () => {
+  it('publishes the finished turn with its server time after re-checking a stale wait', async () => {
+    const parent = resolve('artifacts/ai-test-data');
+    await mkdir(parent, { recursive: true });
+    const directory = await mkdtemp(join(parent, 'woken-turn-'));
+    directories.push(directory);
+    const sessionID = 'ses_root';
+    let jobs: JobInfo[] = [
+      {
+        kind: 'subagent',
+        id: 'job_review',
+        sessionID,
+        childSessionID: 'ses_child',
+        agent: 'general',
+        description: 'Review the change',
+        status: 'running',
+        time: { started: 1 },
+      },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        const path = new URL(String(input)).pathname;
+        if (path === '/global/health') return Response.json({ healthy: true, version: '2.6.3' });
+        if (path === '/api/session/active') return Response.json({ data: {} });
+        if (path === '/api/shell') return Response.json({ data: [] });
+        if (path === '/api/experimental/job') return Response.json({ data: jobs });
+        if (path === `/api/session/${sessionID}`)
+          return Response.json({ data: { id: sessionID, location: { directory: '/repo' } } });
+        throw new Error(`Unexpected request: ${path}`);
+      })
+    );
+    const emitEvent = vi.fn();
+    const client = new OpenCodeTransport({
+      sessionStateDirectory: directory,
+      getUrl: () => 'http://localhost:4096',
+      getWorkspaceCwd: () => undefined,
+      getStatus: () => ({ state: 'running', url: 'http://localhost:4096', eventStream: 'healthy' }),
+      isDisposing: () => false,
+      updateEventStreamState: vi.fn(),
+      emitEvent,
+    });
+    expect(await client.checkHealth()).toBe(true);
+    const receive = (type: string, created: number, data: { finish?: string } = {}) =>
+      client['processSseChunk'](
+        `data: ${JSON.stringify({
+          type,
+          created,
+          location: { directory: '/repo' },
+          data: { sessionID, ...data },
+        })}`
+      );
+    const turn = (start: number) => {
+      receive('session.execution.started', start);
+      receive('session.step.started', start + 1);
+      receive('session.step.ended', start + 2, { finish: 'stop' });
+      receive('session.execution.succeeded', start + 3);
+    };
+
+    turn(1_000);
+    // This read caches the running subagent, whose result then wakes another turn.
+    await client.request('GET', '/session/status', undefined, { directory: '/repo' });
+    jobs = [];
+    emitEvent.mockClear();
+    turn(2_000);
+
+    await vi.waitFor(() =>
+      expect(emitEvent).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: 'session.status',
+          properties: {
+            sessionID,
+            timestamp: 2_003,
+            status: { type: 'idle', backgroundServices: 0 },
+          },
+        })
+      )
+    );
+    // A late read of the turn's last step must not clear the finish that followed it.
+    const host = new SessionStateManager(
+      { get: () => undefined, set: async () => {}, remove: async () => {} },
+      { onStatusChange: vi.fn() },
+      { shouldShow: () => false }
+    );
+    for (const [event] of emitEvent.mock.calls) host.handleServerEvent(event);
+    host.setSessionUnreadState(sessionID, 'completed', false, '/repo', 2_002);
+    expect(host.completed.has(sessionID)).toBe(true);
   });
 });

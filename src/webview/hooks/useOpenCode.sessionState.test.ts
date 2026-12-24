@@ -1046,6 +1046,54 @@ describe('useOpenCode session state flows', () => {
     }
   });
 
+  it('marks a run unread when it finishes after the user read one of its steps and left', async () => {
+    mockRuntimeBootstrap();
+    clientMocks.sessionGet.mockResolvedValue(session());
+    clientMocks.sessionMessages.mockResolvedValue([]);
+    const events = captureServerEventHandlers();
+    const bridge = captureBridgeHandler();
+    const { stateModule, dispose } = await loadAndMountUseOpenCode();
+    try {
+      const id = 'session-1';
+      stateModule.setSessions([session()]);
+      stateModule.setState(storePath('activeSessionId', id));
+      flushSolid();
+      const emit = <T extends keyof ServerEventPropertiesByName>(
+        type: T,
+        properties: ServerEventPropertiesByName[T]
+      ) => {
+        events.get(type)!({ properties });
+        flushSolid();
+      };
+      const attend = (attended: boolean) => {
+        bridge.send({
+          type: 'view-attention/update',
+          payload: { present: attended, active: attended },
+        });
+        flushSolid();
+      };
+
+      attend(false);
+      emit('session.status', { sessionID: id, status: { type: 'busy' } });
+      const step = assistantMessage('step', 'prompt');
+      emit('message.updated', { info: { ...step, time: { created: 2_000, completed: 3_000 } } });
+      expect(stateModule.state.completedSessionResponses[id]).toBe(3_000);
+
+      attend(true);
+      expect(stateModule.state.lastSeenSessions[id]).toBe(3_000);
+      stateModule.setShowSessionPicker(true);
+      flushSolid();
+      expect(stateModule.isSessionCompletedResponseUnread(id)).toBe(false);
+
+      emit('session.status', { sessionID: id, status: { type: 'idle' }, timestamp: 9_000 });
+      expect(stateModule.state.completedSessionResponses[id]).toBe(9_000);
+      expect(stateModule.isSessionCompletedResponseUnread(id)).toBe(true);
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
+
   it('keeps the active session marked seen when a later session update arrives', async () => {
     const handlers = captureServerEventHandlers();
 

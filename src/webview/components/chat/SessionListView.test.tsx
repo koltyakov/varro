@@ -54,7 +54,7 @@ import {
 import { toCssUrl } from '../UiIcon';
 import * as locationActions from './session-location-actions';
 import { resetSessionGoalStoreForTests } from '../../lib/stores/session-goal-store';
-import { acknowledgeVisibleChat } from '../../lib/stores/session-store';
+import { acknowledgeVisibleChat, sessionStore } from '../../lib/stores/session-store';
 import { setHostAttention } from '../../lib/view-attention';
 
 type TestRuntimeValue =
@@ -2348,6 +2348,33 @@ describe('SessionListView model details', () => {
 
     expect(container.querySelector('.session-item-indicator.is-failed')).toBeNull();
     expect(container.querySelector('.session-item-indicator.is-completed')).not.toBeNull();
+  });
+
+  it('shows a completion dot when a run finishes after its earlier step was read', async () => {
+    vi.useFakeTimers();
+    try {
+      applyState(storePath('sessions', [session('session-1', 500), session('session-2', 400)]));
+      applyState(storePath('sessionSelectedAgents', { 'session-1': 'build' }));
+      applyState(storePath('activeSessionId', 'session-2'));
+      renderSessionList();
+      const indicator = () =>
+        container.querySelector('[data-session-id="session-1"] .session-item-indicator')
+          ?.className ?? '';
+      sessionStore.setSessionStatusEntry('session-1', { type: 'busy' });
+      markSessionResponseCompleted('session-1', 600);
+      markSessionSeen('session-1', 600);
+      flushSolid();
+      expect(indicator()).toContain('is-running');
+
+      sessionStore.setSessionStatusEntry('session-1', { type: 'idle' }, 9_000);
+      flushSolid();
+      // The row keeps showing the run briefly, so gaps between steps do not flicker.
+      await vi.advanceTimersByTimeAsync(1_200);
+      flushSolid();
+      expect(indicator()).toContain('is-completed');
+    } finally {
+      restoreRealTimers();
+    }
   });
 
   it.each(['busy', 'retry', 'visible-editor'] as const)(

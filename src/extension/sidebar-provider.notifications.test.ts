@@ -968,6 +968,58 @@ describe('SidebarProvider desktop notifications', () => {
     }
   );
 
+  it.each([
+    { focused: false, timed: true, notified: 1 },
+    { focused: false, timed: false, notified: 1 },
+    { focused: true, timed: true, notified: 0 },
+  ])(
+    'reports a finished run once after a read of its earlier step (focused: $focused, timed: $timed)',
+    async ({ focused, timed, notified }) => {
+      const test = await createHarness();
+      try {
+        test.vscode.window.state.focused = focused;
+        const stepAt = Date.now() + 1_000;
+        const finishedAt = stepAt + 8_000;
+        const status = (type: 'busy' | 'idle', timestamp?: number) =>
+          test.state.handleServerEvent({
+            type: 'session.status',
+            properties: { sessionID: 'root', status: { type }, timestamp },
+          });
+        status('busy');
+        status('idle', timed ? finishedAt : undefined);
+
+        // Both read messages arrive while the alert waits for its batch.
+        await vi.advanceTimersByTimeAsync(100);
+        await test.provider.handleMessage({
+          type: 'session-unread-state/update',
+          payload: {
+            sessionId: 'root',
+            directory: '/repo',
+            kind: 'completed',
+            unread: false,
+            markerAt: stepAt,
+          },
+        });
+        await test.provider.handleMessage({
+          type: 'session-read-state/update',
+          payload: { sessionId: 'root', seenAt: stepAt },
+        });
+        expect(test.show).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        expect(test.show).toHaveBeenCalledTimes(notified);
+        expect(test.sound).toHaveBeenCalledTimes(notified);
+        // Without a server time the host cannot tell which reply was read.
+        if (timed)
+          expect(test.traySnapshot()).toEqual([
+            expect.objectContaining({ status: 'completed', updatedAt: finishedAt }),
+          ]);
+      } finally {
+        await test.provider.dispose();
+      }
+    }
+  );
+
   it('keeps other sessions quiet while the VS Code window is focused', async () => {
     const test = await createHarness();
     try {

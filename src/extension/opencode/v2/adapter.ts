@@ -570,6 +570,11 @@ export class OpenCodeV2Adapter {
         this.inputTypes.delete(data.inboxID);
       }
       if (type === 'session.step.started') context.hasAssistant = true;
+      if (type.startsWith('session.execution.')) {
+        delete context.executionEndedAt;
+        if (type === 'session.execution.succeeded' && isNumber(created))
+          context.executionEndedAt = created;
+      }
       if (type === 'session.execution.failed' && eventID) {
         const error = normalizeV2Error(data.error);
         if (error) this.failures.set(eventID.replace(/^evt_/, 'msg_'), { ...context, error });

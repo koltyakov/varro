@@ -25,7 +25,11 @@ vi.mock('./logger', () => ({ logger: loggerMock }));
 vi.mock('vscode', () => vscodeMock);
 
 import { AUTO_APPROVE_JUDGE_TIMEOUT_MS } from '../shared/protocol';
-import type { QuestionRequest, ServerEventPropertiesByName } from '../shared/opencode-types';
+import type {
+  QuestionRequest,
+  ServerEventPropertiesByName,
+  SessionStatus,
+} from '../shared/opencode-types';
 import type { ServerEvent, ServerEventName } from '../shared/protocol';
 import { SessionStateManager } from './session-state-manager';
 
@@ -791,6 +795,27 @@ describe('SessionStateManager notifications', () => {
     } finally {
       dateNow.mockRestore();
     }
+  });
+
+  it('announces a turn that background work started after an earlier finish', () => {
+    const onSessionCompleted = vi.fn();
+    const manager = new SessionStateManager(
+      fixedWorkspaceState() as never,
+      { onStatusChange: vi.fn(), onSessionCompleted },
+      { shouldShow: () => false }
+    );
+    const now = Date.now();
+    const status = (value: SessionStatus, timestamp?: number) =>
+      emit(manager, 'session.status', { sessionID: 'session-1', status: value, timestamp });
+
+    status({ type: 'busy' });
+    status({ type: 'idle' }, now);
+    expect(onSessionCompleted).toHaveBeenCalledOnce();
+
+    status({ type: 'busy' });
+    status({ type: 'busy', background: true }, now + 50);
+    status({ type: 'idle' }, now + 50);
+    expect(onSessionCompleted).toHaveBeenCalledTimes(2);
   });
 
   it('marks an optimistically busy session complete without session.idle', () => {
