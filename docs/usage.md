@@ -1315,6 +1315,8 @@ Varro offers **Nested** when a subfolder has sessions and **Worktree** when anot
 
 To browse another worktree without opening a second window, right-click its group, or the worktree icon beside a chat title, and choose **Worktree files**. The Explorer lists its files under **Worktree Files**.
 
+Choose **Worktree changes** in the same menu to open that worktree in VS Code's Source Control view. It stays listed there until you close the repository. If the view shows one repository at a time and Varro cannot switch it safely, choose **Show Repositories** and select the worktree.
+
 Type `*` by itself in the search field to show only subfolder sessions in **Nested**, or only sessions in other Git worktrees in **Worktree**. Choose **Load more** after 30 results or **Search older sessions** if Varro paused before filling the page. Each additional check or search reads up to 10 pages of 250 sessions, five seconds or 16 MiB, whichever comes first. Clear the search to bring back the current folder's sessions.
 
 Permissions:

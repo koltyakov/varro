@@ -3327,7 +3327,11 @@ export function SessionListView(props: {
                       Copy path
                     </button>
                     <Show
-                      when={menu().group.isWorktree && canShowWorktreeFiles(menu().group.directory)}
+                      when={
+                        menu().group.isWorktree &&
+                        menu().group.sessions.length > 0 &&
+                        canShowWorktreeFiles(menu().group.directory)
+                      }
                     >
                       <div class="session-item-actions-separator" role="separator" />
                       <button
