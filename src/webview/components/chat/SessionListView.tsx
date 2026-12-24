@@ -705,7 +705,7 @@ type SessionListRowData =
       hiddenCount: number;
     };
 
-const SESSION_LIST_ROW_HEIGHT = 49;
+const WORKTREE_GROUP_LIMIT = 5;
 
 const actionResults = {
   archive: 'archived',
@@ -1320,6 +1320,8 @@ function SessionListContinuation(props: {
   hasMore: boolean;
   loading: boolean;
   error: string | null;
+  /** Capped groups keep the list short, so scrolling cannot tell when to load more. */
+  manual?: boolean;
   onLoadMore: () => Promise<void>;
 }) {
   let sentinelRef: HTMLDivElement | undefined;
@@ -1345,7 +1347,7 @@ function SessionListContinuation(props: {
         const entry = entries.at(-1);
         if (!entry || entry.target !== sentinelRef) return;
         setNearEnd(entry.isIntersecting);
-        if (entry.isIntersecting && !props.error) loadNextPage();
+        if (entry.isIntersecting && !props.error && !props.manual) loadNextPage();
       },
       {
         root: sentinelRef.closest('.session-list-scroll'),
@@ -1358,7 +1360,7 @@ function SessionListContinuation(props: {
   // A page of subagents can leave the sentinel in place. Recheck after each
   // request (including a preload) without clearing the current intersection.
   createEffect(
-    () => props.hasMore && !props.loading && !props.error,
+    () => props.hasMore && !props.loading && !props.error && !props.manual,
     (ready) => {
       if (!ready || !observer || !sentinelRef) return;
       observer.unobserve(sentinelRef);
@@ -1379,8 +1381,13 @@ function SessionListContinuation(props: {
   return (
     <Show when={props.hasMore || props.error}>
       <div ref={observeSentinel} class="session-list-continuation">
-        <Show when={!props.error && (nearEnd() || props.loading)}>
+        <Show when={!props.error && (props.loading || (nearEnd() && !props.manual))}>
           <SessionListSkeleton empty={props.empty} label="Loading more sessions" />
+        </Show>
+        <Show when={props.manual && !props.error && !props.loading}>
+          <button type="button" class="session-search-continue" onClick={loadNextPage}>
+            Load more sessions
+          </button>
         </Show>
         <Show when={props.error}>
           {(message) => <SessionListPageError message={message()} onRetry={loadNextPage} />}
@@ -1610,7 +1617,6 @@ export function SessionListView(props: {
   const [worktreeGroupsShowingAll, setWorktreeGroupsShowingAll] = createSignal<ReadonlySet<string>>(
     new Set()
   );
-  const [listViewportHeight, setListViewportHeight] = createSignal(0);
   const isWorktreeGroupExpanded = (group: WorktreeSessionGroup) =>
     expandedWorktreeGroups().has(group.key);
   const arrangeWorktreeRows = (
@@ -1665,32 +1671,33 @@ export function SessionListView(props: {
     }));
     const visibleSessions = [...pinnedSessions];
     const showingAll = worktreeGroupsShowingAll();
-    const viewportHeight = listViewportHeight();
-    // One row is left for the group header. An unmeasured list shows every session.
-    const groupLimit =
-      viewportHeight > 0
-        ? Math.max(1, Math.floor(viewportHeight / SESSION_LIST_ROW_HEIGHT) - 1)
-        : Infinity;
     for (const group of orderedGroups) {
       rows.push({ kind: 'worktree', key: `worktree:${group.key}`, group });
       if (!isWorktreeGroupExpanded(group)) continue;
-      const limit = showingAll.has(group.key) ? Infinity : groupLimit;
-      for (const session of group.sessions.slice(0, limit)) {
+      // Bulk actions must only target rows the user can see, so selection mode shows them all.
+      const shown =
+        selecting() || showingAll.has(group.key)
+          ? group.sessions
+          : group.sessions.slice(0, WORKTREE_GROUP_LIMIT);
+      for (const session of shown) {
         rows.push({ kind: 'session', key: session.id, session });
         visibleSessions.push(session);
       }
-      if (limit < group.sessions.length) {
+      if (shown.length < group.sessions.length) {
         rows.push({
           kind: 'worktree-more',
           key: `worktree-more:${group.key}`,
           group,
-          hiddenCount: group.sessions.length - limit,
+          hiddenCount: group.sessions.length - shown.length,
         });
       }
     }
     return { rows, visibleSessions };
   };
-  const toggleWorktreeGroup = (group: WorktreeSessionGroup) =>
+  const toggleWorktreeGroup = (group: WorktreeSessionGroup) => {
+    setWorktreeGroupsShowingAll(
+      (current) => new Set([...current].filter((key) => key !== group.key))
+    );
     setExpandedWorktreeGroups((current) => {
       const next = new Set(current);
       if (next.has(group.key)) next.delete(group.key);
@@ -1698,6 +1705,7 @@ export function SessionListView(props: {
       writeStored(worktreeExpansionKey(), next.size ? [...next] : null);
       return next;
     });
+  };
   const arrangeSection = (sessions: Session[]) =>
     worktreeGrouped() ? arrangeWorktreeRows(sessions).visibleSessions : sessions;
   const getSessionFolderLabel = (session: Session): string | null => {
@@ -1885,6 +1893,14 @@ export function SessionListView(props: {
       deriveSessionIndicators(indicatorSessions(), pendingBackgroundIds(), indicatorReadState())
   );
   const sessionIndicators = createStableSessionIndicators(rawSessionIndicators);
+  const isAwaitingUser = (sessionId: string) => {
+    const { attentionIds, permissionIds, questionIds } = sessionIndicators();
+    return (
+      attentionIds.has(sessionId) || permissionIds.has(sessionId) || questionIds.has(sessionId)
+    );
+  };
+  const hasUnreadFailure = (sessionId: string) =>
+    sessionIndicators().failedIds.has(sessionId) && isSessionFailureUnread(sessionId);
   const queuedMessageCounts = createMemo(() => {
     const counts = new Map<string, number>();
     for (const item of state.queuedMessages) {
@@ -2474,7 +2490,6 @@ export function SessionListView(props: {
   const updateScrollableContent = () => {
     const scroll = containerRef?.querySelector<HTMLElement>('.session-list-scroll');
     setHasScrollableContent(!!scroll && scroll.scrollHeight > scroll.clientHeight);
-    setListViewportHeight(scroll?.clientHeight ?? 0);
   };
   let scrollabilityUpdateScheduled = false;
   let scrollabilityUpdateDisposed = false;
@@ -2572,15 +2587,26 @@ export function SessionListView(props: {
     }
   );
 
+  let focusableIds: string[] = [];
   createEffect(
-    () => visibleSessions().length,
-    (length) => {
+    () => visibleSessions().map((session) => session.id),
+    (ids) => {
+      const previousIds = focusableIds;
+      focusableIds = ids;
       setFocusedIndex((current) => {
-        if (length === 0) return -1;
         if (current < 0) return current;
-        return Math.min(current, length - 1);
+        // Follow the session when rows move. If it left the list, stay at the same position.
+        const moved = ids.indexOf(previousIds[current] ?? '');
+        return moved >= 0 ? moved : Math.min(current, ids.length - 1);
       });
     }
+  );
+  createEffect(
+    () => [expandedGroupedSection(), folderFilter()],
+    () => {
+      setWorktreeGroupsShowingAll(new Set<string>());
+    },
+    { defer: true }
   );
 
   const toggleGroupedSection = (section: SessionListGroupedSection) => {
@@ -2654,9 +2680,9 @@ export function SessionListView(props: {
                 indicatorKind={() => {
                   const current = rowsByKey().get(rowKey);
                   if (current?.kind !== 'worktree') return null;
-                  const { sessions } = current.group;
+                  const members = current.group.sessions;
                   const indicators = sessionIndicators();
-                  const has = (ids: Set<string>) => sessions.some((session) => ids.has(session.id));
+                  const has = (ids: Set<string>) => members.some(({ id }) => ids.has(id));
                   const isUnreadCompletion = (session: Session) =>
                     indicators.newlyCompletedIds.has(session.id) ||
                     (indicators.planReadyIds.has(session.id) &&
@@ -2664,23 +2690,24 @@ export function SessionListView(props: {
                         session.id,
                         getSessionPlanUpdatedAt(session.id, session.time.updated)
                       ));
+                  const hasPendingInput = members.some(({ id }) => isAwaitingUser(id));
                   return getSessionStatusIndicatorKind({
-                    isFailed: sessions.some(
-                      (session) =>
-                        indicators.failedIds.has(session.id) && isSessionFailureUnread(session.id)
-                    ),
-                    hasPendingInput:
-                      has(indicators.permissionIds) ||
-                      has(indicators.questionIds) ||
-                      has(indicators.attentionIds),
+                    // A blocked session needs a decision, so a sibling's failure must not hide it.
+                    isFailed: !hasPendingInput && members.some(({ id }) => hasUnreadFailure(id)),
+                    hasPendingInput,
                     isRunning: has(indicators.runningIds),
                     isCompacting: has(indicators.compactingIds),
-                    isPending: has(indicators.pendingIds),
-                    isPlanReady: sessions.some(
+                    // Active work wins over background waits, as it does within a session tree.
+                    isPending:
+                      has(indicators.pendingIds) &&
+                      !members.some(
+                        ({ id }) => indicators.runningIds.has(id) && !indicators.pendingIds.has(id)
+                      ),
+                    isPlanReady: members.some(
                       (session) =>
                         indicators.planReadyIds.has(session.id) && isUnreadCompletion(session)
                     ),
-                    isCompleted: sessions.some(isUnreadCompletion),
+                    isCompleted: members.some(isUnreadCompletion),
                   });
                 }}
                 onToggle={() => {
@@ -2706,6 +2733,17 @@ export function SessionListView(props: {
               const current = rowsByKey().get(rowKey);
               return current?.kind === 'worktree-more' ? current.hiddenCount : initial.hiddenCount;
             };
+            const hiddenSummary = () => {
+              const current = rowsByKey().get(rowKey);
+              if (current?.kind !== 'worktree-more') return '';
+              const hidden = current.group.sessions.slice(-current.hiddenCount);
+              const waiting = hidden.filter(({ id }) => isAwaitingUser(id)).length;
+              const failed = hidden.filter(({ id }) => hasUnreadFailure(id)).length;
+              return [
+                waiting ? ` · ${waiting} need${waiting === 1 ? 's' : ''} input` : '',
+                failed ? ` · ${failed} failed` : '',
+              ].join('');
+            };
             return (
               <button
                 type="button"
@@ -2718,6 +2756,7 @@ export function SessionListView(props: {
                 }}
               >
                 Show {hiddenCount()} more
+                {hiddenSummary()}
               </button>
             );
           }
@@ -2928,6 +2967,7 @@ export function SessionListView(props: {
                 <Show when={!recent}>
                   <SessionListContinuation
                     empty={items().length === 0}
+                    manual={worktreeGrouped()}
                     hasMore={hasMore()}
                     loading={archive ? archiveLoading() : state.sessionsLoadingMore}
                     error={archive ? archiveError() : state.sessionsPaginationError}
@@ -3560,22 +3600,6 @@ function SessionWorktreeGroupHeader(props: {
           width={14}
           height={14}
         />
-        <Show when={props.indicatorKind()}>
-          {(kind) => (
-            <span
-              class={`session-worktree-group-indicator session-status-indicator ${getSessionStatusIndicatorClass(kind())}`}
-              title={getSessionStatusIndicatorTitle(kind())}
-              aria-label={getSessionStatusIndicatorTitle(kind())}
-            >
-              <Show when={kind() === 'pending'}>
-                <UiIcon source={hourglassIcon} width={12} height={12} />
-              </Show>
-              <Show when={kind() === 'compacting'}>
-                <UiIcon source={compressIcon} width={12} height={12} />
-              </Show>
-            </span>
-          )}
-        </Show>
         <span class="session-worktree-group-label">
           <span class="session-worktree-group-name" title={props.group().directory}>
             {getDirectoryName(props.group().directory)}
@@ -3583,6 +3607,24 @@ function SessionWorktreeGroupHeader(props: {
           {/* Unloaded pages may still hold sessions for a group that looks empty. */}
           <Show when={props.group().sessions.length > 0 || !state.sessionsHasMore}>
             <span class="session-worktree-group-count">({props.group().sessions.length})</span>
+          </Show>
+        </span>
+        <span class="session-worktree-group-status">
+          <Show when={props.indicatorKind()}>
+            {(kind) => (
+              <span
+                class={`session-worktree-group-indicator session-status-indicator ${getSessionStatusIndicatorClass(kind())}`}
+                title={getSessionStatusIndicatorTitle(kind())}
+                aria-label={getSessionStatusIndicatorTitle(kind())}
+              >
+                <Show when={kind() === 'pending'}>
+                  <UiIcon source={hourglassIcon} width={12} height={12} />
+                </Show>
+                <Show when={kind() === 'compacting'}>
+                  <UiIcon source={compressIcon} width={12} height={12} />
+                </Show>
+              </span>
+            )}
           </Show>
         </span>
       </button>
