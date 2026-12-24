@@ -63,6 +63,11 @@ explanation.
   it has listed; other folders are not watched. It closes when the worktree is deleted or joins the
   workspace, and always before "Remove worktree…" runs, because open watchers can block folder removal
   on Windows.
+- "Worktree changes" in the same menus opens the verified worktree in VS Code's Source Control view. The
+  repository stays open there. With `scm.repositories.selectionMode` set to `single`, Varro switches the
+  view only when the worktree is the one repository that was just added. VS Code's visibility commands
+  toggle and do not name their repository, so in every other case Varro asks the user to pick the
+  worktree in the Repositories view. Both worktree actions need a session, so empty groups omit them.
 - V2 session lists carry presentation-only worktree metadata, read once per project inventory rather
   than once per row. Worktree paths use the same Git icon and just the directory name in the list, without
   `Moved to` or `Worktree:` prefixes. This metadata never grants

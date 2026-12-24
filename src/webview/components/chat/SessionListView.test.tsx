@@ -1566,6 +1566,16 @@ describe('SessionListView model details', () => {
     flushSolid();
     expect(container.querySelector('.session-worktree-group-name')?.textContent).toBe('empty');
     expect(container.querySelector('.session-worktree-group-count')?.textContent).toBe('(0)');
+    container
+      .querySelector('.session-worktree-group-header')!
+      .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSolid();
+    const menu = document.querySelector('[aria-label="Worktree actions"]')!;
+    expect(menu.textContent).toContain('Copy path');
+    expect(menu.textContent).not.toContain('Worktree changes');
+    expect(menu.textContent).not.toContain('Worktree files');
+    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSolid();
     click(container.querySelector<HTMLButtonElement>('.session-worktree-group-new')!);
     expect(showSessionPicker()).toBe(false);
     expect(getComposerWorkspacePath()).toBe('/worktrees/empty');
