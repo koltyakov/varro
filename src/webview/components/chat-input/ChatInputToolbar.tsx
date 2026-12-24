@@ -273,7 +273,7 @@ type ChatInputMetaToolbarProps = ToolbarSharedProps & {
   enabledMcpCount: number;
   availableMcpCount: number;
   activeLspNames: string[];
-  /** Unfinished OpenCode V2 schedules in this folder; null hides the count. */
+  /** Active OpenCode V2 schedules in this folder; null hides the count. */
   schedulesSummary: SchedulesSummary | null;
   activeTurnStartedAt: number | null;
   activeTurnLastActivityAt: number | null;
@@ -648,7 +648,7 @@ export function ChatInputMetaToolbar(props: ChatInputMetaToolbarProps) {
 function SchedulesCount(props: { summary: SchedulesSummary }) {
   const label = () => {
     const { count, running } = props.summary;
-    const scheduled = `${count} schedule${count === 1 ? '' : 's'} in this folder`;
+    const scheduled = `${count} active schedule${count === 1 ? '' : 's'} in this folder`;
     return `${scheduled}${running > 0 ? `, ${running} running` : ''}. Open Schedules`;
   };
   return (

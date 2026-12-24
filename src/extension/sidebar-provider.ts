@@ -4018,7 +4018,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     }
   }
 
-  /** Posts each ready view the count of unfinished schedules in its workspace folder. */
+  /** Posts each ready view the count of active schedules in its workspace folder. */
   private postScheduleSummaries() {
     const folders = (this.contextProvider.context.workspaceFolders ?? []).map(
       (folder) => folder.path

@@ -3449,7 +3449,7 @@ describe('ChatInput', () => {
     expect(count?.querySelector('.toolbar-schedules-count-value')?.textContent).toBe('3');
     expect(count?.classList.contains('is-running')).toBe(true);
     expect(count?.getAttribute('aria-label')).toBe(
-      '3 schedules in this folder, 1 running. Open Schedules'
+      '3 active schedules in this folder, 1 running. Open Schedules'
     );
 
     count?.click();

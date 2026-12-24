@@ -392,7 +392,7 @@ describe('SchedulesService', () => {
     expect(server.request).not.toHaveBeenCalled();
   });
 
-  it('counts unfinished schedules inside the given folders only', async () => {
+  it('counts only active schedules inside the given folders', async () => {
     const { service, server } = setup();
     server.request.mockResolvedValueOnce({
       data: [
@@ -401,11 +401,14 @@ describe('SchedulesService', () => {
         automation({ id: 'c', directory: '/repo', status: 'done' }),
         automation({ id: 'd', directory: '/other' }),
         automation({ id: 'e', directory: '/repository' }),
+        automation({ id: 'f', directory: '/repo/packages/app' }),
+        automation({ id: 'g', directory: '/paused', status: 'paused' }),
       ],
     });
     await service.refresh();
 
     expect(service.summaryFor(['/repo'])).toEqual({ count: 2, running: 1 });
+    expect(service.summaryFor(['/paused'])).toBeNull();
     expect(service.summaryFor(['/elsewhere'])).toBeNull();
     expect(service.summaryFor([])).toBeNull();
   });

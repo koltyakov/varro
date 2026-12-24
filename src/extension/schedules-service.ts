@@ -317,12 +317,12 @@ export class SchedulesService {
     void this.refresh();
   }
 
-  /** Counts unfinished schedules in the given folders, or null when the count must stay hidden. */
+  /** Counts active schedules in the given folders, or null when the count must stay hidden. */
   summaryFor(folders: readonly string[]): { count: number; running: number } | null {
     if (this.snapshot.availability !== 'available' || folders.length === 0) return null;
     const scoped = this.snapshot.schedules.filter(
       (schedule) =>
-        schedule.status !== 'done' &&
+        schedule.status === 'active' &&
         folders.some(
           (folder) => getRelativePathWithinWorkspace(schedule.directory, folder) !== null
         )
