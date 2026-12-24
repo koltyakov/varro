@@ -1,15 +1,34 @@
+import { execFile } from 'child_process';
+import { dirname } from 'path';
 import * as vscode from 'vscode';
 import { getLeafPathName } from '../shared/path-display';
 import { getRelativePathWithinWorkspace } from '../shared/workspace-path';
+import { getGitSearchablePaths } from './file-search-service';
 import { logger } from './logger';
 
 const VIEW_ID = 'varro.worktreeFiles';
 const REFRESH_DELAY_MS = 200;
+const GIT_STATUS_ARGS = [
+  '--no-optional-locks',
+  'status',
+  '--porcelain=v1',
+  '-z',
+  '--untracked-files=all',
+  '--',
+  '.',
+];
 export const WORKTREE_FILES_OPEN_CONTEXT = 'varro:worktreeFilesOpen';
 
 interface WorktreeFile {
   uri: vscode.Uri;
   directory: boolean;
+}
+
+type WorktreePickItem = vscode.QuickPickItem & { path?: string };
+
+interface WorktreeFileList {
+  files: string[];
+  changed: Map<string, string>;
 }
 
 /** Explorer section that browses one worktree outside the open workspace. */
@@ -22,6 +41,8 @@ export class WorktreeFilesView implements vscode.TreeDataProvider<WorktreeFile> 
     this.changeEmitter,
     vscode.commands.registerCommand(`${VIEW_ID}.refresh`, () => this.refresh()),
     vscode.commands.registerCommand(`${VIEW_ID}.close`, () => this.close()),
+    vscode.commands.registerCommand(`${VIEW_ID}.find`, () => this.findFile()),
+    vscode.window.onDidChangeActiveTextEditor(() => this.revealActiveFile()),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       if (this.root && isInsideWorkspace(this.root)) void this.close();
     }),
@@ -30,18 +51,21 @@ export class WorktreeFilesView implements vscode.TreeDataProvider<WorktreeFile> 
   private readonly watchers = new Map<string, vscode.FileSystemWatcher>();
   private refreshTimer: NodeJS.Timeout | undefined;
   private root: string | null = null;
+  private picker: vscode.QuickPick<WorktreePickItem> | undefined;
 
   async show(directory: string): Promise<void> {
     if (isInsideWorkspace(directory)) {
       throw new Error('This folder is already open in the Explorer');
     }
     if (await isMissing(directory)) throw new Error('The worktree folder no longer exists');
+    this.picker?.hide();
     this.stopWatching();
     this.root = directory;
     this.view.description = getLeafPathName(directory);
     this.changeEmitter.fire(undefined);
     await this.setOpen(true);
     await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
+    this.revealActiveFile();
   }
 
   /** Releases the folder before its removal; open watchers can block that on Windows. */
@@ -62,6 +86,15 @@ export class WorktreeFilesView implements vscode.TreeDataProvider<WorktreeFile> 
       item.command = { command: 'vscode.open', title: 'Open File', arguments: [file.uri] };
     }
     return item;
+  }
+
+  getParent(file: WorktreeFile): WorktreeFile | undefined {
+    const root = this.root;
+    if (!root) return undefined;
+    const parent = dirname(file.uri.fsPath);
+    const relativePath = getRelativePathWithinWorkspace(parent, root);
+    if (relativePath === null || relativePath === '.') return undefined;
+    return { uri: vscode.Uri.file(parent), directory: true };
   }
 
   async getChildren(parent?: WorktreeFile): Promise<WorktreeFile[]> {
@@ -100,6 +133,68 @@ export class WorktreeFilesView implements vscode.TreeDataProvider<WorktreeFile> 
     for (const subscription of this.subscriptions) subscription.dispose();
   }
 
+  private async findFile(): Promise<void> {
+    const root = this.root;
+    if (!root) return;
+    const picker = vscode.window.createQuickPick<WorktreePickItem>();
+    this.picker = picker;
+    picker.title = `Find file in ${getLeafPathName(root)}`;
+    picker.placeholder = 'Type a file name or path (ignored files are not listed)';
+    picker.matchOnDescription = true;
+    picker.busy = true;
+    let accepted: WorktreePickItem | undefined;
+    const hidden = new Promise<void>((resolve) => {
+      picker.onDidAccept(() => {
+        const [item] = picker.selectedItems;
+        if (!item?.path) return;
+        accepted = item;
+        picker.hide();
+      });
+      picker.onDidHide(() => {
+        picker.dispose();
+        if (this.picker === picker) this.picker = undefined;
+        resolve();
+      });
+    });
+    picker.show();
+    const listed = await listWorktreeFiles(root);
+    if (this.picker === picker) {
+      if (listed) {
+        picker.items = buildPickItems(listed);
+        picker.busy = false;
+      } else {
+        picker.hide();
+        void vscode.window.showWarningMessage('Could not list files in this worktree.');
+      }
+    }
+    await hidden;
+    if (!accepted?.path || this.root !== root) return;
+    const uri = worktreeFileUri(root, accepted.path);
+    await vscode.commands.executeCommand('vscode.open', uri);
+    await this.revealFile(uri);
+  }
+
+  private revealActiveFile(): void {
+    const root = this.root;
+    if (!root || !this.view.visible) return;
+    if (vscode.workspace.getConfiguration('explorer').get('autoReveal') === false) return;
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) return;
+    const relativePath = getRelativePathWithinWorkspace(editor.document.uri.fsPath, root);
+    if (!relativePath || relativePath === '.') return;
+    void this.revealFile(worktreeFileUri(root, relativePath));
+  }
+
+  private async revealFile(uri: vscode.Uri): Promise<void> {
+    try {
+      await this.view.reveal({ uri, directory: false }, { select: true, focus: false });
+    } catch (err) {
+      logger.warn(
+        `Could not reveal ${uri.fsPath}: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
   private async refresh(): Promise<void> {
     const root = this.root;
     if (!root) return;
@@ -111,6 +206,7 @@ export class WorktreeFilesView implements vscode.TreeDataProvider<WorktreeFile> 
 
   private async close(): Promise<void> {
     if (!this.root) return;
+    this.picker?.hide();
     this.stopWatching();
     this.root = null;
     this.view.description = undefined;
@@ -160,6 +256,86 @@ export class WorktreeFilesView implements vscode.TreeDataProvider<WorktreeFile> 
       void this.refresh();
     }, REFRESH_DELAY_MS);
   }
+}
+
+async function listWorktreeFiles(root: string): Promise<WorktreeFileList | undefined> {
+  const [searchablePaths, status] = await Promise.all([
+    getGitSearchablePaths(root),
+    getWorktreeStatus(root),
+  ]);
+  if (!searchablePaths || status === undefined) return undefined;
+  const { changed, deleted } = parseStatus(status);
+  const files = [...searchablePaths]
+    .filter((path) => path && !path.endsWith('/') && !deleted.has(path))
+    .toSorted((left, right) => left.localeCompare(right));
+  const fileSet = new Set(files);
+  for (const path of changed.keys()) if (!fileSet.has(path)) changed.delete(path);
+  return { files, changed };
+}
+
+function getWorktreeStatus(root: string): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      ['-C', root, ...GIT_STATUS_ARGS],
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 10_000 },
+      (error, stdout) => {
+        if (error) {
+          logger.warn(`Could not read worktree status in ${root}: ${error.message}`);
+          resolve(undefined);
+          return;
+        }
+        resolve(stdout);
+      }
+    );
+  });
+}
+
+function parseStatus(output: string) {
+  const changed = new Map<string, string>();
+  const deleted = new Set<string>();
+  const records = output.split('\0');
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index];
+    if (!record) continue;
+    const code = record.slice(0, 2);
+    const path = record.slice(3);
+    if (code.includes('R') || code.includes('C')) index += 1;
+    if (!path || path.endsWith('/')) continue;
+    if (code.includes('D')) {
+      deleted.add(path);
+      continue;
+    }
+    changed.set(path, code === '??' || code.includes('A') ? 'New' : 'Modified');
+  }
+  return { changed, deleted };
+}
+
+function buildPickItems({ files, changed }: WorktreeFileList): WorktreePickItem[] {
+  const items: WorktreePickItem[] = [];
+  const changedItems = [...changed.entries()]
+    .toSorted(([left], [right]) => left.localeCompare(right))
+    .map(([path, status]) => ({
+      label: getLeafPathName(path),
+      description: path,
+      detail: status,
+      path,
+    }));
+  if (changedItems.length > 0) {
+    items.push({ label: 'Changed', kind: vscode.QuickPickItemKind.Separator }, ...changedItems);
+    if (files.length > changedItems.length) {
+      items.push({ label: 'All files', kind: vscode.QuickPickItemKind.Separator });
+    }
+  }
+  for (const path of files) {
+    if (changed.has(path)) continue;
+    items.push({ label: getLeafPathName(path), description: path, path });
+  }
+  return items;
+}
+
+function worktreeFileUri(root: string, relativePath: string): vscode.Uri {
+  return vscode.Uri.joinPath(vscode.Uri.file(root), ...relativePath.split('/'));
 }
 
 function isInsideWorkspace(directory: string): boolean {

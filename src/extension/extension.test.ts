@@ -1588,14 +1588,19 @@ describe('extension manifest', () => {
         group: 'navigation@2',
       },
       {
-        command: 'varro.worktreeFiles.refresh',
+        command: 'varro.worktreeFiles.find',
         when: 'view == varro.worktreeFiles',
         group: 'navigation@0',
       },
       {
-        command: 'varro.worktreeFiles.close',
+        command: 'varro.worktreeFiles.refresh',
         when: 'view == varro.worktreeFiles',
         group: 'navigation@1',
+      },
+      {
+        command: 'varro.worktreeFiles.close',
+        when: 'view == varro.worktreeFiles',
+        group: 'navigation@2',
       },
     ]);
     expect(packageJson.contributes.menus['varro.viewActions']).toEqual([
