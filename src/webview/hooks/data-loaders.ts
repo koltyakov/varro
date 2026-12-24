@@ -159,6 +159,12 @@ export function createStateBoundDataLoaderOperations(deps: {
   });
 }
 
+export type SessionLoadOptions = {
+  fresh?: boolean;
+  /** The loaded sessions belong to another history scope, so the new one may well be empty. */
+  scopeChanged?: boolean;
+};
+
 export function createDataLoaderOperations(deps: {
   listMcpStatus(): Promise<Record<string, McpStatus> | null | undefined>;
   listMcpDefaults(): Promise<McpDefaults>;
@@ -611,16 +617,23 @@ export function createDataLoaderOperations(deps: {
     ]);
   };
 
-  const performSessionLoad = async (pagination: boolean) => {
+  const performSessionLoad = async (
+    pagination: boolean,
+    confirmEmpty = false
+  ): Promise<boolean | undefined> => {
     const workspace = workspaceGeneration;
     const generation = ++sessionLoadGeneration;
     const mutationBaseline = sessionSnapshots.captureBaseline();
     let partialLoadError: string | null = null;
+    let emptySnapshotUnconfirmed = false;
     const loaded = await loadSessionsWithDependencies(
       {
         listSessions: () => deps.listSessions(requestedSessionLimit),
-        shouldApplySessionsSnapshot: (sessions, hasMore, incomplete) =>
-          incomplete || hasMore || shouldApplySessionsSnapshot(sessions),
+        shouldApplySessionsSnapshot: (sessions, hasMore, incomplete) => {
+          const apply = incomplete || hasMore || shouldApplySessionsSnapshot(sessions);
+          emptySnapshotUnconfirmed = !apply;
+          return apply;
+        },
         applySessions: (sessions, hasMore, incomplete, unavailableDirectories) => {
           partialLoadError = incomplete
             ? unavailableDirectories.length > 0
@@ -715,6 +728,8 @@ export function createDataLoaderOperations(deps: {
       () => workspace === workspaceGeneration && generation === sessionLoadGeneration
     );
     if (workspace !== workspaceGeneration || generation !== sessionLoadGeneration) return;
+    // Nothing else reloads the list soon, so check right away whether it is really empty.
+    if (confirmEmpty && emptySnapshotUnconfirmed) return performSessionLoad(pagination);
     if (loaded) deps.setSessionsLoadError?.(partialLoadError);
     if (pagination) {
       deps.setSessionsPaginationError?.(loaded ? null : 'Failed to load more sessions');
@@ -725,9 +740,12 @@ export function createDataLoaderOperations(deps: {
     return loaded && !partialLoadError;
   };
 
-  const loadSessions = (options?: { fresh?: boolean }) => {
-    if (inFlightSessionLoad && !options?.fresh) return inFlightSessionLoad;
-    const request = performSessionLoad(false).finally(() => {
+  const loadSessions = (options?: SessionLoadOptions) => {
+    // A load that started before a scope change lists the previous scope.
+    if (inFlightSessionLoad && !options?.fresh && !options?.scopeChanged)
+      return inFlightSessionLoad;
+    if (options?.scopeChanged) emptySessionSnapshotCount = 0;
+    const request = performSessionLoad(false, options?.scopeChanged).finally(() => {
       if (inFlightSessionLoad === request) inFlightSessionLoad = null;
     });
     inFlightSessionLoad = request;

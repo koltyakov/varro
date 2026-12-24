@@ -394,6 +394,8 @@ beforeEach(() => {
   reloadSessionsMock.mockResolvedValue(undefined);
   loadMoreSessionsMock.mockReset();
   loadMoreSessionsMock.mockResolvedValue(undefined);
+  // jsdom has no layout, and keyboard navigation scrolls after the test body can already be done.
+  HTMLElement.prototype.scrollIntoView = vi.fn();
   container = document.createElement('div');
   document.body.appendChild(container);
 });
@@ -4089,6 +4091,106 @@ describe('SessionListView selection', () => {
     item.dispatchEvent(new MouseEvent('mouseleave'));
     flushSolid();
     expect(item.classList.contains('keyboard-focus')).toBe(false);
+  });
+
+  it('keeps keyboard focus when a new session moves the hovered row from under the pointer', () => {
+    const now = Date.now();
+    const sessions = [0, 1, 2, 3].map((index) => session(`session-${index}`, now - index * 1_000));
+    applyState(storePath('sessions', sessions));
+    cleanup = render(() => <SessionListView embedded />, container);
+    flushSolid();
+    const focused = () =>
+      container.querySelector('.session-item.keyboard-focus')?.getAttribute('data-session-id');
+
+    const hovered = container.querySelector<HTMLElement>('[data-session-id="session-3"]')!;
+    hovered.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    flushSolid();
+    container
+      .querySelector('.session-list-view')!
+      .dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    flushSolid();
+    expect(focused()).toBe('session-2');
+
+    applyState(storePath('sessions', [session('newest', now + 1_000), ...sessions]));
+    flushSolid();
+    hovered.dispatchEvent(new MouseEvent('mouseleave'));
+    flushSolid();
+
+    expect(focused()).toBe('session-2');
+  });
+
+  it.each([
+    { name: 'the keyboard returns to the hovered row', count: 4, keys: ['ArrowUp', 'ArrowDown'] },
+    { name: 'the down arrow wraps to the only row', count: 1, keys: ['ArrowDown'] },
+    { name: 'the up arrow wraps to the only row', count: 1, keys: ['ArrowUp'] },
+  ])('keeps keyboard focus on a row moved from under the pointer when $name', ({ count, keys }) => {
+    const now = Date.now();
+    const sessions = Array.from({ length: count }, (_, index) =>
+      session(`session-${index}`, now - index * 1_000)
+    );
+    const hoveredId = `session-${count - 1}`;
+    applyState(storePath('sessions', sessions));
+    cleanup = render(() => <SessionListView embedded />, container);
+    flushSolid();
+    const focused = () =>
+      container.querySelector('.session-item.keyboard-focus')?.getAttribute('data-session-id');
+
+    const hovered = container.querySelector<HTMLElement>(`[data-session-id="${hoveredId}"]`)!;
+    hovered.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    flushSolid();
+    for (const key of keys) {
+      container
+        .querySelector('.session-list-view')!
+        .dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      flushSolid();
+    }
+    expect(focused()).toBe(hoveredId);
+
+    applyState(storePath('sessions', [session('newest', now + 1_000), ...sessions]));
+    flushSolid();
+    hovered.dispatchEvent(new MouseEvent('mouseleave'));
+    flushSolid();
+    expect(focused()).toBe(hoveredId);
+
+    // Moving the pointer over the row takes the selection back, so leaving clears it again.
+    hovered.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    flushSolid();
+    hovered.dispatchEvent(new MouseEvent('mouseleave'));
+    flushSolid();
+    expect(focused()).toBeUndefined();
+  });
+
+  it.each([
+    { name: 'keeps Tab focus', focusVisible: true, expected: 'session-3' },
+    { name: 'clears a mouse selection', focusVisible: false, expected: undefined },
+  ])('$name when a new session moves the hovered row', ({ focusVisible, expected }) => {
+    const now = Date.now();
+    const sessions = [0, 1, 2, 3].map((index) => session(`session-${index}`, now - index * 1_000));
+    applyState(storePath('sessions', sessions));
+    cleanup = render(() => <SessionListView embedded />, container);
+    flushSolid();
+    const focused = () =>
+      container.querySelector('.session-item.keyboard-focus')?.getAttribute('data-session-id');
+
+    const hovered = container.querySelector<HTMLElement>('[data-session-id="session-3"]')!;
+    hovered.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    flushSolid();
+    const button = hovered.querySelector<HTMLButtonElement>('.session-item-main')!;
+    // jsdom does not track whether the keyboard or the mouse moved focus.
+    const matches = button.matches.bind(button);
+    vi.spyOn(button, 'matches').mockImplementation((selector: string) =>
+      selector === ':focus-visible' ? focusVisible : matches(selector)
+    );
+    button.focus();
+    flushSolid();
+    expect(focused()).toBe('session-3');
+
+    applyState(storePath('sessions', [session('newest', now + 1_000), ...sessions]));
+    flushSolid();
+    hovered.dispatchEvent(new MouseEvent('mouseleave'));
+    flushSolid();
+
+    expect(focused()).toBe(expected);
   });
 
   it('selects a session from the trailing row area', () => {

@@ -1017,6 +1017,7 @@ describe('parseExtensionMessage', () => {
 
   it('parses session catalog invalidation', () => {
     expectAccepted({ type: 'session/catalog-invalidated' });
+    expectAccepted({ type: 'view/shown' });
   });
 });
 

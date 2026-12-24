@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import type { ServerEvent } from '../../src/shared/protocol';
 import type { MessageEntry } from '../../src/webview/types';
 import { waitForAnimationFrames } from './helpers';
@@ -458,6 +458,85 @@ test('windows a large session list while preserving keyboard wrap and visible co
   await expect.poll(() => page.locator('.session-item').count()).toBeLessThan(50);
   await search.press('ArrowDown');
   await expectFocusedRowFullyVisible('load-0');
+});
+
+async function addNewestSession(page: Page) {
+  const now = Date.now();
+  const event: ServerEvent = {
+    type: 'session.created',
+    properties: {
+      info: {
+        id: 'session-arrived',
+        projectID: 'project-varro',
+        directory: '/workspace/varro',
+        title: 'Arrived while hovering',
+        version: '1',
+        time: { created: now, updated: now + 60_000 },
+      },
+    },
+  };
+  await page.evaluate((nextEvent) => {
+    // SAFETY: The isolated session-list fixture installs this event transport.
+    const harness = (
+      window as typeof window & {
+        __varroE2E: { replayServerEvent: (event: ServerEvent) => void };
+      }
+    ).__varroE2E;
+    harness.replayServerEvent(nextEvent);
+  }, event);
+}
+
+for (const { name, hovered, target } of [
+  { name: 'moves rows under a resting pointer', hovered: 3, target: 1 },
+  { name: 'moves the selected row from under a resting pointer', hovered: 1, target: 1 },
+])
+  test(`keeps keyboard focus when a new session ${name}`, async ({ page }) => {
+    await page.setViewportSize({ width: 650, height: 900 });
+    await page.goto('/e2e/harness/index.html?scenario=status-filters');
+    const rows = page.locator('.session-item:visible');
+    await expect(rows).toHaveCount(5);
+    const focused = page.locator('.session-item.keyboard-focus');
+    const targetId = (await rows.nth(target).getAttribute('data-session-id'))!;
+
+    await page.getByRole('textbox', { name: 'Search sessions' }).focus();
+    await rows.nth(hovered).hover();
+    await expect(rows.nth(hovered)).toHaveClass(/keyboard-focus/);
+    await page.keyboard.press('ArrowDown');
+    for (let index = hovered + 1; index > target; index--) await page.keyboard.press('ArrowUp');
+    await expect(focused).toHaveAttribute('data-session-id', targetId);
+
+    await addNewestSession(page);
+    await expect(rows).toHaveCount(6);
+    await expect(rows.nth(2)).toHaveAttribute('data-session-id', targetId);
+    await waitForAnimationFrames(page, 30);
+
+    await expect(focused).toHaveAttribute('data-session-id', targetId);
+  });
+
+test('keeps Tab focus on a hovered row when a new session moves it', async ({ page }) => {
+  await page.setViewportSize({ width: 650, height: 900 });
+  await page.goto('/e2e/harness/index.html?scenario=status-filters');
+  const rows = page.locator('.session-item:visible');
+  await expect(rows).toHaveCount(5);
+  const row = rows.nth(2);
+  const targetId = (await row.getAttribute('data-session-id'))!;
+  const focused = page.locator('.session-item.keyboard-focus');
+
+  await page.getByRole('textbox', { name: 'Search sessions' }).focus();
+  await row.locator('.session-item-title').hover();
+  const button = page.locator(`[data-session-id="${targetId}"] .session-item-main`);
+  for (let presses = 0; presses < 40; presses++) {
+    await page.keyboard.press('Tab');
+    if (await button.evaluate((element) => element === document.activeElement)) break;
+  }
+  await expect(button).toBeFocused();
+  await expect(focused).toHaveAttribute('data-session-id', targetId);
+
+  await addNewestSession(page);
+  await expect(rows).toHaveCount(6);
+  await waitForAnimationFrames(page, 30);
+
+  await expect(focused).toHaveAttribute('data-session-id', targetId);
 });
 
 test('keeps session row geometry unchanged with empty and hover-only metadata', async ({

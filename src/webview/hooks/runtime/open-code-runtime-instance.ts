@@ -118,6 +118,7 @@ import {
 import {
   createStateBoundDataLoaderOperations,
   hydrateSessionStatusesWithDependencies,
+  type SessionLoadOptions,
 } from '../data-loaders';
 import {
   createMountBridgeOperations,
@@ -249,7 +250,7 @@ export interface OpenCodeRuntime {
   restoreSession(rootID: string): Promise<void>;
   deleteSessionPermanently(rootID: string): Promise<void>;
   emptyRecycleBin(entries: readonly RecycleBinEntry[]): Promise<void>;
-  reloadSessions(options?: { fresh?: boolean }): Promise<void>;
+  reloadSessions(options?: SessionLoadOptions): Promise<void>;
   loadMoreSessions(): Promise<void>;
   sendMessage(text: string, options?: SendMessageOptions): Promise<boolean>;
   retryMessage(messageId: string, sessionId?: string | null): Promise<void>;
@@ -1712,6 +1713,10 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
             logError('permission.actionable', err)
           );
         },
+        viewShown: () => {
+          const sessionId = appStore.state.activeSessionId;
+          if (sessionId) syncMissedTranscript(sessionId);
+        },
         queueInterruptedSessionRecovery: (claimId, sessionIds) =>
           connectionBootstrapOperations.queueInterruptedSessionRecovery(claimId, sessionIds),
       });
@@ -1786,12 +1791,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         recheckSessionStatus: (sessionId) => {
           void recheckSessionStatus(sessionId);
         },
-        syncSessionMessages: (sessionId) => {
-          expectMissedTranscript(sessionId);
-          void syncSessionMessages(sessionId, 'visibility').catch((err) =>
-            logError('visibilitySessionSync', err)
-          );
-        },
+        syncSessionMessages: syncMissedTranscript,
         refreshProviders: () => {
           void refreshRoutingState();
         },
@@ -3730,6 +3730,13 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     setMissedTranscriptPending(sessionId, true);
   }
 
+  function syncMissedTranscript(sessionId: string) {
+    expectMissedTranscript(sessionId);
+    void syncSessionMessages(sessionId, 'visibility').catch((err) =>
+      logError('visibilitySessionSync', err)
+    );
+  }
+
   function requestMissedTranscript(missed: MissedTranscript) {
     if (
       !initialized ||
@@ -3931,7 +3938,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     await sessionManagementOperations.emptyRecycleBin(entries);
   }
 
-  async function reloadSessions(options?: { fresh?: boolean }) {
+  async function reloadSessions(options?: SessionLoadOptions) {
     await Promise.all([loadSessions(options), loadRecycleBin()]);
   }
 

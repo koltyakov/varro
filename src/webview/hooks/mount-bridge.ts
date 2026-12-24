@@ -106,6 +106,7 @@ export function createMountBridgeOperations(deps: {
   setPermissionAutomation?(owner: boolean, lease: number): void;
   permissionModesSynced?(): void;
   revealPermission?(permissionId: string): void;
+  viewShown?(): void;
   queueInterruptedSessionRecovery?(claimId: number, sessionIds: string[]): void;
 }) {
   let visibleEditorSessionIds = appStore.state.editorSessionIds;
@@ -360,6 +361,7 @@ export function handleExtensionMessageWithDependencies(
     ): void;
     permissionModesSynced?(): void;
     revealPermission?(permissionId: string): void;
+    viewShown?(): void;
     queueInterruptedSessionRecovery?(claimId: number, sessionIds: string[]): void;
   },
   msg: ExtensionMessage
@@ -557,6 +559,9 @@ export function handleExtensionMessageWithDependencies(
     case 'view-attention/update':
       setHostAttention(msg.payload);
       acknowledgeVisibleChat();
+      break;
+    case 'view/shown':
+      deps.viewShown?.();
       break;
     case 'session-plan-state/sync':
       for (const [sessionId, skippedAt] of Object.entries(msg.payload.state)) {

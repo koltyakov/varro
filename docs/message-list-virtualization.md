@@ -762,6 +762,13 @@ Direct input acquires ownership only when it can affect the transcript:
   frames agree, then restore normal easing. A follow-frame gap of at least 1,000 ms also catches up
   immediately because host occlusion can suspend frames without a visibility event. This must not
   reattach detached readers or override editing, navigation, diff, or pointer ownership.
+- The extension does not send live text to a hidden view, and VS Code can hide a view without a
+  `visibilitychange` event inside it. When VS Code shows the view again, the host posts `view/shown`,
+  so output that follows appears without easing, and then the missed text as one delta per part,
+  before any newer text. Do not rely on `document.hidden`, or on a transcript read alone: a read is
+  discarded when newer text arrives before it completes, which is the normal case while a reply
+  streams. `MissedStreamText` drops text that a finished part delivered in full. The host does not
+  replay after the view reloaded or opened another chat, because that read the transcript already.
 - Stable frames do not mean the reader is caught up. Over a remote connection, output missed while
   hidden or disconnected arrives with the next transcript, long after the layout settled. Until a
   transcript requested since the return has been rendered, follow stays immediate and new text, tools,

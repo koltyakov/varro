@@ -374,7 +374,7 @@ function SessionHistoryScopePicker(props: {
       setScope(result.scope);
       projectID = result.projectID;
       props.onScopeChange(result.scope, projectID);
-      void reloadSessions().then(() => {
+      void reloadSessions({ scopeChanged: true }).then(() => {
         if (key === saveKey && directory === props.directory) setScopedRowsLoaded(true);
       });
     } catch (error: unknown) {
@@ -1489,6 +1489,8 @@ export function SessionListView(props: {
   const ageNow = useMinuteClock(visible);
 
   const [focusedIndex, setFocusedIndex] = createSignal(-1);
+  // Only a selection made by the pointer ends when the pointer leaves its row.
+  let pointerSelected = false;
   const [selectedIds, setSelectedIds] = createSignal<ReadonlyMap<string, 'manual' | 'auto'> | null>(
     null
   );
@@ -2807,7 +2809,18 @@ export function SessionListView(props: {
               }
               itemIndex={() => indexOffset + index()}
               focusedIndex={focusedIndex}
-              setFocusedIndex={setFocusedIndex}
+              onButtonFocus={(fromKeyboard) => {
+                if (fromKeyboard) pointerSelected = false;
+                setFocusedIndex(indexOffset + index());
+              }}
+              onPointerSelect={() => {
+                pointerSelected = true;
+                setFocusedIndex(indexOffset + index());
+              }}
+              onPointerLeave={() => {
+                if (pointerSelected && focusedIndex() === indexOffset + index())
+                  setFocusedIndex(-1);
+              }}
               selection={rowSelection(sessionId)}
               onToggleSelection={toggleSelection}
               onToggleArchive={
@@ -3095,6 +3108,7 @@ export function SessionListView(props: {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       e.stopPropagation();
+      pointerSelected = false;
       setFocusedIndex((i) => {
         const next = i + 1;
         return next >= sessions.length ? 0 : next;
@@ -3106,6 +3120,7 @@ export function SessionListView(props: {
     if (e.key === 'ArrowUp') {
       e.preventDefault();
       e.stopPropagation();
+      pointerSelected = false;
       setFocusedIndex((i) => {
         const next = i - 1;
         return next < 0 ? sessions.length - 1 : next;
@@ -3917,7 +3932,9 @@ function SessionListItem(props: {
   activeStartedAt: number | null;
   itemIndex: () => number;
   focusedIndex: () => number;
-  setFocusedIndex: (index: number) => void;
+  onButtonFocus: (fromKeyboard: boolean) => void;
+  onPointerSelect: () => void;
+  onPointerLeave: () => void;
   selection?: SessionRowSelection;
   onToggleSelection: (id: string) => void;
   onToggleArchive?: () => void;
@@ -4246,10 +4263,11 @@ function SessionListItem(props: {
       data-tree-depth={props.treeGuides.length > 0 ? props.treeGuides.length : undefined}
       inert={props.actions.sessionId() ? true : undefined}
       onMouseMove={() => {
-        if (!props.actions.sessionId()) props.setFocusedIndex(props.itemIndex());
+        if (!props.actions.sessionId()) props.onPointerSelect();
       }}
       onMouseLeave={() => {
-        if (!props.actions.sessionId()) props.setFocusedIndex(-1);
+        // Rows moving under a resting pointer also fire this, after the keyboard chose a row.
+        if (!props.actions.sessionId()) props.onPointerLeave();
       }}
       onPointerDown={handleRowPointerDown}
       onPointerUp={handleRowPointerUp}
@@ -4349,8 +4367,10 @@ function SessionListItem(props: {
         aria-pressed={ariaBoolean(props.selection && props.selection === 'selected')}
         aria-disabled={props.selection === 'excluded' ? 'true' : undefined}
         aria-describedby={props.queuedMessageCount > 0 ? queuedMessageDescriptionId : undefined}
-        onFocus={() => {
-          if (!props.actions.sessionId()) props.setFocusedIndex(props.itemIndex());
+        onFocus={(event) => {
+          // Mouse clicks focus the button too, but only keyboard focus is `:focus-visible`.
+          if (!props.actions.sessionId())
+            props.onButtonFocus(event.currentTarget.matches(':focus-visible'));
         }}
       >
         <Show when={props.treeGuides.length > 0}>

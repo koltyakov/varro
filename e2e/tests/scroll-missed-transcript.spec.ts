@@ -195,6 +195,43 @@ for (const connection of ['kept', 'restored'] as const) {
   }
 }
 
+test('restores text missed while VS Code hid the view without a visibility event', async ({
+  page,
+}) => {
+  await open(page);
+  const { before, after } = await page.evaluate(
+    async ({ sessionID, messageID, partID, missed }) => {
+      const { harness } = window.missedTranscript;
+      const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      const reply = () =>
+        document.querySelector(`[data-msg-id="${messageID}"] .rendered-markdown`)?.textContent ??
+        '';
+      // The host drops live text for a hidden view. The next delta is sent once the view is back.
+      harness.updateMessagePart({ id: partID, sessionID, messageID, type: 'text', text: missed });
+      harness.replayServerEvent({
+        type: 'message.part.delta',
+        properties: { sessionID, messageID, partID, field: 'text', delta: ' Live again.' },
+      });
+      await wait(500);
+      const gap = reply();
+      window.postMessage({ type: 'view/shown' }, '*');
+      await wait(1_000);
+      return { before: gap, after: reply() };
+    },
+    {
+      sessionID: SESSION,
+      messageID: MESSAGE,
+      partID: TEXT,
+      missed: `Starting... ${paragraphs('Missed', 3)}`,
+    }
+  );
+  expect(before).not.toContain('Missed 1.');
+  expect(after).toContain('Missed 1.');
+  expect(after).toContain('Missed 3.');
+  expect(after.match(/Live again\./g)).toHaveLength(1);
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(1);
+});
+
 test('eases live text again after showing what arrived while the view was hidden', async ({
   page,
 }) => {

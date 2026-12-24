@@ -142,6 +142,8 @@ export class WebviewSession {
       readWindowChatThemeReversed(): boolean;
       saveWindowChatThemeReversed(reversed: boolean): PromiseLike<void>;
       onHidden(): void;
+      /** Sends the live text that a hidden view did not get. */
+      replayMissedText(): void;
       resetStatusBarCache(): void;
       queuedMessages(): InitialWebviewState['queuedMessages'];
       sessionPermissionModes(): InitialWebviewState['sessionPermissionModes'];
@@ -487,6 +489,13 @@ export class WebviewSession {
   }
 
   handleVisible() {
+    if (this.webviewReady) {
+      // VS Code can hide a view without a `visibilitychange` event inside it, so the view cannot
+      // tell that it missed output. A view that is still loading reads the transcript itself.
+      this.bridge.post({ type: 'view/shown' });
+      // Boot messages flush newer live text, which must come after the missed text.
+      this.deps.replayMissedText();
+    }
     const status = this.deps.renderStatus();
     // Showing the view does not read every chat. Per-session webview read events own that state.
     this.postBootMessages(status);

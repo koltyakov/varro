@@ -270,6 +270,8 @@ type HarnessWindow = Window & {
   };
 };
 
+/** Scope of the `worktreeGroups` fixture, which starts by listing every worktree. */
+let worktreeHistoryScope = 'project';
 const NO_PROJECT = new URLSearchParams(window.location.search).get('noProject') === '1';
 // Milliseconds before a deferred part's details load. Enables the extension's history projection.
 const DEFER_PARTS_MS = new URLSearchParams(window.location.search).get('deferParts');
@@ -2729,6 +2731,9 @@ function createScenarioState(name: ScenarioName): ScenarioState {
     if (new URLSearchParams(window.location.search).has('worktreeGroups')) {
       beta.directory = '/worktrees/feature';
       beta.isGitWorktree = true;
+    }
+    if (new URLSearchParams(window.location.search).has('emptyFolder')) {
+      for (const session of [alpha, gamma]) session.directory = '/worktrees/other';
     }
     // The user picked Plan after a turn that ran with Build.
     if (new URLSearchParams(window.location.search).has('planAfterBuild')) {
@@ -6124,6 +6129,7 @@ async function handleApiRequest(
     const limit = Number(url.searchParams.get('limit'));
     const sessions = state.sessions.filter(
       (session) =>
+        (worktreeHistoryScope === 'project' || session.directory === WORKSPACE_PATH) &&
         (!rootsOnly || !session.parentID) &&
         (!archivedOnly || session.time.archived != null) &&
         (!search || session.title.toLowerCase().includes(search))
@@ -6199,11 +6205,19 @@ async function handleApiRequest(
       return { nested: url.searchParams.has('older') ? true : null, worktree: false };
     return { scope: method === 'POST' ? asRecord(body)?.scope : 'directory', git: true };
   }
+  if (
+    startupOptions.has('worktreeGroups') &&
+    method === 'POST' &&
+    path === '/varro/session-history-scope'
+  ) {
+    worktreeHistoryScope = String(asRecord(body)?.scope);
+    return { scope: worktreeHistoryScope, git: true, projectID: 'project-varro' };
+  }
   if (method === 'GET' && path === '/varro/session-history-scope') {
     if (startupOptions.has('worktreeGroups')) {
       return url.searchParams.has('options')
         ? { nested: false, worktree: true }
-        : { scope: 'project', git: true, projectID: 'project-varro' };
+        : { scope: worktreeHistoryScope, git: true, projectID: 'project-varro' };
     }
     if (url.searchParams.get('options') === 'true') return { nested: false, worktree: false };
     return { scope: 'directory', git: true };

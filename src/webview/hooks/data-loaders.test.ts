@@ -2562,6 +2562,46 @@ describe('data loaders', () => {
     expect(logError).not.toHaveBeenCalled();
   });
 
+  it('confirms an empty folder with a second read when the history scope changed', async () => {
+    const applySessions = vi.fn();
+    const inFlight = deferred<Session[]>();
+    const worktreeSessions = [session('worktree-session')];
+    const listSessions = vi
+      .fn<() => Promise<Session[]>>()
+      .mockReturnValueOnce(inFlight.promise)
+      .mockResolvedValue([]);
+    const operations = createDataLoaderOperations(
+      createLoaderDeps({ listSessions, applySessions, getSessions: () => worktreeSessions })
+    );
+
+    // This read still belongs to the previous scope.
+    const previous = operations.loadSessions();
+    await operations.loadSessions({ scopeChanged: true });
+    flushSolid();
+    expect(listSessions).toHaveBeenCalledTimes(3);
+    expect(applySessions).toHaveBeenCalledExactlyOnceWith([], true);
+
+    inFlight.resolve(worktreeSessions);
+    await previous;
+    expect(applySessions).toHaveBeenCalledOnce();
+  });
+
+  it('keeps sessions after a scope change when only the first read is empty', async () => {
+    const applySessions = vi.fn();
+    const folderSessions = [session('folder-session')];
+    const listSessions = vi
+      .fn<() => Promise<Session[]>>()
+      .mockResolvedValueOnce([])
+      .mockResolvedValue(folderSessions);
+    const operations = createDataLoaderOperations(
+      createLoaderDeps({ listSessions, applySessions, getSessions: () => folderSessions })
+    );
+
+    await operations.loadSessions({ scopeChanged: true });
+    flushSolid();
+    expect(applySessions).toHaveBeenCalledExactlyOnceWith(folderSessions, true);
+  });
+
   it('resets empty-snapshot confirmation when workspace loads are invalidated', async () => {
     let currentSessions = [session('session-1')];
     const applySessions = vi.fn();

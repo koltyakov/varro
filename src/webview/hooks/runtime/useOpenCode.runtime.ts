@@ -7,6 +7,7 @@ import {
 } from './open-code-runtime-instance';
 import type { PermissionMode, QuestionAnswer, RecycleBinEntry } from '../../../shared/protocol';
 import type { SessionSelectionOptions } from '../../lib/app-state-types';
+import type { SessionLoadOptions } from '../data-loaders';
 import type { SessionCommandOptions } from '../session/session-actions';
 
 let currentOpenCodeRuntime = createOpenCodeRuntime();
@@ -116,7 +117,7 @@ export async function emptyRecycleBin(entries: readonly RecycleBinEntry[]) {
   await getCurrentOpenCodeRuntime().emptyRecycleBin(entries);
 }
 
-export async function reloadSessions(options?: { fresh?: boolean }) {
+export async function reloadSessions(options?: SessionLoadOptions) {
   await getCurrentOpenCodeRuntime().reloadSessions(options);
 }
 

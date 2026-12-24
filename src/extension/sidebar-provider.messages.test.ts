@@ -10,6 +10,7 @@ import {
   createServer,
   createSidebarProviderInstance,
   getVscodeMock,
+  waitFor,
 } from './sidebar-provider.test-support';
 
 /** Workspace state backed by `values`; stored null or undefined reads as the fallback. */
@@ -672,6 +673,133 @@ describe('SidebarProvider session message responses', () => {
       },
     });
     expect(messages[0]!.parts[0]!.text).toBe('');
+  });
+
+  describe('live text for a hidden view', () => {
+    const ids = { sessionID: 'session-1', assistantMessageID: 'message-1' };
+    const event = (type: string, properties: object) => ({
+      type: `session.next.${type}`,
+      properties: { ...ids, ...properties },
+    });
+    const text = (delta: string) => event('text.delta', { textID: 'text-1', delta });
+    const setup = async () => {
+      const server = createServer({
+        request: vi.fn(async () => ({ id: 'session-1', directory: '/repo' })),
+      });
+      const { provider } = await createSidebarProviderInstance({ server });
+      const { posted, view } = attachTestView(provider);
+      let changed = () => {};
+      view.onDidChangeVisibility = vi.fn((listener?: () => void) => {
+        changed = listener!;
+        return { dispose: vi.fn() };
+      });
+      let receive = (_message: object) => {};
+      view.webview.onDidReceiveMessage = vi.fn((listener?: typeof receive) => {
+        receive = listener!;
+        return { dispose: vi.fn() };
+      });
+      await provider.resolveWebviewView(view as never, {} as never, {} as never);
+      const load = async (instanceId: string) => {
+        receive({ type: 'ready', payload: { documentId: 1, instanceId } });
+        await waitFor(() =>
+          expect(posted).toContainEqual(expect.objectContaining({ type: 'view-attention/update' }))
+        );
+        posted.length = 0;
+      };
+      await load('first');
+      const access = provider as unknown as {
+        serverEventBridge: { flushPendingEvents(): void };
+        endpoints: Set<{ route: object }>;
+      };
+      const [endpoint] = access.endpoints;
+      endpoint!.route = { type: 'session', sessionId: 'session-1' };
+      const handler = server.on.mock.calls.find(([name]) => name === 'event')?.[1];
+      const flush = () => access.serverEventBridge.flushPendingEvents();
+      handler?.({
+        type: 'session.created',
+        properties: { info: { id: 'session-1', directory: '/repo', time: {} } },
+      });
+      flush();
+      posted.length = 0;
+      return {
+        provider,
+        endpoint: endpoint!,
+        flush,
+        load,
+        emit: (...events: object[]) => {
+          for (const item of events) handler?.(item);
+        },
+        show: (visible: boolean) => {
+          view.visible = visible;
+          changed();
+        },
+        /** Text and reasoning received by the view, in order. */
+        received: () =>
+          posted.flatMap((message) => {
+            const { type, payload } = message as { type: string; payload?: { type: string } };
+            if (type === 'view/shown') return [type];
+            if (type !== 'server/event' || !payload?.type.endsWith('.delta')) return [];
+            return [String(asRecord((payload as { properties?: unknown }).properties)?.delta)];
+          }),
+      };
+    };
+
+    it('sends the missed text once, before newer text, when the view is shown', async () => {
+      const { provider, emit, flush, show, received } = await setup();
+      show(false);
+      emit(text('missed '), text('while '));
+      flush();
+      emit(text('hidden, '), event('reasoning.delta', { reasoningID: 'thought', delta: 'hm' }));
+      flush();
+      expect(received()).toEqual([]);
+
+      // A sequenced event reaches a hidden view, so it must not be sent again.
+      emit({ ...text('sequenced, '), seq: 1 });
+      flush();
+      expect(received()).toEqual(['sequenced, ']);
+
+      // This fragment is still queued when VS Code shows the view.
+      emit(text('live'));
+      show(true);
+      flush();
+      expect(received().slice(1)).toEqual(['view/shown', 'missed while hidden, ', 'hm', 'live']);
+
+      show(false);
+      show(true);
+      expect(received().slice(5)).toEqual(['view/shown']);
+      await provider.dispose();
+    });
+
+    it('drops missed text that a finished part already delivered in full', async () => {
+      const { provider, emit, flush, show, received } = await setup();
+      show(false);
+      emit(text('missed'), event('text.ended', { textID: 'text-1', text: 'all missed' }));
+      flush();
+      show(true);
+      emit(text('live'));
+      flush();
+      expect(received()).toEqual(['view/shown', 'live']);
+      await provider.dispose();
+    });
+
+    it.each(['another chat was opened', 'the view reloaded'])(
+      'leaves missed text to the transcript when %s while hidden',
+      async (reason) => {
+        const { provider, endpoint, load, emit, flush, show, received } = await setup();
+        show(false);
+        emit(text('missed'));
+        flush();
+        if (reason === 'the view reloaded') await load('second');
+        else endpoint.route = { type: 'session', sessionId: 'session-2' };
+        emit(text(' more'));
+        flush();
+        show(true);
+        emit(text('live'));
+        flush();
+        expect(received()).toEqual(['view/shown', 'live']);
+        await provider.dispose();
+      }
+    );
   });
 
   it('filters malformed session message entries and parts from API responses', async () => {

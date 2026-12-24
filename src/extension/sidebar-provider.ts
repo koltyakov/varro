@@ -121,6 +121,7 @@ import { HiddenSessionManager } from './hidden-session-manager';
 import { HostPersistence } from './host-persistence';
 import { ServerMemoryPermissionStore } from './server-memory-permission-store';
 import { SessionTransferCatalog } from './session-transfer-catalog';
+import { MissedStreamText } from './missed-stream-text';
 import { StreamingTextCache } from './streaming-text-cache';
 import { readLocalSessionSummary } from './local-session-summary';
 import { readLocalSessionStepRecords } from './session-step-files';
@@ -229,6 +230,8 @@ interface WebviewEndpoint {
   ready: boolean;
   focused: boolean;
   selectedProviderID?: string;
+  /** Set while a loaded view is hidden, for the chat it showed when it was hidden. */
+  missedText?: { chat: string; text: MissedStreamText };
 }
 
 interface EditorEndpoint extends WebviewEndpoint {
@@ -1036,12 +1039,35 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         saveWindowChatThemeReversed: (reversed) =>
           this.globalState.update('varro.windowChatThemeReversed', reversed),
         renderStatus: () => this.serverEventBridge.getStatus(),
-        handleReadySideEffects: () => this.cleanupExpiredRecycleBin(),
+        handleReadySideEffects: () => {
+          // A view that loaded while hidden read its transcript after the text it missed.
+          if (endpointRef.endpoint) endpointRef.endpoint.missedText = undefined;
+          return this.cleanupExpiredRecycleBin();
+        },
         handleRecoveryLoadedSideEffects: () => this.reconcilePermissionAutomationOwners(true),
         handleVisibleSideEffects: () => this.cleanupExpiredRecycleBin(),
         updateStatusBarItem: () => this.updateStatusBarItem(),
         postThemeUpdate: () => webviewSession.postThemeUpdate(),
-        onHidden: () => undefined,
+        onHidden: () => {
+          const endpoint = endpointRef.endpoint;
+          if (endpoint?.webviewSession.isReady)
+            endpoint.missedText = { chat: this.openChat(endpoint), text: new MissedStreamText() };
+        },
+        replayMissedText: () => {
+          const endpoint = endpointRef.endpoint;
+          if (!endpoint) return;
+          const missed = endpoint.missedText;
+          endpoint.missedText = undefined;
+          // Opening another chat read that chat's transcript, including text collected here.
+          if (!missed || missed.chat !== this.openChat(endpoint)) return;
+          for (const payload of missed.text.events()) {
+            const message = this.projectEventForEndpoint(
+              { type: 'server/event', payload },
+              endpoint
+            );
+            if (message) endpoint.bridge.post(message);
+          }
+        },
         resetStatusBarCache: () => {
           this.lastStatusBarStateKey = '';
         },
@@ -2750,6 +2776,11 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         if (projectID && endpoint.restProxy.invalidateProjectWorktreeLabels(projectID))
           endpoint.bridge.post({ type: 'session/catalog-invalidated' });
       }
+      if (msg.type === 'server/event' && endpoint.missedText) {
+        if (endpoint.missedText.chat === this.openChat(endpoint))
+          endpoint.missedText.text.observe(msg.payload);
+        else endpoint.missedText = undefined;
+      }
       if (
         msg.type === 'server/event' &&
         msg.payload.seq === undefined &&
@@ -2775,6 +2806,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       if (endpointMessage) endpoint.bridge.post(endpointMessage);
       else if (msg.type === 'server/event') this.refreshCatalogEventForEndpoint(msg, endpoint);
     }
+  }
+
+  private openChat(endpoint: WebviewEndpoint) {
+    return endpoint.route.type === 'session' ? endpoint.route.sessionId : '';
   }
 
   private projectEventForEndpoint(

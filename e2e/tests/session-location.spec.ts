@@ -23,6 +23,25 @@ test('shows the selected worktree beside New Chat before the first send', async 
   await expect(header.locator('.chat-header-location')).toHaveCount(0);
 });
 
+test('clears worktree chats when switching to a folder without chats', async ({ page }) => {
+  await page.goto('/e2e/harness/index.html?scenario=session-search&worktreeGroups=1&emptyFolder=1');
+  await waitForHarnessStartup(page);
+  const picker = page.locator('.session-history-scope-trigger');
+  const choose = async (label: string) => {
+    await picker.click();
+    await page.locator('.session-history-scope-option', { hasText: label }).click();
+  };
+  const other = page.getByRole('button', { name: 'New session in other' });
+  await expect(other).toBeVisible();
+
+  await choose('Folder');
+  await expect(page.locator('.session-worktree-group-header')).toHaveCount(0);
+  await expect(page.locator('.session-item')).toHaveCount(0);
+
+  await choose('Worktree');
+  await expect(other).toBeVisible();
+});
+
 test('keeps the same chat and draft through a worktree round trip', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=restored-session&sessionMoves=1');
   await waitForHarnessStartup(page);

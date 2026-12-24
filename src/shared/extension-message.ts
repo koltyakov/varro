@@ -67,6 +67,7 @@ const KNOWN_TYPES = new Set<string>([
   'session-models/sync',
   'session-read-state/sync',
   'view-attention/update',
+  'view/shown',
   'session-plan-state/sync',
   'session-plan-state/update',
   'model-preferences/sync',
@@ -509,6 +510,7 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
 
     case 'session/catalog-invalidated':
     case 'session/history-options-invalidated':
+    case 'view/shown':
       return { type };
 
     case 'theme/update': {

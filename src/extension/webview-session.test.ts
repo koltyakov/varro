@@ -204,6 +204,7 @@ function createSession(options?: {
     readWindowChatThemeReversed: vi.fn(() => false),
     saveWindowChatThemeReversed: vi.fn(() => Promise.resolve()),
     onHidden: vi.fn(),
+    replayMissedText: vi.fn(),
     resetStatusBarCache: vi.fn(),
     queuedMessages: vi.fn<() => InitialWebviewState['queuedMessages']>(() => undefined),
     sessionPermissionModes: vi.fn<() => InitialWebviewState['sessionPermissionModes']>(() => ({})),
@@ -1083,6 +1084,31 @@ describe('WebviewSession', () => {
       { present: true, active: false },
       { present: false, active: false },
     ]);
+  });
+
+  it('tells a loaded view each time VS Code shows it again', async () => {
+    const { session, bridge } = createSession();
+    const view = createWebviewView(true);
+    const shown = () =>
+      bridge.post.mock.calls.filter(([message]) => message.type === 'view/shown').length;
+    const setVisible = (visible: boolean) => {
+      view.visible = visible;
+      view.listeners.visibility?.();
+    };
+    await session.resolve(view as never);
+    setVisible(false);
+    setVisible(true);
+    // A view that is still loading reads the current transcript itself.
+    expect(shown()).toBe(0);
+
+    await session.handleReady();
+    expect(shown()).toBe(0);
+    setVisible(false);
+    expect(shown()).toBe(0);
+    setVisible(true);
+    expect(shown()).toBe(1);
+    setVisible(true);
+    expect(shown()).toBe(1);
   });
 
   it('reacts to visibility and dispose events from the webview view', async () => {
