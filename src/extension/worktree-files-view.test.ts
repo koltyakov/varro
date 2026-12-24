@@ -1,4 +1,5 @@
 /* oxlint-disable anti-slop/no-module-mocking, anti-slop/require-safety-comment-for-type-assertion -- The view is tested against a minimal extension-host tree, watcher, and filesystem fake with controlled fixture shapes. */
+import { matchesGlob, relative } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const host = vi.hoisted(() => {
@@ -97,9 +98,11 @@ const host = vi.hoisted(() => {
     searchablePaths: undefined as Set<string> | undefined,
     statusOutput: '',
     gitError: false,
-    activeTextEditor: undefined as { document: { uri: { fsPath: string } } } | undefined,
+    activeTextEditor: undefined as
+      | { document: { uri: { fsPath: string; scheme: string } } }
+      | undefined,
     activeEditorChanged: () => {},
-    autoReveal: true,
+    autoReveal: true as boolean | string,
     showWarningMessage: vi.fn(async () => undefined),
     execFile: vi.fn(),
   };
@@ -168,6 +171,10 @@ vi.mock('vscode', () => {
       },
       showWarningMessage: host.showWarningMessage,
     },
+    languages: {
+      match: ({ pattern }: { pattern: { base: Uri; pattern: string } }, document: { uri: Uri }) =>
+        matchesGlob(relative(pattern.base.fsPath, document.uri.fsPath), pattern.pattern) ? 10 : 0,
+    },
     workspace: {
       get workspaceFolders() {
         return host.workspaceFolders;
@@ -177,7 +184,8 @@ vi.mock('vscode', () => {
         return { dispose: vi.fn() };
       },
       getConfiguration: () => ({
-        get: (key: string) => (key === 'autoReveal' ? host.autoReveal : undefined),
+        get: (key: string) =>
+          key === 'autoReveal' ? host.autoReveal : { '**/node_modules': true, '**/src': false },
       }),
       createFileSystemWatcher: ({ base }: { base: Uri }) => {
         const watcher = {
@@ -201,8 +209,13 @@ vi.mock('vscode', () => {
       },
       fs: {
         stat: async ({ fsPath }: Uri) => {
-          if (!host.folders.has(fsPath)) throw new host.FileSystemError('FileNotFound');
-          return {};
+          if (host.folders.has(fsPath)) return { type: 2 };
+          const name = fsPath.slice(fsPath.lastIndexOf('/') + 1);
+          const entry = host.folders
+            .get(fsPath.slice(0, -name.length - 1))
+            ?.find(([entryName]) => entryName === name);
+          if (!entry) throw new host.FileSystemError('FileNotFound');
+          return { type: entry[1] };
         },
         readDirectory: async ({ fsPath }: Uri) => {
           if (host.unreadable.has(fsPath)) throw new host.FileSystemError('NoPermissions');
@@ -229,6 +242,27 @@ function openContext() {
   return host.executeCommand.mock.calls
     .filter(([command, key]) => command === 'setContext' && key === 'varro:worktreeFilesOpen')
     .at(-1)?.[2];
+}
+
+async function findFile() {
+  const finding = host.commands.get('varro.worktreeFiles.find')!();
+  await settle();
+  const picker = host.pickers.at(-1)!;
+  const items = picker.items as Array<{ label: string; detail?: string; path?: string }>;
+  return {
+    listed: items.map((item) => item.path ?? item.label),
+    pick: async (path: string) => {
+      picker.selectedItems = [items.find((item) => item.path === path)];
+      picker.accept();
+      await finding;
+    },
+  };
+}
+
+function activate(path: string, scheme = 'file') {
+  host.view.reveal.mockClear();
+  host.activeTextEditor = { document: { uri: { fsPath: path, scheme } } };
+  host.activeEditorChanged();
 }
 
 async function settle(): Promise<void> {
@@ -383,8 +417,7 @@ describe('WorktreeFilesView', () => {
   it('reveals the active editor file only when visible and auto reveal is enabled', async () => {
     await view.show(ROOT);
     host.view.reveal.mockClear();
-    host.activeTextEditor = { document: { uri: { fsPath: `${ROOT}/src/main.ts` } } };
-    host.activeEditorChanged();
+    activate(`${ROOT}/src/main.ts`);
     await settle();
     expect(host.view.reveal).toHaveBeenCalledWith(
       { uri: expect.objectContaining({ fsPath: `${ROOT}/src/main.ts` }), directory: false },
@@ -402,6 +435,83 @@ describe('WorktreeFilesView', () => {
     host.activeEditorChanged();
     await settle();
     expect(host.view.reveal).not.toHaveBeenCalled();
+  });
+
+  it('skips auto reveal for excluded folders, non-file editors, and focusNoScroll', async () => {
+    await view.show(ROOT);
+    activate(`${ROOT}/packages/app/node_modules/lib/index.js`);
+    expect(host.view.reveal).not.toHaveBeenCalled();
+    activate(`${ROOT}/src/main.ts`, 'git');
+    expect(host.view.reveal).not.toHaveBeenCalled();
+    host.autoReveal = 'focusNoScroll';
+    activate(`${ROOT}/src/main.ts`);
+    expect(host.view.reveal).not.toHaveBeenCalled();
+  });
+
+  it('hides only files that are gone from disk', async () => {
+    host.searchablePaths = new Set([
+      'both-deleted.ts',
+      'deleted-by-them.ts',
+      'deleted-by-us.ts',
+      'kept.ts',
+      'new-name.ts',
+      'old-name.ts',
+      'staged-then-deleted.ts',
+    ]);
+    host.statusOutput = [
+      'DD both-deleted.ts',
+      'UD deleted-by-them.ts',
+      'DU deleted-by-us.ts',
+      'D  kept.ts',
+      ' R new-name.ts',
+      'old-name.ts',
+      'AD staged-then-deleted.ts',
+      '?? kept.ts',
+      '',
+    ].join('\0');
+    await view.show(ROOT);
+    expect((await findFile()).listed).toEqual([
+      'Changed',
+      'deleted-by-them.ts',
+      'deleted-by-us.ts',
+      'kept.ts',
+      'new-name.ts',
+    ]);
+  });
+
+  it('lists files without the changed group when Git status fails', async () => {
+    host.gitError = true;
+    await view.show(ROOT);
+    expect((await findFile()).listed).toEqual([
+      'app.ts',
+      'deleted.ts',
+      'README.md',
+      'src/main.ts',
+      'src/renamed.ts',
+    ]);
+    expect(host.showWarningMessage).not.toHaveBeenCalled();
+  });
+
+  it('explains when the picked entry is a folder or no longer exists', async () => {
+    host.folders.set(`${ROOT}/vendor/lib`, []);
+    host.searchablePaths = new Set(['vendor/lib', 'gone.ts']);
+    await view.show(ROOT);
+    await (await findFile()).pick('vendor/lib');
+    expect(host.showWarningMessage).toHaveBeenLastCalledWith('vendor/lib is a folder, not a file.');
+    await (await findFile()).pick('gone.ts');
+    expect(host.showWarningMessage).toHaveBeenLastCalledWith(
+      'Could not open gone.ts. It may have been deleted.'
+    );
+    expect(host.executeCommand).not.toHaveBeenCalledWith('vscode.open', expect.anything());
+    expect(host.view.reveal).not.toHaveBeenCalled();
+  });
+
+  it('lists very large sets of changed files', async () => {
+    const paths = Array.from({ length: 150_000 }, (_, index) => `${index}.ts`);
+    host.searchablePaths = new Set(paths);
+    host.statusOutput = paths.map((path) => `?? ${path}\0`).join('');
+    await view.show(ROOT);
+    expect((await findFile()).listed).toHaveLength(paths.length + 1);
   });
 
   it('watches only listed folders and refreshes once per burst of changes', async () => {

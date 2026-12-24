@@ -60,9 +60,10 @@ explanation.
   workspace. It lists that worktree in a "Worktree Files" section of the Explorer, one worktree at a
   time, without moving the conversation or changing the workspace. The host verifies the session's
   canonical folder before showing it. The section refreshes when files are added or deleted in a folder
-  it has listed; other folders are not watched. It closes when the worktree is deleted or joins the
-  workspace, and always before "Remove worktree…" runs, because open watchers can block folder removal
-  on Windows.
+  it has listed; other folders are not watched. Following the active editor honors
+  `explorer.autoRevealExclude`, so opening a dependency does not expand and watch `node_modules`. The
+  section closes when the worktree is deleted or joins the workspace, and always before "Remove
+  worktree…" runs, because open watchers can block folder removal on Windows.
 - V2 session lists carry presentation-only worktree metadata, read once per project inventory rather
   than once per row. Worktree paths use the same Git icon and just the directory name in the list, without
   `Moved to` or `Worktree:` prefixes. This metadata never grants

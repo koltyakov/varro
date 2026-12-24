@@ -1313,7 +1313,7 @@ Use the scope picker in the session search field to choose which sessions appear
 
 Varro offers **Nested** when a subfolder has sessions and **Worktree** when another Git worktree has sessions. On attached servers, Varro checks up to 1,000 recent top-level sessions first. If older history could contain another scope, choose **Check older sessions** in the picker to continue. When Varro confirms that **Folder** is the only choice and it is already selected, the picker stays hidden. Varro remembers the scope per Git project and per folder outside Git.
 
-To browse another worktree without opening a second window, right-click its group, or the worktree icon beside a chat title, and choose **Worktree files**. The Explorer lists its files under **Worktree Files**.
+To browse another worktree without opening a second window, right-click its group, or the worktree icon beside a chat title, and choose **Worktree files**. The Explorer lists its files under **Worktree Files**. Choose **Find File** in its title bar to search the worktree's files, with uncommitted changes listed first. Ignored files are left out. While `explorer.autoReveal` is `true`, the tree follows the active editor and skips paths in `explorer.autoRevealExclude`.
 
 Type `*` by itself in the search field to show only subfolder sessions in **Nested**, or only sessions in other Git worktrees in **Worktree**. Choose **Load more** after 30 results or **Search older sessions** if Varro paused before filling the page. Each additional check or search reads up to 10 pages of 250 sessions, five seconds or 16 MiB, whichever comes first. Clear the search to bring back the current folder's sessions.
 

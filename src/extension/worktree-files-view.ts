@@ -26,6 +26,8 @@ interface WorktreeFile {
 
 type WorktreePickItem = vscode.QuickPickItem & { path?: string };
 
+type AutoRevealExcludes = Record<string, boolean | { when: string }>;
+
 interface WorktreeFileList {
   files: string[];
   changed: Map<string, string>;
@@ -158,7 +160,7 @@ export class WorktreeFilesView implements vscode.TreeDataProvider<WorktreeFile> 
     });
     picker.show();
     const listed = await listWorktreeFiles(root);
-    if (this.picker === picker) {
+    if (this.picker === picker && this.root === root) {
       if (listed) {
         picker.items = buildPickItems(listed);
         picker.busy = false;
@@ -170,6 +172,12 @@ export class WorktreeFilesView implements vscode.TreeDataProvider<WorktreeFile> 
     await hidden;
     if (!accepted?.path || this.root !== root) return;
     const uri = worktreeFileUri(root, accepted.path);
+    const problem = await getOpenProblem(uri, accepted.path);
+    if (this.root !== root) return;
+    if (problem) {
+      void vscode.window.showWarningMessage(problem);
+      return;
+    }
     await vscode.commands.executeCommand('vscode.open', uri);
     await this.revealFile(uri);
   }
@@ -177,11 +185,15 @@ export class WorktreeFilesView implements vscode.TreeDataProvider<WorktreeFile> 
   private revealActiveFile(): void {
     const root = this.root;
     if (!root || !this.view.visible) return;
-    if (vscode.workspace.getConfiguration('explorer').get('autoReveal') === false) return;
-    const editor = vscode.window.activeTextEditor;
-    if (!editor) return;
-    const relativePath = getRelativePathWithinWorkspace(editor.document.uri.fsPath, root);
+    const document = vscode.window.activeTextEditor?.document;
+    if (document?.uri.scheme !== 'file') return;
+    const relativePath = getRelativePathWithinWorkspace(document.uri.fsPath, root);
     if (!relativePath || relativePath === '.') return;
+    const explorer = vscode.workspace.getConfiguration('explorer', document.uri);
+    // Tree views cannot reveal without scrolling, so "focusNoScroll" does not follow the editor.
+    if (explorer.get('autoReveal') !== true) return;
+    if (isAutoRevealExcluded(document, root, explorer.get<AutoRevealExcludes>('autoRevealExclude')))
+      return;
     void this.revealFile(worktreeFileUri(root, relativePath));
   }
 
@@ -263,8 +275,9 @@ async function listWorktreeFiles(root: string): Promise<WorktreeFileList | undef
     getGitSearchablePaths(root),
     getWorktreeStatus(root),
   ]);
-  if (!searchablePaths || status === undefined) return undefined;
-  const { changed, deleted } = parseStatus(status);
+  if (!searchablePaths) return undefined;
+  // Status only adds the Changed group, so a slow or failed read still lists the files.
+  const { changed, deleted } = parseStatus(status ?? '');
   const files = [...searchablePaths]
     .filter((path) => path && !path.endsWith('/') && !deleted.has(path))
     .toSorted((left, right) => left.localeCompare(right));
@@ -300,9 +313,15 @@ function parseStatus(output: string) {
     if (!record) continue;
     const code = record.slice(0, 2);
     const path = record.slice(3);
-    if (code.includes('R') || code.includes('C')) index += 1;
-    if (!path || path.endsWith('/')) continue;
-    if (code.includes('D')) {
+    if (code.includes('R') || code.includes('C')) {
+      index += 1;
+      // An unstaged rename leaves its old path in the index.
+      if (code[1] === 'R') deleted.add(records[index]!);
+    }
+    // A file kept after a staged deletion has its own untracked record.
+    if (!path || path.endsWith('/') || code === 'D ') continue;
+    // Conflicts with one deleted side (DU, UD) normally keep the other version on disk.
+    if (code === 'DD' || (code[1] === 'D' && code !== 'UD')) {
       deleted.add(path);
       continue;
     }
@@ -322,7 +341,9 @@ function buildPickItems({ files, changed }: WorktreeFileList): WorktreePickItem[
       path,
     }));
   if (changedItems.length > 0) {
-    items.push({ label: 'Changed', kind: vscode.QuickPickItemKind.Separator }, ...changedItems);
+    items.push({ label: 'Changed', kind: vscode.QuickPickItemKind.Separator });
+    // Spreading a very large list into push() overflows the call stack.
+    for (const item of changedItems) items.push(item);
     if (files.length > changedItems.length) {
       items.push({ label: 'All files', kind: vscode.QuickPickItemKind.Separator });
     }
@@ -336,6 +357,35 @@ function buildPickItems({ files, changed }: WorktreeFileList): WorktreePickItem[
 
 function worktreeFileUri(root: string, relativePath: string): vscode.Uri {
   return vscode.Uri.joinPath(vscode.Uri.file(root), ...relativePath.split('/'));
+}
+
+/** Git also lists submodules, links to folders, and files that are not checked out. */
+async function getOpenProblem(uri: vscode.Uri, path: string): Promise<string | undefined> {
+  try {
+    const { type } = await vscode.workspace.fs.stat(uri);
+    return type & vscode.FileType.Directory ? `${path} is a folder, not a file.` : undefined;
+  } catch {
+    return `Could not open ${path}. It may have been deleted.`;
+  }
+}
+
+/** Applies plain `explorer.autoRevealExclude` globs; conditional `when` rules are ignored. */
+function isAutoRevealExcluded(
+  document: vscode.TextDocument,
+  root: string,
+  excludes: AutoRevealExcludes | undefined
+): boolean {
+  return Object.entries(excludes ?? {}).some(
+    ([glob, enabled]) =>
+      enabled === true &&
+      [glob, `${glob}/**`].some(
+        (pattern) =>
+          vscode.languages.match(
+            { pattern: new vscode.RelativePattern(vscode.Uri.file(root), pattern) },
+            document
+          ) > 0
+      )
+  );
 }
 
 function isInsideWorkspace(directory: string): boolean {
