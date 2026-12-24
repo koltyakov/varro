@@ -1,5 +1,6 @@
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns -- HTTP and SSE payloads remain untyped until endpoint-specific consumers validate them. */
 /* oxlint-disable anti-slop/no-known-value-widening -- Request headers intentionally use the Fetch API dictionary contract. */
+import { realpath } from 'node:fs/promises';
 import { parseHealthResponse } from '../shared/health';
 import { isNumber, isString } from '../shared/type-utils';
 import { CURRENT_OPENCODE_ENDPOINTS } from '../shared/opencode-endpoints';
@@ -12,7 +13,7 @@ import { normalizeWorkspaceIdentity } from '../shared/workspace-path';
 import { logger } from './logger';
 import { diagnosticRoute, diagnosticTimeline } from './diagnostics';
 import { getOpenCodeDirectoryHeaders, scopeOpenCodeRequest } from './util/opencode-request';
-import { OpenCodePathAliases } from './util/opencode-path-aliases';
+import { OpenCodePathAliases, type SavedDirectory } from './util/opencode-path-aliases';
 import { asRecord, findSseChunkBoundary, getString } from './server-utils';
 import { OpenCodeV2Adapter } from './opencode/v2/adapter';
 import type { StepFilesBudget } from './session-step-files';
@@ -57,6 +58,10 @@ export type OpenCodeRequestOptions = {
   stripToolAttachments?: boolean;
   unscoped?: boolean;
   directory?: string;
+  /** Send `directory` as spelled instead of resolving symlinks. See `savedDirectories`. */
+  exactDirectory?: boolean;
+  /** Send the exact directory this session was saved under, which decides its v2 configuration. */
+  sessionLocation?: string;
   signal?: AbortSignal;
   /** V2 calls this at the native admission POST, after session setup and before /wait. */
   admitPrompt?: (post: () => Promise<unknown>) => Promise<unknown>;
@@ -75,6 +80,43 @@ export type OpenCodeRescopeResult = {
 // the event directory so Varro can route them to workspace-scoped endpoints.
 const EVENT_STREAM_PATH = CURRENT_OPENCODE_ENDPOINTS.eventStream;
 
+const SAVED_DIRECTORIES_CACHE_TTL_MS = 30_000;
+// V2 keeps these in memory, separately for each directory spelling. V1 resolves symlinks first.
+const PENDING_REQUEST_PATHS = new Set(['/api/permission/request', '/api/form']);
+const SHELL_PATH = /^\/api\/shell(?:\/([^/]+)|$)/;
+const LOADED_LOCATIONS_PATH = '/api/debug/location';
+
+function responseRows(value: unknown): unknown[] {
+  const rows = Array.isArray(value) ? value : asRecord(value)?.data;
+  if (!Array.isArray(rows)) throw new Error('Malformed OpenCode list response');
+  return rows;
+}
+
+/** Joins lists read from several spellings of one directory; the first copy of an ID wins. */
+function mergeRows(responses: readonly unknown[]): unknown[] {
+  const seen = new Set<unknown>();
+  return responses.flatMap(responseRows).filter((row) => {
+    const id = asRecord(row)?.id;
+    if (id === undefined) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+function sessionUpdatedAt(value: unknown): number {
+  const time = asRecord(asRecord(value)?.time);
+  return isNumber(time?.updated) ? time.updated : isNumber(time?.created) ? time.created : 0;
+}
+
+/** OpenCode's own order: newest first, then the highest ID. */
+function compareSessions(left: unknown, right: unknown): number {
+  return (
+    sessionUpdatedAt(right) - sessionUpdatedAt(left) ||
+    String(asRecord(right)?.id).localeCompare(String(asRecord(left)?.id), 'en')
+  );
+}
+
 interface OpenCodeTransportOptions {
   authorizeConnection?: (reconnect?: boolean) => Promise<void | { expiresAt: number }>;
   openExternal?: (url: string) => Promise<boolean>;
@@ -85,6 +127,9 @@ interface OpenCodeTransportOptions {
   getWorkspaceCwd: () => string | undefined;
   /** Attach-only servers must see the editor's exact paths; see docs/docker-server.md. */
   canAliasWorkspacePaths?: () => boolean;
+  isWorkspaceFolder?: (directory: string) => boolean;
+  /** Reads session directories saved through a symlink from OpenCode's local database. */
+  readSymlinkedDirectories?: (apiVersion: OpenCodeApiVersion) => Promise<SavedDirectory[]>;
   getStatus: () => ServerStatus;
   isDisposing: () => boolean;
   updateEventStreamState: (eventStream: EventStreamState) => void;
@@ -133,6 +178,12 @@ export class OpenCodeTransport {
   private authorizationRefresh: Promise<void> | null = null;
   private requestAdmissions = new WeakMap<AbortSignal, { url: string; expiresAt: number }>();
   private readonly v2: OpenCodeV2Adapter;
+  private symlinkedDirectoriesRead:
+    | { apiVersion: OpenCodeApiVersion; expiresAt: number; request: Promise<void> }
+    | undefined;
+  private symlinkedDirectoriesFailed = false;
+  /** The saved spelling whose location owns a background shell. */
+  private readonly shellDirectories = new Map<string, string>();
   private readonly pathAliases: OpenCodePathAliases;
 
   get healthError(): string | undefined {
@@ -164,6 +215,50 @@ export class OpenCodeTransport {
     return this.pathAliases.fromServerDirectory(directory);
   }
 
+  /**
+   * Other spellings of a directory that sessions were saved under, such as `/home/me/app` for
+   * `/var/home/me/app`. Also makes responses report those sessions under the workspace spelling.
+   */
+  async savedDirectories(directory: string): Promise<string[]> {
+    const read = this.options.readSymlinkedDirectories;
+    if (!this.pathAliases.enabled()) return [];
+    if (read) {
+      const apiVersion = this.apiVersion;
+      let current = this.symlinkedDirectoriesRead;
+      if (current?.apiVersion !== apiVersion || current.expiresAt <= Date.now()) {
+        const entry = {
+          apiVersion,
+          expiresAt: Number.POSITIVE_INFINITY,
+          request: this.readSymlinkedDirectories(read, apiVersion).finally(() => {
+            entry.expiresAt = Date.now() + SAVED_DIRECTORIES_CACHE_TTL_MS;
+          }),
+        };
+        current = entry;
+        this.symlinkedDirectoriesRead = entry;
+      }
+      await current.request;
+    }
+    return this.pathAliases.savedDirectories(directory);
+  }
+
+  private async readSymlinkedDirectories(
+    read: NonNullable<OpenCodeTransportOptions['readSymlinkedDirectories']>,
+    apiVersion: OpenCodeApiVersion
+  ) {
+    try {
+      const startedAt = this.pathAliases.loadedReadCount;
+      this.pathAliases.replaceSavedDirectories(await read(apiVersion), startedAt);
+      this.symlinkedDirectoriesFailed = false;
+    } catch (error) {
+      // Keep the spellings already found. A database that never opens is reported once.
+      if (!this.symlinkedDirectoriesFailed)
+        logger.warn(
+          `Could not look up symlinked session folders: ${error instanceof Error ? error.message : String(error)}`
+        );
+      this.symlinkedDirectoriesFailed = true;
+    }
+  }
+
   constructor(options: OpenCodeTransportOptions) {
     const testServerUrl = this.testServerUrl;
     this.options = {
@@ -177,7 +272,10 @@ export class OpenCodeTransport {
       },
     };
     this.requestWorkspaceDirectory = options.getWorkspaceCwd();
-    this.pathAliases = new OpenCodePathAliases(options.canAliasWorkspacePaths);
+    this.pathAliases = new OpenCodePathAliases(
+      options.canAliasWorkspacePaths,
+      options.isWorkspaceFolder
+    );
     const annotations = new OpenCodeV2SessionState(options.sessionStateDirectory);
     const backgroundJudge = new BackgroundProcessJudge(
       (method, path, body, requestOptions) => this.request(method, path, body, requestOptions),
@@ -257,6 +355,134 @@ export class OpenCodeTransport {
     body?: unknown,
     options?: OpenCodeRequestOptions
   ): Promise<unknown> {
+    if (options?.sessionLocation) {
+      const { sessionLocation, ...rest } = options;
+      const directory = await this.sessionLocation(sessionLocation, options.signal);
+      options = directory ? this.exactOptions(rest, directory) : rest;
+    }
+    // Cursors belong to one directory, so callers that page with them name each spelling.
+    if (
+      method === 'GET' &&
+      path.split('?')[0] === '/session' &&
+      !options?.exactDirectory &&
+      !options?.captureNextCursor
+    ) {
+      const url = new URL(path, 'http://localhost');
+      const directory = this.requestedDirectory(method, url, options);
+      const saved =
+        directory && url.searchParams.get('scope') !== 'project' && !url.searchParams.has('cursor')
+          ? await this.savedDirectories(directory)
+          : [];
+      if (saved.length > 0) {
+        const responses = await Promise.all([
+          this.requestDirectory(method, path, body, options),
+          ...(this.apiVersion === 1
+            ? [this.scanV1Sessions(url, directory!, options)]
+            : saved.map((spelling) =>
+                this.requestDirectory(
+                  method,
+                  this.pathInDirectory(url, spelling),
+                  body,
+                  this.exactOptions(options, spelling)
+                )
+              )),
+        ]);
+        const limit = Number(url.searchParams.get('limit')) || Number.POSITIVE_INFINITY;
+        // Each response holds its newest rows, so the merged page has the newest rows of all.
+        return mergeRows(responses).toSorted(compareSessions).slice(0, limit);
+      }
+    }
+    return this.requestDirectory(method, path, body, options);
+  }
+
+  /**
+   * V1 resolves symlinks in every directory filter, so no filter matches a saved spelling.
+   * Read the newest sessions of the whole server until enough belong to this folder.
+   */
+  private async scanV1Sessions(url: URL, directory: string, options?: OpenCodeRequestOptions) {
+    const folder = this.pathAliases.fromServerDirectory(
+      this.pathAliases.toServerDirectory(directory)
+    );
+    const target = new URL(url);
+    const limit = Number(url.searchParams.get('limit')) || Number.POSITIVE_INFINITY;
+    target.pathname = '/experimental/session';
+    target.searchParams.delete('directory');
+    // `/session` includes archived sessions; this route hides them unless asked.
+    target.searchParams.set('archived', 'true');
+    target.searchParams.set('limit', '250');
+    const rows: unknown[] = [];
+    const seen = new Set<unknown>();
+    let cursor: string | undefined;
+    do {
+      if (cursor) target.searchParams.set('cursor', cursor);
+      const known = seen.size;
+      const response = asRecord(
+        await this.requestDirectory('GET', target.pathname + target.search, undefined, {
+          ...options,
+          unscoped: true,
+          captureNextCursor: true,
+        })
+      );
+      for (const row of responseRows(response)) {
+        const session = asRecord(row);
+        if (seen.has(session?.id)) continue;
+        seen.add(session?.id);
+        if (session?.directory === folder && !isV2Session(row)) rows.push(row);
+      }
+      cursor = getString(response?.nextCursor);
+      // The cursor is a time that the next page excludes. Read that millisecond again, because
+      // it can hold more sessions, unless the last page was already nothing but repeats.
+      if (cursor && seen.size > known) cursor = String(Number(cursor) + 1);
+    } while (cursor && rows.length < limit);
+    return rows;
+  }
+
+  /** The directory text OpenCode stores for a session, before any path mapping. */
+  private async sessionLocation(sessionID: string, signal?: AbortSignal) {
+    if (this.apiVersion !== 2 || !this.pathAliases.enabled()) return undefined;
+    const request: OpenCodeRequestOptions = { unscoped: true, exactDirectory: true };
+    if (signal) request.signal = signal;
+    const response = asRecord(
+      await this.sendRequest(
+        'GET',
+        `/api/session/${encodeURIComponent(sessionID)}`,
+        undefined,
+        request,
+        true
+      )
+    );
+    const directory = getString(asRecord(asRecord(response?.data)?.location)?.directory);
+    if (!directory) throw new Error('OpenCode returned a session without a location');
+    return directory;
+  }
+
+  private requestedDirectory(method: string, url: URL, options?: OpenCodeRequestOptions) {
+    return (
+      url.searchParams.get('location[directory]') ??
+      url.searchParams.get('directory') ??
+      (options?.unscoped
+        ? undefined
+        : (options?.directory ?? this.getWorkspaceDirectoryForRequest(method, url.pathname)))
+    );
+  }
+
+  private pathInDirectory(url: URL, directory: string) {
+    const target = new URL(url);
+    for (const key of ['directory', 'location[directory]'])
+      if (target.searchParams.has(key)) target.searchParams.set(key, directory);
+    return target.pathname + target.search;
+  }
+
+  private exactOptions(options: OpenCodeRequestOptions | undefined, directory: string) {
+    return { ...options, directory, exactDirectory: true } satisfies OpenCodeRequestOptions;
+  }
+
+  private async requestDirectory(
+    method: string,
+    path: string,
+    body?: unknown,
+    options?: OpenCodeRequestOptions
+  ): Promise<unknown> {
     // Validate the caller path before any adapter can construct authenticated requests.
     if (this.apiVersion === 2) {
       scopeOpenCodeRequest(this.options.getUrl(), path);
@@ -296,6 +522,126 @@ export class OpenCodeTransport {
     body?: unknown,
     options?: OpenCodeRequestOptions
   ): Promise<unknown> {
+    const route = path.split('?')[0]!;
+    const shell = SHELL_PATH.exec(route);
+    const pending = method === 'GET' && PENDING_REQUEST_PATHS.has(route);
+    if (
+      this.apiVersion !== 2 ||
+      options?.exactDirectory ||
+      !this.pathAliases.enabled() ||
+      (!pending && !shell)
+    )
+      return this.sendRequest(method, path, body, options);
+    const url = new URL(path, 'http://localhost');
+    const directory = this.requestedDirectory(method, url, options);
+    // Shells belong to saved sessions, so the database is enough to rule out other spellings.
+    // Pending requests must not depend on it: an omission reads as a resolved prompt.
+    if (
+      !directory ||
+      (shell &&
+        !this.shellDirectories.has(decodeURIComponent(shell[1] ?? '')) &&
+        (await this.savedDirectories(directory)).length === 0)
+    )
+      return this.sendRequest(method, path, body, options);
+    const send = (spelling: string) =>
+      this.sendRequest(
+        method,
+        this.pathInDirectory(url, spelling),
+        body,
+        this.exactOptions(options, spelling)
+      );
+    if (shell?.[1]) {
+      const id = decodeURIComponent(shell[1]);
+      if (!this.shellDirectories.has(id)) await this.readSavedShells(directory, options?.signal);
+      const owner = this.shellDirectories.get(id);
+      if (!owner) return this.sendRequest(method, path, body, options);
+      const response = await send(owner);
+      if (method === 'DELETE') this.shellDirectories.delete(id);
+      return response;
+    }
+    if (method !== 'GET') return this.sendRequest(method, path, body, options);
+    if (shell) {
+      const [response, saved] = await Promise.all([
+        this.sendRequest(method, path, body, options),
+        this.readSavedShells(directory, options?.signal),
+      ]);
+      return { ...asRecord(response), data: mergeRows([response, saved]) };
+    }
+    const [response, others] = await Promise.all([
+      this.sendRequest(method, path, body, options),
+      this.loadedSpellings(directory, options?.signal).then((loaded) =>
+        Promise.all(loaded.map(send))
+      ),
+    ]);
+    return others.length > 0
+      ? { ...asRecord(response), data: mergeRows([response, ...others]) }
+      : response;
+  }
+
+  /**
+   * Other spellings of a directory that v2 has loaded. Pending requests and shells live in
+   * memory, so an unloaded spelling has none, and asking would start its plugins and MCP servers.
+   */
+  private async loadedSpellings(directory: string, signal?: AbortSignal): Promise<string[]> {
+    const loaded = await this.learnLoadedDirectories(signal);
+    const spellings = new Set(this.pathAliases.savedDirectories(directory));
+    return loaded.filter((saved) => spellings.has(saved));
+  }
+
+  /**
+   * Resolves the locations v2 has loaded, so sessions saved under another spelling are matched
+   * to their workspace even when the database lookup is stale or failed.
+   */
+  async learnLoadedDirectories(signal?: AbortSignal): Promise<string[]> {
+    if (this.apiVersion !== 2 || !this.pathAliases.enabled()) return [];
+    const request: OpenCodeRequestOptions = { unscoped: true };
+    if (signal) request.signal = signal;
+    const loaded = responseRows(
+      await this.sendRequest('GET', LOADED_LOCATIONS_PATH, undefined, request)
+    ).map((location) => {
+      const directory = getString(asRecord(location)?.directory);
+      if (!directory) throw new Error('OpenCode returned an invalid loaded location list');
+      return directory;
+    });
+    this.pathAliases.replaceLoadedDirectories(
+      await Promise.all(
+        loaded.map(async (saved) => ({
+          saved,
+          physical: await realpath(saved).catch(() => null),
+        }))
+      )
+    );
+    return loaded;
+  }
+
+  private async readSavedShells(directory: string, signal?: AbortSignal): Promise<unknown[]> {
+    const shells = await Promise.all(
+      (await this.loadedSpellings(directory, signal)).map(async (spelling) => {
+        const rows = responseRows(
+          await this.sendRequest(
+            'GET',
+            `/api/shell?${new URLSearchParams({ 'location[directory]': spelling })}`,
+            undefined,
+            this.exactOptions(signal ? { signal } : undefined, spelling)
+          )
+        );
+        for (const row of rows) {
+          const id = getString(asRecord(row)?.id);
+          if (id) this.shellDirectories.set(id, spelling);
+        }
+        return rows;
+      })
+    );
+    return shells.flat();
+  }
+
+  private async sendRequest(
+    method: string,
+    path: string,
+    body?: unknown,
+    options?: OpenCodeRequestOptions,
+    rawPaths = false
+  ): Promise<unknown> {
     if (
       this.options.authorizeConnection &&
       !(method === 'GET' && path === CURRENT_OPENCODE_ENDPOINTS.health)
@@ -303,14 +649,15 @@ export class OpenCodeTransport {
       await this.authorizeRequest(options?.signal);
       options?.signal?.throwIfAborted();
     }
+    const requestDirectory = options?.unscoped
+      ? undefined
+      : (options?.directory ?? this.getWorkspaceDirectoryForRequest(method, path));
     const scoped = scopeOpenCodeRequest(
       this.options.getUrl(),
-      this.pathAliases.toServerRequestPath(path),
-      this.pathAliases.toServerDirectory(
-        options?.unscoped
-          ? undefined
-          : (options?.directory ?? this.getWorkspaceDirectoryForRequest(method, path))
-      )
+      options?.exactDirectory ? path : this.pathAliases.toServerRequestPath(path),
+      options?.exactDirectory
+        ? requestDirectory
+        : this.pathAliases.toServerDirectory(requestDirectory)
     );
     if (this.apiVersion === 1) {
       const url = new URL(scoped.url);
@@ -370,7 +717,10 @@ export class OpenCodeTransport {
       );
       let data: unknown = text;
       try {
-        data = this.pathAliases.fromServer(text ? JSON.parse(text) : null);
+        data = text ? JSON.parse(text) : null;
+        // Loaded locations are keyed by OpenCode's spelling; merging two would hide one.
+        if (!rawPaths && path.split('?')[0] !== LOADED_LOCATIONS_PATH)
+          data = this.pathAliases.fromServer(data);
       } catch {}
       if (!res.ok) {
         const msg = getResponseErrorMessage(data, res.statusText);

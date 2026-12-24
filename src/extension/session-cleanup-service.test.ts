@@ -233,7 +233,9 @@ async function fixture(version = 2) {
               : undefined,
         };
       }
-      if (url.pathname === '/session/status')
+      if (url.pathname === '/session/status') {
+        // Resolving a loaded location would skip the shells of one saved through a symlink.
+        expect(options?.exactDirectory ?? false).toBe(version === 2);
         return structuredClone(
           Object.fromEntries(
             Object.entries(statuses).filter(
@@ -243,6 +245,7 @@ async function fixture(version = 2) {
             )
           )
         );
+      }
       const history = /^\/(?:api\/)?session\/([^/]+)\/message$/.exec(url.pathname);
       if (history) {
         const historyID = decodeURIComponent(history[1]!);

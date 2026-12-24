@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import * as vscode from 'vscode';
 import { asRecord } from '../shared/type-utils';
 import { isMissingWorkspaceDirectoryMessage } from '../shared/workspace-directory-error';
+import type { OpenCodeRequestOptions } from './open-code-transport';
 import type { OpenCodeServer } from './server';
 import { acquireFileLock } from './file-lock';
 import { SessionCleanupProgress } from './session-cleanup-progress';
@@ -373,7 +374,9 @@ export class SessionCleanupService {
         await this.read(
           `/session/status?directory=${encodeURIComponent(directory)}`,
           `Checking shells ${index + 1}/${directories.length} for ${tree[0]!.id}`,
-          run
+          run,
+          // Loaded locations use OpenCode's spelling, including saved symlink paths.
+          this.server.apiVersion === 2
         )
       );
       if (!statuses) throw new Error('OpenCode returned malformed session activity.');
@@ -565,13 +568,19 @@ export class SessionCleanupService {
     throw new Error(`OpenCode did not confirm deletion of ${session.id}.`);
   }
 
-  // oxlint-disable-next-line anti-slop/no-unknown-returns -- Each cleanup route validates its API reply before permitting deletion.
-  private read(path: string, message: string, run?: SessionCleanupProgress): Promise<unknown> {
+  private read(
+    path: string,
+    message: string,
+    run?: SessionCleanupProgress,
+    exactDirectory = false
+  ): ReturnType<OpenCodeServer['request']> {
+    const options: OpenCodeRequestOptions = { unscoped: true };
+    if (exactDirectory) options.exactDirectory = true;
     return run
       ? run.read(message, (signal) =>
-          this.server.request('GET', path, undefined, { unscoped: true, signal })
+          this.server.request('GET', path, undefined, { ...options, signal })
         )
-      : this.server.request('GET', path, undefined, { unscoped: true });
+      : this.server.request('GET', path, undefined, options);
   }
 
   private sessionPath(session: UsageArchiveSession, suffix = ''): string {

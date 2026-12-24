@@ -120,7 +120,7 @@ export class AutoApproveJudge {
       if (!workspacePath || this.server.apiVersion !== 2 || !this.editorMcp) return manual;
       try {
         const [agents, agentID, configured] = await Promise.all([
-          this.readAgentPermissions(workspacePath),
+          this.readAgentPermissions(permission.sessionID, workspacePath),
           this.readRequestingAgent(permission, workspacePath),
           this.judgeConfiguredPermission(
             { ...permission, pattern: ['*'], hasMalformedPattern: false },
@@ -490,7 +490,10 @@ export class AutoApproveJudge {
     try {
       const config = asRecord(
         await this.withTimeout(
-          this.request('GET', '/config', undefined, workspacePath),
+          // Configuration depends on the path OpenCode stored, which can be another spelling.
+          this.request('GET', '/config', undefined, workspacePath, {
+            sessionLocation: permission.sessionID,
+          }),
           CONFIG_PERMISSION_TIMEOUT_MS
         )
       );
@@ -537,7 +540,7 @@ export class AutoApproveJudge {
     workspacePath: string | undefined
   ): Promise<AutoApproveJudgeResponse> {
     const [agents, agentID] = await Promise.all([
-      this.readAgentPermissions(workspacePath),
+      this.readAgentPermissions(permission.sessionID, workspacePath),
       this.readRequestingAgent(permission, workspacePath),
     ]);
     const allowed: AutoApproveJudgeResponse = {
@@ -576,9 +579,12 @@ export class AutoApproveJudge {
   }
 
   /** Every agent's rules as OpenCode resolved them, with configured rules included. */
-  private async readAgentPermissions(workspacePath: string | undefined) {
+  private async readAgentPermissions(sessionID: string, workspacePath: string | undefined) {
     const list = asRecord(
-      await this.readBounded('/api/agent', workspacePath, AGENT_PERMISSIONS_MAX_BYTES)
+      await this.readBounded('/api/agent', workspacePath, {
+        maxResponseBytes: AGENT_PERMISSIONS_MAX_BYTES,
+        sessionLocation: sessionID,
+      })
     )?.data;
     if (!Array.isArray(list) || list.length === 0) {
       throw new Error('OpenCode returned no agent permissions');
@@ -605,7 +611,7 @@ export class AutoApproveJudge {
         await this.readBounded(
           `/api/session/${encodeURIComponent(permission.sessionID)}/message/${encodeURIComponent(permission.messageID)}`,
           workspacePath,
-          PERMISSION_MESSAGE_MAX_BYTES
+          { maxResponseBytes: PERMISSION_MESSAGE_MAX_BYTES }
         )
       );
       const message = asRecord(response?.data);
@@ -619,10 +625,14 @@ export class AutoApproveJudge {
   }
 
   /** A V2 read whose wait and transfer are both bounded. */
-  private readBounded(path: string, workspacePath: string | undefined, maxResponseBytes: number) {
+  private readBounded(
+    path: string,
+    workspacePath: string | undefined,
+    options: Pick<OpenCodeRequestOptions, 'maxResponseBytes' | 'sessionLocation'>
+  ) {
     return this.withTimeout(
       this.request('GET', path, undefined, workspacePath, {
-        maxResponseBytes,
+        ...options,
         signal: AbortSignal.timeout(CONFIG_PERMISSION_TIMEOUT_MS),
       }),
       CONFIG_PERMISSION_TIMEOUT_MS

@@ -3,6 +3,9 @@ import { realpathSync } from 'node:fs';
 
 type PathAlias = { logical: string; physical: string };
 
+/** A session directory in OpenCode's database whose real path is spelled differently. */
+export type SavedDirectory = { saved: string; physical: string };
+
 const DIRECTORY_QUERY_KEYS = ['directory', 'location[directory]'];
 const MAX_RESOLVED_DIRECTORIES = 256;
 
@@ -14,8 +17,18 @@ const MAX_RESOLVED_DIRECTORIES = 256;
 export class OpenCodePathAliases {
   private readonly physicalDirectories = new Map<string, string | null>();
   private aliases: PathAlias[] = [];
+  /** Real paths of the symlinked spellings sessions were saved under, such as by `/cd`. */
+  private saved = new Map<string, string>();
+  /** Real paths of loaded locations. A database read that started earlier must not drop them. */
+  private loaded = new Map<string, string>();
+  private loadedReads = 0;
+  /** Folders whose saved spellings are reported under the workspace path. */
+  private readonly savedRoots = new Set<string>();
 
-  constructor(private readonly isEnabled: () => boolean = () => true) {}
+  constructor(
+    private readonly isEnabled: () => boolean = () => true,
+    private readonly isWorkspaceFolder: (directory: string) => boolean = () => false
+  ) {}
 
   toServerDirectory(directory: string): string;
   toServerDirectory(directory: string | undefined): string | undefined;
@@ -30,8 +43,17 @@ export class OpenCodePathAliases {
         this.physicalDirectories.clear();
       }
       this.physicalDirectories.set(root, physical);
-      if (physical && physical !== root) this.addAlias({ logical: root, physical });
     }
+    // Checked on every call, because a folder can be opened after its path was resolved.
+    // A saved spelling must not replace the one that an open folder already uses.
+    if (
+      physical &&
+      physical !== root &&
+      (this.savedPhysical(root) !== physical ||
+        !this.isBelowSavedRoot(physical) ||
+        this.isWorkspaceFolder(root))
+    )
+      this.addAlias({ logical: root, physical });
     // A missing directory can still sit below a known symlinked root.
     return physical ?? this.replaceRoot(directory, true);
   }
@@ -59,16 +81,65 @@ export class OpenCodePathAliases {
   }
 
   fromServer(value: unknown): unknown {
-    if (this.aliases.length === 0 || !this.enabled()) return value;
-    return mapStrings(value, (text) => this.replaceRoot(text, false));
+    if (
+      (this.aliases.length === 0 && this.saved.size === 0 && this.loaded.size === 0) ||
+      !this.enabled()
+    )
+      return value;
+    // Only directories say where a session belongs. Other paths, such as the resources a
+    // permission covers, keep the saved spelling because OpenCode compares them as text.
+    return mapStrings(value, (text, key) =>
+      key === 'directory' ? this.fromServerDirectory(text) : this.replaceRoot(text, false)
+    );
+  }
+
+  /**
+   * The other spellings of a directory that sessions were saved under. OpenCode matches
+   * directories by exact text and keeps separate pending requests for each spelling.
+   */
+  savedDirectories(directory: string): string[] {
+    if (!this.enabled()) return [];
+    const physical = this.toServerDirectory(directory);
+    if (!this.isBelowSavedRoot(physical)) this.savedRoots.add(physical);
+    return [...new Set([...this.saved.keys(), ...this.loaded.keys()])].filter(
+      (saved) => saved !== physical && this.savedPhysical(saved) === physical
+    );
+  }
+
+  /** Replaces the spellings found in the database, so a removed or retargeted link stops matching. */
+  replaceSavedDirectories(known: readonly SavedDirectory[], startedAt = this.loadedReads) {
+    this.saved = new Map(known.map((item) => [item.saved, item.physical]));
+    // Loaded locations resolved during this read are newer than its result.
+    if (startedAt !== this.loadedReads) return;
+    for (const [saved, physical] of this.saved)
+      if (this.loaded.has(saved)) this.loaded.set(saved, physical);
+  }
+
+  /** Marks when a database read starts; see `replaceSavedDirectories`. */
+  get loadedReadCount() {
+    return this.loadedReads;
+  }
+
+  /** Replaces the loaded locations. An unreadable path proves nothing, so it keeps its last match. */
+  replaceLoadedDirectories(loaded: readonly { saved: string; physical: string | null }[]) {
+    this.loadedReads += 1;
+    this.loaded = new Map(
+      loaded.map(({ saved, physical }) => [saved, physical ?? this.savedPhysical(saved) ?? saved])
+    );
   }
 
   /** The workspace spelling of a directory OpenCode stored, such as a database row. */
   fromServerDirectory(directory: string): string {
-    return this.enabled() ? this.replaceRoot(directory, false) : directory;
+    if (!this.enabled()) return directory;
+    const physical = this.savedPhysical(directory);
+    return this.replaceRoot(
+      // Other projects keep their own spelling in lists that cover the whole server.
+      physical && this.isBelowSavedRoot(physical) ? physical : directory,
+      false
+    );
   }
 
-  private enabled() {
+  enabled() {
     return process.platform !== 'win32' && this.isEnabled();
   }
 
@@ -77,22 +148,36 @@ export class OpenCodePathAliases {
     this.aliases = [...this.aliases, alias];
   }
 
-  private replaceRoot(text: string, toServer: boolean): string {
-    // Only whole path values; multi-line text such as tool output is left as reported.
-    if (this.aliases.length === 0 || !text.startsWith('/') || text.includes('\n')) return text;
-    let match: PathAlias | undefined;
-    let matchLength = 0;
-    for (const alias of this.aliases) {
-      const from = toServer ? alias.logical : alias.physical;
-      if (from.length <= matchLength) continue;
-      if (text === from || text.startsWith(`${from}/`)) {
-        match = alias;
-        matchLength = from.length;
-      }
-    }
-    if (!match) return text;
-    return (toServer ? match.physical : match.logical) + text.slice(matchLength);
+  private savedPhysical(directory: string) {
+    return this.loaded.get(directory) ?? this.saved.get(directory);
   }
+
+  private isBelowSavedRoot(physical: string) {
+    for (const root of this.savedRoots)
+      if (physical === root || physical.startsWith(`${root}/`)) return true;
+    return false;
+  }
+
+  private replaceRoot(text: string, toServer: boolean): string {
+    return replacePrefix(text, this.aliases, toServer);
+  }
+}
+
+function replacePrefix(text: string, aliases: readonly PathAlias[], toPhysical: boolean): string {
+  // Only whole path values; multi-line text such as tool output is left as reported.
+  if (aliases.length === 0 || !text.startsWith('/') || text.includes('\n')) return text;
+  let match: PathAlias | undefined;
+  let matchLength = 0;
+  for (const alias of aliases) {
+    const from = toPhysical ? alias.logical : alias.physical;
+    if (from.length <= matchLength) continue;
+    if (text === from || text.startsWith(`${from}/`)) {
+      match = alias;
+      matchLength = from.length;
+    }
+  }
+  if (!match) return text;
+  return (toPhysical ? match.physical : match.logical) + text.slice(matchLength);
 }
 
 function resolvePhysicalDirectory(directory: string): string | null {

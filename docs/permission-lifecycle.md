@@ -710,6 +710,16 @@ mutation guards. Preserve these rules:
 - A replied event is authoritative even if a judge or list request is still running.
 - A visible prompt must post `permission/reveal` so host-side deferred attention becomes visible too.
 
+OpenCode V2 keeps pending requests separately for each directory spelling. `OpenCodeTransport` lists
+the locations the server has loaded, resolves them, and merges the requests of every one that is the
+requested folder. This covers each `GET /permission` and `GET /question`, including the lookup before
+a reply. It does not depend on the cached database lookup behind history. Spellings that are not
+loaded have no pending requests, and asking would start that location. A failed or malformed location
+list, or a failure from any loaded spelling, rejects the snapshot. V1 resolves symlinks itself.
+
+Permission resources keep the spelling OpenCode sent. Auto approval reads configuration and agent
+rules from the exact directory the session was saved under (`sessionLocation`).
+
 The extension filters pending snapshots to the current workspace and removes hidden or recycled
 sessions before reconciling host attention. It must first collect each snapshot from every OpenCode
 directory instance that can own a visible session, including verified transfer destinations, and

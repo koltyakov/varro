@@ -93,4 +93,131 @@ describe.skipIf(process.platform === 'win32')('OpenCodePathAliases', () => {
     enabled = false;
     expect(aliases.fromServer({ directory: physical })).toEqual({ directory: physical });
   });
+
+  it('reports saved spellings under the open folder whichever path opened it', () => {
+    const known = [
+      { saved: logical, physical },
+      { saved: '/elsewhere/link', physical: '/elsewhere/real' },
+    ];
+    for (const opened of [logical, physical]) {
+      const aliases = new OpenCodePathAliases();
+
+      aliases.replaceSavedDirectories(known);
+
+      expect(aliases.savedDirectories(opened)).toEqual([logical]);
+      expect(
+        aliases.fromServer([{ directory: logical }, { directory: join(physical, 'sub') }])
+      ).toEqual([{ directory: opened }, { directory: join(opened, 'sub') }]);
+      // Other projects keep the path they were saved under.
+      expect(aliases.fromServer({ directory: '/elsewhere/link' })).toEqual({
+        directory: '/elsewhere/link',
+      });
+    }
+  });
+
+  it('keeps the real path of an open folder after a request names its saved spelling', () => {
+    const aliases = new OpenCodePathAliases();
+    aliases.replaceSavedDirectories([{ saved: logical, physical }]);
+    aliases.savedDirectories(physical);
+
+    expect(aliases.toServerDirectory(logical)).toBe(physical);
+    expect(aliases.fromServer({ directory: physical })).toEqual({ directory: physical });
+  });
+
+  it('uses the symlinked path of an open folder whose real parent is also open', () => {
+    const aliases = new OpenCodePathAliases(
+      () => true,
+      (directory) => directory === logical
+    );
+    aliases.replaceSavedDirectories([{ saved: logical, physical }]);
+    aliases.savedDirectories(join(root, 'data'));
+
+    expect(aliases.toServerDirectory(logical)).toBe(physical);
+    expect(aliases.fromServer({ directory: physical })).toEqual({ directory: logical });
+  });
+
+  it('uses the symlinked path of a folder opened after its path was resolved', () => {
+    let open = false;
+    const aliases = new OpenCodePathAliases(
+      () => true,
+      () => open
+    );
+    aliases.replaceSavedDirectories([{ saved: logical, physical }]);
+    aliases.savedDirectories(physical);
+    aliases.toServerDirectory(logical);
+    expect(aliases.fromServer({ directory: physical })).toEqual({ directory: physical });
+
+    open = true;
+    aliases.toServerDirectory(logical);
+    expect(aliases.fromServer({ directory: physical })).toEqual({ directory: logical });
+  });
+
+  it('prefers a loaded location over a database read that started before it', () => {
+    const aliases = new OpenCodePathAliases();
+    const startedAt = aliases.loadedReadCount;
+    aliases.replaceLoadedDirectories([{ saved: logical, physical }]);
+    aliases.replaceSavedDirectories([{ saved: logical, physical: '/previous/target' }], startedAt);
+    expect(aliases.savedDirectories(physical)).toEqual([logical]);
+
+    // A later read sees the new target of a link that was moved since.
+    aliases.replaceSavedDirectories([{ saved: logical, physical: '/next/target' }]);
+    expect(aliases.savedDirectories(physical)).toEqual([]);
+  });
+
+  it('stops matching a link that was removed or now points elsewhere', () => {
+    const aliases = new OpenCodePathAliases();
+    aliases.replaceSavedDirectories([{ saved: logical, physical }]);
+    expect(aliases.savedDirectories(physical)).toEqual([logical]);
+
+    aliases.replaceSavedDirectories([{ saved: logical, physical: '/elsewhere/real' }]);
+    expect(aliases.savedDirectories(physical)).toEqual([]);
+    expect(aliases.fromServer({ directory: logical })).toEqual({ directory: logical });
+
+    // Loaded locations are resolved on every snapshot, so they correct an older database read.
+    aliases.replaceLoadedDirectories([{ saved: logical, physical }]);
+    expect(aliases.savedDirectories(physical)).toEqual([logical]);
+    aliases.replaceLoadedDirectories([{ saved: logical, physical: logical }]);
+    expect(aliases.savedDirectories(physical)).toEqual([]);
+  });
+
+  it('keeps a loaded spelling after an older database read and a failed lookup', () => {
+    const aliases = new OpenCodePathAliases();
+    aliases.replaceLoadedDirectories([{ saved: logical, physical }]);
+    aliases.replaceSavedDirectories([]);
+    aliases.replaceLoadedDirectories([{ saved: logical, physical: null }]);
+
+    expect(aliases.savedDirectories(physical)).toEqual([logical]);
+    aliases.replaceLoadedDirectories([]);
+    expect(aliases.savedDirectories(physical)).toEqual([]);
+  });
+
+  it('finds the open folder after any number of other saved spellings', () => {
+    const aliases = new OpenCodePathAliases();
+    aliases.replaceSavedDirectories([
+      ...Array.from({ length: 300 }, (_, index) => ({
+        saved: join(logical, `sub-${index}`),
+        physical: join(physical, `sub-${index}`),
+      })),
+      { saved: logical, physical },
+    ]);
+
+    expect(aliases.savedDirectories(physical)).toEqual([logical]);
+  });
+
+  it('keeps permission resources as OpenCode compares them', () => {
+    const aliases = new OpenCodePathAliases();
+    aliases.replaceSavedDirectories([{ saved: logical, physical }]);
+    aliases.savedDirectories(physical);
+    const request = { resources: [join(logical, 'a.ts')], save: [join(logical, '*')] };
+
+    expect(aliases.fromServer(request)).toBe(request);
+  });
+
+  it('ignores saved spellings while aliasing is disabled', () => {
+    const aliases = new OpenCodePathAliases(() => false);
+
+    aliases.replaceSavedDirectories([{ saved: logical, physical }]);
+    expect(aliases.savedDirectories(physical)).toEqual([]);
+    expect(aliases.fromServer({ directory: logical })).toEqual({ directory: logical });
+  });
 });

@@ -266,6 +266,7 @@ describe('AutoApproveJudge', () => {
       ).resolves.toMatchObject({ decision });
       expect(request).toHaveBeenNthCalledWith(1, 'GET', '/config', undefined, {
         directory: '/owner',
+        sessionLocation: ticket.sessionID,
       });
       // Only a configured allowance needs the requesting agent's rules.
       expect(request).toHaveBeenCalledTimes(decision === 'allow' ? 3 : 1);
@@ -395,6 +396,7 @@ describe('AutoApproveJudge', () => {
       );
       expect(request).toHaveBeenCalledWith('GET', '/config', undefined, {
         directory: '/owning-workspace',
+        sessionLocation: expect.any(String),
       });
     });
 
@@ -723,6 +725,7 @@ describe('AutoApproveJudge', () => {
         expect(request).toHaveBeenCalledWith('GET', path, undefined, {
           directory: '/owner',
           maxResponseBytes: expect.any(Number),
+          ...(path === '/api/agent' && { sessionLocation: 'session-1' }),
           signal: expect.any(AbortSignal),
         });
       }

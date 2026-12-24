@@ -237,6 +237,13 @@ describe('client-hosted editor MCP', () => {
       expect(await bridge.verify({ ...ask, type: ask.permission }, root)).toBe(false);
       ask.permission = 'varro-vscode_hover';
       expect(await bridge.verify({ ...ask, type: ask.permission }, root)).toBe(true);
+      // Another spelling of this folder can have its own server with the same tool names.
+      expect(server.request).toHaveBeenCalledWith(
+        'GET',
+        '/permission',
+        undefined,
+        expect.objectContaining({ directory: root, exactDirectory: true })
+      );
       expect(sockets).toHaveLength(2);
     } finally {
       bridge.dispose();

@@ -4731,8 +4731,9 @@ describe('OpenCodeServer restart blockers', () => {
         directories: [{ directory, sessionCount: 1 }],
       });
       expect(stat).not.toHaveBeenCalled();
-      expect(request).toHaveBeenCalledWith('GET', '/question', undefined, { directory });
-      expect(request).toHaveBeenCalledWith('GET', '/permission', undefined, { directory });
+      const exact = { directory, exactDirectory: true };
+      expect(request).toHaveBeenCalledWith('GET', '/question', undefined, exact);
+      expect(request).toHaveBeenCalledWith('GET', '/permission', undefined, exact);
     }
   );
 

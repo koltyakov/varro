@@ -1278,6 +1278,10 @@ export class SessionCatalog {
     const scopes = await Promise.all(
       roots.map((root) => this.resolveSessionCatalogScope(root, signal))
     );
+    // Wider scopes pick directories from the catalog, so it must already know which loaded
+    // locations are other spellings of a folder in this workspace.
+    if (scopes.some((scope) => scope.kind !== 'exact'))
+      await this.callbacks.server.learnLoadedDirectories?.(signal);
     const catalogs = await Promise.all(
       scopes.map((scope, index) => {
         const root = roots[index]!;
@@ -1849,6 +1853,8 @@ export class SessionCatalog {
     };
 
     if (!previous?.stream && server.isAttachOnly === false) {
+      // Rows below resolve to workspace paths only after their saved spellings are known.
+      await raceAgainstAbort(Promise.resolve(server.savedDirectories?.(root)), batch.signal);
       const hiddenIDs = [
         ...hiddenTransfers,
         ...this.callbacks.hiddenSessions.hiddenSessionIds(),
@@ -2027,13 +2033,20 @@ export class SessionCatalog {
         batch.signal
       );
       const directories = inventory.directories?.[scope.kind];
-      if (directories && directories.size <= 8)
-        return [...directories].map((directory) => ({
-          directory,
-          pageSize: Math.min(limit + 1, 250),
-          buffered: [],
-          readOrder: 0,
-        }));
+      if (directories && directories.size <= 8) {
+        const stream = { pageSize: Math.min(limit + 1, 250), buffered: [], readOrder: 0 };
+        const streams = await Promise.all(
+          [...directories].map(async (directory) => [
+            { ...stream, directory },
+            ...((await server.savedDirectories?.(directory)) ?? []).map((saved) => ({
+              ...stream,
+              directory: saved,
+              exactDirectory: true,
+            })),
+          ])
+        );
+        return streams.flat();
+      }
     }
     // A nested repository can have a different project ID.
     const projectID =
@@ -2098,12 +2111,15 @@ export class SessionCatalog {
     return `${url.pathname}${url.search}`;
   }
 
-  private requestSessionCatalog(
+  private async requestSessionCatalog(
     path: string,
     scope: ResolvedSessionCatalogScope,
     root: string,
     signal?: AbortSignal
   ): ReturnType<OpenCodeServer['request']> {
+    // These scopes list every directory at once. Learn the folder's saved spellings first so
+    // its rows arrive under the workspace path. The transport does this for one folder.
+    if (scope.kind !== 'exact') await this.callbacks.server.savedDirectories?.(root);
     const options: OpenCodeRequestOptions = {};
     if (signal) options.signal = signal;
     if (scope.kind === 'descendants') {

@@ -231,7 +231,13 @@ class EditorConnection {
     if (!this.ready || !this.current || !isSafePersistedSessionId(sessionID)) return false;
     const options = { directory: this.directory, signal, maxResponseBytes: 1024 * 1024 };
     const [pending, configured] = await Promise.all([
-      this.server.request('GET', '/permission', undefined, options),
+      // The bridge serves one location. A request from another spelling of this folder can name
+      // a different server's tool, so it must not match here.
+      this.server.request('GET', '/permission', undefined, {
+        ...options,
+        directory: this.server.editorDirectory(this.directory),
+        exactDirectory: true,
+      }),
       this.server.request('GET', '/mcp', undefined, options),
     ]);
     const servers = asRecord(configured);

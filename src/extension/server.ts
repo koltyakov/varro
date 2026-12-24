@@ -35,6 +35,7 @@ import {
   type OpenCodeRescopeResult,
 } from './open-code-transport';
 import type { BackgroundJudgeModelResolver } from './background-process-judge';
+import { readSymlinkedSessionDirectories } from './local-session-directories';
 import { logger } from './logger';
 import {
   LaunchNotAllowedError,
@@ -328,6 +329,10 @@ export class OpenCodeServer extends EventEmitter {
       getUrl: () => this.url,
       getWorkspaceCwd: () => this.processManager.getWorkspaceCwd(),
       canAliasWorkspacePaths: () => !this.isAttachOnly,
+      isWorkspaceFolder: (directory) =>
+        vscode.workspace.workspaceFolders?.some((folder) => folder.uri.fsPath === directory) ??
+        false,
+      readSymlinkedDirectories: (apiVersion) => readSymlinkedSessionDirectories(apiVersion),
       getStatus: () => this._status,
       // A restart publishes the new server before it finishes. Its stream must connect then,
       // and a refused restart must not cancel the reconnect of the server it left running.
@@ -422,6 +427,16 @@ export class OpenCodeServer extends EventEmitter {
   /** The workspace spelling of a directory read from OpenCode's own storage. */
   workspaceDirectory(directory: string) {
     return this.transport.workspaceDirectory(directory);
+  }
+
+  /** Other spellings of a directory that sessions were saved under. */
+  savedDirectories(directory: string) {
+    return this.transport.savedDirectories(directory);
+  }
+
+  /** Matches sessions in loaded v2 locations to their workspace before a pending snapshot. */
+  learnLoadedDirectories(signal?: AbortSignal) {
+    return this.transport.learnLoadedDirectories(signal);
   }
 
   get url(): string {
@@ -1863,7 +1878,12 @@ export class OpenCodeServer extends EventEmitter {
     const directoriesBySessionID = new Map(observedSessionDirectories);
     const readSnapshot = async (directory?: string) => {
       signal?.throwIfAborted();
-      const scope = directory ? { directory } : { unscoped: true };
+      // Loaded v2 locations use OpenCode's spelling, including saved symlink paths.
+      const scope = directory
+        ? this.transport.hasGlobalSessionStatus
+          ? { directory, exactDirectory: true }
+          : { directory }
+        : { unscoped: true };
       const options = signal ? { ...scope, signal } : scope;
       const [statuses, questions, permissions] = await Promise.all([
         this.transport.request('GET', '/session/status', undefined, options),

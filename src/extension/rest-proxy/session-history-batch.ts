@@ -16,6 +16,7 @@ export class HistoryBudget {
 /** Cursors are opaque, include their original filters and never leave the host. */
 export type HistoryStream = {
   directory?: string;
+  exactDirectory?: boolean;
   projectID?: string;
   cursor?: string;
   done?: boolean;
@@ -60,6 +61,7 @@ export class SessionHistoryBatch {
         this.server.request('GET', `${endpoint}?${query}`, undefined, {
           signal: this.signal,
           directory: stream.directory,
+          exactDirectory: stream.exactDirectory,
           unscoped: !stream.directory,
           sessionProjectID: stream.projectID,
           sessionDirectoriesOnly: !filter,
