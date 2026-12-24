@@ -1,5 +1,5 @@
 import type { Accessor, Setter } from 'solid-js';
-import { createEffect, onCleanup } from 'solid-js';
+import { createEffect, createMemo, onCleanup } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { captureExtensionContexts } from '../../host/extensions';
 import type { ExtensionContext } from '../../../shared/extension-context';
@@ -52,7 +52,6 @@ import {
   getSelectionRangesFromEditorContext,
   mergeContextFile,
 } from '../../../shared/context-files';
-import { getQueuedAttachmentSnapshot } from '../../hooks/session/session-send';
 import { setError } from '../../lib/app-state';
 import { beginFirstSend, firstSendPending } from '../../lib/new-chat-draft';
 import { collapseExpandedDiffOverlays } from '../../lib/diff-overlay-state';
@@ -62,8 +61,10 @@ import { getSideQuestionText } from '../../../shared/side-question';
 import { logError } from '../../lib/log';
 import { promptWasAdmitted, resendMessageId } from '../../lib/admitted-prompt';
 import { readInputDraft } from '../../lib/input-draft-persistence';
+import { keepSendingDraft } from '../../lib/sending-drafts';
 import {
   describeDraft,
+  detachUnconfirmedSend,
   findUnconfirmedSend,
   forgetClearedDraft,
   forgetUnconfirmedSend,
@@ -83,6 +84,11 @@ import {
   createAttachmentID,
 } from './composer-context';
 import { captureEditDraftBackup } from './edit-context';
+import {
+  createInterruptedSendRecovery,
+  hasComposerAttachments,
+  snapshotComposerAttachments,
+} from './interrupted-sends';
 import type { createComposerCommands } from './composer-commands';
 import type { createModelSelection } from './model-selection';
 import { postSessionModelSelection } from './model-selection';
@@ -195,8 +201,15 @@ export function createComposerSend(options: SendOptions) {
     () => (inputText() ? null : currentDraftKey()),
     (clearedDraftKey) => {
       if (clearedDraftKey) forgetClearedDraft(clearedDraftKey);
+      else detachUnconfirmedSend(currentDraftKey());
     }
   );
+  // Sent attachments can stay in the tray for a moment, so only react when new ones appear.
+  const hasAttachments = createMemo(hasComposerAttachments);
+  createEffect(hasAttachments, (attached) => {
+    if (attached) detachUnconfirmedSend(currentDraftKey());
+  });
+  createInterruptedSendRecovery(() => !!composerEditingMessage());
 
   function captureQueuedModelSnapshot(sessionId: string) {
     const persistedSelection = getSelectedModelForSession(sessionId);
@@ -228,7 +241,7 @@ export function createComposerSend(options: SendOptions) {
     resend: UnconfirmedSend | undefined,
     sessionId: string | null,
     editedMessageId: string | undefined,
-    onUnconfirmed: (send: UnconfirmedSend) => void
+    onUnconfirmed: (send: UnconfirmedSend) => () => void
   ) {
     // An edit deletes the edited message and everything after it.
     const edited = state.messages.findIndex((entry) => entry.info.id === editedMessageId);
@@ -351,14 +364,7 @@ export function createComposerSend(options: SendOptions) {
 
     collapseExpandedDiffOverlays();
 
-    const queuedAttachments = getQueuedAttachmentSnapshot({
-      droppedFiles: state.droppedFiles,
-      clipboardImages: state.clipboardImages,
-      nativePdfs: state.nativePdfs,
-      terminalSelection: state.terminalSelection,
-      attachedDiagnostics: state.attachedDiagnostics,
-      inlineProblems: state.inlineProblems,
-    });
+    const queuedAttachments = snapshotComposerAttachments();
     const newSessionWorkspace = !sendSessionId ? getNewSessionWorkspace() : undefined;
 
     const hasQueuedAttachments =
@@ -375,10 +381,29 @@ export function createComposerSend(options: SendOptions) {
     const resendArrived =
       !!resend && state.messages.some((entry) => entry.info.id === resend.messageId);
     let unconfirmed: UnconfirmedSend | undefined;
+    let sending: ReturnType<typeof keepSendingDraft> | undefined;
+    const keepDraft = () => {
+      sending = keepSendingDraft({
+        key: owner.key,
+        text,
+        droppedFiles: queuedAttachments.droppedFiles,
+        inlineProblems: queuedAttachments.inlineProblems,
+        content: draftContent,
+        queuedEditId: queuedEdit?.id,
+        request: resend,
+      });
+    };
     // Lazy creation moves the draft to the new session before its request leaves.
     const track = (send: UnconfirmedSend) => {
       unconfirmed = send;
       trackUnconfirmedSend(owner.key, send, draftContent);
+      // Newer text can already be there when the request leaves, also if another chat is open now.
+      if (sending && readInputDraft(owner.key)) detachUnconfirmedSend(owner.key);
+      sending?.dispatched(send);
+      return () => {
+        if (unconfirmed === send) detachUnconfirmedSend(owner.key);
+        sending?.release();
+      };
     };
     const settle = (keep: boolean) => {
       if (unconfirmed) settleUnconfirmedSend(owner.key, unconfirmed.messageId, keep);
@@ -421,6 +446,7 @@ export function createComposerSend(options: SendOptions) {
       setSubmittingEdit(editing);
       hideSubmittedAttachments(sendSessionId);
       if (resend) track(resend);
+      keepDraft();
       setInputText('');
       const clearedInputVersion = inputTextMutationVersion();
       resetPastedImageIndex();
@@ -501,6 +527,7 @@ export function createComposerSend(options: SendOptions) {
         setInputText(text);
       }
       settle(!sent && (readInputDraft(owner.key) ?? '') === text);
+      sending?.release();
       if (!sent) options.animation.cancelSendAnimation();
       setSendingInlineAttachments(null);
       return;
@@ -650,6 +677,7 @@ export function createComposerSend(options: SendOptions) {
     const followingFirstSend = !props.newSession && firstSendPending();
     const finishFirstSend = beginFirstSend(sendSessionId, props.newSession);
     if (resend) track(resend);
+    keepDraft();
     const finishDraft = clearDraftForSend(sendDraftKey);
     resetPastedImageIndex();
     clearUsageLimitsForSessionTree(sendSessionId);
@@ -717,6 +745,7 @@ export function createComposerSend(options: SendOptions) {
       stopped
     );
     settle(!sent && !stopped && (readInputDraft(owner.key) ?? '') === text);
+    sending?.release();
     (() => {
       if (!sent) options.animation.cancelSendAnimation();
       setSendingInlineAttachments(null);

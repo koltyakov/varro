@@ -174,6 +174,7 @@ import {
   ensureSessionPermissionWithDependencies,
   SessionSendOperations,
   type QueuedAttachmentSnapshot,
+  type UnconfirmedPromptHandler,
 } from '../session/session-send';
 import { SessionStatusOperations } from '../session/session-status';
 import { resolveMessagesSelectedModel, SessionSyncOperations } from '../session/session-sync';
@@ -212,7 +213,7 @@ export type SendMessageOptions = {
   detachComposer?: boolean;
   onBlockedByEarlierSend?: (unsent: readonly string[]) => void;
   onStopped?: () => void;
-  onUnconfirmed?: (prompt: { sessionId: string; messageId: string }) => void;
+  onUnconfirmed?: UnconfirmedPromptHandler;
   wasAdmitted?: () => Promise<boolean>;
   onOptimisticPublish?: () => void;
   validateBeforeSend?: () => Promise<boolean>;
@@ -223,7 +224,7 @@ export type EditMessageOptions = {
   queuedAttachments?: QueuedAttachmentSnapshot;
   selectedModel?: SelectedModel;
   selectedAgent?: string;
-  onUnconfirmed?: (prompt: { sessionId: string; messageId: string }) => void;
+  onUnconfirmed?: UnconfirmedPromptHandler;
   onOptimisticPublish?: () => void;
 };
 

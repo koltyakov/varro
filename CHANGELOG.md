@@ -2,15 +2,11 @@
 
 ## 1.5.0 - December 2026
 
-- Choose **Show more** to expand a long prompt in place, or copy the full prompt without expanding it.
-- Messages from other OpenCode v2 chats appear above the composer while queued. Click the workspace name to open the sending chat, or choose **Show more** after delivery to read a long message at full width without losing your place.
-- In **Worktree** scope, each expanded group shows up to five chats by default. **Show more** tells you if any hidden chats need input or failed.
-- Folder and worktree headers now show each distinct chat status, even when the group is collapsed.
-- Chats saved under a symlink and its target now appear together in the session list.
-- When you reopen the chat view or reconnect, Varro shows missed output without animating the scroll.
-- On OpenCode v2, the final reply still triggers an unread indicator and notification if you read an earlier step.
-- Before retrying an unconfirmed prompt, Varro checks whether it already appears in the chat history. This also works after a restart.
-- Pending permission requests stay visible when Varro groups edits into one card.
+- On OpenCode v2, preview queued messages from other chats above the composer. Click the workspace name to open the source chat, or expand a long message to full width after delivery.
+- Expand long prompts in place with **Show more**, or copy the full text while the prompt is collapsed.
+- Folder and worktree headers show chat statuses even when the group is collapsed. Hover over an indicator to see what it means.
+- In **Worktree** scope, each group shows up to five chats by default. **Show more** flags hidden chats that need input or have failed.
+- Varro restores your prompt in the composer if you close or reload the window before OpenCode receives it.
 
 ## 1.4.x - December 2026
 

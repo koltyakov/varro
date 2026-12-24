@@ -90,6 +90,7 @@ import {
   restoreDraftText,
   writeInputDraft,
 } from './input-draft-persistence';
+import { moveSendingDrafts } from './sending-drafts';
 import { asRecord, isFunction, isString } from './runtime-values';
 
 import {
@@ -857,6 +858,7 @@ export function createAppState(): AppStateInstance {
       const token = pendingSends.get(key);
       pendingSends.delete(key);
       if (token) pendingSends.set(nextKey, token);
+      moveSendingDrafts(key, nextKey);
       writeInputDraft(text, nextKey);
       writeInputDraft('', key);
       writeStored(draftFilesKey(key), null);

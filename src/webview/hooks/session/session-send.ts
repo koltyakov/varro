@@ -150,6 +150,15 @@ export type QueuedAttachmentSnapshot = Pick<
   | 'inlineProblems'
 > & { issuesAttachment?: IssueAttachment | null; extensionContexts?: ExtensionContext[] };
 
+/**
+ * Called when the request is about to leave. If it fails, OpenCode may still have received the
+ * prompt. A returned function is called once OpenCode confirms it.
+ */
+export type UnconfirmedPromptHandler = (prompt: {
+  sessionId: string;
+  messageId: string;
+}) => void | (() => void);
+
 type SessionSendOptions = SendFlowOptions & {
   messageId?: string;
   agent?: string;
@@ -172,8 +181,7 @@ type SessionSendOptions = SendFlowOptions & {
   detachComposer?: boolean;
   onBlockedByEarlierSend?: (unsent: readonly string[]) => void;
   onStopped?: () => void;
-  // The request is about to leave. If it fails, OpenCode may still have received the prompt.
-  onUnconfirmed?: (prompt: { sessionId: string; messageId: string }) => void;
+  onUnconfirmed?: UnconfirmedPromptHandler;
   // For sending such a prompt again: resolves true if it did arrive, and nothing is sent.
   wasAdmitted?: () => Promise<boolean>;
   validateBeforeSend?: () => Promise<boolean>;
@@ -908,7 +916,10 @@ function commitClearedComposerAttachments(
   }
 }
 
-function restoreClearedComposerAttachments(cleared: ClearedComposerAttachments, key: string) {
+export function restoreClearedComposerAttachments(
+  cleared: ClearedComposerAttachments,
+  key: string
+) {
   const parked = appStore.defaultAppState.parkedDraft(key);
   if (parked) {
     for (const file of cleared.droppedFiles) {
@@ -1639,7 +1650,7 @@ export async function sendMessageWithDependencies(
     !!deps.commitSentComposerAttachments &&
     !!deps.restoreSentComposerAttachments;
   if (canClearComposerBeforeSend) deps.clearSentComposerAttachments?.();
-  options?.onUnconfirmed?.({ sessionId, messageId });
+  const onConfirmed = options?.onUnconfirmed?.({ sessionId, messageId });
 
   try {
     if (options?.workspaceDirectory) {
@@ -1647,6 +1658,7 @@ export async function sendMessageWithDependencies(
     } else {
       await deps.sendAsync(sessionId, sendBody);
     }
+    onConfirmed?.();
     deps.onAdmitted?.();
     if (shouldClearComposer) {
       if (canClearComposerBeforeSend) {

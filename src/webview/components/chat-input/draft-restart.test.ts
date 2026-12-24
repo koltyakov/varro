@@ -3,7 +3,8 @@ import type { DraftScope, DroppedFile } from '../../../shared/protocol';
 import type { MessageEntry } from '../../types';
 
 type SavedState = ReturnType<NonNullable<Window['__vscodeWebviewState']>['getState']>;
-type Outcome = 'confirmed' | 'unconfirmed' | 'undelivered' | 'pending';
+/** `pending` arrives, `stalled` does not. OpenCode answers neither before the app closes. */
+type Outcome = 'confirmed' | 'unconfirmed' | 'undelivered' | 'pending' | 'stalled';
 type App = Awaited<ReturnType<typeof launch>>;
 
 // SAFETY: Tests own the optional host bootstrap state and clear it after each case.
@@ -25,6 +26,11 @@ let saved: SavedState;
 let history: MessageEntry[];
 let requests: { sessionId: string; messageId: string; text: string }[];
 let outcomes: Outcome[];
+/** Holds back the steps before a request leaves. */
+let preparing: 'session' | 'mcp' | undefined;
+let finishPreparing: (() => void) | undefined;
+/** Runs once OpenCode has accepted a prompt, while its history is still loading. */
+let afterAdmission: (() => Promise<void>) | undefined;
 let app: App | undefined;
 
 function promptEntry(sessionID: string, id: string, text: string): MessageEntry {
@@ -41,8 +47,14 @@ function promptEntry(sessionID: string, id: string, text: string): MessageEntry 
   };
 }
 
+const historyOf = async (id: string) => history.filter((entry) => entry.info.sessionID === id);
+
 /** Starts the app with nothing in memory, as after it was closed. */
-async function launch(sessionId: string | null = CHAT, draftScope: DraftScope = 'shared') {
+async function launch(
+  sessionId: string | null = CHAT,
+  draftScope: DraftScope = 'shared',
+  { connected = true, readHistory = historyOf } = {}
+) {
   vi.resetModules();
   hostWindow.__initialWebviewState = {
     draftScope,
@@ -64,31 +76,39 @@ async function launch(sessionId: string | null = CHAT, draftScope: DraftScope = 
       import('../ChatInput'),
       import('../../hooks/session/session-send'),
     ]);
+  const feedback = await import('../chat/SessionActionFeedback');
+  const notify = vi.spyOn(feedback, 'showSessionActionFeedback');
   const { stopPrompts } = await import('../../lib/prompt-admission');
   const edits = await import('../../lib/message-edit-state');
 
   const operations = new send.SessionSendOperations({
     createSession: async () => {
+      if (preparing === 'session') await new Promise(() => {});
       state.defaultAppState.activateCreatedSession('created');
       flush();
       return 'created';
     },
     clearPendingAbort: vi.fn(),
     resetTodoSync: vi.fn(),
-    syncSessionMcps: async () => {},
+    syncSessionMcps: async () => {
+      if (preparing === 'mcp') await new Promise<void>((resolve) => (finishPreparing = resolve));
+    },
     sendAsync: async (session, body) => {
       const outcome = outcomes.shift() ?? 'confirmed';
       const messageId = body.messageID!;
       const text = body.parts.find((part) => part.type === 'text')?.text ?? '';
       requests.push({ sessionId: session, messageId, text });
       // OpenCode keeps the first prompt it receives under an ID.
-      if (outcome !== 'undelivered' && !history.some((entry) => entry.info.id === messageId)) {
+      const arrives = outcome !== 'undelivered' && outcome !== 'stalled';
+      if (arrives && !history.some((entry) => entry.info.id === messageId)) {
         history.push(promptEntry(session, messageId, text));
       }
-      if (outcome === 'pending') await new Promise(() => {});
+      if (outcome === 'pending' || outcome === 'stalled') await new Promise(() => {});
       if (outcome !== 'confirmed') throw new Error('Connection interrupted');
     },
-    syncSession: async () => {},
+    syncSession: async () => {
+      await afterAdmission?.();
+    },
     syncSessionMessages: async () => {},
     recheckSessionStatus: async () => {},
     setSessionStatusEntry: () => {},
@@ -96,11 +116,9 @@ async function launch(sessionId: string | null = CHAT, draftScope: DraftScope = 
     continueInterruptedSession: async () => {},
   });
   vi.spyOn(openCode, 'sendMessage').mockImplementation(operations.sendMessage);
-  const lookup = vi
-    .spyOn(client.session, 'messages')
-    .mockImplementation(async (id) => history.filter((entry) => entry.info.sessionID === id));
+  const lookup = vi.spyOn(client.session, 'messages').mockImplementation(readHistory);
 
-  state.setConnectionInitialized(true);
+  state.setConnectionInitialized(connected);
   state.setState(storePath('activeSessionId', sessionId));
   flush();
   const container = document.createElement('div');
@@ -110,6 +128,7 @@ async function launch(sessionId: string | null = CHAT, draftScope: DraftScope = 
 
   const started = {
     lookup,
+    notify,
     state,
     text: () => state.inputText(),
     files: () => state.state.droppedFiles.map((file) => file.path),
@@ -130,6 +149,14 @@ async function launch(sessionId: string | null = CHAT, draftScope: DraftScope = 
       state.addClipboardImage(image);
       flush();
     },
+    connect() {
+      state.setConnectionInitialized(true);
+      flush();
+    },
+    setScope(scope: DraftScope) {
+      state.setState(storePath('draftScope', scope));
+      flush();
+    },
     open(id: string) {
       state.setState(storePath('activeSessionId', id));
       flush();
@@ -146,6 +173,37 @@ async function launch(sessionId: string | null = CHAT, draftScope: DraftScope = 
       expect(button?.disabled).toBe(false);
       button?.click();
       flush();
+    },
+    /** The chat is answering, so Enter queues. */
+    queue() {
+      state.setState(storePath('sessionStatus', { [CHAT]: { type: 'busy' } }));
+      flush();
+      container
+        .querySelector('.rich-composer')
+        ?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+        );
+      flush();
+    },
+    editQueued(id: string | null) {
+      if (id)
+        state.setState(storePath('queuedMessages', [{ id, sessionId: CHAT, text: 'Queued' }]));
+      state.setQueuedMessageEdit(id ? { id, sessionId: CHAT } : null);
+      flush();
+    },
+    queued: () => state.state.queuedMessages.map((message) => message.text),
+    async returned(text: string) {
+      await vi.waitFor(() => {
+        flush();
+        expect(state.inputText()).toBe(text);
+        expect(sending()).toEqual([]);
+      });
+    },
+    /** The interrupted send was looked up, and did not come back. */
+    async settled(text = '') {
+      await vi.waitFor(() => expect(sending()).toEqual([]));
+      flush();
+      expect(state.inputText()).toBe(text);
     },
     /** The send failed, and the draft is back in the composer. */
     async failed(text: string) {
@@ -172,6 +230,9 @@ async function launch(sessionId: string | null = CHAT, draftScope: DraftScope = 
   app = started;
   return started;
 }
+
+/** Prompts that OpenCode has not confirmed, as kept for the next launch. */
+const sending = () => saved['varro.inputDraft:sending'] ?? [];
 
 const unconfirmed = () =>
   Object.entries(saved).flatMap(([key, value]) =>
@@ -206,6 +267,9 @@ beforeEach(() => {
   history = [];
   requests = [];
   outcomes = [];
+  preparing = undefined;
+  finishPreparing = undefined;
+  afterAdmission = undefined;
   hostWindow.__vscodeWebviewState = {
     getState: () => saved,
     setState: (next) => {
@@ -284,6 +348,7 @@ describe('sending a restored draft after a restart', () => {
     // A host can return the draft of an interrupted send, as Varro Remote does.
     saved = { ...saved, ...draft };
     const second = await relaunch();
+    expect(second.text()).toBe('Only once');
     second.send();
 
     await second.done();
@@ -386,27 +451,378 @@ describe('sending a restored draft after a restart', () => {
     expect(requests[1]?.messageId).not.toBe(requests[0]?.messageId);
     expect(second.lookup).not.toHaveBeenCalled();
   });
+});
 
-  it.each(['shared', 'perSession'] as const)(
-    'sends the same text as a new prompt when no draft was restored with %s drafts',
-    async (scope) => {
-      outcomes = ['pending'];
-      const first = await launch(CHAT, scope);
-      first.type('Continue');
-      first.send();
-      // The app closes before the confirmation can clear the message ID.
-      await vi.waitFor(() => expect(unconfirmed()).toHaveLength(1));
+describe('closing the app during a send', () => {
+  const scopes = ['shared', 'perSession'] as const;
 
-      const second = await relaunch('other', scope);
-      second.open(CHAT);
-      expect(second.text()).toBe('');
-      expect(unconfirmed()).toEqual([]);
-      second.type('Continue');
-      second.send();
+  /** Sends a prompt that OpenCode never answers. */
+  async function sendAndWait(outcome: 'pending' | 'stalled', scope?: DraftScope) {
+    outcomes = [outcome];
+    const first = await launch(CHAT, scope);
+    first.type('Continue');
+    first.send();
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(first.text()).toBe('');
+    return first;
+  }
 
-      await vi.waitFor(() => expect(requests).toHaveLength(2));
-      expect(requests[1]?.messageId).not.toBe(requests[0]?.messageId);
-      expect(second.lookup).not.toHaveBeenCalled();
+  it.each(scopes)('returns a prompt that did not arrive with %s drafts', async (scope) => {
+    await sendAndWait('stalled', scope);
+
+    const second = await relaunch(CHAT, scope);
+    await second.returned('Continue');
+    second.send();
+    await second.done();
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toEqual(requests[0]);
+
+    const third = await relaunch(CHAT, scope);
+    await third.settled();
+  });
+
+  it.each(scopes)('leaves out a prompt that did arrive with %s drafts', async (scope) => {
+    await sendAndWait('pending', scope);
+
+    const second = await relaunch('other', scope);
+    second.open(CHAT);
+    await second.settled();
+    expect(second.lookup).toHaveBeenCalledOnce();
+
+    // Typing the same text later asks for something new.
+    second.type('Continue');
+    second.send();
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]?.messageId).not.toBe(requests[0]?.messageId);
+    expect(second.lookup).toHaveBeenCalledOnce();
+  });
+
+  it.each(['is not connected', 'does not answer'] as const)(
+    'returns the prompt with its message ID when OpenCode %s',
+    async (problem) => {
+      await sendAndWait('pending');
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const second = await relaunch(CHAT, 'shared', {
+          connected: problem === 'does not answer',
+          readHistory: () => new Promise(() => {}),
+        });
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(second.text()).toBe('');
+        expect(sending()).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1_000);
+        await second.returned('Continue');
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const third = await relaunch();
+      expect(third.text()).toBe('Continue');
+      third.send();
+      await third.done();
+      expect(requests).toHaveLength(1);
     }
   );
+
+  it.each(['pending', 'stalled'] as const)(
+    'keeps newer text when the prompt is %s',
+    async (outcome) => {
+      const first = await sendAndWait(outcome);
+      first.type('Something newer');
+
+      const second = await relaunch();
+      expect(second.text()).toBe('Something newer');
+      if (outcome === 'pending') await second.settled('Something newer');
+      else await second.returned('Continue\n\nSomething newer');
+    }
+  );
+
+  it.each(['other text', 'the same text', 'a file'] as const)(
+    'waits for an answer before it returns a prompt next to %s',
+    async (newer) => {
+      const first = await sendAndWait('pending');
+      const text = { 'other text': 'Something newer', 'the same text': 'Continue', 'a file': '' }[
+        newer
+      ];
+      if (text) first.type(text);
+      else first.attach(FILE);
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const second = await relaunch(CHAT, 'shared', { connected: false });
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(second.text()).toBe(text);
+        expect(sending()).toHaveLength(1);
+        second.connect();
+        await second.settled(text);
+        expect(unconfirmed()).toEqual([]);
+        expect(second.files()).toEqual(text ? [] : [FILE.path]);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it('waits for an answer before it returns a file next to another one', async () => {
+    outcomes = ['pending'];
+    const first = await launch();
+    first.attach(FILE);
+    first.send();
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    first.attach({ ...FILE, path: '/repo/b.ts', relativePath: 'b.ts' });
+    expect(first.files()).toEqual(['/repo/b.ts']);
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const second = await relaunch(CHAT, 'shared', { connected: false });
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(second.files()).toEqual(['/repo/b.ts']);
+      expect(sending()).toHaveLength(1);
+      second.connect();
+      await second.settled();
+      expect(second.files()).toEqual(['/repo/b.ts']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sends the same file again if it was attached again before OpenCode answered', async () => {
+    outcomes = ['pending'];
+    const first = await launch();
+    first.attach(FILE);
+    first.send();
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    first.attach(FILE);
+
+    const second = await relaunch();
+    await second.settled();
+    expect(second.files()).toEqual([FILE.path]);
+    second.send();
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]?.messageId).not.toBe(requests[0]?.messageId);
+  });
+
+  it('keeps the same text typed again in a chat that is no longer open', async () => {
+    preparing = 'mcp';
+    outcomes = ['pending'];
+    const first = await launch(CHAT, 'perSession');
+    first.type('Continue');
+    first.send();
+    await vi.waitFor(() => expect(finishPreparing).toBeDefined());
+    first.type('Continue');
+    first.open('other');
+    finishPreparing?.();
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    preparing = undefined;
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const second = await relaunch(CHAT, 'perSession', { connected: false });
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(second.text()).toBe('Continue');
+      second.connect();
+      await second.settled('Continue');
+      second.send();
+      await vi.waitFor(() => expect(requests).toHaveLength(2));
+      expect(requests[1]?.messageId).not.toBe(requests[0]?.messageId);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps asking about a prompt that cannot return yet', async () => {
+    const first = await sendAndWait('stalled');
+    first.type('Something newer');
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let answers = false;
+      const second = await relaunch(CHAT, 'shared', {
+        readHistory: (id: string) => (answers ? historyOf(id) : new Promise(() => {})),
+      });
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(second.text()).toBe('Something newer');
+      expect(sending()).toHaveLength(1);
+      answers = true;
+      await vi.advanceTimersByTimeAsync(15_000);
+      await second.returned('Continue\n\nSomething newer');
+      expect(second.lookup).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not add a prompt to a queued one that is being edited', async () => {
+    await sendAndWait('stalled');
+
+    let answer!: (entries: MessageEntry[]) => void;
+    const second = await relaunch(CHAT, 'shared', {
+      readHistory: () => new Promise<MessageEntry[]>((resolve) => (answer = resolve)),
+    });
+    await vi.waitFor(() => expect(second.lookup).toHaveBeenCalledOnce());
+    second.editQueued('queued');
+    second.type('Queued, but better');
+    answer([]);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(second.text()).toBe('Queued, but better');
+    expect(sending()).toHaveLength(1);
+
+    second.type('');
+    second.editQueued(null);
+    await vi.waitFor(() => expect(second.lookup).toHaveBeenCalledTimes(2));
+    answer([]);
+    await second.returned('Continue');
+  });
+
+  it('keeps the message ID of a prompt that has another one queued behind it', async () => {
+    const first = await sendAndWait('pending');
+    first.type('Then this');
+    first.queue();
+    await vi.waitFor(() => expect(first.queued()).toEqual(['Then this']));
+    expect(unconfirmed()).toEqual([]);
+
+    const second = await relaunch();
+    await second.settled();
+    expect(second.lookup).toHaveBeenCalled();
+    expect(requests).toHaveLength(1);
+  });
+
+  it('sends the same text again if it was typed again before OpenCode answered', async () => {
+    const first = await sendAndWait('pending');
+    first.type('Continue');
+
+    const second = await relaunch();
+    await second.settled('Continue');
+    second.send();
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]?.messageId).not.toBe(requests[0]?.messageId);
+  });
+
+  it('keeps the same text typed again after OpenCode accepted the prompt', async () => {
+    let loading = false;
+    afterAdmission = () => {
+      loading = true;
+      return new Promise(() => {});
+    };
+    const first = await launch();
+    first.type('Continue');
+    first.send();
+    await vi.waitFor(() => expect(loading).toBe(true));
+    first.type('Continue');
+
+    afterAdmission = undefined;
+    const second = await relaunch();
+    await second.settled('Continue');
+    second.send();
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]?.messageId).not.toBe(requests[0]?.messageId);
+  });
+
+  it('returns the prompt only to the draft it was sent from', async () => {
+    await sendAndWait('stalled', 'shared');
+
+    const second = await relaunch(CHAT, 'perSession');
+    second.attach(FILE);
+    expect(second.lookup).not.toHaveBeenCalled();
+    second.setScope('shared');
+    await second.returned('Continue');
+    expect(second.files()).toEqual([]);
+    second.setScope('perSession');
+    expect(second.text()).toBe('');
+    expect(second.files()).toEqual([FILE.path]);
+  });
+
+  it('returns files, and says when an image is missing', async () => {
+    outcomes = ['stalled'];
+    const first = await launch();
+    first.attach(FILE);
+    first.attachImage('image');
+    first.type('Describe this');
+    first.send();
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+
+    const second = await relaunch();
+    await second.returned('Describe this');
+    expect(second.files()).toEqual([FILE.path]);
+    expect(second.notify).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('not all of its attachments'),
+      'warning'
+    );
+    second.send();
+    await second.done();
+    expect(requests[1]?.messageId).toBe(requests[0]?.messageId);
+  });
+
+  it('returns files to the same text typed without them', async () => {
+    outcomes = ['stalled'];
+    const first = await launch();
+    first.attach(FILE);
+    first.type('Explain this');
+    first.send();
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    first.type('Explain this');
+    expect(first.files()).toEqual([]);
+
+    const second = await relaunch();
+    await second.returned('Explain this');
+    expect(second.files()).toEqual([FILE.path]);
+  });
+
+  it('returns an edited message', async () => {
+    history = [promptEntry(CHAT, 'original', 'Before')];
+    outcomes = ['stalled'];
+    const first = await launch();
+    first.type('After');
+    await first.edit('original', 'After');
+    first.send();
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+
+    const second = await relaunch();
+    await second.returned('After');
+    second.send();
+    await second.done();
+    expect(requests[1]).toEqual(requests[0]);
+  });
+
+  it.each(['session', 'mcp'] as const)(
+    'returns a prompt whose request never left because of the %s step',
+    async (step) => {
+      const sessionId = step === 'session' ? null : CHAT;
+      preparing = step;
+      const first = await launch(sessionId, 'perSession');
+      first.attach(FILE);
+      first.type('Start here');
+      first.send();
+      expect(first.text()).toBe('');
+
+      preparing = undefined;
+      const second = await relaunch(sessionId, 'perSession');
+      await second.returned('Start here');
+      expect(second.files()).toEqual([FILE.path]);
+      expect(second.lookup).not.toHaveBeenCalled();
+      expect(second.notify).not.toHaveBeenCalled();
+      second.send();
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      expect(requests[0]?.text).toContain('Start here');
+      await second.done();
+    }
+  );
+
+  it.each(scopes)('returns the first prompt of a new chat with %s drafts', async (scope) => {
+    outcomes = ['stalled'];
+    const first = await launch(null, scope);
+    first.type('Start here');
+    first.send();
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+
+    const second = await relaunch('created', scope);
+    await second.returned('Start here');
+    second.send();
+    await second.done();
+    expect(requests[1]).toEqual(requests[0]);
+
+    const third = await relaunch(null, scope);
+    await third.settled();
+  });
 });

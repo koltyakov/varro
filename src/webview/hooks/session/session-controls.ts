@@ -1,5 +1,5 @@
 import type { Message, Part, Session, SessionStatus } from '../../types';
-import type { QueuedAttachmentSnapshot } from './session-send';
+import type { QueuedAttachmentSnapshot, UnconfirmedPromptHandler } from './session-send';
 import type { UsageLimitNotice } from '../../lib/usage-limit';
 import { resolveTaskSessionId } from '../../lib/task-session';
 import { flushMessagePresentation } from '../../lib/message-list-layout';
@@ -207,7 +207,7 @@ export async function editMessageWithDependencies(
       selectedModel?: ResolvedModel,
       selectedAgent?: string,
       messageId?: string,
-      onUnconfirmed?: (prompt: { sessionId: string; messageId: string }) => void
+      onUnconfirmed?: UnconfirmedPromptHandler
     ): (beforeOptimisticPublish?: () => void) => Promise<boolean>;
     stopLoading(): void;
     setError(message: string): void;
@@ -219,7 +219,7 @@ export async function editMessageWithDependencies(
     queuedAttachments?: QueuedAttachmentSnapshot;
     selectedModel?: ResolvedModel;
     selectedAgent?: string;
-    onUnconfirmed?: (prompt: { sessionId: string; messageId: string }) => void;
+    onUnconfirmed?: UnconfirmedPromptHandler;
     onOptimisticPublish?: () => void;
   }
 ) {
@@ -616,7 +616,7 @@ type SessionControlDependencies = {
     selectedModel?: ResolvedModel,
     selectedAgent?: string,
     messageId?: string,
-    onUnconfirmed?: (prompt: { sessionId: string; messageId: string }) => void
+    onUnconfirmed?: UnconfirmedPromptHandler
   ): (beforeOptimisticPublish?: () => void) => Promise<boolean>;
   invalidateMessageSync(sessionId: string): void;
   deferMessageRemovals(sessionId: string, messageIds: string[]): () => void;
@@ -687,7 +687,7 @@ export class SessionControlOperations {
       queuedAttachments?: QueuedAttachmentSnapshot;
       selectedModel?: ResolvedModel;
       selectedAgent?: string;
-      onUnconfirmed?: (prompt: { sessionId: string; messageId: string }) => void;
+      onUnconfirmed?: UnconfirmedPromptHandler;
       onOptimisticPublish?: () => void;
     }
   ) => {

@@ -73,13 +73,39 @@ export function trackUnconfirmedSend(
   if (draft) writeStored(storageKey(draftKey), send);
 }
 
+/** A send from before a restart did not arrive, or that is unknown. Its draft is back in place. */
+export function restoreUnconfirmedSend(
+  draftKey: string,
+  { sessionId, messageId, earlierMessageId }: UnconfirmedSend,
+  draft: DraftContent
+) {
+  const send = { sessionId, messageId, earlierMessageId, draft };
+  loadedDrafts.add(draftKey);
+  sends.set(draftKey, { ...send, restored: true });
+  writeStored(storageKey(draftKey), send);
+}
+
+/**
+ * The composer holds newer text, or OpenCode confirmed the prompt. From then on, finding the same
+ * text after a restart does not mean that this send is repeated.
+ */
+export function detachUnconfirmedSend(draftKey: string) {
+  const send = sends.get(draftKey);
+  if (send?.draft && send.sending) writeStored(storageKey(draftKey), null);
+}
+
 /** The send ended. `keep` it if the draft is back in place to be sent again. */
 export function settleUnconfirmedSend(draftKey: string, messageId: string, keep: boolean) {
   const send = sends.get(draftKey);
   // A newer send from the same draft may have taken over.
   if (send?.messageId !== messageId) return;
-  if (keep) sends.set(draftKey, { ...send, sending: false });
-  else forgetUnconfirmedSend(draftKey);
+  if (!keep) {
+    forgetUnconfirmedSend(draftKey);
+    return;
+  }
+  const { sessionId, earlierMessageId, draft } = send;
+  sends.set(draftKey, { ...send, sending: false });
+  if (draft) writeStored(storageKey(draftKey), { sessionId, messageId, earlierMessageId, draft });
 }
 
 export function forgetUnconfirmedSend(draftKey: string) {

@@ -344,7 +344,7 @@ The `vision` agent must be visible, have subagent or all mode, and have an expli
 
 By default, unsent text and attachments follow you when you switch chats in the same view. Set `varro.chat.draftScope` to `perSession` to keep a separate draft for each chat. New Chat and the session list share a draft for starting a conversation. Switching the setting brings back the drafts you left in that mode.
 
-Varro restores unsent text, explicit file and folder attachments, and pasted images after a reload. Queue a message to keep PDFs, terminal selections, and attached diagnostics through a window restart.
+Varro restores unsent text, explicit file and folder attachments, and pasted images after a reload. A prompt that OpenCode had not received yet returns to the composer too, but without its images. Queue a message to keep PDFs, terminal selections, and attached diagnostics through a window restart.
 
 ### Dictation with Handy or Hex
 
