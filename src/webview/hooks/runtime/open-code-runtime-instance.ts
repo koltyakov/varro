@@ -52,7 +52,10 @@ import {
 import { uiStore } from '../../lib/stores/ui-store';
 import { toApprovedPermissionReference, toPlainJudgeModel } from '../../lib/judge-request';
 import { resetMessageEditState } from '../../lib/message-edit-state';
-import { setMissedTranscriptPending } from '../../lib/message-list-layout';
+import {
+  setMissedTranscriptPending,
+  shouldRemovePermissionGroup,
+} from '../../lib/message-list-layout';
 import { collectSteeringMessages } from '../../lib/message-steering';
 import { isWorkspaceDirectoryText } from '../../lib/part-utils';
 import { parseSkillAttachment } from '../../lib/skill-reference';
@@ -209,6 +212,8 @@ export type SendMessageOptions = {
   detachComposer?: boolean;
   onBlockedByEarlierSend?: (unsent: readonly string[]) => void;
   onStopped?: () => void;
+  onUnconfirmed?: (prompt: { sessionId: string; messageId: string }) => void;
+  wasAdmitted?: () => Promise<boolean>;
   onOptimisticPublish?: () => void;
   validateBeforeSend?: () => Promise<boolean>;
 };
@@ -218,6 +223,7 @@ export type EditMessageOptions = {
   queuedAttachments?: QueuedAttachmentSnapshot;
   selectedModel?: SelectedModel;
   selectedAgent?: string;
+  onUnconfirmed?: (prompt: { sessionId: string; messageId: string }) => void;
   onOptimisticPublish?: () => void;
 };
 
@@ -346,6 +352,8 @@ type PermissionJudgeAttempt = {
   automationLease?: number;
   decisionTurnMessageId?: string;
   status: 'judging' | 'visible' | 'responded';
+  /** A manual reply is in flight. A snapshot that still lists the request keeps its prompt. */
+  replying?: boolean;
   countedInFlight: boolean;
   promise: Promise<void>;
 };
@@ -1336,6 +1344,9 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     }
   }
   const permissionJudgeAttempts = new Map<string, PermissionJudgeAttempt>();
+  // `always` hides a whole group after one confirmation. The other members stay here until
+  // OpenCode confirms or omits them, so one it left pending can be shown again.
+  const unconfirmedGroupPeers = new Map<string, Permission>();
   const pendingPermissionSnapshot = new Map<string, Permission>();
   // Full access keeps a failed automatic reply hidden while its rules settle, then retries it
   // through fresh pending snapshots and reveals it after the final retry.
@@ -2054,6 +2065,9 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       for (const [id, permission] of pendingPermissionSnapshot) {
         if (resolvedByOmission(permission)) pendingPermissionSnapshot.delete(id);
       }
+      for (const [id, permission] of unconfirmedGroupPeers) {
+        if (resolvedByOmission(permission)) unconfirmedGroupPeers.delete(id);
+      }
       const skippedRetries: Permission[] = [];
       for (const [id, retry] of fullAccessReplyRetries) {
         if (pendingPermissionIds.has(id) || reconciliation.changedPermissionIds.has(id)) continue;
@@ -2104,6 +2118,16 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         };
         for (const permission of appStore.state.permissions) retain(permission, false);
         for (const permission of restoredPermissions) retain(permission, true);
+        for (const permission of unconfirmedGroupPeers.values()) {
+          if (
+            !unavailable.has(permission.sessionID) ||
+            // This read began before the group was hidden, so leave the member to a newer one.
+            reconciliation.changedPermissionIds.has(permission.id)
+          )
+            continue;
+          releaseGroupPeer(permission.id);
+          retain(permission, true);
+        }
       }
 
       const respondFull = (permission: Permission) =>
@@ -2131,6 +2155,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       for (const permission of normalizedPendingPermissions) {
         if (!isCurrent()) break;
         if (reconciliation.changedPermissionIds.has(permission.id)) continue;
+        const releasedPeer = releaseGroupPeer(permission.id);
         if (!isPermissionSessionKnown(permission.sessionID)) {
           // Unknown ancestry stays actionable while its read-only classification
           // continues. Never infer an automatic mode to make startup faster.
@@ -2192,7 +2217,10 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
               isEditorCandidate(permission.type, appStore.state.editorMcpName)))
         ) {
           const attempt = permissionJudgeAttempts.get(permission.id);
-          if (attempt?.status === 'visible') visiblePermissions.push(attempt.permission);
+          if (attempt && releasedPeer)
+            postMessage({ type: 'permission/reveal', payload: { permissionId: permission.id } });
+          if (attempt && (attempt.status === 'visible' || attempt.replying))
+            visiblePermissions.push(attempt.permission);
           else pendingPermissionHandlers.push(judgeAndRespondPermission(permission));
           continue;
         }
@@ -2225,6 +2253,11 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
             permissionsStore.addPermission(permission);
             postMessage({ type: 'permission/reveal', payload: { permissionId: permission.id } });
           }
+        }
+        for (const id of unconfirmedGroupPeers.keys()) {
+          const permission = releaseGroupPeer(id)!;
+          permissionsStore.addPermission(permission);
+          postMessage({ type: 'permission/reveal', payload: { permissionId: id } });
         }
       }
       throw err;
@@ -2594,7 +2627,37 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     }, delay);
   }
 
+  /** Call before `always` removes a group, while its current members are still known. */
+  function holdGroupPeers(permissionId: string) {
+    for (const permission of appStore.state.permissions) {
+      const members = permissionsStore.getPermissionGroupMembers(permission);
+      if (!members.some((member) => member.id === permissionId)) continue;
+      for (const member of members) {
+        // Replies handled in the same batch may still appear in the group.
+        if (member.id === permissionId || resolvedFullAccessReplies.has(member.id)) continue;
+        unconfirmedGroupPeers.set(member.id, {
+          ...permission,
+          ...member,
+          groupMembers: undefined,
+          duplicateIDs: undefined,
+        });
+      }
+    }
+  }
+
+  /** Makes a held request actionable again and returns it. */
+  function releaseGroupPeer(permissionId: string): Permission | undefined {
+    const permission = unconfirmedGroupPeers.get(permissionId);
+    if (!permission) return undefined;
+    unconfirmedGroupPeers.delete(permissionId);
+    const attempt = permissionJudgeAttempts.get(permissionId);
+    if (attempt) attempt.status = 'visible';
+    return permission;
+  }
+
   function markPermissionJudgeResponded(permissionId: string) {
+    if (shouldRemovePermissionGroup(permissionId, false)) holdGroupPeers(permissionId);
+    unconfirmedGroupPeers.delete(permissionId);
     clearFullAccessReplyRetry(permissionId);
     resolvedFullAccessReplies.add(permissionId);
     if (resolvedFullAccessReplies.size > RESOLVED_FULL_ACCESS_REPLY_LIMIT) {
@@ -2605,6 +2668,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     const attempt = permissionJudgeAttempts.get(permissionId);
     if (!attempt) return;
     attempt.status = 'responded';
+    attempt.replying = false;
     finishPermissionJudgeAttempt(attempt);
     clearReviewingAutoApproveActivity(attempt.permission);
   }
@@ -2836,6 +2900,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       clearReviewingAutoApproveActivity(attempt.permission);
     }
     permissionJudgeAttempts.clear();
+    unconfirmedGroupPeers.clear();
     pendingPermissionSnapshot.clear();
     for (const permissionId of fullAccessReplyRetries.keys()) {
       clearFullAccessReplyRetry(permissionId);
@@ -3317,10 +3382,12 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       queuedAttachments,
       selectedModel,
       selectedAgent,
-      messageId
+      messageId,
+      onUnconfirmed
     ) =>
       sessionSendOperations.prepareSendMessage(text, {
         messageId,
+        onUnconfirmed,
         targetSessionId: sessionId,
         queuedAttachments,
         selectedModel,
@@ -3415,7 +3482,10 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
           });
     },
     canAutomatePermissions: () => permissionAutomationOwner,
-    removePermission: permissionsStore.removePermission,
+    removePermission: (permissionId, options) => {
+      if (options?.removeGroup) holdGroupPeers(permissionId);
+      permissionsStore.removePermission(permissionId, options);
+    },
     setError: uiStore.setError,
     replyQuestion: (requestId, answers) => client.question.reply(requestId, answers),
     beginQuestionResponse: permissionsStore.beginQuestionResponse,
@@ -4104,36 +4174,62 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
   ) {
     const permission = appStore.state.permissions.find((item) => item.id === permissionId);
     const groupMembers = permission ? permissionsStore.getPermissionGroupMembers(permission) : [];
+    // `once` answers one request. The rest of its group stays pending and must stay actionable.
+    const answeredMembers =
+      response === 'once'
+        ? groupMembers.filter((member) => member.id === permissionId)
+        : groupMembers;
     // Feedback comes only from the user's own response, never from the tool call.
     const decisionReference = permission
       ? toApprovedPermissionReference(permission, response, options?.message)
       : null;
     const decisionTurnMessageId = getPermissionDecisionTurnMessageId(sessionId);
     try {
-      for (const member of groupMembers) {
+      for (const member of answeredMembers) {
         const attempt = permissionJudgeAttempts.get(member.id);
         if (!attempt) continue;
         attempt.status = 'responded';
+        attempt.replying = true;
         finishPermissionJudgeAttempt(attempt);
       }
       await sessionApprovalOperations.respondPermission(sessionId, permissionId, response, {
         ...options,
         rethrow: true,
         groupMembers,
-        onResolved: (id) => pendingPermissionSnapshot.delete(id),
+        onResolved: (id) => {
+          pendingPermissionSnapshot.delete(id);
+          unconfirmedGroupPeers.delete(id);
+          const attempt = permissionJudgeAttempts.get(id);
+          if (attempt) {
+            attempt.status = 'responded';
+            attempt.replying = false;
+          }
+        },
       });
       if (response === 'always') {
-        for (const member of groupMembers) pendingPermissionSnapshot.delete(member.id);
+        for (const member of groupMembers) {
+          pendingPermissionSnapshot.delete(member.id);
+          const attempt = permissionJudgeAttempts.get(member.id);
+          if (attempt) attempt.replying = false;
+        }
       }
     } catch (err) {
-      for (const member of permission
-        ? permissionsStore.getPermissionGroupMembers(permission)
-        : []) {
+      for (const member of answeredMembers) {
         const attempt = permissionJudgeAttempts.get(member.id);
-        if (attempt?.status === 'responded') attempt.status = 'visible';
+        if (!attempt?.replying) continue;
+        attempt.replying = false;
+        attempt.status = 'visible';
       }
       if (options?.rethrow) throw err;
       return;
+    } finally {
+      // A member OpenCode left pending blocks its tool, so no later event is guaranteed to bring
+      // its prompt back. A failed read shows every held member again.
+      if (response === 'always' && unconfirmedGroupPeers.size > 0) {
+        void syncPendingPermissions({ fresh: true, waitForAutomation: false }).catch((err) =>
+          logError('permission.always', err)
+        );
+      }
     }
     if (permission && decisionReference) {
       recordPermissionDecisionReference(
@@ -4141,7 +4237,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         decisionReference,
         decisionTurnMessageId
       );
-      for (const member of groupMembers.length > 0 ? groupMembers : [permission]) {
+      for (const member of answeredMembers.length > 0 ? answeredMembers : [permission]) {
         finishAutoApproveActivity(
           member,
           response === 'reject' ? 'manually-rejected' : 'manually-approved',

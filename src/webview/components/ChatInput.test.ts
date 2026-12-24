@@ -2621,6 +2621,7 @@ describe('ChatInput', () => {
     expect(sendMessageMock).toHaveBeenCalledWith('Continue with this change', {
       noReply: false,
       onStopped: expect.any(Function),
+      onUnconfirmed: expect.any(Function),
     });
   });
 
@@ -4586,6 +4587,7 @@ describe('ChatInput', () => {
     expect(onBeforeSend).toHaveBeenCalledTimes(1);
     expect(sendMessageMock).toHaveBeenCalledWith('Build a fresh feature', {
       onStopped: expect.any(Function),
+      onUnconfirmed: expect.any(Function),
       noReply: false,
       queuedAttachments: {
         droppedFiles: [
@@ -7703,6 +7705,37 @@ describe('ChatInput', () => {
     expect(state.failedQueuedMessageIds).toContain('q1');
   });
 
+  it.each([1, 2] as const)(
+    'resends an attempted queued message that OpenCode v%d did not receive',
+    async (apiVersion) => {
+      vi.useFakeTimers();
+      setStateAndFlush('serverStatus', { state: 'running', url: 'http://server', apiVersion });
+      setStateAndFlush('activeSessionId', 'session-1');
+      setState(storePath('sessionStatus', 'session-1', { type: 'idle' }));
+      flushSolid();
+      setStateAndFlush('queuedMessages', [
+        { id: 'q1', messageId: 'msg_attempted', sessionId: 'session-1', text: 'Send me' },
+      ]);
+      const sending = createDeferred<boolean>();
+      sendMessageMock.mockReturnValue(sending.promise);
+
+      renderChatInput();
+      await vi.advanceTimersByTimeAsync(300);
+      await settle();
+
+      expect(sendMessageMock).toHaveBeenCalledOnce();
+      const sentId = sendMessageMock.mock.calls[0]?.[1]?.messageId;
+      // Before 1.19, v1 does not answer a prompt whose ID is older than the last reply.
+      if (apiVersion === 1) expect(sentId).not.toBe('msg_attempted');
+      else expect(sentId).toBe('msg_attempted');
+      // The next check has to look for the ID that was sent.
+      expect(state.queuedMessages[0]?.messageId).toBe(sentId);
+      sending.resolve(true);
+      await settle();
+      expect(state.queuedMessages).toEqual([]);
+    }
+  );
+
   it('does not resend an admitted queued message found on an older history page', async () => {
     vi.useFakeTimers();
     setStateAndFlush('activeSessionId', 'session-1');
@@ -10121,6 +10154,7 @@ describe('ChatInput', () => {
     await settle();
     expect(sendMessageMock).toHaveBeenCalledWith('Help me write notes', {
       onStopped: expect.any(Function),
+      onUnconfirmed: expect.any(Function),
       noReply: false,
       queuedAttachments: undefined,
       newSessionWorkspace: { scope: 'folder', directory: '/varro/scratch' },
@@ -10171,6 +10205,7 @@ describe('ChatInput', () => {
 
     expect(sendMessageMock).toHaveBeenCalledWith('Send from Repo B', {
       onStopped: expect.any(Function),
+      onUnconfirmed: expect.any(Function),
       noReply: false,
       queuedAttachments: undefined,
       newSessionWorkspace: { scope: 'folder', directory: '/repo-b' },
@@ -11421,6 +11456,7 @@ describe('ChatInput', () => {
     expect(sendMessageMock).toHaveBeenCalledWith('Change direction', {
       delivery: 'steer',
       onStopped: expect.any(Function),
+      onUnconfirmed: expect.any(Function),
     });
     expect(state.queuedMessages).toEqual([]);
   });
@@ -11451,6 +11487,7 @@ describe('ChatInput', () => {
         expect(sendMessageMock).toHaveBeenCalledWith('Busy follow up', {
           delivery: 'steer',
           onStopped: expect.any(Function),
+          onUnconfirmed: expect.any(Function),
         });
         expect(state.queuedMessages).toEqual([]);
       } else {
@@ -11492,6 +11529,7 @@ describe('ChatInput', () => {
     expect(sendMessageMock).toHaveBeenCalledWith('Button steer', {
       delivery: 'steer',
       onStopped: expect.any(Function),
+      onUnconfirmed: expect.any(Function),
     });
     expect(state.queuedMessages).toEqual([]);
   });
@@ -11515,6 +11553,7 @@ describe('ChatInput', () => {
         expect(sendMessageMock).toHaveBeenCalledWith('Menu choice', {
           delivery: 'steer',
           onStopped: expect.any(Function),
+          onUnconfirmed: expect.any(Function),
         });
       } else {
         expect(sendMessageMock).not.toHaveBeenCalled();
@@ -11550,6 +11589,7 @@ describe('ChatInput', () => {
     expect(sendMessageMock).toHaveBeenCalledWith('Change direction', {
       delivery: 'steer',
       onStopped: expect.any(Function),
+      onUnconfirmed: expect.any(Function),
     });
   });
 
@@ -11627,6 +11667,7 @@ describe('ChatInput', () => {
     expect(sendMessageMock).toHaveBeenCalledWith('Follow up after stopping', {
       noReply: false,
       onStopped: expect.any(Function),
+      onUnconfirmed: expect.any(Function),
     });
     expect(state.queuedMessages).toEqual([]);
   });
@@ -13393,6 +13434,7 @@ describe('ChatInput', () => {
     expect(sendMessageMock).toHaveBeenCalledWith('@README.md', {
       noReply: false,
       onStopped: expect.any(Function),
+      onUnconfirmed: expect.any(Function),
     });
     expect(inputText()).toBe('');
     expect(state.droppedFiles).toEqual([]);
@@ -15385,6 +15427,7 @@ describe('ChatInput', () => {
     expect(sendMessageMock).toHaveBeenCalledWith('continue', {
       noReply: false,
       onStopped: expect.any(Function),
+      onUnconfirmed: expect.any(Function),
     });
     expect(state.sessionUsageLimits['child-1']).toBeUndefined();
     expect(container?.textContent).not.toContain('Usage limit reached');

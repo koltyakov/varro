@@ -242,7 +242,8 @@ used for a subagent blocked on permission; do not present queued tools as active
 the front actionable prompt after the owning assistant response's activity, so completed concurrent
 parts do not appear below the waiting tools or permission block. Preserve prose and other non-activity
 boundaries. A standalone prompt remains the fallback when its owning tool is unavailable, intentionally
-hidden, or outside the mounted virtual range.
+hidden, merged into another card, or outside the mounted virtual range. Consecutive edits to one file
+share a card, so decide whether a tool can hold its prompt from the displayed parts, not the raw ones.
 
 After a user rejects a permission, OpenCode may complete the assistant message with `finish:
 tool-calls` and place `The user rejected permission to use this specific tool call.` on an error-state
@@ -430,6 +431,10 @@ session ID, title, metadata, and standing approval patterns.
   answered member; other already-pending requests remain actionable until acknowledged.
 - Reconciliation and reply events must preserve every underlying request ID, not only the displayed
   leader ID.
+- A manual reply settles only the IDs OpenCode confirmed. Snapshots keep a request visible while its
+  reply is in flight, and a failed reply leaves it actionable. `always` hides the group but holds its
+  other members until a reply event or an authoritative snapshot settles them. If that snapshot still
+  lists a member, skips its session, or fails, show the member again.
 
 ## Automatic Judging
 

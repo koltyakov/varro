@@ -40,6 +40,7 @@ import { openSubagentSessionsView, subagentSessionsRequest } from '../lib/subage
 import { openSideQuestion, sideQuestionView } from './chat/side-question';
 import { EMPTY_SESSION_PRUNE_GRACE_MS } from '../lib/empty-session';
 import { adoptFirstSend } from '../lib/new-chat-draft';
+import { stopPrompts } from '../lib/prompt-admission';
 import {
   requestOpenAttentionSessions,
   requestOpenCompletedSessions,
@@ -3418,6 +3419,356 @@ describe('header status badges', () => {
       }
     }
   );
+
+  describe('retrying a send whose confirmation was lost', () => {
+    type Request = { sessionId: string; messageId: string; text: string };
+
+    /** Stands in for OpenCode: `outcomes` decides whether each request arrives and is confirmed. */
+    function fakeServer(...outcomes: ('confirmed' | 'unconfirmed' | 'undelivered')[]) {
+      const requests: Request[] = [];
+      const history: MessageEntry[] = [];
+      const operations = new SessionSendOperations({
+        createSession: async () => (await openCodeModule.createSession()) ?? null,
+        clearPendingAbort: vi.fn(),
+        resetTodoSync: vi.fn(),
+        syncSessionMcps: async () => {},
+        sendAsync: async (sessionId, body) => {
+          const outcome = outcomes[requests.length] ?? 'confirmed';
+          const messageId = body.messageID!;
+          const text = body.parts.find((part) => part.type === 'text')?.text ?? '';
+          requests.push({ sessionId, messageId, text });
+          // OpenCode keeps the first prompt it receives under an ID.
+          const known = history.some((entry) => entry.info.id === messageId);
+          if (outcome !== 'undelivered' && !known) {
+            history.push(promptEntry(sessionId, messageId, text));
+          }
+          if (outcome !== 'confirmed') throw new Error('Connection interrupted');
+        },
+        syncSession: async () => {},
+        syncSessionMessages: async (sessionId) => {
+          applyState(
+            storePath(
+              'messages',
+              history.filter((entry) => entry.info.sessionID === sessionId)
+            )
+          );
+        },
+        recheckSessionStatus: async () => {},
+        setSessionStatusEntry: (sessionId, status) =>
+          setState(storePath('sessionStatus', { [sessionId]: status })),
+        getMessageCount: () => state.messages.length,
+        continueInterruptedSession: async () => {},
+      });
+      vi.spyOn(openCodeModule, 'sendMessage').mockImplementation(operations.sendMessage);
+      // The session list loads this without a host here, and its error would replace the send's.
+      vi.spyOn(client.varro.sessionHistoryScope, 'get').mockReturnValue(new Promise(() => {}));
+      const lookup = vi
+        .spyOn(client.session, 'messages')
+        .mockImplementation(async (sessionId) =>
+          history.filter((entry) => entry.info.sessionID === sessionId)
+        );
+      return { requests, history, lookup };
+    }
+
+    function promptEntry(sessionID: string, id: string, text: string): MessageEntry {
+      return {
+        info: {
+          id,
+          sessionID,
+          role: 'user',
+          time: { created: Date.now() },
+          agent: 'build',
+          model: { providerID: 'openai', modelID: 'gpt-4o' },
+        },
+        parts: [{ id: `${id}-text`, sessionID, messageID: id, type: 'text', text }],
+      };
+    }
+
+    function send() {
+      flushSolid();
+      click(queryButton('[aria-label="Send (Enter)"]'));
+    }
+
+    async function failFirstSend(text: string) {
+      setConnectionInitialized(true);
+      applyState(storePath('sessions', [session('root', Date.now())]));
+      applyState(storePath('activeSessionId', 'root'));
+      renderChat();
+      setInputText(text);
+      send();
+      await waitFor(() => expect(errorRetry()).toBeTypeOf('function'));
+      expect(inputText()).toBe(text);
+    }
+
+    afterEach(() => {
+      setError(null);
+      setInputText('');
+      applyState(storePath('queuedMessages', []));
+      clearStateRecord('sessionStatus');
+      applyState(storePath('droppedFiles', []));
+      applyState(storePath('messages', []));
+      applyState(storePath('activeSessionId', null));
+      setInputText('');
+    });
+
+    it.each(['Retry', 'Send'] as const)('sends a received prompt once with %s', async (action) => {
+      const { requests } = fakeServer('unconfirmed');
+      await failFirstSend('Only once');
+
+      if (action === 'Retry') errorRetry()?.();
+      else send();
+
+      await waitFor(() => expect(state.messages).toHaveLength(1));
+      expect(requests).toHaveLength(1);
+      expect(state.messages[0]?.info.id).toBe(requests[0]?.messageId);
+      await waitFor(() => expect(error()).toBeNull());
+      expect(inputText()).toBe('');
+      expect(state.failedSessionIds).not.toContain('root');
+      expect(errorRetry()).toBeNull();
+    });
+
+    it('does not queue a received prompt that is already running in the chat', async () => {
+      const { requests, history, lookup } = fakeServer('unconfirmed');
+      await failFirstSend('Only once');
+      applyState(storePath('messages', [...history]));
+      applyState(storePath('sessionStatus', { root: { type: 'busy' } }));
+
+      errorRetry()?.();
+
+      await waitFor(() => expect(inputText()).toBe(''));
+      await waitFor(() => expect(error()).toBeNull());
+      expect(state.queuedMessages).toEqual([]);
+      expect(requests).toHaveLength(1);
+      expect(state.messages).toHaveLength(1);
+      expect(lookup).not.toHaveBeenCalled();
+    });
+
+    it('queues a retry under the original message ID while the session is busy', async () => {
+      const { requests } = fakeServer('unconfirmed');
+      await failFirstSend('Only once');
+      applyState(storePath('sessionStatus', { root: { type: 'busy' } }));
+
+      errorRetry()?.();
+
+      await waitFor(() => expect(state.queuedMessages).toHaveLength(1));
+      // Queue dispatch looks this ID up before sending, so the received prompt is not repeated.
+      expect(state.queuedMessages[0]).toMatchObject({
+        text: 'Only once',
+        messageId: requests[0]?.messageId,
+      });
+      expect(requests).toHaveLength(1);
+    });
+
+    it('resends an undelivered prompt under the same message ID', async () => {
+      const { requests } = fakeServer('undelivered');
+      await failFirstSend('Only once');
+
+      errorRetry()?.();
+
+      await waitFor(() => expect(requests).toHaveLength(2));
+      expect(requests[1]).toEqual(requests[0]);
+      await waitFor(() => expect(state.messages).toHaveLength(1));
+      expect(inputText()).toBe('');
+    });
+
+    it('resends an undelivered prompt under a new message ID with OpenCode v1', async () => {
+      const { requests, lookup } = fakeServer('undelivered');
+      await failFirstSend('Only once');
+      const { serverStatus } = state;
+      applyState((draft) => {
+        draft.serverStatus = { state: 'running', url: 'http://v1', apiVersion: 1 };
+      });
+
+      errorRetry()?.();
+
+      // Before 1.19, v1 does not answer a prompt whose ID is older than the last reply.
+      await waitFor(() => expect(requests).toHaveLength(2));
+      applyState((draft) => {
+        draft.serverStatus = { ...serverStatus };
+      });
+      expect(lookup).toHaveBeenCalledOnce();
+      expect(requests[1]?.messageId).not.toBe(requests[0]?.messageId);
+      await waitFor(() => expect(state.messages).toHaveLength(1));
+    });
+
+    it('keeps the prompt and Retry when the chat cannot be checked', async () => {
+      const { requests, lookup } = fakeServer('unconfirmed');
+      await failFirstSend('Only once');
+      lookup.mockRejectedValueOnce(new Error('Still offline'));
+
+      errorRetry()?.();
+
+      await waitFor(() => expect(error()).toContain('Still offline'));
+      await waitFor(() => expect(errorRetry()).toBeTypeOf('function'));
+      expect(inputText()).toBe('Only once');
+      expect(requests).toHaveLength(1);
+
+      errorRetry()?.();
+
+      await waitFor(() => expect(state.messages).toHaveLength(1));
+      expect(requests).toHaveLength(1);
+      expect(inputText()).toBe('');
+    });
+
+    it('checks the original message again after a second lost confirmation', async () => {
+      const { requests } = fakeServer('undelivered', 'unconfirmed');
+      await failFirstSend('Only once');
+
+      errorRetry()?.();
+      await waitFor(() => expect(requests).toHaveLength(2));
+      await waitFor(() => expect(errorRetry()).toBeTypeOf('function'));
+      errorRetry()?.();
+
+      await waitFor(() => expect(state.messages).toHaveLength(1));
+      expect(requests).toHaveLength(2);
+      expect(requests[1]?.messageId).toBe(requests[0]?.messageId);
+    });
+
+    it.each(['edited', 'cleared and typed again', 'with another file'] as const)(
+      'sends a new prompt when the draft was %s',
+      async (change) => {
+        const { requests, lookup } = fakeServer('unconfirmed');
+        await failFirstSend('Continue');
+        let text = 'Continue';
+        if (change === 'edited') {
+          text = 'Continue with tests';
+          setInputText(text);
+        } else if (change === 'cleared and typed again') {
+          setInputText('');
+          flushSolid();
+          setInputText(text);
+        } else {
+          applyState(
+            storePath('droppedFiles', [{ path: '/repo/a.ts', relativePath: 'a.ts', type: 'file' }])
+          );
+        }
+
+        send();
+
+        await waitFor(() => expect(requests).toHaveLength(2));
+        expect(requests[1]?.text).toBe(text);
+        expect(requests[1]?.messageId).not.toBe(requests[0]?.messageId);
+        expect(lookup).not.toHaveBeenCalled();
+      }
+    );
+
+    it('sends a received first prompt from the session list once', async () => {
+      const { requests } = fakeServer('unconfirmed');
+      const create = vi
+        .spyOn(client.session, 'create')
+        .mockResolvedValue(session('created', Date.now()));
+      setConnectionInitialized(true);
+      openSessionPicker();
+      setInputText('Start here');
+      flushSolid();
+      renderChat();
+      send();
+      await waitFor(() => expect(errorRetry()).toBeTypeOf('function'));
+      expect(state.activeSessionId).toBe('created');
+
+      errorRetry()?.();
+
+      await waitFor(() => expect(state.messages).toHaveLength(1));
+      expect(create).toHaveBeenCalledOnce();
+      expect(requests).toHaveLength(1);
+      expect(inputText()).toBe('');
+    });
+
+    it('keeps one message ID when Retry is tapped twice', async () => {
+      const { requests } = fakeServer('undelivered');
+      await failFirstSend('Only once');
+
+      const retry = errorRetry();
+      retry?.();
+      retry?.();
+
+      await waitFor(() => expect(inputText()).toBe(''));
+      await waitFor(() => expect(state.messages).toHaveLength(1));
+      expect(new Set(requests.map((request) => request.messageId)).size).toBe(1);
+      expect(state.queuedMessages).toEqual([]);
+    });
+
+    it('sends a received draft that has only an attachment once', async () => {
+      const { requests } = fakeServer('unconfirmed');
+      setConnectionInitialized(true);
+      applyState(storePath('sessions', [session('root', Date.now())]));
+      applyState(storePath('activeSessionId', 'root'));
+      applyState(
+        storePath('droppedFiles', [{ path: '/repo/a.ts', relativePath: 'a.ts', type: 'file' }])
+      );
+      renderChat();
+      send();
+      await waitFor(() => expect(error()).toContain('Connection interrupted'));
+      await waitFor(() => expect(state.droppedFiles).toHaveLength(1));
+
+      send();
+
+      await waitFor(() => expect(state.messages).toHaveLength(1));
+      expect(requests).toHaveLength(1);
+      expect(state.droppedFiles).toEqual([]);
+    });
+
+    it('sends a new prompt after the received one was stopped', async () => {
+      const { requests } = fakeServer('unconfirmed');
+      await failFirstSend('Run it');
+      await stopPrompts(['root'], async () => {});
+
+      send();
+
+      await waitFor(() => expect(requests).toHaveLength(2));
+      expect(requests[1]?.messageId).not.toBe(requests[0]?.messageId);
+    });
+
+    it('sends a received edit once', async () => {
+      const { requests, history } = fakeServer();
+      const edit = vi
+        .spyOn(openCodeModule, 'editMessage')
+        .mockImplementation(async (messageId, text, options) => {
+          // The edit deleted the original, then lost the confirmation of its replacement.
+          applyState(storePath('messages', (messages) => messages.slice(0, -1)));
+          history.push(promptEntry('root', 'msg_replacement', text));
+          options?.onUnconfirmed?.({ sessionId: 'root', messageId: 'msg_replacement' });
+          setError(`Connection interrupted while replacing ${messageId}`);
+          return false;
+        });
+      setConnectionInitialized(true);
+      applyState(storePath('sessions', [session('root', Date.now())]));
+      applyState(storePath('activeSessionId', 'root'));
+      applyState(storePath('messages', [promptEntry('root', 'original', 'Before')]));
+      renderChat();
+      startEditingMessage('original', 'root', 'Before');
+      flushSolid();
+      await Promise.resolve();
+      flushSolid();
+      setInputText('After');
+      send();
+      await waitFor(() => expect(edit).toHaveBeenCalledOnce());
+      await waitFor(() => expect(inputText()).toBe('After'));
+
+      send();
+
+      await waitFor(() =>
+        expect(state.messages.map((entry) => entry.info.id)).toEqual(['msg_replacement'])
+      );
+      expect(requests).toHaveLength(0);
+      expect(edit).toHaveBeenCalledOnce();
+      expect(inputText()).toBe('');
+    });
+
+    it('sends the same text in another session as its own prompt', async () => {
+      const { requests } = fakeServer('unconfirmed');
+      await failFirstSend('Continue');
+      applyState(storePath('sessions', [session('root', 1), session('other', 2)]));
+      applyState(storePath('activeSessionId', 'other'));
+      setInputText('Continue');
+
+      send();
+
+      await waitFor(() => expect(requests).toHaveLength(2));
+      expect(requests[1]?.sessionId).toBe('other');
+      expect(requests[1]?.messageId).not.toBe(requests[0]?.messageId);
+    });
+  });
 
   it.each([
     'prompt',

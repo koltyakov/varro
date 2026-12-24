@@ -1098,6 +1098,7 @@ describe('session-controls helpers', () => {
     const restorePrunedMessages = vi.fn();
     const stopLoading = vi.fn();
     const onOptimisticPublish = vi.fn();
+    const onUnconfirmed = vi.fn();
     const releaseRemovals = vi.fn();
     const pruneMessagesFrom = vi.fn(() => restorePrunedMessages);
     const prepareEditedMessageSend = vi.fn(() => async () => false);
@@ -1113,7 +1114,7 @@ describe('session-controls helpers', () => {
       }),
       'user-1',
       'updated prompt',
-      { onOptimisticPublish }
+      { onOptimisticPublish, onUnconfirmed }
     );
     flushSolid();
 
@@ -1124,7 +1125,8 @@ describe('session-controls helpers', () => {
       undefined,
       { providerID: 'openai', modelID: 'gpt-4o' },
       'build',
-      expect.stringMatching(/^msg_/)
+      expect.stringMatching(/^msg_/),
+      onUnconfirmed
     );
     expect(pruneMessagesFrom).toHaveBeenCalledWith('session-1', 'user-1');
     expect(restorePrunedMessages).not.toHaveBeenCalled();

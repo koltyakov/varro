@@ -591,6 +591,350 @@ describe('useOpenCode permission and config flows', () => {
     }
   });
 
+  // https://github.com/koltyakov/varro/issues/93: parallel calls asking for one outside folder.
+  it('keeps the rest of an auto-judged group actionable after allowing one request once', async () => {
+    const handlers = captureServerEventHandlers();
+    configureReconciliationMocks();
+    const ids = ['perm-1', 'perm-2', 'perm-3'];
+    clientMocks.permissionList.mockResolvedValue(ids.map(permissionListItem));
+    clientMocks.varroJudgePermission.mockResolvedValue({ decision: 'ask', reason: 'review' });
+    const { stateModule, hookModule, dispose } = await mountRuntimeInAutoMode();
+    const memberIds = () =>
+      stateModule.state.permissions.flatMap(
+        (item) => item.groupMembers?.map((member) => member.id) ?? [item.id]
+      );
+    const statuses = () =>
+      Object.fromEntries(
+        (stateModule.state.sessionAutoPermissionActivity['session-1'] ?? []).map((item) => [
+          item.permissionId,
+          item.status,
+        ])
+      );
+
+    try {
+      handlers.get('server.connected')?.({});
+      await waitFor(() => expect(memberIds()).toEqual(ids));
+      expect(stateModule.state.permissions).toHaveLength(1);
+
+      for (let answered = 1; answered <= ids.length; answered += 1) {
+        const remaining = ids.slice(answered);
+        clientMocks.permissionList.mockResolvedValue(remaining.map(permissionListItem));
+        await hookModule.respondPermission('session-1', ids[answered - 1]!, 'once');
+        flushSolid();
+        expect(memberIds()).toEqual(remaining);
+
+        // The approved call starts, which reads the pending requests again.
+        const reads = clientMocks.permissionList.mock.calls.length;
+        handlers.get('session.next.tool.called')?.({
+          properties: {
+            sessionID: 'session-1',
+            assistantMessageID: `message-${ids[answered - 1]}`,
+            callID: `call-${ids[answered - 1]}`,
+            tool: 'edit',
+            input: {},
+            timestamp: answered,
+          },
+        });
+        await waitFor(() =>
+          expect(clientMocks.permissionList.mock.calls.length).toBeGreaterThan(reads)
+        );
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        flushSolid();
+        expect(memberIds()).toEqual(remaining);
+        expect(statuses()[ids[answered - 1]!]).toBe('manually-approved');
+        for (const id of remaining) expect(statuses()[id]).not.toBe('manually-approved');
+      }
+      expect(clientMocks.sessionRespondPermission.mock.calls).toEqual(
+        ids.map((id) => ['session-1', id, 'once'])
+      );
+      expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(ids.length);
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
+
+  describe('manual replies to an auto-judged group', () => {
+    async function mountGroup(ids: string[], mode: 'auto' | 'default' = 'auto') {
+      const handlers = captureServerEventHandlers();
+      configureReconciliationMocks();
+      const list = (pending: string[]) =>
+        clientMocks.permissionList.mockResolvedValue(pending.map(permissionListItem));
+      list(ids);
+      clientMocks.varroJudgePermission.mockResolvedValue({ decision: 'ask', reason: 'review' });
+      const mounted = await mountRuntimeInAutoMode();
+      if (mode === 'default') mounted.stateModule.setPermissionModeForSession('session-1', mode);
+      flushSolid();
+      const memberIds = () =>
+        mounted.stateModule.state.permissions.flatMap(
+          (item) => item.groupMembers?.map((member) => member.id) ?? [item.id]
+        );
+      const sync = async () => {
+        const reads = clientMocks.permissionList.mock.calls.length;
+        handlers.get('server.connected')?.({});
+        await waitFor(() =>
+          expect(clientMocks.permissionList.mock.calls.length).toBeGreaterThan(reads)
+        );
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        flushSolid();
+      };
+      await sync();
+      await waitFor(() => expect(memberIds()).toEqual(ids));
+      return { ...mounted, handlers, list, memberIds, sync };
+    }
+
+    it.each([
+      [
+        'accepts the reply',
+        () => clientMocks.sessionRespondPermission.mockResolvedValue(undefined),
+      ],
+      [
+        'no longer has the answered request',
+        () =>
+          clientMocks.sessionRespondPermission.mockRejectedValue(
+            new Error('404 Permission request not found')
+          ),
+      ],
+    ])('shows a peer left pending after always when the server %s', async (_label, reply) => {
+      const group = await mountGroup(['perm-1', 'perm-2']);
+      try {
+        reply();
+        group.list(['perm-2']);
+        await group.hookModule.respondPermission('session-1', 'perm-1', 'always');
+        // Its blocked call cannot produce another event, so the reply itself must recheck.
+        await waitFor(() => {
+          flushSolid();
+          expect(group.memberIds()).toEqual(['perm-2']);
+        });
+        await group.sync();
+        expect(group.memberIds()).toEqual(['perm-2']);
+      } finally {
+        group.dispose();
+        flushSolid();
+      }
+    });
+
+    it.each([
+      ['auto', 'fails', () => clientMocks.permissionList.mockRejectedValue(new Error('Offline'))],
+      [
+        'auto',
+        'skips the session',
+        () =>
+          clientMocks.permissionList.mockResolvedValue({
+            items: [],
+            unavailableSessionIDs: ['session-1'],
+          }),
+      ],
+      [
+        'default',
+        'fails',
+        () => clientMocks.permissionList.mockRejectedValue(new Error('Offline')),
+      ],
+    ] as const)(
+      'shows peers again in %s mode when the read after always %s',
+      async (mode, _label, failRead) => {
+        const group = await mountGroup(['perm-1', 'perm-2'], mode);
+        const reply = deferred<void>();
+        try {
+          clientMocks.sessionRespondPermission.mockReturnValue(reply.promise);
+          failRead();
+          const pending = group.hookModule.respondPermission('session-1', 'perm-1', 'always');
+          // A matching ask can join the group while the reply is in flight.
+          group.stateModule.addPermission(permission('perm-3'));
+          flushSolid();
+          reply.resolve();
+          await pending;
+          await waitFor(() => {
+            flushSolid();
+            expect(group.memberIds()).toEqual(['perm-2', 'perm-3']);
+          });
+          group.list(['perm-2', 'perm-3']);
+          await group.sync();
+          expect(group.memberIds()).toEqual(['perm-2', 'perm-3']);
+        } finally {
+          group.dispose();
+          flushSolid();
+        }
+      }
+    );
+
+    it('shows a peer when the reply event arrives but the always request times out', async () => {
+      const group = await mountGroup(['perm-1', 'perm-2']);
+      const reply = deferred<void>();
+      try {
+        clientMocks.sessionRespondPermission.mockReturnValue(reply.promise);
+        const pending = group.hookModule.respondPermission('session-1', 'perm-1', 'always');
+        clientMocks.permissionList.mockRejectedValue(new Error('Offline'));
+        group.handlers.get('permission.replied')?.({
+          properties: { requestID: 'perm-1', sessionID: 'session-1', reply: 'always' },
+        });
+        flushSolid();
+        reply.reject(new Error('Timed out'));
+        await pending;
+        await waitFor(() => {
+          flushSolid();
+          expect(group.memberIds()).toEqual(['perm-2']);
+        });
+      } finally {
+        group.dispose();
+        flushSolid();
+      }
+    });
+
+    it('shows a peer when a read that began before the reply event skips its session', async () => {
+      const group = await mountGroup(['perm-1', 'perm-2']);
+      const reply = deferred<void>();
+      const older = deferred<{ items: never[]; unavailableSessionIDs: string[] }>();
+      try {
+        clientMocks.sessionRespondPermission.mockReturnValue(reply.promise);
+        const pending = group.hookModule.respondPermission('session-1', 'perm-1', 'always');
+        clientMocks.permissionList.mockReturnValueOnce(older.promise);
+        const reads = clientMocks.permissionList.mock.calls.length;
+        group.handlers.get('server.connected')?.({});
+        await waitFor(() =>
+          expect(clientMocks.permissionList.mock.calls.length).toBeGreaterThan(reads)
+        );
+        group.handlers.get('permission.replied')?.({
+          properties: { requestID: 'perm-1', sessionID: 'session-1', reply: 'always' },
+        });
+        flushSolid();
+        older.resolve({ items: [], unavailableSessionIDs: ['session-1'] });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        group.list(['perm-2']);
+        reply.resolve();
+        await pending;
+        await waitFor(() => {
+          flushSolid();
+          expect(group.memberIds()).toEqual(['perm-2']);
+        });
+      } finally {
+        group.dispose();
+        flushSolid();
+      }
+    });
+
+    it('does not review the answered request again when a peer was confirmed first', async () => {
+      const group = await mountGroup(['perm-1', 'perm-2']);
+      const reply = deferred<void>();
+      try {
+        clientMocks.sessionRespondPermission.mockReturnValueOnce(reply.promise);
+        const pending = group.hookModule.respondPermission('session-1', 'perm-1', 'always');
+        group.handlers.get('permission.replied')?.({
+          properties: { requestID: 'perm-2', sessionID: 'session-1', reply: 'always' },
+        });
+        flushSolid();
+        group.list(['perm-1']);
+        await group.sync();
+        expect(group.memberIds()).toEqual(['perm-1']);
+        reply.resolve();
+        group.list([]);
+        await pending;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        flushSolid();
+        expect(group.memberIds()).toEqual([]);
+        expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(2);
+        expect(clientMocks.sessionRespondPermission).toHaveBeenCalledOnce();
+      } finally {
+        group.dispose();
+        flushSolid();
+      }
+    });
+
+    it('does not bring back members confirmed together when the next read fails', async () => {
+      const ids = ['perm-1', 'perm-2', 'perm-3'];
+      const group = await mountGroup(ids);
+      const reply = deferred<void>();
+      try {
+        clientMocks.sessionRespondPermission.mockReturnValue(reply.promise);
+        const pending = group.hookModule.respondPermission('session-1', 'perm-1', 'always');
+        clientMocks.permissionList.mockRejectedValue(new Error('Offline'));
+        for (const requestID of ids) {
+          group.handlers.get('permission.replied')?.({
+            properties: { requestID, sessionID: 'session-1', reply: 'always' },
+          });
+        }
+        flushSolid();
+        reply.resolve();
+        await pending;
+        await group.sync();
+        expect(group.memberIds()).toEqual([]);
+      } finally {
+        group.dispose();
+        flushSolid();
+      }
+    });
+
+    it('needs no extra read when always confirms every member', async () => {
+      const group = await mountGroup(['perm-1', 'perm-2']);
+      const reply = deferred<void>();
+      try {
+        clientMocks.sessionRespondPermission.mockReturnValue(reply.promise);
+        const reads = clientMocks.permissionList.mock.calls.length;
+        const pending = group.hookModule.respondPermission('session-1', 'perm-1', 'always');
+        for (const requestID of ['perm-1', 'perm-2']) {
+          group.handlers.get('permission.replied')?.({
+            properties: { requestID, sessionID: 'session-1', reply: 'always' },
+          });
+          flushSolid();
+          expect(group.memberIds()).toEqual([]);
+        }
+        reply.resolve();
+        await pending;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        flushSolid();
+        expect(group.memberIds()).toEqual([]);
+        expect(clientMocks.permissionList).toHaveBeenCalledTimes(reads);
+      } finally {
+        group.dispose();
+        flushSolid();
+      }
+    });
+
+    it.each(['once', 'always', 'reject'] as const)(
+      'keeps the prompt when a snapshot lands during a failed %s reply',
+      async (response) => {
+        const group = await mountGroup(['perm-1', 'perm-2']);
+        const reply = deferred<void>();
+        try {
+          clientMocks.sessionRespondPermission.mockReturnValue(reply.promise);
+          const pending = group.hookModule.respondPermission('session-1', 'perm-1', response);
+          await group.sync();
+          expect(group.memberIds()).toEqual(['perm-1', 'perm-2']);
+          reply.reject(new Error('Reply failed'));
+          await pending;
+          flushSolid();
+          expect(group.memberIds()).toEqual(['perm-1', 'perm-2']);
+          await group.sync();
+          expect(group.memberIds()).toEqual(['perm-1', 'perm-2']);
+        } finally {
+          group.dispose();
+          flushSolid();
+        }
+      }
+    );
+
+    it('does not review a rejected request again after its sibling failed', async () => {
+      const group = await mountGroup(['perm-1', 'perm-2']);
+      try {
+        clientMocks.sessionRespondPermission
+          .mockRejectedValueOnce(new Error('Reply failed'))
+          .mockResolvedValue(undefined);
+        await group.hookModule.respondPermission('session-1', 'perm-1', 'reject');
+        flushSolid();
+        expect(group.memberIds()).toEqual(['perm-1']);
+        group.list([]);
+        await group.hookModule.respondPermission('session-1', 'perm-1', 'always');
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        flushSolid();
+        expect(group.memberIds()).toEqual([]);
+        expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(2);
+      } finally {
+        group.dispose();
+        flushSolid();
+      }
+    });
+  });
+
   it('keeps prompts visible and sends no automatic work without initial ownership', async () => {
     const serverEventHandlers = captureServerEventHandlers();
     configureReconciliationMocks();

@@ -1,6 +1,7 @@
 import { createSignal } from 'solid-js';
 import { postMessage } from './bridge';
 import { getNewChatDraftGeneration } from './new-chat-draft';
+import { forgetStoppedSends } from './unconfirmed-send';
 
 // Register before the first await, including queue claims and edits. The ID
 // follows the send across lazy creation, where no session ID exists yet.
@@ -72,6 +73,7 @@ export function pendingStop(id: string | null) {
 }
 
 export function stopPrompts(ids: string[], abort: () => Promise<void>) {
+  forgetStoppedSends(ids);
   const draft = getNewChatDraftGeneration();
   for (const prompt of preparing.values()) {
     const id = prompt.sessionId;

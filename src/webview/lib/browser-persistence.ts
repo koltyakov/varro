@@ -162,7 +162,9 @@ function shouldUseLocalStorage(key: string): boolean {
   }
   if (
     contextRecord?.surface &&
-    (WEBVIEW_INSTANCE_KEYS.has(key) || key.startsWith('varro.inputDraft:'))
+    (WEBVIEW_INSTANCE_KEYS.has(key) ||
+      key.startsWith('varro.inputDraft:') ||
+      key.startsWith('varro.unconfirmedSend:'))
   )
     return false;
   return !(contextRecord?.surface === 'editor' && EDITOR_INSTANCE_KEYS.has(key));

@@ -2,11 +2,16 @@ import {
   getPermissionGroupMembers,
   getSessionTreeIds,
   getSessionTreeRootId,
+  groupActiveEdits,
   state,
 } from '../../lib/state';
+import { getFileEditRuns } from '../../lib/file-edit-totals';
+import { collapseLeadingDuplicateFileEvents } from '../../lib/message-event-collapse';
 import { shouldShowAssistantPartInline } from '../../lib/part-utils';
 import { getToolCallLookupKey } from '../../lib/tool-call-matching';
 import type { MessageEntry, Permission, QuestionRequest } from '../../types';
+import { hasVisibleProjectedText, type StreamingLayoutProjection } from './row-layout';
+import { getPresentationPartKey } from './streaming-presentation';
 
 type PendingPermissionSequenceEntry = {
   memberIds: string[];
@@ -122,13 +127,45 @@ export function reconcilePendingPermissionSequence(
   };
 }
 
-export function getLinkedToolCallKeys(messages: MessageEntry[]) {
+/**
+ * Parts that keep a row of their own. Consecutive edits to one file share a card, which shows only
+ * the latest edit or, across messages, the earlier one. Text between two edits separates them as soon as
+ * it is displayed, which can be before it is stored.
+ */
+function getDisplayedParts(
+  entry: MessageEntry,
+  previousFileEventSignature: string | null,
+  streaming?: StreamingLayoutProjection
+) {
+  if (entry.info.role !== 'assistant') return entry.parts;
+  const visible = collapseLeadingDuplicateFileEvents(
+    entry.parts,
+    previousFileEventSignature
+  ).filter((part) => {
+    if (streaming?.hiddenPartKeys?.has(getPresentationPartKey(part))) return false;
+    return part.type === 'text'
+      ? hasVisibleProjectedText(part, streaming)
+      : shouldShowAssistantPartInline(part);
+  });
+  return getFileEditRuns(visible, !groupActiveEdits()).map((run) => run.part);
+}
+
+/**
+ * Tool calls whose own row can hold a prompt. An edit merged into another card is not one of them,
+ * so its request falls back to a standalone prompt instead of disappearing.
+ */
+export function getLinkedToolCallKeys(
+  messages: MessageEntry[],
+  previousFileEventSignatures?: ReadonlyMap<string, string | null>,
+  streaming?: StreamingLayoutProjection
+) {
   const keys = new Set<string>();
 
   for (const entry of messages) {
     const messageId = entry.info.id;
     const sessionId = entry.info.sessionID;
-    for (const part of entry.parts) {
+    const previousSignature = previousFileEventSignatures?.get(messageId) ?? null;
+    for (const part of getDisplayedParts(entry, previousSignature, streaming)) {
       if (
         part.type !== 'tool' ||
         part.messageID !== messageId ||

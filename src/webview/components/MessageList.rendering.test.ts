@@ -1684,6 +1684,160 @@ describe('MessageList loading states', () => {
     expect(container?.querySelectorAll('.permission-prompt')).toHaveLength(1);
   });
 
+  describe('edits that would merge into another card while waiting for permission', () => {
+    const outside = '/outside/notes.md';
+
+    function editPart(
+      id: string,
+      messageID: string,
+      status: 'running' | 'completed',
+      filePath = outside
+    ): ToolPart {
+      const input = { filePath, oldString: 'before', newString: 'after' };
+      return {
+        ...toolPart(id, messageID, `call-${id}`),
+        tool: 'edit',
+        state:
+          status === 'running'
+            ? { status, input, time: { start: 1 } }
+            : {
+                status,
+                input,
+                output: 'Edited',
+                title: filePath,
+                metadata: {},
+                time: { start: 1, end: 2 },
+              },
+      };
+    }
+
+    function permissionFor(
+      part: ToolPart,
+      type: 'external_directory' | 'edit',
+      created = 1
+    ): Permission {
+      return {
+        id: `${type}-${part.id}`,
+        type,
+        sessionID: 'session-1',
+        messageID: part.messageID,
+        callID: part.callID,
+        title: `${type} ${outside}`,
+        metadata: {},
+        time: { created },
+      };
+    }
+
+    async function settle() {
+      flushSolid();
+      await Promise.resolve();
+      flushSolid();
+    }
+
+    const prompts = () => container!.querySelectorAll('.permission-prompt');
+
+    it.each([
+      ['the same file', outside],
+      ['another file', '/outside/other.md'],
+    ])('shows the prompt when the previous step edited %s', async (_label, previousFile) => {
+      const waiting = editPart('edit-2', 'assistant-2', 'running');
+      openBusySession([
+        { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Edit the notes')] },
+        {
+          info: assistantMessage('assistant-1', { parentID: 'user-1' }),
+          parts: [editPart('edit-1', 'assistant-1', 'completed', previousFile)],
+        },
+        { info: assistantMessage('assistant-2', { parentID: 'user-1' }), parts: [waiting] },
+      ]);
+      mountList();
+      await settle();
+
+      // An edit outside the workspace asks for the folder, then for the edit itself.
+      for (const type of ['external_directory', 'edit'] as const) {
+        setState(storePath('permissions', [permissionFor(waiting, type)]));
+        await settle();
+        expect(prompts()).toHaveLength(1);
+        expect(prompts()[0]!.textContent).toContain(type);
+      }
+
+      setState(storePath('permissions', []));
+      await settle();
+      expect(prompts()).toHaveLength(0);
+    });
+
+    it('keeps the prompt when the waiting edit arrives after its permission', async () => {
+      const waiting = editPart('edit-2', 'assistant-2', 'running');
+      openBusySession([
+        { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Edit the notes')] },
+        {
+          info: assistantMessage('assistant-1', { parentID: 'user-1' }),
+          parts: [editPart('edit-1', 'assistant-1', 'completed')],
+        },
+        { info: assistantMessage('assistant-2', { parentID: 'user-1' }), parts: [] },
+      ]);
+      mountList();
+      setState(storePath('permissions', [permissionFor(waiting, 'external_directory')]));
+      await settle();
+      expect(prompts()).toHaveLength(1);
+
+      // The call can be published before its input, which is when it starts to merge.
+      upsertPart({ ...waiting, state: { status: 'pending', input: {}, raw: '' } });
+      await settle();
+      expect(prompts()).toHaveLength(1);
+
+      upsertPart(waiting);
+      await settle();
+      expect(prompts()).toHaveLength(1);
+    });
+
+    it('shows each prompt when parallel edits to one file wait in the same message', async () => {
+      const first = editPart('edit-1', 'assistant-1', 'running');
+      const second = editPart('edit-2', 'assistant-1', 'running');
+      openBusySession([
+        { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Edit the notes')] },
+        { info: assistantMessage('assistant-1', { parentID: 'user-1' }), parts: [first, second] },
+      ]);
+      mountList();
+      for (const part of [first, second]) {
+        setState(storePath('permissions', [permissionFor(part, 'edit')]));
+        await settle();
+        expect(prompts()).toHaveLength(1);
+      }
+    });
+
+    it.each([
+      ['separates the edits', '', 'Next edit'],
+      ['is a hidden workspace marker', '[Working', ' directory: /workspace]'],
+    ])('shows one prompt while streamed text %s', async (_label, stored, delta) => {
+      const first = editPart('edit-1', 'assistant-1', 'running');
+      const info = assistantMessage('assistant-1', { parentID: 'user-1', time: { created: 2 } });
+      openBusySession([
+        { info: userMessage('user-1'), parts: [textPart('prompt-1', 'Edit the notes')] },
+        { info, parts: [first] },
+      ]);
+      mountList();
+      setState(storePath('permissions', [permissionFor(first, 'edit')]));
+      await settle();
+      expect(prompts()).toHaveLength(1);
+
+      // The delta is displayed before it reaches the stored part.
+      upsertPart({ ...textPart('between', stored), messageID: info.id });
+      applyMessagePartDelta(info.id, 'between', delta, info.sessionID);
+      await settle();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(state.messages.at(-1)?.parts[1]).toMatchObject({ text: stored });
+      upsertPart(editPart('edit-2', 'assistant-1', 'running'));
+      await settle();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await settle();
+      expect(prompts()).toHaveLength(1);
+
+      finishMessageStreaming(info.id);
+      await settle();
+      expect(prompts()).toHaveLength(1);
+    });
+  });
+
   it('shows a retry action in the history banner when loading earlier messages failed', async () => {
     setSessions([session('session-1', { time: { created: 1, updated: 2 } })]);
     flushSolid();

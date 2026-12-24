@@ -42,6 +42,7 @@ export const STORAGE_KEYS = {
   rejectedToolCalls: 'varro.rejectedToolCalls.v1',
   inputDraftFiles: 'varro.inputDraftFiles',
   inputDraftProblems: 'varro.inputDraftProblems',
+  unconfirmedSend: 'varro.unconfirmedSend',
   lastActiveSessionId: 'varro.lastActiveSessionId',
   lastOpenedView: 'varro.lastOpenedView',
   editorViewId: 'varro.editorViewId',

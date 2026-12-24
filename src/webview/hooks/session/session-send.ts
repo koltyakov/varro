@@ -48,6 +48,12 @@ import {
   pendingStop,
   promptStopped,
 } from '../../lib/prompt-admission';
+import { promptWasAdmitted, resendMessageId } from '../../lib/admitted-prompt';
+import {
+  findUnconfirmedSend,
+  forgetUnconfirmedSend,
+  trackUnconfirmedSend,
+} from '../../lib/unconfirmed-send';
 import { appStore } from '../../lib/stores/app-store';
 import { composerStore } from '../../lib/stores/composer-store';
 import { permissionsStore } from '../../lib/stores/permissions-store';
@@ -166,6 +172,10 @@ type SessionSendOptions = SendFlowOptions & {
   detachComposer?: boolean;
   onBlockedByEarlierSend?: (unsent: readonly string[]) => void;
   onStopped?: () => void;
+  // The request is about to leave. If it fails, OpenCode may still have received the prompt.
+  onUnconfirmed?: (prompt: { sessionId: string; messageId: string }) => void;
+  // For sending such a prompt again: resolves true if it did arrive, and nothing is sent.
+  wasAdmitted?: () => Promise<boolean>;
   validateBeforeSend?: () => Promise<boolean>;
 };
 
@@ -1393,13 +1403,31 @@ export class SessionSendOperations {
                 part.type === 'subtask'
             )
             .map(({ id: _id, sessionID: _sessionID, messageID: _messageID, ...part }) => part);
-          const messageID = createOpenCodeMessageID();
+          // An answer has no draft, so its unconfirmed retry is kept under the answer's ID.
+          const retryKey = `retry:${targetMessageId}`;
+          const earlierRetry = findUnconfirmedSend(retryKey, targetSessionId);
+          const messageID = earlierRetry
+            ? resendMessageId(earlierRetry.messageId)
+            : createOpenCodeMessageID();
           const finish = beginPrompt(messageID, targetSessionId);
           try {
+            if (
+              earlierRetry &&
+              (await promptWasAdmitted(targetSessionId, earlierRetry.messageId, targetMessageId))
+            ) {
+              forgetUnconfirmedSend(retryKey);
+              await Promise.allSettled([
+                this.deps.syncSession(targetSessionId),
+                this.deps.syncSessionMessages(targetSessionId),
+                this.deps.recheckSessionStatus(targetSessionId),
+              ]);
+              return;
+            }
             await this.deps.syncSessionMcps(targetSessionId);
             const stop = pendingStop(targetSessionId);
             if (stop) await stop.catch(() => {});
             if (promptStopped(messageID)) return;
+            trackUnconfirmedSend(retryKey, { sessionId: targetSessionId, messageId: messageID });
             await this.deps.sendAsync(targetSessionId, {
               messageID,
               parts,
@@ -1408,6 +1436,7 @@ export class SessionSendOperations {
               variant: original.info.model.variant,
               followupTitle: original.info.followupTitle,
             });
+            forgetUnconfirmedSend(retryKey);
             if (promptStopped(messageID)) return;
           } finally {
             finish();
@@ -1506,6 +1535,23 @@ export async function sendMessageWithDependencies(
     }
   }
 
+  if (options?.wasAdmitted) {
+    let admitted: boolean;
+    try {
+      admitted = await options.wasAdmitted();
+    } catch (err) {
+      if (deps.getActiveSessionId() === sessionId) {
+        deps.setError(err instanceof Error ? err.message : 'Could not check the previous send');
+      }
+      return false;
+    }
+    if (admitted) {
+      await finishAdmittedPrompt(deps, sessionId);
+      return true;
+    }
+    if (promptStopped(messageId)) return false;
+  }
+
   const isQueuedDispatch = !!options?.queuedMessageDispatch;
   const currentWorkspaceDirectory = appStore.state.editorContext.workspacePath;
   const isForeignQueuedDispatch =
@@ -1593,6 +1639,7 @@ export async function sendMessageWithDependencies(
     !!deps.commitSentComposerAttachments &&
     !!deps.restoreSentComposerAttachments;
   if (canClearComposerBeforeSend) deps.clearSentComposerAttachments?.();
+  options?.onUnconfirmed?.({ sessionId, messageId });
 
   try {
     if (options?.workspaceDirectory) {
@@ -1672,6 +1719,38 @@ export async function sendMessageWithDependencies(
     }
     deps.setError(baseMessage);
     return false;
+  }
+}
+
+async function finishAdmittedPrompt(
+  deps: Pick<
+    Parameters<typeof sendMessageWithDependencies>[0],
+    | 'getActiveSessionId'
+    | 'setError'
+    | 'setSessionFailed'
+    | 'shouldClearComposerAfterSend'
+    | 'clearSentComposerAttachments'
+    | 'commitSentComposerAttachments'
+    | 'syncSession'
+    | 'syncSessionMessages'
+    | 'recheckSessionStatus'
+    | 'logError'
+  >,
+  sessionId: string
+) {
+  deps.setSessionFailed(sessionId, false);
+  if (deps.getActiveSessionId() === sessionId) deps.setError(null);
+  if (deps.shouldClearComposerAfterSend()) {
+    deps.clearSentComposerAttachments?.();
+    deps.commitSentComposerAttachments?.(sessionId);
+  }
+  const results = await Promise.allSettled([
+    deps.syncSession(sessionId),
+    deps.syncSessionMessages(sessionId),
+    deps.recheckSessionStatus(sessionId),
+  ]);
+  for (const result of results) {
+    if (result.status === 'rejected') deps.logError?.('admittedPromptSync', result.reason);
   }
 }
 

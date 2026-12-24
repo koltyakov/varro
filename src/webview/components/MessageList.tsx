@@ -9117,7 +9117,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           activePermissionMessageId === messageId ||
           editingMessage()?.messageId === messageId
       );
-      return getLinkedToolCallKeys(rendered);
+      return getLinkedToolCallKeys(
+        rendered,
+        previousTrailingFileEventSignatureMap(),
+        streamingLayoutProjection()
+      );
     },
     { lazy: true }
   );

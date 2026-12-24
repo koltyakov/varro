@@ -1,5 +1,5 @@
 import type { Accessor, Setter } from 'solid-js';
-import { onCleanup } from 'solid-js';
+import { createEffect, onCleanup } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { captureExtensionContexts } from '../../host/extensions';
 import type { ExtensionContext } from '../../../shared/extension-context';
@@ -60,6 +60,17 @@ import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
 import { getLeadingSlashCommand } from './completion';
 import { getSideQuestionText } from '../../../shared/side-question';
 import { logError } from '../../lib/log';
+import { promptWasAdmitted, resendMessageId } from '../../lib/admitted-prompt';
+import { readInputDraft } from '../../lib/input-draft-persistence';
+import {
+  describeDraft,
+  findUnconfirmedSend,
+  forgetClearedDraft,
+  forgetUnconfirmedSend,
+  settleUnconfirmedSend,
+  trackUnconfirmedSend,
+  type UnconfirmedSend,
+} from '../../lib/unconfirmed-send';
 import type { createComposerModel } from './composer-model';
 import type { createComposerAttachments } from './composer-attachments';
 import {
@@ -180,6 +191,13 @@ export function createComposerSend(options: SendOptions) {
     });
   }
 
+  createEffect(
+    () => (inputText() ? null : currentDraftKey()),
+    (clearedDraftKey) => {
+      if (clearedDraftKey) forgetClearedDraft(clearedDraftKey);
+    }
+  );
+
   function captureQueuedModelSnapshot(sessionId: string) {
     const persistedSelection = getSelectedModelForSession(sessionId);
     const current = currentModel();
@@ -203,6 +221,33 @@ export function createComposerSend(options: SendOptions) {
         },
       },
     };
+  }
+
+  /** Checks for the original message before sending a draft again, and reports each request. */
+  function captureConfirmation(
+    resend: UnconfirmedSend | undefined,
+    sessionId: string | null,
+    editedMessageId: string | undefined,
+    onUnconfirmed: (send: UnconfirmedSend) => void
+  ) {
+    // An edit deletes the edited message and everything after it.
+    const edited = state.messages.findIndex((entry) => entry.info.id === editedMessageId);
+    const kept = edited < 0 ? state.messages : state.messages.slice(0, edited);
+    const earlierMessageId =
+      resend?.earlierMessageId ??
+      kept.findLast(
+        (entry) => entry.info.role === 'assistant' && entry.info.sessionID === sessionId
+      )?.info.id;
+    const confirmation: Pick<
+      NonNullable<Parameters<typeof sendMessage>[1]>,
+      'messageId' | 'wasAdmitted' | 'onUnconfirmed'
+    > = { onUnconfirmed: (prompt) => onUnconfirmed({ ...prompt, earlierMessageId }) };
+    if (resend) {
+      confirmation.messageId = resendMessageId(resend.messageId);
+      confirmation.wasAdmitted = () =>
+        promptWasAdmitted(resend.sessionId, resend.messageId, resend.earlierMessageId);
+    }
+    return confirmation;
   }
 
   function sendFromUi(mode?: 'queue' | 'queue-paused' | 'steer') {
@@ -325,6 +370,20 @@ export function createComposerSend(options: SendOptions) {
       queuedAttachments.inlineProblems?.length;
 
     const editing = composerEditingMessage();
+    const draftContent = describeDraft(text, queuedAttachments, editing?.messageId);
+    const resend = findUnconfirmedSend(sendDraftKey, sendSessionId, () => draftContent);
+    const resendArrived =
+      !!resend && state.messages.some((entry) => entry.info.id === resend.messageId);
+    let unconfirmed: UnconfirmedSend | undefined;
+    // Lazy creation moves the draft to the new session before its request leaves.
+    const track = (send: UnconfirmedSend) => {
+      unconfirmed = send;
+      trackUnconfirmedSend(owner.key, send, draftContent);
+    };
+    const settle = (keep: boolean) => {
+      if (unconfirmed) settleUnconfirmedSend(owner.key, unconfirmed.messageId, keep);
+    };
+    const confirmation = captureConfirmation(resend, sendSessionId, editing?.messageId, track);
     if (editing) {
       const selectedAgent = composerSelectedAgent() ?? undefined;
       const submittedAgentPick =
@@ -361,6 +420,7 @@ export function createComposerSend(options: SendOptions) {
       invalidatePendingPdfAttachments();
       setSubmittingEdit(editing);
       hideSubmittedAttachments(sendSessionId);
+      if (resend) track(resend);
       setInputText('');
       const clearedInputVersion = inputTextMutationVersion();
       resetPastedImageIndex();
@@ -380,6 +440,7 @@ export function createComposerSend(options: SendOptions) {
             },
             selectedModel,
             selectedAgent,
+            onUnconfirmed: confirmation.onUnconfirmed,
             onOptimisticPublish: () => {
               optimisticPublished = true;
               setSubmittingEdit(null);
@@ -389,6 +450,7 @@ export function createComposerSend(options: SendOptions) {
         } else {
           clearUsageLimitsForSessionTree(composerSessionId());
           sent = await sendMessage(text, {
+            ...confirmation,
             agent: selectedAgent,
             queuedAttachments: {
               ...queuedAttachments,
@@ -438,6 +500,7 @@ export function createComposerSend(options: SendOptions) {
         }
         setInputText(text);
       }
+      settle(!sent && (readInputDraft(owner.key) ?? '') === text);
       if (!sent) options.animation.cancelSendAnimation();
       setSendingInlineAttachments(null);
       return;
@@ -455,6 +518,7 @@ export function createComposerSend(options: SendOptions) {
     if (mode === 'steer' && queueOnlySelection()) mode = 'queue';
 
     if (
+      !resendArrived &&
       mode !== 'steer' &&
       mode !== 'after-stop' &&
       (shouldQueue || sendSessionWasBusy || queuedEdit?.sessionId === sendSessionId) &&
@@ -506,6 +570,8 @@ export function createComposerSend(options: SendOptions) {
       const message = {
         id: createAttachmentID(),
         sessionId,
+        // Queue dispatch checks the chat for a message ID it already has before sending.
+        ...(resend && { messageId: resend.messageId }),
         text: sendableText,
         agent: state.selectedAgent ? state.selectedAgent : undefined,
         paused: savePaused || queuedMessagePaused ? true : undefined,
@@ -546,6 +612,7 @@ export function createComposerSend(options: SendOptions) {
         queuedEdit?.sessionId === sessionId && replaceQueuedMessage(queuedEdit.id, message);
       holdComposerHeightUntilMessageAppend(sessionId);
       if (!replaced) enqueueMessage(message);
+      forgetUnconfirmedSend(sendDraftKey);
       traceQueue('send.queued', sessionId, { itemId: message.id });
       if (currentDraftKey() !== sendDraftKey) {
         writeOwnedDraft(sendDraftKey, '');
@@ -582,6 +649,7 @@ export function createComposerSend(options: SendOptions) {
     hideSubmittedAttachments(sendSessionId);
     const followingFirstSend = !props.newSession && firstSendPending();
     const finishFirstSend = beginFirstSend(sendSessionId, props.newSession);
+    if (resend) track(resend);
     const finishDraft = clearDraftForSend(sendDraftKey);
     resetPastedImageIndex();
     clearUsageLimitsForSessionTree(sendSessionId);
@@ -607,6 +675,7 @@ export function createComposerSend(options: SendOptions) {
               detachComposer: props.newSession ? true : undefined,
             };
       if (capturedTarget !== undefined) sendOptions.targetSessionId = capturedTarget;
+      Object.assign(sendOptions, confirmation);
       sendOptions.onStopped = () => {
         stopped = true;
       };
@@ -647,6 +716,7 @@ export function createComposerSend(options: SendOptions) {
       sent ? undefined : (recoveryText ?? text),
       stopped
     );
+    settle(!sent && !stopped && (readInputDraft(owner.key) ?? '') === text);
     (() => {
       if (!sent) options.animation.cancelSendAnimation();
       setSendingInlineAttachments(null);

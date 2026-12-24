@@ -33,6 +33,8 @@ import { appStore } from '../lib/stores/app-store';
 import { composerStore } from '../lib/stores/composer-store';
 import { routingStore } from '../lib/stores/routing-store';
 import { startNewChatDraft } from '../lib/new-chat-draft';
+import { client } from '../lib/client';
+import { stopPrompts } from '../lib/prompt-admission';
 import { SessionSendOperations } from './session/session-send';
 import { parseInlineProblem, problemReferenceMarker } from '../lib/editor-problems';
 
@@ -1906,6 +1908,172 @@ describe('SessionSendOperations', () => {
       'session-1',
       expect.objectContaining({ messageID: 'msg_queued_retry' }),
       { directory: '/repo-a' }
+    );
+  });
+
+  describe('after a lost confirmation', () => {
+    const file = { path: '/repo/new.ts', relativePath: 'new.ts', type: 'file' as const };
+
+    beforeEach(() => {
+      appStore.setState(storePath('activeSessionId', 'session-1'));
+      composerStore.clearDroppedFiles();
+      flushSolid();
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      composerStore.clearDroppedFiles();
+      appStore.setState(storePath('messages', []));
+      flushSolid();
+    });
+
+    it('reports a prompt as unconfirmed only once its request was attempted', async () => {
+      const onUnconfirmed = vi.fn();
+      const sendAsync = vi.fn<SendAsync>(async () => {
+        throw new Error('Connection interrupted');
+      });
+      const ensurePermission = vi.fn(async () => false);
+      const operations = createOperations(sendAsync, ensurePermission);
+
+      expect(await operations.sendMessage('Hello', { onUnconfirmed })).toBe(false);
+      expect(onUnconfirmed).not.toHaveBeenCalled();
+
+      ensurePermission.mockResolvedValue(true);
+      expect(await operations.sendMessage('Hello', { messageId: 'msg_1', onUnconfirmed })).toBe(
+        false
+      );
+      expect(onUnconfirmed).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 'session-1',
+        messageId: 'msg_1',
+      });
+    });
+
+    it('finishes a prompt OpenCode already has without sending it', async () => {
+      composerStore.addContextFile(file);
+      flushSolid();
+      const sendAsync = vi.fn<SendAsync>(async () => {});
+      const syncSessionMessages = vi.fn(async () => {});
+      const recheckSessionStatus = vi.fn(async () => {});
+      const operations = createOperations(sendAsync, undefined, {
+        syncSessionMessages,
+        recheckSessionStatus,
+      });
+
+      expect(
+        await operations.sendMessage('Hello', {
+          messageId: 'msg_1',
+          wasAdmitted: async () => true,
+        })
+      ).toBe(true);
+      flushSolid();
+
+      expect(sendAsync).not.toHaveBeenCalled();
+      expect(appStore.state.droppedFiles).toEqual([]);
+      expect(syncSessionMessages).toHaveBeenCalledExactlyOnceWith('session-1');
+      expect(recheckSessionStatus).toHaveBeenCalledExactlyOnceWith('session-1');
+    });
+
+    it('neither sends nor drops attachments when the earlier send cannot be checked', async () => {
+      composerStore.addContextFile(file);
+      flushSolid();
+      const sendAsync = vi.fn<SendAsync>(async () => {});
+
+      expect(
+        await createOperations(sendAsync).sendMessage('Hello', {
+          messageId: 'msg_1',
+          wasAdmitted: async () => {
+            throw new Error('Still offline');
+          },
+        })
+      ).toBe(false);
+      flushSolid();
+
+      expect(sendAsync).not.toHaveBeenCalled();
+      expect(error()).toBe('Still offline');
+      expect(appStore.state.droppedFiles.map((entry) => entry.path)).toEqual([file.path]);
+    });
+
+    it.each(['received', 'not received', 'not received by OpenCode v1', 'stopped'] as const)(
+      'retries a failed answer whose first retry was %s',
+      async (outcome) => {
+        const model = { providerID: 'openai', modelID: 'gpt-4o' };
+        const prompt = (id: string) => ({
+          info: {
+            id,
+            sessionID: 'session-1',
+            role: 'user' as const,
+            time: { created: 1 },
+            agent: 'build',
+            model,
+          },
+          parts: [
+            {
+              id: `${id}-1`,
+              sessionID: 'session-1',
+              messageID: id,
+              type: 'text' as const,
+              text: 'Hi',
+            },
+          ],
+        });
+        appStore.setState(
+          storePath('messages', [
+            prompt('user-1'),
+            {
+              info: {
+                id: 'assistant-1',
+                sessionID: 'session-1',
+                role: 'assistant',
+                time: { created: 2 },
+                parentID: 'user-1',
+                ...model,
+                mode: 'build',
+                path: { cwd: '/repo', root: '/repo' },
+                cost: 0,
+                tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+              },
+              parts: [],
+            },
+          ])
+        );
+        flushSolid();
+        const sendAsync = vi
+          .fn<SendAsync>(async () => {})
+          .mockRejectedValueOnce(new Error('Connection interrupted'));
+        const syncSessionMessages = vi.fn(async () => {});
+        const operations = createOperations(sendAsync, undefined, { syncSessionMessages });
+        await operations.retryMessage('assistant-1');
+        expect(error()).toBe('Connection interrupted');
+        const firstId = sendAsync.mock.calls[0]![1].messageID!;
+        vi.spyOn(client.session, 'messages').mockResolvedValue(
+          outcome.startsWith('not received') ? [prompt('user-1')] : [prompt(firstId)]
+        );
+        const { serverStatus } = appStore.state;
+        if (outcome === 'not received by OpenCode v1') {
+          appStore.setState((draft) => {
+            draft.serverStatus = { state: 'running', url: 'http://v1', apiVersion: 1 };
+          });
+          flushSolid();
+        }
+        if (outcome === 'stopped') await stopPrompts(['session-1'], async () => {});
+
+        await operations.retryMessage('assistant-1');
+        appStore.setState((draft) => {
+          draft.serverStatus = { ...serverStatus };
+        });
+        flushSolid();
+
+        expect(error()).toBeNull();
+        if (outcome === 'received') {
+          expect(sendAsync).toHaveBeenCalledOnce();
+          expect(syncSessionMessages).toHaveBeenCalledExactlyOnceWith('session-1');
+          return;
+        }
+        expect(sendAsync).toHaveBeenCalledTimes(2);
+        const secondId = sendAsync.mock.calls[1]![1].messageID;
+        if (outcome === 'not received') expect(secondId).toBe(firstId);
+        else expect(secondId).not.toBe(firstId);
+      }
     );
   });
 });

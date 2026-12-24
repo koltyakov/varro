@@ -21,6 +21,7 @@ import {
 import { client, serverEvents } from '../../lib/client';
 import { sendMessage } from '../../hooks/useOpenCode';
 import { createOpenCodeMessageID } from '../../../shared/opencode-id';
+import { resendMessageId } from '../../lib/admitted-prompt';
 import { beginPrompt, promptStopped } from '../../lib/prompt-admission';
 import { captureSessionStatusSnapshotTime, sessionStore } from '../../lib/stores/session-store';
 import { queuedMessageWasAdmitted } from './queued-message-history';
@@ -93,7 +94,7 @@ export function createQueueDispatch(deps: QueueOptions) {
     if (!claimed) return;
     setQueuedMessageFailed(item.id, false);
     const priorAttemptId = item.messageId;
-    const messageId = priorAttemptId ?? createOpenCodeMessageID();
+    let messageId = priorAttemptId ?? createOpenCodeMessageID();
     const workspaceDirectory = getQueuedMessageWorkspaceDirectory(item);
     const currentWorkspaceDirectory = state.editorContext.workspacePath;
     const isForeignWorkspace =
@@ -103,7 +104,7 @@ export function createQueueDispatch(deps: QueueOptions) {
     if (!priorAttemptId) replaceQueuedMessage(item.id, { ...item, messageId });
     let sent = false;
     let dispatchLease: number | null = null;
-    const finish = beginPrompt(messageId, item.sessionId);
+    let finish = beginPrompt(messageId, item.sessionId);
     try {
       if (priorAttemptId) {
         dispatchLease = await claimQueuedMessageDispatch(item);
@@ -119,6 +120,14 @@ export function createQueueDispatch(deps: QueueOptions) {
         if (admitted) {
           removeQueuedMessage(item.id);
           return;
+        }
+        if (promptStopped(messageId)) return;
+        const resendId = resendMessageId(messageId);
+        if (resendId !== messageId) {
+          finish();
+          messageId = resendId;
+          finish = beginPrompt(messageId, item.sessionId);
+          replaceQueuedMessage(item.id, { ...item, messageId });
         }
       }
       dispatchLease = await claimQueuedMessageDispatch(item);
