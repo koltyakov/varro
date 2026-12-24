@@ -1455,6 +1455,78 @@ describe('SessionListView model details', () => {
     expect(container.querySelectorAll('.session-item-title-text')).toHaveLength(1);
   });
 
+  it('shows the group status on a collapsed worktree header', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+    });
+    openRepoWorkspace();
+    const now = Date.now();
+    seedSessions([
+      session('idle-session', now - 3_000, { directory: '/repo' }),
+      session('running-session', now - 1_000, {
+        directory: '/worktrees/feature',
+        isGitWorktree: true,
+      }),
+    ]);
+    applyState(storePath('sessionStatus', { 'running-session': { type: 'busy' } }));
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(2)
+    );
+    flushSolid();
+    const headers = () =>
+      Array.from(container.querySelectorAll('.session-worktree-group-header'), (header) => ({
+        name: header.querySelector('.session-worktree-group-name')?.textContent,
+        indicator: header.querySelector('.session-worktree-group-indicator'),
+      }));
+    expect(headers().map((header) => header.name)).toEqual(['repo', 'feature']);
+    expect(headers()[0]!.indicator).toBeNull();
+    expect(headers()[1]!.indicator?.className).toContain('is-running');
+    expect(headers()[1]!.indicator?.getAttribute('aria-label')).toBe('Running');
+  });
+
+  it('caps an expanded worktree group to the visible list height and reveals the rest on demand', async () => {
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
+      scope: 'project',
+      git: true,
+    });
+    openRepoWorkspace();
+    const now = Date.now();
+    seedSessions(
+      Array.from({ length: 20 }, (_, index) =>
+        session(`feature-${index}`, now - index * 1000, {
+          directory: '/worktrees/feature',
+          isGitWorktree: true,
+        })
+      )
+    );
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll('.session-worktree-group-header')).toHaveLength(1)
+    );
+    flushSolid();
+    click(container.querySelector<HTMLButtonElement>('.session-worktree-group-toggle')!);
+    expect(container.querySelectorAll('.session-item')).toHaveLength(20);
+
+    const scroll = container.querySelector<HTMLElement>('.session-list-scroll')!;
+    Object.defineProperties(scroll, {
+      clientHeight: { configurable: true, value: 200 },
+      scrollHeight: { configurable: true, value: 1000 },
+    });
+    window.dispatchEvent(new Event('resize'));
+    flushSolid();
+    await Promise.resolve();
+    flushSolid();
+    expect(container.querySelectorAll('.session-item')).toHaveLength(3);
+    const more = container.querySelector<HTMLButtonElement>('.session-worktree-group-more')!;
+    expect(more.textContent).toBe('Show 17 more');
+
+    click(more);
+    expect(container.querySelectorAll('.session-item')).toHaveLength(20);
+    expect(container.querySelector('.session-worktree-group-more')).toBeNull();
+  });
+
   it('remembers expanded and collapsed groups by directory when reopening the list', async () => {
     vi.spyOn(client.varro.sessionHistoryScope, 'get').mockResolvedValue({
       scope: 'project',

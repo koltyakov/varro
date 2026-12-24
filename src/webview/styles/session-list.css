@@ -902,6 +902,24 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
   white-space: nowrap;
 }
 
+.session-worktree-group-more {
+  display: block;
+  width: 100%;
+  padding: 4px 12px 6px 32px;
+  border: 0;
+  background: none;
+  color: var(--color-vscode-link);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.session-worktree-group-more:hover,
+.session-worktree-group-more:focus-visible {
+  text-decoration: underline;
+}
+
 .session-item {
   box-sizing: border-box;
   display: flex;

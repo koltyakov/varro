@@ -697,7 +697,15 @@ type WorktreeSessionGroup = {
 
 type SessionListRowData =
   | { kind: 'session'; key: string; session: Session }
-  | { kind: 'worktree'; key: string; group: WorktreeSessionGroup };
+  | { kind: 'worktree'; key: string; group: WorktreeSessionGroup }
+  | {
+      kind: 'worktree-more';
+      key: string;
+      group: WorktreeSessionGroup;
+      hiddenCount: number;
+    };
+
+const SESSION_LIST_ROW_HEIGHT = 49;
 
 const actionResults = {
   archive: 'archived',
@@ -1599,6 +1607,10 @@ export function SessionListView(props: {
   const [expandedWorktreeGroups, setExpandedWorktreeGroups] = createSignal<ReadonlySet<string>>(
     () => new Set(worktreeGrouped() ? readStoredStringArray(worktreeExpansionKey()) : [])
   );
+  const [worktreeGroupsShowingAll, setWorktreeGroupsShowingAll] = createSignal<ReadonlySet<string>>(
+    new Set()
+  );
+  const [listViewportHeight, setListViewportHeight] = createSignal(0);
   const isWorktreeGroupExpanded = (group: WorktreeSessionGroup) =>
     expandedWorktreeGroups().has(group.key);
   const arrangeWorktreeRows = (
@@ -1652,12 +1664,28 @@ export function SessionListView(props: {
       session,
     }));
     const visibleSessions = [...pinnedSessions];
+    const showingAll = worktreeGroupsShowingAll();
+    const viewportHeight = listViewportHeight();
+    // One row is left for the group header. An unmeasured list shows every session.
+    const groupLimit =
+      viewportHeight > 0
+        ? Math.max(1, Math.floor(viewportHeight / SESSION_LIST_ROW_HEIGHT) - 1)
+        : Infinity;
     for (const group of orderedGroups) {
       rows.push({ kind: 'worktree', key: `worktree:${group.key}`, group });
       if (!isWorktreeGroupExpanded(group)) continue;
-      for (const session of group.sessions) {
+      const limit = showingAll.has(group.key) ? Infinity : groupLimit;
+      for (const session of group.sessions.slice(0, limit)) {
         rows.push({ kind: 'session', key: session.id, session });
         visibleSessions.push(session);
+      }
+      if (limit < group.sessions.length) {
+        rows.push({
+          kind: 'worktree-more',
+          key: `worktree-more:${group.key}`,
+          group,
+          hiddenCount: group.sessions.length - limit,
+        });
       }
     }
     return { rows, visibleSessions };
@@ -2446,6 +2474,7 @@ export function SessionListView(props: {
   const updateScrollableContent = () => {
     const scroll = containerRef?.querySelector<HTMLElement>('.session-list-scroll');
     setHasScrollableContent(!!scroll && scroll.scrollHeight > scroll.clientHeight);
+    setListViewportHeight(scroll?.clientHeight ?? 0);
   };
   let scrollabilityUpdateScheduled = false;
   let scrollabilityUpdateDisposed = false;
@@ -2622,6 +2651,38 @@ export function SessionListView(props: {
                     ? !isWorktreeGroupExpanded(current.group)
                     : false;
                 }}
+                indicatorKind={() => {
+                  const current = rowsByKey().get(rowKey);
+                  if (current?.kind !== 'worktree') return null;
+                  const { sessions } = current.group;
+                  const indicators = sessionIndicators();
+                  const has = (ids: Set<string>) => sessions.some((session) => ids.has(session.id));
+                  const isUnreadCompletion = (session: Session) =>
+                    indicators.newlyCompletedIds.has(session.id) ||
+                    (indicators.planReadyIds.has(session.id) &&
+                      isSessionUnread(
+                        session.id,
+                        getSessionPlanUpdatedAt(session.id, session.time.updated)
+                      ));
+                  return getSessionStatusIndicatorKind({
+                    isFailed: sessions.some(
+                      (session) =>
+                        indicators.failedIds.has(session.id) && isSessionFailureUnread(session.id)
+                    ),
+                    hasPendingInput:
+                      has(indicators.permissionIds) ||
+                      has(indicators.questionIds) ||
+                      has(indicators.attentionIds),
+                    isRunning: has(indicators.runningIds),
+                    isCompacting: has(indicators.compactingIds),
+                    isPending: has(indicators.pendingIds),
+                    isPlanReady: sessions.some(
+                      (session) =>
+                        indicators.planReadyIds.has(session.id) && isUnreadCompletion(session)
+                    ),
+                    isCompleted: sessions.some(isUnreadCompletion),
+                  });
+                }}
                 onToggle={() => {
                   const current = rowsByKey().get(rowKey);
                   if (current?.kind === 'worktree') toggleWorktreeGroup(current.group);
@@ -2638,6 +2699,26 @@ export function SessionListView(props: {
                   setWorktreeMenu({ x: event.clientX, y: event.clientY, group });
                 }}
               />
+            );
+          }
+          if (initial?.kind === 'worktree-more') {
+            const hiddenCount = () => {
+              const current = rowsByKey().get(rowKey);
+              return current?.kind === 'worktree-more' ? current.hiddenCount : initial.hiddenCount;
+            };
+            return (
+              <button
+                type="button"
+                ref={(element) => observe(element)}
+                class="session-worktree-group-more"
+                data-session-list-row={rowKey}
+                onClick={() => {
+                  focusList();
+                  setWorktreeGroupsShowingAll((current) => new Set(current).add(initial.group.key));
+                }}
+              >
+                Show {hiddenCount()} more
+              </button>
             );
           }
           const sessionId = rowKey;
@@ -2956,7 +3037,7 @@ export function SessionListView(props: {
     if (
       e.target instanceof Element &&
       e.target.closest(
-        '.session-list-search button, .session-search-continue, .session-list-selection, .session-list-section-header, .session-worktree-group-header, .session-selection-notice'
+        '.session-list-search button, .session-search-continue, .session-list-selection, .session-list-section-header, .session-worktree-group-header, .session-worktree-group-more, .session-selection-notice'
       )
     )
       return;
@@ -3448,6 +3529,7 @@ function SessionWorktreeGroupHeader(props: {
   observe: (element: HTMLElement) => void;
   group: () => WorktreeSessionGroup;
   collapsed: () => boolean;
+  indicatorKind: () => SessionStatusIndicatorKind | null;
   onToggle: () => void;
   onNewSession: () => void;
   onContextMenu: (event: MouseEvent, group: WorktreeSessionGroup) => void;
@@ -3478,6 +3560,22 @@ function SessionWorktreeGroupHeader(props: {
           width={14}
           height={14}
         />
+        <Show when={props.indicatorKind()}>
+          {(kind) => (
+            <span
+              class={`session-worktree-group-indicator session-status-indicator ${getSessionStatusIndicatorClass(kind())}`}
+              title={getSessionStatusIndicatorTitle(kind())}
+              aria-label={getSessionStatusIndicatorTitle(kind())}
+            >
+              <Show when={kind() === 'pending'}>
+                <UiIcon source={hourglassIcon} width={12} height={12} />
+              </Show>
+              <Show when={kind() === 'compacting'}>
+                <UiIcon source={compressIcon} width={12} height={12} />
+              </Show>
+            </span>
+          )}
+        </Show>
         <span class="session-worktree-group-label">
           <span class="session-worktree-group-name" title={props.group().directory}>
             {getDirectoryName(props.group().directory)}
