@@ -67,7 +67,8 @@ for (const { status, wheel } of [
   }, testInfo) => {
     const { session, initialMessages, initialStatus } = createBurstCapture('tool-handoffs');
     // Short history rows make one wheel step mount several fractional-height rows above
-    // the reader. The clipped prompt leaves the response as the first fully visible row.
+    // the reader. The viewport cuts off the prompt, so the response is the first fully
+    // visible row.
     for (const row of initialMessages.slice(0, -2)) {
       const part = row.parts[0]!;
       if (part.type === 'text') part.text = 'Short line.';
@@ -80,7 +81,7 @@ for (const { status, wheel } of [
     lead.finish = 'tool-calls';
     initialMessages.push(edit(lead, 1, 'completed'));
     const nextEdit = edit(lead, 2, status);
-    await page.setViewportSize({ width: 486, height: 799 });
+    await page.setViewportSize({ width: 486, height: 675 });
     await installPlaybackCapture(page, { session, initialMessages, status: initialStatus });
     await page.goto('/e2e/harness/index.html?scenario=session-playback');
     const list = page.locator('.interactive-list');

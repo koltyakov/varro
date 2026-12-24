@@ -165,9 +165,9 @@ function bindUserMessageOverflowFade(
     }
   };
 
-  createEffect(trackText, () => {
-    queueMicrotask(update);
-  });
+  // The transcript measures new rows right after the flush that mounts them. A later
+  // check would add the disclosure to a measured row and move everything below it.
+  createEffect(trackText, () => untrack(update));
   onCleanup(() => {
     element?.removeEventListener('scroll', update);
     stopObservingResize?.();

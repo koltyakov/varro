@@ -3,6 +3,8 @@
 import http from 'node:http';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 
+import { createCodeTranscript } from './code-transcript.mjs';
+
 const args = process.argv.slice(2);
 const mode = process.env.VARRO_SANDBOX_FAKE_MODE || 'healthy';
 const version = process.env.VARRO_SANDBOX_FAKE_VERSION || '1.18.15';
@@ -59,6 +61,9 @@ function sendJson(response, value, statusCode = 200) {
   response.end(JSON.stringify(value));
 }
 
+const transcriptDirectory = process.env.VARRO_SANDBOX_TRANSCRIPT_DIRECTORY;
+const transcript = transcriptDirectory ? createCodeTranscript(transcriptDirectory) : null;
+
 const server = http.createServer((request, response) => {
   const url = new URL(request.url || '/', `http://127.0.0.1:${port}`);
   const path = url.pathname;
@@ -80,13 +85,24 @@ const server = http.createServer((request, response) => {
     response.write(': fake OpenCode event stream\n\n');
     return;
   }
-  if (request.method === 'GET' && path === '/session') {
-    sendJson(response, []);
+  if (request.method === 'GET' && ['/session', '/experimental/session'].includes(path)) {
+    sendJson(response, transcript ? [transcript.session] : []);
     return;
   }
-  if (request.method === 'GET' && path === '/experimental/session') {
-    sendJson(response, []);
-    return;
+  if (transcript && request.method === 'GET' && path.startsWith('/session/')) {
+    const base = `/session/${transcript.session.id}`;
+    if (path === base) {
+      sendJson(response, transcript.session);
+      return;
+    }
+    if (path === `${base}/message`) {
+      sendJson(response, transcript.messages);
+      return;
+    }
+    if ([`${base}/children`, `${base}/todo`, `${base}/diff`].includes(path)) {
+      sendJson(response, []);
+      return;
+    }
   }
   if (request.method === 'GET' && path === '/session/status') {
     sendJson(response, {});
@@ -121,7 +137,9 @@ const server = http.createServer((request, response) => {
 });
 
 server.on('error', (error) => {
-  process.stderr.write(`${error instanceof Error ? error.stack || error.message : String(error)}\n`);
+  process.stderr.write(
+    `${error instanceof Error ? error.stack || error.message : String(error)}\n`
+  );
   process.exit(1);
 });
 

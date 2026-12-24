@@ -1078,6 +1078,8 @@ input:focus-visible {
 .prompt-actions {
   margin-top: 8px;
   justify-content: space-between;
+  /* Copying a whole chat must not pick up the labels. */
+  user-select: none;
   font-family: var(--font-sans);
   font-size: 12px;
   line-height: 18px;

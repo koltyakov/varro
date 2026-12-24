@@ -46,6 +46,7 @@ The Extension Host matrix covers:
 | `required-update-failure` | Required CLI update encounters a network failure | Reports install-aware update recovery |
 | `required-update-no-change` | Updater exits successfully but leaves the old CLI in place | Rejects the false success and explains that an older CLI may be shadowing the update |
 | `file-link-open` | Healthy server; file links name a directory outside the workspace whose matching file exists only in a nested subdirectory, and the workspace holds unrelated namesakes | Opens the unique nested file at the requested line and reports a missing file as unavailable |
+| `transcript-selection` | Healthy server with a saved 24-message chat of long code blocks | VS Code's Select All and Copy commands cover the whole chat, and a dragged selection survives scrolling, on open and after a webview reload |
 | `healthy-first-run` | Compatible CLI and server | Starts, passes health, and connects the event stream |
 
 `--list` also shows the optional `v2-first-run` scenario, which is not part of the default matrix.
@@ -54,7 +55,9 @@ It requires `VARRO_SANDBOX_V2_COMMAND` pointing to a released v2 binary; see
 
 The assertions use the `Varro: About` diagnostics from the real extension host. Webview DOM and
 action assertions remain in Playwright because VS Code's stable extension API does not expose a
-webview's DOM to Extension Host tests.
+webview's DOM to Extension Host tests. `transcript-selection` is the exception: it opens a debugging
+port to test VS Code's own editing commands. It cancels each copy event after recording the text, so
+the clipboard keeps its contents.
 
 ## Webview Recovery States
 

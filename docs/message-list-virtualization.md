@@ -84,6 +84,15 @@ the shared invariants below remain true.
   5,760 px from each viewport edge. This lets a reversal reuse tool summaries. Fresh mounts still
   use 1,440 px of overscan. Discard the overlap on a change of message IDs, a pinned anchor,
   a disjoint jump or another input mode. Never extend the core to cover retained rows.
+- Copying reads the DOM, so in a virtualized chat below `VIRTUALIZE_THRESHOLD` keep every row that a
+  text selection covers mounted, with all rows between it and the viewport. Select All must mount the
+  transcript during `selectstart`, before the browser selects. VS Code runs it as a document command,
+  without a key event in the webview. A selected row also keeps its core rendering when it leaves the
+  core: switching to lightweight mode replaces code block text nodes and drops a selection inside them.
+  Mounting held rows above a followed bottom moves the follower with them. It is not new output to ease
+  toward. Release the rows when the selection collapses. A hold survives growth past the threshold, but
+  a chat already at the threshold keeps its bounded range and never starts one.
+  `transcript-selection.spec.ts` and the `transcript-selection` VS Code sandbox scenario cover this.
 - A native thumb step larger than two viewports can cross the entire mounted range. Without a
   pinned anchor, probe with 160 px of overscan on both cold and warm jumps. Recompute from
   measured heights and batch any newly exposed core rows before paint. Keep the full range

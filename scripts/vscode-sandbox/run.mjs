@@ -31,6 +31,7 @@ const SCENARIOS = [
   'required-update-failure',
   'required-update-no-change',
   'file-link-open',
+  'transcript-selection',
   'healthy-first-run',
 ];
 
@@ -320,6 +321,9 @@ async function runScenario(scenario, vscodeExecutable) {
       `${JSON.stringify(settings, null, 2)}\n`
     );
 
+    // Only this scenario inspects the webview. The others keep the debugging port closed.
+    const debugPort = scenario === 'transcript-selection' ? String(await reservePort()) : '';
+
     if (scenario === 'explicit-port-conflict') conflictServer = await occupyPort(port);
 
     process.stdout.write(`\nRunning VS Code sandbox scenario: ${scenario}\n`);
@@ -343,6 +347,7 @@ async function runScenario(scenario, vscodeExecutable) {
         `--extensions-dir=${extensions}`,
         `--extensionDevelopmentPath=${projectRoot}`,
         `--extensionTestsPath=${suitePath}`,
+        ...(debugPort ? [`--remote-debugging-port=${debugPort}`] : []),
         ...(workspace ? [workspace] : []),
       ],
       {
@@ -357,6 +362,8 @@ async function runScenario(scenario, vscodeExecutable) {
         VARRO_SANDBOX_PID_FILE: pidFile,
         VARRO_SANDBOX_PORT: String(port),
         VARRO_SANDBOX_SCENARIO: scenario,
+        VARRO_SANDBOX_DEBUG_PORT: debugPort,
+        VARRO_SANDBOX_TRANSCRIPT_DIRECTORY: debugPort ? workspace : '',
         VARRO_SANDBOX_FILE_LINK_ROOT: fileLinkRoot,
         VARRO_SANDBOX_FILE_LINK_TARGET: fileLinkTarget,
       },

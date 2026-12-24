@@ -81,6 +81,10 @@ const EXPECTATIONS = {
     '  - **Status:** `running, event stream healthy`',
     '  - **Health:** healthy',
   ],
+  'transcript-selection': [
+    '  - **Status:** `running, event stream healthy`',
+    '  - **Health:** healthy',
+  ],
   'healthy-first-run': [
     '- **Version:** `1.18.15`',
     '- **Install method:** a path configured in varro.server.command',
@@ -230,6 +234,7 @@ async function run() {
     );
     assert.equal(missingResult, 'unavailable', 'A missing file did not report unavailable');
   }
+  if (scenario === 'transcript-selection') await require('./transcript-selection.cjs').run();
   process.stdout.write(`VS Code sandbox scenario passed: ${scenario}\n`);
 }
 
