@@ -184,6 +184,7 @@ import { SessionCleanupService } from './session-cleanup-service';
 import { getWorkspaceSessionIdsForEvent } from './sidebar-provider-utils';
 import { resolveServerLaunch } from './util/server-launch';
 import { WorktreeFilesView } from './worktree-files-view';
+import { showWorktreeChanges } from './worktree-changes';
 
 function differsByMajorOrMinor(left: string, right: string) {
   const [leftMajor, leftMinor] = left.split('.').map(Number);
@@ -1140,6 +1141,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         this.worktreeFilesView ??= new WorktreeFilesView();
         return this.worktreeFilesView.show(directory);
       },
+      showWorktreeChanges,
       closeWorktreeFiles: async (directory) => {
         await this.worktreeFilesView?.closeWithin(directory);
       },

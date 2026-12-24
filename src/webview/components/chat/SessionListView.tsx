@@ -140,6 +140,7 @@ import {
   copySessionFolderPath,
   deleteSessionWorktree,
   openSessionTerminal,
+  showWorktreeChanges,
   showWorktreeFiles,
 } from './session-location-actions';
 import { sessionStore } from '../../lib/stores/session-store';
@@ -3329,6 +3330,20 @@ export function SessionListView(props: {
                       when={menu().group.isWorktree && canShowWorktreeFiles(menu().group.directory)}
                     >
                       <div class="session-item-actions-separator" role="separator" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          const current = menu();
+                          setWorktreeMenu(null);
+                          void showWorktreeChanges(
+                            current.group.sessions[0]!.id,
+                            current.group.directory
+                          );
+                        }}
+                      >
+                        Worktree changes
+                      </button>
                       <button
                         type="button"
                         role="menuitem"

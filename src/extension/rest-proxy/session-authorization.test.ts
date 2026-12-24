@@ -621,6 +621,19 @@ describe('transferred session authorization', () => {
     expectApiResponse(callbacks, { id: 9056, error: 'The worktree folder no longer exists' });
   });
 
+  it('shows changes only for the verified folder of a known session', async () => {
+    const { proxy, callbacks } = createWorktreeProxy();
+    await proxy.handleRequest(
+      makePayload(9057, 'POST', '/varro/session/moved/changes?directory=%2Fworktrees%2Ffeature')
+    );
+    expectApiResponse(callbacks, { id: 9057, data: true });
+    expect(callbacks.showWorktreeChanges).toHaveBeenCalledExactlyOnceWith('/worktrees/feature');
+
+    await proxy.handleRequest(makePayload(9058, 'POST', '/varro/session/moved/changes'));
+    expectApiResponse(callbacks, { id: 9058, error: 'Session folder is unavailable' });
+    expect(callbacks.showWorktreeChanges).toHaveBeenCalledTimes(1);
+  });
+
   it('does not read metadata for an unrelated transfer directory', async () => {
     const { proxy, callbacks, serverRequest } = createWorktreeProxy();
     await proxy.handleRequest(

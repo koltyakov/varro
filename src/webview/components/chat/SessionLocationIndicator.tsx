@@ -17,6 +17,7 @@ import {
   mergeSessionWorktree,
   moveSessionWorktreeResults,
   openSessionTerminal,
+  showWorktreeChanges,
   showWorktreeFiles,
 } from './session-location-actions';
 
@@ -184,6 +185,18 @@ export function SessionLocationIndicator(props: {
               </button>
               <Show when={isGitWorktree() && canShowWorktreeFiles(props.directory)}>
                 <div class="session-item-actions-separator" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const sessionId = props.sessionId;
+                    const directory = props.directory;
+                    close();
+                    void showWorktreeChanges(sessionId, directory);
+                  }}
+                >
+                  Worktree changes
+                </button>
                 <button
                   type="button"
                   role="menuitem"

@@ -201,6 +201,18 @@ it('shows the files of a verified session folder', async () => {
   );
 });
 
+it('shows the changes of a verified session folder', async () => {
+  const { client } = await loadClient();
+  bridgeMocks.apiCall.mockResolvedValueOnce(true);
+  await expect(
+    client.varro.session.showChanges('session-1', { directory: '/worktrees/feature' })
+  ).resolves.toBe(true);
+  expect(bridgeMocks.apiCall).toHaveBeenCalledWith(
+    'POST',
+    '/varro/session/session-1/changes?directory=%2Fworktrees%2Ffeature'
+  );
+});
+
 it('sends reviewed patterns and keeps global config routes separate from saved approvals', async () => {
   const { client } = await loadClient();
   const patterns = ['git diff *'];
