@@ -898,6 +898,12 @@ export const client = {
           withDirectory(buildVarroSessionEndpoint(sessionID, 'files'), options?.directory)
         );
       },
+      async showChanges(sessionID: string, options?: { directory?: string }): Promise<boolean> {
+        return apiCall(
+          'POST',
+          withDirectory(buildVarroSessionEndpoint(sessionID, 'changes'), options?.directory)
+        );
+      },
       async hideTransfer(sessionID: string, options?: { directory?: string }): Promise<boolean> {
         return apiCall(
           'POST',

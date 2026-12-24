@@ -732,6 +732,7 @@ export type VarroSessionEndpointAction =
   | 'worktree'
   | 'terminal'
   | 'files'
+  | 'changes'
   | 'reference'
   | 'activate'
   | 'delete'

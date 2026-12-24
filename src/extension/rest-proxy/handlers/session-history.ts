@@ -29,7 +29,12 @@ export function matchSessionHistory(
   }: RouteContext,
   callbacks: Pick<
     RestProxyCallbacks,
-    'postApiResponse' | 'activateSession' | 'server' | 'showWorktreeFiles' | 'closeWorktreeFiles'
+    | 'postApiResponse'
+    | 'activateSession'
+    | 'server'
+    | 'showWorktreeFiles'
+    | 'showWorktreeChanges'
+    | 'closeWorktreeFiles'
   >,
   catalog: Pick<
     SessionCatalog,
@@ -239,14 +244,15 @@ export function matchSessionHistory(
       callbacks.postApiResponse(requestGeneration, { id: payload.id, data: true });
     };
 
-  const showFilesMatch =
-    method === 'POST' && requestPathname.match(/^\/varro\/session\/([^/]+)\/files$/);
-  if (showFilesMatch)
+  const showWorktreeMatch =
+    method === 'POST' && requestPathname.match(/^\/varro\/session\/([^/]+)\/(files|changes)$/);
+  if (showWorktreeMatch)
     return async () => {
       if (!explicitWorkspaceDirectory) throw new Error('Session folder is unavailable');
-      const sessionID = decodeURIComponent(showFilesMatch[1]!);
+      const sessionID = decodeURIComponent(showWorktreeMatch[1]!);
       const { sessionDirectory } = await readSessionLocation(sessionID);
-      await callbacks.showWorktreeFiles(sessionDirectory);
+      if (showWorktreeMatch[2] === 'changes') await callbacks.showWorktreeChanges(sessionDirectory);
+      else await callbacks.showWorktreeFiles(sessionDirectory);
       callbacks.postApiResponse(requestGeneration, { id: payload.id, data: true });
     };
 

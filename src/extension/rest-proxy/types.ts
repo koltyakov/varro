@@ -229,6 +229,7 @@ export interface RestProxyCallbacks {
   ): Promise<unknown>;
   openReferencedSession?(session: SessionLookup): Promise<void>;
   showWorktreeFiles(directory: string): Promise<void>;
+  showWorktreeChanges(directory: string): Promise<void>;
   closeWorktreeFiles(directory: string): Promise<void>;
   sessionTransferred?(
     sessionID: string,

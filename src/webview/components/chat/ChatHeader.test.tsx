@@ -206,7 +206,9 @@ describe('ActiveChatHeader', () => {
         'Open in Editor',
         'Open in Terminal',
         'Copy path',
-        ...(worktree ? ['Worktree files', 'Merge changes', 'Move changes'] : []),
+        ...(worktree
+          ? ['Worktree changes', 'Worktree files', 'Merge changes', 'Move changes']
+          : []),
       ]);
       expect(document.body.querySelectorAll('[role="menu"] [role="separator"]')).toHaveLength(
         worktree ? 2 : 0
@@ -248,6 +250,24 @@ describe('ActiveChatHeader', () => {
       .click();
     flushSolid();
     expect(showFiles).toHaveBeenCalledExactlyOnceWith('session-1', '/worktrees/feature');
+    expect(document.body.querySelector('[aria-label="Session folder actions"]')).toBeNull();
+  });
+
+  it('shows the changes of the active worktree chat', () => {
+    const showChanges = vi.spyOn(locationActions, 'showWorktreeChanges').mockResolvedValue(true);
+    setState(
+      storePath('sessions', [session({ directory: '/worktrees/feature', isGitWorktree: true })])
+    );
+    flushSolid();
+    renderHeader();
+    flushSolid();
+    container.querySelector<HTMLButtonElement>('.chat-header-location')!.click();
+    flushSolid();
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+      .find((item) => item.textContent?.trim() === 'Worktree changes')!
+      .click();
+    flushSolid();
+    expect(showChanges).toHaveBeenCalledExactlyOnceWith('session-1', '/worktrees/feature');
     expect(document.body.querySelector('[aria-label="Session folder actions"]')).toBeNull();
   });
 

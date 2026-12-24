@@ -57,6 +57,15 @@ export async function showWorktreeFiles(sessionId: string, directory: string): P
   }
 }
 
+export async function showWorktreeChanges(sessionId: string, directory: string): Promise<boolean> {
+  try {
+    return await client.varro.session.showChanges(sessionId, { directory });
+  } catch (error) {
+    setError(error instanceof Error ? error.message : 'Failed to show changes');
+    return false;
+  }
+}
+
 export function mergeSessionWorktree(sessionId: string, directory: string): Promise<boolean> {
   return requestWorktreeAction(sessionId, directory, 'merge');
 }

@@ -4250,6 +4250,7 @@ describe('SessionListView actions', () => {
       'Open in Editor',
       'Open in Terminal',
       'Copy path',
+      'Worktree changes',
       'Worktree files',
       'Archive sessions',
       'Remove worktree…',

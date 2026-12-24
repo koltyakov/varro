@@ -14,6 +14,7 @@ import {
   mergeSessionWorktree,
   moveSessionWorktreeResults,
   openSessionTerminal,
+  showWorktreeChanges,
   showWorktreeFiles,
 } from './session-location-actions';
 
@@ -159,6 +160,17 @@ describe('worktree location actions', () => {
     showFiles.mockRejectedValueOnce(new Error('The worktree folder no longer exists'));
     expect(await showWorktreeFiles('session-1', '/worktrees/feature')).toBe(false);
     expect(error()).toBe('The worktree folder no longer exists');
+  });
+
+  it('shows changes in a worktree and reports host failures', async () => {
+    const showChanges = vi.spyOn(client.varro.session, 'showChanges').mockResolvedValueOnce(true);
+    expect(await showWorktreeChanges('session-1', '/worktrees/feature')).toBe(true);
+    expect(showChanges).toHaveBeenCalledWith('session-1', { directory: '/worktrees/feature' });
+    showChanges.mockRejectedValueOnce(
+      new Error('This worktree could not be opened in Source Control')
+    );
+    expect(await showWorktreeChanges('session-1', '/worktrees/feature')).toBe(false);
+    expect(error()).toBe('This worktree could not be opened in Source Control');
   });
 
   it('offers files only for folders outside every workspace folder', () => {
