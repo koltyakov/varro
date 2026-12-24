@@ -322,6 +322,12 @@
         "title": "Varro: Open Source Control"
       },
       {
+        "command": "varro.worktreeFiles.find",
+        "title": "Varro: Find File in Worktree",
+        "shortTitle": "Find File",
+        "icon": "$(search)"
+      },
+      {
         "command": "varro.worktreeFiles.refresh",
         "title": "Varro: Refresh Worktree Files",
         "shortTitle": "Refresh",
@@ -487,14 +493,19 @@
           "group": "navigation@2"
         },
         {
-          "command": "varro.worktreeFiles.refresh",
+          "command": "varro.worktreeFiles.find",
           "when": "view == varro.worktreeFiles",
           "group": "navigation@0"
         },
         {
-          "command": "varro.worktreeFiles.close",
+          "command": "varro.worktreeFiles.refresh",
           "when": "view == varro.worktreeFiles",
           "group": "navigation@1"
+        },
+        {
+          "command": "varro.worktreeFiles.close",
+          "when": "view == varro.worktreeFiles",
+          "group": "navigation@2"
         }
       ],
       "varro.viewActions": [
@@ -543,6 +554,10 @@
         {
           "command": "varro.chat.addProblemsToContext",
           "when": "false"
+        },
+        {
+          "command": "varro.worktreeFiles.find",
+          "when": "varro:worktreeFilesOpen"
         },
         {
           "command": "varro.worktreeFiles.refresh",

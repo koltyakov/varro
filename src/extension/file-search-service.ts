@@ -42,7 +42,7 @@ const WORKSPACE_FILE_EXCLUDE_GLOB = `{${[...WORKSPACE_FILE_EXCLUDED_DIRECTORIES]
 
 class WorkspaceFileCacheInvalidatedError extends Error {}
 
-function getGitSearchablePaths(directory: string): Promise<Set<string> | undefined> {
+export function getGitSearchablePaths(directory: string): Promise<Set<string> | undefined> {
   return new Promise((resolve) => {
     execFile(
       'git',
