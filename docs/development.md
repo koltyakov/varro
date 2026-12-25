@@ -86,6 +86,8 @@ already includes Chromium, so CI skips the browser install hook and runs E2E acr
 
 The Playwright suite is browser-level webview E2E coverage. It runs the real Solid webview in Chromium through `e2e/harness/index.html`, while the harness mocks the VS Code message bridge and the OpenCode/Varro request and event boundary. It does not launch VS Code, an extension host, or a real OpenCode CLI/server.
 
+Specs that import `test` from `e2e/host/fixture.ts` run the production extension host instead of that mock. It is bundled for each worker, replaces only the VS Code API, and talks over HTTP to a simulated OpenCode V1 server that can drop, delay, or lose the reply to a request. Use it when the behavior under test is in the host, as in `session-rule-replacement.spec.ts`.
+
 Local E2E runs use half the available CPU cores, capped at four workers to leave room for frame-sensitive browser checks. Override this with `npm run test:e2e -- --workers=2` on a busy machine. Playback and diagnostics default to one worker. CI splits the suite across four jobs with two workers each.
 
 Each spec file belongs to exactly one shard, including all of its parameterized cases and projects.

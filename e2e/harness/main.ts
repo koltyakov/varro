@@ -226,6 +226,8 @@ type HarnessWindow = Window & {
   /** Spec-provided initial webview state, such as settings and queued messages. */
   varroInitialStateOverrides?: Partial<InitialWebviewState>;
   __sendToExtension?: (message: WebviewMessage) => void | Promise<void>;
+  /** Exposed by specs that run the real extension host, which then answers every message. */
+  varroExtensionHost?: (message: WebviewMessage) => void | Promise<void>;
   varroPlaybackCapture?: {
     session: Session;
     /** Open workspace folder, when the session runs elsewhere, such as in a worktree. */
@@ -7202,6 +7204,12 @@ async function handleApiRequest(
 
 function installBridge(state: ScenarioState) {
   const harnessWindow = window as HarnessWindow;
+  const { varroExtensionHost } = harnessWindow;
+  if (varroExtensionHost) {
+    harnessWindow.__sendToExtension = (message: unknown) =>
+      varroExtensionHost(message as WebviewMessage);
+    return;
+  }
   harnessWindow.__sendToExtension = async (message: unknown) => {
     const type = asRecord(message).type;
     if (typeof type !== 'string') {
