@@ -5826,10 +5826,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       now - lastWheelAt <= ACTIVE_WHEEL_WINDOW_MS ||
       now - lastScrollInputAt <= SCROLL_INPUT_WINDOW_MS ||
       now - lastUserOwnedScrollMovementAt <= USER_SCROLL_IDLE_MS;
-    // Layout can acquire an anchor between a wheel/key event and its native movement.
+    // Layout can acquire an anchor between a wheel/key event and its native movement,
+    // or while touch momentum goes on without any further input events.
     // Let the actual destination replace that pre-movement anchor.
     if (
       (nativeKeyScrollEpoch === directScrollInputEpoch ||
+        touchScrollEpoch === directScrollInputEpoch ||
         now - lastWheelAt <= ACTIVE_WHEEL_WINDOW_MS) &&
       changedLayoutAnchorInputEpoch === directScrollInputEpoch &&
       untrack(changedLayoutAnchor) &&
