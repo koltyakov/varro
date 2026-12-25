@@ -976,6 +976,7 @@ describe('UsageReportService', () => {
         maxResponseBytes: 256 * 1024 * 1024,
         maxProjectedResponseBytes: 16 * 1024 * 1024,
         stripMessageParts: true,
+        keepQuestionTimings: true,
         stripSummaryDiffs: true,
       }
     );

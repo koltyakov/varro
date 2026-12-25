@@ -3,6 +3,7 @@
 import { realpath } from 'node:fs/promises';
 import { parseHealthResponse } from '../shared/health';
 import { isNumber, isString } from '../shared/type-utils';
+import type { UnknownRecord } from '../shared/type-utils';
 import { CURRENT_OPENCODE_ENDPOINTS } from '../shared/opencode-endpoints';
 import {
   MAX_SERVER_EVENT_ID_LENGTH,
@@ -16,6 +17,7 @@ import { getOpenCodeDirectoryHeaders, scopeOpenCodeRequest } from './util/openco
 import { OpenCodePathAliases, type SavedDirectory } from './util/opencode-path-aliases';
 import { asRecord, findSseChunkBoundary, getString } from './server-utils';
 import { OpenCodeV2Adapter } from './opencode/v2/adapter';
+import { questionTimingParts } from './question-wait';
 import type { StepFilesBudget } from './session-step-files';
 import { OpenCodeV2SessionState } from './opencode/v2/session-state';
 import { OpenCodeV2GenerationTiming } from './opencode/v2/generation-timing';
@@ -54,6 +56,8 @@ export type OpenCodeRequestOptions = {
   maxResponseBytes?: number;
   maxProjectedResponseBytes?: number;
   stripMessageParts?: boolean;
+  /** With `stripMessageParts`, keep tool names and times of messages that asked a question. */
+  keepQuestionTimings?: boolean;
   stripSummaryDiffs?: boolean;
   stripToolAttachments?: boolean;
   unscoped?: boolean;
@@ -713,7 +717,8 @@ export class OpenCodeTransport {
         options?.stripToolAttachments === true,
         (bytes) => {
           if (budget) budget.bytes -= bytes;
-        }
+        },
+        options?.keepQuestionTimings === true
       );
       let data: unknown = text;
       try {
@@ -1509,7 +1514,8 @@ async function readResponseText(
   maxProjectedBytes = maxBytes,
   stripMessageParts = false,
   stripToolAttachments = false,
-  onReceived?: (bytes: number) => void
+  onReceived?: (bytes: number) => void,
+  keepQuestionTimings = false
 ): Promise<string> {
   if (!maxBytes) return response.text();
 
@@ -1528,7 +1534,13 @@ async function readResponseText(
     }
     const projected =
       stripSummaryDiffs || stripMessageParts || stripToolAttachments
-        ? stripLargeArrays(text, stripSummaryDiffs, stripMessageParts, stripToolAttachments)
+        ? stripLargeArrays(
+            text,
+            stripSummaryDiffs,
+            stripMessageParts,
+            stripToolAttachments,
+            keepQuestionTimings
+          )
         : text;
     if (maxProjectedBytes && Buffer.byteLength(projected, 'utf8') > maxProjectedBytes) {
       throw new OpenCodeResponseTooLargeError(maxProjectedBytes);
@@ -1540,7 +1552,12 @@ async function readResponseText(
   const decoder = new TextDecoder();
   const projector =
     stripSummaryDiffs || stripMessageParts || stripToolAttachments
-      ? new LargeArrayProjector(stripSummaryDiffs, stripMessageParts, stripToolAttachments)
+      ? new LargeArrayProjector(
+          stripSummaryDiffs,
+          stripMessageParts,
+          stripToolAttachments,
+          keepQuestionTimings
+        )
       : null;
   let bytes = 0;
   let projectedBytes = 0;
@@ -1582,12 +1599,14 @@ function stripLargeArrays(
   text: string,
   stripSummaryDiffs: boolean,
   stripMessageParts: boolean,
-  stripToolAttachments: boolean
+  stripToolAttachments: boolean,
+  keepQuestionTimings: boolean
 ): string {
   const projector = new LargeArrayProjector(
     stripSummaryDiffs,
     stripMessageParts,
-    stripToolAttachments
+    stripToolAttachments,
+    keepQuestionTimings
   );
   return projector.write(text) + projector.finish();
 }
@@ -1608,11 +1627,13 @@ class LargeArrayProjector {
   private stripDepth = 0;
   private stripInString = false;
   private stripEscaped = false;
+  private toolTimings: ToolTimingScanner | null = null;
 
   constructor(
     private readonly stripSummaryDiffs = true,
     private readonly stripMessageParts = false,
-    private readonly stripToolAttachments = false
+    private readonly stripToolAttachments = false,
+    private readonly keepQuestionTimings = false
   ) {}
 
   write(chunk: string): string {
@@ -1620,10 +1641,20 @@ class LargeArrayProjector {
     let index = 0;
     while (index < chunk.length) {
       if (this.stripping) {
-        const nextIndex = this.consumeStrippedChunk(chunk, index);
+        const nextIndex = this.toolTimings
+          ? this.toolTimings.consume(chunk, index)
+          : this.consumeStrippedChunk(chunk, index);
         if (nextIndex < 0) return output;
-        output +=
-          this.strippedArrayKey === 'diffs' ? '[],"diffsOmitted":true,"diffsTruncated":true' : '[]';
+        if (this.toolTimings) {
+          output += JSON.stringify(questionTimingParts(this.toolTimings.parts));
+          this.toolTimings = null;
+          this.stripping = false;
+        } else {
+          output +=
+            this.strippedArrayKey === 'diffs'
+              ? '[],"diffsOmitted":true,"diffsTruncated":true'
+              : '[]';
+        }
         this.strippedArrayKey = null;
         index = nextIndex;
         continue;
@@ -1675,6 +1706,8 @@ class LargeArrayProjector {
         this.stripNextArrayKey = null;
         this.stripping = true;
         this.stripDepth = 1;
+        if (this.keepQuestionTimings && this.strippedArrayKey === 'parts')
+          this.toolTimings = new ToolTimingScanner();
         continue;
       }
       if (this.stripNextArrayKey && !/\s/.test(char)) this.stripNextArrayKey = null;
@@ -1729,6 +1762,68 @@ class LargeArrayProjector {
       return index + 1;
     }
     return -1;
+  }
+}
+
+/** Longest key or value the scanner compares. Longer text is never a tool name or a time. */
+const TOOL_TIMING_TEXT_LIMIT = 64;
+
+type ScannedTool = { type?: string; tool?: string; state: { time: UnknownRecord } };
+
+/** Reads tool names and times from a `parts` array without holding any part body in memory. */
+class ToolTimingScanner {
+  readonly parts: ScannedTool[] = [];
+  /** The key being read in each open object of the current part, or `[]` for an array. */
+  private readonly path: string[] = [];
+  private part: ScannedTool = { state: { time: {} } };
+  private text = '';
+  private inString = false;
+  private escaped = false;
+
+  /** Returns the index after the array's closing bracket, or -1 when it needs another chunk. */
+  consume(chunk: string, start: number): number {
+    for (let index = start; index < chunk.length; index += 1) {
+      const char = chunk[index]!;
+      if (this.inString) {
+        if (this.escaped) this.escaped = false;
+        else if (char === '\\') this.escaped = true;
+        else if (char === '"') {
+          this.inString = false;
+          continue;
+        }
+        if (this.text.length <= TOOL_TIMING_TEXT_LIMIT) this.text += char;
+      } else if (char === '"') this.inString = true;
+      else if (char === ':') {
+        this.path[this.path.length - 1] = this.text;
+        this.text = '';
+      } else if (char === '{' || char === '[') {
+        this.path.push(char === '[' ? '[]' : '');
+      } else if (char === ',' || char === '}' || char === ']') {
+        this.readValue();
+        if (char === ',') continue;
+        if (!this.path.length) return index + 1;
+        this.path.pop();
+        if (this.path.length) continue;
+        this.parts.push(this.part);
+        this.part = { state: { time: {} } };
+      } else if (char > ' ' && this.text.length <= TOOL_TIMING_TEXT_LIMIT) this.text += char;
+    }
+    return -1;
+  }
+
+  private readValue(): void {
+    const { path, text } = this;
+    this.text = '';
+    if (!text) return;
+    const key = path[path.length - 1];
+    if (path.length === 1 && (key === 'type' || key === 'tool')) this.part[key] = text;
+    else if (
+      path.length === 3 &&
+      path[0] === 'state' &&
+      path[1] === 'time' &&
+      (key === 'start' || key === 'end')
+    )
+      this.part.state.time[key] = Number(text);
   }
 }
 

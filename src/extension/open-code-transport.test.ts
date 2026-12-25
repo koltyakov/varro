@@ -1907,6 +1907,70 @@ describe('OpenCodeTransport requests', () => {
     ]);
   });
 
+  it.each([1, 7, 64 * 1024])(
+    'keeps only tool names and times of messages with questions, read in %i-byte chunks',
+    async (chunkSize) => {
+      const time = { start: 1_700_000_000_000, end: 1_700_000_060_000 };
+      const decoy = { type: 'tool', tool: 'question', state: { time: { start: 1, end: 2 } } };
+      const message = (id: string, parts: unknown[]) => ({
+        info: { id, role: 'assistant', tokens: { total: 42 } },
+        parts,
+      });
+      const payload = [
+        message('asked', [
+          { type: 'text', text: 'Brackets ]}, "quotes" and \\ stay inside strings', time },
+          {
+            id: 'prt_1',
+            type: 'tool',
+            tool: 'question',
+            state: {
+              status: 'completed',
+              input: { questions: [{ question: 'Continue? "yes" ]' }], time: { start: 4 } },
+              output: 'x'.repeat(5_000),
+              time,
+            },
+            metadata: { tool: 'nested', time: { start: 3 }, state: { time: { end: 4 } } },
+          },
+          { type: 'tool', tool: 'bash', state: { status: 'running', time: { start: time.start } } },
+          { type: 'tool', tool: 'read', state: { status: 'pending', input: {}, raw: '' } },
+        ]),
+        message('mentions', [
+          { type: 'tool', tool: 'bash', state: { input: [decoy], output: decoy, time } },
+        ]),
+        message('empty', []),
+      ];
+      const bytes = new TextEncoder().encode(JSON.stringify(payload, null, 1));
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let index = 0; index < bytes.length; index += chunkSize)
+            controller.enqueue(bytes.slice(index, index + chunkSize));
+          controller.close();
+        },
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(body))
+      );
+
+      await expect(
+        createTransport().request('GET', '/session/session-1/message', undefined, {
+          maxResponseBytes: 64 * 1024,
+          maxProjectedResponseBytes: 1024,
+          stripMessageParts: true,
+          keepQuestionTimings: true,
+        })
+      ).resolves.toEqual([
+        message('asked', [
+          { type: 'tool', tool: 'question', state: { time } },
+          { type: 'tool', tool: 'bash', state: { time: { start: time.start } } },
+          { type: 'tool', tool: 'read', state: { time: {} } },
+        ]),
+        message('mentions', []),
+        message('empty', []),
+      ]);
+    }
+  );
+
   it('strips tool attachments while preserving visible message content', async () => {
     const payload = [
       {

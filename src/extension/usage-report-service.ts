@@ -16,6 +16,7 @@ import { getVarroStateReadDirectory } from './varro-state-paths';
 import { usageDatabasePaths } from './usage-database-paths';
 import { sessionTranscriptArchivePath } from './session-transcript-archive';
 import { acquireFileLock } from './file-lock';
+import { QUESTION_WAIT_WORKER, questionWaitMs } from './question-wait';
 import { ORIGINAL_USAGE_TIMING_WORKER } from './usage-original-timing';
 import type { OriginalUsageTiming } from './usage-original-timing';
 
@@ -756,6 +757,7 @@ export class UsageReportService {
         maxResponseBytes: SESSION_HISTORY_MAX_BYTES,
         maxProjectedResponseBytes: SESSION_USAGE_MAX_BYTES,
         stripMessageParts: true,
+        keepQuestionTimings: true,
         stripSummaryDiffs: true,
       });
       const messages = Array.isArray(response) ? response : asRecord(response)?.data;
@@ -1128,6 +1130,7 @@ const progress = (message, processed) => {
   parentPort.postMessage({ progress: message, processed });
 };
 ${ORIGINAL_USAGE_TIMING_WORKER}
+${QUESTION_WAIT_WORKER}
 
 const sessionPauses = new Map();
 const readPauseTime = (sessionID, messageID) => {
@@ -1183,7 +1186,8 @@ const compactUsageRow = (row) => {
     nestedModelID: fields[3] ?? fields[4], variant: fields[5] ?? fields[6],
     timeCreated: fields[7], timeCompleted: fields[8], total: fields[9], cost: fields[10],
     input: fields[11], output: fields[12], reasoning: fields[13],
-    cacheRead: fields[14], cacheWrite: fields[15], originalCompleted,
+    cacheRead: fields[14], cacheWrite: fields[15], streamed: fields[16], questionWait: fields[17],
+    inlineQuestion: row.inlineQuestion, originalCompleted,
   };
 };
 
@@ -1440,7 +1444,7 @@ const legacyInventory = (database) => {
       // Keep selected sessions as the outer loop. Otherwise SQLite can scan and decode
       // every message in both versions before checking whether its session was selected.
       if (tables.has('session') && tables.has('message')) {
-        messages.push("SELECT m.id, s.identity, 1 AS version, m.session_id, m.data, NULL AS usageSource, NULL AS originalCompleted, " + (workerData.exportCsv ? 'NULL' : "json_extract(m.data, '$.parentID')") + " AS parentID FROM selected s CROSS JOIN message m ON s.id = m.session_id WHERE s.archived = 0 AND s.version = 1" + bodyLimit + " AND json_extract(m.data, '$.role') = 'assistant'");
+        messages.push("SELECT m.id, s.identity, 1 AS version, m.session_id, m.data, 0 AS inlineQuestion, NULL AS usageSource, NULL AS originalCompleted, " + (workerData.exportCsv ? 'NULL' : "json_extract(m.data, '$.parentID')") + " AS parentID FROM selected s CROSS JOIN message m ON s.id = m.session_id WHERE s.archived = 0 AND s.version = 1" + bodyLimit + " AND json_extract(m.data, '$.role') = 'assistant'");
       }
       if (tables.has('session_v2') && tables.has('session_message')) {
         // Migration can replace completion times with the import time. Recover timing only
@@ -1451,21 +1455,22 @@ const legacyInventory = (database) => {
             : "(SELECT CASE WHEN json_valid(original.data) THEN CASE WHEN json_extract(original.data, '$.role') = 'assistant' AND json_extract(original.data, '$.time.created') = json_extract(m.data, '$.time.created') AND json_extract(original.data, '$.providerID') = coalesce(json_extract(m.data, '$.providerID'), json_extract(m.data, '$.model.providerID')) AND json_extract(original.data, '$.modelID') = coalesce(json_extract(m.data, '$.modelID'), json_extract(m.data, '$.model.id'), json_extract(m.data, '$.model.modelID')) AND json_type(original.data, '$.time.completed') IN ('integer', 'real') AND json_extract(original.data, '$.time.completed') >= json_extract(original.data, '$.time.created') THEN json_extract(original.data, '$.time.completed') END END FROM message original WHERE original.id = m.id AND original.session_id = s.identity)"
           : 'NULL';
         const parentID = workerData.exportCsv ? 'NULL' : "coalesce(json_extract(m.data, '$.parentID'), (SELECT u.id FROM usage_prompt u WHERE u.session_id = m.session_id AND u.seq < m.seq ORDER BY u.seq DESC LIMIT 1))";
-        messages.push("SELECT m.id, s.identity, 2 AS version, m.session_id, m.data, NULL AS usageSource, " + originalCompleted + " AS originalCompleted, " + parentID + " AS parentID FROM selected s CROSS JOIN session_message m ON s.id = m.session_id WHERE s.archived = 0 AND s.version = 2 AND m.type = 'assistant'" + bodyLimit);
+        const inlineQuestion = workerData.exportCsv ? '0' : "instr(m.data, '\"question\"') > 0";
+        messages.push("SELECT m.id, s.identity, 2 AS version, m.session_id, m.data, " + inlineQuestion + " AS inlineQuestion, NULL AS usageSource, " + originalCompleted + " AS originalCompleted, " + parentID + " AS parentID FROM selected s CROSS JOIN session_message m ON s.id = m.session_id WHERE s.archived = 0 AND s.version = 2 AND m.type = 'assistant'" + bodyLimit);
       }
       if (hasArchive && !archiveSessions) {
-        messages.push("SELECT m.id, s.identity, 0 AS version, m.session_id, m.data, NULL AS usageSource, NULL AS originalCompleted, " + (workerData.exportCsv ? 'NULL' : "json_extract(m.data, '$.parentID')") + " AS parentID FROM selected s CROSS JOIN stats.usage_message m ON s.id = m.session_id WHERE s.archived = 1" + bodyLimit);
+        messages.push("SELECT m.id, s.identity, 0 AS version, m.session_id, m.data, 0 AS inlineQuestion, NULL AS usageSource, NULL AS originalCompleted, " + (workerData.exportCsv ? 'NULL' : "json_extract(m.data, '$.parentID')") + " AS parentID FROM selected s CROSS JOIN stats.usage_message m ON s.id = m.session_id WHERE s.archived = 1" + bodyLimit);
       }
       if (tables.has('event')) {
         // Durable usage events have no model identity or assistant message. Read only
         // the selected session's own events, never a fork parent's or step usage again.
-        messages.push("SELECT e.id, s.identity, 2 AS version, e.aggregate_id AS session_id, json_set(e.data, '$.time', json_object('created', e.created)) AS data, CASE WHEN json_extract(e.data, '$.sessionID') = s.id THEN coalesce(json_extract(e.data, '$.source'),'invalid') ELSE 'invalid' END AS usageSource, NULL AS originalCompleted, NULL AS parentID FROM selected s CROSS JOIN event e ON s.id = e.aggregate_id WHERE s.archived = 0 AND s.version = 2 AND e.type = 'session.usage.recorded.1'" + (workerData.exportCsv ? '' : ' AND length(e.data) <= ?'));
+        messages.push("SELECT e.id, s.identity, 2 AS version, e.aggregate_id AS session_id, json_set(e.data, '$.time', json_object('created', e.created)) AS data, 0 AS inlineQuestion, CASE WHEN json_extract(e.data, '$.sessionID') = s.id THEN coalesce(json_extract(e.data, '$.source'),'invalid') ELSE 'invalid' END AS usageSource, NULL AS originalCompleted, NULL AS parentID FROM selected s CROSS JOIN event e ON s.id = e.aggregate_id WHERE s.archived = 0 AND s.version = 2 AND e.type = 'session.usage.recorded.1'" + (workerData.exportCsv ? '' : ' AND length(e.data) <= ?'));
       }
       if (hasArchivedAuxiliary) {
-        messages.push("SELECT m.id, s.identity, 0 AS version, m.session_id, m.data, coalesce(json_extract(m.data, '$.source'),'invalid') AS usageSource, NULL AS originalCompleted, NULL AS parentID FROM selected s CROSS JOIN stats.usage_auxiliary m ON s.id = m.session_id WHERE s.archived = 1" + bodyLimit);
+        messages.push("SELECT m.id, s.identity, 0 AS version, m.session_id, m.data, 0 AS inlineQuestion, coalesce(json_extract(m.data, '$.source'),'invalid') AS usageSource, NULL AS originalCompleted, NULL AS parentID FROM selected s CROSS JOIN stats.usage_auxiliary m ON s.id = m.session_id WHERE s.archived = 1" + bodyLimit);
       }
       const query = compact ? selected +
-        "SELECT m.session_id AS sessionID, m.id AS messageID, m.identity, m.version AS version, m.parentID, m.usageSource, m.originalCompleted AS originalTiming, json_extract(m.data, '$.providerID', '$.model.providerID', '$.modelID', '$.model.id', '$.model.modelID', '$.model.variant', '$.variant', '$.time.created', '$.time.completed', '$.tokens.total', '$.cost', '$.tokens.input', '$.tokens.output', '$.tokens.reasoning', '$.tokens.cache.read', '$.tokens.cache.write') AS fields FROM (" + messages.join(' UNION ALL ') + ') m LIMIT ?' : [
+        "SELECT m.session_id AS sessionID, m.id AS messageID, m.identity, m.version AS version, m.parentID, m.usageSource, m.inlineQuestion, m.originalCompleted AS originalTiming, json_extract(m.data, '$.providerID', '$.model.providerID', '$.modelID', '$.model.id', '$.model.modelID', '$.model.variant', '$.variant', '$.time.created', '$.time.completed', '$.tokens.total', '$.cost', '$.tokens.input', '$.tokens.output', '$.tokens.reasoning', '$.tokens.cache.read', '$.tokens.cache.write', '$.time.streamed', '$.time.questionWait') AS fields FROM (" + messages.join(' UNION ALL ') + ') m LIMIT ?' : [
         selected,
         'SELECT m.session_id AS sessionID,',
         'm.id AS messageID, m.version AS version, m.identity,',
@@ -1475,7 +1480,8 @@ const legacyInventory = (database) => {
         "coalesce(json_extract(m.data, '$.model.id'), json_extract(m.data, '$.model.modelID')) AS nestedModelID,",
         ...(archiveSessions || workerData.exportCsv ? ["coalesce(json_extract(m.data, '$.model.variant'), json_extract(m.data, '$.variant')) AS variant,"] : []),
         'm.parentID AS parentID,',
-        'm.usageSource,',
+        'm.usageSource, m.inlineQuestion,',
+        "json_extract(m.data, '$.time.streamed') AS streamed,",
         "json_extract(m.data, '$.time.created') AS timeCreated,",
         'm.originalCompleted AS originalCompleted,',
         "json_extract(m.data, '$.time.completed') AS timeCompleted,",
@@ -1525,6 +1531,7 @@ const legacyInventory = (database) => {
       const insertReportPrompt = workerData.allTimeReport
         ? database.prepare('INSERT OR IGNORE INTO usage_report_prompt VALUES (?, ?, ?)')
         : undefined;
+      const questionWaits = new QuestionWaitReader(database, tables, archive ? Number.MAX_SAFE_INTEGER : workerData.maxMessageDataBytes);
       const routes = new Set();
       const csvGroups = new Map();
       if (compact) progress(workerData.exportCsv ? 'Aggregating all-time daily usage' : 'Aggregating usage report');
@@ -1570,6 +1577,7 @@ const legacyInventory = (database) => {
           : recordedCompleted;
         const created = timeCompleted ?? timeCreated;
         if (archive) {
+          const questionWait = auxiliary ? 0 : questionWaits.read(row, timeCreated, timeCompleted);
           (auxiliary ? insertAuxiliary : insertUsage).run(row.messageID, row.sessionID, JSON.stringify({
             ...(auxiliary ? { source: row.usageSource } : {}),
             providerID: auxiliary ? null : stringValue(row.providerID) || stringValue(row.nestedProviderID),
@@ -1577,7 +1585,7 @@ const legacyInventory = (database) => {
             variant: auxiliary ? null : stringValue(row.variant),
             parentID: row.parentID,
             cost: row.cost,
-            time: { created: row.timeCreated, completed: timeCompleted },
+            time: { created: row.timeCreated, completed: timeCompleted, ...(questionWait ? { questionWait } : {}) },
             tokens: { total: row.total, input: row.input, output: row.output, reasoning: row.reasoning, cache: { read: row.cacheRead, write: row.cacheWrite } },
           }));
           if (scannedAssistantRows % 1000 === 0) progress('Archived usage for ' + scannedAssistantRows.toLocaleString() + ' assistant messages');
@@ -1624,7 +1632,7 @@ const legacyInventory = (database) => {
         }
         if (total <= 0) continue;
         const duration = timeCreated !== null && timeCompleted !== null && timeCompleted >= timeCreated
-          ? timeCompleted - timeCreated
+          ? timeCompleted - timeCreated - questionWaits.read(row, timeCreated, timeCompleted)
           : null;
         const promptID = parentID ? sessionID + '\u0000' + parentID : null;
         const route = providerID + '\u0000' + modelID + (auxiliary ? '\u0000' + row.usageSource : '');
@@ -1914,6 +1922,7 @@ function normalizeUsage(
     pausedAt !== undefined && startedAt !== null
       ? pauseCompletedAt(startedAt, recordedCompleted ?? undefined, pausedAt)
       : recordedCompleted;
+  const duration = assistantDuration(startedAt, completedAt);
   const created = completedAt ?? startedAt;
   if (!id || !providerID || !modelID || created === null) {
     warnings.push(`Ignored malformed assistant usage in session ${session.id}.`);
@@ -1936,7 +1945,11 @@ function normalizeUsage(
       modelID,
       promptID: parentID ? `${session.id}\u0000${parentID}` : null,
       created,
-      durationMs: assistantDuration(startedAt, completedAt),
+      durationMs:
+        duration === null
+          ? null
+          : duration -
+            questionWaitMs(record?.parts, startedAt, completedAt, numberValue(time?.streamed)),
       tokens: {
         input,
         output,

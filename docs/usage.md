@@ -509,6 +509,21 @@ tokens were recorded. These columns use the existing usage aggregates without ex
 history or timing reads. Generation speed, TTFT, and request logs are not included.
 CSV exports retain exact token counts.
 
+**Duration** in `/stats` and session reports adds up how long each completed assistant
+step took, from its request until its last tool call finished. How waiting affects that
+total depends on what the step was waiting for:
+
+- **Questions:** Time spent only waiting for your answer to a question is subtracted,
+  including in past sessions. If another tool ran while the question was open, that
+  time still counts. On v2, so does time when the model was still responding.
+- **Permissions:** Time spent waiting for you to approve or reject a permission
+  request is included. OpenCode does not record when a request was shown or answered,
+  so the wait cannot be told apart from the tool's own run time.
+- **Paused sessions:** Time after you pause a session with `/pause` is not counted.
+
+Sessions deleted by an earlier Varro version keep question waits in their duration,
+because their archived statistics do not include tool call times.
+
 V2 reports also include native usage records for side questions, cache warming,
 session titles, and compaction. Side questions and warming share the **Session
 generation** row. These rows are **Unattributed** because OpenCode does not record

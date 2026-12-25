@@ -32,6 +32,7 @@ import {
 import { isAbortedAssistantError } from '../../../shared/error-classification';
 import { parseFollowupTitle } from '../../../shared/followups';
 import { parseSessionGoal } from '../../../shared/session-goal';
+import { questionTimingParts } from '../../question-wait';
 import { compareVersions, extractVersion } from '../../server-utils';
 import { withStartupDeadline } from '../../../shared/startup';
 import { parseSkillAttachment } from '../../../shared/skill-reference';
@@ -1679,7 +1680,10 @@ export class OpenCodeV2Adapter {
           assistantFailed ||= hasVisibleAssistantFailure(message);
           if (projected.info.role === 'assistant' && parent)
             this.messageParents.set(message.id, parent);
-          if (options.stripMessageParts) projected.parts = [];
+          if (options.stripMessageParts)
+            projected.parts = options.keepQuestionTimings
+              ? questionTimingParts(projected.parts)
+              : [];
           else this.generationTiming.apply(projected);
           if (stepPlacement && hasV2StepFiles(message)) {
             const placement = findV2StepPlacement(
