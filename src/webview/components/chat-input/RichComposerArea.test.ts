@@ -480,6 +480,52 @@ describe('RichComposerArea', () => {
     expect(editor.textContent).toBe('controlled replacement');
   });
 
+  it.each([
+    { value: '', emptyAfterWithdrawal: 'true' },
+    { value: 'Draft ', emptyAfterWithdrawal: 'false' },
+  ])(
+    'tracks the empty state while text composed after "$value" appears and is withdrawn',
+    async ({ value, emptyAfterWithdrawal }) => {
+      const onInput = vi.fn();
+      renderComposer({ value, cursorOffset: value.length, chips: [], onInput });
+      const editor = container!.querySelector<HTMLDivElement>('.rich-composer')!;
+      await flushAsyncWork();
+      flushSolid();
+      const compose = (...nodes: Node[]) => {
+        editor.replaceChildren(...nodes);
+        setCollapsedSelection(editor, editor.childNodes.length);
+        editor.dispatchEvent(
+          new InputEvent('input', {
+            bubbles: true,
+            inputType: 'insertCompositionText',
+            isComposing: true,
+          })
+        );
+        flushSolid();
+      };
+      expect(editor.dataset.empty).toBe(emptyAfterWithdrawal);
+      editor.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      flushSolid();
+
+      for (const words of ["Let's", "Let's test"]) {
+        const text = document.createTextNode(`${value}${words}`);
+        compose(text);
+        expect(editor.dataset.empty).toBe('false');
+        expect(editor.firstChild).toBe(text);
+      }
+
+      // Chromium leaves a br behind when a composition empties the editor.
+      compose(value ? document.createTextNode(value) : document.createElement('br'));
+      expect(editor.dataset.empty).toBe(emptyAfterWithdrawal);
+      expect(onInput).not.toHaveBeenCalled();
+
+      editor.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' }));
+      flushSolid();
+      expect(onInput).toHaveBeenLastCalledWith(value, value.length);
+      expect(editor.dataset.empty).toBe(emptyAfterWithdrawal);
+    }
+  );
+
   it('recovers on non-composing input when compositionend was dropped', () => {
     const onInput = vi.fn();
     renderComposer({ value: '', cursorOffset: 0, chips: [], onInput });

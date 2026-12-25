@@ -99,6 +99,8 @@ afterEach(() => {
   // SAFETY: The fixture provides the unknown fields read by this statement.
   delete fixture<UnknownRecord>(window).__sendToExtension;
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function completedState(
@@ -208,6 +210,66 @@ function remount(view: Parameters<typeof render>[0]) {
   container!.innerHTML = '';
   cleanup = render(view, container!);
   flushSolid();
+}
+
+const LINE_ROWS =
+  '.structured-tool-value-line, .terminal-command-row-input, .tool-invocation-header-shell, .code-mode-tool-call';
+const SINGLE_LINE_VALUES =
+  '.structured-tool-value-single, .terminal-command-single-line, .tool-invocation-title, .code-mode-tool-call-signature';
+
+/**
+ * jsdom has no layout. Lays out every single-line value `text` px wide in a line `room` px wide,
+ * of which an open button in the same row takes `button` px. Returns `resize` for a new `room`.
+ */
+function mockLineLayout(layout: { text: number; room: number; button: number }) {
+  const observers: Array<{ callback: ResizeObserverCallback; targets: Set<Element> }> = [];
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      private readonly targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        observers.push({ callback, targets: this.targets });
+      }
+      observe(element: Element) {
+        this.targets.add(element);
+      }
+      unobserve(element: Element) {
+        this.targets.delete(element);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+    }
+  );
+  let frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+  const lineWidth = (element: Element) =>
+    layout.room -
+    (element.parentElement?.closest(LINE_ROWS)?.querySelector('.tool-open-button')
+      ? layout.button
+      : 0);
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.matches(SINGLE_LINE_VALUES) ? lineWidth(this) : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.matches(SINGLE_LINE_VALUES) ? Math.max(layout.text, lineWidth(this)) : 0;
+  });
+  return (room: number) => {
+    layout.room = room;
+    for (const { callback, targets } of observers) {
+      // SAFETY: These observers read at most each entry's target.
+      const entries = Array.from(targets, (target) => ({ target }) as ResizeObserverEntry);
+      if (entries.length > 0) callback(entries, fixture<ResizeObserver>({}));
+    }
+    const due = frames;
+    frames = [];
+    for (const callback of due) callback(0);
+    flushSolid();
+  };
 }
 
 function toggleHeader() {
@@ -467,8 +529,8 @@ describe('ToolCall', () => {
           ?.querySelector<HTMLElement>('.tool-invocation-header .tool-call-icon')
           ?.style.getPropertyValue('--ui-icon-mask')
       ).toBe(toCssUrl(codeIcon));
-      expect(calls[0]?.querySelector('.tool-open-button')).not.toBeNull();
-      expect(calls[2]?.querySelector('.tool-open-button')).toBeNull();
+      expect(calls[0]?.querySelector('.tool-copy-button')).not.toBeNull();
+      expect(calls[2]?.querySelector('.tool-copy-button')).toBeNull();
       expect(container?.querySelectorAll('.structured-tool-card')).toHaveLength(1);
     });
 
@@ -1037,7 +1099,138 @@ describe('ToolCall', () => {
     vi.unstubAllGlobals();
   });
 
+  describe('open buttons on single-line values', () => {
+    const lookup = (id: string) =>
+      toolPart('execute', {
+        ...completedState({ code: 'run();' }, '', 'ok'),
+        metadata: { toolCalls: [{ tool: 'docs.lookup', status: 'completed', input: { id } }] },
+      });
+    const places: Array<[string, string, (value: string) => ToolPart]> = [
+      [
+        'a structured input',
+        '.structured-tool-value-line',
+        (value) => toolPart('custom_lookup', completedState({ query: value }, 'Look up', 'ok')),
+      ],
+      [
+        'the $ row',
+        '.terminal-command-row-input',
+        (value) => toolPart('bash', completedState({ command: value }, 'Run it', 'ok')),
+      ],
+      [
+        'the expanded command header',
+        '.tool-invocation-header-shell',
+        (value) => toolPart('bash', completedState({ command: value }, value, 'ok')),
+      ],
+      ['a Code Mode call', '.code-mode-tool-call', lookup],
+    ];
+    const buttons = (row: string) =>
+      Array.from(container?.querySelectorAll(`${row} > button[class^="tool-"]`) || [])
+        .map((button) => button.className)
+        .filter((name) => name !== 'tool-invocation-header');
+    const copyOnly = ['tool-copy-button'];
+    const both = ['tool-open-button', 'tool-copy-button'];
+
+    describe.each(places)('in %s', (_place, row, part) => {
+      it('offers only copy when the value fits, and both when it is cut off', () => {
+        mockLineLayout({ text: 80, room: 200, button: 28 });
+        renderToolCall(part('general'));
+        toggleHeader();
+        expect(buttons(row)).toEqual(copyOnly);
+
+        cleanup?.();
+        resetToolCallExpansionState();
+        mockLineLayout({ text: 300, room: 200, button: 28 });
+        renderToolCall(part('general'));
+        toggleHeader();
+        expect(buttons(row)).toEqual(both);
+      });
+
+      it('follows the width of the line', () => {
+        const resize = mockLineLayout({ text: 150, room: 200, button: 28 });
+        renderToolCall(part('general'));
+        toggleHeader();
+
+        resize(149);
+        expect(buttons(row)).toEqual(both);
+        resize(120);
+        expect(buttons(row)).toEqual(both);
+        resize(150);
+        expect(buttons(row)).toEqual(copyOnly);
+      });
+
+      // The header's button lies over the line in Varro and takes nothing from it. Other hosts
+      // restyle these buttons, so no width may be assumed.
+      it.each([0, 24, 28])(
+        'settles when the value fits only without a %ipx open button',
+        (button) => {
+          const resize = mockLineLayout({ text: 150, room: 100, button });
+          renderToolCall(part('general'));
+          toggleHeader();
+          expect(buttons(row)).toEqual(both);
+
+          // One pixel short of the room it needs without the button, then exactly enough. Each
+          // width is reported repeatedly, as the button itself resizes the line.
+          for (const [room, expected] of [
+            [149, both],
+            [150, copyOnly],
+            [149, both],
+            [150 + button, copyOnly],
+          ] as const) {
+            for (let report = 0; report < 4; report += 1) {
+              resize(room);
+              expect(buttons(row)).toEqual(expected);
+            }
+          }
+        }
+      );
+
+      it('ignores a hidden view until it has a width again', () => {
+        const resize = mockLineLayout({ text: 300, room: 200, button: 28 });
+        renderToolCall(part('general'));
+        toggleHeader();
+
+        const open = container?.querySelector(`${row} .tool-open-button`);
+        resize(28);
+        expect(container?.querySelector(`${row} .tool-open-button`)).toBe(open);
+        resize(200);
+        expect(container?.querySelector(`${row} .tool-open-button`)).toBe(open);
+      });
+    });
+
+    it.each(places.slice(1))(
+      'keeps it in %s for a short value with line breaks',
+      (_p, row, part) => {
+        mockLineLayout({ text: 80, room: 200, button: 28 });
+        renderToolCall(part('echo one\necho two'));
+        toggleHeader();
+
+        expect(buttons(row)).toEqual(both);
+      }
+    );
+
+    it('measures the command again when it changes', () => {
+      const layout = { text: 80, room: 200, button: 28 };
+      mockLineLayout(layout);
+      const running = (command: string) => toolPart('bash', runningState({ command }, command));
+      const [part, setPart] = createSignal(running('git status'));
+      remount(() =>
+        createComponent(ToolCall, {
+          get part() {
+            return part();
+          },
+        })
+      );
+      expect(buttons('.tool-invocation-header-shell')).toEqual(copyOnly);
+
+      layout.text = 300;
+      setPart(running('git status --short --branch --untracked-files=all'));
+      flushSolid();
+      expect(buttons('.tool-invocation-header-shell')).toEqual(both);
+    });
+  });
+
   it('opens the full command in an editor tab from the expanded header', () => {
+    mockLineLayout({ text: 300, room: 200, button: 0 });
     const send = setExtensionSender();
     flushSolid();
     const command = `gh api repos/owner/repo/actions/runs/1 --jq '${'.jobs[] | '.repeat(6)}.name'`;
@@ -1056,6 +1249,7 @@ describe('ToolCall', () => {
   });
 
   it('opens the full command in an editor tab from the $ row', () => {
+    mockLineLayout({ text: 300, room: 200, button: 28 });
     const send = setExtensionSender();
     flushSolid();
     const command = `gh api repos/owner/repo/actions/runs/1 --jq '${'.jobs[] | '.repeat(6)}.name'`;
@@ -1390,7 +1584,8 @@ describe('ToolCall', () => {
     );
   });
 
-  it('opens a single-line structured value in an editor tab', () => {
+  it('opens a cut off single-line structured value in an editor tab', () => {
+    mockLineLayout({ text: 300, room: 200, button: 28 });
     const send = setExtensionSender();
     flushSolid();
     const pattern = 'normalizeToolName|SEARCH_TOOL_NAMES|FILE_CHANGE_TOOL_NAMES|COMMAND_TOOL_NAMES';

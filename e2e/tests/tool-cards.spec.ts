@@ -620,3 +620,121 @@ test('opens files and directories from tool cards', async ({ page }) => {
       { path: '/workspace/varro/src/components', kind: 'directory' },
     ]);
 });
+
+const singleLineValue = 'registry.example.test/team/service --region eu-west-1 --verbose';
+for (const [place, row, tool, input, title] of [
+  [
+    'structured inputs',
+    '.structured-tool-value-line',
+    'custom_lookup',
+    { query: singleLineValue },
+    'Look up',
+  ],
+  ['the $ row', '.terminal-command-row-input', 'bash', { command: singleLineValue }, 'Run command'],
+  [
+    'the expanded command header',
+    '.tool-invocation-header-shell',
+    'bash',
+    { command: singleLineValue },
+    singleLineValue,
+  ],
+] as const) {
+  test(`offers to open a single-line value only while it is cut off in ${place}`, async ({
+    page,
+  }) => {
+    await page.goto('/e2e/harness/index.html?scenario=tool-cards&expandedActivity=1');
+    const card = page.locator('.chat-tool-invocation-part').last();
+    await expect(card).toContainText('Run command');
+    await page.evaluate(
+      (changes) => {
+        const harness = (
+          window as typeof window & {
+            __varroE2E: {
+              getSessionMessages(sessionId: string): MessageEntry[];
+              replayServerEvent(event: ServerEvent): void;
+            };
+          }
+        ).__varroE2E;
+        const part = harness
+          .getSessionMessages('session-tool-cards')
+          .flatMap((entry) => entry.parts)
+          .find((candidate) => candidate.id === 'tool-bash-1');
+        if (part?.type !== 'tool' || part.state.status !== 'completed')
+          throw new Error('Missing command fixture');
+        harness.replayServerEvent({
+          type: 'message.part.updated',
+          properties: {
+            part: {
+              ...part,
+              tool: changes.tool,
+              state: { ...part.state, input: changes.input, title: changes.title },
+            },
+          },
+        });
+      },
+      { tool, input, title }
+    );
+    await card.locator('.tool-invocation-header').click();
+    const rowLocator = card.locator(row);
+    await expect(rowLocator).toContainText(singleLineValue);
+    await expect(rowLocator.locator('> .tool-copy-button')).toHaveCount(1);
+    await expect(rowLocator.locator('> .tool-open-button')).toHaveCount(0);
+
+    const sweeps = await card.evaluate(async (element, selector) => {
+      if (!(element instanceof HTMLElement)) throw new Error('Expected a tool card');
+      const line = element.querySelector(selector);
+      if (!(line instanceof HTMLElement)) throw new Error('Expected a single-line row');
+      const value = line.querySelector(
+        '.structured-tool-value-single, .terminal-command-single-line, .tool-invocation-title'
+      )!;
+      let switches = 0;
+      new MutationObserver((records) => {
+        for (const node of records.flatMap((record) => [
+          ...record.addedNodes,
+          ...record.removedNodes,
+        ]))
+          if (node instanceof Element && node.classList.contains('tool-open-button')) switches += 1;
+      }).observe(line, { childList: true });
+      const at = async (width: number) => {
+        element.style.width = `${width}px`;
+        for (let frame = 0; frame < 3; frame += 1) await new Promise(requestAnimationFrame);
+        return {
+          width,
+          open: line.querySelector('.tool-open-button') !== null,
+          // Unlike its bounds, this ignores the transform of the card's opening animation.
+          height: line.offsetHeight,
+        };
+      };
+      const text = document.createRange();
+      text.selectNodeContents(value);
+      const { paddingLeft, paddingRight } = getComputedStyle(value);
+      const spare =
+        value.clientWidth -
+        parseFloat(paddingLeft) -
+        parseFloat(paddingRight) -
+        text.getBoundingClientRect().width;
+      const fitting = Math.ceil(element.getBoundingClientRect().width - spare);
+      const widths = Array.from({ length: 45 }, (_, index) => fitting + 5 - index);
+      const run = async (order: number[]) => {
+        switches = 0;
+        const steps = [];
+        for (const width of order) steps.push(await at(width));
+        return {
+          switches,
+          narrowestWithout: Math.min(
+            ...steps.filter((step) => !step.open).map((step) => step.width)
+          ),
+          widestWith: Math.max(...steps.filter((step) => step.open).map((step) => step.width)),
+          heights: new Set(steps.map((step) => step.height)).size,
+        };
+      };
+      return { fitting, down: await run(widths), up: await run(widths.toReversed()) };
+    }, row);
+
+    // One switch per sweep, at the same width both ways: the open button's own width never counts.
+    expect(sweeps.down).toMatchObject({ switches: 1, heights: 1 });
+    expect(sweeps.down.widestWith).toBe(sweeps.down.narrowestWithout - 1);
+    expect(sweeps.up).toEqual(sweeps.down);
+    expect(Math.abs(sweeps.down.narrowestWithout - sweeps.fitting)).toBeLessThanOrEqual(1);
+  });
+}

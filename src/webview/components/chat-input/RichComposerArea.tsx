@@ -1083,6 +1083,8 @@ export function RichComposerArea(props: {
   function handleInput(event?: InputEvent) {
     if (event?.isComposing) {
       setComposing(true);
+      // Voice typing can hold a whole phrase uncommitted. Keep the placeholder from showing through.
+      syncEmptyState();
       return;
     }
     if (composing) {

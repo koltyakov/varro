@@ -6,7 +6,8 @@ import { UiIcon } from './UiIcon';
 /**
  * Companion to CopyIconButton for rows that render their value on a single
  * ellipsized line: copy recovers the text, this reads it in a read-only editor
- * tab. Shares the copy button's hover and focus reveal.
+ * tab. Shares the copy button's hover and focus reveal. Rows offer it only while
+ * the line is cut off; see createLineOverflow.
  */
 export function OpenTextIconButton(props: {
   content: string;

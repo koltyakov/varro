@@ -183,6 +183,34 @@ for (const dropCompositionEnd of [false, true]) {
   });
 }
 
+test('hides the placeholder behind uncommitted text and restores it on withdrawal', async ({
+  page,
+}) => {
+  await page.goto('/e2e/harness/index.html?scenario=blank');
+  const composer = page.getByRole('textbox', { name: 'Message composer' }).first();
+  await composer.click();
+  const cdp = await page.context().newCDPSession(page);
+  const compose = (text: string) =>
+    cdp.send('Input.imeSetComposition', {
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+    });
+  const placeholder = () =>
+    composer.evaluate((editor) => getComputedStyle(editor, '::before').content);
+  expect(await placeholder()).not.toBe('none');
+
+  for (const words of ["Let's", "Let's test"]) {
+    await compose(words);
+    await expect(composer).toHaveText(words);
+    expect(await placeholder()).toBe('none');
+  }
+  await compose('');
+  await expect(composer).toBeEmpty();
+  expect(await placeholder()).not.toBe('none');
+  await cdp.detach();
+});
+
 test('keeps a typed URL linked across dots and preserves its icon', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=blank');
   const composer = page.locator('.rich-composer').first();

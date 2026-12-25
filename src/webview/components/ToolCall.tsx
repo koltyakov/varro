@@ -73,6 +73,7 @@ import {
   type FollowupUsageView,
 } from '../lib/followup-usage';
 import { observeSubagentCard } from '../lib/subagent-visibility';
+import { createLineOverflow } from '../lib/line-overflow';
 import {
   getToolKind,
   isApplyPatchTool,
@@ -2426,6 +2427,9 @@ function GenericToolCall(props: {
     !props.lightweight &&
     commandMatchesTitle() &&
     (isExpanded() || !hasBashResultRow() || isAwaitingBashOutput());
+  const headerCommandLine = createLineOverflow(() =>
+    showHeaderCommandCopy() ? bashCommand() : undefined
+  );
 
   const bodyId = createUniqueId();
   let taskHeader: HTMLButtonElement | undefined;
@@ -2470,6 +2474,7 @@ function GenericToolCall(props: {
             waiting={waitingForPermission()}
           />
           <span
+            ref={headerCommandLine.ref}
             class={`tool-invocation-title${taskAgentBadge() ? ' has-agent' : ''}${statusClass() === 'tool-status-running' && !isTask() ? ' shimmer-progress' : ''}`}
           >
             {/* The agent name truncates with its own ellipsis. When not even one letter
@@ -2574,12 +2579,14 @@ function GenericToolCall(props: {
           </Show>
         </button>
         <Show when={showHeaderCommandCopy()}>
-          <OpenTextIconButton
-            content={bashCommand()}
-            title={`${props.title} (command)`}
-            label="command"
-            language="shellscript"
-          />
+          <Show when={headerCommandLine.clipped()}>
+            <OpenTextIconButton
+              content={bashCommand()}
+              title={`${props.title} (command)`}
+              label="command"
+              language="shellscript"
+            />
+          </Show>
           <CopyIconButton text={bashCommand()} label="command" />
         </Show>
       </div>
@@ -2749,18 +2756,23 @@ function GenericToolCall(props: {
  * an ellipsized command is still recoverable in one click.
  */
 function TerminalCommandRow(props: { command: string; title: string }) {
+  const line = createLineOverflow(() => props.command);
   return (
     <div class="terminal-command-row terminal-command-row-input">
       <span class="terminal-command-prompt" aria-hidden="true">
         $
       </span>
-      <pre class="terminal-command-text terminal-command-single-line">{props.command}</pre>
-      <OpenTextIconButton
-        content={props.command}
-        title={`${props.title} (command)`}
-        label="command"
-        language="shellscript"
-      />
+      <pre ref={line.ref} class="terminal-command-text terminal-command-single-line">
+        {props.command}
+      </pre>
+      <Show when={line.clipped()}>
+        <OpenTextIconButton
+          content={props.command}
+          title={`${props.title} (command)`}
+          label="command"
+          language="shellscript"
+        />
+      </Show>
       <CopyIconButton text={props.command} label="command" />
     </div>
   );
@@ -2826,8 +2838,8 @@ const CODE_MODE_CALL_STATUS_LABELS: Record<CodeModeToolCall['status'], string> =
 
 /**
  * Nested calls read like a call log: one line each, `tool(args)`, so a script
- * that makes several calls stays scannable. Full arguments open in an editor
- * tab rather than expanding in place.
+ * that makes several calls stays scannable. Arguments that do not fit open in
+ * an editor tab rather than expanding in place.
  */
 function CodeModeToolCalls(props: { calls: CodeModeToolCall[]; toolTitle: string }) {
   const visibleCalls = () => props.calls.slice(0, CODE_MODE_VISIBLE_CALLS);
@@ -2848,6 +2860,12 @@ function CodeModeToolCalls(props: { calls: CodeModeToolCall[]; toolTitle: string
           {(call) => {
             const args = () => formatCodeModeCallArgs(call().input);
             const argsJson = () => JSON.stringify(call().input, null, 2);
+            // Unlike the signature, this keeps line breaks, which one line hides.
+            const line = createLineOverflow(() =>
+              getVisibleInputEntries(call().input)
+                .map(([, value]) => (isString(value) ? value.trim() : JSON.stringify(value)))
+                .join(' ')
+            );
             return (
               <li class="code-mode-tool-call" data-status={call().status}>
                 <ToolCallIcon
@@ -2859,7 +2877,11 @@ function CodeModeToolCalls(props: { calls: CodeModeToolCall[]; toolTitle: string
                   }
                   statusLabel={CODE_MODE_CALL_STATUS_LABELS[call().status]}
                 />
-                <span class="code-mode-tool-call-signature" title={`${call().tool}(${args()})`}>
+                <span
+                  ref={line.ref}
+                  class="code-mode-tool-call-signature"
+                  title={`${call().tool}(${args()})`}
+                >
                   <span
                     class={`code-mode-tool-call-name${call().status === 'running' ? ' shimmer-progress' : ''}`}
                   >
@@ -2868,12 +2890,14 @@ function CodeModeToolCalls(props: { calls: CodeModeToolCall[]; toolTitle: string
                   <span class="code-mode-tool-call-args">({args()})</span>
                 </span>
                 <Show when={args()}>
-                  <OpenTextIconButton
-                    content={argsJson()}
-                    title={`${call().tool} (input)`}
-                    label={`${call().tool} input`}
-                    language="json"
-                  />
+                  <Show when={line.clipped()}>
+                    <OpenTextIconButton
+                      content={argsJson()}
+                      title={`${call().tool} (input)`}
+                      label={`${call().tool} input`}
+                      language="json"
+                    />
+                  </Show>
                   <CopyIconButton text={argsJson()} label={`${call().tool} input`} />
                 </Show>
               </li>
@@ -2953,20 +2977,11 @@ function StructuredToolCard(props: {
                   class="structured-tool-value"
                 />
               ) : (
-                // Scalar inputs are identifiers, not prose: one line each, with
-                // copy so an ellipsized tail is still recoverable.
-                <div class="structured-tool-value-line">
-                  <pre class="structured-tool-value structured-tool-value-single">
-                    {formatExpandedValue(key, value)}
-                  </pre>
-                  <OpenTextIconButton
-                    content={formatExpandedValue(key, value)}
-                    title={`${props.toolTitle} (${key})`}
-                    label={key}
-                    language="plaintext"
-                  />
-                  <CopyIconButton text={formatExpandedValue(key, value)} label={key} />
-                </div>
+                <StructuredToolValueLine
+                  content={formatExpandedValue(key, value)}
+                  title={`${props.toolTitle} (${key})`}
+                  label={key}
+                />
               )}
             </div>
           );
@@ -3007,6 +3022,30 @@ function StructuredToolCard(props: {
           </div>
         )}
       </Show>
+    </div>
+  );
+}
+
+/**
+ * Scalar inputs are identifiers, not prose: one line each, with copy so an
+ * ellipsized tail is still recoverable.
+ */
+function StructuredToolValueLine(props: { content: string; title: string; label: string }) {
+  const line = createLineOverflow(() => props.content);
+  return (
+    <div class="structured-tool-value-line">
+      <pre ref={line.ref} class="structured-tool-value structured-tool-value-single">
+        {props.content}
+      </pre>
+      <Show when={line.clipped()}>
+        <OpenTextIconButton
+          content={props.content}
+          title={props.title}
+          label={props.label}
+          language="plaintext"
+        />
+      </Show>
+      <CopyIconButton text={props.content} label={props.label} />
     </div>
   );
 }
