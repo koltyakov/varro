@@ -7,7 +7,7 @@ import {
   sampleMessageTopAcrossFrames,
   waitForAnimationFrames,
 } from './helpers';
-import { appendDeltaToRapidStreaming } from './scroll-helpers';
+import { appendDeltaToRapidStreaming, runDiffEditBurst } from './scroll-helpers';
 
 test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
@@ -283,6 +283,47 @@ test.describe('Android virtual history', () => {
     // Count the whole trip, including initial overscan, against the 154 visible fixture rows.
     expect(initial + mounted.length).toBeLessThan(100);
     expect(new Set(mounted).size).toBe(mounted.length);
+    await cdp.detach();
+  });
+
+  test('keeps the momentum of a fling while activity changes the layout', async ({ page }) => {
+    await page.goto(
+      '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1'
+    );
+    const list = page.locator('.interactive-list');
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    await waitForAnimationFrames(page, 12);
+    const cdp = await page.context().newCDPSession(page);
+    const start = Date.now() / 1000 - 0.09;
+    for (let i = 0; i <= 4; i++) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: i === 0 ? 'touchStart' : 'touchMove',
+        timestamp: start + i * 0.015,
+        touchPoints: [{ x: 185, y: 140 + i * 100 }],
+      });
+    }
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      timestamp: start + 0.075,
+      touchPoints: [],
+    });
+    await expect(list).not.toHaveAttribute('data-pointer-scroll-owned');
+    // The finger is gone, so no input event follows. Every update still has to yield to the fling.
+    const { frames } = await runDiffEditBurst(list, false);
+    const moved = frames.slice(1).map((frame, i) => {
+      const before = new Map(frames[i]!.rows.map((row) => [row.id, row.top]));
+      const row = frame.rows.find(({ id }) => before.has(id));
+      return row ? row.top - before.get(row.id)! : 0;
+    });
+    const last = moved.findLastIndex((step) => step > 2);
+    expect(last).toBeGreaterThan(20);
+    let still = 0;
+    const longest = moved.slice(0, last).reduce((most, step) => {
+      still = step > 0.5 ? 0 : still + 1;
+      return Math.max(most, still);
+    }, 0);
+    expect(longest, JSON.stringify(moved.map(Math.round))).toBeLessThanOrEqual(2);
+    expect(Math.min(...moved)).toBeGreaterThan(-2);
     await cdp.detach();
   });
 

@@ -435,6 +435,10 @@ the shared invariants below remain true.
   scrolling. Activity updates after pointerdown otherwise capture its current input epoch and restore
   an old position against later drag movement. `scroll-scrollbar-activity.spec.ts` covers this during
   continued tool grouping and completion, including a hold beyond the input-intent window.
+- Touch momentum sends no further input events, so a layout anchor taken during it carries the current
+  input epoch. Native movement must cancel that anchor, as it does after wheel and key input.
+  Otherwise the settle pass writes every frame of the fling back. `scroll-touch.spec.ts` covers a
+  fling during an edit burst.
 - A resize batch is a pure width reflow only when every reported inline size changed or the container
   font changed. Concurrent streaming, expansion, or content mutation makes it a content resize and
   uses normal height-correction ownership.
