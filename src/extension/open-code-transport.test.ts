@@ -609,7 +609,7 @@ describe('v1 session compatibility', () => {
     ['session.created', { id: 'v2', version: '2.0.6' }],
     ['session.updated', { id: 'v2', version: '2.0.6' }],
     // Varro's own message, which it adds and deletes to replace V1 session rules.
-    ['message.updated', { id: 'msg_1', role: 'user', tools: { 'varro-rule-reset': true } }],
+    ['message.updated', { id: 'msg_1', role: 'user', tools: { 'varro-rule-reset-msg_1': true } }],
   ])(
     'does not reintroduce incompatible sessions or rule placeholders through %s events',
     async (type, info) => {

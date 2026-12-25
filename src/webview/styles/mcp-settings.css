@@ -271,7 +271,7 @@
 :is(.mcp-settings-content, .mcp-add-dialog) button {
   flex: none;
   padding: 5px 10px;
-  border: 1px solid var(--vscode-button-border, transparent);
+  border: 1px solid var(--vscode-button-secondaryBorder, var(--color-vscode-contrast-border));
   border-radius: var(--radius-chip);
   color: var(--vscode-button-secondaryForeground, var(--color-vscode-fg));
   background: var(--vscode-button-secondaryBackground, var(--color-vscode-widget-bg));
@@ -291,6 +291,7 @@
 
 .mcp-settings-add,
 .mcp-add-dialog .mcp-settings-primary {
+  border-color: var(--vscode-button-border, var(--color-vscode-contrast-border));
   color: var(--vscode-button-foreground, var(--color-vscode-fg));
   background: var(--vscode-button-background, var(--color-vscode-accent));
 }

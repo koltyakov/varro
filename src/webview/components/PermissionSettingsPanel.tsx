@@ -9,6 +9,7 @@ import {
   onSettled,
   untrack,
 } from 'solid-js';
+import { Portal } from '@solidjs/web';
 import { ariaBoolean } from '../lib/aria';
 import type {
   OpenCodePermissionConfig,
@@ -24,6 +25,8 @@ import {
 } from '../../shared/permission-rules';
 import { getSelectedAgentPermissionRules } from '../hooks/permission-rules';
 import { client } from '../lib/client';
+import { modalFocus } from '../lib/modal-focus';
+import { guardSettingsPanel, leaveSettingsPanel } from '../lib/settings-panels';
 import {
   getPermissionModeForSession,
   getSelectedAgentForSession,
@@ -519,150 +522,306 @@ function PermissionRuleRow(props: {
   );
 }
 
-function GlobalPermissionRules(props: { onSaved: () => void }) {
-  const [config, setConfig] = createSignal<OpenCodeGlobalPermissionConfig>();
-  const [rules, setRules] = createSignal<PermissionRule[]>([]);
-  const [loading, setLoading] = createSignal(true);
-  const [saving, setSaving] = createSignal(false);
-  const [error, setError] = createSignal<string>();
-  const dirty = () => JSON.stringify(rules()) !== JSON.stringify(config()?.rules ?? []);
-  const load = async () => {
-    setLoading(true);
-    setError(undefined);
-    try {
-      const next = await client.varro.openCodeGlobalPermissionConfig();
-      setConfig(next);
-      setRules(next.rules.map((rule) => ({ ...rule })));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not load global rules');
-    } finally {
-      setLoading(false);
-    }
-  };
-  const save = async () => {
-    const normalized = rules().map((rule) => ({
-      ...rule,
-      permission: rule.permission.trim(),
-      pattern: rule.pattern.trim(),
-    }));
-    if (normalized.some((rule) => !rule.permission || !rule.pattern)) {
-      setError('Every rule needs a permission name and pattern.');
-      return;
-    }
-    setSaving(true);
-    setError(undefined);
-    try {
-      const next = await client.varro.saveOpenCodeGlobalPermissionConfig(normalized);
-      setConfig(next);
-      setRules(next.rules.map((rule) => ({ ...rule })));
-      props.onSaved();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not save global rules');
-    } finally {
-      setSaving(false);
-    }
-  };
-  onSettled(() => void load());
+/** `origin` is the index of the saved rule that a row edits. New rows have none. */
+type DraftRule = PermissionRule & { origin?: number };
+
+function isSameRule(left: PermissionRule, right: PermissionRule) {
   return (
-    <section class="permission-config-section permission-global-section">
-      <div class="permission-config-heading">
-        <div>
-          <h2>Global config rules</h2>
-          <p>
-            Applies across projects. Project, agent, and session rules can override these
-            permissions. Config changes apply when OpenCode next loads the config; saving does not
-            restart the server.
-          </p>
-        </div>
-        <div class="permission-config-actions">
-          <button
-            type="button"
-            class="permission-settings-save"
-            disabled={!dirty() || saving() || loading() || !config()}
-            onClick={() => void save()}
-          >
-            {saving() ? 'Saving...' : 'Save'}
-          </button>
-          <button
-            type="button"
-            class="permission-config-add"
-            disabled={saving() || loading() || !config()}
-            onClick={() =>
-              setRules((current) => [...current, { permission: '', pattern: '*', action: 'ask' }])
-            }
-          >
-            <UiIcon source={plusIcon} width={14} height={14} />
-            Add rule
-          </button>
-        </div>
-      </div>
-      <Show when={error()}>
-        <div class="permission-layer-error" role="alert">
-          {error()}{' '}
-          <Show when={!config()}>
-            <button type="button" disabled={loading()} onClick={() => void load()}>
-              Retry
-            </button>
-          </Show>
-        </div>
-      </Show>
-      <Show when={config()}>
-        {(value) => (
-          <>
-            <div class="permission-config-source">
-              <span>Global config</span>
-              <code title={value().targetPath}>{value().targetPath}</code>
-            </div>
-            <div class="permission-config-column-labels" aria-hidden="true">
-              <span>Permission</span>
-              <span>Pattern</span>
-              <span>Action</span>
-            </div>
-            <Show
-              when={rules().length > 0}
-              fallback={
-                <div class="permission-config-empty">No rules in this global config file.</div>
-              }
-            >
-              <For keyed={false} each={rules()}>
-                {(rule, index) => (
-                  <PermissionRuleRow
-                    rule={rule()}
-                    projectConfig
-                    supportsPatterns={value().supportsPatterns}
-                    onChange={(next) =>
-                      setRules((current) =>
-                        current.map((item, itemIndex) => (itemIndex === index ? next : item))
-                      )
-                    }
-                    onRemove={() =>
-                      setRules((current) => current.filter((_, itemIndex) => itemIndex !== index))
-                    }
-                  />
-                )}
-              </For>
-            </Show>
-          </>
-        )}
-      </Show>
-      <Show when={loading()}>
-        <div class="permission-config-empty">Loading global rules...</div>
-      </Show>
-    </section>
+    left.permission === right.permission &&
+    left.pattern === right.pattern &&
+    left.action === right.action
   );
 }
 
+function isSameRuleList(left: PermissionRule[], right: PermissionRule[]) {
+  return (
+    left.length === right.length && left.every((rule, index) => isSameRule(rule, right[index]!))
+  );
+}
+
+function countRuleChanges(rules: DraftRule[], saved: PermissionRule[]) {
+  if (isSameRuleList(rules, saved)) return 0;
+  const kept = rules.filter((rule) => rule.origin !== undefined);
+  const edited = kept.filter((rule) => !isSameRule(rule, saved[rule.origin!]!)).length;
+  return edited + (rules.length - kept.length) + (saved.length - kept.length);
+}
+
+function normalizeRules(rules: PermissionRule[]): PermissionRule[] {
+  return rules.map((rule) => ({
+    permission: rule.permission.trim(),
+    pattern: rule.pattern.trim(),
+    action: rule.action,
+  }));
+}
+
+function getIncompleteRuleError(rules: PermissionRule[]) {
+  return normalizeRules(rules).some((rule) => !rule.permission || !rule.pattern)
+    ? 'Every rule needs a permission name and pattern.'
+    : undefined;
+}
+
+/** One editable rule list together with the saved rules it started from. */
+function createRuleDraft() {
+  const [saved, setSaved] = createSignal<PermissionRule[]>([]);
+  const [rules, setRules] = createSignal<DraftRule[]>([]);
+  const [outdated, setOutdated] = createSignal(false);
+  const changes = createMemo(() => countRuleChanges(rules(), saved()));
+  const reset = (next: PermissionRule[]) => {
+    setSaved(next);
+    setRules(next.map((rule, origin) => ({ ...rule, origin })));
+    setOutdated(false);
+  };
+  return {
+    rules,
+    changes,
+    /** The saved rules changed while this list had unsaved edits. */
+    outdated,
+    reset,
+    discard: () => reset(untrack(saved)),
+    /** Takes rules read from the server without dropping unsaved edits. */
+    refresh(next: PermissionRule[]) {
+      if (untrack(changes) === 0) {
+        reset(next);
+        return;
+      }
+      if (isSameRuleList(next, untrack(saved))) return;
+      const unmatched = new Set(next.keys());
+      setSaved(next);
+      setRules((current) =>
+        current.map(({ permission, pattern, action }) => {
+          const rule = { permission, pattern, action };
+          const origin = [...unmatched].find((index) => isSameRule(next[index]!, rule));
+          if (origin === undefined) return rule;
+          unmatched.delete(origin);
+          return { ...rule, origin };
+        })
+      );
+      setOutdated(true);
+    },
+    add: () => setRules((current) => [...current, { permission: '', pattern: '*', action: 'ask' }]),
+    update: (index: number, next: PermissionRule) =>
+      setRules((current) => current.map((rule, ruleIndex) => (ruleIndex === index ? next : rule))),
+    remove: (index: number) =>
+      setRules((current) => current.filter((_, ruleIndex) => ruleIndex !== index)),
+  };
+}
+
+type RuleDraft = ReturnType<typeof createRuleDraft>;
+
+/** A rule list stored in one OpenCode config file. */
+function createConfigLayer<Config>(options: {
+  name: string;
+  load: () => Promise<Config>;
+  save: (rules: PermissionRule[]) => Promise<Config>;
+  getRules: (config: Config) => PermissionRule[];
+}) {
+  const [config, setConfig] = createSignal<Config>();
+  const [loading, setLoading] = createSignal(false);
+  const [loadError, setLoadError] = createSignal<string>();
+  const [saveError, setSaveError] = createSignal<string>();
+  const draft = createRuleDraft();
+  let readGeneration = 0;
+  return {
+    config,
+    loading,
+    loadError,
+    saveError,
+    setSaveError,
+    draft,
+    async load(failurePrefix?: string) {
+      const generation = ++readGeneration;
+      setLoading(true);
+      setLoadError(undefined);
+      try {
+        const next = await options.load();
+        if (generation !== readGeneration) return;
+        setConfig(() => next);
+        draft.refresh(options.getRules(next));
+      } catch (cause) {
+        if (generation !== readGeneration) return;
+        const message = cause instanceof Error ? cause.message : `Could not load ${options.name}`;
+        setLoadError(failurePrefix ? `${failurePrefix}: ${message}` : message);
+      } finally {
+        if (generation === readGeneration) setLoading(false);
+      }
+    },
+    async save() {
+      // A read that started earlier would replace the saved result with older rules.
+      readGeneration += 1;
+      setLoading(false);
+      setSaveError(undefined);
+      try {
+        const next = await options.save(normalizeRules(draft.rules()));
+        setConfig(() => next);
+        draft.reset(options.getRules(next));
+        return true;
+      } catch (cause) {
+        setSaveError(cause instanceof Error ? cause.message : `Could not save ${options.name}`);
+        return false;
+      }
+    },
+  };
+}
+
+function AddRuleButton(props: { disabled: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      class="permission-config-add"
+      disabled={props.disabled}
+      onClick={props.onClick}
+    >
+      <UiIcon source={plusIcon} width={14} height={14} />
+      Add rule
+    </button>
+  );
+}
+
+function PermissionRuleEditor(props: {
+  draft: RuleDraft;
+  error?: string | undefined;
+  empty: string;
+  projectConfig?: boolean;
+  supportsPatterns?: boolean | undefined;
+}) {
+  return (
+    <>
+      <div class="permission-config-column-labels" aria-hidden="true">
+        <span>Permission</span>
+        <span>Pattern</span>
+        <span>Action</span>
+      </div>
+      <Show when={props.error}>
+        <div class="permission-layer-error" role="alert">
+          {props.error}
+        </div>
+      </Show>
+      <Show when={props.draft.outdated()}>
+        <div class="permission-layer-error" role="alert">
+          These rules changed while you were editing. Save to replace them, or discard to see the
+          latest.
+        </div>
+      </Show>
+      <Show
+        when={props.draft.rules().length > 0}
+        fallback={<div class="permission-config-empty">{props.empty}</div>}
+      >
+        <For keyed={false} each={props.draft.rules()}>
+          {(rule, index) => (
+            <PermissionRuleRow
+              rule={rule()}
+              projectConfig={props.projectConfig}
+              supportsPatterns={props.supportsPatterns}
+              onChange={(next) => props.draft.update(index, next)}
+              onRemove={() => props.draft.remove(index)}
+            />
+          )}
+        </For>
+      </Show>
+    </>
+  );
+}
+
+function formatChangeCount(count: number) {
+  return `${count} unsaved ${count === 1 ? 'change' : 'changes'}`;
+}
+
+function UnsavedChangesDialog(props: {
+  count: number;
+  saving: boolean;
+  onKeepEditing: () => void;
+  onDiscard: () => void;
+  onSave: () => void;
+}) {
+  onSettled(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      if (!props.saving) props.onKeepEditing();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  });
+  return (
+    <Portal>
+      <div class="provider-connect-overlay">
+        <div
+          ref={modalFocus()}
+          class="provider-connect-dialog permission-unsaved-dialog"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="permission-unsaved-title"
+          aria-describedby="permission-unsaved-message"
+        >
+          <div class="provider-connect-header">
+            <div id="permission-unsaved-title" class="provider-connect-title">
+              Save permission changes?
+            </div>
+          </div>
+          <div class="provider-connect-body">
+            <p id="permission-unsaved-message">
+              If you leave now, {formatChangeCount(props.count)} {props.count === 1 ? 'is' : 'are'}{' '}
+              lost.
+            </p>
+            <div class="provider-connect-actions">
+              <button
+                type="button"
+                class="provider-connect-secondary"
+                disabled={props.saving}
+                onClick={props.onKeepEditing}
+              >
+                Keep editing
+              </button>
+              <button
+                type="button"
+                class="provider-connect-secondary"
+                disabled={props.saving}
+                onClick={props.onDiscard}
+              >
+                Discard
+              </button>
+              <button
+                type="button"
+                class="provider-connect-primary"
+                data-autofocus
+                disabled={props.saving}
+                onClick={props.onSave}
+              >
+                {props.saving ? 'Saving...' : 'Save changes'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Portal>
+  );
+}
+
+type ServerRuleEdit = {
+  id: string;
+  permission: string;
+  pattern: string;
+  saved: { permission: string; pattern: string };
+};
+
 export function PermissionSettingsPanel() {
-  const [config, setConfig] = createSignal(EMPTY_CONFIG);
-  const [rules, setRules] = createSignal<PermissionRule[]>([]);
-  const [loading, setLoading] = createSignal(true);
-  const [saving, setSaving] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
-  const [sessionRules, setSessionRules] = createSignal<PermissionRule[]>([]);
-  const [savedSessionRules, setSavedSessionRules] = createSignal<PermissionRule[]>([]);
-  const [sessionLoading, setSessionLoading] = createSignal(false);
-  const [sessionSaving, setSessionSaving] = createSignal(false);
-  const [sessionError, setSessionError] = createSignal<string | null>(null);
+  const projectLayer = createConfigLayer<OpenCodePermissionConfig>({
+    name: 'permission configuration',
+    load: () => client.varro.openCodePermissionConfig(),
+    save: (rules) => client.varro.saveOpenCodePermissionConfig(rules),
+    getRules: (value) => value.projectRules,
+  });
+  const globalLayer = createConfigLayer<OpenCodeGlobalPermissionConfig>({
+    name: 'global rules',
+    load: () => client.varro.openCodeGlobalPermissionConfig(),
+    save: (rules) => client.varro.saveOpenCodeGlobalPermissionConfig(rules),
+    getRules: (value) => value.rules,
+  });
+  const config = () => projectLayer.config() ?? EMPTY_CONFIG;
+  const sessionDraft = createRuleDraft();
+  const [sessionReady, setSessionReady] = createSignal(false);
+  const [sessionLoadError, setSessionLoadError] = createSignal<string>();
+  const [sessionSaveError, setSessionSaveError] = createSignal<string>();
   const [serverMemory, setServerMemory] = createSignal<OpenCodeServerMemoryPermissions | null>(
     null
   );
@@ -670,13 +829,17 @@ export function PermissionSettingsPanel() {
   const [serverMemoryLoading, setServerMemoryLoading] = createSignal(false);
   const [confirmingServerRule, setConfirmingServerRule] = createSignal<string | null>(null);
   const [removingServerRule, setRemovingServerRule] = createSignal<string | null>(null);
-  const [editingServerRule, setEditingServerRule] = createSignal<{
-    id: string;
-    permission: string;
-    pattern: string;
-  } | null>(null);
+  const [editingServerRule, setEditingServerRule] = createSignal<ServerRuleEdit | null>(null);
   const [savingServerRule, setSavingServerRule] = createSignal(false);
-  let sessionLoadGeneration = 0;
+  const [savingChanges, setSavingChanges] = createSignal(false);
+  const [saveFailed, setSaveFailed] = createSignal(false);
+  const [pendingLeave, setPendingLeave] = createSignal<{ leave: () => void } | null>(null);
+  let content: HTMLDivElement | undefined;
+  let sessionKey: string | undefined;
+  let sessionReadGeneration = 0;
+  let serverMemoryRead: Promise<void> | undefined;
+  let mutationsInFlight = 0;
+  let refreshAfterMutations = false;
   let serverMemoryLoadGeneration = 0;
   const serverConnection = createMemo(() => {
     const status = state.serverStatus;
@@ -697,10 +860,6 @@ export function PermissionSettingsPanel() {
     return memory?.supported ? memory.stale : undefined;
   };
   const defaultDirectRules = getSharedDirectPermissionRules();
-  const dirty = createMemo(() => JSON.stringify(rules()) !== JSON.stringify(config().projectRules));
-  const sessionDirty = createMemo(
-    () => JSON.stringify(sessionRules()) !== JSON.stringify(savedSessionRules())
-  );
   const activeSession = createMemo(() =>
     state.sessions.find((session) => session.id === state.activeSessionId)
   );
@@ -720,79 +879,168 @@ export function PermissionSettingsPanel() {
     )
   );
 
-  async function load() {
-    setLoading(true);
-    setError(null);
+  const serverRuleChanged = () => {
+    const edit = editingServerRule();
+    return Boolean(
+      edit && (edit.permission !== edit.saved.permission || edit.pattern !== edit.saved.pattern)
+    );
+  };
+  const unsavedCount = createMemo(
+    () =>
+      sessionDraft.changes() +
+      projectLayer.draft.changes() +
+      globalLayer.draft.changes() +
+      (serverRuleChanged() ? 1 : 0)
+  );
+  const showGlobalRules = () =>
+    (!legacyServer() && Boolean(serverConnection())) || globalLayer.draft.changes() > 0;
+
+  /** A refresh during a mutation could restore the older rules, so it waits for the result. */
+  async function runMutation<T>(mutate: () => Promise<T>): Promise<T> {
+    mutationsInFlight += 1;
     try {
-      const next = await client.varro.openCodePermissionConfig();
-      setConfig(next);
-      setRules(next.projectRules.map((rule) => ({ ...rule })));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not load permission configuration');
+      return await mutate();
     } finally {
-      setLoading(false);
+      mutationsInFlight -= 1;
+      if (mutationsInFlight === 0 && refreshAfterMutations) {
+        refreshAfterMutations = false;
+        void loadSessionLayers();
+      }
     }
   }
 
-  async function save() {
-    const normalized = rules().map((rule) => ({
-      permission: rule.permission.trim(),
-      pattern: rule.pattern.trim(),
-      action: rule.action,
-    }));
-    if (normalized.some((rule) => !rule.permission || !rule.pattern)) {
-      setError('Every rule needs a permission name and pattern.');
-      return;
+  function clearSaveErrors() {
+    setSaveFailed(false);
+    setSessionSaveError(undefined);
+    projectLayer.setSaveError(undefined);
+    globalLayer.setSaveError(undefined);
+  }
+
+  function discardChanges() {
+    clearSaveErrors();
+    setServerMemoryError(null);
+    sessionDraft.discard();
+    projectLayer.draft.discard();
+    globalLayer.draft.discard();
+    setEditingServerRule(null);
+  }
+
+  /** Reports rules that no layer would accept, before any layer is written. */
+  function findIncompleteRules() {
+    const sessionIssue =
+      sessionDraft.changes() > 0 ? getIncompleteRuleError(sessionDraft.rules()) : undefined;
+    const projectIssue =
+      projectLayer.draft.changes() > 0
+        ? getIncompleteRuleError(projectLayer.draft.rules())
+        : undefined;
+    const globalIssue =
+      globalLayer.draft.changes() > 0
+        ? getIncompleteRuleError(globalLayer.draft.rules())
+        : undefined;
+    setSessionSaveError(sessionIssue);
+    projectLayer.setSaveError(projectIssue);
+    globalLayer.setSaveError(globalIssue);
+    return Boolean(sessionIssue || projectIssue || globalIssue);
+  }
+
+  /** Each layer has its own endpoint, so one that fails leaves the others saved. */
+  async function saveLayers() {
+    let saved = true;
+    if (sessionDraft.changes() > 0) saved = await saveSessionRules();
+    if (serverRuleChanged()) saved = (await saveServerMemoryPermission()) && saved;
+    if (projectLayer.draft.changes() > 0) saved = (await projectLayer.save()) && saved;
+    if (globalLayer.draft.changes() > 0) {
+      const globalSaved = await globalLayer.save();
+      if (globalSaved)
+        void projectLayer.load('Global rules saved, but the policy overview could not refresh');
+      saved = globalSaved && saved;
     }
-    setSaving(true);
-    setError(null);
-    try {
-      const next = await client.varro.saveOpenCodePermissionConfig(normalized);
-      setConfig(next);
-      setRules(next.projectRules.map((rule) => ({ ...rule })));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not save permission configuration');
-    } finally {
-      setSaving(false);
+    return saved;
+  }
+
+  async function saveChanges(): Promise<boolean> {
+    if (savingChanges()) return false;
+    clearSaveErrors();
+    let saved = false;
+    if (!findIncompleteRules()) {
+      setSavingChanges(true);
+      try {
+        saved = await runMutation(saveLayers);
+      } finally {
+        setSavingChanges(false);
+      }
     }
+    if (!saved) {
+      setSaveFailed(true);
+      requestAnimationFrame(() =>
+        content?.querySelector('.permission-layer-error')?.scrollIntoView({ block: 'nearest' })
+      );
+    }
+    return saved;
+  }
+
+  async function saveAndLeave() {
+    const saved = await saveChanges();
+    const pending = pendingLeave();
+    setPendingLeave(null);
+    if (saved) pending?.leave();
+  }
+
+  function discardAndLeave() {
+    const pending = pendingLeave();
+    setPendingLeave(null);
+    discardChanges();
+    pending?.leave();
   }
 
   async function loadSessionLayers() {
     const session = activeSession();
-    const generation = ++sessionLoadGeneration;
-    setSessionSaving(false);
-    setRemovingServerRule(null);
-    setConfirmingServerRule(null);
-    setEditingServerRule(null);
-    setSavingServerRule(false);
-    setSessionLoading(Boolean(session));
-    setSessionError(null);
-    setServerMemoryError(null);
-    setServerMemory(null);
+    const nextKey = session ? `${session.id}\0${session.directory}` : '';
+    // The session object is replaced while its agent works. Only another session drops the edits.
+    const sameSession = nextKey === sessionKey;
+    if (sameSession && mutationsInFlight > 0) {
+      refreshAfterMutations = true;
+      return;
+    }
+    const generation = ++sessionReadGeneration;
+    setSessionLoadError(undefined);
+    if (!sameSession) {
+      sessionKey = nextKey;
+      sessionDraft.reset([]);
+      clearSaveErrors();
+      setSessionReady(false);
+      setRemovingServerRule(null);
+      setConfirmingServerRule(null);
+      setEditingServerRule(null);
+      setSavingServerRule(false);
+      setServerMemoryError(null);
+      setServerMemory(null);
+    }
     const [sessionResult] = await Promise.allSettled([
       session
         ? client.session.getPermissionRulesForSession(session.id, { directory: session.directory })
         : Promise.resolve([]),
       refreshServerMemory(),
     ]);
-    if (generation !== sessionLoadGeneration) return;
-    if (!session) {
-      setSessionRules([]);
-      setSavedSessionRules([]);
-    } else if (sessionResult.status === 'fulfilled') {
-      setSessionRules(sessionResult.value.map((rule) => ({ ...rule })));
-      setSavedSessionRules(sessionResult.value.map((rule) => ({ ...rule })));
+    if (generation !== sessionReadGeneration) return;
+    if (sessionResult.status === 'fulfilled') {
+      sessionDraft.refresh(sessionResult.value);
+      setSessionReady(true);
     } else {
-      setSessionError(
+      setSessionLoadError(
         sessionResult.reason instanceof Error
           ? sessionResult.reason.message
           : 'Could not load current-session rules'
       );
     }
-    setSessionLoading(false);
   }
 
-  async function refreshServerMemory() {
+  function refreshServerMemory() {
+    serverMemoryRead = readServerMemory();
+    return serverMemoryRead;
+  }
+
+  async function readServerMemory() {
     const session = activeSession();
     const generation = ++serverMemoryLoadGeneration;
     setServerMemoryLoading(true);
@@ -804,8 +1052,12 @@ export function PermissionSettingsPanel() {
       });
       if (generation === serverMemoryLoadGeneration) {
         setServerMemory(next);
-        const draft = editingServerRule();
-        if (draft && !next.rules.some((rule) => rule.id === draft.id)) setEditingServerRule(null);
+        const edit = editingServerRule();
+        if (edit && !next.rules.some((rule) => rule.id === edit.id)) {
+          if (serverRuleChanged())
+            setServerMemoryError('The approval you were editing is no longer saved.');
+          setEditingServerRule(null);
+        }
       }
     } catch (cause) {
       if (generation !== serverMemoryLoadGeneration) return;
@@ -822,119 +1074,130 @@ export function PermissionSettingsPanel() {
     }
   }
 
-  async function saveSessionRules() {
+  async function saveSessionRules(): Promise<boolean> {
     const session = activeSession();
-    if (!session) return;
-    const generation = sessionLoadGeneration;
-    const shouldApply = () =>
-      generation === sessionLoadGeneration && activeSession()?.id === session.id;
-    const normalized = mergeLatestPermissionRules(
-      sessionRules().map((rule) => ({
-        permission: rule.permission.trim(),
-        pattern: rule.pattern.trim(),
-        action: rule.action,
-      }))
-    );
-    if (normalized.some((rule) => !rule.permission || !rule.pattern)) {
-      setSessionError('Every session rule needs a permission name and pattern.');
-      return;
-    }
-    setSessionSaving(true);
-    setSessionError(null);
+    if (!session) return true;
+    // A read that started earlier would replace the saved result with older rules.
+    sessionReadGeneration += 1;
+    const key = sessionKey;
     try {
-      const next = await client.session.savePermissionRulesForSession(session.id, normalized, {
-        directory: session.directory,
-        defaultPermission: getSelectedAgentPermissionRules(
-          state,
-          getSelectedAgentForSession(session.id)
-        ),
-      });
-      if (!shouldApply()) return;
-      setSessionRules(next.map((rule) => ({ ...rule })));
-      setSavedSessionRules(next.map((rule) => ({ ...rule })));
+      const next = await client.session.savePermissionRulesForSession(
+        session.id,
+        mergeLatestPermissionRules(normalizeRules(sessionDraft.rules())),
+        {
+          directory: session.directory,
+          defaultPermission: getSelectedAgentPermissionRules(
+            state,
+            getSelectedAgentForSession(session.id)
+          ),
+        }
+      );
+      if (key === sessionKey) sessionDraft.reset(next);
+      return true;
     } catch (cause) {
-      if (!shouldApply()) return;
-      setSessionError(cause instanceof Error ? cause.message : 'Could not save session rules');
-    } finally {
-      if (shouldApply()) setSessionSaving(false);
+      if (key === sessionKey)
+        setSessionSaveError(
+          cause instanceof Error ? cause.message : 'Could not save session rules'
+        );
+      return false;
     }
   }
 
   async function removeServerMemoryPermission(id: string) {
-    const session = activeSession();
-    const sessionId = session?.id ?? null;
-    const generation = sessionLoadGeneration;
-    const memoryGeneration = serverMemoryLoadGeneration;
-    const shouldApply = () =>
-      generation === sessionLoadGeneration &&
-      memoryGeneration === serverMemoryLoadGeneration &&
-      (activeSession()?.id ?? null) === sessionId;
     if (removingServerRule() || savingServerRule() || serverMemoryReadOnly()) return;
+    const session = activeSession();
+    const key = sessionKey;
+    const memoryGeneration = serverMemoryLoadGeneration;
+    const shouldApply = () => key === sessionKey && memoryGeneration === serverMemoryLoadGeneration;
     setRemovingServerRule(id);
     setServerMemoryError(null);
-    try {
-      const next = await client.varro.removeServerMemoryPermission(sessionId, id, {
-        directory: session?.directory,
-      });
-      if (shouldApply()) {
-        setServerMemory(next);
-        setConfirmingServerRule(null);
+    await runMutation(async () => {
+      try {
+        const next = await client.varro.removeServerMemoryPermission(session?.id ?? null, id, {
+          directory: session?.directory,
+        });
+        if (shouldApply()) {
+          setServerMemory(next);
+          setConfirmingServerRule(null);
+        }
+      } catch (cause) {
+        if (!shouldApply()) return;
+        setServerMemoryError(
+          cause instanceof Error ? cause.message : 'Could not retract the saved server permission'
+        );
+      } finally {
+        if (shouldApply()) setRemovingServerRule(null);
       }
-    } catch (cause) {
-      if (!shouldApply()) return;
-      setServerMemoryError(
-        cause instanceof Error ? cause.message : 'Could not retract the saved server permission'
-      );
-    } finally {
-      if (shouldApply()) setRemovingServerRule(null);
-    }
+    });
   }
 
-  async function saveServerMemoryPermission() {
-    const draft = editingServerRule();
-    if (!draft || savingServerRule() || removingServerRule() || serverMemoryReadOnly()) return;
-    if (!draft.permission.trim() || !draft.pattern.trim()) {
+  async function saveServerMemoryPermission(): Promise<boolean> {
+    if (serverMemoryLoading()) await serverMemoryRead;
+    const edit = editingServerRule();
+    if (!edit) return true;
+    if (savingServerRule() || removingServerRule()) return false;
+    if (serverMemoryReadOnly()) {
+      setServerMemoryError('Refresh saved approvals before changing them.');
+      return false;
+    }
+    if (!edit.permission.trim() || !edit.pattern.trim()) {
       setServerMemoryError('Every saved rule needs a permission name and pattern.');
-      return;
+      return false;
     }
     const session = activeSession();
-    const generation = sessionLoadGeneration;
+    const key = sessionKey;
     const memoryGeneration = serverMemoryLoadGeneration;
-    const shouldApply = () =>
-      generation === sessionLoadGeneration && memoryGeneration === serverMemoryLoadGeneration;
+    const shouldApply = () => key === sessionKey && memoryGeneration === serverMemoryLoadGeneration;
     setSavingServerRule(true);
     setServerMemoryError(null);
-    try {
-      const next = await client.varro.updateServerMemoryPermission(
-        session?.id ?? null,
-        draft.id,
-        {
-          permission: draft.permission,
-          pattern: draft.pattern,
-        },
-        { directory: session?.directory }
-      );
-      if (shouldApply()) {
-        setServerMemory(next);
-        setEditingServerRule(null);
-      }
-    } catch (cause) {
-      if (shouldApply())
-        setServerMemoryError(
-          cause instanceof Error ? cause.message : 'Could not update the saved server permission'
+    return runMutation(async () => {
+      try {
+        const next = await client.varro.updateServerMemoryPermission(
+          session?.id ?? null,
+          edit.id,
+          { permission: edit.permission, pattern: edit.pattern },
+          { directory: session?.directory }
         );
-    } finally {
-      if (shouldApply()) setSavingServerRule(false);
-    }
-  }
-
-  function updateRule(index: number, rule: PermissionRule) {
-    setRules((current) => current.map((item, itemIndex) => (itemIndex === index ? rule : item)));
+        if (shouldApply()) {
+          setServerMemory(next);
+          setEditingServerRule(null);
+        }
+        return true;
+      } catch (cause) {
+        if (shouldApply())
+          setServerMemoryError(
+            cause instanceof Error ? cause.message : 'Could not update the saved server permission'
+          );
+        return false;
+      } finally {
+        if (shouldApply()) setSavingServerRule(false);
+      }
+    });
   }
 
   onSettled(() => {
-    void load();
+    void projectLayer.load();
+    return guardSettingsPanel((leave) => {
+      if (unsavedCount() === 0) return false;
+      setPendingLeave({ leave });
+      return true;
+    });
   });
+
+  // Undoing an edit by hand also settles the complaint about it.
+  createEffect(
+    () => unsavedCount() === 0,
+    (clean) => {
+      if (clean) clearSaveErrors();
+    }
+  );
+
+  createEffect(
+    () => !legacyServer() && serverConnection(),
+    (connected) => {
+      if (connected) untrack(() => void globalLayer.load());
+    }
+  );
 
   createEffect(
     () => [
@@ -952,7 +1215,6 @@ export function PermissionSettingsPanel() {
     serverConnection,
     (connected) => {
       setRemovingServerRule(null);
-      setEditingServerRule(null);
       setConfirmingServerRule(null);
       setSavingServerRule(false);
       if (connected) {
@@ -973,7 +1235,8 @@ export function PermissionSettingsPanel() {
   );
 
   onCleanup(() => {
-    sessionLoadGeneration += 1;
+    sessionKey = undefined;
+    sessionReadGeneration += 1;
     serverMemoryLoadGeneration += 1;
   });
 
@@ -987,10 +1250,12 @@ export function PermissionSettingsPanel() {
                 type="button"
                 class="chat-header-btn"
                 aria-label="Back"
-                onClick={() => {
-                  setShowPermissionSettings(false);
-                  requestComposerFocus();
-                }}
+                onClick={() =>
+                  leaveSettingsPanel(() => {
+                    setShowPermissionSettings(false);
+                    requestComposerFocus();
+                  })
+                }
               >
                 <NavArrowLeftControlIcon class="chat-header-back-icon" />
               </button>
@@ -1001,11 +1266,21 @@ export function PermissionSettingsPanel() {
       </header>
 
       <div class="permission-settings-body">
-        <div class="permission-settings-content">
-          <Show when={error()}>
+        <div
+          ref={(element) => {
+            content = element;
+          }}
+          class="permission-settings-content"
+          inert={savingChanges()}
+        >
+          <Show when={projectLayer.loadError()}>
             <div class="permission-settings-error" role="alert">
-              <span>{error()}</span>
-              <button type="button" onClick={() => void load()}>
+              <span>{projectLayer.loadError()}</span>
+              <button
+                type="button"
+                disabled={projectLayer.loading()}
+                onClick={() => void projectLayer.load()}
+              >
                 Retry
               </button>
             </div>
@@ -1021,71 +1296,33 @@ export function PermissionSettingsPanel() {
                     rest.
                   </p>
                 </div>
-                <div class="permission-config-actions">
-                  <button
-                    type="button"
-                    class="permission-settings-save"
-                    disabled={!sessionDirty() || sessionSaving() || sessionLoading()}
-                    onClick={() => void saveSessionRules()}
-                  >
-                    {sessionSaving() ? 'Saving...' : 'Save'}
-                  </button>
-                  <button
-                    type="button"
-                    class="permission-config-add"
-                    disabled={sessionSaving() || sessionLoading()}
-                    onClick={() =>
-                      setSessionRules((current) => [
-                        ...current,
-                        { permission: '', pattern: '*', action: 'ask' },
-                      ])
-                    }
-                  >
-                    <UiIcon source={plusIcon} width={14} height={14} />
-                    Add rule
-                  </button>
-                </div>
+                <AddRuleButton disabled={!sessionReady()} onClick={sessionDraft.add} />
               </div>
               <div class="permission-config-source">
                 <span>Layer</span>
                 <code>Session only</code>
               </div>
-              <div class="permission-config-column-labels" aria-hidden="true">
-                <span>Permission</span>
-                <span>Pattern</span>
-                <span>Action</span>
-              </div>
-              <Show when={sessionError()}>
+              <Show when={sessionLoadError()}>
                 <div class="permission-layer-error" role="alert">
-                  {sessionError()}
+                  {sessionLoadError()}{' '}
+                  <button type="button" onClick={() => void loadSessionLayers()}>
+                    Retry
+                  </button>
                 </div>
               </Show>
               <Show
-                when={!sessionLoading()}
-                fallback={<div class="permission-config-empty">Loading session rules...</div>}
+                when={sessionReady()}
+                fallback={
+                  <Show when={!sessionLoadError()}>
+                    <div class="permission-config-empty">Loading session rules...</div>
+                  </Show>
+                }
               >
-                <Show
-                  when={sessionRules().length > 0}
-                  fallback={<div class="permission-config-empty">No session-specific rules.</div>}
-                >
-                  <For keyed={false} each={sessionRules()}>
-                    {(rule, index) => (
-                      <PermissionRuleRow
-                        rule={rule()}
-                        onChange={(next) =>
-                          setSessionRules((current) =>
-                            current.map((item, itemIndex) => (itemIndex === index ? next : item))
-                          )
-                        }
-                        onRemove={() =>
-                          setSessionRules((current) =>
-                            current.filter((_, itemIndex) => itemIndex !== index)
-                          )
-                        }
-                      />
-                    )}
-                  </For>
-                </Show>
+                <PermissionRuleEditor
+                  draft={sessionDraft}
+                  error={sessionSaveError()}
+                  empty="No session-specific rules."
+                />
               </Show>
             </section>
           </Show>
@@ -1242,6 +1479,7 @@ export function PermissionSettingsPanel() {
                                                     id: rule.id,
                                                     permission: rule.permission,
                                                     pattern: rule.pattern,
+                                                    saved: rule,
                                                   });
                                                 }}
                                               >
@@ -1363,84 +1601,82 @@ export function PermissionSettingsPanel() {
                 <h2>Project rules</h2>
                 <p>Highest project-config layer. Later matching rules in this file win.</p>
               </div>
-              <div class="permission-config-actions">
-                <button
-                  type="button"
-                  class="permission-settings-save"
-                  disabled={!dirty() || saving() || loading()}
-                  onClick={() => void save()}
-                >
-                  {saving() ? 'Saving...' : 'Save'}
-                </button>
-                <button
-                  type="button"
-                  class="permission-config-add"
-                  disabled={loading() || saving()}
-                  onClick={() =>
-                    setRules((current) => [
-                      ...current,
-                      { permission: '', pattern: '*', action: 'ask' },
-                    ])
-                  }
-                >
-                  <UiIcon source={plusIcon} width={14} height={14} />
-                  Add rule
-                </button>
-              </div>
+              <AddRuleButton disabled={!projectLayer.config()} onClick={projectLayer.draft.add} />
             </div>
             <div class="permission-config-source" title={config().targetPath || undefined}>
               <span>Workspace config</span>
               <code>{getConfigFileName(config().targetPath)}</code>
             </div>
-            <div class="permission-config-column-labels" aria-hidden="true">
-              <span>Permission</span>
-              <span>Pattern</span>
-              <span>Action</span>
-            </div>
             <Show
-              when={!loading()}
-              fallback={<div class="permission-config-empty">Loading project rules...</div>}
+              when={projectLayer.config()}
+              fallback={
+                <div class="permission-config-empty">
+                  {projectLayer.loadError()
+                    ? 'Project rules are unavailable.'
+                    : 'Loading project rules...'}
+                </div>
+              }
             >
-              <Show
-                when={rules().length > 0}
-                fallback={
-                  <div class="permission-config-empty">
-                    No project rules. OpenCode will use inherited and agent configuration.
-                  </div>
-                }
-              >
-                <For keyed={false} each={rules()}>
-                  {(rule, index) => (
-                    <PermissionRuleRow
-                      rule={rule()}
-                      projectConfig
-                      supportsPatterns={config().supportsPatterns}
-                      onChange={(next) => updateRule(index, next)}
-                      onRemove={() =>
-                        setRules((current) => current.filter((_, itemIndex) => itemIndex !== index))
-                      }
-                    />
-                  )}
-                </For>
-              </Show>
+              <PermissionRuleEditor
+                draft={projectLayer.draft}
+                error={projectLayer.saveError()}
+                empty="No project rules. OpenCode will use inherited and agent configuration."
+                projectConfig
+                supportsPatterns={config().supportsPatterns}
+              />
             </Show>
           </section>
 
-          <Show when={!legacyServer() && serverConnection()} keyed>
-            <GlobalPermissionRules
-              onSaved={() => {
-                void client.varro
-                  .openCodePermissionConfig()
-                  .then(setConfig)
-                  .catch((cause: unknown) => {
-                    setError(
-                      cause instanceof Error
-                        ? `Global rules saved, but the policy overview could not refresh: ${cause.message}`
-                        : 'Global rules saved, but the policy overview could not refresh.'
-                    );
-                  });
-              }}
-            />
+          <Show when={showGlobalRules()}>
+            <section class="permission-config-section permission-global-section">
+              <div class="permission-config-heading">
+                <div>
+                  <h2>Global config rules</h2>
+                  <p>
+                    Applies across projects. Project, agent, and session rules can override these
+                    permissions. Config changes apply when OpenCode next loads the config; saving
+                    does not restart the server.
+                  </p>
+                </div>
+                <AddRuleButton disabled={!globalLayer.config()} onClick={globalLayer.draft.add} />
+              </div>
+              <Show when={globalLayer.loadError()}>
+                <div class="permission-layer-error" role="alert">
+                  {globalLayer.loadError()}{' '}
+                  <button
+                    type="button"
+                    disabled={globalLayer.loading()}
+                    onClick={() => void globalLayer.load()}
+                  >
+                    Retry
+                  </button>
+                </div>
+              </Show>
+              <Show
+                when={globalLayer.config()}
+                fallback={
+                  <Show when={globalLayer.loading()}>
+                    <div class="permission-config-empty">Loading global rules...</div>
+                  </Show>
+                }
+              >
+                {(value) => (
+                  <>
+                    <div class="permission-config-source">
+                      <span>Global config</span>
+                      <code title={value().targetPath}>{value().targetPath}</code>
+                    </div>
+                    <PermissionRuleEditor
+                      draft={globalLayer.draft}
+                      error={globalLayer.saveError()}
+                      empty="No rules in this global config file."
+                      projectConfig
+                      supportsPatterns={value().supportsPatterns}
+                    />
+                  </>
+                )}
+              </Show>
+            </section>
           </Show>
 
           <For each={visibleInheritedSources()}>
@@ -1472,6 +1708,42 @@ export function PermissionSettingsPanel() {
           </Show>
         </div>
       </div>
+
+      <Show when={unsavedCount() > 0 || savingChanges()}>
+        <footer class="permission-settings-footer" aria-label="Unsaved changes">
+          <div class="permission-settings-footer-inner">
+            <span class="permission-settings-footer-status" role="status">
+              {saveFailed() ? 'Could not save. ' : ''}
+              {formatChangeCount(unsavedCount())}
+            </span>
+            <button
+              type="button"
+              class="permission-settings-discard"
+              disabled={savingChanges()}
+              onClick={discardChanges}
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              class="permission-settings-save"
+              disabled={savingChanges()}
+              onClick={() => void saveChanges()}
+            >
+              {savingChanges() ? 'Saving...' : 'Save changes'}
+            </button>
+          </div>
+        </footer>
+      </Show>
+      <Show when={pendingLeave()}>
+        <UnsavedChangesDialog
+          count={unsavedCount()}
+          saving={savingChanges()}
+          onKeepEditing={() => setPendingLeave(null)}
+          onDiscard={discardAndLeave}
+          onSave={() => void saveAndLeave()}
+        />
+      </Show>
     </div>
   );
 }

@@ -69,7 +69,7 @@
   flex: 0 0 auto;
   height: 26px;
   padding: 0 10px;
-  border: 1px solid transparent;
+  border: 1px solid var(--color-vscode-contrast-border);
   border-radius: var(--radius-chip);
   background: var(--color-vscode-button-bg);
   color: var(--color-vscode-button-fg);
@@ -2413,9 +2413,13 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
   height: 14px;
 }
 .rendered-markdown ol {
-  list-style: none;
-  padding-inline-start: 18px;
+  list-style: decimal;
+  padding-inline-start: 1.8em;
   margin: 0 0 18px 0;
+}
+.rendered-markdown ol > li::marker {
+  color: var(--color-vscode-muted);
+  font-variant-numeric: tabular-nums;
 }
 .rendered-markdown ul:has(+ p),
 .rendered-markdown ol:has(+ p),
@@ -2425,15 +2429,6 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
   /* The display:contents segment boundary must not change logical sibling spacing
      when a partial tail becomes stable Markdown. */
   margin-bottom: 8px;
-}
-.rendered-markdown ol > li {
-  position: relative;
-}
-.rendered-markdown ol > li::before {
-  content: '–';
-  position: absolute;
-  left: -16px;
-  color: var(--color-vscode-muted);
 }
 .rendered-markdown li {
   margin: 1px 0;

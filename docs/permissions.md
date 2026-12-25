@@ -104,6 +104,9 @@ section edits the global OpenCode config. Parent-project and global `opencode.js
 and legacy `config.json` sources are also shown as read-only cards of their current rules. Older
 OpenCode servers that do not expose saved permissions show that layer as unavailable.
 
+Rule edits take effect when you select `Save changes` in the bar at the bottom of the screen. `Discard`
+restores the saved rules. If you leave the screen with unsaved edits, Varro asks what to do with them.
+
 OpenCode supports `allow`, `ask`, and `deny` rules at global, project, and agent scopes. Rules can match tools, shell commands, paths, subagents, URLs, and external directories. OpenCode uses the last matching rule.
 
 See [v2 permissions](https://opencode.ai/v2/docs/permissions/) for the recommended ordered `permissions` format with `action`, `resource`, and `effect`. Supported [v1 permissions](https://opencode.ai/docs/permissions/) remain accepted by v2, so shared configuration can keep the v1 `permission` format. Native v2 uses `shell` and `subagent` where v1 uses `bash` and `task`.

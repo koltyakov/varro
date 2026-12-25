@@ -131,6 +131,8 @@ export interface SessionStateListener {
   onSessionDirectoryChange?(): void;
   /** `readOrder` is set when the session came from a read instead of a live event. */
   onSessionMetadata?(session: Record<string, unknown>, readOrder?: number): void;
+  /** Called when the user picks Open Chat on a notification about this session. */
+  onOpenSession?(sessionID: string): void;
   /** Reads a title this host never received, within a bounded time. */
   readSessionTitle?(sessionID: string, directory?: string): Promise<string | undefined>;
   /**
@@ -2137,6 +2139,12 @@ export class SessionStateManager {
     });
   }
 
+  private openChatHandler(sessionID: string) {
+    return (action: string | undefined) => {
+      if (action === 'Open Chat' && !this.disposed) this.listener.onOpenSession?.(sessionID);
+    };
+  }
+
   private showBlockingNotification(requestID: string, request: PendingAttentionEntry): void {
     const { kind, sessionID } = request;
     this.notifyWithTitle(
@@ -2147,7 +2155,9 @@ export class SessionStateManager {
             ? 'Varro is waiting for your input'
             : 'Varro needs permission approval';
         const message = `${prefix}${this.describeSessionSuffix(sessionID)}.`;
-        void vscode.window.showWarningMessage(message, 'Open Chat').then(focusChatOnOpenChat);
+        void vscode.window
+          .showWarningMessage(message, 'Open Chat')
+          .then(this.openChatHandler(sessionID));
       },
       () => this.pendingAttention.get(requestID) === request
     );
@@ -2159,7 +2169,9 @@ export class SessionStateManager {
       sessionID,
       () => {
         const message = `Varro has a plan ready for review${this.describeSessionSuffix(sessionID)}.`;
-        void vscode.window.showInformationMessage(message, 'Open Chat').then(focusChatOnOpenChat);
+        void vscode.window
+          .showInformationMessage(message, 'Open Chat')
+          .then(this.openChatHandler(sessionID));
       },
       () => this.completedSessions.has(sessionID)
     );
@@ -2171,13 +2183,11 @@ export class SessionStateManager {
       const message = detail?.trim()
         ? `Varro hit an error${suffix}: ${detail.trim()}`
         : `Varro hit an error${suffix}.`;
-      void vscode.window.showErrorMessage(message, 'Open Chat').then(focusChatOnOpenChat);
+      void vscode.window
+        .showErrorMessage(message, 'Open Chat')
+        .then(this.openChatHandler(sessionID));
     });
   }
-}
-
-function focusChatOnOpenChat(action: string | undefined): void {
-  if (action === 'Open Chat') void vscode.commands.executeCommand('varro.chat.focusInput');
 }
 
 export function describeQuestionRequest(props: Record<string, unknown>): string {

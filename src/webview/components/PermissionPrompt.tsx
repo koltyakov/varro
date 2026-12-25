@@ -584,12 +584,7 @@ export function PermissionPrompt(props: {
             disabled={responding() || props.permission.recoveredIncomplete}
             onClick={() => void handleRespond('once')}
           >
-            <span class="permission-action-label permission-action-label-full" aria-hidden="true">
-              Allow once
-            </span>
-            <span class="permission-action-label permission-action-label-short" aria-hidden="true">
-              Once
-            </span>
+            <span class="permission-action-label">Allow once</span>
           </button>
           <Show when={canSave()}>
             <button
@@ -609,12 +604,7 @@ export function PermissionPrompt(props: {
                 setAlwaysMenuOpen((open) => !open);
               }}
             >
-              <span class="permission-always-label" aria-hidden="true">
-                <span class="permission-action-label permission-action-label-full">
-                  Allow always
-                </span>
-                <span class="permission-action-label permission-action-label-short">Always</span>
-              </span>
+              <span class="permission-action-label">Allow always</span>
               <svg
                 class="permission-always-chevron"
                 width="12"
@@ -639,15 +629,7 @@ export function PermissionPrompt(props: {
               disabled={responding()}
               onClick={() => void handleRespond('reject')}
             >
-              <span class="permission-action-label permission-action-label-full" aria-hidden="true">
-                Reject
-              </span>
-              <span
-                class="permission-action-label permission-action-label-short"
-                aria-hidden="true"
-              >
-                Reject
-              </span>
+              <span class="permission-action-label">Reject</span>
             </button>
             <button
               ref={(element) => (rejectReviewButton = element)}

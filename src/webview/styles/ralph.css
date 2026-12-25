@@ -339,7 +339,7 @@
 .ralph-form-button-primary {
   background: var(--color-vscode-button-bg);
   color: var(--color-vscode-button-fg);
-  border-color: transparent;
+  border-color: var(--color-vscode-contrast-border);
 }
 
 .ralph-form-button-primary:hover {
@@ -503,7 +503,7 @@
 }
 
 .ralph-dashboard-status-incomplete {
-  color: var(--color-vscode-warning);
+  color: var(--color-vscode-fg);
   background: color-mix(in srgb, var(--color-vscode-warning) 16%, transparent);
   border-color: color-mix(in srgb, var(--color-vscode-warning) 45%, transparent);
 }
@@ -642,7 +642,7 @@
 }
 
 .ralph-dashboard-provider-limit.warning {
-  color: color-mix(in srgb, var(--color-vscode-warning) 75%, transparent);
+  color: var(--color-vscode-warning-text);
 }
 
 .ralph-dashboard-provider-limit.error {

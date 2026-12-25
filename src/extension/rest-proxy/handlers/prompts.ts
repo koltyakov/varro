@@ -134,6 +134,8 @@ export class PromptRequests {
     );
     return async () => {
       signal.throwIfAborted();
+      await this.callbacks.settleSessionRules?.(sessionId, directory);
+      signal.throwIfAborted();
       this.catalog.requireAuthorizedSessionDirectory(sessionId, directory);
       if (this.catalog.isHiddenSession(sessionId)) return;
       const attempt = this.callbacks.sessionState.markSessionBusy(sessionId);

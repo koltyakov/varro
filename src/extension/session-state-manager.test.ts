@@ -196,17 +196,31 @@ describe('SessionStateManager notifications', () => {
     );
   });
 
-  it('opens notification actions through the placement-preserving composer command', async () => {
-    vscodeMock.window.showWarningMessage.mockResolvedValueOnce('Open Chat');
-    const manager = createManager();
-    emit(manager, 'permission.asked', { id: 'perm-1', sessionID: 'session-1', title: 'Use Bash' });
-
-    manager.revealPermission('perm-1');
-    await Promise.resolve();
-
-    expect(vscodeMock.commands.executeCommand).toHaveBeenCalledExactlyOnceWith(
-      'varro.chat.focusInput'
+  it('opens the session each notification is about', async () => {
+    const onOpenSession = vi.fn();
+    const manager = new SessionStateManager(
+      memoryWorkspaceState().workspaceState as never,
+      { onStatusChange: vi.fn(), onOpenSession },
+      { shouldShow: () => true }
     );
+    vscodeMock.window.showWarningMessage
+      .mockResolvedValueOnce('Open Chat')
+      .mockResolvedValueOnce(undefined);
+    vscodeMock.window.showErrorMessage.mockResolvedValueOnce('Open Chat');
+    vscodeMock.window.showInformationMessage.mockResolvedValueOnce('Open Chat');
+
+    emit(manager, 'question.asked', { id: 'question-1', sessionID: 'waiting', questions: [] });
+    emit(manager, 'question.asked', { id: 'question-2', sessionID: 'dismissed', questions: [] });
+    emit(manager, 'session.error', { sessionID: 'failed', error: { name: 'UnknownError' } });
+    emit(manager, 'message.updated', {
+      info: { sessionID: 'planned', role: 'assistant', agent: 'plan' },
+    });
+    markBusy(manager, 'planned');
+    markIdle(manager, 'planned');
+
+    await vi.waitFor(() => expect(onOpenSession).toHaveBeenCalledTimes(3));
+    expect(onOpenSession.mock.calls.flat().toSorted()).toEqual(['failed', 'planned', 'waiting']);
+    expect(vscodeMock.commands.executeCommand).not.toHaveBeenCalled();
     manager.dispose();
   });
 

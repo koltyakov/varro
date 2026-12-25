@@ -32,6 +32,12 @@
   --color-vscode-error: var(--vscode-errorForeground, #f44747);
   --color-vscode-info: var(--vscode-charts-blue, #75beff);
   --color-vscode-warning: var(--vscode-editorWarning-foreground, #cca700);
+  /* The warning color is tuned for icons and squiggles and is too light for words on light themes. */
+  --color-vscode-warning-text: color-mix(
+    in srgb,
+    var(--color-vscode-warning) 65%,
+    var(--color-vscode-fg)
+  );
   --color-vscode-orange: var(--vscode-charts-orange, #d18616);
   --color-vscode-success: var(--vscode-charts-green, #73c991);
   --color-vscode-card: var(--vscode-editorWidget-background, #252526);

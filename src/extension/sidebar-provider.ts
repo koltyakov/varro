@@ -117,7 +117,12 @@ import {
   overridesSessionDenial,
   withoutAgentRules,
 } from './native-permission-rules';
-import { leavesInheritedV1Rules, replaceV1SessionRules } from './v1-session-rules';
+import {
+  finishV1RuleReplacement,
+  leavesInheritedV1Rules,
+  replaceV1SessionRules,
+} from './v1-session-rules';
+import type { V1RuleServer } from './v1-session-rules';
 import { CommitMessageService } from './commit-message-service';
 import type { ContextProvider } from './context-provider';
 import { DroppedFilesService } from './dropped-files-service';
@@ -584,6 +589,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
             readOrder
           );
         },
+        onOpenSession: (sessionID) => void this.openNotificationSession(sessionID),
         readSessionTitle: async (sessionID, directory) => {
           const signal = AbortSignal.timeout(SidebarProvider.NOTIFICATION_TITLE_TIMEOUT_MS);
           // A request can wait for a server restart before it observes the signal.
@@ -815,6 +821,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       persistence,
       ensureServerStarted: () => this.runtime.ensureServerStarted(),
       broadcastState: (payload) => this.post({ type: 'ralph/state', payload }),
+      settleSessionRules: (sessionID, directory) => this.settleSessionRules(sessionID, directory),
     });
 
     this.providerFileRefresh = new ProviderFileRefreshController(
@@ -1346,8 +1353,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           patterns,
           directory ?? endpointServer.getWorkspaceCwd()
         ),
-      clearRemovedSessionRules: (sessionID, directory) =>
-        this.clearRemovedSessionRules(sessionID, directory ?? endpointServer.getWorkspaceCwd()),
+      settleSessionRules: (sessionID, directory) =>
+        this.settleSessionRules(sessionID, directory ?? endpointServer.getWorkspaceCwd()),
       updatePermissionRulesForSession: (sessionID, rules, directory, agentRules) =>
         this.updatePermissionRulesForSession(
           sessionID,
@@ -2079,24 +2086,45 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         return;
       }
       if (forwarded) await vscode.commands.executeCommand('workbench.action.focusWindow');
-      if (origin && directory && !this.contextProvider.getOpenWorkspaceRoot(directory)) {
-        // Worktrees and nested session directories can belong to an open root through its catalog.
-        if (await this.restProxy.authorizeSessionDirectory(sessionID, directory)) {
-          const owner = this.restProxy.getAuthorizedSessionOwningRoot(sessionID);
-          if (owner) {
-            await this.revealSession(sessionID, rootID, directory, owner);
-            return;
-          }
-        }
-      }
-      await this.revealSession(sessionID, rootID, directory);
+      const owner = origin ? await this.findCatalogOwningRoot(sessionID, directory) : undefined;
+      await this.revealSession(sessionID, rootID, directory, owner);
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
-      logger.warn('Could not open notification chat', error);
-      void vscode.window.showWarningMessage(
-        `Varro could not open the notification chat: ${message}`
-      );
+      this.reportNotificationOpenFailure(error instanceof Error ? error : new Error(String(error)));
     }
+  }
+
+  /** Opens the chat an in-app notification is about, wherever that session is shown. */
+  private async openNotificationSession(sessionID: string): Promise<void> {
+    if (this.disposing) return;
+    const directory = this.sessionState.directoryFor(sessionID);
+    try {
+      const owner = await this.findCatalogOwningRoot(sessionID, directory);
+      await this.revealSession(
+        sessionID,
+        this.sessionState.rootSessionIdFor(sessionID),
+        directory,
+        owner
+      );
+    } catch (error: unknown) {
+      this.reportNotificationOpenFailure(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  /** Worktrees and nested session directories can belong to an open root through its catalog. */
+  private async findCatalogOwningRoot(
+    sessionID: string,
+    directory: string | undefined
+  ): Promise<string | undefined> {
+    if (!directory || this.contextProvider.getOpenWorkspaceRoot(directory)) return undefined;
+    if (!(await this.restProxy.authorizeSessionDirectory(sessionID, directory))) return undefined;
+    return this.restProxy.getAuthorizedSessionOwningRoot(sessionID);
+  }
+
+  private reportNotificationOpenFailure(error: Error): void {
+    logger.warn('Could not open notification chat', error);
+    void vscode.window.showWarningMessage(
+      `Varro could not open the notification chat: ${error.message}`
+    );
   }
 
   private async claimSessionOpen() {
@@ -3805,8 +3833,12 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     readOnly = false
   ) {
     const path = `/session/${encodeURIComponent(sessionID)}`;
-    const session = asRecord(await this.server.request('GET', path, undefined, { directory }));
-    if (session?.id !== sessionID) throw new Error('Cannot verify session permission metadata');
+    const stored = asRecord(await this.server.request('GET', path, undefined, { directory }));
+    if (stored?.id !== sessionID) throw new Error('Cannot verify session permission metadata');
+    const session: UnknownRecord = await this.finishRuleReplacement(
+      { ...stored, id: sessionID },
+      directory
+    );
     const metadata = asRecord(session.metadata) ?? {};
     const layers = splitSessionPermissionRules(session);
     if (readOnly) {
@@ -3870,18 +3902,41 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private async loadSessionPermissionLayers(sessionID: string, directory?: string) {
-    const session = asRecord(
+    const stored = asRecord(
       await this.server.request('GET', `/session/${encodeURIComponent(sessionID)}`, undefined, {
         directory,
       })
     );
-    if (session?.id !== sessionID) throw new Error('404 Session not found');
-    const identified: UnknownRecord & { id: string } = { ...session, id: sessionID };
+    if (stored?.id !== sessionID) throw new Error('404 Session not found');
+    const session = await this.finishRuleReplacement({ ...stored, id: sessionID }, directory);
     return {
-      session: identified,
+      session,
       rules: readPermissionRules(session.permission),
       layers: splitSessionPermissionRules(session),
     };
+  }
+
+  /** V1 keeps the state of running turns under the session's own directory. */
+  private v1RuleServer(session: UnknownRecord, directory?: string): V1RuleServer {
+    const options = {
+      directory: typeof session.directory === 'string' ? session.directory : directory,
+    };
+    return {
+      request: (method, path, body) => this.server.request(method, path, body, options),
+      onTurnStopped: () =>
+        void vscode.window.showWarningMessage(
+          'Varro stopped a turn that started while the rules of its session were being replaced. Send the message again.'
+        ),
+    };
+  }
+
+  /** A rule change must not start from the empty list that an interrupted V1 replacement leaves. */
+  private async finishRuleReplacement(
+    session: UnknownRecord & { id: string },
+    directory?: string
+  ): Promise<UnknownRecord & { id: string }> {
+    if (this.server.apiVersion !== 1) return session;
+    return finishV1RuleReplacement(this.v1RuleServer(session, directory), session);
   }
 
   private replaceV1SessionRules(
@@ -3889,21 +3944,21 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     mode: PermissionMode | null,
     ownRules: readonly PermissionRule[],
     directory?: string
-  ) {
-    return replaceV1SessionRules(
-      (method, path, body) => this.server.request(method, path, body, { directory }),
-      session,
-      mode,
-      ownRules
-    );
+  ): Promise<boolean> {
+    // V1 can take seconds to report the turn of a message that it already accepted.
+    if (this.sessionState.busy.has(session.id)) return Promise.resolve(false);
+    return replaceV1SessionRules(this.v1RuleServer(session, directory), session, mode, ownRules);
   }
 
-  /** Finishes a rule removal that had to wait for a running turn, before a prompt starts subagents. */
-  private async clearRemovedSessionRules(sessionID: string, directory?: string): Promise<void> {
-    if (!this.sessionsWithRemovedRules.has(sessionID)) return;
+  /**
+   * Waits until the V1 rules of a session are complete, before a message can start a turn. Also
+   * finishes a rule removal that had to wait for a running turn, because new subagents inherit it.
+   */
+  private async settleSessionRules(sessionID: string, directory?: string): Promise<void> {
+    if (this.server.apiVersion !== 1) return;
     await this.enqueuePermissionModeOperation(sessionID, async () => {
-      if (!this.sessionsWithRemovedRules.has(sessionID)) return;
       const { session, layers } = await this.loadSessionPermissionLayers(sessionID, directory);
+      if (!this.sessionsWithRemovedRules.has(sessionID)) return;
       const own = mergeLatestPermissionRules(layers.own);
       if (await this.replaceV1SessionRules(session, layers.mode, own, directory))
         this.sessionsWithRemovedRules.delete(sessionID);
@@ -3921,7 +3976,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     patterns: string[],
     directory?: string
   ): Promise<boolean> {
-    const { session, layers } = await this.loadSessionPermissionLayers(sessionID, directory);
+    const { session, layers } = await this.enqueuePermissionModeOperation(sessionID, () =>
+      this.loadSessionPermissionLayers(sessionID, directory)
+    );
     const path = '/session?roots=true&limit=1000000';
     const listed = await this.server.request('GET', path, undefined, { directory });
     if (!Array.isArray(listed)) throw new Error('Cannot check the deny rules of other sessions');
@@ -4000,12 +4057,12 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           next.filter((rule) => !loaded.layers.own.some((item) => isSamePermissionRule(item, rule)))
         );
         if (loaded.layers.exact && leavesInheritedV1Rules(loaded.layers.own, next)) {
-          this.sessionsWithRemovedRules.add(sessionID);
           const { mode } = loaded.layers;
           if (await this.replaceV1SessionRules(loaded.session, mode, next, directory)) {
             this.sessionsWithRemovedRules.delete(sessionID);
             return next;
           }
+          this.sessionsWithRemovedRules.add(sessionID);
         }
       }
       const { session, rules, layers } = loaded;

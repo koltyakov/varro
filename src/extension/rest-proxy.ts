@@ -919,10 +919,13 @@ export class RestProxy {
           }
         }
       }
-      if (promptSessionID)
-        await this.callbacks.clearRemovedSessionRules?.(
-          promptSessionID,
-          promptWorkspaceDirectory ?? undefined
+      if (sendSession)
+        await this.callbacks.settleSessionRules?.(
+          sendSession,
+          explicitWorkspaceDirectory ??
+            this.catalog.getCurrentWorkspaceResolutionRoot() ??
+            this.catalog.getCurrentWorkspacePath() ??
+            undefined
         );
       if (promptSessionID && promptWorkspaceDirectory) {
         forwardedBody = this.prompts.withSessionSystemPrompt(

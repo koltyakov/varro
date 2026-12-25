@@ -1290,6 +1290,9 @@ describe('SidebarProvider permission replay', () => {
       let status = 'idle';
       const messages = new Set<string>();
       const requests: string[] = [];
+      /** Requests that fail. A lost one is applied first. */
+      const faults: { request: string; lost: boolean; times: number }[] = [];
+      let afterRequest = (_request: string): void => {};
       const patches: PermissionRule[][] = [];
       const server = createServer({
         apiVersion,
@@ -1305,7 +1308,12 @@ describe('SidebarProvider permission replay', () => {
               reply?: string;
             }
           ) => {
-            requests.push(body?.reply ? `${method} ${path} ${body.reply}` : `${method} ${path}`);
+            const name = body?.reply ? `${method} ${path} ${body.reply}` : `${method} ${path}`;
+            requests.push(name);
+            const fault = faults.find(({ request, times }) => request === name && times > 0);
+            if (fault) fault.times -= 1;
+            if (fault && !fault.lost) return Promise.reject(new Error('socket closed'));
+            if (path === '/session/session-1/abort') status = 'idle';
             if (path === '/session/status') {
               return Promise.resolve(status === 'idle' ? {} : { 'session-1': { type: status } });
             }
@@ -1321,6 +1329,8 @@ describe('SidebarProvider permission replay', () => {
                 pattern: '*',
                 action: enabled ? 'allow' : 'deny',
               }));
+              afterRequest(name);
+              if (fault) return Promise.reject(new Error('timed out'));
             }
             if (method === 'DELETE') messages.delete(path.split('/').at(-1)!);
             if (method === 'GET' && path === '/permission') {
@@ -1369,6 +1379,8 @@ describe('SidebarProvider permission replay', () => {
           | { sessionId: string; rules: PermissionRule[]; defaultPermission: PermissionRule[] }
           | { reply: string }
           | { parts: { type: string; text: string }[] }
+          | { command: string; arguments: string },
+        fails = false
       ) => {
         const id = requestID++;
         await provider.handleMessage({
@@ -1382,10 +1394,12 @@ describe('SidebarProvider permission replay', () => {
             body,
           },
         });
-        expect(posted).not.toContainEqual({
+        const failure = expect.objectContaining({
           type: 'api/response',
           payload: expect.objectContaining({ id, error: expect.anything() }),
         });
+        if (fails) expect(posted).toContainEqual(failure);
+        else expect(posted).not.toContainEqual(failure);
         return posted.find((message) => {
           const response = asRecord(message);
           return response?.type === 'api/response' && asRecord(response.payload)?.id === id;
@@ -1395,7 +1409,12 @@ describe('SidebarProvider permission replay', () => {
         patches,
         messages,
         requests,
+        faults,
+        metadata: () => sessionMetadata,
         rules: () => rules,
+        onRequest: (listener: typeof afterRequest) => {
+          afterRequest = listener;
+        },
         moveToBin: (sessionID: string) =>
           vi
             .spyOn(providerState.sessionTrash, 'isHidden')
@@ -1403,10 +1422,24 @@ describe('SidebarProvider permission replay', () => {
         setStatus: (next: string) => {
           status = next;
         },
+        finishTurn: () => {
+          status = 'idle';
+          providerState.sessionState.handleServerEvent({
+            type: 'session.idle',
+            properties: { sessionID: 'session-1' },
+          });
+        },
         /** V1 copies each of these into a new subagent session. */
         denials: () => rules.filter((rule) => rule.action === 'deny'),
-        send: () =>
-          post('/session/session-1/prompt_async', { parts: [{ type: 'text', text: 'Continue' }] }),
+        send: (fails = false) =>
+          post(
+            '/session/session-1/prompt_async',
+            { parts: [{ type: 'text', text: 'Continue' }] },
+            fails
+          ),
+        runCommand: (fails = false) =>
+          post('/session/session-1/command', { command: 'review', arguments: '' }, fails),
+        sent: () => requests.filter((name) => /\/(?:prompt_async|command)(?:\?|$)/.test(name)),
         approveForServer: () => post('/permission/permission-1/reply', { reply: 'always' }),
         /** The action for a concrete command, from the rules that name it, its script, or all. */
         actionFor: (command: string) =>
@@ -1420,12 +1453,12 @@ describe('SidebarProvider permission replay', () => {
         selectModeWithoutAgent: () =>
           post('/varro/session/session-1/permission-mode', { mode: 'default' }),
         listOwn: () => post('/varro/permission/session-rules?sessionId=session-1'),
-        saveOwn: (own: PermissionRule[]) =>
-          post('/varro/permission/session-rules', {
-            sessionId: 'session-1',
-            rules: own,
-            defaultPermission: agentRules,
-          }),
+        saveOwn: (own: PermissionRule[], fails = false) =>
+          post(
+            '/varro/permission/session-rules',
+            { sessionId: 'session-1', rules: own, defaultPermission: agentRules },
+            fails
+          ),
         /** OpenCode uses the last rule that matches. */
         action: () =>
           rules.findLast(
@@ -1650,7 +1683,7 @@ describe('SidebarProvider permission replay', () => {
         expect(session.denials()).toContainEqual(removed);
         expect(session.requests).not.toContain(placeholder);
 
-        session.setStatus('idle');
+        session.finishTurn();
         await session.send();
         expect(session.denials()).toEqual([denial]);
         expect(session.messages.size).toBe(0);
@@ -1660,6 +1693,120 @@ describe('SidebarProvider permission replay', () => {
 
         await session.send();
         expect(session.requests.filter((request) => request === placeholder)).toHaveLength(1);
+      });
+
+      it.each(['send', 'runCommand'] as const)(
+        'holds messages until the rules of a failed replacement are back (%s)',
+        async (send) => {
+          const session = await createSessionRules([denial, removed]);
+          session.faults.push({ request: 'PATCH /session/session-1', lost: false, times: 0 });
+          session.onRequest(() => (session.faults[0]!.times = 4));
+
+          await session.saveOwn([denial], true);
+          expect(session.denials()).toEqual([]);
+
+          await session[send](true);
+          expect(session.sent()).toEqual([]);
+
+          await session[send]();
+          expect(session.sent()).toHaveLength(1);
+          expect(session.denials()).toEqual([denial]);
+          expect(await session.listOwn()).toEqual(responseWith([denial]));
+        }
+      );
+
+      it.each([
+        ['a message', 'send'],
+        ['the Permissions screen', 'listOwn'],
+      ] as const)('restores the rules after a restart, before %s', async (_name, action) => {
+        const interrupted = await createSessionRules([denial, removed]);
+        interrupted.faults.push({ request: 'PATCH /session/session-1', lost: false, times: 0 });
+        interrupted.onRequest(() => (interrupted.faults[0]!.times = 9));
+        await interrupted.saveOwn([denial], true);
+
+        const session = await createSessionRules(interrupted.rules(), {
+          metadata: interrupted.metadata(),
+        });
+        await session[action]();
+        expect(session.denials()).toEqual([denial]);
+        expect(await session.listOwn()).toEqual(responseWith([denial]));
+      });
+
+      it('keeps the rules of a failed replacement when the mode changes', async () => {
+        const session = await createSessionRules([]);
+        await session.selectMode('auto');
+        await session.saveOwn([denial, removed]);
+        session.faults.push({ request: 'PATCH /session/session-1', lost: false, times: 0 });
+        session.onRequest(() => (session.faults[0]!.times = 2));
+        await session.saveOwn([denial], true);
+
+        await session.selectMode('full');
+        await session.send();
+        expect(session.actionFor('npm run lint')).toBe('allow');
+        expect(session.actionFor('npm run db drop')).toBe('deny');
+      });
+
+      it.each(['save', 'message'])(
+        'keeps every denial when the reply to a replacement is lost during a %s',
+        async (during) => {
+          const session = await createSessionRules([denial, removed]);
+          const next: PermissionRule[] = [denial, { ...removed, action: 'allow' }];
+          session.faults.push({
+            request: 'POST /session/session-1/message',
+            lost: true,
+            times: 1,
+          });
+          if (during === 'message') {
+            session.setStatus('busy');
+            await session.saveOwn(next);
+            session.setStatus('idle');
+            await session.send();
+          } else {
+            expect(await session.saveOwn(next)).toEqual(responseWith(next));
+          }
+          expect(session.denials()).toEqual([denial]);
+          expect(await session.listOwn()).toEqual(responseWith(next));
+        }
+      );
+
+      it('stops a turn that another client starts during a replacement', async () => {
+        const session = await createSessionRules([denial, removed]);
+        session.onRequest(() => session.setStatus('busy'));
+
+        expect(await session.saveOwn([denial])).toEqual(responseWith([denial]));
+
+        expect(session.requests).toContain('POST /session/session-1/abort');
+        expect(session.messages.size).toBe(0);
+        expect(getVscodeMock().window.showWarningMessage).toHaveBeenCalledWith(
+          expect.stringContaining('Varro stopped a turn')
+        );
+      });
+
+      it('does not replace rules while the turn of a sent message is about to start', async () => {
+        const session = await createSessionRules([denial, removed]);
+        await session.send();
+
+        // V1 still reports the session as idle.
+        await session.saveOwn([denial]);
+        expect(session.requests).not.toContain('POST /session/session-1/message');
+        expect(session.denials()).toContainEqual(removed);
+
+        session.finishTurn();
+        await session.send();
+        expect(session.denials()).toEqual([denial]);
+      });
+
+      it('sends a message only after a replacement that already started', async () => {
+        const session = await createSessionRules([denial, removed]);
+        const saved = session.saveOwn([denial]);
+        await Promise.all([saved, session.send()]);
+
+        const [sent] = session.sent();
+        expect(session.requests.indexOf(sent!)).toBeGreaterThan(
+          session.requests.findLastIndex((name) => name.startsWith('PATCH'))
+        );
+        expect(session.requests).not.toContain('POST /session/session-1/abort');
+        expect(session.denials()).toEqual([denial]);
       });
 
       it.each([

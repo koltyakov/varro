@@ -656,6 +656,61 @@ describe('SidebarProvider desktop notifications', () => {
     }
   });
 
+  it('opens the failed chat, not the chat on screen, from an in-app notification', async () => {
+    const test = await createHarness();
+    try {
+      const nested = '/repo/nested';
+      test.contextProvider.getOpenWorkspaceRoot.mockImplementation((path) =>
+        path === '/repo' ? path : null
+      );
+      const provider = test.provider as unknown as { restProxy: RestProxy };
+      const authorize = vi
+        .spyOn(provider.restProxy, 'authorizeSessionDirectory')
+        .mockResolvedValue(true);
+      const owner = vi
+        .spyOn(provider.restProxy, 'getAuthorizedSessionOwningRoot')
+        .mockReturnValue('/repo');
+      vi.spyOn(
+        test.provider as unknown as { isAnyChatVisible(): boolean },
+        'isAnyChatVisible'
+      ).mockReturnValue(false);
+      const open = vi.spyOn(test.provider, 'openSessionInSidebar').mockResolvedValue();
+      const fail = async (id: string, directory: string, action = Promise.resolve('Open Chat')) => {
+        test.state.handleServerEvent({
+          type: 'session.updated',
+          properties: { info: { id, title: id, directory } },
+        });
+        test.vscode.window.showErrorMessage.mockReturnValueOnce(action as never);
+        test.state.handleServerEvent({
+          type: 'session.error',
+          properties: { sessionID: id, error: { name: 'UnknownError' } },
+        });
+      };
+
+      await fail('same-root', '/repo');
+      await vi.waitFor(() => expect(open).toHaveBeenLastCalledWith('same-root', '/repo', '/repo'));
+      expect(authorize).not.toHaveBeenCalled();
+
+      await fail('nested-chat', nested);
+      await vi.waitFor(() => expect(open).toHaveBeenLastCalledWith('nested-chat', nested, '/repo'));
+
+      // The folder closes while the notification is still on screen.
+      let click = (_action: string) => {};
+      const pending = new Promise<string>((resolve) => (click = resolve));
+      await fail('closed-folder', '/repo/closed', pending);
+      owner.mockReturnValue(undefined);
+      click('Open Chat');
+      await vi.waitFor(() =>
+        expect(test.vscode.window.showWarningMessage).toHaveBeenCalledWith(
+          'Varro could not open the notification chat: The chat workspace folder is not open in this window.'
+        )
+      );
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally {
+      await test.provider.dispose();
+    }
+  });
+
   it('retains the safe project-only link if a folder window callback cannot be issued', async () => {
     const test = await createHarness();
     try {

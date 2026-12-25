@@ -222,6 +222,7 @@ function createHost(options?: {
   readFile?: (path: string, options?: unknown) => Promise<string | null>;
   getOpenWorkspaceRoot?: (path: string) => string | null;
   ensureServerStarted?: () => Promise<unknown>;
+  settleSessionRules?: (sessionID: string) => Promise<void>;
 }) {
   const server = new FakeServer();
   const { persistence } = options?.persistence
@@ -238,6 +239,7 @@ function createHost(options?: {
     persistence,
     ensureServerStarted,
     broadcastState: (payload) => broadcasts.push(payload),
+    settleSessionRules: options?.settleSessionRules ?? (async () => {}),
   });
   return { host, server, persistence, broadcasts, ensureServerStarted };
 }
@@ -791,6 +793,26 @@ describe('RalphHost', () => {
       )
     ).toBe(false);
     expect(host.getStatePayload().runs[config.managerSessionId]?.status).toBe('stopped');
+  });
+
+  it('sends no prompt while the session rules are not confirmed', async () => {
+    const settleSessionRules = vi.fn(() => Promise.reject(new Error('Rules are not confirmed')));
+    const { host, server } = createHost({ settleSessionRules });
+    const config = createConfig();
+    server.request.mockImplementation(async (method: string, path: string) => {
+      if (method === 'POST' && requestPath(path) === '/session') return { id: 'child-held' };
+      return {};
+    });
+
+    host.handleMessage({ type: 'ralph/start', payload: { config } });
+    await settle(() => expect(settleSessionRules).toHaveBeenCalledWith('child-held', '/workspace'));
+    await settle(() => expect(host.getStatePayload().activeIds).toEqual([]));
+
+    expect(
+      server.request.mock.calls.some(([, path]) =>
+        requestPath(path as string).endsWith('/prompt_async')
+      )
+    ).toBe(false);
   });
 
   it('re-aborts a child when its prompt request settles after cancellation', async () => {

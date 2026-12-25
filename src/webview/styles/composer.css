@@ -937,11 +937,7 @@
 }
 
 .toolbar-limit-chip-badge.warning {
-  color: color-mix(in srgb, var(--color-vscode-warning) 60%, transparent);
-}
-
-.toolbar-limit-chip:hover .toolbar-limit-chip-badge.warning {
-  color: var(--color-vscode-warning);
+  color: var(--color-vscode-warning-text);
 }
 
 .provider-limit-tooltip {
@@ -3353,14 +3349,10 @@
   flex: 1;
 }
 
-.chat-provider-setup-banner .chat-transport-title {
-  color: var(--color-vscode-fg);
-}
-
 .chat-provider-setup-action {
   flex-shrink: 0;
   padding: 3px 10px;
-  border: 1px solid transparent;
+  border: 1px solid var(--color-vscode-contrast-border);
   border-radius: var(--radius-pill);
   background: var(--color-vscode-button-bg);
   color: var(--color-vscode-button-fg);
@@ -3444,7 +3436,7 @@
 .chat-transport-title {
   font-size: 11.5px;
   font-weight: 600;
-  color: var(--color-vscode-warning);
+  color: var(--color-vscode-fg);
 }
 
 .chat-transport-message {
@@ -3468,7 +3460,7 @@
 
 .chat-usage-limit-meta {
   font-size: 10.5px;
-  color: var(--color-vscode-warning);
+  color: var(--color-vscode-fg-soft);
 }
 
 .chat-usage-limit-message {
@@ -3529,11 +3521,7 @@
 }
 
 .chat-usage-limit-banner[data-tone='warning'] .chat-usage-limit-title {
-  color: var(--color-vscode-warning);
-}
-
-.chat-usage-limit-banner[data-tone='warning'] .chat-usage-limit-meta {
-  color: var(--color-vscode-fg-soft);
+  color: var(--color-vscode-fg);
 }
 
 .chat-usage-limit-banner[data-state='retrying'] .chat-usage-limit-copy {
@@ -3581,7 +3569,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.chat-usage-limit-meta :is(.ui-icon, [role='timer']) {
+.chat-usage-limit-meta .ui-icon {
   color: var(--color-vscode-warning);
 }
 

@@ -39,6 +39,7 @@ import {
   setShowMcpSettings,
   requestComposerFocus,
 } from '../lib/state';
+import { closeSettingsPanels, leaveSettingsPanel } from '../lib/settings-panels';
 import { selectSession, deleteSessionImmediately, refreshRoutingState } from '../hooks/useOpenCode';
 import { normalizeSessionTitle } from '../../shared/session-title';
 import { ChatWorkspace } from './chat/ChatWorkspace';
@@ -945,23 +946,28 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
     if (activeIndex === -1) return;
 
     const nextIndex = (activeIndex + direction + orderedSessions.length) % orderedSessions.length;
-    void selectSession(orderedSessions[nextIndex]!.id);
+    const nextSessionId = orderedSessions[nextIndex]!.id;
+    leaveSettingsPanel(() => void selectSession(nextSessionId));
   };
 
-  const navigateHistory = (direction: SessionHistoryDirection) => {
-    const target = navigateSessionHistory(
+  const getHistoryTarget = (direction: SessionHistoryDirection) =>
+    navigateSessionHistory(
       sessionHistory(),
       direction,
       sessionHistoryView(),
       getSessionHistoryOptions()
     );
+
+  const navigateHistory = (direction: SessionHistoryDirection) => {
+    if (getHistoryTarget(direction)) leaveSettingsPanel(() => openHistoryTarget(direction));
+  };
+
+  const openHistoryTarget = (direction: SessionHistoryDirection) => {
+    const target = getHistoryTarget(direction);
     if (!target) return;
     // The view effect sees the entry at the new index and keeps forward entries.
     setSessionHistory(target.history);
-    setShowModels(false);
-    setShowPermissionSettings(false);
-    setShowSkillSettings(false);
-    setShowMcpSettings(false);
+    closeSettingsPanels();
     const { entry } = target;
     if (entry.type === 'list') {
       setSessionFilter(entry.filter);
@@ -988,17 +994,17 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
         return;
       }
       if (message.type === 'command/open-skill-settings') {
-        setShowModels(false);
-        setShowPermissionSettings(false);
-        setShowMcpSettings(false);
-        setShowSkillSettings(true);
+        leaveSettingsPanel(() => {
+          closeSettingsPanels();
+          setShowSkillSettings(true);
+        });
         return;
       }
       if (message.type === 'command/open-mcp-settings') {
-        setShowModels(false);
-        setShowPermissionSettings(false);
-        setShowSkillSettings(false);
-        setShowMcpSettings(true);
+        leaveSettingsPanel(() => {
+          closeSettingsPanels();
+          setShowMcpSettings(true);
+        });
         return;
       }
       if (message.type !== 'command/switch-session') return;
@@ -1046,8 +1052,10 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
           return;
         }
         if (showPermissionSettings()) {
-          setShowPermissionSettings(false);
-          requestComposerFocus();
+          leaveSettingsPanel(() => {
+            setShowPermissionSettings(false);
+            requestComposerFocus();
+          });
           return;
         }
         if (showModels()) {

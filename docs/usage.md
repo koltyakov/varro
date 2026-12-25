@@ -82,10 +82,6 @@ OpenCode v2.0.5 lacks the API Varro uses to reload global configuration. If you'
 
 To keep using v1, retain your installation or run `npm install -g --allow-scripts=opencode-ai opencode-ai`. Set `varro.server.command` to its executable path. Setting it to `opencode` selects v1 only if that command resolves to a v1 installation. Varro detects the API automatically.
 
-The v1 `1.16.0` support floor has an upstream MCP limitation: tool discovery reads
-only the first page from paginated MCP servers. Upgrade to the current v1 release
-or v2 if MCP tools are missing. Varro cannot repair the server's tool catalog.
-
 Both package families now provide the same `opencode` command. When switching from a package-managed v1 installation to v2, remove the v1 package with its package manager first, then install `@opencode/cli`. For npm, use `npm uninstall -g opencode-ai`, then `npm install -g --allow-scripts=@opencode/cli @opencode/cli`. This removes the package, not your history or configuration. If you keep both versions, use separate installation locations and explicit executable paths.
 
 If you previously used v1, installing v2 may leave Varro connected to the running v1 server. Check that `varro.server.command` points to the v2 executable if you set it explicitly. Let active work finish, then run `Varro: Restart Server` from the Command Palette. This is also needed after changing `varro.server.command`. The command only restarts a Varro-managed server; restart a manually managed server in its own terminal using the v2 executable. Confirm that Varro's status bar shows OpenCode v2 after reconnecting.

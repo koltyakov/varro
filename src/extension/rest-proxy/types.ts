@@ -237,8 +237,8 @@ export interface RestProxyCallbacks {
     patterns: string[],
     directory?: string
   ): Promise<boolean>;
-  /** Finishes removing V1 session rules before a prompt can start subagents that inherit them. */
-  clearRemovedSessionRules?(sessionID: string, directory?: string): Promise<void>;
+  /** Waits until the V1 rules of a session are complete. Rejects when no message may be sent. */
+  settleSessionRules?(sessionID: string, directory?: string): Promise<void>;
   updatePermissionRulesForSession?(
     sessionID: string,
     rules: PermissionRule[],

@@ -429,7 +429,7 @@ export function ChatWorkspace(props: {
 
   return (
     <div
-      class={`interactive-session${props.showModels ? ' interactive-session-showing-models' : ''}${props.showMcpSettings || props.showSkillSettings ? ' interactive-session-showing-mcp-settings' : ''}`}
+      class={`interactive-session${props.showModels ? ' interactive-session-showing-models' : ''}${props.showMcpSettings || props.showSkillSettings ? ' interactive-session-showing-mcp-settings' : ''}${props.showPermissionSettings ? ' interactive-session-showing-permission-settings' : ''}`}
       data-side-question={sideQuestionPlacement() ?? undefined}
     >
       <WindowChatThemeToggle />

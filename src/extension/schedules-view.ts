@@ -326,7 +326,7 @@ export function renderSchedulesHtml(cspSource: string): string {
     }
     .toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--vscode-descriptionForeground); white-space: nowrap; }
     .toggle[hidden] { display: none; }
-    button.icon { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; }
+    main button.icon { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border-color: var(--vscode-contrastBorder, transparent); }
     button.icon svg { width: 16px; height: 16px; }
     @keyframes schedules-spin { to { transform: rotate(360deg); } }
     button.icon.spinning svg { animation: schedules-spin .8s linear infinite; }
@@ -339,7 +339,7 @@ export function renderSchedulesHtml(cspSource: string): string {
       font: inherit;
       color: var(--vscode-button-secondaryForeground);
       background: var(--vscode-button-secondaryBackground);
-      border: 1px solid var(--vscode-button-border, transparent);
+      border: 1px solid var(--vscode-button-secondaryBorder, var(--vscode-contrastBorder, transparent));
       border-radius: 4px;
       padding: 3px 10px;
       cursor: pointer;

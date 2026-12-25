@@ -85,12 +85,27 @@ parent's list into a new subagent session, including replaced ones. When a save 
 - Only a prompt with a `tools` record replaces a V1 list. Varro sends an empty `noReply` message with
   one entry that names no tool, writes the mode's and the user's rules, then deletes the message. No
   model runs, and the message keeps the session's agent and model.
+- Until the rules are written again, the list is empty: usually 6 to 30 ms, but longer after a failure.
+  Varro therefore first stores the new rules in `metadata.varro.permissionRulesReplacement`, which the
+  message does not change. It sends the message only after the server confirms that copy. The entry in
+  the message contains the message ID, so a cleared list can be matched to its copy.
+- `finishV1RuleReplacement` writes the rules and removes the copy last, in a separate update, because
+  V1 writes metadata before rules. Every host read of session rules before a change, and the
+  Permissions screen, runs it first, also after a restart. A rule change must never start from the
+  cleared list.
+- After an error, read the session again. A request can be applied although its reply was lost, and an
+  error does not show whether the list was cleared.
+- `settleSessionRules` holds prompts, slash commands, scheduled Continue, and Ralph prompts. They wait
+  for running rule changes of the session. If the rules are not confirmed, sending fails and the next
+  attempt tries again.
+- V1 reads the rules once, when a turn starts. Other clients are not held, so a turn can start while the
+  list is empty and would keep running without the rules. After the rules are back, Varro stops any
+  turn that is running and tells the user. A turn that also ended in that time cannot be stopped.
 - The transport drops the event for that message, so views and scheduled continuations never see it.
 - It runs only while the session is idle and has no undone messages. A running turn would answer the
-  message, and any prompt discards undone messages. Otherwise the save appends as above, and the
-  replacement runs before the next prompt that Varro sends.
-- The list has no denials between the two requests, a few milliseconds. The write is retried once. If it
-  still fails, the save or the prompt fails with a message to add the denials again.
+  message, and any prompt discards undone messages. V1 can take seconds to report the turn of an
+  accepted message, so the host's own busy state counts too. Otherwise the save appends as above, and the
+  replacement runs before the next message that Varro sends.
 
 V1 before 1.17.0 does not copy session denials into subagents at all. That is why 1.17.0 is the minimum
 supported V1 version.
@@ -447,6 +462,14 @@ updates; changing mode may replace those rules. Saved server-memory permissions 
 saved-permission list and remove endpoints when the server supports them. Removing one must not alter
 project or session rules. Servers without those endpoints report the layer as unavailable rather than
 blocking the rest of the screen.
+
+Edits to session, server-memory, project, and global rules stay in drafts until the user saves them. One bar at the
+bottom offers `Discard` and `Save changes`. Saving checks every changed layer for incomplete rules before
+it writes anything, then writes each layer separately. A failed layer keeps its draft and shows its own
+error while the other layers still save. A session refresh, reconnect, or Retry must keep drafts, and the
+panel warns when the saved rules changed underneath one. Every way out of the panel, including Back,
+Escape, history navigation, and opening another chat, goes through `leaveSettingsPanel`, which asks
+before it drops a draft. Removing a server-memory permission still applies at once.
 
 V2 labels these database approvals as persistent, not `Until restart`. Host recreation, a changed
 connection address, or a failed native-ID capture must not hide approvals returned by a fresh native

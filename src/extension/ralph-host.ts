@@ -313,6 +313,7 @@ export class RalphHost {
       persistence: Persistence;
       ensureServerStarted(): Promise<unknown>;
       broadcastState(payload: RalphStatePayload): void;
+      settleSessionRules(sessionID: string, directory?: string): Promise<void>;
     }
   ) {
     this.store = new HostRalphStore(deps.persistence, () => this.broadcast());
@@ -329,6 +330,10 @@ export class RalphHost {
         return sessionID;
       },
       sendPrompt: async (sessionId, body, _signal, workspaceDirectory) => {
+        await this.deps.settleSessionRules(
+          sessionId,
+          this.requireWorkspaceDirectory(workspaceDirectory)
+        );
         // Core observes this promise after cancellation so a prompt admitted
         // late can trigger a second abort.
         await this.request(

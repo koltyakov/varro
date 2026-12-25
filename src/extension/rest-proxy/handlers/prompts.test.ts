@@ -387,6 +387,7 @@ describe('RestProxy prompts', () => {
     'permission',
     'edited',
     'moved',
+    'unconfirmed rules',
   ])('rechecks the stopped quota turn before a scheduled Continue: %s', async (condition) => {
     const model = { providerID: 'anthropic', modelID: 'model', variant: 'high' };
     const entry = {
@@ -425,9 +426,16 @@ describe('RestProxy prompts', () => {
         ];
       throw new Error(`Unexpected ${path}`);
     });
-    const { proxy } = createProxy({ server: serverWith(request) });
+    const settleSessionRules = vi.fn(async () => {
+      if (condition === 'unconfirmed rules') throw new Error('Rules are not confirmed');
+    });
+    const { proxy } = createProxy({ server: serverWith(request), settleSessionRules });
     const send = await proxy.prepareQuotaContinuation(entry, new AbortController().signal);
-    if (condition === 'ready') {
+    if (condition === 'unconfirmed rules') {
+      await expect(send?.()).rejects.toThrow('Rules are not confirmed');
+      expect(settleSessionRules).toHaveBeenCalledWith('session-1', '/repo');
+      expect(request.mock.calls.filter(([method]) => method !== 'GET')).toEqual([]);
+    } else if (condition === 'ready') {
       expect(send).toBeTypeOf('function');
       await send?.();
       expect(request).toHaveBeenCalledWith(

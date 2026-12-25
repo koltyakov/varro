@@ -65,4 +65,20 @@ describe('session selection metadata', () => {
       varro: { schemaVersion: 1, permissionMode: 'full' },
     });
   });
+
+  it('keeps the rules of an unfinished replacement until they are removed', () => {
+    const permissionRulesReplacement = {
+      sessionID: 'session-1',
+      messageID: 'message-1',
+      rules: [],
+      ownStart: 0,
+    };
+    const stored = mergeVarroSessionMetadata({}, { permissionRulesReplacement });
+    expect(mergeVarroSessionMetadata(stored, { agent: 'build' }).varro).toMatchObject({
+      permissionRulesReplacement,
+    });
+    expect(mergeVarroSessionMetadata(stored, { permissionRulesReplacement: null })).toEqual({
+      varro: { schemaVersion: 1 },
+    });
+  });
 });

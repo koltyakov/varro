@@ -272,7 +272,7 @@ describe('useOpenCode session state flows', () => {
     expect(clientMocks.sessionMessages).not.toHaveBeenCalled();
   });
 
-  it('closes the session picker when the host opens a session', async () => {
+  it('closes the session picker and settings panels when the host opens a session', async () => {
     const bridge = captureBridgeHandler();
     mockRuntimeBootstrap();
     clientMocks.sessionGet.mockResolvedValue(session('session-1'));
@@ -282,6 +282,8 @@ describe('useOpenCode session state flows', () => {
 
     try {
       stateModule.setShowSessionPicker(true);
+      stateModule.setShowPermissionSettings(true);
+      stateModule.setShowMcpSettings(true);
       flushSolid();
 
       bridge.send({
@@ -291,6 +293,8 @@ describe('useOpenCode session state flows', () => {
       flushSolid();
 
       expect(stateModule.showSessionPicker()).toBe(false);
+      expect(stateModule.showPermissionSettings()).toBe(false);
+      expect(stateModule.showMcpSettings()).toBe(false);
       expect(stateModule.state.activeSessionId).toBe('session-1');
     } finally {
       dispose();

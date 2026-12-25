@@ -200,6 +200,11 @@ export class PermissionRequests {
           directory
         );
         if (sessionPermissionRulesRequest.kind === 'get') {
+          // An unfinished replacement has no rules to show, and saving that view would remove them.
+          await this.callbacks.settleSessionRules?.(
+            sessionPermissionRulesRequest.sessionID,
+            directory ?? undefined
+          );
           const session = asRecord(
             await this.scope.request(
               'GET',

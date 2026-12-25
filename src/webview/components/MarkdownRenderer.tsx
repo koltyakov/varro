@@ -217,6 +217,7 @@ const ALLOWED_HTML_ATTRIBUTES = [
   'href',
   'points',
   'role',
+  'start',
   'stroke',
   'stroke-linecap',
   'stroke-linejoin',

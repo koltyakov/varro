@@ -1,6 +1,12 @@
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: These E2E callbacks inspect and mutate controlled permission fixtures exposed by the harness browser global. */
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import type {
+  OpenCodePermissionConfig,
+  OpenCodeServerMemoryPermissions,
+  PermissionRule,
+} from '../../src/shared/opencode-types';
+import type { WebviewMessage } from '../../src/shared/protocol';
 import { getE2EState, getListDistanceFromBottom, postWebviewMessage } from './helpers';
 
 async function showCommandPermission(page: Page, command: string) {
@@ -566,91 +572,39 @@ test('shows distinct permission requests one at a time', async ({ page }) => {
     ]);
 });
 
-test('keeps permission actions on one responsive row', async ({ page }) => {
+test('keeps full permission labels and wraps to two rows when narrow', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=pending-permission');
+  await expect(page.getByRole('button', { name: 'Allow once' })).toBeVisible();
 
-  const fullLabels = page.locator('.permission-action-label-full');
-  const shortLabels = page.locator('.permission-action-label-short');
-  await expect(fullLabels.first()).toBeVisible();
-  await expect(shortLabels.first()).toBeHidden();
-
-  await page.setViewportSize({ width: 400, height: 600 });
-  await expect(fullLabels.first()).toBeHidden();
-  await expect(shortLabels).toHaveText(['Once', 'Always', 'Reject']);
-
-  for (const width of [900, 400, 260]) {
+  for (const width of [900, 400, 340, 339, 300, 260, 200]) {
     await page.setViewportSize({ width, height: 600 });
     const layout = await page.locator('.permission-prompt-actions').evaluate((actions) => {
-      const actionsRect = actions.getBoundingClientRect();
-      const buttons = [...actions.querySelectorAll('button')];
-      const buttonRects = buttons.map((button) => button.getBoundingClientRect());
-      const allowOnceRect = actions
-        .querySelector('[aria-label="Allow once"]')
-        ?.getBoundingClientRect();
-      const allowAlwaysLabelRect = actions
-        .querySelector('.permission-always-label')
-        ?.getBoundingClientRect();
-      const allowAlwaysRect = actions
-        .querySelector('[aria-label="Allow always"]')
-        ?.getBoundingClientRect();
-      const rejectRect = actions.querySelector('.permission-reject-split')?.getBoundingClientRect();
-      const labels = [...actions.querySelectorAll<HTMLElement>('.permission-action-label-short')];
-      const alwaysLabel = actions.querySelector<HTMLElement>(
-        window.innerWidth <= 420
-          ? '.permission-always-label .permission-action-label-short'
-          : '.permission-always-label .permission-action-label-full'
+      const bounds = actions.getBoundingClientRect();
+      const buttons = [...actions.querySelectorAll('button')].map((button) =>
+        button.getBoundingClientRect()
       );
-      const chevronRect = actions
-        .querySelector('.permission-always-chevron')
-        ?.getBoundingClientRect();
+      const labels = [...actions.querySelectorAll<HTMLElement>('.permission-action-label')];
+      const chevron = actions.querySelector('.permission-always-chevron')!.getBoundingClientRect();
+      const always = document.createRange();
+      always.selectNodeContents(labels[1]!);
       return {
-        oneRow: buttonRects.every((rect) => Math.abs(rect.top - buttonRects[0]!.top) < 1),
-        contained: buttonRects.every(
-          (rect) => rect.left >= actionsRect.left - 1 && rect.right <= actionsRect.right + 1
+        labels: labels.map((label) => label.textContent),
+        fits: labels.every((label) => label.scrollWidth <= label.clientWidth),
+        contained: buttons.every(
+          (button) => button.left >= bounds.left - 1 && button.right <= bounds.right + 1
         ),
-        equalButtonWidths:
-          !!allowOnceRect &&
-          !!allowAlwaysRect &&
-          !!rejectRect &&
-          Math.abs(allowOnceRect.width - allowAlwaysRect.width) < 1 &&
-          Math.abs(allowOnceRect.width - rejectRect.width) < 1,
-        alwaysLabelLeftAligned:
-          !!allowAlwaysRect &&
-          !!allowAlwaysLabelRect &&
-          Math.abs(allowAlwaysLabelRect.left - allowAlwaysRect.left - 12) < 1,
-        buttonCount: buttons.length,
-        alwaysLabelFits: !!alwaysLabel && alwaysLabel.scrollWidth <= alwaysLabel.clientWidth,
-        chevronHasSpace:
-          !!chevronRect &&
-          !!allowAlwaysLabelRect &&
-          chevronRect.left - allowAlwaysLabelRect.right >= 2,
-        usesEllipsis: labels.every((label) => getComputedStyle(label).textOverflow === 'ellipsis'),
+        chevronHasSpace: chevron.left - always.getBoundingClientRect().right >= 2,
+        rows: new Set(buttons.map((button) => Math.round(button.top))).size,
       };
     });
-
-    expect(layout, `Viewport width: ${width}`).toMatchObject({
-      oneRow: true,
+    expect(layout, `Viewport width: ${width}`).toEqual({
+      labels: ['Allow once', 'Allow always', 'Reject'],
+      fits: true,
       contained: true,
-      equalButtonWidths: true,
-      alwaysLabelLeftAligned: true,
-      buttonCount: 4,
       chevronHasSpace: true,
-      usesEllipsis: true,
+      rows: width >= 340 ? 1 : width >= 260 ? 2 : 3,
     });
-    // Font metrics vary by platform. A narrow label may fit without needing ellipsis.
-    if (width > 300) expect(layout.alwaysLabelFits, `Viewport width: ${width}`).toBe(true);
   }
-
-  const narrowLabel = page.locator('.permission-always-label .permission-action-label-short');
-  const overflow = await narrowLabel.evaluate((label) => {
-    label.textContent = 'Always allow this permission';
-    return {
-      truncated: label.scrollWidth > label.clientWidth,
-      overflow: getComputedStyle(label).overflow,
-      textOverflow: getComputedStyle(label).textOverflow,
-    };
-  });
-  expect(overflow).toEqual({ truncated: true, overflow: 'hidden', textOverflow: 'ellipsis' });
 });
 
 test('right-aligns the two actions when a native permission has no savable pattern', async ({
@@ -679,5 +633,105 @@ test('right-aligns the two actions when a native permission has no savable patte
       );
     });
     expect(Math.abs(gap), `Viewport width: ${width}`).toBeLessThan(1);
+  }
+});
+
+/** Answers the permission settings requests that the shared harness does not serve. */
+async function serveProjectRules(page: Page) {
+  await page.evaluate(() => {
+    let projectRules: PermissionRule[] = [
+      { permission: 'bash', pattern: 'git status*', action: 'allow' },
+    ];
+    const send = window.__sendToExtension;
+    window.__sendToExtension = (message) => {
+      const request = message as WebviewMessage;
+      if (request.type !== 'api/request') return send?.(message);
+      const { id, path, body } = request.payload;
+      const respond = (
+        data: PermissionRule[] | OpenCodeServerMemoryPermissions | OpenCodePermissionConfig
+      ) => window.postMessage({ type: 'api/response', payload: { id, data } }, '*');
+      if (path.startsWith('/varro/permission/session-rules')) return respond([]);
+      if (path.startsWith('/varro/permission/server-memory'))
+        return respond({ supported: true, rules: [] });
+      if (!path.startsWith('/varro/opencode-config/permissions')) return send?.(message);
+      const saved = body as { rules: PermissionRule[] } | undefined;
+      if (saved) projectRules = saved.rules;
+      return respond({
+        targetPath: '/workspace/varro/opencode.json',
+        inheritedSources: [],
+        effectiveRules: [],
+        projectRules,
+      });
+    };
+  });
+}
+
+test('holds unsaved permission rules until they are saved or discarded', async ({ page }) => {
+  await page.goto('/e2e/harness/index.html?scenario=restored-session');
+  const composer = page.locator('.rich-composer').first();
+  await expect(composer).toBeVisible();
+  await serveProjectRules(page);
+  await page.locator('.permission-mode-button').hover();
+  await page.getByLabel('Configure permissions').click({ force: true });
+  const panel = page.locator('.permission-settings-panel');
+  const pattern = panel.getByLabel('Pattern', { exact: true });
+  const bar = panel.locator('.permission-settings-footer');
+  await expect(pattern).toHaveValue('git status*');
+  await expect(bar).toHaveCount(0);
+
+  // The chat behind the panel must be out of reach for the pointer, Tab, and screen readers.
+  await expect(composer).toBeHidden();
+  for (let step = 0; step < 25; step += 1) {
+    await page.keyboard.press('Tab');
+    const outside = await page.evaluate(() => {
+      const active = document.activeElement;
+      return Boolean(
+        active && active !== document.body && !active.closest('.permission-settings-panel')
+      );
+    });
+    expect(outside, `Tab stop ${step + 1}`).toBe(false);
+  }
+
+  await pattern.fill('git diff*');
+  await expect(bar).toContainText('1 unsaved change');
+  await expect(bar).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Escape');
+  const dialog = page.getByRole('alertdialog', { name: 'Save permission changes?' });
+  await expect(dialog.getByRole('button', { name: 'Save changes' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(panel).toBeVisible();
+  await expect(pattern).toHaveValue('git diff*');
+
+  await panel.getByRole('button', { name: 'Back' }).click();
+  await dialog.getByRole('button', { name: 'Discard' }).click();
+  await expect(panel).toHaveCount(0);
+  await expect(composer).toBeVisible();
+
+  await page.locator('.permission-mode-button').hover();
+  await page.getByLabel('Configure permissions').click({ force: true });
+  await expect(pattern).toHaveValue('git status*');
+  await pattern.fill('git log*');
+  await bar.getByRole('button', { name: 'Save changes' }).click();
+  await expect(bar).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+});
+
+test('gives primary buttons a visible edge in high contrast', async ({ page }) => {
+  for (const theme of ['high-contrast', 'high-contrast-light']) {
+    await page.goto(`/e2e/harness/index.html?scenario=pending-permission&theme=${theme}`);
+    const primary = page.getByRole('button', { name: 'Allow once' });
+    await expect(primary).toBeVisible();
+    const edge = await primary.evaluate((button) => {
+      const style = getComputedStyle(button);
+      const probe = document.createElement('i');
+      probe.style.color = 'var(--vscode-contrastBorder)';
+      document.body.append(probe);
+      const expected = getComputedStyle(probe).color;
+      probe.remove();
+      return { width: style.borderTopWidth, matches: style.borderTopColor === expected };
+    });
+    expect(edge, theme).toEqual({ width: '1px', matches: true });
   }
 });

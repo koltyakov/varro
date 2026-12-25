@@ -569,7 +569,7 @@
 }
 
 .loading-indicator.stale {
-  color: var(--color-vscode-warning, #cca700);
+  color: var(--color-vscode-warning-text);
 }
 
 .loading-indicator.is-compacting {
@@ -1049,7 +1049,7 @@
 }
 
 .diff-view-preview-truncated {
-  color: color-mix(in srgb, var(--color-vscode-warning) 82%, var(--color-vscode-fg));
+  color: var(--color-vscode-warning-text);
 }
 
 .diff-view-lines-unnumbered .diff-view-line {
@@ -1585,12 +1585,12 @@ kbd {
 }
 
 .chat-tool-invocation-part .tool-invocation-error-label.is-rejected {
-  color: var(--color-vscode-warning);
+  color: var(--color-vscode-warning-text);
 }
 
 .chat-tool-invocation-part .tool-invocation-retry-label {
   font-size: 11px;
-  color: var(--color-vscode-warning);
+  color: var(--color-vscode-warning-text);
 }
 
 .chat-tool-invocation-part .tool-invocation-task-status {
@@ -2165,7 +2165,7 @@ kbd {
   margin-top: 4px;
   border: 1px solid color-mix(in srgb, var(--color-vscode-warning) 28%, transparent);
   border-radius: var(--radius-chip);
-  color: color-mix(in srgb, var(--color-vscode-warning) 82%, var(--color-vscode-fg));
+  color: var(--color-vscode-fg);
   background: color-mix(in srgb, var(--color-vscode-warning) 5%, transparent);
 }
 
@@ -2562,7 +2562,7 @@ kbd {
 .chat-retry-notice {
   margin: 4px 0;
   font-size: 11.5px;
-  color: var(--color-vscode-warning);
+  color: var(--color-vscode-fg);
   opacity: 0.88;
   padding: 7px 10px;
   border-radius: var(--radius-card);

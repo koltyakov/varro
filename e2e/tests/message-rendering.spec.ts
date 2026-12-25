@@ -381,6 +381,45 @@ test('expands prompt number badges for three-digit turns', async ({ page }) => {
   expect(geometry.contentFits).toBe(true);
 });
 
+test('numbers ordered lists and keeps dashes for bullet lists', async ({ page }) => {
+  await page.goto('/e2e/harness/index.html?scenario=message-rendering');
+  const markdown = page.locator('[data-msg-id="message-rendering-assistant"] .rendered-markdown');
+  await expect(markdown.locator('ol > li').first()).toBeVisible();
+  await postWebviewMessage(page, {
+    type: 'server/event',
+    payload: {
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'message-rendering-assistant-part-1',
+          sessionID: 'session-message-rendering',
+          messageID: 'message-rendering-assistant',
+          type: 'text',
+          text: '98. Ninety eight\n99. Ninety nine\n\nThen:\n\n- A bullet',
+        },
+      },
+    },
+  });
+  const ordered = markdown.locator('ol');
+  await expect(ordered).toHaveJSProperty('start', 98);
+  await expect(ordered).toHaveCSS('list-style-type', 'decimal');
+  const marker = (item: Element) => getComputedStyle(item, '::before').content;
+  expect(await ordered.locator('li').first().evaluate(marker)).toBe('none');
+  expect(await markdown.locator('ul > li').evaluate(marker)).toBe('"–"');
+
+  // Outside markers hang into the list padding, so two digits must fit there. Fonts vary slightly.
+  const room = await ordered.evaluate((list) => {
+    const probe = document.createElement('span');
+    probe.style.cssText = 'position:absolute;white-space:pre;font-variant-numeric:tabular-nums';
+    probe.textContent = '99. ';
+    list.append(probe);
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    return parseFloat(getComputedStyle(list).paddingInlineStart) - width;
+  });
+  expect(room).toBeGreaterThan(-2);
+});
+
 test('routes safe external markdown links through the extension bridge', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=message-rendering');
 

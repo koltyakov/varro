@@ -1118,6 +1118,16 @@ $$`,
     ).toBe('Incomplete task');
   });
 
+  it('keeps the number of an ordered list that continues after another block', () => {
+    const html = __parseMarkdownForTests('1. Install\n\n```sh\nnpm test\n```\n\n2. Run\n3. Ship', {
+      cacheByContent: false,
+    });
+    const root = document.createElement('div');
+    root.innerHTML = html;
+
+    expect([...root.querySelectorAll('ol')].map((list) => list.start)).toEqual([1, 2]);
+  });
+
   it('does not reuse rendered Markdown for colliding content hashes', () => {
     const first = 'OcbLqTZb]B8V*RyFHEyj';
     const second = 'GifJgLaGm0`PdPJEHDaw';

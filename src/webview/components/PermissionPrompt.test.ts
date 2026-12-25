@@ -246,8 +246,8 @@ describe('PermissionPrompt', () => {
       'Reject with instructions',
     ]);
     expect(
-      buttons.map((button) => button.querySelector('.permission-action-label-short')?.textContent)
-    ).toEqual(['Once', 'Always', 'Reject', undefined]);
+      buttons.map((button) => button.querySelector('.permission-action-label')?.textContent)
+    ).toEqual(['Allow once', 'Allow always', 'Reject', undefined]);
     expect(buttons[3]?.classList).toContain('question-btn-danger');
     expect(buttons[0]?.classList).toContain('question-btn-primary');
     expect(buttons[1]?.classList).toContain('question-btn-secondary');

@@ -97,7 +97,7 @@
   border: 1px solid color-mix(in srgb, var(--color-vscode-warning) 35%, var(--color-vscode-border));
   border-radius: var(--radius-inset);
   background: color-mix(in srgb, var(--color-vscode-warning) 8%, transparent);
-  color: color-mix(in srgb, var(--color-vscode-warning) 65%, var(--color-vscode-fg));
+  color: var(--color-vscode-warning-text);
   font-size: 11px;
   line-height: 1.4;
 }
@@ -228,7 +228,7 @@
 
 .models-provider-auth-required button {
   flex: none;
-  border: 1px solid var(--vscode-button-border, transparent);
+  border: 1px solid var(--vscode-button-secondaryBorder, var(--color-vscode-contrast-border));
   border-radius: 4px;
   padding: 3px 9px;
   background: var(--vscode-button-secondaryBackground);
@@ -891,7 +891,7 @@
 .provider-connect-primary {
   color: var(--color-vscode-button-fg);
   background: var(--color-vscode-button-bg);
-  border-color: transparent;
+  border-color: var(--color-vscode-contrast-border);
 }
 
 .provider-connect-danger {

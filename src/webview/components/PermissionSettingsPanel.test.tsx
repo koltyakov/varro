@@ -10,6 +10,7 @@ import {
   setState,
   showPermissionSettings,
 } from '../lib/state';
+import { leaveSettingsPanel } from '../lib/settings-panels';
 import { PermissionSettingsPanel } from './PermissionSettingsPanel';
 
 const mocks = vi.hoisted(() => ({
@@ -67,6 +68,63 @@ let cleanup: (() => void) | undefined;
 async function flush() {
   await Promise.resolve();
   await Promise.resolve();
+}
+
+async function settle() {
+  for (let round = 0; round < 4; round += 1) {
+    flushSolid();
+    await flush();
+  }
+  flushSolid();
+}
+
+const bar = () => container.querySelector<HTMLElement>('.permission-settings-footer');
+const dialog = () => document.querySelector<HTMLElement>('.permission-unsaved-dialog');
+
+function clickButton(root: ParentNode | null, name: string) {
+  const button = [...(root?.querySelectorAll('button') ?? [])].find(
+    (candidate) => candidate.getAttribute('aria-label') === name || candidate.textContent === name
+  );
+  if (!button) throw new Error(`Missing button: ${name}`);
+  button.click();
+}
+
+function findSection(title: string) {
+  const match = [...container.querySelectorAll<HTMLElement>('.permission-config-section')].find(
+    (candidate) => candidate.querySelector('h2')?.textContent === title
+  );
+  if (!match) throw new Error(`Missing section: ${title}`);
+  return match;
+}
+
+function setField(root: ParentNode, label: string, value: string) {
+  const input = root.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+  input.value = value;
+  input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+  flushSolid();
+}
+
+function activateSession(title = 'Session') {
+  setState(
+    storePath('sessions', [
+      {
+        id: 'session-1',
+        projectID: 'project-1',
+        directory: '/repo',
+        title,
+        version: '1',
+        time: { created: 1, updated: 1 },
+      },
+    ])
+  );
+  setState(storePath('activeSessionId', 'session-1'));
+  flushSolid();
+}
+
+async function mountPanel() {
+  setShowPermissionSettings(true);
+  cleanup = render(() => <PermissionSettingsPanel />, container);
+  await settle();
 }
 
 beforeEach(() => {
@@ -131,11 +189,8 @@ describe('PermissionSettingsPanel', () => {
     pattern.value = 'https://example.com/*';
     pattern.dispatchEvent(new InputEvent('input', { bubbles: true }));
     flushSolid();
-    const save = global.querySelector<HTMLButtonElement>('.permission-settings-save')!;
-    save.click();
-    flushSolid();
-    await flush();
-    flushSolid();
+    clickButton(bar(), 'Save changes');
+    await settle();
     expect(global.textContent).toContain('Global write failed');
     expect(pattern.value).toBe('https://example.com/*');
     expect(mocks.saveGlobal).toHaveBeenCalledWith([
@@ -155,10 +210,8 @@ describe('PermissionSettingsPanel', () => {
     });
     global.querySelector<HTMLButtonElement>('[aria-label="Remove rule"]')!.click();
     flushSolid();
-    save.click();
-    flushSolid();
-    await flush();
-    flushSolid();
+    clickButton(bar(), 'Save changes');
+    await settle();
     expect(mocks.saveGlobal).toHaveBeenLastCalledWith([]);
     expect(global.textContent).toContain('No rules in this global config file');
   });
@@ -708,10 +761,8 @@ describe('PermissionSettingsPanel', () => {
     sessionPattern.value = 'npm run test *';
     sessionPattern.dispatchEvent(new InputEvent('input', { bubbles: true }));
     flushSolid();
-    sessionSection.querySelector<HTMLButtonElement>('.permission-settings-save')?.click();
-    flushSolid();
-    await flush();
-    flushSolid();
+    clickButton(bar(), 'Save changes');
+    await settle();
 
     expect(mocks.saveSessionRules).toHaveBeenCalledWith(
       'session-1',
@@ -783,11 +834,10 @@ describe('PermissionSettingsPanel', () => {
     patternInput.value = 'session-a edited';
     patternInput.dispatchEvent(new InputEvent('input', { bubbles: true }));
     flushSolid();
-    sessionSection.querySelector<HTMLButtonElement>('.permission-settings-save')?.click();
-    flushSolid();
-    await flush();
-    flushSolid();
+    clickButton(bar(), 'Save changes');
+    await settle();
 
+    expect(mocks.saveSessionRules).toHaveBeenCalledOnce();
     setState(storePath('activeSessionId', 'session-b'));
     flushSolid();
     await vi.waitFor(() =>
@@ -841,10 +891,8 @@ describe('PermissionSettingsPanel', () => {
     sessionSection.querySelector<HTMLButtonElement>('[aria-label="Remove rule"]')!.click();
     flushSolid();
     expect(sessionSection.querySelectorAll('.permission-config-rule')).toHaveLength(0);
-    sessionSection.querySelector<HTMLButtonElement>('.permission-settings-save')!.click();
-    flushSolid();
-    await flush();
-    flushSolid();
+    clickButton(bar(), 'Save changes');
+    await settle();
 
     expect(mocks.saveSessionRules).toHaveBeenCalledWith('session-1', [], {
       directory: '/repo',
@@ -896,6 +944,225 @@ describe('PermissionSettingsPanel', () => {
       { permission: 'bash', pattern: 'git status*', action: 'allow' },
       { permission: 'websearch', pattern: '*', action: 'allow' },
     ]);
+  });
+
+  it('shows one bar only while a layer has unsaved edits, and saves each layer separately', async () => {
+    activateSession();
+    setState(storePath('serverStatus', { state: 'running', apiVersion: 2, url: 'http://a' }));
+    mocks.loadSessionRules.mockResolvedValue([
+      { permission: 'bash', pattern: 'npm test *', action: 'allow' },
+    ]);
+    mocks.loadServerMemory.mockResolvedValue({
+      supported: true,
+      rules: [{ id: 'saved-1', permission: 'bash', pattern: 'git *', editable: true }],
+    });
+    const order: string[] = [];
+    mocks.saveSessionRules.mockImplementation(async (_id: string, rules: PermissionRule[]) => {
+      order.push('session');
+      return rules;
+    });
+    mocks.updateServerMemory.mockImplementation(async () => {
+      order.push('server');
+      return { supported: true, rules: [] };
+    });
+    mocks.save.mockImplementation(async (rules) => {
+      order.push('project');
+      return { ...config, projectRules: rules };
+    });
+    mocks.saveGlobal.mockImplementation(async (rules: PermissionRule[]) => {
+      order.push('global');
+      return { targetPath: '/global.json', supportsPatterns: true, rules };
+    });
+    await mountPanel();
+    expect(bar()).toBeNull();
+    expect(container.querySelectorAll('.permission-settings-save')).toHaveLength(0);
+
+    setField(findSection('Current session rules'), 'Pattern', 'npm run *');
+    expect(bar()?.textContent).toContain('1 unsaved change');
+    setField(findSection('Current session rules'), 'Pattern', 'npm test *');
+    expect(bar()).toBeNull();
+
+    setField(findSection('Current session rules'), 'Pattern', 'npm run *');
+    clickButton(container, 'Edit server allowance');
+    flushSolid();
+    expect(bar()?.textContent).toContain('1 unsaved change');
+    setField(findSection('Saved project approvals'), 'Saved resource pattern', 'git status *');
+    setField(findSection('Project rules'), 'Pattern', 'git diff*');
+    clickButton(findSection('Global config rules'), 'Remove rule');
+    flushSolid();
+    expect(bar()?.textContent).toContain('4 unsaved changes');
+
+    clickButton(bar(), 'Save changes');
+    await settle();
+    expect(order).toEqual(['session', 'server', 'project', 'global']);
+    expect(mocks.save).toHaveBeenCalledWith([
+      { permission: 'bash', pattern: 'git diff*', action: 'allow' },
+    ]);
+    expect(mocks.saveGlobal).toHaveBeenCalledWith([]);
+    expect(bar()).toBeNull();
+  });
+
+  it('discards unsaved edits from the bar without writing anything', async () => {
+    await mountPanel();
+    setField(findSection('Project rules'), 'Pattern', 'git diff*');
+    clickButton(findSection('Project rules'), 'Add rule');
+    flushSolid();
+    expect(bar()?.textContent).toContain('2 unsaved changes');
+
+    clickButton(bar(), 'Discard');
+    flushSolid();
+    expect(bar()).toBeNull();
+    expect(findSection('Project rules').querySelectorAll('.permission-config-rule')).toHaveLength(
+      1
+    );
+    expect(
+      findSection('Project rules').querySelector<HTMLInputElement>('[aria-label="Pattern"]')?.value
+    ).toBe('git status*');
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+  it('asks before Back or another view drops unsaved edits', async () => {
+    await mountPanel();
+    const leave = vi.fn();
+    leaveSettingsPanel(leave);
+    expect(leave).toHaveBeenCalledOnce();
+
+    setField(findSection('Project rules'), 'Pattern', 'git diff*');
+    clickButton(container, 'Back');
+    flushSolid();
+    expect(showPermissionSettings()).toBe(true);
+    expect(dialog()?.textContent).toContain('1 unsaved change');
+
+    // Escape keeps the edits and must not reach the chat's own Escape handler.
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    document.body.dispatchEvent(escape);
+    flushSolid();
+    expect(escape.defaultPrevented).toBe(true);
+    expect(dialog()).toBeNull();
+    expect(bar()?.textContent).toContain('1 unsaved change');
+
+    leaveSettingsPanel(leave);
+    flushSolid();
+    expect(leave).toHaveBeenCalledOnce();
+    clickButton(dialog(), 'Discard');
+    flushSolid();
+    expect(leave).toHaveBeenCalledTimes(2);
+    expect(dialog()).toBeNull();
+    expect(bar()).toBeNull();
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+  it('leaves after saving, and stays with the edit when saving fails', async () => {
+    mocks.save.mockRejectedValueOnce(new Error('Config is read-only'));
+    await mountPanel();
+    setField(findSection('Project rules'), 'Pattern', 'git diff*');
+    clickButton(container, 'Back');
+    flushSolid();
+    clickButton(dialog(), 'Save changes');
+    await settle();
+    expect(showPermissionSettings()).toBe(true);
+    expect(dialog()).toBeNull();
+    expect(bar()?.textContent).toContain('Could not save');
+    expect(findSection('Project rules').querySelector('[role="alert"]')?.textContent).toBe(
+      'Config is read-only'
+    );
+    expect(
+      findSection('Project rules').querySelector<HTMLInputElement>('[aria-label="Pattern"]')?.value
+    ).toBe('git diff*');
+
+    clickButton(container, 'Back');
+    flushSolid();
+    clickButton(dialog(), 'Save changes');
+    await settle();
+    expect(mocks.save).toHaveBeenCalledTimes(2);
+    expect(showPermissionSettings()).toBe(false);
+  });
+
+  it('writes no layer while any edited rule is incomplete', async () => {
+    activateSession();
+    await mountPanel();
+    setField(findSection('Project rules'), 'Pattern', 'git diff*');
+    clickButton(findSection('Current session rules'), 'Add rule');
+    flushSolid();
+    clickButton(bar(), 'Save changes');
+    await settle();
+    expect(findSection('Current session rules').textContent).toContain(
+      'Every rule needs a permission name and pattern.'
+    );
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(mocks.saveSessionRules).not.toHaveBeenCalled();
+
+    clickButton(findSection('Current session rules'), 'Remove rule');
+    setField(findSection('Project rules'), 'Pattern', 'git status*');
+    expect(bar()).toBeNull();
+    expect(findSection('Current session rules').querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('keeps unsaved session edits when the session refreshes and reports newer rules', async () => {
+    activateSession();
+    const saved: PermissionRule = { permission: 'bash', pattern: 'npm test *', action: 'allow' };
+    const denial: PermissionRule = { permission: 'bash', pattern: 'git push *', action: 'deny' };
+    mocks.loadSessionRules.mockResolvedValue([saved]);
+    await mountPanel();
+    setField(findSection('Current session rules'), 'Pattern', 'npm run *');
+
+    activateSession('Renamed while working');
+    await settle();
+    expect(mocks.loadSessionRules).toHaveBeenCalledTimes(2);
+    expect(
+      findSection('Current session rules').querySelector<HTMLInputElement>('[aria-label="Pattern"]')
+        ?.value
+    ).toBe('npm run *');
+    expect(findSection('Current session rules').querySelector('[role="alert"]')).toBeNull();
+
+    mocks.loadSessionRules.mockResolvedValue([denial]);
+    activateSession('Mode changed');
+    await settle();
+    expect(findSection('Current session rules').textContent).toContain(
+      'These rules changed while you were editing'
+    );
+    clickButton(bar(), 'Discard');
+    flushSolid();
+    expect(
+      findSection('Current session rules').querySelector<HTMLInputElement>('[aria-label="Pattern"]')
+        ?.value
+    ).toBe('git push *');
+  });
+
+  it('keeps unsaved global edits through a reconnect', async () => {
+    setState(storePath('serverStatus', { state: 'running', apiVersion: 2, url: 'http://a' }));
+    await mountPanel();
+    setField(findSection('Global config rules'), 'Pattern', 'https://example.com/*');
+
+    setState(storePath('serverStatus', { state: 'starting' }));
+    await settle();
+    expect(findSection('Global config rules')).toBeTruthy();
+    setState(storePath('serverStatus', { state: 'running', apiVersion: 2, url: 'http://b' }));
+    await settle();
+    expect(mocks.loadGlobal).toHaveBeenCalledTimes(2);
+    expect(
+      findSection('Global config rules').querySelector<HTMLInputElement>('[aria-label="Pattern"]')
+        ?.value
+    ).toBe('https://example.com/*');
+    expect(bar()?.textContent).toContain('1 unsaved change');
+  });
+
+  it('does not offer new rules on a list it could not read', async () => {
+    activateSession();
+    mocks.load.mockRejectedValueOnce(new Error('Config is not valid JSON'));
+    mocks.loadSessionRules.mockRejectedValueOnce(new Error('Session read failed'));
+    await mountPanel();
+    const add = (title: string) =>
+      findSection(title).querySelector<HTMLButtonElement>('.permission-config-add')!;
+    expect(add('Project rules').disabled).toBe(true);
+    expect(add('Current session rules').disabled).toBe(true);
+
+    clickButton(container.querySelector('.permission-settings-error'), 'Retry');
+    clickButton(findSection('Current session rules'), 'Retry');
+    await settle();
+    expect(add('Project rules').disabled).toBe(false);
+    expect(add('Current session rules').disabled).toBe(false);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('consumes Escape only while permission suggestions are visible', async () => {
