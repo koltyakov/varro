@@ -2857,7 +2857,7 @@ function createScenarioState(name: ScenarioName): ScenarioState {
     state.readyStatus = {
       state: 'error',
       message:
-        'OpenCode update required. Varro requires OpenCode 1.16.0 or newer, but the installed CLI is 1.15.13. The automatic update failed. Windows could not replace opencode.exe because it is still running. Close the OpenCode TUI and any other VS Code window using Varro, then retry. Update it manually with: npm install -g opencode-ai@latest',
+        'OpenCode update required. Varro requires OpenCode 1.17.0 or newer, but the installed CLI is 1.15.13. The automatic update failed. Windows could not replace opencode.exe because it is still running. Close the OpenCode TUI and any other VS Code window using Varro, then retry. Update it manually with: npm install -g opencode-ai@latest',
       detail: {
         kind: 'update-failed',
         installMethod: 'npm',
@@ -2875,7 +2875,7 @@ function createScenarioState(name: ScenarioName): ScenarioState {
     state.readyStatus = {
       state: 'error',
       message:
-        'OpenCode update required. Varro requires OpenCode 1.16.0 or newer, but the running server is 1.15.13. The old server has active sessions and was not stopped to avoid interrupting work. Finish or close those sessions, then run "Varro: Restart Server" to update.',
+        'OpenCode update required. Varro requires OpenCode 1.17.0 or newer, but the running server is 1.15.13. The old server has active sessions and was not stopped to avoid interrupting work. Finish or close those sessions, then run "Varro: Restart Server" to update.',
       detail: { kind: 'update-blocked', blockedBy: 'active-sessions' },
     } as const;
     state.providers = [];
@@ -2888,7 +2888,7 @@ function createScenarioState(name: ScenarioName): ScenarioState {
     state.readyStatus = {
       state: 'error',
       message:
-        'OpenCode update required. Varro requires OpenCode 1.16.0 or newer, but the installed CLI is 1.15.13. Automatic updates are disabled. Enable varro.server.autoUpdate, then restart the Varro server.',
+        'OpenCode update required. Varro requires OpenCode 1.17.0 or newer, but the installed CLI is 1.15.13. Automatic updates are disabled. Enable varro.server.autoUpdate, then restart the Varro server.',
       detail: {
         kind: 'update-blocked',
         blockedBy: 'auto-update-disabled',

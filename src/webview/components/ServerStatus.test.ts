@@ -306,10 +306,10 @@ describe('ServerStatus', () => {
 
   it('retains the legacy upgrade command before any failure', () => {
     failure(
-      'OpenCode update required. Varro requires OpenCode 1.16.0 or newer, but the running server is 1.15.13.'
+      'OpenCode update required. Varro requires OpenCode 1.17.0 or newer, but the running server is 1.15.13.'
     );
     expect(container.querySelector('.server-status-heading')?.textContent).toContain(
-      'Varro requires OpenCode 1.16.0 or newer.'
+      'Varro requires OpenCode 1.17.0 or newer.'
     );
     expect(container.querySelector('.server-status-command-text')?.textContent).toBe(
       'opencode upgrade'
@@ -387,7 +387,7 @@ describe('ServerStatus', () => {
     failure('Update required', {
       kind: 'update-blocked',
       blockedBy: 'auto-update-disabled',
-      required: '1.16.0',
+      required: '1.17.0',
       settingId: 'varro.server.autoUpdate',
       installMethod: 'brew',
       suggestedCommand: 'brew upgrade opencode',

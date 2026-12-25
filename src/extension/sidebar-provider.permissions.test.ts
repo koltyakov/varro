@@ -1958,7 +1958,7 @@ describe('SidebarProvider permission replay', () => {
       readServerInfo: vi.fn(async () => ({
         managedProcess: true,
         cliVersion: readMaximumTestedOpenCodeVersion(),
-        health: { healthy: true, version: '1.16.0' },
+        health: { healthy: true, version: '1.17.0' },
       })),
     });
     await createSidebarProviderInstance({ server });
@@ -1966,9 +1966,9 @@ describe('SidebarProvider permission replay', () => {
     statusHandler?.({ state: 'running', url: 'http://127.0.0.1:4096' });
 
     const item = getStatusBarItem('varro.opencode-version');
-    await waitFor(() => expect(item.text).toBe('$(robot) OpenCode 1.16.0*'));
+    await waitFor(() => expect(item.text).toBe('$(robot) OpenCode 1.17.0*'));
     expect(item.tooltip).toBe(
-      `OpenCode CLI: ${readMaximumTestedOpenCodeVersion()}\nOpenCode Server: 1.16.0\nServer port: 4096\n\nCLI updated to OpenCode ${readMaximumTestedOpenCodeVersion()}; server 1.16.0 is stale.\n\nVarro extension: 0.26.4\nVerified w/ OpenCode ${readMaximumTestedOpenCodeVersion()}`
+      `OpenCode CLI: ${readMaximumTestedOpenCodeVersion()}\nOpenCode Server: 1.17.0\nServer port: 4096\n\nCLI updated to OpenCode ${readMaximumTestedOpenCodeVersion()}; server 1.17.0 is stale.\n\nVarro extension: 0.26.4\nVerified w/ OpenCode ${readMaximumTestedOpenCodeVersion()}`
     );
   });
 

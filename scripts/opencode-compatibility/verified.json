@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-18T14:07:25.035Z",
-  "declaredFloor": "1.16.0",
+  "generatedAt": "2026-12-25T19:41:05.545Z",
+  "declaredFloor": "1.17.0",
   "declaredCeiling": "1.19.6",
   "results": [
     {
@@ -9,8 +9,8 @@
       "compatible": true
     },
     {
-      "requestedVersion": "1.16.0",
-      "serverVersion": "1.16.0",
+      "requestedVersion": "1.17.0",
+      "serverVersion": "1.17.0",
       "compatible": true
     }
   ]

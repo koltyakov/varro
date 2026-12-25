@@ -5,6 +5,7 @@ import packageJson from '../../package.json';
 import {
   assertOpenCodeCompatibilityReportCurrent,
   getMaximumTestedOpenCodeVersion,
+  MINIMUM_SUPPORTED_OPENCODE_VERSION,
 } from './opencode-compatibility';
 
 describe('getMaximumTestedOpenCodeVersion', () => {
@@ -40,9 +41,9 @@ describe('getMaximumTestedOpenCodeVersion', () => {
 
     expect(() =>
       assertOpenCodeCompatibilityReportCurrent(packageJson, {
-        declaredFloor: '1.16.0',
+        declaredFloor: MINIMUM_SUPPORTED_OPENCODE_VERSION,
         declaredCeiling: '0.0.0',
-        detectedFloor: '1.16.0',
+        detectedFloor: MINIMUM_SUPPORTED_OPENCODE_VERSION,
         boundaryFound: true,
         results: [],
       })

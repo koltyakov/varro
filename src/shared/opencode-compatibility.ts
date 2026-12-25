@@ -1,6 +1,7 @@
 // Bump this only when Varro starts relying on APIs from a newer OpenCode release.
 // Keeping it explicit avoids forcing a CLI update for SDK-only patch releases.
-export const MINIMUM_SUPPORTED_OPENCODE_VERSION = '1.16.0';
+// Subagents get a session's deny rules only since 1.17.0.
+export const MINIMUM_SUPPORTED_OPENCODE_VERSION = '1.17.0';
 // Global configuration refresh requires POST /api/location/reload, added in 2.0.6.
 export const MINIMUM_SUPPORTED_OPENCODE_V2_VERSION = '2.0.6';
 

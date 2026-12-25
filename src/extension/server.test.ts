@@ -1633,7 +1633,7 @@ describe('automatic-port migration and admission', () => {
     await server.disconnect();
   });
 
-  it.each(['1.15.13', '2.0.5'])(
+  it.each(['1.15.13', '1.16.2', '2.0.5'])(
     'leaves an unsupported registered %s server running without applying an update',
     async (version) => {
       const server = new OpenCodeServer('auto', true);

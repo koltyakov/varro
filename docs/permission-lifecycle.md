@@ -92,7 +92,8 @@ parent's list into a new subagent session, including replaced ones. When a save 
 - The list has no denials between the two requests, a few milliseconds. The write is retried once. If it
   still fails, the save or the prompt fails with a message to add the denials again.
 
-V1 before 1.17.0 does not copy session denials into subagents at all, so they never apply there.
+V1 before 1.17.0 does not copy session denials into subagents at all. That is why 1.17.0 is the minimum
+supported V1 version.
 
 V1 also checks its server-wide approvals after all session rules. An `always` reply would therefore
 override a denial in any session of the folder. Before the host forwards one,
