@@ -128,6 +128,9 @@ describe('Windows native process inspector', () => {
     expect(script.indexOf('[Console]::Out.WriteLine(\'{"ready":true}\')')).toBeLessThan(
       script.indexOf('while ($null -ne')
     );
+    const warmUp = script.indexOf('@{ id = 0 } | ConvertTo-Json');
+    expect(warmUp).toBeGreaterThan(script.indexOf("'@"));
+    expect(warmUp).toBeLessThan(script.indexOf('[Console]::Out.WriteLine(\'{"ready":true}\')'));
   });
 
   it('bounds preparation and ignores readiness from a retired helper', async () => {

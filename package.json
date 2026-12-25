@@ -146,7 +146,7 @@
       "cross-spawn": "7.1.2"
     },
     "@vscode/vsce": {
-      "minimatch": "11.0.22"
+      "minimatch": "11.0.23"
     }
   },
   "contributes": {

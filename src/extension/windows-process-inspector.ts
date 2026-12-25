@@ -203,6 +203,8 @@ public static class VarroProcessInspection {
   }
 }
 '@
+# The first ConvertTo-Json loads System.Web. Do it before ready, not inside a request's deadline.
+@{ id = 0 } | ConvertTo-Json -Compress -Depth 3 | Out-Null
 [Console]::Out.WriteLine('{"ready":true}')
 [Console]::Out.Flush()
 while ($null -ne ($line = [Console]::In.ReadLine())) {
