@@ -919,6 +919,11 @@ export class RestProxy {
           }
         }
       }
+      if (promptSessionID)
+        await this.callbacks.clearRemovedSessionRules?.(
+          promptSessionID,
+          promptWorkspaceDirectory ?? undefined
+        );
       if (promptSessionID && promptWorkspaceDirectory) {
         forwardedBody = this.prompts.withSessionSystemPrompt(
           forwardedBody,
@@ -963,12 +968,28 @@ export class RestProxy {
       }
       const paginatedMessages = isPaginatedMessagesRequest(method, payload.path);
       const defaultModelRequest = method === 'GET' && payload.path === '/model/default';
-      const legacyServerMemoryRules = await this.openCodeConfig.prepareLegacyServerMemoryRules(
+      const approvalDirectory =
+        explicitWorkspaceDirectory ?? this.catalog.getCurrentWorkspaceResolutionRoot() ?? undefined;
+      const standingApproval = await this.openCodeConfig.prepareLegacyServerMemoryRules(
         method,
         payload.path,
         payload.body,
-        explicitWorkspaceDirectory ?? this.catalog.getCurrentWorkspaceResolutionRoot()
+        approvalDirectory
       );
+      let serverMemoryRules = standingApproval?.rules ?? [];
+      if (
+        standingApproval &&
+        this.callbacks.server.apiVersion === 1 &&
+        (await this.callbacks.limitV1ApprovalToSession?.(
+          standingApproval.sessionID,
+          serverMemoryRules[0]!.permission,
+          serverMemoryRules.map((rule) => rule.pattern),
+          approvalDirectory
+        ))
+      ) {
+        forwardedBody = { reply: 'once' };
+        serverMemoryRules = [];
+      }
       if (
         method === 'PATCH' &&
         directSessionID &&
@@ -1092,8 +1113,8 @@ export class RestProxy {
           .catch(() => logger.warn('Could not clear previous-turn follow-up cache'));
       }
       await this.openCodeConfig.rememberApprovedServerMemoryPermissions(
-        legacyServerMemoryRules,
-        explicitWorkspaceDirectory ?? this.catalog.getCurrentWorkspaceResolutionRoot() ?? undefined
+        serverMemoryRules,
+        approvalDirectory
       );
       if (
         method === 'GET' &&

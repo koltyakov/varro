@@ -605,11 +605,16 @@ describe('v1 session compatibility', () => {
     ).toEqual({ data: [], nextCursor: 'next-page' });
   });
 
-  it.each(['session.created', 'session.updated'])(
-    'does not reintroduce incompatible sessions through %s events',
-    async (type) => {
+  it.each([
+    ['session.created', { id: 'v2', version: '2.0.6' }],
+    ['session.updated', { id: 'v2', version: '2.0.6' }],
+    // Varro's own message, which it adds and deletes to replace V1 session rules.
+    ['message.updated', { id: 'msg_1', role: 'user', tools: { 'varro-rule-reset': true } }],
+  ])(
+    'does not reintroduce incompatible sessions or rule placeholders through %s events',
+    async (type, info) => {
       const transport = createTransport();
-      const event = { type, properties: { info: { id: 'v2', version: '2.0.6' } } };
+      const event = { type, properties: { info } };
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) =>
         createEventResponse(init!.signal!, event)
       );

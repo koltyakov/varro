@@ -15,10 +15,12 @@ import type { OpenCodeModelRouting, PermissionRule, Session } from '../shared/op
 import {
   getSafeDefaultPermissionRules,
   getSessionPermissionRulesForMode,
+  isSamePermissionRule,
   mergeLatestPermissionRules,
   readPermissionRules,
   splitSessionPermissionRules,
 } from '../shared/permission-rules';
+import type { SessionPermissionLayers } from '../shared/permission-rules';
 import type {
   ChatModelSelection,
   DroppedFile,
@@ -37,6 +39,7 @@ import type {
 import { parseServerEvent } from '../shared/protocol';
 import { isPlaceholderSessionTitle } from '../shared/session-title';
 import { asRecord } from '../shared/type-utils';
+import type { UnknownRecord } from '../shared/type-utils';
 import { isSameWorkspacePath, normalizeWorkspaceIdentity } from '../shared/workspace-path';
 
 /** Sessions an older Varro kept warm; removed once now that Varro no longer warms caches. */
@@ -108,7 +111,13 @@ import type { TrayProject, TraySession } from './macos-tray';
 import { DecisionProviders } from './decision-providers';
 import { JevClient, JevDecisions } from './jev-decisions';
 import { NativeDecisions } from './native-decisions';
-import { getSessionApprovalRules, getSessionDenials } from './native-permission-rules';
+import {
+  getSessionApprovalRules,
+  getSessionDenials,
+  overridesSessionDenial,
+  withoutAgentRules,
+} from './native-permission-rules';
+import { leavesInheritedV1Rules, replaceV1SessionRules } from './v1-session-rules';
 import { CommitMessageService } from './commit-message-service';
 import type { ContextProvider } from './context-provider';
 import { DroppedFilesService } from './dropped-files-service';
@@ -367,6 +376,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private lastFocusedContextViewId: string | null = null;
   private focusedChatSurface: WebviewInstanceContext['surface'] | null = null;
   private readonly permissionModeQueues = new Map<string, Promise<unknown>>();
+  /** V1 sessions whose list still has removed rules that new subagents would inherit. */
+  private readonly sessionsWithRemovedRules = new Set<string>();
   private readonly sessionSelectionUpdatedAt = new Map<string, number>();
   private readonly sessionSelectionOrder = new Map<string, number>();
   private readonly sessionTransfers = new Map<
@@ -1328,6 +1339,15 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           patterns,
           directory ?? endpointServer.getWorkspaceCwd()
         ),
+      limitV1ApprovalToSession: (sessionID, permission, patterns, directory) =>
+        this.limitV1ApprovalToSession(
+          sessionID,
+          permission,
+          patterns,
+          directory ?? endpointServer.getWorkspaceCwd()
+        ),
+      clearRemovedSessionRules: (sessionID, directory) =>
+        this.clearRemovedSessionRules(sessionID, directory ?? endpointServer.getWorkspaceCwd()),
       updatePermissionRulesForSession: (sessionID, rules, directory, agentRules) =>
         this.updatePermissionRulesForSession(
           sessionID,
@@ -3813,9 +3833,25 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           index: this.permissionPatchOffset(session) + permission.length,
         },
       }),
-      permission: [...permission, ...(layers.exact ? getSessionDenials(layers.own) : [])],
+      permission: [...permission, ...(await this.loadSessionDenials(layers, directory))],
     };
     return this.server.request('PATCH', path, body, { directory });
+  }
+
+  private async loadSessionDenials(layers: SessionPermissionLayers, directory?: string) {
+    if (layers.exact) return getSessionDenials(layers.own);
+    let agentRules: PermissionRule[][] = [];
+    try {
+      const agents = await this.server.request('GET', '/agent', undefined, { directory });
+      if (Array.isArray(agents))
+        agentRules = agents.map((agent) => readPermissionRules(asRecord(agent)?.permission));
+    } catch (err) {
+      // Every denial is then kept: too strict is visible and can be undone, a lost one is not.
+      logger.warn(
+        `Could not separate agent rules from session rules: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    return getSessionDenials(withoutAgentRules(layers.own, agentRules));
   }
 
   /** V1 appends the rules of an update to the session's list. V2 replaces the list. */
@@ -3840,11 +3876,85 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       })
     );
     if (session?.id !== sessionID) throw new Error('404 Session not found');
+    const identified: UnknownRecord & { id: string } = { ...session, id: sessionID };
     return {
-      session,
+      session: identified,
       rules: readPermissionRules(session.permission),
       layers: splitSessionPermissionRules(session),
     };
+  }
+
+  private replaceV1SessionRules(
+    session: UnknownRecord & { id: string },
+    mode: PermissionMode | null,
+    ownRules: readonly PermissionRule[],
+    directory?: string
+  ) {
+    return replaceV1SessionRules(
+      (method, path, body) => this.server.request(method, path, body, { directory }),
+      session,
+      mode,
+      ownRules
+    );
+  }
+
+  /** Finishes a rule removal that had to wait for a running turn, before a prompt starts subagents. */
+  private async clearRemovedSessionRules(sessionID: string, directory?: string): Promise<void> {
+    if (!this.sessionsWithRemovedRules.has(sessionID)) return;
+    await this.enqueuePermissionModeOperation(sessionID, async () => {
+      if (!this.sessionsWithRemovedRules.has(sessionID)) return;
+      const { session, layers } = await this.loadSessionPermissionLayers(sessionID, directory);
+      const own = mergeLatestPermissionRules(layers.own);
+      if (await this.replaceV1SessionRules(session, layers.mode, own, directory))
+        this.sessionsWithRemovedRules.delete(sessionID);
+    });
+  }
+
+  /**
+   * V1 checks its server-wide approvals after all session rules, so one can override a denial in any
+   * chat of the folder. Adds such an approval to the asking session instead and returns true. The
+   * request then needs a single approval.
+   */
+  private async limitV1ApprovalToSession(
+    sessionID: string,
+    permission: string,
+    patterns: string[],
+    directory?: string
+  ): Promise<boolean> {
+    const { session, layers } = await this.loadSessionPermissionLayers(sessionID, directory);
+    const path = '/session?roots=true&limit=1000000';
+    const listed = await this.server.request('GET', path, undefined, { directory });
+    if (!Array.isArray(listed)) throw new Error('Cannot check the deny rules of other sessions');
+    const own = await this.loadSessionDenials(layers, directory);
+    const owner: UnknownRecord | undefined = overridesSessionDenial(own, permission, patterns)
+      ? session
+      : listed
+          .map((item) => asRecord(item) ?? {})
+          .find((other) => {
+            // Nobody can open a binned chat to run it or to change its rules.
+            if (this.sessionTrash.isHidden(String(other.id))) return false;
+            const { own: rules, exact } = splitSessionPermissionRules(other);
+            return exact && overridesSessionDenial(getSessionDenials(rules), permission, patterns);
+          });
+    if (!owner) return false;
+    await this.allowPermissionForSession(sessionID, permission, patterns, directory);
+    const source =
+      owner.id === sessionID ? 'this session' : `the session "${String(owner.title ?? owner.id)}"`;
+    void vscode.window.showInformationMessage(
+      `Allowed in this session. Other sessions still ask, because a deny rule in ${source} covers part of this approval and OpenCode v1 would ignore it.`
+    );
+    return true;
+  }
+
+  /** An approval that V1 already holds for the whole server cannot be removed or overridden. */
+  private warnAboutOverriddenDenials(projectID: string, denials: readonly PermissionRule[]) {
+    const approval = this.serverMemoryPermissions
+      .get(`${this.server.apiVersion}:${this.server.url}`, projectID)
+      .find((rule) => overridesSessionDenial(denials, rule.permission, [rule.pattern]));
+    if (!approval) return;
+    void vscode.window.showWarningMessage(
+      `The approval "${approval.permission} ${approval.pattern}" overrides the new deny rule until the OpenCode server restarts.`
+    );
   }
 
   private allowPermissionForSession(
@@ -3882,12 +3992,24 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     agentRules?: PermissionRule[]
   ): Promise<PermissionRule[]> {
     return this.enqueuePermissionModeOperation(sessionID, async () => {
-      const { session, rules, layers } = await this.loadSessionPermissionLayers(
-        sessionID,
-        directory
-      );
-      const own = mergeLatestPermissionRules(layers.own);
+      const loaded = await this.loadSessionPermissionLayers(sessionID, directory);
       const next = mergeLatestPermissionRules(requested);
+      if (this.server.apiVersion === 1) {
+        this.warnAboutOverriddenDenials(
+          String(loaded.session.projectID),
+          next.filter((rule) => !loaded.layers.own.some((item) => isSamePermissionRule(item, rule)))
+        );
+        if (loaded.layers.exact && leavesInheritedV1Rules(loaded.layers.own, next)) {
+          this.sessionsWithRemovedRules.add(sessionID);
+          const { mode } = loaded.layers;
+          if (await this.replaceV1SessionRules(loaded.session, mode, next, directory)) {
+            this.sessionsWithRemovedRules.delete(sessionID);
+            return next;
+          }
+        }
+      }
+      const { session, rules, layers } = loaded;
+      const own = mergeLatestPermissionRules(layers.own);
       let permission = [...rules.slice(0, layers.start), ...next];
       // Without an exact boundary, recording one would claim older agent rules as the user's own.
       let start = layers.exact ? layers.start : undefined;

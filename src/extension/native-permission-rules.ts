@@ -1,6 +1,6 @@
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof -- Parse native permission entries at the OpenCode config boundary before matching them. */
 import type { PermissionRule } from '../shared/opencode-types';
-import { mergeLatestPermissionRules } from '../shared/permission-rules';
+import { isSamePermissionRule, mergeLatestPermissionRules } from '../shared/permission-rules';
 import { asRecord } from '../shared/type-utils';
 
 type NativePermissionRule = {
@@ -205,6 +205,43 @@ export function getSessionDenials(ownRules: readonly PermissionRule[]): Permissi
     (denial, index) =>
       !rules.slice(index + 1).some((rule) => rule.action !== 'deny' && ruleCovers(rule, denial))
   );
+}
+
+/** Whether an approval that OpenCode checks after the session rules would override a denial. */
+export function overridesSessionDenial(
+  denials: readonly PermissionRule[],
+  permission: string,
+  patterns: readonly string[]
+): boolean {
+  return denials.some(
+    (rule) =>
+      rule.action === 'deny' &&
+      patterns.some((pattern) => rulesMayOverlap(rule, { permission, pattern, action: 'allow' }))
+  );
+}
+
+/**
+ * The user's rules in a list that also has agent rules without a recorded end, as older Varro
+ * versions left it. When no agent matches exactly, its rules changed since. Rules that an agent
+ * still has are then not the user's.
+ */
+export function withoutAgentRules(
+  rules: readonly PermissionRule[],
+  agents: readonly (readonly PermissionRule[])[]
+): PermissionRule[] {
+  let end = 0;
+  for (const agent of agents) {
+    if (agent.length === 0) continue;
+    for (let start = rules.length - agent.length; start >= 0; start -= 1) {
+      if (!agent.every((rule, index) => isSamePermissionRule(rule, rules[start + index]!)))
+        continue;
+      end = Math.max(end, start + agent.length);
+      break;
+    }
+  }
+  if (end > 0) return rules.slice(end);
+  const known = agents.flat();
+  return rules.filter((rule) => !known.some((other) => isSamePermissionRule(rule, other)));
 }
 
 /**

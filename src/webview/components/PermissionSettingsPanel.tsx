@@ -1096,7 +1096,7 @@ export function PermissionSettingsPanel() {
                 <h2>{legacyServer() ? 'Server memory' : 'Saved project approvals'}</h2>
                 <p>
                   {legacyServer()
-                    ? 'Matching requests across sessions until OpenCode restarts.'
+                    ? 'Matching requests across sessions until OpenCode restarts. Overrides deny rules.'
                     : 'Stored by OpenCode separately from config. Persist across sessions and server restarts.'}
                 </p>
               </div>

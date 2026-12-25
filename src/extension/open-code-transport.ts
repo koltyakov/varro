@@ -18,6 +18,7 @@ import { OpenCodePathAliases, type SavedDirectory } from './util/opencode-path-a
 import { asRecord, findSseChunkBoundary, getString } from './server-utils';
 import { OpenCodeV2Adapter } from './opencode/v2/adapter';
 import { questionTimingParts } from './question-wait';
+import { isV1RulePlaceholderMessage } from './v1-session-rules';
 import type { StepFilesBudget } from './session-step-files';
 import { OpenCodeV2SessionState } from './opencode/v2/session-state';
 import { OpenCodeV2GenerationTiming } from './opencode/v2/generation-timing';
@@ -1390,6 +1391,12 @@ export class OpenCodeTransport {
         if (
           (parsedEvent?.type === 'session.created' || parsedEvent?.type === 'session.updated') &&
           isV2Session(asRecord(parsedEvent.properties)?.info)
+        ) {
+          continue;
+        }
+        if (
+          parsedEvent?.type === 'message.updated' &&
+          isV1RulePlaceholderMessage(asRecord(parsedEvent.properties)?.info)
         ) {
           continue;
         }

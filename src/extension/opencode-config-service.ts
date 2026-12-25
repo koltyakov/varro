@@ -1395,19 +1395,19 @@ export class OpenCodeConfigService {
     path: string,
     body: unknown,
     directory: string | null | undefined
-  ): Promise<OpenCodeServerMemoryPermission[]> {
-    if (method !== 'POST' || asRecord(body)?.reply !== 'always') return [];
+  ): Promise<{ sessionID: string; rules: OpenCodeServerMemoryPermission[] } | undefined> {
+    if (method !== 'POST' || asRecord(body)?.reply !== 'always') return undefined;
     const match = new URL(path, 'http://localhost').pathname.match(
       /^\/permission\/([^/]+)\/reply$/
     );
-    if (!match?.[1]) return [];
+    if (!match?.[1]) return undefined;
 
     try {
       const permissionID = decodeURIComponent(match[1]);
       const pending = await this.requestServer('GET', '/permission', undefined, {
         directory: directory ?? undefined,
       });
-      if (!Array.isArray(pending)) return [];
+      if (!Array.isArray(pending)) return undefined;
       const request = pending
         .map((value) => asRecord(asRecord(value)?.info) ?? asRecord(value))
         .find((value) => {
@@ -1427,26 +1427,27 @@ export class OpenCodeConfigService {
             .map((value) => value.trim())
             .filter(Boolean)
         : [];
-      if (!sessionID || !permission || patterns.length === 0) return [];
+      if (!sessionID || !permission || patterns.length === 0) return undefined;
       const session = asRecord(
         await this.requestServer('GET', `/session/${encodeURIComponent(sessionID)}`, undefined, {
           directory: directory ?? undefined,
         })
       );
       const projectID = typeof session?.projectID === 'string' ? session.projectID : '';
-      if (!projectID) return [];
-      return [...new Set(patterns)].map((pattern, index) => ({
+      if (!projectID) return undefined;
+      const rules = [...new Set(patterns)].map((pattern, index) => ({
         id: `legacy:${permissionID}:${index}`,
         projectID,
         permission,
         pattern,
         retractable: false,
       }));
+      return { sessionID, rules };
     } catch (cause) {
       logger.warn(
         `Could not mirror server-memory permission: ${cause instanceof Error ? cause.message : String(cause)}`
       );
-      return [];
+      return undefined;
     }
   }
 

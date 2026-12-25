@@ -1272,11 +1272,24 @@ describe('SidebarProvider permission replay', () => {
     /** Stores session rules as the server does: V1 appends an update and V2 replaces the list. */
     async function createSessionRules(
       initial: PermissionRule[],
-      { metadata = {}, always = [approval.pattern] }: { metadata?: object; always?: string[] } = {}
+      {
+        metadata = {},
+        always = [approval.pattern],
+        agents = [agentRules],
+        otherSessions = [],
+      }: {
+        metadata?: object;
+        always?: string[];
+        agents?: PermissionRule[][];
+        otherSessions?: { id: string; title: string; permission: PermissionRule[] }[];
+      } = {}
     ) {
       let rules = initial;
       let sessionMetadata = metadata;
       let requestID = 300;
+      let status = 'idle';
+      const messages = new Set<string>();
+      const requests: string[] = [];
       const patches: PermissionRule[][] = [];
       const server = createServer({
         apiVersion,
@@ -1284,8 +1297,32 @@ describe('SidebarProvider permission replay', () => {
           (
             method: string,
             path: string,
-            body?: { permission?: PermissionRule[]; metadata?: object }
+            body?: {
+              permission?: PermissionRule[];
+              metadata?: object;
+              messageID?: string;
+              tools?: Record<string, boolean>;
+              reply?: string;
+            }
           ) => {
+            requests.push(body?.reply ? `${method} ${path} ${body.reply}` : `${method} ${path}`);
+            if (path === '/session/status') {
+              return Promise.resolve(status === 'idle' ? {} : { 'session-1': { type: status } });
+            }
+            if (path === '/agent') {
+              return Promise.resolve(agents.map((permission) => ({ permission })));
+            }
+            if (path.startsWith('/session?')) return Promise.resolve(otherSessions);
+            if (method === 'POST' && path === '/session/session-1/message' && body?.messageID) {
+              messages.add(body.messageID);
+              // V1 replaces the list with one rule for each `tools` entry.
+              rules = Object.entries(body.tools ?? {}).map(([permission, enabled]) => ({
+                permission,
+                pattern: '*',
+                action: enabled ? 'allow' : 'deny',
+              }));
+            }
+            if (method === 'DELETE') messages.delete(path.split('/').at(-1)!);
             if (method === 'GET' && path === '/permission') {
               return Promise.resolve([
                 {
@@ -1304,9 +1341,12 @@ describe('SidebarProvider permission replay', () => {
             if (method === 'PATCH' && body?.metadata) sessionMetadata = body.metadata;
             return Promise.resolve({
               id: 'session-1',
+              projectID: 'project-1',
               directory: '/repo',
               permission: rules,
               metadata: sessionMetadata,
+              agent: 'build',
+              model: { id: 'model-1', providerID: 'provider-1' },
             });
           }
         ),
@@ -1315,6 +1355,7 @@ describe('SidebarProvider permission replay', () => {
       const { posted } = attachTestView(provider);
       const providerState = provider as unknown as {
         sessionState: { handleServerEvent(event: unknown): void };
+        sessionTrash: { isHidden(sessionID: string): boolean };
       };
       providerState.sessionState.handleServerEvent({
         type: 'session.updated',
@@ -1326,6 +1367,8 @@ describe('SidebarProvider permission replay', () => {
           | { sessionId: string; permissionId: string }
           | { mode: PermissionMode; defaultPermission?: PermissionRule[] }
           | { sessionId: string; rules: PermissionRule[]; defaultPermission: PermissionRule[] }
+          | { reply: string }
+          | { parts: { type: string; text: string }[] }
       ) => {
         const id = requestID++;
         await provider.handleMessage({
@@ -1333,7 +1376,9 @@ describe('SidebarProvider permission replay', () => {
           payload: {
             id,
             method: body ? 'POST' : 'GET',
-            path: `${path}${path.includes('?') ? '&' : '?'}directory=%2Frepo`,
+            path: path.startsWith('/permission/')
+              ? path
+              : `${path}${path.includes('?') ? '&' : '?'}directory=%2Frepo`,
             body,
           },
         });
@@ -1348,7 +1393,21 @@ describe('SidebarProvider permission replay', () => {
       };
       return {
         patches,
+        messages,
+        requests,
         rules: () => rules,
+        moveToBin: (sessionID: string) =>
+          vi
+            .spyOn(providerState.sessionTrash, 'isHidden')
+            .mockImplementation((candidate) => candidate === sessionID),
+        setStatus: (next: string) => {
+          status = next;
+        },
+        /** V1 copies each of these into a new subagent session. */
+        denials: () => rules.filter((rule) => rule.action === 'deny'),
+        send: () =>
+          post('/session/session-1/prompt_async', { parts: [{ type: 'text', text: 'Continue' }] }),
+        approveForServer: () => post('/permission/permission-1/reply', { reply: 'always' }),
         /** The action for a concrete command, from the rules that name it, its script, or all. */
         actionFor: (command: string) =>
           rules.findLast(
@@ -1500,6 +1559,24 @@ describe('SidebarProvider permission replay', () => {
       expect(session.rules().at(-1)).toEqual({ permission: '*', pattern: '*', action: 'allow' });
     });
 
+    it.each([
+      ['its current rules', agentRules],
+      ['changed rules', [...agentRules, { permission: 'webfetch', pattern: '*', action: 'ask' }]],
+    ] as [string, PermissionRule[]][])(
+      'keeps denials from an older session whose agent has %s',
+      async (_name, current) => {
+        const session = await createSessionRules(
+          [...getSessionPermissionRulesForMode('auto', 'update'), ...agentRules, denial],
+          { metadata: { varro: { permissionMode: 'default' } }, agents: [[], current] }
+        );
+
+        await session.selectMode('full');
+
+        expect(await session.listOwn()).toEqual(responseWith([denial]));
+        expect(session.actionFor('npm run db drop')).toBe('deny');
+      }
+    );
+
     it.each(['auto', 'full', 'default'] as const)(
       'removes a session rule in %s mode, #94',
       async (mode) => {
@@ -1511,10 +1588,8 @@ describe('SidebarProvider permission replay', () => {
 
         expect(await session.saveOwn([approval])).toEqual(responseWith([approval]));
 
-        // V2 leaves Default to the agent. V1 has to repeat the agent's rules to undo the denial.
-        expect(session.actionFor('npm run db drop')).toBe(
-          before ?? (apiVersion === 1 ? 'allow' : undefined)
-        );
+        // In Default, OpenCode's own configuration decides again.
+        expect(session.actionFor('npm run db drop')).toBe(mode === 'default' ? undefined : before);
         expect(session.action()).toBe('allow');
         expect(await session.listOwn()).toEqual(responseWith([approval]));
       }
@@ -1533,6 +1608,100 @@ describe('SidebarProvider permission replay', () => {
           : [[denial], [denial, approval], [denial, edited]]
       );
     });
+
+    if (apiVersion === 1) {
+      const removed: PermissionRule = { permission: 'bash', pattern: 'git push *', action: 'deny' };
+
+      it.each(['auto', 'full', 'default', null] as const)(
+        'does not leave a removed denial for new subagents in %s mode, #94',
+        async (mode) => {
+          const session = await createSessionRules([]);
+          if (mode) await session.selectMode(mode);
+          await session.saveOwn([denial, removed]);
+
+          expect(await session.saveOwn([denial])).toEqual(responseWith([denial]));
+
+          expect(session.denials()).toEqual([denial]);
+          expect(session.messages.size).toBe(0);
+          expect(await session.listOwn()).toEqual(responseWith([denial]));
+          expect(session.actionFor('npm run lint')).toBe(
+            mode === 'auto' ? 'ask' : mode === 'full' ? 'allow' : undefined
+          );
+
+          await session.selectMode('full');
+          expect(await session.listOwn()).toEqual(responseWith([denial]));
+        }
+      );
+
+      it('does not leave a denial that became an approval for new subagents', async () => {
+        const session = await createSessionRules([denial, removed]);
+        await session.saveOwn([denial, { ...removed, action: 'allow' }]);
+        expect(session.denials()).toEqual([denial]);
+      });
+
+      it('finishes a removal from a running turn before the next message', async () => {
+        const session = await createSessionRules([denial, removed]);
+        session.setStatus('busy');
+        await session.saveOwn([denial]);
+        await session.send();
+
+        const placeholder = 'POST /session/session-1/message';
+        expect(session.actionFor('git push origin')).toBe('allow');
+        expect(session.denials()).toContainEqual(removed);
+        expect(session.requests).not.toContain(placeholder);
+
+        session.setStatus('idle');
+        await session.send();
+        expect(session.denials()).toEqual([denial]);
+        expect(session.messages.size).toBe(0);
+        expect(session.requests.lastIndexOf(placeholder)).toBeLessThan(
+          session.requests.findLastIndex((request) => request.includes('/prompt_async'))
+        );
+
+        await session.send();
+        expect(session.requests.filter((request) => request === placeholder)).toHaveLength(1);
+      });
+
+      it.each([
+        ['the same session', [denial], []],
+        ['another session', [], [{ id: 'session-2', title: 'Release', permission: [denial] }]],
+      ])(
+        'does not let a server-wide approval override a denial of %s',
+        async (_name, own, others) => {
+          const session = await createSessionRules(own, {
+            always: ['npm run *'],
+            otherSessions: others,
+          });
+
+          await session.approveForServer();
+
+          expect(session.requests).toContain('POST /permission/permission-1/reply once');
+          expect(session.requests).not.toContain('POST /permission/permission-1/reply always');
+          expect(session.actionFor('npm run lint')).toBe('allow');
+          expect(session.actionFor('npm run db drop')).toBe(own.length ? 'deny' : 'allow');
+          expect(getVscodeMock().window.showInformationMessage).toHaveBeenCalledWith(
+            expect.stringContaining(own.length ? 'rule in this session' : 'the session "Release"')
+          );
+        }
+      );
+
+      it('sends a server-wide approval that no denial overlaps, and reports a later one', async () => {
+        const session = await createSessionRules([removed], {
+          always: ['npm run *'],
+          otherSessions: [{ id: 'binned', title: 'Deleted', permission: [denial] }],
+        });
+        session.moveToBin('binned');
+
+        await session.approveForServer();
+        expect(session.requests).toContain('POST /permission/permission-1/reply always');
+        expect(session.rules()).toEqual([removed]);
+
+        await session.saveOwn([removed, denial]);
+        expect(getVscodeMock().window.showWarningMessage).toHaveBeenCalledWith(
+          expect.stringContaining('"bash npm run *" overrides the new deny rule')
+        );
+      });
+    }
 
     it('asks for everything in default mode when the agent rules are unknown', async () => {
       const session = await createSessionRules([]);

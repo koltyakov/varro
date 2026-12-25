@@ -5,8 +5,10 @@ import {
   getSessionApprovalRules,
   getSessionDenials,
   missingSessionAllowPatterns,
+  overridesSessionDenial,
   resolveAgentPermissionEffect,
   resolveAutoPermissionEffect,
+  withoutAgentRules,
 } from './native-permission-rules';
 
 const gitRules = [
@@ -267,5 +269,41 @@ describe('session denials across mode changes', () => {
   it('keeps a later exception to a denial', () => {
     const rules = [bash('deny', 'npm run *'), bash('allow', 'npm run test *')];
     expect(getSessionDenials(rules)).toEqual(rules);
+  });
+});
+
+describe('approvals that OpenCode checks after the session rules', () => {
+  it('finds a denial that any approved pattern reaches', () => {
+    const denials = [bash('deny', 'git push *'), bash('allow', 'git push origin *')];
+    expect(overridesSessionDenial(denials, 'bash', ['npm *', 'git *'])).toBe(true);
+    expect(overridesSessionDenial(denials, 'bash', ['git push origin *'])).toBe(true);
+    expect(overridesSessionDenial(denials, 'bash', ['git status *'])).toBe(false);
+    expect(overridesSessionDenial(denials, 'edit', ['*'])).toBe(false);
+  });
+});
+
+describe('session rules that follow unrecorded agent rules', () => {
+  const build = [
+    { permission: '*', pattern: '*', action: 'allow' as const },
+    { permission: 'edit', pattern: '*', action: 'deny' as const },
+  ];
+  const plan = [...build, { permission: 'bash', pattern: '*', action: 'deny' as const }];
+
+  it('starts after the last complete set of agent rules', () => {
+    const own = [{ permission: 'edit', pattern: '*', action: 'deny' as const }];
+    expect(withoutAgentRules([...build, ...own], [build, plan])).toEqual(own);
+    expect(withoutAgentRules([...plan, ...own], [build, plan])).toEqual(own);
+    expect(withoutAgentRules([...plan, ...build, ...own], [plan, build])).toEqual(own);
+  });
+
+  it('drops only the known rules when the agent has changed', () => {
+    const own = [bash('deny', 'git push *')];
+    const changed = [...build, bash('ask', 'curl *')];
+    expect(withoutAgentRules([...build, ...own], [changed])).toEqual(own);
+  });
+
+  it('keeps every rule when no agent is known', () => {
+    expect(withoutAgentRules(build, [])).toEqual(build);
+    expect(withoutAgentRules(build, [[]])).toEqual(build);
   });
 });

@@ -230,6 +230,15 @@ export interface RestProxyCallbacks {
     patterns: string[],
     directory?: string
   ): Promise<void>;
+  /** Returns true when a V1 approval was added to the session, because the server's would override a denial. */
+  limitV1ApprovalToSession?(
+    sessionID: string,
+    permission: string,
+    patterns: string[],
+    directory?: string
+  ): Promise<boolean>;
+  /** Finishes removing V1 session rules before a prompt can start subagents that inherit them. */
+  clearRemovedSessionRules?(sessionID: string, directory?: string): Promise<void>;
   updatePermissionRulesForSession?(
     sessionID: string,
     rules: PermissionRule[],

@@ -65,17 +65,41 @@ and Permissions screen rules. `splitSessionPermissionRules` is the only place th
   not rules into a fork.
 - A catch-all after the mode rules is the user's own only when the metadata names that mode or a
   boundary is recorded. Otherwise it can come from agent rules that an older Varro version installed.
-  Never carry denials over from such a list: agent denials would then restrict Full access.
+  A mode change then finds the end of those rules by comparing the list with the current agents
+  (`withoutAgentRules`). When an agent's rules changed since, only denials that no agent has are kept.
+  Do not carry agent denials over: they would restrict Full access. If the agents cannot be read, keep
+  every denial instead.
 
 Keep the user's denials effective. OpenCode uses the last match, so an approval that is broader than a
 denial must be followed by that denial again (`getSessionApprovalRules`). A denial of the whole approved
 scope is not repeated: OpenCode asked, so a later rule had already replaced it.
 
-V1 cannot remove a rule. To remove or narrow one, append the mode's rules again, then the remaining
+V1 appends every update. To remove or narrow a rule, append the mode's rules again, then the remaining
 user rules. In Default, those mode rules are the selected agent's. Report the rules that the server
-returns after a save, not the requested ones. V1 also copies every denial in the parent's list into new
-subagent sessions. That includes denials that later rules replaced and those of the agent rules that
-Default installs, so a removed denial still applies to new subagents. Varro cannot change that.
+returns after a save, not the requested ones.
+
+Appending is not enough for subagents. V1 copies every denial and `external_directory` rule in the
+parent's list into a new subagent session, including replaced ones. When a save removes such a rule,
+`replaceV1SessionRules` replaces the list:
+
+- Only a prompt with a `tools` record replaces a V1 list. Varro sends an empty `noReply` message with
+  one entry that names no tool, writes the mode's and the user's rules, then deletes the message. No
+  model runs, and the message keeps the session's agent and model.
+- The transport drops the event for that message, so views and scheduled continuations never see it.
+- It runs only while the session is idle and has no undone messages. A running turn would answer the
+  message, and any prompt discards undone messages. Otherwise the save appends as above, and the
+  replacement runs before the next prompt that Varro sends.
+- The list has no denials between the two requests, a few milliseconds. The write is retried once. If it
+  still fails, the save or the prompt fails with a message to add the denials again.
+
+V1 before 1.17.0 does not copy session denials into subagents at all, so they never apply there.
+
+V1 also checks its server-wide approvals after all session rules. An `always` reply would therefore
+override a denial in any session of the folder. Before the host forwards one,
+`limitV1ApprovalToSession` compares it with the denials of the asking session and of the folder's root
+sessions. On an overlap it adds the approval to the asking session, replies `once`, and tells the user.
+An approval that the server already holds cannot be removed, so saving a denial that it overrides shows
+a warning. Varro knows only the approvals it observed since the window loaded.
 
 ### Rule Ordering
 
@@ -361,6 +385,7 @@ ID and owning session against the server before changing rules.
   enter server-wide memory.
 - `Until server restart` is available only on V1 and sends OpenCode's `always` response. The resulting
   rules apply to matching requests across sessions in that server instance until OpenCode restarts.
+  When it would override a session denial, the approval stays in the session (see User Session Rules).
   V2's `always` response instead creates durable project-scoped database approvals, so V2 must not
   offer this temporary scope.
 - `For this project` first persists the request's server-provided `always` patterns in

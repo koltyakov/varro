@@ -94,8 +94,11 @@ precedence. Project rules write only to the workspace `opencode.json` or `openco
 Current-session rules write only to the selected OpenCode session. The screen hides generated mode
 rules and shows only the latest session override for each permission and pattern. Changing permission
 mode keeps the session's deny rules and clears its other rules. A session approval never overrides a
-narrower session deny rule; remove the deny rule to allow those actions. On v1, a deny rule that you
-remove can still apply to subagents started later in the same session. Server memory lists allowances
+narrower session deny rule; remove the deny rule to allow those actions. On v1, an approval for the whole
+server would override deny rules. If one overlaps a deny rule in any session of the folder, Varro allows
+it only in the asking session and tells you. If you add a deny rule that an earlier server approval
+overrides, Varro warns you: restart OpenCode to apply the rule. A deny rule also applies to new subagents,
+except on v1 before 1.17.0. Server memory lists allowances
 saved by the running OpenCode server and can retract them without changing project or session rules. On v2, a `Global config rules`
 section edits the global OpenCode config. Parent-project and global `opencode.json`, `opencode.jsonc`,
 and legacy `config.json` sources are also shown as read-only cards of their current rules. Older
