@@ -1,4 +1,4 @@
-import { createMemo, untrack, type Accessor } from 'solid-js';
+import { createMemo, createSignal, untrack, type Accessor } from 'solid-js';
 import { state } from '../../lib/state';
 import type { MessageEntry } from '../../types';
 import { editingMessage } from '../../lib/message-edit-state';
@@ -11,6 +11,12 @@ import type { VisibleScrollAnchor } from './anchor-capture';
 import type { HistoryLoadingOwner, PendingOlderHistoryAnchor } from './history-loading';
 import type { HeldRows } from './selection-hold';
 import type { createSegments } from './transcript-segments';
+
+/** Visible rows built per frame above the reader after an older page arrives. */
+const PREPEND_ROWS_PER_FRAME = 2;
+
+/** How many visible rows may be built above a message that was already there. */
+export type PrependStep = { headId: string; rows: number };
 
 function visibleRangesEqual(previous: VisibleRange, next: VisibleRange) {
   return (
@@ -96,6 +102,59 @@ export function createVirtualWindow(host: VirtualWindowOptions) {
   } = host;
   const { messageIndexById } = host.segments;
 
+  // Collapsed tool steps have no height, so the buffer above the reader can cover a whole page.
+  // Building all of it with the prepend holds up a touch scroll. Later frames build it in steps.
+  const [prependStep, setPrependStep] = createSignal<PrependStep | null>(null);
+  let prependIncomplete = false;
+
+  function limitPrependedRows(
+    range: VisibleRange,
+    ids: readonly string[],
+    metrics: VirtualMetrics
+  ) {
+    const step = prependStep();
+    // A held thumb limits its own buffer.
+    if (!step || host.nativeScrollbarActive) return range;
+    const head = messageIndexById().get(step.headId);
+    if (head === undefined || range.start >= head) return range;
+    const zeroHeightIds = knownZeroHeightMessageIds();
+    let start = head;
+    for (let rows = 0; start > range.start && rows < step.rows;) {
+      start -= 1;
+      if (!zeroHeightIds.has(ids[start]!)) rows += 1;
+    }
+    // Rows on screen never wait.
+    start = Math.min(start, range.coreStart);
+    if (start <= range.start) return range;
+    prependIncomplete = true;
+    return { ...range, start, topPad: metrics.prefix.at(start) ?? 0 };
+  }
+
+  /** Call before older messages arrive. The step ends with `finishPrepend`. */
+  function beginPrepend(): PrependStep | null {
+    const headId = untrack(messageIds)[0];
+    const step = headId === undefined ? null : { headId, rows: 0 };
+    setPrependStep(step);
+    return step;
+  }
+
+  /** Allows the next rows above the ones that are mounted. Returns null once none are left. */
+  function advancePrepend(step: PrependStep): PrependStep | null {
+    return untrack(() => {
+      if (prependStep() !== step) return null;
+      const range = visibleRange();
+      const headId = messageIds()[range.start];
+      if (!prependIncomplete || headId === undefined) return null;
+      const next = { headId, rows: PREPEND_ROWS_PER_FRAME };
+      setPrependStep(next);
+      return next;
+    });
+  }
+
+  function finishPrepend(step: PrependStep) {
+    if (untrack(prependStep) === step) setPrependStep(null);
+  }
+
   let rangeMessageIds: readonly string[] | undefined;
   const viewportRange = createMemo<VisibleRange>(
     (previous) => {
@@ -106,6 +165,7 @@ export function createVirtualWindow(host: VirtualWindowOptions) {
       const retainCoveredHead = host.heldPrependHeadId !== undefined;
       rangeMessageIds = ids;
       loadingOlderHistoryOwners();
+      prependIncomplete = false;
       const sessionId = state.activeSessionId;
       const pendingAnchor = sessionId ? getCurrentPendingHistoryAnchor(sessionId) : undefined;
       if (
@@ -228,7 +288,7 @@ export function createVirtualWindow(host: VirtualWindowOptions) {
           bottomPad: 0,
         };
       }
-      const range = calculateVirtualRangeFromMetrics({
+      const bufferedRange = calculateVirtualRangeFromMetrics({
         ...viewport,
         // Measure the opening viewport before building the normal history
         // buffer. A tall tail can displace that entire buffer on first layout.
@@ -240,6 +300,10 @@ export function createVirtualWindow(host: VirtualWindowOptions) {
             ? previous
             : undefined,
       });
+      // An edited prompt keeps the prepended rows as light placeholders instead.
+      const range = editedMessageId
+        ? bufferedRange
+        : limitPrependedRows(bufferedRange, ids, metrics);
       if (anchorIndex === undefined) {
         const jump = fastThumbJump();
         if (jump && range.end < msgs.length) {
@@ -362,5 +426,5 @@ export function createVirtualWindow(host: VirtualWindowOptions) {
     },
     { equals: visibleRangesEqual, lazy: true }
   );
-  return { visibleRange };
+  return { visibleRange, beginPrepend, advancePrepend, finishPrepend };
 }

@@ -354,6 +354,26 @@ export function createAnchorCapture(host: AnchorCaptureOptions) {
     return null;
   }
 
+  /**
+   * The oldest loaded turn can start on the page above. Its visible steps then join a tool group in
+   * an earlier row and lose their own. The next prompt always keeps its row.
+   */
+  function captureHistoryScrollAnchor() {
+    const anchor = captureVisibleScrollAnchor({ preferStableRenderItem: true });
+    const index = anchor && messageIndexById().get(anchor.messageId);
+    if (!host.containerRef || index === null || index === undefined) return anchor;
+    const prompt = messages().find(
+      ({ info }) =>
+        info.role === 'user' &&
+        mountedMessageRows.get(info.id)?.classList.contains('interactive-request')
+    );
+    if (!prompt || messageIndexById().get(prompt.info.id)! <= index) return anchor;
+    const promptAnchor = captureMessageScrollAnchor(prompt.info.id);
+    return promptAnchor && promptAnchor.top < host.containerRef.clientHeight
+      ? promptAnchor
+      : anchor;
+  }
+
   function captureMountedVisibleScrollAnchor() {
     return captureMountedVisibleScrollAnchorWithTopPad(0);
   }
@@ -607,6 +627,7 @@ export function createAnchorCapture(host: AnchorCaptureOptions) {
     captureThinkingResponseAnchor,
     replaceClippedRequestWidthResizeAnchor,
     captureVisibleScrollAnchor,
+    captureHistoryScrollAnchor,
     captureMountedVisibleScrollAnchor,
     captureLastRetainedVisibleScrollAnchor,
     captureDetachedVisibleScrollAnchor,

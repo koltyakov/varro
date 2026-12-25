@@ -260,6 +260,79 @@ test('high-contrast-light uses the contrast border for thinking and tool cards',
   await expect(tool).toHaveCSS('border-top-color', 'rgb(0, 0, 0)');
 });
 
+for (const { theme, foreground, sidebar, border } of [
+  { theme: 'dark', foreground: '#cccccc', sidebar: '#181818', border: '#2c2c2c' },
+  { theme: 'light', foreground: '#3b3b3b', sidebar: '#f8f8f8', border: '#dadada' },
+]) {
+  test(`${theme} tool and thinking cards share one border in every state`, async ({ page }) => {
+    await page.goto(`/e2e/harness/index.html?scenario=blank&theme=${theme}`);
+    await expect(page.locator('.interactive-session')).toBeVisible();
+
+    const borders = await page.evaluate(
+      (colors) => {
+        const root = document.documentElement.style;
+        root.setProperty('--vscode-sideBar-foreground', colors.foreground);
+        root.setProperty('--vscode-sideBar-background', colors.sidebar);
+
+        const host = document.createElement('div');
+        const chevron = '<span class="tool-invocation-chevron expanded"></span>';
+        host.innerHTML = `
+          <div data-card="collapsed" class="chat-tool-invocation-part"></div>
+          <div data-card="expanded" class="chat-tool-invocation-part">${chevron}</div>
+          <div data-card="thinking" class="chat-thinking-box"></div>
+          <div data-card="task" class="chat-tool-invocation-part tool-invocation-task"></div>
+          <div data-card="accent" style="border: 1px solid color-mix(in srgb, var(--color-vscode-accent) 32%, transparent)"></div>
+          <div class="assistant-activity-details"><div class="assistant-activity-detail">
+            <div data-card="activityTool" class="chat-tool-invocation-part"></div>
+            <div data-card="activityThinking" class="chat-thinking-box"></div>
+          </div></div>
+        `;
+        document.querySelector('.interactive-session')!.append(host);
+
+        const context = document.createElement('canvas').getContext('2d')!;
+        return Object.fromEntries(
+          [...host.querySelectorAll<HTMLElement>('[data-card]')].map((card) => {
+            context.clearRect(0, 0, 1, 1);
+            context.fillStyle = getComputedStyle(card).borderTopColor;
+            context.fillRect(0, 0, 1, 1);
+            const [r = 0, g = 0, b = 0, alpha = 0] = context.getImageData(0, 0, 1, 1).data;
+            const hex = [r, g, b].map((value) => value.toString(16).padStart(2, '0')).join('');
+            return [card.dataset.card, alpha === 0 ? 'transparent' : `#${hex}/${alpha}`];
+          })
+        );
+      },
+      { foreground, sidebar }
+    );
+
+    expect(borders).toEqual({
+      collapsed: `${border}/255`,
+      expanded: `${border}/255`,
+      thinking: `${border}/255`,
+      task: borders.accent,
+      accent: expect.not.stringMatching(/\/255$/),
+      activityTool: 'transparent',
+      activityThinking: 'transparent',
+    });
+  });
+}
+
+test('high-contrast keeps the contrast border on expanded tool cards', async ({ page }) => {
+  await page.goto('/e2e/harness/index.html?scenario=blank&theme=high-contrast');
+  await expect(page.locator('.interactive-session')).toBeVisible();
+  await page.locator('.interactive-session').evaluate((session) => {
+    const card = document.createElement('div');
+    card.className = 'chat-tool-invocation-part';
+    card.dataset.card = 'expanded';
+    card.innerHTML = '<span class="tool-invocation-chevron expanded"></span>';
+    session.append(card);
+  });
+
+  await expect(page.locator('[data-card="expanded"]')).toHaveCSS(
+    'border-top-color',
+    'rgb(255, 255, 255)'
+  );
+});
+
 test('theme/update message switches body to light theme', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=blank');
 

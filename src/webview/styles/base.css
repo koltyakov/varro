@@ -142,6 +142,13 @@
   --color-vscode-border-soft: color-mix(in srgb, var(--color-vscode-border) 28%, transparent);
   --color-vscode-border-default: color-mix(in srgb, var(--color-vscode-border) 50%, transparent);
   --color-vscode-border-strong: color-mix(in srgb, var(--color-vscode-border) 70%, transparent);
+  /* Outline of tool cards and thinking boxes, collapsed or expanded. Mixed from
+     the foreground because panel borders nearly vanish on the sidebar. */
+  --color-vscode-card-border: color-mix(
+    in srgb,
+    var(--color-vscode-fg) 11%,
+    var(--color-vscode-sidebar)
+  );
   --color-vscode-prose-fg: color-mix(in srgb, var(--color-vscode-fg) 92%, white);
   --color-vscode-fg-soft: color-mix(in srgb, var(--color-vscode-fg) 88%, transparent);
   --color-vscode-fg-muted: color-mix(in srgb, var(--color-vscode-fg) 76%, transparent);
@@ -568,6 +575,11 @@ body.vscode-light {
   --color-vscode-border-soft: color-mix(in srgb, var(--color-vscode-fg) 8%, transparent);
   --color-vscode-border-default: color-mix(in srgb, var(--color-vscode-fg) 12%, transparent);
   --color-vscode-border-strong: color-mix(in srgb, var(--color-vscode-fg) 18%, transparent);
+  --color-vscode-card-border: color-mix(
+    in srgb,
+    var(--color-vscode-fg) 16%,
+    var(--color-vscode-sidebar)
+  );
   --color-vscode-border: var(--vscode-widget-border, var(--vscode-panel-border, #474747));
   --color-vscode-muted: color-mix(
     in srgb,
@@ -603,7 +615,21 @@ body.vscode-light
     .chat-thinking-box
   ):not(:where(.assistant-activity-details *)) {
   background: color-mix(in srgb, var(--color-vscode-fg) 2.5%, var(--color-vscode-sidebar));
+}
+
+body.vscode-light
+  :is(.assistant-turn-content, .todo-block, .chat-queue-container):not(
+    :where(.assistant-activity-details *)
+  ) {
   border-color: color-mix(in srgb, var(--color-vscode-fg) 10%, var(--color-vscode-sidebar));
+}
+
+/* Subagent cards are left out so their accent border in tool-calls.css applies. */
+body.vscode-light
+  :is(.chat-tool-invocation-part:not(.tool-invocation-task), .chat-thinking-box):not(
+    :where(.assistant-activity-details *)
+  ) {
+  border-color: var(--color-vscode-card-border);
 }
 
 body.vscode-light .assistant-turn-content.assistant-turn-content-bare,

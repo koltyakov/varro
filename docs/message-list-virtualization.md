@@ -121,6 +121,18 @@ the shared invariants below remain true.
   The issue #36 replay repeatedly shrank a remounted row by 178 px, then unmounted it during resize
   delivery. `scroll-resize-observer.spec.ts` checks that table rows have their final column layout at
   every measurement and retain their height through virtual remounts.
+- An ordinary older page is published once, but its rows are built in steps. Collapsed tool steps have
+  no height, so the 1,440 px above the reader can cover a whole 200-message page: 28 rows in one task
+  in the compact tool fixture. The prepend mounts only rows on screen. Each following frame then
+  mounts `PREPEND_ROWS_PER_FRAME` more visible rows until the ordinary overscan is full. Rows on screen
+  never wait for a step. Each step measures its rows together, before paint. Initial fills, a held
+  native thumb and inline edits are not limited. Do not split the page data instead: about 55 ms of a
+  105 ms prepend, at 5x CPU throttling, was independent of the page size and would repeat for each part.
+- A page boundary can split a turn. Its visible tool steps then join a group in an earlier row, and
+  the row that held them collapses. While history owns the anchor and the first loaded prompt is on
+  screen below such a turn, anchor to that prompt. Anchoring to the collapsed row pulled the
+  transcript 12-36 px against a finger. `scroll-touch.spec.ts` checks rows per frame, the prompt's
+  position, blank space and the final buffer for a resting and a moving finger.
 - A distant history anchor may extend the mounted range beyond ordinary overscan. Only the viewport,
   forced rows, and pinned anchor require full content; the intervening gap may use prefix-sized inert
   placeholders.

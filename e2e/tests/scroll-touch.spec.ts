@@ -107,6 +107,111 @@ test.describe('Android virtual history', () => {
     });
   }
 
+  for (const moving of [false, true]) {
+    test(`adds an older page a few rows per frame ${moving ? 'while the finger keeps pulling' : 'under a resting finger'}`, async ({
+      page,
+    }) => {
+      await page.goto(
+        '/e2e/harness/index.html?scenario=tool-cards-large-transcript&compactSteps=1&windowed=1&messagePageSize=200&deferHistory=1'
+      );
+      const list = page.locator('.interactive-list');
+      await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+      const cdp = await page.context().newCDPSession(page);
+      const touch = (type: 'touchStart' | 'touchMove', y: number) =>
+        cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [{ x: 185, y }] });
+      await touch('touchStart', 145);
+      await touch('touchMove', 270);
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(40);
+      await list.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      await expect(list.locator('.message-history-banner')).toHaveClass(/is-loading/);
+      await waitForAnimationFrames(page, 4);
+      // Steps can join a tool group on the older page. A prompt keeps its own row.
+      const prompt = await list.evaluate((element) => {
+        const top = element.getBoundingClientRect().top;
+        return [...element.querySelectorAll<HTMLElement>('[data-msg-id*="-user-"]')].find(
+          (row) => row.getBoundingClientRect().top >= top
+        )?.dataset.msgId;
+      });
+      const anchor = await getVisibleMessageAnchor(list, prompt);
+      const probe = await list.evaluateHandle((element, id) => {
+        const track = element.querySelector('.interactive-list-track')!;
+        const seen = new WeakSet(track.querySelectorAll('[data-msg-id]'));
+        const frames: Array<{ added: number; top: number | null; gap: number }> = [];
+        let added = 0;
+        const collect = (records: MutationRecord[]) => {
+          for (const { addedNodes } of records) {
+            for (const node of addedNodes) {
+              if (!(node instanceof HTMLElement) || !node.dataset.msgId || seen.has(node)) continue;
+              seen.add(node);
+              added += 1;
+            }
+          }
+        };
+        const observer = new MutationObserver(collect);
+        observer.observe(track, { childList: true });
+        let raf = 0;
+        const sample = () => {
+          collect(observer.takeRecords());
+          const view = element.getBoundingClientRect();
+          const row = element.querySelector(`[data-msg-id="${id}"]`);
+          // Only a loading banner may be above the first row. A spacer there would be blank.
+          const spacer = track.querySelector('.virtual-spacer-top')?.getBoundingClientRect();
+          frames.push({
+            added,
+            top: row ? row.getBoundingClientRect().top - view.top : null,
+            gap: spacer ? Math.max(0, spacer.bottom - view.top) : 0,
+          });
+          added = 0;
+          raf = requestAnimationFrame(sample);
+        };
+        sample();
+        // SAFETY: The windowed E2E fixture supplies the deferred history transport.
+        const { __varroE2E } = window as Window & {
+          __varroE2E?: { releaseNextHistoryRequest(): boolean };
+        };
+        if (!__varroE2E?.releaseNextHistoryRequest()) throw new Error('No pending tool history');
+        return () => {
+          cancelAnimationFrame(raf);
+          observer.disconnect();
+          const first = track.querySelector('[data-msg-id]')!.getBoundingClientRect();
+          return { frames, buffer: element.getBoundingClientRect().top - first.top };
+        };
+      }, anchor.id);
+      if (moving) {
+        for (let y = 280; y <= 500; y += 20) await touch('touchMove', y);
+      }
+      await waitForAnimationFrames(page, 30);
+      const { frames, buffer } = await probe.evaluate((finish) => finish());
+      await probe.dispose();
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await cdp.detach();
+
+      const details = JSON.stringify(frames);
+      const batches = frames.filter((frame) => frame.added > 0);
+      // A page is 200 messages. All its rows near the reader used to be built in one task.
+      expect(batches.length, details).toBeGreaterThan(3);
+      expect(Math.max(...batches.map((frame) => frame.added)), details).toBeLessThanOrEqual(6);
+      // The whole ordinary buffer still ends up above the reader.
+      expect(buffer).toBeGreaterThanOrEqual(1440);
+      expect(Math.max(...frames.map((frame) => frame.gap)), details).toBeLessThanOrEqual(1);
+      const tops = frames.map((frame) => frame.top);
+      expect(tops.includes(null), details).toBe(false);
+      for (let index = 1; index < tops.length; index += 1) {
+        const moved = tops[index]! - tops[index - 1]!;
+        // The row follows the finger down, and never springs back or jumps ahead of it.
+        expect(moved, details).toBeGreaterThanOrEqual(-1);
+        if (!moving) expect(moved, details).toBeLessThanOrEqual(1);
+      }
+      const travelled = tops.at(-1)! - anchor.top;
+      // Rows mounted by the scroll itself can add a few pixels in the direction of the finger.
+      if (moving) expect(Math.abs(travelled - 230), details).toBeLessThanOrEqual(12);
+      else expect(Math.abs(travelled), details).toBeLessThanOrEqual(1);
+    });
+  }
+
   test('releases a pan when the original touch target unmounts', async ({ page }) => {
     await page.goto('/e2e/harness/index.html?scenario=large-transcript');
     const list = page.locator('.interactive-list');

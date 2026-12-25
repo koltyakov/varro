@@ -11,6 +11,7 @@ import { loadOlderSessionHistoryPage } from '../../hooks/useOpenCode';
 import type { VisibleScrollAnchor, createAnchorCapture } from './anchor-capture';
 import { waitForAnimationFrame } from './scrolling';
 import type { createSegments } from './transcript-segments';
+import type { PrependStep } from './virtual-range';
 
 const INITIAL_HISTORY_HYDRATION_BATCH_SIZE = 16;
 export type HistoryLoadingOwner = { windowVersion: number };
@@ -31,7 +32,7 @@ export type PendingOlderHistoryAnchor = {
 };
 interface HistoryLoadingOptions {
   segments: Pick<ReturnType<typeof createSegments>, 'messageIndexById'>;
-  anchorCapture: Pick<ReturnType<typeof createAnchorCapture>, 'captureVisibleScrollAnchor'>;
+  anchorCapture: Pick<ReturnType<typeof createAnchorCapture>, 'captureHistoryScrollAnchor'>;
   readonly containerRef: HTMLDivElement | undefined;
   readonly trackRef: HTMLDivElement | undefined;
   readonly directScrollInputEpoch: number;
@@ -61,6 +62,9 @@ interface HistoryLoadingOptions {
   loadingOlderHistory: (sessionId?: string | null) => boolean;
   setLoadingOlderHistory: (sessionId: string, loading: boolean, owner: HistoryLoadingOwner) => void;
   releasePlaceholders: () => void;
+  beginPrepend: () => PrependStep | null;
+  advancePrepend: (step: PrependStep) => PrependStep | null;
+  finishPrepend: (step: PrependStep) => void;
 }
 
 export function createHistoryLoading(host: HistoryLoadingOptions) {
@@ -80,9 +84,12 @@ export function createHistoryLoading(host: HistoryLoadingOptions) {
     knownZeroHeightMessageIds,
     loadingOlderHistory,
     setLoadingOlderHistory,
+    beginPrepend,
+    advancePrepend,
+    finishPrepend,
   } = host;
   const { messageIndexById } = host.segments;
-  const { captureVisibleScrollAnchor } = host.anchorCapture;
+  const { captureHistoryScrollAnchor } = host.anchorCapture;
 
   function handleLoadOlderHistory(options?: {
     requireExactFill?: boolean;
@@ -128,6 +135,22 @@ export function createHistoryLoading(host: HistoryLoadingOptions) {
     return load;
   }
 
+  /** Builds the rest of the buffer above the reader, a few rows per frame. */
+  async function mountPrependedRows(first: PrependStep, isCurrentWindow: () => boolean) {
+    let step = first;
+    try {
+      while (true) {
+        await waitForAnimationFrame();
+        if (!isCurrentWindow()) return;
+        const next = advancePrepend(step);
+        if (!next) return;
+        step = next;
+      }
+    } finally {
+      finishPrepend(step);
+    }
+  }
+
   async function loadOlderHistoryPreservingScroll(
     sessionId: string,
     generation: number,
@@ -142,7 +165,7 @@ export function createHistoryLoading(host: HistoryLoadingOptions) {
       getSessionMessageWindowStateVersion(sessionId) === windowVersion;
     if (!isCurrentWindow()) return;
     markSessionHistoryLoadFailed(sessionId, false);
-    const anchor = captureVisibleScrollAnchor({ preferStableRenderItem: true });
+    const anchor = captureHistoryScrollAnchor();
     const pendingAnchor: PendingOlderHistoryAnchor = {
       anchor,
       firstMessageId: messageIds()[0],
@@ -160,6 +183,7 @@ export function createHistoryLoading(host: HistoryLoadingOptions) {
     setLoadingOlderHistory(sessionId, true, loadingOwner);
     let settleOwner: typeof host.historyAnchorSettleOwner = null;
     let historyRestoreRafId = 0;
+    let prepend: PrependStep | null = null;
     const initialMessageIds = messageIds();
     const historyStructureChanged = () => messageIds() !== initialMessageIds;
     const canAlignHistoryAnchor = () =>
@@ -254,6 +278,8 @@ export function createHistoryLoading(host: HistoryLoadingOptions) {
         }
       };
       let loadedAnyPage = false;
+      // An initial fill needs exact heights right away, and nothing is scrolling yet.
+      if (!requireExactFill) prepend = beginPrepend();
       let staleRetryCount = 0;
       while (true) {
         if (!isCurrentWindow()) return;
@@ -319,6 +345,8 @@ export function createHistoryLoading(host: HistoryLoadingOptions) {
         setPreservedScrollTop(pendingAnchor.previousScrollTop + Math.max(0, heightDelta));
       }
     } finally {
+      // Outlives this load: the reader can keep scrolling, or reach the next page.
+      if (prepend) void mountPrependedRows(prepend, isCurrentWindow);
       releaseHistoryAlignment();
       if (
         settleOwner &&
