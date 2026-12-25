@@ -672,6 +672,10 @@ export type WorkspaceStatusEventSummary = {
  */
 export const VARRO_API_NAMESPACE = '/varro' as const;
 
+/** The host reports this when the server's config files are out of reach, so retrying cannot help. */
+export const CONFIG_FILES_UNAVAILABLE_MESSAGE =
+  'File-based OpenCode configuration is not supported in attach-only mode. Edit model, provider, and project permission settings on the server host or inside the container. Session permissions remain available through the API.';
+
 export const VARRO_API_ENDPOINTS = {
   localImage: `${VARRO_API_NAMESPACE}/local-image`,
   remoteImage: `${VARRO_API_NAMESPACE}/remote-image`,

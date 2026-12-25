@@ -471,6 +471,10 @@ panel warns when the saved rules changed underneath one. Every way out of the pa
 Escape, history navigation, and opening another chat, goes through `leaveSettingsPanel`, which asks
 before it drops a draft. Removing a server-memory permission still applies at once.
 
+When Varro is only attached to the server, it cannot read config files. The panel then replaces the
+project and global layers with a notice instead of an error. Retrying cannot help there, so the panel
+reads the config again when the server reconnects.
+
 V2 labels these database approvals as persistent, not `Until restart`. Host recreation, a changed
 connection address, or a failed native-ID capture must not hide approvals returned by a fresh native
 list; only their observed/untracked classification may change. The panel refreshes on reconnect and

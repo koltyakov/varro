@@ -11,6 +11,7 @@ import {
 } from 'solid-js';
 import { Portal } from '@solidjs/web';
 import { ariaBoolean } from '../lib/aria';
+import { CONFIG_FILES_UNAVAILABLE_MESSAGE } from '../../shared/protocol';
 import type {
   OpenCodePermissionConfig,
   OpenCodeGlobalPermissionConfig,
@@ -40,9 +41,11 @@ import {
   navArrowDownIcon,
   plusIcon,
   trashIcon,
+  warningCircleIcon,
   xmarkIcon,
 } from '../lib/ui-icons';
 import { NavArrowLeftControlIcon } from './ControlIcons';
+import { ServerManagedNotice } from './ServerManagedNotice';
 import { Tooltip } from './Tooltip';
 import { UiIcon } from './UiIcon';
 
@@ -892,8 +895,12 @@ export function PermissionSettingsPanel() {
       globalLayer.draft.changes() +
       (serverRuleChanged() ? 1 : 0)
   );
+  /** Varro is only attached to this server, so its config files cannot be read or edited. */
+  const configUnavailable = () => projectLayer.loadError() === CONFIG_FILES_UNAVAILABLE_MESSAGE;
+  const showProjectRules = () => !configUnavailable() || projectLayer.draft.changes() > 0;
   const showGlobalRules = () =>
-    (!legacyServer() && Boolean(serverConnection())) || globalLayer.draft.changes() > 0;
+    (!legacyServer() && Boolean(serverConnection()) && !configUnavailable()) ||
+    globalLayer.draft.changes() > 0;
 
   /** A refresh during a mutation could restore the older rules, so it waits for the result. */
   async function runMutation<T>(mutate: () => Promise<T>): Promise<T> {
@@ -1220,6 +1227,8 @@ export function PermissionSettingsPanel() {
       if (connected) {
         setServerMemory(null);
         void untrack(refreshServerMemory);
+        // The notice has no Retry, and Varro may own the server it reconnected to.
+        if (untrack(configUnavailable)) void untrack(() => projectLayer.load());
       } else {
         serverMemoryLoadGeneration += 1;
         setServerMemoryLoading(false);
@@ -1274,16 +1283,29 @@ export function PermissionSettingsPanel() {
           inert={savingChanges()}
         >
           <Show when={projectLayer.loadError()}>
-            <div class="permission-settings-error" role="alert">
-              <span>{projectLayer.loadError()}</span>
-              <button
-                type="button"
-                disabled={projectLayer.loading()}
-                onClick={() => void projectLayer.load()}
-              >
-                Retry
-              </button>
-            </div>
+            <Show
+              when={!configUnavailable()}
+              fallback={
+                <ServerManagedNotice
+                  title={`${legacyServer() ? 'Project rules' : 'Project and global rules'} are managed on the server`}
+                />
+              }
+            >
+              <div class="settings-notice is-error" role="alert">
+                <UiIcon source={warningCircleIcon} width={14} height={14} />
+                <div class="settings-notice-copy">
+                  <strong>Could not load project rules</strong>
+                  <p>{projectLayer.loadError()}</p>
+                </div>
+                <button
+                  type="button"
+                  disabled={projectLayer.loading()}
+                  onClick={() => void projectLayer.load()}
+                >
+                  Retry
+                </button>
+              </div>
+            </Show>
           </Show>
 
           <Show when={activeSession()}>
@@ -1595,37 +1617,39 @@ export function PermissionSettingsPanel() {
             </Show>
           </section>
 
-          <section class="permission-config-section">
-            <div class="permission-config-heading">
-              <div>
-                <h2>Project rules</h2>
-                <p>Highest project-config layer. Later matching rules in this file win.</p>
-              </div>
-              <AddRuleButton disabled={!projectLayer.config()} onClick={projectLayer.draft.add} />
-            </div>
-            <div class="permission-config-source" title={config().targetPath || undefined}>
-              <span>Workspace config</span>
-              <code>{getConfigFileName(config().targetPath)}</code>
-            </div>
-            <Show
-              when={projectLayer.config()}
-              fallback={
-                <div class="permission-config-empty">
-                  {projectLayer.loadError()
-                    ? 'Project rules are unavailable.'
-                    : 'Loading project rules...'}
+          <Show when={showProjectRules()}>
+            <section class="permission-config-section">
+              <div class="permission-config-heading">
+                <div>
+                  <h2>Project rules</h2>
+                  <p>Highest project-config layer. Later matching rules in this file win.</p>
                 </div>
-              }
-            >
-              <PermissionRuleEditor
-                draft={projectLayer.draft}
-                error={projectLayer.saveError()}
-                empty="No project rules. OpenCode will use inherited and agent configuration."
-                projectConfig
-                supportsPatterns={config().supportsPatterns}
-              />
-            </Show>
-          </section>
+                <AddRuleButton disabled={!projectLayer.config()} onClick={projectLayer.draft.add} />
+              </div>
+              <div class="permission-config-source" title={config().targetPath || undefined}>
+                <span>Workspace config</span>
+                <code>{getConfigFileName(config().targetPath)}</code>
+              </div>
+              <Show
+                when={projectLayer.config()}
+                fallback={
+                  <div class="permission-config-empty">
+                    {projectLayer.loadError()
+                      ? 'Project rules are unavailable.'
+                      : 'Loading project rules...'}
+                  </div>
+                }
+              >
+                <PermissionRuleEditor
+                  draft={projectLayer.draft}
+                  error={projectLayer.saveError()}
+                  empty="No project rules. OpenCode will use inherited and agent configuration."
+                  projectConfig
+                  supportsPatterns={config().supportsPatterns}
+                />
+              </Show>
+            </section>
+          </Show>
 
           <Show when={showGlobalRules()}>
             <section class="permission-config-section permission-global-section">

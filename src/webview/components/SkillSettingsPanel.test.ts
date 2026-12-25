@@ -7,6 +7,7 @@ import type {
   OpenCodePermissionConfig,
   PermissionRule,
 } from '../../shared/opencode-types';
+import { CONFIG_FILES_UNAVAILABLE_MESSAGE } from '../../shared/protocol';
 import type { WebviewMessage } from '../../shared/protocol';
 import type { SessionSetupGuide } from '../../shared/session-setup';
 import type { SkillSummary } from '../lib/client';
@@ -435,10 +436,10 @@ describe('SkillSettingsPanel', () => {
   });
 
   it('shows skills read-only when permission config cannot load', async () => {
-    mocks.projectConfig.mockRejectedValueOnce(new Error('Attach-only server'));
+    mocks.projectConfig.mockRejectedValueOnce(new Error('Config read failed'));
     await renderPanel();
 
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Attach-only server');
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Config read failed');
     expect(checkbox('review').disabled).toBe(true);
 
     const retry = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
@@ -449,6 +450,112 @@ describe('SkillSettingsPanel', () => {
 
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(checkbox('review').disabled).toBe(false);
+  });
+
+  describe('when Varro is only attached to the server', () => {
+    const NOTICE_TITLE = 'Skill settings are managed on the server';
+    const notice = () => container.querySelector('.settings-notice[role="note"]');
+    const alert = () => container.querySelector('[role="alert"]');
+    const retry = () =>
+      [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (element) => element.textContent === 'Retry'
+      );
+
+    function failConfig(message: string) {
+      mocks.projectConfig.mockRejectedValue(new Error(message));
+      mocks.globalConfig.mockRejectedValue(new Error(message));
+    }
+
+    function allowConfig() {
+      mocks.projectConfig.mockImplementation(async () => projectConfig());
+      mocks.globalConfig.mockImplementation(async () => ({
+        targetPath: GLOBAL_PATH,
+        rules: structuredClone(globalRules),
+        supportsPatterns: false,
+      }));
+    }
+
+    it('explains the limit without an error or Retry and lists skills read-only', async () => {
+      failConfig(CONFIG_FILES_UNAVAILABLE_MESSAGE);
+      await renderPanel();
+
+      expect(notice()?.textContent).toContain(NOTICE_TITLE);
+      expect(container.textContent).not.toContain(CONFIG_FILES_UNAVAILABLE_MESSAGE);
+      expect(alert()).toBeNull();
+      expect(retry()).toBeUndefined();
+      expect(listedSkills()).toEqual(['legacy', 'review']);
+      expect(checkbox('review').disabled).toBe(true);
+    });
+
+    it('keeps other failures as errors that can be retried', async () => {
+      failConfig('/repo/opencode.json contains invalid JSON');
+      await renderPanel();
+
+      expect(notice()).toBeNull();
+      expect(alert()?.textContent).toContain('contains invalid JSON');
+      expect(retry()).toBeDefined();
+    });
+
+    it('still reports a skill list that failed, and Retry recovers only the list', async () => {
+      failConfig(CONFIG_FILES_UNAVAILABLE_MESSAGE);
+      mocks.list.mockRejectedValueOnce(new Error('Skill list failed'));
+      await renderPanel();
+
+      expect(notice()?.textContent).toContain(NOTICE_TITLE);
+      expect(alert()?.textContent).toContain('Skill list failed');
+      retry()!.click();
+      await flush();
+
+      expect(alert()).toBeNull();
+      expect(notice()).not.toBeNull();
+      expect(listedSkills()).toEqual(['legacy', 'review']);
+    });
+
+    it('does not offer Retry for an unrelated error', async () => {
+      failConfig(CONFIG_FILES_UNAVAILABLE_MESSAGE);
+      mocks.postMessage.mockReturnValue(false);
+      await renderPanel();
+      openMenu('review');
+      menuItem('Show definition').click();
+      flushSolid();
+
+      expect(alert()?.textContent).toContain('Could not open /skills/review/SKILL.md');
+      expect(retry()).toBeUndefined();
+    });
+
+    it('switches to the notice when a save finds the config out of reach', async () => {
+      await renderPanel();
+      mocks.saveGlobal.mockRejectedValueOnce(new Error(CONFIG_FILES_UNAVAILABLE_MESSAGE));
+      checkbox('review').click();
+      await flush();
+
+      expect(notice()?.textContent).toContain(NOTICE_TITLE);
+      expect(alert()).toBeNull();
+      expect(checkbox('review').disabled).toBe(true);
+    });
+
+    it('reads the settings again when the server reconnects', async () => {
+      const connect = (port: number) => {
+        const url = `http://127.0.0.1:${port}`;
+        setState(storePath('serverStatus', { state: 'running', apiVersion: 2, url }));
+      };
+      connect(4096);
+      failConfig(CONFIG_FILES_UNAVAILABLE_MESSAGE);
+      await renderPanel();
+      expect(notice()).not.toBeNull();
+
+      allowConfig();
+      connect(4097);
+      await flush();
+      expect(notice()).toBeNull();
+      expect(checkbox('review').disabled).toBe(false);
+
+      // Settings that loaded do not depend on the connection.
+      mocks.projectConfig.mockClear();
+      connect(4098);
+      await flush();
+      expect(mocks.projectConfig).not.toHaveBeenCalled();
+    });
   });
 
   it('closes from the back button', async () => {

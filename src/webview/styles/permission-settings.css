@@ -43,7 +43,7 @@
 .permission-settings-discard,
 .permission-memory-refresh,
 .permission-config-add,
-.permission-settings-error button {
+.settings-notice button {
   border: 1px solid var(--vscode-button-secondaryBorder, var(--color-vscode-contrast-border));
   border-radius: var(--radius-chip);
   color: var(--vscode-button-secondaryForeground, var(--color-vscode-fg));
@@ -54,7 +54,7 @@
 .permission-settings-discard:hover:not(:disabled),
 .permission-memory-refresh:hover:not(:disabled),
 .permission-config-add:hover:not(:disabled),
-.permission-settings-error button:hover:not(:disabled) {
+.settings-notice button:hover:not(:disabled) {
   background: var(
     --vscode-button-secondaryHoverBackground,
     var(--vscode-button-secondaryBackground, var(--color-vscode-hover))
@@ -83,7 +83,7 @@
 .permission-settings-discard:disabled,
 .permission-memory-refresh:disabled,
 .permission-config-add:disabled,
-.permission-settings-error button:disabled {
+.settings-notice button:disabled {
   cursor: default;
   opacity: 0.42;
 }
@@ -153,23 +153,55 @@
   text-transform: uppercase;
 }
 
-.permission-settings-error {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 10px;
-  padding: 7px 9px;
-  border: 1px solid var(--vscode-inputValidation-errorBorder, var(--color-vscode-error));
-  border-radius: var(--radius-inset);
-  color: var(--vscode-inputValidation-errorForeground, var(--color-vscode-fg));
-  background: var(--vscode-inputValidation-errorBackground, transparent);
+/* Shared by the Permissions and Skill settings panels. */
+.settings-notice {
+  --notice-color: var(--color-vscode-info);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  align-items: start;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--notice-color) 24%, var(--color-vscode-border));
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--notice-color) 7%, transparent);
   font-size: 11px;
 }
 
-.permission-settings-error button {
-  flex: none;
-  padding: 3px 8px;
+.settings-notice.is-error {
+  --notice-color: var(--color-vscode-error);
+}
+
+.settings-notice > .ui-icon {
+  margin-top: 1px;
+  color: var(--notice-color);
+}
+
+.settings-notice-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.5;
+}
+
+.settings-notice-copy strong {
+  font-weight: 600;
+}
+
+.settings-notice-copy p {
+  margin: 0;
+  color: var(--color-vscode-fg-soft);
+  overflow-wrap: anywhere;
+}
+
+.settings-notice button {
+  align-self: center;
+  min-height: 26px;
+  padding: 4px 10px;
+}
+
+/* The secondary background nearly matches the tint in light themes. */
+.settings-notice button:not(:hover) {
+  background: var(--color-vscode-sidebar);
 }
 
 .permission-config-section {
@@ -706,6 +738,12 @@
 }
 
 @media (max-width: 310px) {
+  .settings-notice button {
+    grid-column: 2;
+    justify-self: start;
+    margin-top: 6px;
+  }
+
   .permission-config-heading {
     display: flex;
     flex-direction: column;

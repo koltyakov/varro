@@ -1,10 +1,11 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type {
   OpenCodeGlobalPermissionConfig,
   OpenCodePermissionConfig,
   PermissionRule,
 } from '../../shared/opencode-types';
 import type { McpConfigScope } from '../../shared/mcp-config';
+import { CONFIG_FILES_UNAVAILABLE_MESSAGE } from '../../shared/protocol';
 import { ariaBoolean } from '../lib/aria';
 import { postMessage } from '../lib/bridge';
 import { client } from '../lib/client';
@@ -15,6 +16,7 @@ import { STORAGE_KEYS, readStored, writeStored } from '../lib/state-storage';
 import { AddIntegrationDialog } from './AddIntegrationDialog';
 import { INTEGRATION_SCOPES, IntegrationSettingsHeader } from './IntegrationSettingsHeader';
 import { createListVisibility, IntegrationSettingsRow } from './IntegrationSettingsRow';
+import { ServerManagedNotice } from './ServerManagedNotice';
 import { SettingsListSearch } from './SettingsListSearch';
 import { SetupPromptForm } from './SetupPromptForm';
 
@@ -33,6 +35,8 @@ export function SkillSettingsPanel() {
   const [adding, setAdding] = createSignal(false);
   const [query, setQuery] = createSignal('');
   const [error, setError] = createSignal('');
+  /** Varro is only attached to this server, so its config files cannot be read or edited. */
+  const [configUnavailable, setConfigUnavailable] = createSignal(false);
   const [scope, setScope] = createSignal<SkillScope>('global');
   const [pending, setPending] = createSignal<{
     id: string;
@@ -199,9 +203,13 @@ export function SkillSettingsPanel() {
     if (disposed || current !== generation) return;
     if (skillResult.status === 'fulfilled') setSkills(skillResult.value);
     setPermissions(permissionResult.status === 'fulfilled' ? permissionResult.value : null);
-    const failure = [skillResult, permissionResult].find((result) => result.status === 'rejected');
-    if (failure?.status === 'rejected')
-      setError(failure.reason instanceof Error ? failure.reason.message : String(failure.reason));
+    const failures = [skillResult, permissionResult].flatMap((result) =>
+      result.status === 'rejected'
+        ? [result.reason instanceof Error ? result.reason.message : String(result.reason)]
+        : []
+    );
+    setConfigUnavailable(failures.includes(CONFIG_FILES_UNAVAILABLE_MESSAGE));
+    setError(failures.find((message) => message !== CONFIG_FILES_UNAVAILABLE_MESSAGE) ?? '');
     setLoading(false);
   }
 
@@ -228,8 +236,14 @@ export function SkillSettingsPanel() {
       if (disposed || request !== generation) return;
       setPermissions(next);
     } catch (cause) {
-      if (!disposed && request === generation)
-        setError(cause instanceof Error ? cause.message : String(cause));
+      if (disposed || request !== generation) return;
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (message === CONFIG_FILES_UNAVAILABLE_MESSAGE) {
+        setConfigUnavailable(true);
+        setPermissions(null);
+      } else {
+        setError(message);
+      }
     } finally {
       if (!disposed && request === generation) {
         setPending(null);
@@ -248,6 +262,17 @@ export function SkillSettingsPanel() {
       }
       void load();
     }
+  );
+  // The notice has no Retry, and Varro may own the server it reconnects to.
+  createEffect(
+    () => {
+      const status = state.serverStatus;
+      return status.state === 'running' ? `${status.apiVersion}:${status.url}` : '';
+    },
+    (connected) => {
+      if (connected && untrack(configUnavailable)) void load();
+    },
+    { defer: true }
   );
   onCleanup(() => {
     disposed = true;
@@ -269,10 +294,13 @@ export function SkillSettingsPanel() {
           <p class="mcp-settings-description">
             Agents can use checked skills. Unchecking a skill adds a deny rule in OpenCode.
           </p>
+          <Show when={configUnavailable()}>
+            <ServerManagedNotice title="Skill settings are managed on the server" />
+          </Show>
           <Show when={error()}>
             <div class="mcp-settings-error" role="alert">
               <span>{error()}</span>
-              <Show when={!loading() && (!skills() || !permissions())}>
+              <Show when={!loading() && (!skills() || (!permissions() && !configUnavailable()))}>
                 <button type="button" onClick={() => void load()}>
                   Retry
                 </button>

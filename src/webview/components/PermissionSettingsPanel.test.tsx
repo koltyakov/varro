@@ -2,6 +2,7 @@ import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { render } from '@solidjs/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CONFIG_FILES_UNAVAILABLE_MESSAGE } from '../../shared/protocol';
 import type { OpenCodePermissionConfig } from '../../shared/protocol';
 import type { Agent, PermissionRule } from '../../shared/opencode-types';
 import {
@@ -1157,12 +1158,40 @@ describe('PermissionSettingsPanel', () => {
     expect(add('Project rules').disabled).toBe(true);
     expect(add('Current session rules').disabled).toBe(true);
 
-    clickButton(container.querySelector('.permission-settings-error'), 'Retry');
+    clickButton(container.querySelector('.settings-notice'), 'Retry');
     clickButton(findSection('Current session rules'), 'Retry');
     await settle();
     expect(add('Project rules').disabled).toBe(false);
     expect(add('Current session rules').disabled).toBe(false);
     expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('explains config it can never read without offering a retry', async () => {
+    setState(
+      storePath('serverStatus', { state: 'running', apiVersion: 2, url: 'http://127.0.0.1:4096' })
+    );
+    activateSession();
+    mocks.load.mockRejectedValueOnce(new Error(CONFIG_FILES_UNAVAILABLE_MESSAGE));
+    mocks.loadGlobal.mockRejectedValueOnce(new Error(CONFIG_FILES_UNAVAILABLE_MESSAGE));
+    await mountPanel();
+
+    const notice = container.querySelector('.settings-notice')!;
+    expect(notice.textContent).toContain('Project and global rules are managed on the server');
+    expect(notice.querySelector('button')).toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).not.toContain('attach-only');
+    const titles = () => [...container.querySelectorAll('h2')].map((title) => title.textContent);
+    expect(titles()).toContain('Current session rules');
+    expect(titles()).not.toContain('Project rules');
+    expect(titles()).not.toContain('Global config rules');
+
+    // Varro can turn out to own the server it reconnects to.
+    setState(
+      storePath('serverStatus', { state: 'running', apiVersion: 2, url: 'http://127.0.0.1:4097' })
+    );
+    await settle();
+    expect(container.querySelector('.settings-notice')).toBeNull();
+    expect(titles()).toEqual(expect.arrayContaining(['Project rules', 'Global config rules']));
   });
 
   it('consumes Escape only while permission suggestions are visible', async () => {

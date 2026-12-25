@@ -22,6 +22,7 @@ import type {
   PermissionRule,
 } from '../shared/opencode-types';
 import { isScalarConfigPermission } from '../shared/permission-rules';
+import { CONFIG_FILES_UNAVAILABLE_MESSAGE } from '../shared/protocol';
 import type { McpDefaults, OpenCodeModelRouting } from '../shared/protocol';
 import { parseMcpConfigSnippet } from '../shared/mcp-config';
 import type { McpConfigScope } from '../shared/mcp-config';
@@ -98,9 +99,7 @@ export class OpenCodeConfigService {
 
   private async readOpenCodeConfigObject(includeGlobal = false): Promise<OpenCodeConfigSnapshot> {
     if (this.callbacks.server.isAttachOnly) {
-      throw new Error(
-        'File-based OpenCode configuration is not supported in attach-only mode. Edit model, provider, and project permission settings on the server host or inside the container. Session permissions remain available through the API.'
-      );
+      throw new Error(CONFIG_FILES_UNAVAILABLE_MESSAGE);
     }
     const workspacePath = this.getOpenCodeWorkspacePath();
     const files: OpenCodeConfigFile[] = [];
