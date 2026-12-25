@@ -132,7 +132,11 @@ export function createVirtualWindow(host: VirtualWindowOptions) {
 
   /** Call before older messages arrive. The step ends with `finishPrepend`. */
   function beginPrepend(): PrependStep | null {
-    const headId = untrack(messageIds)[0];
+    // Keep an unfinished step's limit, or its remaining rows mount at once.
+    const headId = untrack(() => {
+      const start = prependStep() && viewportRange().start;
+      return messageIds()[start && prependIncomplete ? start : 0];
+    });
     const step = headId === undefined ? null : { headId, rows: 0 };
     setPrependStep(step);
     return step;
