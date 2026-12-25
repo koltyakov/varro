@@ -125,7 +125,9 @@ the shared invariants below remain true.
   no height, so the 1,440 px above the reader can cover a whole 200-message page: 28 rows in one task
   in the compact tool fixture. The prepend mounts only rows on screen. Each following frame then
   mounts `PREPEND_ROWS_PER_FRAME` more visible rows until the ordinary overscan is full. Rows on screen
-  never wait for a step. Each step measures its rows together, before paint. Initial fills, a held
+  never wait for a step. The next page can be requested while rows still wait. They keep mounting at
+  the same rate until that page arrives, however slow it is, also when a message arrives at the
+  bottom. Each step measures its rows together, before paint. Initial fills, a held
   native thumb and inline edits are not limited. Do not split the page data instead: about 55 ms of a
   105 ms prepend, at 5x CPU throttling, was independent of the page size and would repeat for each part.
 - A page boundary can split a turn. Its visible tool steps then join a group in an earlier row, and

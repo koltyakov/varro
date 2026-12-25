@@ -192,6 +192,16 @@ export function createHistoryLoading(host: HistoryLoadingOptions) {
       !pendingAnchor.invalidated &&
       host.userScrollOwnershipEpoch === pendingAnchor.ownershipEpoch &&
       (!settleOwner || host.historyAnchorSettleOwner === settleOwner);
+    /** Rows of the previous page must not wait for this request, which can be slow. */
+    const mountWaitingRows = async () => {
+      while (prepend) {
+        await waitForAnimationFrame();
+        // Only the requested page changes the head. Messages can also arrive at the bottom.
+        const loaded = messageIds()[0] !== initialMessageIds[0];
+        if (!isCurrentWindow() || loaded || !prepend) return;
+        prepend = advancePrepend(prepend) ?? prepend;
+      }
+    };
     let historyMutationObserver: MutationObserver | null = null;
     let historyAlignmentReleased = false;
     const releaseHistoryAlignment = () => {
@@ -279,7 +289,10 @@ export function createHistoryLoading(host: HistoryLoadingOptions) {
       };
       let loadedAnyPage = false;
       // An initial fill needs exact heights right away, and nothing is scrolling yet.
-      if (!requireExactFill) prepend = beginPrepend();
+      if (!requireExactFill) {
+        prepend = beginPrepend();
+        void mountWaitingRows();
+      }
       let staleRetryCount = 0;
       while (true) {
         if (!isCurrentWindow()) return;
@@ -346,7 +359,9 @@ export function createHistoryLoading(host: HistoryLoadingOptions) {
       }
     } finally {
       // Outlives this load: the reader can keep scrolling, or reach the next page.
-      if (prepend) void mountPrependedRows(prepend, isCurrentWindow);
+      const remaining = prepend;
+      prepend = null;
+      if (remaining) void mountPrependedRows(remaining, isCurrentWindow);
       releaseHistoryAlignment();
       if (
         settleOwner &&

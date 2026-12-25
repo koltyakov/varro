@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
+import type { ServerEvent } from '../../src/shared/protocol';
 import {
   getListDistanceFromBottom,
   getScrollMetrics,
@@ -261,6 +262,190 @@ test('wheel prepend keeps the visible rows without mounting the distant page hea
   expect(work.mounted).toContain('message-cold-large-assistant-159');
   expect(work.mounted).not.toContain('message-cold-large-user-60');
 });
+
+for (const append of [false, true]) {
+  test(`keeps mounting waiting rows while the next history request stays pending, append=${append}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 486, height: 900 });
+    await page.goto(
+      '/e2e/harness/index.html?scenario=tool-cards-large-transcript&compactSteps=1&windowed=1&messagePageSize=200&deferHistory=1'
+    );
+    const list = page.locator('.interactive-list');
+    await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    await list.hover();
+
+    const probe = await list.evaluateHandle((element, appendMessage) => {
+      const track = element.querySelector('.interactive-list-track')!;
+      const seen = new WeakSet(track.querySelectorAll('[data-msg-id]'));
+      const frames: Array<{
+        load: number;
+        loading: boolean;
+        added: number;
+        missing: number;
+        gap: number;
+        duplicates: number;
+        prompts: Record<string, number>;
+      }> = [];
+      let added = 0;
+      const collect = (records: MutationRecord[]) => {
+        for (const { addedNodes } of records) {
+          for (const node of addedNodes) {
+            if (!(node instanceof HTMLElement) || !node.dataset.msgId || seen.has(node)) continue;
+            seen.add(node);
+            added += 1;
+          }
+        }
+      };
+      const observer = new MutationObserver(collect);
+      observer.observe(track, { childList: true });
+      let load = 0;
+      let continued = false;
+      let raf = 0;
+      const sample = () => {
+        collect(observer.takeRecords());
+        const view = element.getBoundingClientRect();
+        const rows = [...track.querySelectorAll<HTMLElement>('[data-msg-id]')];
+        const loading = !!element.querySelector('.message-history-banner.is-loading');
+        if (loading && !frames.at(-1)?.loading) {
+          load += 1;
+          // A message at the bottom changes the list too, but it is not the requested page.
+          if (load === 2 && appendMessage) {
+            // SAFETY: The E2E fixture supplies the server event transport.
+            const { __varroE2E } = window as Window & {
+              __varroE2E?: { replayServerEvent(event: ServerEvent): void };
+            };
+            __varroE2E?.replayServerEvent({
+              type: 'message.updated',
+              properties: {
+                info: {
+                  id: 'message-tool-cards-user-appended',
+                  sessionID: 'session-tool-cards-large-transcript',
+                  role: 'user',
+                  time: { created: Date.now() },
+                },
+              },
+            });
+          }
+        }
+        const spacer = track.querySelector('.virtual-spacer-top')?.getBoundingClientRect();
+        const above = view.top - rows[0]!.getBoundingClientRect().top;
+        frames.push({
+          load,
+          loading,
+          added,
+          // The ordinary buffer is 1,440 px, or everything above the reader when there is less.
+          missing: Math.max(0, Math.min(1440, above + (spacer?.height ?? 0)) - above),
+          gap: spacer ? Math.max(0, spacer.bottom - view.top) : 0,
+          duplicates: rows.length - new Set(rows.map((row) => row.dataset.msgId)).size,
+          prompts: Object.fromEntries(
+            rows
+              .filter((row) => row.dataset.msgId!.includes('-user-'))
+              .map((row) => [row.dataset.msgId!, row.getBoundingClientRect()] as const)
+              .filter(([, rect]) => rect.top >= view.top && rect.bottom <= view.bottom)
+              .map(([id, rect]) => [id, rect.top - view.top])
+          ),
+        });
+        added = 0;
+        // Fling to within reach of the next page in the first frame after this one, while its rows
+        // still wait. A wheel step from the test process can arrive after they are all mounted.
+        if (load === 1 && !loading && !continued) {
+          continued = true;
+          setTimeout(() => {
+            const top = 2 * element.clientHeight;
+            const deltaY = top - element.scrollTop;
+            element.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true }));
+            element.scrollTop = top;
+          });
+        }
+        raf = requestAnimationFrame(sample);
+      };
+      sample();
+      return {
+        frames,
+        stop: () => {
+          cancelAnimationFrame(raf);
+          observer.disconnect();
+        },
+      };
+    }, append);
+    const latest = () =>
+      probe.evaluate(({ frames }) => ({ ...frames.at(-1)!, count: frames.length }));
+    const releaseNext = () =>
+      page.evaluate(() => {
+        // SAFETY: The windowed E2E fixture supplies the deferred history transport.
+        const { __varroE2E } = window as Window & {
+          __varroE2E?: { releaseNextHistoryRequest(): boolean };
+        };
+        return !!__varroE2E?.releaseNextHistoryRequest();
+      });
+    const pendingRequests = () =>
+      page.evaluate(() => {
+        // SAFETY: Read-only state of the same deferred transport.
+        const { __varroE2E } = window as Window & {
+          __varroE2E?: { pendingHistoryRequestCount(): number };
+        };
+        return __varroE2E?.pendingHistoryRequestCount() ?? 0;
+      });
+
+    for (let step = 0; step < 300 && (await latest()).load < 1; step++) {
+      await page.mouse.wheel(0, -240);
+    }
+    await page.mouse.wheel(0, -20_000);
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(0);
+    await expect.poll(pendingRequests).toBe(1);
+    expect(await releaseNext()).toBe(true);
+    // The probe starts the second request. Leave it open.
+    await expect.poll(async () => (await latest()).load).toBe(2);
+    await waitForAnimationFrames(page, 90);
+    const held = await latest();
+    expect(held).toMatchObject({ load: 2, loading: true });
+    expect(await pendingRequests()).toBe(1);
+
+    expect(await releaseNext()).toBe(true);
+    await expect.poll(async () => (await latest()).loading).toBe(false);
+    await waitForAnimationFrames(page, 60);
+    const frames = await probe.evaluate(({ frames: all, stop }) => {
+      stop();
+      return all;
+    });
+    await probe.dispose();
+
+    const start = frames.findIndex((frame) => frame.load === 2);
+    const pending = frames.slice(start, held.count);
+    const details = JSON.stringify(
+      frames
+        .slice(Math.max(0, start - 1))
+        .map(({ loading, added, missing, gap }) => [loading, added, Math.round(missing), gap])
+    );
+    // Without rows still waiting at the second request, the rest of this test proves nothing.
+    expect(frames[start - 1]!.missing, details).toBeGreaterThan(500);
+    expect(pending.at(-1)!.missing, details).toBeLessThanOrEqual(1);
+    expect(pending.filter((frame) => frame.added > 0).length, details).toBeGreaterThan(3);
+    // Neither the second request nor its page may mount the waiting rows in one frame.
+    const loaded = frames.slice(start);
+    expect(Math.max(...loaded.map((frame) => frame.added)), details).toBeLessThanOrEqual(6);
+    expect(loaded.at(-1)!.missing, details).toBeLessThanOrEqual(1);
+    expect(Math.max(...loaded.map((frame) => frame.gap)), details).toBeLessThanOrEqual(1);
+    expect(Math.max(...loaded.map((frame) => frame.duplicates))).toBe(0);
+    // The wheel has stopped here, so every visible prompt stays put, also when the page arrives.
+    const resting = frames.slice(held.count - 30);
+    for (let index = 1; index < resting.length; index += 1) {
+      const previous = resting[index - 1]!.prompts;
+      const shared = Object.entries(resting[index]!.prompts).filter(([id]) => id in previous);
+      expect(shared.length).toBeGreaterThan(0);
+      for (const [id, top] of shared) {
+        expect(Math.abs(top - previous[id]!), `${id} ${details}`).toBeLessThanOrEqual(1);
+      }
+    }
+
+    if (append) {
+      await list.evaluate((element) => (element.scrollTop = element.scrollHeight));
+      await expect(list.locator('[data-msg-id="message-tool-cards-user-appended"]')).toHaveCount(1);
+    }
+  });
+}
 
 test('cold prepend does not reconstruct an obsolete viewport under the held thumb', async ({
   page,
