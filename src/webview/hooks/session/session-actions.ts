@@ -142,6 +142,7 @@ export async function runSlashCommandWithDependencies(
     requestMessageListScrollToBottom(): void;
     syncSession(sessionId: string): Promise<void | boolean | object>;
     recheckSessionStatus(sessionId: string): Promise<void | boolean | object>;
+    isSessionRunning(sessionId: string): Promise<boolean>;
     stopLoading(): void;
     setError(message: string): void;
   },
@@ -204,8 +205,11 @@ export async function runSlashCommandWithDependencies(
       await Promise.all([deps.syncSession(sessionId), deps.recheckSessionStatus(sessionId)]).catch(
         () => {}
       );
+      const running = await deps.isSessionRunning(sessionId);
       if (deps.shouldApplyToActiveSession(sessionId)) {
-        deps.stopLoading();
+        // Another client's turn can still be running and needs its Stop button.
+        if (running) deps.startLoading();
+        else deps.stopLoading();
         deps.setError(err instanceof Error ? err.message : `Failed to run /${name}`);
       }
       return false;
@@ -240,6 +244,7 @@ type SessionActionDependencies = {
   requestMessageListScrollToBottom(): void;
   syncSession(sessionId: string): Promise<void | boolean | object>;
   recheckSessionStatus(sessionId: string): Promise<void | boolean | object>;
+  isSessionRunning(sessionId: string): Promise<boolean>;
   stopLoading(): void;
 };
 

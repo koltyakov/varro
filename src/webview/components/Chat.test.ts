@@ -3303,6 +3303,7 @@ describe('header status badges', () => {
       syncSession: async () => {},
       syncSessionMessages: async () => {},
       recheckSessionStatus: async () => {},
+      isSessionRunning: async () => false,
       setSessionStatusEntry: vi.fn(),
       getMessageCount: () => 1,
       continueInterruptedSession: async () => {},
@@ -3454,6 +3455,7 @@ describe('header status badges', () => {
           );
         },
         recheckSessionStatus: async () => {},
+        isSessionRunning: async () => false,
         setSessionStatusEntry: (sessionId, status) =>
           setState(storePath('sessionStatus', { [sessionId]: status })),
         getMessageCount: () => state.messages.length,

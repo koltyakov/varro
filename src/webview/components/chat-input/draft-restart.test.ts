@@ -111,6 +111,7 @@ async function launch(
     },
     syncSessionMessages: async () => {},
     recheckSessionStatus: async () => {},
+    isSessionRunning: async () => false,
     setSessionStatusEntry: () => {},
     getMessageCount: () => 1,
     continueInterruptedSession: async () => {},

@@ -123,6 +123,48 @@ describe('sendMessage', () => {
     flushSolid();
   }, 15_000);
 
+  it.each([
+    { kind: 'prompt', server: 'busy' },
+    { kind: 'prompt', server: 'idle' },
+    { kind: 'command', server: 'busy' },
+    { kind: 'command', server: 'idle' },
+  ] as const)(
+    'shows the server as $server after a failed $kind, even right after another status read',
+    async ({ kind, server }) => {
+      const { stateModule: app, hookModule } = await loadWithVisionGpt4oSelected();
+      app.setState(
+        storePath('commands', [{ name: 'goal', template: '', source: 'command' as const }])
+      );
+      flushSolid();
+      clientMocks.sessionGet.mockResolvedValue(session());
+      clientMocks.sessionMessages.mockResolvedValue([]);
+      clientMocks.sessionStatus.mockResolvedValue({});
+      const fail = async () => {
+        // A poll reads the status, and then another client starts a turn.
+        await hookModule.recheckSessionStatus('session-1');
+        clientMocks.sessionStatus.mockResolvedValue({ 'session-1': { type: server } });
+        throw new Error('Connection lost');
+      };
+      clientMocks.sessionSendAsync.mockImplementationOnce(fail);
+      clientMocks.sessionCommand.mockImplementationOnce(fail);
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        await expect(
+          kind === 'prompt'
+            ? hookModule.sendMessage('hello')
+            : hookModule.runSlashCommandByName('goal', '')
+        ).resolves.toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+      flushSolid();
+
+      expect(app.isActiveSessionWorking()).toBe(server === 'busy');
+      expect(app.error()).toContain('Connection lost');
+    }
+  );
+
   it.each(['prompt', 'steer', 'queue', 'edit'] as const)(
     'withholds a stopped %s across asynchronous preparation',
     async (kind) => {

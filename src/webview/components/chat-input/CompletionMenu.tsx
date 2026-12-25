@@ -61,7 +61,8 @@ export type SlashCommand = {
   argumentHint?: string;
   source?: 'command' | 'mcp' | 'skill';
   serverCommand?: string;
-  action: (args: string) => void | Promise<void>;
+  /** Resolves to false when the action could not send its prompt. */
+  action: (args: string) => void | Promise<void | boolean>;
 };
 
 export type CompletionItem =

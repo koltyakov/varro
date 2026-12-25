@@ -216,6 +216,7 @@ describe('session-actions helpers', () => {
         requestMessageListScrollToBottom,
         syncSession: vi.fn(async () => {}),
         recheckSessionStatus: vi.fn(async () => {}),
+        isSessionRunning: vi.fn(async () => false),
         stopLoading,
         setError: vi.fn(),
       },
@@ -263,6 +264,7 @@ describe('session-actions helpers', () => {
         requestMessageListScrollToBottom: vi.fn(),
         syncSession: vi.fn(async () => {}),
         recheckSessionStatus: vi.fn(async () => {}),
+        isSessionRunning: vi.fn(async () => false),
         stopLoading,
         setError,
       },
@@ -277,6 +279,43 @@ describe('session-actions helpers', () => {
     expect(stopLoading).not.toHaveBeenCalled();
     expect(setError).not.toHaveBeenCalled();
   });
+
+  it.each([true, false])(
+    'keeps loading after a failed command only while another turn runs (running: %s)',
+    async (running) => {
+      const log: string[] = [];
+      const result = await runSlashCommandWithDependencies(
+        {
+          getCommandRouting: () => ({}),
+          hasCommand: () => true,
+          getActiveSessionId: () => 'session-1',
+          createSession: vi.fn(async () => 'session-2'),
+          startLoading: () => log.push('start'),
+          runSessionCommand: vi.fn(async () => {
+            throw new Error('command failed');
+          }),
+          shouldApplyToActiveSession: () => true,
+          upsertMessageInfo: vi.fn(),
+          upsertPart: vi.fn(),
+          syncTodosFromMessages: vi.fn(),
+          requestMessageListScrollToBottom: vi.fn(),
+          syncSession: vi.fn(async () => {}),
+          // A shared snapshot can predate the other turn.
+          recheckSessionStatus: vi.fn(async () => {
+            log.push('stop');
+          }),
+          isSessionRunning: vi.fn(async () => running),
+          stopLoading: () => log.push('stop'),
+          setError: (error) => log.push(error),
+        },
+        'test',
+        ''
+      );
+
+      expect(result).toBe(false);
+      expect(log).toEqual(['start', 'stop', running ? 'start' : 'stop', 'command failed']);
+    }
+  );
 
   it('rejects unknown slash commands', async () => {
     const setError = vi.fn();
@@ -296,6 +335,7 @@ describe('session-actions helpers', () => {
         requestMessageListScrollToBottom: vi.fn(),
         syncSession: vi.fn(async () => {}),
         recheckSessionStatus: vi.fn(async () => {}),
+        isSessionRunning: vi.fn(async () => false),
         stopLoading: vi.fn(),
         setError,
       },

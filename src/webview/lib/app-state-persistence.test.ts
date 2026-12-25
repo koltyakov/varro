@@ -36,6 +36,43 @@ describe('composer draft persistence', () => {
     latest();
     expect(app.readLatestDraftText()).toBe('another draft');
   });
+  it('marks a failed draft until it is edited, sent again, or left', () => {
+    Object.assign(window, { __initialWebviewState: { draftScope: 'perSession' } });
+    const app = createAppState();
+    const select = (id: string) => {
+      app.setState((draft) => {
+        draft.activeSessionId = id;
+      });
+      flush();
+    };
+    const fail = (stopped?: boolean) => {
+      app.clearDraftForSend(app.currentDraftKey())('failed', stopped);
+      flush();
+    };
+    select('root');
+    app.setInputText('failed');
+    flush();
+    expect(app.isFailedDraft()).toBe(false);
+    fail();
+    expect(app.isFailedDraft()).toBe(true);
+    select('child');
+    expect(app.isFailedDraft()).toBe(false);
+    select('root');
+    expect(app.isFailedDraft()).toBe(true);
+    app.setInputText('failed, edited');
+    flush();
+    expect(app.isFailedDraft()).toBe(false);
+
+    fail();
+    const finish = app.clearDraftForSend(app.currentDraftKey());
+    flush();
+    expect(app.isFailedDraft()).toBe(false);
+    finish();
+    app.setInputText('failed');
+    fail(true);
+    expect(app.readLatestDraftText()).toBe('failed');
+    expect(app.isFailedDraft()).toBe(false);
+  });
   it('switches the entire draft with the visible composer, including New Chat and covered lists', () => {
     Object.assign(window, { __initialWebviewState: { draftScope: 'perSession' } });
     const app = createAppState();

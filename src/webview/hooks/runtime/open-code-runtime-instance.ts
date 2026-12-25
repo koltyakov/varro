@@ -1467,6 +1467,10 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       syncPolledSessionMessages(sessionId, 'busy status recheck'),
     loadSessionStatuses: loadSessionStatusesFromSnapshot,
     loadSessionStatusSnapshot: loadCurrentSessionStatusSnapshot,
+    loadFreshSessionStatusSnapshot: () => {
+      statusSnapshots.clear();
+      return loadCurrentSessionStatusSnapshot();
+    },
     isActiveSession: (sessionId) => appStore.state.activeSessionId === sessionId,
     getMessages: () => appStore.state.messages,
     onSessionSettled: () => {
@@ -1483,6 +1487,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     clearPendingAbortTree,
     markPendingAbortTree,
     updateUsageLimitState,
+    isSessionRunning,
     recheckSessionStatus: recheckSessionStatusWithState,
   } = sessionStatusOperations;
 
@@ -3163,6 +3168,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     syncSession,
     syncSessionMessages: (sessionId) => syncSessionMessages(sessionId, 'prompt send'),
     recheckSessionStatus,
+    isSessionRunning,
     setSessionStatusEntry,
     getMessageCount: (sessionId) => {
       const loadedCount = appStore.state.messages.filter(
@@ -3477,6 +3483,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       ]);
     },
     recheckSessionStatus,
+    isSessionRunning,
     stopLoading: uiStore.stopLoading,
   });
 

@@ -228,6 +228,7 @@ type StateBoundSendDependencies = {
   syncSession(sessionId: string): Promise<void | boolean | object>;
   syncSessionMessages(sessionId: string): Promise<void | boolean | object>;
   recheckSessionStatus(sessionId: string): Promise<void | boolean | object>;
+  isSessionRunning(sessionId: string): Promise<boolean>;
   setSessionStatusEntry(sessionId: string, status: SessionStatus): void;
   getMessageCount(sessionId: string): number;
   continueInterruptedSession(sessionId: string): Promise<void | boolean | object>;
@@ -1302,6 +1303,7 @@ export class SessionSendOperations {
           syncSession: this.deps.syncSession,
           syncSessionMessages: this.deps.syncSessionMessages,
           recheckSessionStatus: this.deps.recheckSessionStatus,
+          isSessionRunning: this.deps.isSessionRunning,
           setSessionStatusEntry: this.deps.setSessionStatusEntry,
           stopLoading: uiStore.stopLoading,
           shouldClearComposerAfterSend: () => !options?.preserveComposer,
@@ -1522,6 +1524,7 @@ export async function sendMessageWithDependencies(
     syncSession(sessionId: string): Promise<void | boolean | object>;
     syncSessionMessages(sessionId: string): Promise<void | boolean | object>;
     recheckSessionStatus(sessionId: string): Promise<void | boolean | object>;
+    isSessionRunning?(sessionId: string): Promise<boolean>;
     setSessionStatusEntry?(sessionId: string, status: SessionStatus): void;
     stopLoading(): void;
     shouldClearComposerAfterSend(): boolean;
@@ -1717,7 +1720,8 @@ export async function sendMessageWithDependencies(
       }
       return false;
     }
-    if (expectsAssistantReply) {
+    // Another client's turn can still be running. Going idle would hide its Stop button.
+    if (expectsAssistantReply && !(await deps.isSessionRunning?.(sessionId))) {
       deps.setSessionFailed(sessionId, true);
       deps.setSessionStatusEntry?.(sessionId, { type: 'idle' });
       if (deps.getActiveSessionId() === sessionId) deps.stopLoading();

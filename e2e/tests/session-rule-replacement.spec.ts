@@ -9,7 +9,9 @@ const removed: PermissionRule = { permission: 'bash', pattern: 'git push *', act
 const MESSAGE = 'Continue the release';
 const OTHER_CLIENT = 'Deploy from the terminal';
 
-const composer = (page: Page) => page.getByLabel('Message composer', { exact: true });
+// The send animation shows a copy of the composer that has the same label, but no role.
+const composer = (page: Page) =>
+  page.getByRole('textbox', { name: 'Message composer', exact: true });
 const transcript = (page: Page) => page.getByRole('log', { name: 'Chat messages' });
 const replyTo = (page: Page, text: string) =>
   transcript(page).getByText(`Reply to: ${text}`, { exact: true });
@@ -50,10 +52,12 @@ async function deferRemoval(page: Page, v1: V1Server) {
   v1.turns.length = 0;
 }
 
-for (const { kind, text } of [
+const prompts = [
   { kind: 'message', text: MESSAGE },
   { kind: 'slash command', text: '/changelog' },
-]) {
+];
+
+for (const { kind, text } of prompts) {
   test(`holds a ${kind} until deny rules that could not be restored are back`, async ({
     page,
     openSession,
@@ -67,10 +71,11 @@ for (const { kind, text } of [
     await expect(unconfirmed(page)).toBeHidden();
     await send(page, text);
     await expect(unconfirmed(page)).toBeVisible();
+    await expect(composer(page)).toHaveText(text);
     expect(v1.turns).toEqual([]);
 
     const restore = v1.hold('rules');
-    await send(page, text);
+    await composer(page).press('Enter');
     await expect.poll(restore.arrived).toBe(true);
     await expect(stopButton(page)).toBeVisible();
     expect(v1.turns).toEqual([]);
@@ -132,26 +137,55 @@ test('stops a turn that starts mid-replacement before it sends the message', asy
   expect(denials(v1.turns[1]?.rules)).toEqual([denial]);
 });
 
-test('holds the message while a turn without the deny rules cannot be stopped', async ({
-  page,
-  openSession,
-}) => {
-  const { v1, warnings } = await openSession([denial, removed]);
+for (const { kind, text } of prompts) {
+  test(`holds a ${kind} while a turn without the deny rules cannot be stopped`, async ({
+    page,
+    openSession,
+  }) => {
+    const { v1, warnings } = await openSession([denial, removed]);
+    await deferRemoval(page, v1);
+
+    v1.after('clear', () => v1.startTurn(OTHER_CLIENT));
+    v1.fail('abort');
+    await send(page, text);
+    await expect(unconfirmed(page)).toBeVisible();
+    await expect(composer(page)).toHaveText(text);
+    await expect(stopButton(page)).toBeVisible();
+    expect(startedTurns(v1)).toEqual([OTHER_CLIENT]);
+    expect(warnings).toEqual([]);
+
+    await stopButton(page).click();
+    await expect(page.getByText('Failed to stop the run')).toBeVisible();
+    await expect(stopButton(page)).toBeEnabled();
+    v1.recover('abort');
+    await stopButton(page).click();
+    await expect(transcript(page).getByText('Interrupted')).toBeVisible();
+    await expect(stopButton(page)).toBeHidden();
+
+    await expect(composer(page)).toHaveText(text);
+    await composer(page).press('Enter');
+    await expect(replyTo(page, text)).toBeVisible();
+    expect(startedTurns(v1)).toEqual([OTHER_CLIENT, text]);
+    expect(denials(v1.turns[1]?.rules)).toEqual([denial]);
+  });
+}
+
+test('queues a failed message behind the turn of another client', async ({ page, openSession }) => {
+  const { v1 } = await openSession([denial, removed]);
   await deferRemoval(page, v1);
 
   v1.after('clear', () => v1.startTurn(OTHER_CLIENT));
   v1.fail('abort');
   await send(page);
-  await expect(unconfirmed(page)).toBeVisible();
-  expect(startedTurns(v1)).toEqual([OTHER_CLIENT]);
-  expect(warnings).toEqual([]);
-
-  v1.recover('abort');
   await expect(composer(page)).toHaveText(MESSAGE);
+  await expect(stopButton(page)).toBeVisible();
   await composer(page).press('Enter');
+  await expect(composer(page)).toHaveText('');
+  await expect(page.getByRole('list', { name: 'Queued messages' })).toContainText(MESSAGE);
+  expect(startedTurns(v1)).toEqual([OTHER_CLIENT]);
+
+  v1.finishTurn();
   await expect(replyTo(page, MESSAGE)).toBeVisible();
-  await expect(transcript(page).getByText('Interrupted')).toBeVisible();
-  expect(warnings).toEqual([expect.stringContaining('Varro stopped a turn')]);
   expect(startedTurns(v1)).toEqual([OTHER_CLIENT, MESSAGE]);
   expect(denials(v1.turns[1]?.rules)).toEqual([denial]);
 });

@@ -30,6 +30,8 @@ type SessionStatusDependencies = {
   syncBusySessionMessages?(sessionId: string): Promise<void>;
   loadSessionStatuses(): Promise<Record<string, SessionStatus>>;
   loadSessionStatusSnapshot?(): Promise<SessionStatusSnapshot>;
+  /** Skips the recent snapshot that polls share. */
+  loadFreshSessionStatusSnapshot(): Promise<SessionStatusSnapshot>;
   isActiveSession(sessionId: string): boolean;
   getMessages?(): MessageEntry[];
   onSessionSettled?(sessionId: string): void;
@@ -151,6 +153,22 @@ export class SessionStatusOperations {
       status,
       messages
     );
+  };
+
+  /** Asks the server, because another client can run a turn in the same session. */
+  readonly isSessionRunning = async (sessionId: string): Promise<boolean> => {
+    try {
+      const { statuses, startedAt } = await this.deps.loadFreshSessionStatusSnapshot();
+      return isRunningSessionStatus(
+        // An event that arrived during the read is newer than its result.
+        sessionStore.isSessionStatusSnapshotStale(sessionId, startedAt)
+          ? appStore.state.sessionStatus[sessionId]
+          : statuses[sessionId]
+      );
+    } catch (err) {
+      this.deps.logError('isSessionRunning', err);
+      return false;
+    }
   };
 
   readonly recheckSessionStatus = (sessionId: string): Promise<void> => {

@@ -236,9 +236,11 @@ export function getSlashCommands(props: {
       name: 'init',
       aliases: [],
       description: 'Analyze the project and create AGENTS.md',
-      action: () => {
-        void initSession().catch((err) => logError('Failed to initialize AGENTS.md', err));
-      },
+      action: () =>
+        initSession().catch((err) => {
+          logError('Failed to initialize AGENTS.md', err);
+          return false;
+        }),
     });
   }
 
@@ -274,9 +276,11 @@ export function getSlashCommands(props: {
     name: 'review',
     aliases: [],
     description: 'Review current code changes',
-    action: () => {
-      void reviewSession().catch((err) => logError('Failed to start the review', err));
-    },
+    action: () =>
+      reviewSession().catch((err) => {
+        logError('Failed to start the review', err);
+        return false;
+      }),
   });
 
   if (!props.hasCurrentSession) {

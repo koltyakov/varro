@@ -65,6 +65,7 @@ import {
   shouldIgnorePendingAbortStatusWithDependencies,
   updateUsageLimitStateWithDependencies,
 } from './session/session-status';
+import { captureSessionStatusSnapshotTime } from '../lib/stores/session-store';
 
 type RecheckDependencies = Parameters<typeof recheckSessionStatusWithDependencies>[0];
 
@@ -87,6 +88,25 @@ function recheckDeps(
     logError: vi.fn(),
     ...overrides,
   };
+}
+
+type StatusDependencies = ConstructorParameters<typeof SessionStatusOperations>[0];
+
+function statusOperations(overrides: Partial<StatusDependencies>) {
+  return new SessionStatusOperations({
+    pendingAbortRetryAttempts: new Map(),
+    deriveUsageLimitNoticeContext: () => null,
+    refreshProviderLimit: async () => {},
+    isDocumentVisible: () => true,
+    shouldResyncSessionAfterIdle: () => true,
+    syncSession: async () => {},
+    syncSessionMessages: async () => {},
+    loadSessionStatuses: async () => ({}),
+    loadFreshSessionStatusSnapshot: vi.fn(),
+    isActiveSession: () => true,
+    logError: vi.fn(),
+    ...overrides,
+  });
 }
 
 describe('session status helpers', () => {
@@ -464,6 +484,7 @@ describe('session status helpers', () => {
       syncSession,
       syncSessionMessages,
       loadSessionStatuses: async () => ({ 'session-1': { type: 'idle' } }),
+      loadFreshSessionStatusSnapshot: vi.fn(),
       isActiveSession: () => true,
       onSessionSettled,
       logError: vi.fn(),
@@ -494,6 +515,45 @@ describe('session status helpers', () => {
     expect(stopLoading).toHaveBeenCalledTimes(1);
     expect(syncSession).toHaveBeenCalledWith('session-1');
     expect(syncSessionMessages).toHaveBeenCalledWith('session-1');
+  });
+
+  it.each<{ server: 'busy' | 'idle'; event?: 'busy' | 'idle'; running: boolean }>([
+    { server: 'busy', running: true },
+    { server: 'idle', running: false },
+    // An event that arrives during the read is newer than the result.
+    { server: 'idle', event: 'busy', running: true },
+    { server: 'busy', event: 'idle', running: false },
+  ])(
+    'reports a run from the server or a newer event: $server, $event',
+    async ({ server, event, running }) => {
+      const operations = statusOperations({
+        loadFreshSessionStatusSnapshot: async () => {
+          const startedAt = captureSessionStatusSnapshotTime();
+          if (event) operations.setSessionStatusEntry('session-1', { type: event });
+          flushSolid();
+          return { statuses: { 'session-1': { type: server } }, startedAt };
+        },
+      });
+      // The failed send left this behind.
+      operations.setSessionStatusEntry('session-1', { type: 'busy' });
+      flushSolid();
+
+      await expect(operations.isSessionRunning('session-1')).resolves.toBe(running);
+    }
+  );
+
+  it('reports no run when the server cannot be asked', async () => {
+    const logError = vi.fn();
+    const error = new Error('offline');
+    const operations = statusOperations({
+      loadFreshSessionStatusSnapshot: async () => {
+        throw error;
+      },
+      logError,
+    });
+
+    await expect(operations.isSessionRunning('session-1')).resolves.toBe(false);
+    expect(logError).toHaveBeenCalledWith('isSessionRunning', error);
   });
 
   it('does not toggle loading for stale inactive-session rechecks', async () => {

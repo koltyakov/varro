@@ -314,6 +314,8 @@ export interface AppStateInstance {
   draftSessionId: Accessor<string | null>;
   writeOwnedDraft: (key: string, value: string) => void;
   clearDraftForSend: (key: string) => (failedText?: string, stopped?: boolean) => boolean;
+  /** True while the composer shows a prompt that failed to send, until it is edited. */
+  isFailedDraft: () => boolean;
   onBeforeDraftSwitch: (listener: () => void) => () => void;
   finishNewChatDraft: (sourceKey: string, craftedText: string) => void;
   nextPastedImageIndex: Accessor<number>;
@@ -758,8 +760,14 @@ export function createAppState(): AppStateInstance {
   }
   const pendingSends = new Map<string, symbol>();
   const latestDraftSend = new WeakMap<object, symbol>();
+  const [failedDraftKey, setFailedDraftKey] = createSignal<string | null>(null);
+  const isFailedDraft = () => {
+    publishedSelection();
+    return failedDraftKey() === key;
+  };
   function writeOwnedDraft(owner: string, next: string) {
     pendingSends.delete(owner);
+    setFailedDraftKey((failed) => (failed === owner ? null : failed));
     if (owner === key) publishText(next);
     writeInputDraft(next, owner);
   }
@@ -790,6 +798,7 @@ export function createAppState(): AppStateInstance {
       // A legacy draft may also have been adopted when returning to shared mode.
       if (!failedText || readInputDraft(source.key)) return false;
       writeOwnedDraft(source.key, failedText);
+      if (!stopped) setFailedDraftKey(source.key);
       return source.key === key;
     };
   }
@@ -1110,6 +1119,7 @@ export function createAppState(): AppStateInstance {
     draftSessionId,
     writeOwnedDraft,
     clearDraftForSend,
+    isFailedDraft,
     onBeforeDraftSwitch: (listener: () => void) => {
       draftSwitchListeners.add(listener);
       return () => draftSwitchListeners.delete(listener);
@@ -1249,6 +1259,7 @@ export const finishNewChatDraft = defaultAppState.finishNewChatDraft;
 export const draftSessionId = defaultAppState.draftSessionId;
 export const writeOwnedDraft = defaultAppState.writeOwnedDraft;
 export const clearDraftForSend = defaultAppState.clearDraftForSend;
+export const isFailedDraft = defaultAppState.isFailedDraft;
 export const onBeforeDraftSwitch = defaultAppState.onBeforeDraftSwitch;
 export const nextPastedImageIndex = defaultAppState.nextPastedImageIndex;
 export const setNextPastedImageIndex = defaultAppState.setNextPastedImageIndex;

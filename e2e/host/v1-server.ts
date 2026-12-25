@@ -266,6 +266,11 @@ export class V1Server {
                 [MODEL.modelID]: {
                   id: MODEL.modelID,
                   name: 'Test model',
+                  capabilities: {
+                    toolcall: true,
+                    input: { text: true, audio: false, image: false, video: false, pdf: false },
+                    output: { text: true, audio: false, image: false, video: false, pdf: false },
+                  },
                   cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
                   limit: { context: 100_000, output: 10_000 },
                 },

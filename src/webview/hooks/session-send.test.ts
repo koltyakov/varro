@@ -1768,6 +1768,38 @@ describe('session-send helpers', () => {
     expect(setSessionFailed).toHaveBeenNthCalledWith(2, 'session-1', true);
   });
 
+  it.each([true, false])(
+    'ends the local run of a failed send only without another turn (running: %s)',
+    async (running) => {
+      const log: string[] = [];
+      const result = await sendMessageWithDependencies(
+        sendDeps({
+          sendAsync: vi.fn(async () => {
+            log.push('send');
+            throw new Error('network failed');
+          }),
+          isSessionRunning: async (sessionId) => {
+            log.push(`check ${sessionId}`);
+            return running;
+          },
+          setSessionStatusEntry: (_, { type }) => log.push(type),
+          setSessionFailed: (_, failed) => log.push(`failed: ${failed}`),
+          stopLoading: () => log.push('stop loading'),
+          setError: (error) => log.push(`error: ${error}`),
+        }),
+        'hello'
+      );
+
+      expect(result).toBe(false);
+      expect(log.slice(log.indexOf('send'))).toEqual([
+        'send',
+        'check session-1',
+        ...(running ? [] : ['failed: true', 'idle', 'stop loading']),
+        expect.stringMatching(/^error: .*network failed$/),
+      ]);
+    }
+  );
+
   it.each([
     { active: true, preserveScrollPosition: false },
     { active: true, preserveScrollPosition: true },

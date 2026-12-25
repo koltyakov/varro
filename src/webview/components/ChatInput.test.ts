@@ -235,10 +235,10 @@ const {
   continueInterruptedSessionMock: vi.fn(async () => {}),
   editMessageMock: vi.fn<typeof UseOpenCodeModule.editMessage>(async () => true),
   forkSessionMock: vi.fn(async () => 'forked-session'),
-  initSessionMock: vi.fn(async () => {}),
+  initSessionMock: vi.fn(async (): Promise<boolean | void> => {}),
   loadOlderSessionPromptsMock: vi.fn(async () => false),
   redoSessionMock: vi.fn(async () => {}),
-  reviewSessionMock: vi.fn(async () => {}),
+  reviewSessionMock: vi.fn(async (): Promise<boolean | void> => {}),
   showSessionActionFeedbackMock: vi.fn(),
   undoSessionMock: vi.fn(async () => {}),
   runSlashCommandByNameMock: vi.fn(async () => true),
@@ -5868,6 +5868,46 @@ describe('ChatInput', () => {
     }
   );
 
+  it.each([
+    { draft: '/review', outcome: 'fails' },
+    { draft: '/review', outcome: 'throws' },
+    { draft: '/review the last commit', outcome: 'fails' },
+    { draft: '/review the last commit', outcome: 'throws' },
+    { draft: '/init in English', outcome: 'fails' },
+    { draft: '/init in English', outcome: 'throws' },
+  ])('restores $draft when its prompt $outcome', async ({ draft, outcome }) => {
+    const mock = draft.startsWith('/init') ? initSessionMock : reviewSessionMock;
+    if (outcome === 'throws') mock.mockRejectedValueOnce(new Error('Connection lost'));
+    else mock.mockResolvedValueOnce(false);
+    setStateAndFlush('activeSessionId', 'session-1');
+    setInputTextAndFlush(draft);
+    renderChatInput();
+    pressComposerEnter();
+    await settle();
+
+    expect(mock).toHaveBeenCalledOnce();
+    expect(inputText()).toBe(draft);
+    expect(sendMessageMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { typed: '', sent: true, expected: '' },
+    { typed: 'New draft', sent: false, expected: 'New draft' },
+  ])('leaves "$typed" in place after /review with text (sent: $sent)', async (testCase) => {
+    const review = createDeferred<boolean>();
+    reviewSessionMock.mockReturnValueOnce(review.promise);
+    setInputTextAndFlush('/review the last commit');
+    renderChatInput();
+    pressComposerEnter();
+    await settle();
+    expect(inputText()).toBe('');
+    if (testCase.typed) setInputTextAndFlush(testCase.typed);
+    review.resolve(testCase.sent);
+    await settle();
+
+    expect(inputText()).toBe(testCase.expected);
+  });
+
   it('preserves a newer draft when a sessions-list skill command fails', async () => {
     setStateAndFlush('commands', [
       { name: 'control', template: 'Check machines', source: 'skill' },
@@ -11014,6 +11054,47 @@ describe('ChatInput', () => {
     expect(container?.querySelector('[aria-label="Send (Enter)"]')).toBeNull();
     expect(container?.querySelector('[aria-label="Add to queue (Enter)"]')).toBeNull();
   });
+
+  it.each([
+    { draft: 'Continue the release', running: true },
+    { draft: 'Continue the release', running: false },
+    { draft: '/goal check machines', running: true },
+    { draft: '/goal check machines', running: false },
+  ])(
+    'shows Stop next to a failed "$draft" only while a turn runs (running: $running)',
+    async ({ draft, running }) => {
+      const stop = () => container?.querySelector('[aria-label="Stop"]');
+      const send = () => container?.querySelector('.toolbar-send-controls');
+      const fail = async () => {
+        setStateAndFlush('sessionStatus', { 'session-1': { type: 'busy' } });
+        // Without another turn the failure ends the run, but the busy display lasts a little longer.
+        if (!running) setStateAndFlush('sessionStatus', { 'session-1': { type: 'idle' } });
+        return false;
+      };
+      sendMessageMock.mockImplementationOnce(fail);
+      runSlashCommandByNameMock.mockImplementationOnce(fail);
+      setStateAndFlush('sessions', [session('session-1', 1)]);
+      setStateAndFlush('activeSessionId', 'session-1');
+      setStateAndFlush('commands', [{ name: 'goal', template: '', source: 'command' }]);
+      setInputTextAndFlush(draft);
+      renderChatInput();
+      pressComposerEnter();
+      await settle();
+
+      expect(inputText()).toBe(draft);
+      expect(send()).not.toBeNull();
+      expect(!!stop()).toBe(running);
+      if (!running) return;
+
+      clickSelectorAndFlush('[aria-label="Stop"]');
+      expect(abortSessionMock).toHaveBeenCalledOnce();
+      expect(inputText()).toBe(draft);
+
+      setInputTextAndFlush(`${draft} now`);
+      expect(stop()).toBeNull();
+      expect(send()).not.toBeNull();
+    }
+  );
 
   it('handles a rejected direct stop without an unhandled promise', async () => {
     abortSessionMock.mockRejectedValueOnce(new Error('abort failed'));

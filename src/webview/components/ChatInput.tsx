@@ -38,6 +38,7 @@ import {
 import {
   state,
   inputText,
+  isFailedDraft,
   currentDraftKey,
   defaultAppState,
   draftSessionId,
@@ -1554,6 +1555,7 @@ export function ChatInput(
     hasQuestion: composerHasActiveQuestion(),
     hasPermission: composerHasActivePermission(),
     showBusySendControls: showBusySendControls(),
+    failedDraft: isFailedDraft(),
     showAgentPicker: showAgentPicker(),
     showVariantPicker: showVariantPicker(),
     showModelPicker: showModelPicker(),
@@ -1655,8 +1657,14 @@ export function ChatInput(
     stopping() ||
     isDisplayBusyWithoutInterruption() ||
     (props.newSession ? pendingDraftTarget() !== undefined : preparingPrompt(composerSessionId()));
+  // Send replaces Stop while typing a follow-up. A failed prompt that returned to the composer is
+  // not a follow-up, so a turn that is still running keeps its Stop button.
   const showStopButton = createMemo(
-    () => busyOrSending() && isToolbarControlVisible('stop') && !canSend() && !isSideQuestionDraft()
+    () =>
+      busyOrSending() &&
+      isToolbarControlVisible('stop') &&
+      (!canSend() || (isFailedDraft() && showBusySendOptions())) &&
+      !isSideQuestionDraft()
   );
   const showSendControl = createMemo(
     () =>

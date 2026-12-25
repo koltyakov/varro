@@ -352,8 +352,12 @@ export function createComposerCommands(deps: CommandsOptions) {
     resetPastedImageIndex();
     setCompletionIndex(0);
     if (builtInCommand) {
-      const result = await builtInCommand;
-      finishDraft((name === 'init' || name === 'review') && result === false ? raw : undefined);
+      let result: Awaited<typeof builtInCommand> = false;
+      try {
+        result = await builtInCommand;
+      } finally {
+        finishDraft((name === 'init' || name === 'review') && result === false ? raw : undefined);
+      }
       return true;
     }
     if (serverCommandName || projectPrompt) {
@@ -381,9 +385,12 @@ export function createComposerCommands(deps: CommandsOptions) {
       // A failed recognized command must not fall through to a normal prompt send.
       return true;
     }
-    finishDraft();
-    if (!fallbackCommand) return false;
-    await fallbackCommand.action(args);
+    if (!fallbackCommand) {
+      finishDraft();
+      return false;
+    }
+    const result = await fallbackCommand.action(args);
+    finishDraft(result === false ? raw : undefined);
     return true;
   }
   return {
