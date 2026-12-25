@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   appendNativePermissionAllows,
+  missingSessionAllowPatterns,
   resolveAgentPermissionEffect,
   resolveAutoPermissionEffect,
 } from './native-permission-rules';
@@ -144,5 +145,45 @@ describe('appendNativePermissionAllows', () => {
   it('does not deduplicate across malformed rules', () => {
     const rules = [...gitRules, { action: 'shell', effect: 'unknown' }];
     expect(appendNativePermissionAllows(rules, 'shell', ['git fetch *'])).toHaveLength(5);
+  });
+});
+
+describe('missing session approvals', () => {
+  const allow = { permission: 'bash', pattern: 'npm test *', action: 'allow' };
+  const missing = (rules: readonly unknown[]) =>
+    missingSessionAllowPatterns(rules, 'bash', ['npm test *']);
+
+  it('skips approvals that no later ask overrides', () => {
+    for (const later of [
+      [],
+      [{ permission: 'edit', pattern: '*', action: 'ask' }],
+      [{ permission: 'bash', pattern: 'git push *', action: 'ask' }],
+      [{ permission: '*', pattern: '*', action: 'allow' }],
+    ])
+      expect(missing([allow, ...later])).toEqual([]);
+  });
+
+  it('restores approvals that a later ask overrides', () => {
+    for (const later of [
+      { permission: '*', pattern: '*', action: 'ask' },
+      { permission: 'bash', pattern: '*', action: 'ask' },
+      { permission: 'bash', pattern: 'npm test *', action: 'ask' },
+      { permission: 'bash', pattern: 'npm test --watch *', action: 'ask' },
+    ]) {
+      expect(missing([allow, later])).toEqual(['npm test *']);
+      expect(missing([allow, later, allow])).toEqual([]);
+    }
+  });
+
+  it('keeps a later denial ahead of an approval that is still in force', () => {
+    const deny = { permission: 'bash', pattern: 'npm test --publish *', action: 'deny' };
+    expect(missing([allow, deny])).toEqual([]);
+  });
+
+  it('adds approvals for other patterns and permissions', () => {
+    expect(missingSessionAllowPatterns([allow], 'bash', ['npm test *', 'git status *'])).toEqual([
+      'git status *',
+    ]);
+    expect(missingSessionAllowPatterns([allow], 'edit', ['npm test *'])).toEqual(['npm test *']);
   });
 });

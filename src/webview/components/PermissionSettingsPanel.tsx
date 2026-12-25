@@ -21,6 +21,7 @@ import {
   KNOWN_PERMISSION_NAMES,
   getSharedDirectPermissionRules,
   getSessionPermissionRulesForMode,
+  isSamePermissionRule,
   isScalarConfigPermission,
 } from '../../shared/permission-rules';
 import { client } from '../lib/client';
@@ -95,12 +96,7 @@ function splitSessionPermissionRules(rules: PermissionRule[], mode: PermissionMo
       (candidate) =>
         candidate.length > 0 &&
         candidate.length <= rules.length &&
-        candidate.every(
-          (rule, index) =>
-            rules[index]?.permission === rule.permission &&
-            rules[index]?.pattern === rule.pattern &&
-            rules[index]?.action === rule.action
-        )
+        candidate.every((rule, index) => isSamePermissionRule(rules[index]!, rule))
     );
   return {
     baseline: baseline ? rules.slice(0, baseline.length) : [],

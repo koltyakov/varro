@@ -137,3 +137,33 @@ export function appendNativePermissionAllows(
   }
   return result;
 }
+
+/**
+ * Patterns that a session approval still has to add. An earlier approval counts until a later `ask`
+ * can override it, for example after a mode change. A later denial is an exception to keep, so it
+ * does not cause another allowance.
+ */
+export function missingSessionAllowPatterns(
+  sessionRules: readonly unknown[],
+  permission: string,
+  patterns: readonly string[]
+): string[] {
+  const rules = sessionRules.map(asRecord);
+  return patterns.filter((pattern) => {
+    const approved = rules.findLastIndex(
+      (rule) =>
+        rule?.permission === permission && rule.pattern === pattern && rule.action === 'allow'
+    );
+    return (
+      approved < 0 ||
+      rules
+        .slice(approved + 1)
+        .some(
+          (rule) =>
+            rule?.action === 'ask' &&
+            matches(permission, String(rule.permission)) &&
+            mayOverlap(pattern, String(rule.pattern))
+        )
+    );
+  });
+}

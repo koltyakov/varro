@@ -116,6 +116,32 @@ const AUTO_APPROVE_PERMISSION_RULES: PermissionRule[] = [
   })),
 ];
 
+/** OpenCode V2 stores `bash` as `shell`, so a rule sent as either name is read back as `bash`. */
+export function isSamePermissionRule(left: PermissionRule, right: PermissionRule): boolean {
+  const name = ({ permission }: PermissionRule) => (permission === 'shell' ? 'bash' : permission);
+  return (
+    name(left) === name(right) && left.pattern === right.pattern && left.action === right.action
+  );
+}
+
+/**
+ * True when the mode's rules are in force. The user's own session rules can follow them, but a later
+ * catch-all means that another mode's rules replaced them.
+ */
+export function hasModePermissionRules(
+  current: PermissionRule[],
+  modeRules: PermissionRule[]
+): boolean {
+  for (let start = current.length - modeRules.length; start >= 0; start -= 1) {
+    if (!modeRules.every((rule, index) => isSamePermissionRule(current[start + index]!, rule)))
+      continue;
+    return !current
+      .slice(start + modeRules.length)
+      .some((rule) => rule.permission === '*' && rule.pattern === '*');
+  }
+  return false;
+}
+
 export function getSessionPermissionRulesForMode(
   mode: PermissionMode,
   _target: 'create' | 'update'

@@ -32,9 +32,17 @@ switching an existing session to default clears Varro's prior mode rules. OpenCo
 and agent configuration determines whether an action is allowed, denied, or asked. If OpenCode asks
 about `todowrite` or `question`, Varro replies once without installing a broader session rule.
 
-Ordinary sends in Default mode preserve existing session rules, including session-scoped `Allow always`
+Ordinary sends preserve existing session rules in every mode, including session-scoped `Allow always`
 approvals. Only an explicit mode change resets those rules. Sending an empty rule set is a no-op on
-v1's append-style API but clears saved approvals on v2's replacement API.
+v1's append-style API but clears saved approvals on v2's replacement API. Sending the mode rules again
+loses approvals on both: v2 replaces the list, and on v1 the new copy overrides them.
+
+In Auto and Full access, a send first reads the session from OpenCode and installs the mode rules only
+when they are not in force. User rules can follow the mode rules; a later `*` / `*` rule means another
+mode replaced them. Do not decide from the webview's cached session: sessions from other folders omit
+`permission`, and v2's `session.permissions` event is not projected. Compare rules with
+`isSamePermissionRule`, because v2 returns `shell` rules as `bash`. Resolve the mode again after the
+read, so a send cannot restore the rules of a mode the user just left.
 
 `Auto` is not a broader OpenCode rule set. OpenCode must still emit an ask so Varro has a
 specific request ID and complete action context to judge. Giving `auto` allow-all rules would bypass

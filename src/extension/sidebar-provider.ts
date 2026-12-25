@@ -105,6 +105,7 @@ import type { TrayProject, TraySession } from './macos-tray';
 import { DecisionProviders } from './decision-providers';
 import { JevClient, JevDecisions } from './jev-decisions';
 import { NativeDecisions } from './native-decisions';
+import { missingSessionAllowPatterns } from './native-permission-rules';
 import { CommitMessageService } from './commit-message-service';
 import type { ContextProvider } from './context-provider';
 import { DroppedFilesService } from './dropped-files-service';
@@ -3823,23 +3824,15 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       );
       if (session?.id !== sessionID) throw new Error('404 Session not found');
       const existing = Array.isArray(session.permission) ? session.permission : [];
-      const additions = patterns
-        .filter(
-          (pattern) =>
-            !existing.some((value) => {
-              const rule = asRecord(value);
-              return (
-                rule?.permission === permission &&
-                rule.pattern === pattern &&
-                rule.action === 'allow'
-              );
-            })
-        )
-        .map((pattern) => ({ permission, pattern, action: 'allow' }));
+      const additions = missingSessionAllowPatterns(existing, permission, patterns).map(
+        (pattern) => ({ permission, pattern, action: 'allow' })
+      );
+      if (additions.length === 0) return;
       await this.server.request(
         'PATCH',
         `/session/${encodeURIComponent(sessionID)}`,
-        { permission: [...existing, ...additions] },
+        // V1 appends the rules it receives. Sending the existing ones doubles them on every approval.
+        { permission: this.server.apiVersion === 1 ? additions : [...existing, ...additions] },
         { directory }
       );
     });

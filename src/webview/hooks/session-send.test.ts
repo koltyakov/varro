@@ -7,7 +7,10 @@ import type {
   DroppedFile,
   EditorContext,
   InlineProblemAttachment,
+  PermissionMode,
 } from '../../shared/protocol';
+import { getSessionPermissionRulesForMode } from '../../shared/permission-rules';
+import { v1Action, v2Rules } from '../../extension/opencode/v2/projection';
 import { parseInlineProblem, problemReferenceMarker } from '../lib/editor-problems';
 import type { ClipboardImage, NativePdfAttachment } from '../lib/app-state-types';
 import type { Agent, Message, MessageEntry, Part, PermissionRule, Provider } from '../types';
@@ -1869,149 +1872,118 @@ describe('session-send helpers', () => {
     expect(sendAsync).not.toHaveBeenCalled();
   });
 
-  it('applies auto-approve permission rules to sessions that have none', async () => {
-    const updateSessionPermission = echoPermissionUpdate();
-    const upsertSession = vi.fn();
+  describe('session permission rules before a send', () => {
+    const approval: PermissionRule = { permission: 'bash', pattern: 'npm test *', action: 'allow' };
+    const denial: PermissionRule = { permission: 'bash', pattern: 'git push *', action: 'deny' };
+    const modeRules = (mode: PermissionMode) => getSessionPermissionRulesForMode(mode, 'update');
+    /** The rules as OpenCode V2 stores them and Varro reads them back. */
+    const readBackFromV2 = (rules: PermissionRule[]) =>
+      // SAFETY: v2Rules validates every field of the rules that it returns.
+      v2Rules(rules).map((rule) => ({
+        permission: v1Action(String(rule.action)),
+        pattern: rule.resource,
+        action: rule.effect,
+      })) as PermissionRule[];
 
-    const ok = await ensureSessionPermissionWithDependencies(
-      {
-        getSession: () => ({ permission: undefined }),
-        buildPermissionRules: () => [{ permission: 'bash', pattern: '*', action: 'ask' }],
-        getPermissionMode: () => 'auto',
-        updateSessionPermission,
-        upsertSession,
-        setError: vi.fn(),
-      },
-      'session-1'
+    /** Later modes are the ones the user selects while the rules load. */
+    async function ensureRules(stored: PermissionRule[] | undefined, ...modes: PermissionMode[]) {
+      const updateSessionPermission = echoPermissionUpdate();
+      const loadSession = vi.fn(async () => ({ permission: stored }));
+      const upsertSession = vi.fn();
+      const setError = vi.fn();
+      const ok = await ensureSessionPermissionWithDependencies(
+        {
+          loadSession,
+          buildPermissionRules: modeRules,
+          getPermissionMode: () => (modes.length > 1 ? modes.shift()! : modes[0]!),
+          updateSessionPermission,
+          upsertSession,
+          setError,
+        },
+        'session-1'
+      );
+      return { ok, loadSession, updateSessionPermission, upsertSession, setError };
+    }
+
+    it.each(['auto', 'full'] as const)(
+      'installs %s rules in a session without them',
+      async (mode) => {
+        for (const stored of [undefined, [], [approval]]) {
+          const result = await ensureRules(stored, mode);
+
+          expect(result.ok).toBe(true);
+          expect(result.updateSessionPermission).toHaveBeenCalledExactlyOnceWith('session-1', {
+            permission: modeRules(mode),
+          });
+          expect(result.upsertSession).toHaveBeenCalledWith(
+            expect.objectContaining({ id: 'session-1' })
+          );
+        }
+      }
     );
 
-    expect(ok).toBe(true);
-    expect(updateSessionPermission).toHaveBeenCalledWith('session-1', {
-      permission: [{ permission: 'bash', pattern: '*', action: 'ask' }],
+    it.each(['auto', 'full'] as const)(
+      'keeps the rules a user added to a session in %s mode, #94',
+      async (mode) => {
+        for (const added of [[], [approval], [approval, denial]]) {
+          const rules = [...modeRules(mode), ...added];
+          for (const stored of [rules, readBackFromV2(rules)]) {
+            const result = await ensureRules(stored, mode);
+
+            expect(result.ok).toBe(true);
+            expect(result.updateSessionPermission).not.toHaveBeenCalled();
+          }
+        }
+      }
+    );
+
+    it('replaces the rules of another mode that follow the current ones', async () => {
+      // V1 appends every update, so rules of earlier modes stay in the list.
+      const fullAfterAuto = [...modeRules('auto'), approval, ...modeRules('full')];
+
+      expect(
+        (await ensureRules(fullAfterAuto, 'auto')).updateSessionPermission
+      ).toHaveBeenCalledWith('session-1', { permission: modeRules('auto') });
+      expect(
+        (await ensureRules([...fullAfterAuto, ...modeRules('auto'), approval], 'auto'))
+          .updateSessionPermission
+      ).not.toHaveBeenCalled();
     });
-    expect(upsertSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'session-1' }));
-  });
 
-  it('preserves session-scoped Always approvals when sending in default mode', async () => {
-    const updateSessionPermission = echoPermissionUpdate();
+    it('leaves session rules alone in default mode', async () => {
+      const result = await ensureRules([approval], 'default');
 
-    const ok = await ensureSessionPermissionWithDependencies(
-      {
-        getSession: () => ({
-          permission: [{ permission: 'read', pattern: '/repo/README.md', action: 'allow' }],
-        }),
-        buildPermissionRules: () => [],
-        getPermissionMode: () => 'default',
-        updateSessionPermission,
-        upsertSession: vi.fn(),
-        setError: vi.fn(),
-      },
-      'session-1'
-    );
-
-    expect(ok).toBe(true);
-    expect(updateSessionPermission).not.toHaveBeenCalled();
-  });
-
-  it('appends resolved default rules after stale full-access rules', async () => {
-    const defaultRules: PermissionRule[] = [
-      { permission: '*', pattern: '*', action: 'allow' },
-      { permission: 'bash', pattern: '*', action: 'ask' },
-    ];
-    const updateSessionPermission = echoPermissionUpdate();
-
-    await ensureSessionPermissionWithDependencies(
-      {
-        getSession: () => ({
-          permission: [{ permission: '*', pattern: '*', action: 'allow' }],
-        }),
-        buildPermissionRules: () => defaultRules,
-        getPermissionMode: () => 'default',
-        updateSessionPermission,
-        upsertSession: vi.fn(),
-        setError: vi.fn(),
-      },
-      'session-1'
-    );
-
-    expect(updateSessionPermission).toHaveBeenCalledWith('session-1', {
-      permission: defaultRules,
+      expect(result.ok).toBe(true);
+      expect(result.loadSession).not.toHaveBeenCalled();
+      expect(result.updateSessionPermission).not.toHaveBeenCalled();
     });
-  });
 
-  it('keeps default sessions without permission overrides', async () => {
-    const updateSessionPermission = vi.fn();
+    it('does not restore full access when the mode changes during the read', async () => {
+      const result = await ensureRules(modeRules('auto'), 'full', 'auto');
 
-    const ok = await ensureSessionPermissionWithDependencies(
-      {
-        getSession: () => ({ permission: undefined }),
-        buildPermissionRules: () => [],
-        getPermissionMode: () => 'default',
-        updateSessionPermission,
-        upsertSession: vi.fn(),
-        setError: vi.fn(),
-      },
-      'session-1'
-    );
-
-    expect(ok).toBe(true);
-    expect(updateSessionPermission).not.toHaveBeenCalled();
-  });
-
-  it('updates sessions missing current permission rules before sending', async () => {
-    const updateSessionPermission = echoPermissionUpdate();
-
-    const ok = await ensureSessionPermissionWithDependencies(
-      {
-        getSession: () => ({
-          permission: [{ permission: 'bash', pattern: '*', action: 'ask' }],
-        }),
-        buildPermissionRules: () => [
-          { permission: 'bash', pattern: '*', action: 'ask' },
-          { permission: 'shell', pattern: '*', action: 'ask' },
-        ],
-        getPermissionMode: () => 'default',
-        updateSessionPermission,
-        upsertSession: vi.fn(),
-        setError: vi.fn(),
-      },
-      'session-1'
-    );
-
-    expect(ok).toBe(true);
-    expect(updateSessionPermission).toHaveBeenCalledWith('session-1', {
-      permission: [
-        { permission: 'bash', pattern: '*', action: 'ask' },
-        { permission: 'shell', pattern: '*', action: 'ask' },
-      ],
+      expect(result.ok).toBe(true);
+      expect(result.updateSessionPermission).not.toHaveBeenCalled();
     });
-  });
 
-  it('keeps sessions that already have current permission rules', async () => {
-    const updateSessionPermission = vi.fn();
+    it('stops the send without changing rules when they cannot be read', async () => {
+      const updateSessionPermission = echoPermissionUpdate();
+      const setError = vi.fn();
+      const ok = await ensureSessionPermissionWithDependencies(
+        {
+          loadSession: vi.fn().mockRejectedValue(new Error('Server unavailable')),
+          buildPermissionRules: modeRules,
+          getPermissionMode: () => 'auto',
+          updateSessionPermission,
+          upsertSession: vi.fn(),
+          setError,
+        },
+        'session-1'
+      );
 
-    const ok = await ensureSessionPermissionWithDependencies(
-      {
-        getSession: () => ({
-          permission: [
-            { permission: 'bash', pattern: '*', action: 'ask' },
-            { permission: 'shell', pattern: '*', action: 'ask' },
-          ],
-        }),
-        buildPermissionRules: () => [
-          { permission: 'bash', pattern: '*', action: 'ask' },
-          { permission: 'shell', pattern: '*', action: 'ask' },
-        ],
-        getPermissionMode: () => 'default',
-        updateSessionPermission,
-        upsertSession: vi.fn(),
-        setError: vi.fn(),
-      },
-      'session-1'
-    );
-
-    expect(ok).toBe(true);
-    expect(updateSessionPermission).not.toHaveBeenCalled();
+      expect(ok).toBe(false);
+      expect(setError).toHaveBeenCalledWith('Server unavailable');
+      expect(updateSessionPermission).not.toHaveBeenCalled();
+    });
   });
 
   it('checks and retries message sync against the target session', async () => {

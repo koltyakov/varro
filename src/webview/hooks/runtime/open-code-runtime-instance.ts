@@ -3125,7 +3125,8 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     ensureSessionPermission: (sessionId, options) =>
       ensureSessionPermissionWithDependencies(
         {
-          getSession: (id) => appStore.state.sessions.find((session) => session.id === id),
+          loadSession: (id) =>
+            client.session.get(id, { directory: options?.directory ?? getSessionDirectory(id) }),
           buildPermissionRules: (mode) => getSessionPermissionRulesForMode(mode, 'update'),
           getPermissionMode: permissionsStore.getPermissionModeForSession,
           updateSessionPermission: (id, input) =>

@@ -847,6 +847,42 @@ describe('PermissionSettingsPanel', () => {
     );
   });
 
+  it('hides mode rules that OpenCode V2 returns with bash in place of shell', async () => {
+    setState(
+      storePath('sessions', [
+        {
+          id: 'session-1',
+          projectID: 'project-1',
+          directory: '/repo',
+          title: 'Session',
+          version: '2',
+          time: { created: 1, updated: 1 },
+        },
+      ])
+    );
+    setState(storePath('activeSessionId', 'session-1'));
+    setState(storePath('sessionPermissionModes', { 'session-1': 'auto' }));
+    flushSolid();
+    mocks.loadSessionRules.mockResolvedValue([
+      ...getSessionPermissionRulesForMode('auto', 'update').map((rule) =>
+        rule.permission === 'shell' ? { ...rule, permission: 'bash' } : rule
+      ),
+      { permission: 'bash', pattern: 'npm *', action: 'allow' },
+    ]);
+    cleanup = render(() => <PermissionSettingsPanel />, container);
+    flushSolid();
+    await flush();
+    flushSolid();
+
+    const sessionSection = [
+      ...container.querySelectorAll<HTMLElement>('.permission-config-section'),
+    ].find((section) => section.querySelector('h2')?.textContent === 'Current session rules')!;
+    expect(sessionSection.querySelectorAll('.permission-config-rule')).toHaveLength(1);
+    expect(
+      sessionSection.querySelector<HTMLInputElement>('input[aria-label="Pattern"]')?.value
+    ).toBe('npm *');
+  });
+
   it('does not hide generated-looking session rules with different actions', async () => {
     setState(
       storePath('sessions', [

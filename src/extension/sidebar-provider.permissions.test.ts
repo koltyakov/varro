@@ -1,5 +1,8 @@
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type, anti-slop/require-safety-comment-for-type-assertion -- These tests deliberately model malformed permission events and inspect controlled provider internals. */
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { PermissionRule } from '../shared/opencode-types';
+import { getSessionPermissionRulesForMode } from '../shared/permission-rules';
+import type { PermissionMode } from '../shared/protocol';
 import { readMaximumTestedOpenCodeVersion } from './extension-manifest';
 import {
   attachTestView,
@@ -1255,67 +1258,128 @@ describe('SidebarProvider permission replay', () => {
     });
   });
 
-  it('adds an authoritative allow rule only to the permission-owning session', async () => {
-    const server = createServer({
-      request: vi.fn((method: string, path: string, body?: unknown) => {
-        if (method === 'GET' && path === '/permission') {
-          return Promise.resolve([
-            {
-              id: 'permission-1',
-              sessionID: 'session-1',
-              permission: 'bash',
-              always: ['npm test *'],
-            },
-          ]);
-        }
-        if (method === 'GET' && path === '/session/session-1') {
-          return Promise.resolve({
-            id: 'session-1',
-            permission: [{ permission: '*', pattern: '*', action: 'ask' }],
-          });
-        }
-        if (method === 'PATCH' && path === '/session/session-1') {
-          return Promise.resolve({ id: 'session-1', ...(body as object) });
-        }
-        return Promise.resolve(undefined);
-      }),
-    });
-    const { provider } = await createSidebarProviderInstance({ server });
-    const { posted } = attachTestView(provider);
-    const providerState = provider as unknown as {
-      sessionState: { handleServerEvent(event: unknown): void };
-    };
-    providerState.sessionState.handleServerEvent({
-      type: 'session.updated',
-      properties: { info: { id: 'session-1', directory: '/repo' } },
-    });
-    server.request.mockClear();
+  describe.each([1, 2] as const)('session approvals on OpenCode V%i', (apiVersion) => {
+    const approval: PermissionRule = { permission: 'bash', pattern: 'npm test *', action: 'allow' };
 
-    await provider.handleMessage({
-      type: 'api/request',
-      payload: {
-        id: 203,
-        method: 'POST',
-        path: '/varro/permission/session-allow?directory=%2Frepo',
-        body: { sessionId: 'session-1', permissionId: 'permission-1' },
-      },
+    /** Stores session rules as the server does: V1 appends an update and V2 replaces the list. */
+    async function createSessionRules(initial: PermissionRule[]) {
+      let rules = initial;
+      let requestID = 300;
+      const patches: PermissionRule[][] = [];
+      const server = createServer({
+        apiVersion,
+        request: vi.fn((method: string, path: string, body?: { permission?: PermissionRule[] }) => {
+          if (method === 'GET' && path === '/permission') {
+            return Promise.resolve([
+              {
+                id: 'permission-1',
+                sessionID: 'session-1',
+                permission: approval.permission,
+                always: [approval.pattern],
+              },
+            ]);
+          }
+          if (path !== '/session/session-1') return Promise.resolve(undefined);
+          if (method === 'PATCH' && body?.permission) {
+            patches.push(body.permission);
+            rules = apiVersion === 1 ? [...rules, ...body.permission] : body.permission;
+          }
+          return Promise.resolve({ id: 'session-1', directory: '/repo', permission: rules });
+        }),
+      });
+      const { provider } = await createSidebarProviderInstance({ server });
+      const { posted } = attachTestView(provider);
+      const providerState = provider as unknown as {
+        sessionState: { handleServerEvent(event: unknown): void };
+      };
+      providerState.sessionState.handleServerEvent({
+        type: 'session.updated',
+        properties: { info: { id: 'session-1', directory: '/repo' } },
+      });
+      const post = async (
+        path: string,
+        body: { sessionId: string; permissionId: string } | { mode: PermissionMode }
+      ) => {
+        const id = requestID++;
+        await provider.handleMessage({
+          type: 'api/request',
+          payload: { id, method: 'POST', path: `${path}?directory=%2Frepo`, body },
+        });
+        expect(posted).not.toContainEqual({
+          type: 'api/response',
+          payload: expect.objectContaining({ id, error: expect.anything() }),
+        });
+      };
+      return {
+        patches,
+        rules: () => rules,
+        /** OpenCode uses the last rule that matches. */
+        action: () =>
+          rules.findLast(
+            (rule) =>
+              ['*', approval.permission].includes(rule.permission) &&
+              ['*', approval.pattern].includes(rule.pattern)
+          )?.action,
+        approve: () =>
+          post('/varro/permission/session-allow', {
+            sessionId: 'session-1',
+            permissionId: 'permission-1',
+          }),
+        selectMode: (mode: PermissionMode) =>
+          post('/varro/session/session-1/permission-mode', { mode }),
+      };
+    }
+
+    it('adds an authoritative allow rule only to the permission-owning session', async () => {
+      const ask: PermissionRule = { permission: '*', pattern: '*', action: 'ask' };
+      const session = await createSessionRules([ask]);
+
+      await session.approve();
+
+      expect(session.patches).toEqual([apiVersion === 1 ? [approval] : [ask, approval]]);
+      expect(session.rules()).toEqual([ask, approval]);
     });
 
-    expect(server.request).toHaveBeenCalledWith(
-      'PATCH',
-      '/session/session-1',
-      {
-        permission: [
-          { permission: '*', pattern: '*', action: 'ask' },
-          { permission: 'bash', pattern: 'npm test *', action: 'allow' },
-        ],
-      },
-      { directory: '/repo' }
+    it('does not repeat an approval that is still in force', async () => {
+      const session = await createSessionRules(getSessionPermissionRulesForMode('auto', 'update'));
+
+      await session.approve();
+      const approved = session.rules();
+      await session.approve();
+
+      expect(session.patches).toHaveLength(1);
+      expect(session.rules()).toEqual(approved);
+      expect(session.action()).toBe('allow');
+    });
+
+    it('restores an approval that repeated mode rules override, #94', async () => {
+      const auto = getSessionPermissionRulesForMode('auto', 'update');
+      const session = await createSessionRules([...auto, approval, ...auto]);
+      expect(session.action()).toBe('ask');
+
+      await session.approve();
+
+      expect(session.action()).toBe('allow');
+      expect(session.rules()).toEqual([...auto, approval, ...auto, approval]);
+    });
+
+    it.each(['full', 'default'] as const)(
+      'restores an approval after switching to %s and back to auto',
+      async (mode) => {
+        const session = await createSessionRules(
+          getSessionPermissionRulesForMode('auto', 'update')
+        );
+        await session.approve();
+        expect(session.action()).toBe('allow');
+
+        await session.selectMode(mode);
+        await session.selectMode('auto');
+        expect(session.action()).toBe('ask');
+
+        await session.approve();
+        expect(session.action()).toBe('allow');
+      }
     );
-    expect(posted).toContainEqual({
-      type: 'api/response',
-      payload: { id: 203, data: undefined },
-    });
   });
 
   it('accepts a project-catalog permission reply through the catalog root workspace', async () => {
