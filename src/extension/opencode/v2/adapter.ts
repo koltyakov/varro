@@ -127,6 +127,11 @@ type WireRequest = (
   options?: OpenCodeRequestOptions
 ) => Promise<unknown>;
 
+// A folder OpenCode has not loaded yet lists no agents until its built-in ones register.
+// The total wait stays below the two-second budget of the Ask-agent check, which reads this catalog.
+const EMPTY_AGENT_CATALOG_READS = 5;
+const EMPTY_AGENT_CATALOG_RETRY_MS = 200;
+
 /** Recent messages scanned for the user prompt that opens a requested reply's turn. */
 const V2_DIFF_ANCHOR_SCAN_LIMIT = 200;
 
@@ -714,9 +719,12 @@ export class OpenCodeV2Adapter {
       return true;
     }
     if (route === '/agent' && method === 'GET') {
-      const agents = (await data<AgentInfo[]>('GET', query('/api/agent', true))).map(
-        projectV2Agent
-      );
+      let nativeAgents = await data<AgentInfo[]>('GET', query('/api/agent', true));
+      for (let read = 1; nativeAgents.length === 0 && read < EMPTY_AGENT_CATALOG_READS; read += 1) {
+        await delay(EMPTY_AGENT_CATALOG_RETRY_MS, undefined, { signal: options.signal });
+        nativeAgents = await data<AgentInfo[]>('GET', query('/api/agent', true));
+      }
+      const agents = nativeAgents.map(projectV2Agent);
       const config = asRecord(await this.request('GET', '/config', undefined, options));
       for (const [name, value] of Object.entries(asRecord(config?.agent) ?? {})) {
         const agent = asRecord(value);

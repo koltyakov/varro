@@ -2,7 +2,7 @@ import { storePath } from '@solidjs/signals';
 import { createSignal, flush } from 'solid-js';
 import type { SessionSetupGuide } from '../../shared/session-setup';
 import { isSameWorkspacePath } from '../../shared/workspace-path';
-import { getDefaultPrimaryAgentName } from '../hooks/routing-state';
+import { getDefaultPrimaryAgentName, isProvisionalNewChatAgent } from '../hooks/routing-state';
 import {
   clearMessages,
   currentDraftKey,
@@ -200,8 +200,13 @@ export function startNewChatDraft(directory?: string | null, isWorktree = false)
   setPersistentShowSessionPicker(false);
   finishNewChatDraft(sourceKey, craftedText);
   if (state.draftScope === 'perSession') resetMessageEditState();
-  const agent = getDefaultPrimaryAgentName(state.agents, getPersistedSelectedAgent());
-  setSelectedAgent(agent, { sessionId: blankSessionId || null, persistGlobal: false });
+  const preferredAgent = getPersistedSelectedAgent();
+  const agent = getDefaultPrimaryAgentName(state.agents, preferredAgent);
+  setSelectedAgent(agent, {
+    sessionId: blankSessionId || null,
+    persistGlobal: false,
+    provisional: isProvisionalNewChatAgent(agent, preferredAgent),
+  });
   // The new chat model follows the default agent, as in OpenCode.
   // Pass the agent because state still holds the previous one in this tick.
   restoreSelectedModelForComposer(null, agent);

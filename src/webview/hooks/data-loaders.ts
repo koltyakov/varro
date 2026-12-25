@@ -113,6 +113,7 @@ export function createStateBoundDataLoaderOperations(deps: {
       ),
     listAgents: () => client.agent.list(),
     getSelectedAgent: () => appStore.state.selectedAgent,
+    isProvisionalAgentSelection: routingStore.isProvisionalAgentSelection,
     getSelectedAgentForSession: routingStore.getSelectedAgentForSession,
     getPersistedSelectedAgent: routingStore.getPersistedSelectedAgent,
     hydrateSessionSelectedAgents: routingStore.hydrateSessionSelectedAgents,
@@ -173,7 +174,7 @@ export function createDataLoaderOperations(deps: {
   getActiveSessionId(): string | null;
   getComposerSessionId(): string | null;
   /** Lets a new chat follow its agent's configured model once the catalog can resolve it. */
-  syncNewChatAgentModel?(): void;
+  syncNewChatAgentModel?(replacedAgent?: string | null): void;
   getSelectedMcpsForSession(sessionId: string): string[] | null | undefined;
   setSelectedMcpsForSession(sessionId: string, names: string[]): void;
   listQuestions(): Promise<PendingAttentionSnapshot<QuestionRequest>>;
@@ -183,6 +184,8 @@ export function createDataLoaderOperations(deps: {
   getPendingPermissionSessionIds?(): string[];
   listAgents(): Promise<Agent[]>;
   getSelectedAgent(): string | null;
+  /** Whether the agent only stands in for a new chat's default that was not listed yet. */
+  isProvisionalAgentSelection?(agent: string | null): boolean;
   getSelectedAgentForSession(sessionId: string): string | null;
   getPersistedSelectedAgent(): string | null;
   hydrateSessionSelectedAgents(agents: Record<string, string>): void;
@@ -195,6 +198,7 @@ export function createDataLoaderOperations(deps: {
       persistGlobal: boolean;
       updateSelection?: boolean;
       publishHost?: boolean;
+      provisional?: boolean;
     }
   ): void;
   listCommands(): Promise<Command[] | null | undefined>;
@@ -375,9 +379,20 @@ export function createDataLoaderOperations(deps: {
     const workspace = workspaceGeneration;
     const generation = ++agentLoadGeneration;
     const isLatest = () => workspace === workspaceGeneration && generation === agentLoadGeneration;
+    let replacedAgent: string | null = null;
     const request = inheritSupersededLoad(
-      loadAgentsWithDependencies(deps, deps.logError, isLatest).then((loaded) => {
-        if (loaded && isLatest()) deps.syncNewChatAgentModel?.();
+      loadAgentsWithDependencies(
+        {
+          ...deps,
+          setSelectedAgent: (agent, options) => {
+            replacedAgent = deps.getSelectedAgent();
+            deps.setSelectedAgent(agent, options);
+          },
+        },
+        deps.logError,
+        isLatest
+      ).then((loaded) => {
+        if (loaded && isLatest()) deps.syncNewChatAgentModel?.(replacedAgent);
         return loaded;
       }),
       workspace,
@@ -1045,13 +1060,14 @@ export async function loadAgentsWithDependencies(
     listAgents(): Promise<Agent[]>;
     getActiveSessionId(): string | null;
     getSelectedAgent(): string | null;
+    isProvisionalAgentSelection?(agent: string | null): boolean;
     getSelectedAgentForSession(sessionId: string): string | null;
     getPersistedSelectedAgent(): string | null;
     setAllAgents(agents: Agent[]): void;
     setPrimaryAgents(agents: Agent[]): void;
     setSelectedAgent(
       agent: string | null,
-      options: { sessionId?: string | null; persistGlobal: boolean }
+      options: { sessionId?: string | null; persistGlobal: boolean; provisional?: boolean }
     ): void;
   },
   logError: Logger,
@@ -1061,10 +1077,12 @@ export async function loadAgentsWithDependencies(
     const loadedAgents = await deps.listAgents();
     if (!isCurrent()) return false;
     const activeSessionId = deps.getActiveSessionId();
+    const selectedAgent = deps.getSelectedAgent();
     const routingState = reconcileLoadedAgents({
       loadedAgents,
       activeSessionId,
-      selectedAgent: deps.getSelectedAgent(),
+      selectedAgent,
+      selectedAgentProvisional: deps.isProvisionalAgentSelection?.(selectedAgent),
       sessionSelectedAgent: activeSessionId
         ? deps.getSelectedAgentForSession(activeSessionId)
         : null,

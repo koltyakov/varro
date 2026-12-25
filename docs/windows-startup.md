@@ -241,6 +241,14 @@ not a server restart. Provider reads have cancellable ten-second attempt deadlin
 Workspace invalidation cancels the old catalog owner, and aborted or superseded reads
 cannot apply late provider results or update the next workspace's waiting state.
 
+OpenCode V2's agent list does not wait for plugin activation. A folder it has not loaded yet first
+returns no agents, then only the built-in ones, then the configured ones. The adapter also adds
+agents from config, so an empty native list would offer Varro's Ask agent without Build. It
+rereads an empty list up to four times, 200 ms apart, and honors cancellation. Keep that wait below
+the two-second Ask-agent check, which reads the same catalog. When the default agent is not listed
+yet, a new chat marks its agent as provisional. A later catalog may replace a provisional agent, but
+never one the user picked, including a pick of the agent already shown.
+
 Only after an activation-pending 503, startup may read the current location's plugin
 and MCP failure inventories with a one-second host deadline. This optional read
 never gates readiness and adds no requests to normal startup. Display only bounded

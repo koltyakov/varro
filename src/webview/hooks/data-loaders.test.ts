@@ -10,10 +10,12 @@ import {
   getSelectedModelForSession,
   resetDefaultAppState,
   setPersistentShowSessionPicker,
+  setSelectedAgent as setStateSelectedAgent,
   setSelectedModel as setStateSelectedModel,
   setState,
   state,
 } from '../lib/state';
+import { startNewChatDraft } from '../lib/new-chat-draft';
 import { resetSessionStatusSnapshotTracking, sessionStore } from '../lib/stores/session-store';
 import { deriveUsageLimitNotice } from '../lib/usage-limit';
 import { getClientMocks, provider, session } from './useOpenCode.test-support';
@@ -506,10 +508,10 @@ describe('data loaders', () => {
   });
 
   it.each([
-    [null, 'build'],
-    ['custom', 'custom'],
-    ['missing', 'build'],
-  ])('restores the toolbar agent from persisted %s as %s', async (persisted, expected) => {
+    [null, 'build', { persistGlobal: false }],
+    ['custom', 'custom', { persistGlobal: false }],
+    ['missing', 'build', { persistGlobal: false, provisional: true }],
+  ])('restores the toolbar agent from persisted %s as %s', async (persisted, expected, options) => {
     const setSelectedAgent = vi.fn();
 
     await loadAgentsWithDependencies(
@@ -527,7 +529,101 @@ describe('data loaders', () => {
     );
     flushSolid();
 
-    expect(setSelectedAgent).toHaveBeenCalledWith(expected, { persistGlobal: false });
+    expect(setSelectedAgent).toHaveBeenCalledWith(expected, options);
+  });
+
+  describe('state-bound agent loading while OpenCode loads a new folder', () => {
+    const fullList = ['build', 'plan', 'ask', 'custom'].map(buildAgent);
+
+    const resetState = () => {
+      window.localStorage.clear();
+      resetDefaultAppState();
+      flushSolid();
+    };
+    beforeEach(resetState);
+    afterEach(resetState);
+
+    async function loadAgents(
+      loader: ReturnType<typeof createStateBoundLoader>,
+      agents: Agent[]
+    ): Promise<void> {
+      clientMocks.agentList.mockResolvedValueOnce(agents);
+      await loader.loadAgents();
+      flushSolid();
+    }
+
+    it('replaces the first available agent with Build once the full list arrives', async () => {
+      const loader = createStateBoundLoader();
+      await loadAgents(loader, []);
+      expect(state.selectedAgent).toBeNull();
+      await loadAgents(loader, [buildAgent('ask')]);
+      expect(state.selectedAgent).toBe('ask');
+
+      await loadAgents(loader, fullList);
+      expect(state.selectedAgent).toBe('build');
+    });
+
+    it('restores the saved default agent when only the built-in agents loaded first', async () => {
+      setStateSelectedAgent('custom');
+      setStateSelectedAgent(null, { persistGlobal: false });
+      flushSolid();
+      const loader = createStateBoundLoader();
+      await loadAgents(loader, [buildAgent('build'), buildAgent('plan')]);
+      expect(state.selectedAgent).toBe('build');
+
+      await loadAgents(loader, fullList);
+      expect(state.selectedAgent).toBe('custom');
+    });
+
+    it('also replaces an agent that New Chat picked from the partial list', async () => {
+      const loader = createStateBoundLoader();
+      await loadAgents(loader, [buildAgent('ask')]);
+      startNewChatDraft();
+      flushSolid();
+      expect(state.selectedAgent).toBe('ask');
+
+      await loadAgents(loader, fullList);
+      expect(state.selectedAgent).toBe('build');
+    });
+
+    it.each(['ask', 'plan'])('keeps %s when the user picked it', async (picked) => {
+      const loader = createStateBoundLoader();
+      await loadAgents(loader, [buildAgent('ask'), buildAgent('plan')]);
+      expect(state.selectedAgent).toBe('ask');
+      // Picking the agent that is already shown is still a choice.
+      setStateSelectedAgent(picked, { sessionId: null });
+      flushSolid();
+
+      await loadAgents(loader, fullList);
+      expect(state.selectedAgent).toBe(picked);
+      await loadAgents(loader, fullList);
+      expect(state.selectedAgent).toBe(picked);
+    });
+
+    it('does not carry the replaced agent model into the default agent', async () => {
+      const capabilities = { toolcall: true };
+      const cost = { input: 0, output: 0 };
+      const folderModel = { providerID: 'openai', modelID: 'gpt-folder' };
+      const askModel = { providerID: 'openai', modelID: 'gpt-ask' };
+      setState(
+        storePath('providers', [
+          provider('openai', {
+            'gpt-folder': { id: 'gpt-folder', name: 'Folder', capabilities, cost },
+            'gpt-ask': { id: 'gpt-ask', name: 'Ask', capabilities, cost },
+          }),
+        ])
+      );
+      setStateSelectedModel(folderModel);
+      flushSolid();
+      const ask = { ...buildAgent('ask'), model: askModel };
+      const loader = createStateBoundLoader();
+      await loadAgents(loader, [ask]);
+      expect(state.selectedModel).toEqual(askModel);
+
+      await loadAgents(loader, [buildAgent('build'), ask]);
+      expect(state.selectedAgent).toBe('build');
+      expect(state.selectedModel).toEqual(folderModel);
+    });
   });
 
   it('loads configured defaults independently of shared connection status', async () => {

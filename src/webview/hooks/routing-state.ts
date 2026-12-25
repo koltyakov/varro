@@ -4,7 +4,7 @@ import type { Agent, MessageEntry, Provider, Session, SessionStatus } from '../t
 
 type AgentSelectionUpdate = {
   value: string | null;
-  options: { sessionId?: string | null; persistGlobal: boolean };
+  options: { sessionId?: string | null; persistGlobal: boolean; provisional?: boolean };
 };
 
 export function getDefaultPrimaryAgentName(agents: Agent[], preferredAgent?: string | null) {
@@ -15,6 +15,14 @@ export function getDefaultPrimaryAgentName(agents: Agent[], preferredAgent?: str
     primaryAgents[0]?.name ||
     null
   );
+}
+
+/**
+ * Whether a new chat's agent only stands in for the default, which the catalog does not list.
+ * During startup the catalog can still be missing agents, so a fuller one may replace the stand-in.
+ */
+export function isProvisionalNewChatAgent(agent: string | null, preferredAgent?: string | null) {
+  return agent !== null && agent !== (preferredAgent || 'build');
 }
 
 export function getBuildAgentName(agents: Agent[]) {
@@ -62,6 +70,8 @@ export function reconcileLoadedAgents(args: {
   loadedAgents: Agent[];
   activeSessionId: string | null;
   selectedAgent: string | null;
+  /** The selected agent stands in for an unlisted default, so it is not the user's choice. */
+  selectedAgentProvisional?: boolean;
   sessionSelectedAgent: string | null;
   persistedSelectedAgent: string | null;
 }) {
@@ -70,17 +80,16 @@ export function reconcileLoadedAgents(args: {
   let nextSelectedAgent: AgentSelectionUpdate | null = null;
 
   if (!args.activeSessionId) {
-    const fallback = [
-      args.selectedAgent,
-      getDefaultPrimaryAgentName(primaryAgents, args.persistedSelectedAgent),
-    ].find(
-      (candidate): candidate is string =>
-        !!candidate && primaryAgents.some((agent) => agent.name === candidate)
-    );
-    if ((fallback ?? null) !== args.selectedAgent) {
+    const keepsSelection =
+      !args.selectedAgentProvisional &&
+      primaryAgents.some((agent) => agent.name === args.selectedAgent);
+    const fallback = getDefaultPrimaryAgentName(primaryAgents, args.persistedSelectedAgent);
+    if (!keepsSelection && fallback !== args.selectedAgent) {
       nextSelectedAgent = {
-        value: fallback ?? null,
-        options: { persistGlobal: false },
+        value: fallback,
+        options: isProvisionalNewChatAgent(fallback, args.persistedSelectedAgent)
+          ? { persistGlobal: false, provisional: true }
+          : { persistGlobal: false },
       };
     }
   } else if (

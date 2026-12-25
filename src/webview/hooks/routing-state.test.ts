@@ -107,7 +107,7 @@ describe('routing-state helpers', () => {
         sessionSelectedAgent: null,
         persistedSelectedAgent: 'plan',
       }).nextSelectedAgent
-    ).toEqual({ value: 'build', options: { persistGlobal: false } });
+    ).toEqual({ value: 'build', options: { persistGlobal: false, provisional: true } });
 
     expect(
       reconcileLoadedAgents({
@@ -148,7 +148,41 @@ describe('routing-state helpers', () => {
           sessionSelectedAgent: null,
           persistedSelectedAgent,
         }).nextSelectedAgent
-      ).toEqual({ value: 'build', options: { persistGlobal: false } });
+      ).toEqual({
+        value: 'build',
+        options: persistedSelectedAgent
+          ? { persistGlobal: false, provisional: true }
+          : { persistGlobal: false },
+      });
+    }
+  );
+
+  it.each([
+    ['build', null, ['ask'], 'ask'],
+    ['custom', 'custom', ['build', 'plan'], 'build'],
+  ])(
+    'replaces a stand-in once the default %s agent is listed',
+    (expected, persistedSelectedAgent, partial, standIn) => {
+      const args = { activeSessionId: null, sessionSelectedAgent: null, persistedSelectedAgent };
+      expect(
+        reconcileLoadedAgents({
+          ...args,
+          loadedAgents: partial.map((name) => agent(name)),
+          selectedAgent: null,
+        }).nextSelectedAgent
+      ).toEqual({ value: standIn, options: { persistGlobal: false, provisional: true } });
+
+      const complete = {
+        ...args,
+        loadedAgents: ['build', 'plan', 'ask', 'custom'].map((name) => agent(name)),
+        selectedAgent: standIn,
+      };
+      expect(
+        reconcileLoadedAgents({ ...complete, selectedAgentProvisional: true }).nextSelectedAgent
+      ).toEqual({ value: expected, options: { persistGlobal: false } });
+      expect(
+        reconcileLoadedAgents({ ...complete, selectedAgentProvisional: false }).nextSelectedAgent
+      ).toBeNull();
     }
   );
 

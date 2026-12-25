@@ -38,6 +38,13 @@ const activeTurnComposerAgents = new Map<string, string>();
 // Choices made here or reported by the host. List rows and session events write the agent that
 // last ran to `sessionSelectedAgents`, so that record cannot tell the choice from the last run.
 const savedSessionAgents = new Map<string, string>();
+// The visible agent while it only stands in for a new chat's default. Any other selection clears
+// it, including the user picking the same agent.
+let provisionalAgent: string | null = null;
+
+export function isProvisionalAgentSelection(agent: string | null) {
+  return agent !== null && agent === provisionalAgent;
+}
 
 function getProtectedSessionAgent(sessionId: string) {
   if (pendingAgentSelections.has(sessionId)) return state.sessionSelectedAgents[sessionId];
@@ -335,6 +342,8 @@ export function setSelectedAgent(
     persistGlobal?: boolean;
     updateSelection?: boolean;
     publishHost?: boolean;
+    /** The agent stands in for a default the catalog does not list, so a later one may replace it. */
+    provisional?: boolean;
   }
 ) {
   const persistGlobal = options?.persistGlobal ?? true;
@@ -350,6 +359,7 @@ export function setSelectedAgent(
     agent = getProtectedSessionAgent(sessionId) ?? agent;
   }
   if (options?.updateSelection !== false) {
+    provisionalAgent = options?.provisional ? agent : null;
     setState((draft) => {
       if (draft.selectedAgent !== agent) draft.selectedAgent = agent;
     });

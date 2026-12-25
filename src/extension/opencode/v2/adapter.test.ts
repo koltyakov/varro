@@ -1,5 +1,5 @@
 /* oxlint-disable anti-slop/no-module-mocking -- Tests exercise HTTP boundaries with deterministic wire responses and typed fixture assertions. */
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type {
@@ -2094,6 +2094,61 @@ describe('v2 agent catalog', () => {
       { name: 'build', options: { icon: 'binocular', temperature: 0.2 } },
       { name: 'vision', mode: 'subagent', options: { icon: 'eye' } },
     ]);
+  });
+
+  describe('while OpenCode loads a new folder', () => {
+    const nativeAgent = (id: string) => ({ id, mode: 'primary', permissions: [], request: {} });
+    const createWire = (readAgents: () => unknown[]) =>
+      vi.fn(async (_method: string, path: string) => {
+        const route = new URL(path, 'http://localhost').pathname;
+        if (route === '/api/agent') return { data: readAgents() };
+        if (route === '/api/config') return [{ info: { agents: { ask: { mode: 'primary' } } } }];
+        throw new Error(`Unexpected request: ${path}`);
+      });
+    const countAgentReads = (wire: ReturnType<typeof createWire>) =>
+      wire.mock.calls.filter(([, path]) => path.startsWith('/api/agent')).length;
+
+    // The adapter waits through node:timers/promises, which only this option fakes.
+    beforeEach(() => void vi.useFakeTimers({ fakeNodeBuiltins: true }));
+    afterEach(() => void vi.useRealTimers());
+
+    it('waits for the full list instead of offering only configured agents', async () => {
+      let reads = 0;
+      const wire = createWire(() =>
+        ++reads === 1 ? [] : [nativeAgent('build'), nativeAgent('plan'), nativeAgent('ask')]
+      );
+      const agents = new OpenCodeV2Adapter(wire).request('GET', '/agent', undefined, {
+        directory: '/new-folder',
+      });
+      await vi.runAllTimersAsync();
+
+      expect(await agents).toMatchObject([{ name: 'build' }, { name: 'plan' }, { name: 'ask' }]);
+      expect(countAgentReads(wire)).toBe(2);
+    });
+
+    it('stops waiting in time for the two-second Ask-agent check', async () => {
+      const wire = createWire(() => []);
+      const agents = new OpenCodeV2Adapter(wire).request('GET', '/agent', undefined);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(await agents).toMatchObject([{ name: 'ask' }]);
+      expect(countAgentReads(wire)).toBe(5);
+    });
+
+    it('stops reading when the request is cancelled', async () => {
+      const wire = createWire(() => []);
+      const controller = new AbortController();
+      const agents = new OpenCodeV2Adapter(wire).request('GET', '/agent', undefined, {
+        signal: controller.signal,
+      });
+      const rejected = expect(agents).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      await rejected;
+      await vi.runAllTimersAsync();
+
+      expect(countAgentReads(wire)).toBe(1);
+    });
   });
 });
 

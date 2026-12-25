@@ -9,7 +9,7 @@ import {
   setShowSessionPicker,
   state,
 } from './app-state';
-import { resolveNewChatAgentModel } from './agent-model-selection';
+import { resolveAgentSwitchModel, resolveNewChatAgentModel } from './agent-model-selection';
 import {
   canBeNewChatDefaultAgent,
   getSelectedModelForSession,
@@ -69,10 +69,22 @@ export function restoreSelectedModelForComposer(
   setSelectedModel(model, { persistGlobal: false, composerSessionId: sessionId });
 }
 
-/** Applies the new-chat agent's model once agents or providers finish loading. */
-export function syncNewChatComposerAgentModel() {
+/**
+ * Applies the new-chat agent's model once agents or providers finish loading. A replaced agent's
+ * own model must not carry over, just as when the user switches agents.
+ */
+export function syncNewChatComposerAgentModel(replacedAgent?: string | null) {
   if (getEffectiveComposerSessionId()) return;
-  const model = resolveNewChatAgentModel(state.selectedAgent);
+  const agent = state.selectedAgent;
+  const model =
+    replacedAgent && agent
+      ? resolveAgentSwitchModel({
+          sessionId: null,
+          previousAgent: replacedAgent,
+          nextAgent: agent,
+          currentModel: state.selectedModel,
+        })
+      : resolveNewChatAgentModel(agent);
   if (model) setSelectedModel(model, { persistGlobal: false, composerSessionId: null });
 }
 
