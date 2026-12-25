@@ -1888,7 +1888,11 @@ describe('session-send helpers', () => {
     /** Later modes are the ones the user selects while the rules load. */
     async function ensureRules(stored: PermissionRule[] | undefined, ...modes: PermissionMode[]) {
       const updateSessionPermission = echoPermissionUpdate();
-      const loadSession = vi.fn(async () => ({ permission: stored }));
+      const loadSession = vi.fn(async () => ({
+        id: 'session-1',
+        permission: stored,
+        metadata: { varro: { permissionMode: modes[0] } },
+      }));
       const upsertSession = vi.fn();
       const setError = vi.fn();
       const ok = await ensureSessionPermissionWithDependencies(
@@ -1913,7 +1917,7 @@ describe('session-send helpers', () => {
 
           expect(result.ok).toBe(true);
           expect(result.updateSessionPermission).toHaveBeenCalledExactlyOnceWith('session-1', {
-            permission: modeRules(mode),
+            permission: [...modeRules(mode), ...(stored ?? [])],
           });
           expect(result.upsertSession).toHaveBeenCalledWith(
             expect.objectContaining({ id: 'session-1' })
@@ -1925,7 +1929,8 @@ describe('session-send helpers', () => {
     it.each(['auto', 'full'] as const)(
       'keeps the rules a user added to a session in %s mode, #94',
       async (mode) => {
-        for (const added of [[], [approval], [approval, denial]]) {
+        const catchAll: PermissionRule = { permission: '*', pattern: '*', action: 'deny' };
+        for (const added of [[], [approval], [approval, denial], [catchAll]]) {
           const rules = [...modeRules(mode), ...added];
           for (const stored of [rules, readBackFromV2(rules)]) {
             const result = await ensureRules(stored, mode);

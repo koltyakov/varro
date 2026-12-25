@@ -22,7 +22,6 @@ import {
 import { DEFAULT_PROVIDER_LIMIT_POLL_INTERVAL_SECONDS } from '../../../shared/provider-limit-config';
 import { normalizeModelVariant } from '../../../shared/model-variant';
 import { getFollowupActionTitle } from '../../../shared/followups';
-import { getResolvedAgentPermissionRules } from '../../../shared/permission-rules';
 import { isEditorCandidate } from '../../../shared/editor-mcp';
 import { isSessionTitleFallbackCandidate } from '../../../shared/session-title';
 import { isSameWorkspacePath } from '../../../shared/workspace-path';
@@ -128,7 +127,10 @@ import {
   postFocusStateWithDependencies,
   registerFocusStateTracking,
 } from '../mount-bridge';
-import { getSessionPermissionRulesForMode } from '../permission-rules';
+import {
+  getSelectedAgentPermissionRules,
+  getSessionPermissionRulesForMode,
+} from '../permission-rules';
 import {
   deriveSelectedAgentFromMessages,
   deriveSelectedModelFromMessages,
@@ -4321,17 +4323,16 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     mode: PermissionMode,
     sessionId = appStore.state.activeSessionId
   ) {
-    const agentName = sessionId
-      ? routingStore.getSelectedAgentForSession(sessionId) || getDefaultPrimaryAgentNameFromState()
-      : null;
-    const agent = agentName
-      ? appStore.state.allAgents.find((candidate) => candidate.name === agentName)
-      : undefined;
+    const agentRules =
+      mode === 'default' && sessionId
+        ? getSelectedAgentPermissionRules(
+            appStore.state,
+            routingStore.getSelectedAgentForSession(sessionId)
+          )
+        : undefined;
     await sessionApprovalOperations.updatePermissionModeForSession(
       mode,
-      mode === 'default' && agent
-        ? getResolvedAgentPermissionRules(agent.permission)
-        : getSessionPermissionRulesForMode(mode, 'update'),
+      agentRules ?? getSessionPermissionRulesForMode(mode, 'update'),
       sessionId
     );
   }

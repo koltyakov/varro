@@ -52,7 +52,13 @@ export type OpenCodePermissionConfigRequest =
 
 export type SessionPermissionRulesRequest =
   | { kind: 'get'; sessionID: string }
-  | { kind: 'update'; sessionID: string; rules: PermissionRule[] };
+  | {
+      kind: 'update';
+      sessionID: string;
+      rules: PermissionRule[];
+      /** The selected agent's rules, which V1 needs again when a session rule is removed. */
+      defaultPermission?: PermissionRule[];
+    };
 
 export type ServerMemoryPermissionRequest =
   | { kind: 'list'; sessionID?: string }
@@ -227,7 +233,8 @@ export interface RestProxyCallbacks {
   updatePermissionRulesForSession?(
     sessionID: string,
     rules: PermissionRule[],
-    directory?: string
+    directory?: string,
+    agentRules?: PermissionRule[]
   ): Promise<PermissionRule[]>;
   activateSession(
     sessionID: string,

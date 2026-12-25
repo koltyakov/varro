@@ -551,7 +551,14 @@ export function parseSessionPermissionRulesRequest(
   const record = asRecord(body);
   const sessionID = typeof record?.sessionId === 'string' ? record.sessionId.trim() : '';
   if (!sessionID) throw new Error('Session ID is required');
-  return { kind: 'update', sessionID, rules: parsePermissionRules(record?.rules, true) };
+  const request: Extract<SessionPermissionRulesRequest, { kind: 'update' }> = {
+    kind: 'update',
+    sessionID,
+    rules: parsePermissionRules(record?.rules, true),
+  };
+  if (record?.defaultPermission !== undefined)
+    request.defaultPermission = parsePermissionRules(record.defaultPermission, true);
+  return request;
 }
 
 export function parseServerMemoryPermissionRequest(

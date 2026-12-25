@@ -1,5 +1,7 @@
+/* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof -- Session rules and metadata are an external OpenCode boundary; validate each field before using them. */
 import type { PermissionMode } from './protocol';
 import type { Agent, PermissionRule } from './opencode-types';
+import { asRecord } from './type-utils';
 
 export const KNOWN_PERMISSION_NAMES = [
   'read',
@@ -124,22 +126,102 @@ export function isSamePermissionRule(left: PermissionRule, right: PermissionRule
   );
 }
 
-/**
- * True when the mode's rules are in force. The user's own session rules can follow them, but a later
- * catch-all means that another mode's rules replaced them.
- */
-export function hasModePermissionRules(
-  current: PermissionRule[],
-  modeRules: PermissionRule[]
-): boolean {
-  for (let start = current.length - modeRules.length; start >= 0; start -= 1) {
-    if (!modeRules.every((rule, index) => isSamePermissionRule(current[start + index]!, rule)))
-      continue;
-    return !current
-      .slice(start + modeRules.length)
-      .some((rule) => rule.permission === '*' && rule.pattern === '*');
+/** The valid permission rules in a server response. */
+export function readPermissionRules(value: unknown): PermissionRule[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item): PermissionRule[] => {
+    const rule = asRecord(item);
+    const action = rule?.action;
+    if (
+      typeof rule?.permission !== 'string' ||
+      typeof rule.pattern !== 'string' ||
+      (action !== 'allow' && action !== 'ask' && action !== 'deny')
+    )
+      return [];
+    return [{ permission: rule.permission, pattern: rule.pattern, action }];
+  });
+}
+
+/** Keeps the last rule for each permission and pattern. The others can never apply. */
+export function mergeLatestPermissionRules(rules: readonly PermissionRule[]): PermissionRule[] {
+  const latest = new Map<string, PermissionRule>();
+  for (const rule of rules) {
+    const key = `${rule.permission}\0${rule.pattern}`;
+    latest.delete(key);
+    latest.set(key, rule);
   }
-  return false;
+  return [...latest.values()];
+}
+
+export type SessionPermissionLayers = {
+  /** Index of the first rule that Varro did not install. */
+  start: number;
+  /**
+   * The mode whose rules end at `start`. `default` is Varro's ask-everything fallback. Null when
+   * Varro installed nothing, or installed the selected agent's rules on V1.
+   */
+  mode: PermissionMode | null;
+  /** Approvals and rules that the user added, in evaluation order. */
+  own: PermissionRule[];
+  /** False when `own` can include agent rules that an older Varro version installed. */
+  exact: boolean;
+};
+
+const INSTALLED_RULES: ReadonlyArray<{ mode: PermissionMode; rules: PermissionRule[] }> = [
+  { mode: 'auto', rules: AUTO_APPROVE_PERMISSION_RULES },
+  { mode: 'full', rules: FULL_ACCESS_PERMISSION_RULES },
+  { mode: 'default', rules: SAFE_DEFAULT_PERMISSION_RULES },
+];
+
+/**
+ * Separates the rules that Varro installed for a mode from the user's own session rules, which
+ * always follow them. Mode rules are recognized by content. Agent rules are not, so Varro records
+ * where they end in the session metadata.
+ */
+export function splitSessionPermissionRules(session: {
+  id?: unknown;
+  permission?: unknown;
+  metadata?: unknown;
+}): SessionPermissionLayers {
+  const rules = readPermissionRules(session.permission);
+  const varro = asRecord(asRecord(session.metadata)?.varro);
+  const boundary = asRecord(varro?.permissionRulesStart);
+  // V1 copies the metadata of a session into its forks, but not the rules.
+  const recorded =
+    boundary?.sessionID === session.id &&
+    typeof boundary?.index === 'number' &&
+    boundary.index >= 0 &&
+    boundary.index <= rules.length
+      ? boundary.index
+      : undefined;
+
+  let installed: { mode: PermissionMode; end: number } | undefined;
+  for (const { mode, rules: expected } of INSTALLED_RULES) {
+    // A send can install mode rules without a record. The fallback is always recorded, so a later
+    // match is a set of short rules that the user added.
+    const last = mode === 'default' ? (recorded ?? rules.length) : rules.length;
+    for (let end = last; end >= Math.max(expected.length, installed?.end ?? 0); end -= 1) {
+      const offset = end - expected.length;
+      if (!expected.every((rule, index) => isSamePermissionRule(rules[offset + index]!, rule)))
+        continue;
+      installed = { mode, end };
+      break;
+    }
+  }
+
+  const start = Math.max(installed?.end ?? 0, recorded ?? 0);
+  const own = rules.slice(start);
+  const mode = installed?.end === start ? installed.mode : null;
+  return {
+    start,
+    mode,
+    own,
+    // Every agent's rules contain a catch-all. A user can add one too.
+    exact:
+      recorded !== undefined ||
+      (mode !== null && mode === varro?.permissionMode) ||
+      !own.some((rule) => rule.permission === '*' && rule.pattern === '*'),
+  };
 }
 
 export function getSessionPermissionRulesForMode(

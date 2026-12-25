@@ -28,21 +28,21 @@ decision in every mode, including Full access and normally automatic `question` 
 `todowrite` requests. V2 offers standing approval only when the server supplies `save` patterns.
 
 `Default` is the OpenCode-managed mode. New sessions omit a session-level permission override, and
-switching an existing session to default clears Varro's prior mode rules. OpenCode's global, project,
+switching an existing session to default ends Varro's prior mode rules. OpenCode's global, project,
 and agent configuration determines whether an action is allowed, denied, or asked. If OpenCode asks
 about `todowrite` or `question`, Varro replies once without installing a broader session rule.
 
 Ordinary sends preserve existing session rules in every mode, including session-scoped `Allow always`
-approvals. Only an explicit mode change resets those rules. Sending an empty rule set is a no-op on
-v1's append-style API but clears saved approvals on v2's replacement API. Sending the mode rules again
-loses approvals on both: v2 replaces the list, and on v1 the new copy overrides them.
+approvals. Only an explicit mode change resets those rules, and it keeps the user's denials. Sending
+an empty rule set is a no-op on v1's append-style API but clears saved approvals on v2's replacement
+API. Sending the mode rules again loses approvals on both: v2 replaces the list, and on v1 the new copy
+overrides them.
 
 In Auto and Full access, a send first reads the session from OpenCode and installs the mode rules only
-when they are not in force. User rules can follow the mode rules; a later `*` / `*` rule means another
-mode replaced them. Do not decide from the webview's cached session: sessions from other folders omit
-`permission`, and v2's `session.permissions` event is not projected. Compare rules with
-`isSamePermissionRule`, because v2 returns `shell` rules as `bash`. Resolve the mode again after the
-read, so a send cannot restore the rules of a mode the user just left.
+when they are not in force, followed by the user's own rules. Do not decide from the webview's cached
+session: sessions from other folders omit `permission`, and v2's `session.permissions` event is not
+projected. Compare rules with `isSamePermissionRule`, because v2 returns `shell` rules as `bash`.
+Resolve the mode again after the read, so a send cannot restore the rules of a mode the user just left.
 
 `Auto` is not a broader OpenCode rule set. OpenCode must still emit an ask so Varro has a
 specific request ID and complete action context to judge. Giving `auto` allow-all rules would bypass
@@ -51,6 +51,31 @@ the judge and silently turn it into `full`.
 `Full access` is not automatic judging. It deliberately changes the session rules to allow all and
 answers requests that were already queued before the rule update. It must remain an explicit user or
 workflow choice.
+
+### User Session Rules
+
+A session's rule list holds the rules that Varro installed for the mode, then the user's own approvals
+and Permissions screen rules. `splitSessionPermissionRules` is the only place that separates them:
+
+- Complete Auto, Full access, and ask-everything fallback rules are recognized by content. The last
+  set counts, because v1 keeps the rules of earlier modes.
+- The selected agent's rules, which v1 needs in Default, cannot be recognized. Every mode change and
+  Permissions screen save records where the user's rules start in
+  `metadata.varro.permissionRulesStart`, together with the session ID, because v1 copies metadata but
+  not rules into a fork.
+- A catch-all after the mode rules is the user's own only when the metadata names that mode or a
+  boundary is recorded. Otherwise it can come from agent rules that an older Varro version installed.
+  Never carry denials over from such a list: agent denials would then restrict Full access.
+
+Keep the user's denials effective. OpenCode uses the last match, so an approval that is broader than a
+denial must be followed by that denial again (`getSessionApprovalRules`). A denial of the whole approved
+scope is not repeated: OpenCode asked, so a later rule had already replaced it.
+
+V1 cannot remove a rule. To remove or narrow one, append the mode's rules again, then the remaining
+user rules. In Default, those mode rules are the selected agent's. Report the rules that the server
+returns after a save, not the requested ones. V1 also copies every denial in the parent's list into new
+subagent sessions. That includes denials that later rules replaced and those of the agent rules that
+Default installs, so a removed denial still applies to new subagents. Varro cannot change that.
 
 ### Rule Ordering
 
@@ -779,14 +804,17 @@ incoming metadata cannot bypass an active local mode update or recovery.
 
 - Switching to auto installs Varro's ask-based auto rules, invalidates the authority of older mode
   work, and syncs pending requests into the judge flow.
-- Switching to default appends the selected agent's resolved OpenCode rules after Varro's prior
-  session rules so the configured policy applies under OpenCode's append-only session update API.
-  Recovery without agent context appends a conservative ask-by-default fallback. Any unfinished auto
+- Switching to default on v1 appends the selected agent's resolved OpenCode rules after Varro's prior
+  session rules so the configured policy applies under OpenCode's append-only session update API. V2
+  replaces the list, so Varro leaves only the user's denials and OpenCode applies the agent's rules.
+  Without agent rules, Varro installs a conservative ask-by-default fallback. Any unfinished auto
   verdict must not approve after the switch.
 - Switching to full first installs allow-all rules, then responds to locally known pending requests,
   then fetches the authoritative pending list to catch hidden or missed requests.
   Those replies use `once`: the session rules already allow subsequent work. Using `always` would
   save approvals outside this session and let them survive a later return to Default.
+- Every mode change, including the fallback, keeps the user's denials that are in force and the later
+  exceptions to them (`getSessionDenials`). Approvals and other rules are reset.
 - A failed mode update rolls back only state still owned by that update. It must not undo a newer
   selection.
 
@@ -794,9 +822,9 @@ Persisted `edits` selections from versions that exposed Auto-accept edits migrat
 Legacy browser-selection imports update local storage only. Never backfill session metadata or
 permission rules while opening a workspace or loading history. Browser storage can contain sessions
 from every workspace, and every OpenCode PATCH advances `time.updated`.
-Startup fallback recovery is read-only and must not delay the webview ready handshake. A matching
-rule suffix can confirm recovery; otherwise retain the pending-recovery flag and actionable prompts
-until the user explicitly selects a mode. An earlier matching sequence is insufficient if later
+Startup fallback recovery is read-only and must not delay the webview ready handshake. Fallback rules
+that end the list, or that only denials follow, can confirm recovery; otherwise retain the
+pending-recovery flag and actionable prompts until the user explicitly selects a mode. An earlier matching sequence is insufficient if later
 rules override it. Only explicit mode changes may patch those pending rules.
 
 Do not optimistically clear permission prompts as part of a mode selection. Full mode may own them

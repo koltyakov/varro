@@ -14,19 +14,19 @@ import type {
   OpenCodePermissionConfig,
   OpenCodeGlobalPermissionConfig,
   OpenCodeServerMemoryPermissions,
-  PermissionMode,
 } from '../../shared/protocol';
 import type { PermissionRule } from '../../shared/opencode-types';
 import {
   KNOWN_PERMISSION_NAMES,
   getSharedDirectPermissionRules,
-  getSessionPermissionRulesForMode,
-  isSamePermissionRule,
   isScalarConfigPermission,
+  mergeLatestPermissionRules,
 } from '../../shared/permission-rules';
+import { getSelectedAgentPermissionRules } from '../hooks/permission-rules';
 import { client } from '../lib/client';
 import {
   getPermissionModeForSession,
+  getSelectedAgentForSession,
   requestComposerFocus,
   setShowPermissionSettings,
   state,
@@ -66,16 +66,6 @@ function getServerMemoryUnavailableReason(memory: OpenCodeServerMemoryPermission
     : memory.reason;
 }
 
-function mergeLatestPermissionRules(rules: PermissionRule[]) {
-  const latest = new Map<string, PermissionRule>();
-  for (const rule of rules) {
-    const key = `${rule.permission}\0${rule.pattern}`;
-    latest.delete(key);
-    latest.set(key, rule);
-  }
-  return [...latest.values()];
-}
-
 function isPermissionRuleSubset(rules: PermissionRule[], comparison: PermissionRule[]) {
   return rules.every((rule) =>
     comparison.some(
@@ -85,23 +75,6 @@ function isPermissionRuleSubset(rules: PermissionRule[], comparison: PermissionR
         candidate.action === rule.action
     )
   );
-}
-
-function splitSessionPermissionRules(rules: PermissionRule[], mode: PermissionMode) {
-  const candidateModes: PermissionMode[] = [mode, 'auto', 'full'];
-  const baseline = candidateModes
-    .filter((candidate, index, modes) => modes.indexOf(candidate) === index)
-    .map((candidate) => getSessionPermissionRulesForMode(candidate, 'update'))
-    .find(
-      (candidate) =>
-        candidate.length > 0 &&
-        candidate.length <= rules.length &&
-        candidate.every((rule, index) => isSamePermissionRule(rules[index]!, rule))
-    );
-  return {
-    baseline: baseline ? rules.slice(0, baseline.length) : [],
-    overrides: mergeLatestPermissionRules(baseline ? rules.slice(baseline.length) : rules),
-  };
 }
 
 function formatRuleScope(rule: PermissionRule) {
@@ -687,7 +660,6 @@ export function PermissionSettingsPanel() {
   const [error, setError] = createSignal<string | null>(null);
   const [sessionRules, setSessionRules] = createSignal<PermissionRule[]>([]);
   const [savedSessionRules, setSavedSessionRules] = createSignal<PermissionRule[]>([]);
-  const [sessionBaselineRules, setSessionBaselineRules] = createSignal<PermissionRule[]>([]);
   const [sessionLoading, setSessionLoading] = createSignal(false);
   const [sessionSaving, setSessionSaving] = createSignal(false);
   const [sessionError, setSessionError] = createSignal<string | null>(null);
@@ -807,12 +779,9 @@ export function PermissionSettingsPanel() {
     if (!session) {
       setSessionRules([]);
       setSavedSessionRules([]);
-      setSessionBaselineRules([]);
     } else if (sessionResult.status === 'fulfilled') {
-      const split = splitSessionPermissionRules(sessionResult.value, activePermissionMode());
-      setSessionBaselineRules(split.baseline.map((rule) => ({ ...rule })));
-      setSessionRules(split.overrides.map((rule) => ({ ...rule })));
-      setSavedSessionRules(split.overrides.map((rule) => ({ ...rule })));
+      setSessionRules(sessionResult.value.map((rule) => ({ ...rule })));
+      setSavedSessionRules(sessionResult.value.map((rule) => ({ ...rule })));
     } else {
       setSessionError(
         sessionResult.reason instanceof Error
@@ -873,16 +842,16 @@ export function PermissionSettingsPanel() {
     setSessionSaving(true);
     setSessionError(null);
     try {
-      const next = await client.session.savePermissionRulesForSession(
-        session.id,
-        [...sessionBaselineRules(), ...normalized],
-        { directory: session.directory }
-      );
+      const next = await client.session.savePermissionRulesForSession(session.id, normalized, {
+        directory: session.directory,
+        defaultPermission: getSelectedAgentPermissionRules(
+          state,
+          getSelectedAgentForSession(session.id)
+        ),
+      });
       if (!shouldApply()) return;
-      const split = splitSessionPermissionRules(next, activePermissionMode());
-      setSessionBaselineRules(split.baseline.map((rule) => ({ ...rule })));
-      setSessionRules(split.overrides.map((rule) => ({ ...rule })));
-      setSavedSessionRules(split.overrides.map((rule) => ({ ...rule })));
+      setSessionRules(next.map((rule) => ({ ...rule })));
+      setSavedSessionRules(next.map((rule) => ({ ...rule })));
     } catch (cause) {
       if (!shouldApply()) return;
       setSessionError(cause instanceof Error ? cause.message : 'Could not save session rules');
@@ -1048,7 +1017,8 @@ export function PermissionSettingsPanel() {
                 <div>
                   <h2>Current session rules</h2>
                   <p>
-                    Highest precedence. Changing permission mode replaces these session overrides.
+                    Highest precedence. Changing permission mode keeps deny rules and clears the
+                    rest.
                   </p>
                 </div>
                 <div class="permission-config-actions">

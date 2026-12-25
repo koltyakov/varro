@@ -1,4 +1,6 @@
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof -- Parse native permission entries at the OpenCode config boundary before matching them. */
+import type { PermissionRule } from '../shared/opencode-types';
+import { mergeLatestPermissionRules } from '../shared/permission-rules';
 import { asRecord } from '../shared/type-utils';
 
 type NativePermissionRule = {
@@ -166,4 +168,73 @@ export function missingSessionAllowPatterns(
         )
     );
   });
+}
+
+function ruleCovers(rule: PermissionRule, other: PermissionRule): boolean {
+  return covers(rule.permission, other.permission) && covers(rule.pattern, other.pattern);
+}
+
+function rulesMayOverlap(left: PermissionRule, right: PermissionRule): boolean {
+  return mayOverlap(left.permission, right.permission) && mayOverlap(left.pattern, right.pattern);
+}
+
+/** The selected denials, with each later rule that can change their result, in order. */
+function withLaterExceptions(
+  rules: readonly PermissionRule[],
+  selectDenial: (rule: PermissionRule, index: number) => boolean
+): PermissionRule[] {
+  const kept: PermissionRule[] = [];
+  for (const [index, rule] of rules.entries()) {
+    if (
+      (rule.action === 'deny' && selectDenial(rule, index)) ||
+      kept.some((earlier) => rulesMayOverlap(earlier, rule))
+    )
+      kept.push(rule);
+  }
+  return kept;
+}
+
+/**
+ * The user's session denials that stay in force when a mode change resets the other rules. A denial
+ * that a later rule fully replaces is no longer in force.
+ */
+export function getSessionDenials(ownRules: readonly PermissionRule[]): PermissionRule[] {
+  const rules = mergeLatestPermissionRules(ownRules);
+  return withLaterExceptions(
+    rules,
+    (denial, index) =>
+      !rules.slice(index + 1).some((rule) => rule.action !== 'deny' && ruleCovers(rule, denial))
+  );
+}
+
+/**
+ * Rules to add for a session approval. OpenCode uses the last match, so the user's narrower denials
+ * have to follow the approval again.
+ */
+export function getSessionApprovalRules(
+  sessionRules: readonly PermissionRule[],
+  ownRules: readonly PermissionRule[],
+  permission: string,
+  patterns: readonly string[]
+): PermissionRule[] {
+  const added: PermissionRule[] = [];
+  for (const pattern of missingSessionAllowPatterns(sessionRules, permission, patterns)) {
+    const approval: PermissionRule = { permission, pattern, action: 'allow' };
+    const current = [...ownRules, ...added];
+    const replaced = current.findLastIndex(
+      (rule) => rule.action !== 'deny' && ruleCovers(rule, approval)
+    );
+    const exceptions = withLaterExceptions(
+      current.slice(replaced + 1),
+      // OpenCode asked, so a denial of the whole approved scope was not in force.
+      (denial) => rulesMayOverlap(denial, approval) && !ruleCovers(denial, approval)
+    );
+    added.push(
+      approval,
+      ...exceptions.map((rule): PermissionRule =>
+        rule.action === 'ask' && ruleCovers(approval, rule) ? { ...rule, action: 'allow' } : rule
+      )
+    );
+  }
+  return mergeLatestPermissionRules(added);
 }

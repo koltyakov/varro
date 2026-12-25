@@ -71,7 +71,12 @@ describe('SidebarProvider session message responses', () => {
       ).updateConfirmedPermissionMode(session.id, mode);
       expect(session.metadata).toEqual({
         custom: 'preserved',
-        varro: { schemaVersion: 1, workspaceScope: 'folder', permissionMode: mode },
+        varro: {
+          schemaVersion: 1,
+          workspaceScope: 'folder',
+          permissionMode: mode,
+          permissionRulesStart: { sessionID: session.id, index: expect.any(Number) },
+        },
       });
       expect(request).toHaveBeenCalledWith(
         'PATCH',

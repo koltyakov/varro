@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import type { PermissionRule } from '../shared/opencode-types';
 import {
   appendNativePermissionAllows,
+  getSessionApprovalRules,
+  getSessionDenials,
   missingSessionAllowPatterns,
   resolveAgentPermissionEffect,
   resolveAutoPermissionEffect,
@@ -185,5 +188,84 @@ describe('missing session approvals', () => {
       'git status *',
     ]);
     expect(missingSessionAllowPatterns([allow], 'edit', ['npm test *'])).toEqual(['npm test *']);
+  });
+});
+
+function bash(action: PermissionRule['action'], pattern: string): PermissionRule {
+  return { permission: 'bash', pattern, action };
+}
+
+describe('session approvals next to denials', () => {
+  const approve = (own: PermissionRule[], pattern: string) =>
+    getSessionApprovalRules(own, own, 'bash', [pattern]);
+
+  it('keeps a narrower denial after a broader approval, #94', () => {
+    const secret = bash('deny', 'npm run multi secret *');
+    expect(approve([secret], 'npm run multi *')).toEqual([
+      bash('allow', 'npm run multi *'),
+      secret,
+    ]);
+    // A leading wildcard can match any command.
+    expect(approve([bash('deny', '* secret *')], 'npm run *')).toEqual([
+      bash('allow', 'npm run *'),
+      bash('deny', '* secret *'),
+    ]);
+  });
+
+  it('leaves denials alone when the approval cannot reach them', () => {
+    const approval = [bash('allow', 'npm run *')];
+    expect(approve([bash('deny', 'git push *')], 'npm run *')).toEqual(approval);
+    expect(approve([{ permission: 'edit', pattern: '*', action: 'deny' }], 'npm run *')).toEqual(
+      approval
+    );
+  });
+
+  it('does not bring back a denial that a later rule already replaced', () => {
+    // OpenCode asked about these commands, so the denial was not in force for them.
+    expect(approve([bash('deny', 'npm *'), bash('ask', 'npm run *')], 'npm run test *')).toEqual([
+      bash('allow', 'npm run test *'),
+    ]);
+    expect(
+      approve([bash('deny', 'npm run *'), bash('ask', 'npm run t?st *')], 'npm run test *')
+    ).toEqual([bash('allow', 'npm run test *')]);
+  });
+
+  it('keeps the exceptions to a denial and approves the questions it covers', () => {
+    const rules = [
+      bash('deny', 'npm run db *'),
+      bash('allow', 'npm run db status *'),
+      bash('ask', 'npm run db seed *'),
+    ];
+    expect(approve(rules, 'npm run *')).toEqual([
+      bash('allow', 'npm run *'),
+      bash('deny', 'npm run db *'),
+      bash('allow', 'npm run db status *'),
+      bash('allow', 'npm run db seed *'),
+    ]);
+  });
+});
+
+describe('session denials across mode changes', () => {
+  it('keeps denials and drops approvals and questions', () => {
+    expect(
+      getSessionDenials([
+        bash('allow', 'npm *'),
+        bash('deny', 'git push *'),
+        bash('ask', 'curl *'),
+        { permission: '*', pattern: '*', action: 'deny' },
+      ])
+    ).toEqual([bash('deny', 'git push *'), { permission: '*', pattern: '*', action: 'deny' }]);
+  });
+
+  it('drops denials that a later rule fully replaced', () => {
+    expect(getSessionDenials([bash('deny', 'npm run a *'), bash('allow', 'npm run *')])).toEqual(
+      []
+    );
+    expect(getSessionDenials([bash('deny', 'npm run *'), bash('ask', 'npm run *')])).toEqual([]);
+  });
+
+  it('keeps a later exception to a denial', () => {
+    const rules = [bash('deny', 'npm run *'), bash('allow', 'npm run test *')];
+    expect(getSessionDenials(rules)).toEqual(rules);
   });
 });

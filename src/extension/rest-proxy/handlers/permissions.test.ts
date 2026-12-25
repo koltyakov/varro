@@ -21,6 +21,7 @@ import type { RestProxyCallbacks } from '../types';
 import { ServerMemoryPermissionStore } from '../../server-memory-permission-store';
 import { fixture as testFixture } from '../../../webview/test-fixtures';
 import type { OpenCodeServerMemoryPermission } from '../../../shared/opencode-types';
+import { getSessionPermissionRulesForMode } from '../../../shared/permission-rules';
 import type { Persistence } from '../../../shared/persistence';
 describe('RestProxy permissions', () => {
   it('routes leased auto-approve judge requests after server startup', async () => {
@@ -720,11 +721,52 @@ describe('RestProxy permissions', () => {
       makePayload(855, 'POST', '/varro/permission/session-rules?directory=%2Frepo', {
         sessionId: 'session-1',
         rules,
+        defaultPermission: rules.slice(0, 1),
       })
     );
 
-    expect(updatePermissionRulesForSession).toHaveBeenCalledWith('session-1', rules, '/repo');
+    expect(updatePermissionRulesForSession).toHaveBeenCalledWith(
+      'session-1',
+      rules,
+      '/repo',
+      rules.slice(0, 1)
+    );
     expectApiResponse(callbacks, { id: 855, data: rules });
+  });
+
+  it("lists only the user's own current-session rules, #94", async () => {
+    const own = { permission: 'bash', pattern: 'npm test *', action: 'allow' as const };
+    const deny = { permission: 'bash', pattern: 'git push *', action: 'deny' as const };
+    const { proxy, callbacks } = createProxy({
+      server: serverWith((_method: string, path: string) =>
+        Promise.resolve(
+          path === '/session/session-1'
+            ? {
+                id: 'session-1',
+                directory: '/repo',
+                // V1 keeps the rules of earlier modes in the list.
+                permission: [
+                  ...getSessionPermissionRulesForMode('auto', 'update'),
+                  deny,
+                  ...getSessionPermissionRulesForMode('full', 'update'),
+                  { ...own, action: 'ask' },
+                  own,
+                ],
+              }
+            : undefined
+        )
+      ),
+    });
+
+    await proxy.handleRequest(
+      makePayload(
+        856,
+        'GET',
+        '/varro/permission/session-rules?sessionId=session-1&directory=%2Frepo'
+      )
+    );
+
+    expectApiResponse(callbacks, { id: 856, data: [own] });
   });
 
   it('lists and retracts server-memory permissions for the session project', async () => {

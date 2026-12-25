@@ -15,6 +15,9 @@ import type { OpenCodeModelRouting, PermissionRule, Session } from '../shared/op
 import {
   getSafeDefaultPermissionRules,
   getSessionPermissionRulesForMode,
+  mergeLatestPermissionRules,
+  readPermissionRules,
+  splitSessionPermissionRules,
 } from '../shared/permission-rules';
 import type {
   ChatModelSelection,
@@ -105,7 +108,7 @@ import type { TrayProject, TraySession } from './macos-tray';
 import { DecisionProviders } from './decision-providers';
 import { JevClient, JevDecisions } from './jev-decisions';
 import { NativeDecisions } from './native-decisions';
-import { missingSessionAllowPatterns } from './native-permission-rules';
+import { getSessionApprovalRules, getSessionDenials } from './native-permission-rules';
 import { CommitMessageService } from './commit-message-service';
 import type { ContextProvider } from './context-provider';
 import { DroppedFilesService } from './dropped-files-service';
@@ -1325,11 +1328,12 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           patterns,
           directory ?? endpointServer.getWorkspaceCwd()
         ),
-      updatePermissionRulesForSession: (sessionID, rules, directory) =>
+      updatePermissionRulesForSession: (sessionID, rules, directory, agentRules) =>
         this.updatePermissionRulesForSession(
           sessionID,
           rules,
-          directory ?? endpointServer.getWorkspaceCwd()
+          directory ?? endpointServer.getWorkspaceCwd(),
+          agentRules
         ),
       openReferencedSession: async (session) => {
         if (this.disposing) return;
@@ -3621,7 +3625,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       try {
         const permission =
           mode === 'default'
-            ? (defaultPermission ?? getSafeDefaultPermissionRules())
+            ? this.getDefaultModeRules(defaultPermission)
             : getSessionPermissionRulesForMode(mode, 'update');
         session = await this.patchSessionPermissionMode(
           sessionID,
@@ -3784,30 +3788,63 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     const session = asRecord(await this.server.request('GET', path, undefined, { directory }));
     if (session?.id !== sessionID) throw new Error('Cannot verify session permission metadata');
     const metadata = asRecord(session.metadata) ?? {};
+    const layers = splitSessionPermissionRules(session);
     if (readOnly) {
-      const existing = Array.isArray(session.permission) ? session.permission : [];
-      const confirmed =
-        permission &&
-        existing.length >= permission.length &&
-        permission.every((rule, index) => {
-          const current = asRecord(existing[existing.length - permission.length + index]);
-          return (
-            current?.permission === rule.permission &&
-            current.pattern === rule.pattern &&
-            current.action === rule.action
-          );
-        });
-      if (!confirmed) {
+      // The user's denials only narrow the fallback. Any other rule needs an explicit selection.
+      if (layers.mode !== mode || layers.own.some((rule) => rule.action !== 'deny')) {
         throw new Error('Select a permission mode to resolve the pending session rules');
       }
       return session;
     }
-    if (!permission && asRecord(metadata.varro)?.permissionMode === mode) return session;
+    if (!permission) {
+      if (asRecord(metadata.varro)?.permissionMode === mode) return session;
+      return this.server.request(
+        'PATCH',
+        path,
+        { metadata: mergeVarroSessionMetadata(metadata, { permissionMode: mode }) },
+        { directory }
+      );
+    }
     const body: Pick<Session, 'metadata' | 'permission'> = {
-      metadata: mergeVarroSessionMetadata(metadata, { permissionMode: mode }),
+      metadata: mergeVarroSessionMetadata(metadata, {
+        permissionMode: mode,
+        permissionRulesStart: {
+          sessionID,
+          index: this.permissionPatchOffset(session) + permission.length,
+        },
+      }),
+      permission: [...permission, ...(layers.exact ? getSessionDenials(layers.own) : [])],
     };
-    if (permission) body.permission = permission;
     return this.server.request('PATCH', path, body, { directory });
+  }
+
+  /** V1 appends the rules of an update to the session's list. V2 replaces the list. */
+  private permissionPatchOffset(session: { permission?: unknown }): number {
+    return this.server.apiVersion === 1 ? readPermissionRules(session.permission).length : 0;
+  }
+
+  /**
+   * V1 cannot remove the rules of an earlier mode, so the agent's own rules have to follow them. V2
+   * applies those rules itself once the session list is empty.
+   */
+  private getDefaultModeRules(agentRules: PermissionRule[] | undefined): PermissionRule[] {
+    if (this.server.apiVersion === 2 && agentRules) return [];
+    // An empty V1 update changes nothing and would leave the earlier mode in force.
+    return agentRules?.length ? agentRules : getSafeDefaultPermissionRules();
+  }
+
+  private async loadSessionPermissionLayers(sessionID: string, directory?: string) {
+    const session = asRecord(
+      await this.server.request('GET', `/session/${encodeURIComponent(sessionID)}`, undefined, {
+        directory,
+      })
+    );
+    if (session?.id !== sessionID) throw new Error('404 Session not found');
+    return {
+      session,
+      rules: readPermissionRules(session.permission),
+      layers: splitSessionPermissionRules(session),
+    };
   }
 
   private allowPermissionForSession(
@@ -3817,40 +3854,75 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     directory?: string
   ): Promise<void> {
     return this.enqueuePermissionModeOperation(sessionID, async () => {
-      const session = asRecord(
-        await this.server.request('GET', `/session/${encodeURIComponent(sessionID)}`, undefined, {
-          directory,
-        })
-      );
-      if (session?.id !== sessionID) throw new Error('404 Session not found');
-      const existing = Array.isArray(session.permission) ? session.permission : [];
-      const additions = missingSessionAllowPatterns(existing, permission, patterns).map(
-        (pattern) => ({ permission, pattern, action: 'allow' })
-      );
+      const { rules, layers } = await this.loadSessionPermissionLayers(sessionID, directory);
+      const additions = getSessionApprovalRules(rules, layers.own, permission, patterns);
       if (additions.length === 0) return;
       await this.server.request(
         'PATCH',
         `/session/${encodeURIComponent(sessionID)}`,
-        // V1 appends the rules it receives. Sending the existing ones doubles them on every approval.
-        { permission: this.server.apiVersion === 1 ? additions : [...existing, ...additions] },
+        {
+          permission:
+            this.server.apiVersion === 1
+              ? additions
+              : [
+                  ...rules.slice(0, layers.start),
+                  ...mergeLatestPermissionRules([...layers.own, ...additions]),
+                ],
+        },
         { directory }
       );
     });
   }
 
+  /** Replaces the user's own session rules and returns the ones now in force. */
   private updatePermissionRulesForSession(
     sessionID: string,
-    rules: PermissionRule[],
-    directory?: string
+    requested: PermissionRule[],
+    directory?: string,
+    agentRules?: PermissionRule[]
   ): Promise<PermissionRule[]> {
     return this.enqueuePermissionModeOperation(sessionID, async () => {
-      await this.server.request(
-        'PATCH',
-        `/session/${encodeURIComponent(sessionID)}`,
-        { permission: rules },
-        { directory }
+      const { session, rules, layers } = await this.loadSessionPermissionLayers(
+        sessionID,
+        directory
       );
-      return rules;
+      const own = mergeLatestPermissionRules(layers.own);
+      const next = mergeLatestPermissionRules(requested);
+      let permission = [...rules.slice(0, layers.start), ...next];
+      // Without an exact boundary, recording one would claim older agent rules as the user's own.
+      let start = layers.exact ? layers.start : undefined;
+      if (this.server.apiVersion === 1) {
+        const hasScope = (rule: PermissionRule) => (candidate: PermissionRule | undefined) =>
+          candidate?.permission === rule.permission && candidate.pattern === rule.pattern;
+        const changed = own.findIndex(
+          (rule, index) => !hasScope(rule)(next[index]) || next[index]?.action !== rule.action
+        );
+        const unchanged = changed < 0 ? own.length : changed;
+        permission = next.slice(unchanged);
+        if (own.slice(unchanged).some((rule) => !permission.some(hasScope(rule)))) {
+          // V1 keeps every rule, so install the mode again to override the ones being removed.
+          const modeRules =
+            layers.mode && layers.mode !== 'default'
+              ? getSessionPermissionRulesForMode(layers.mode, 'update')
+              : this.getDefaultModeRules(layers.mode ? undefined : agentRules);
+          permission = [...modeRules, ...next];
+          start = rules.length + modeRules.length;
+        }
+        if (permission.length === 0) return next;
+      }
+      const body: Pick<Session, 'metadata' | 'permission'> = { permission };
+      if (start !== undefined)
+        body.metadata = mergeVarroSessionMetadata(session.metadata, {
+          permissionRulesStart: { sessionID, index: start },
+        });
+      const updated = asRecord(
+        await this.server.request('PATCH', `/session/${encodeURIComponent(sessionID)}`, body, {
+          directory,
+        })
+      );
+      return updated?.id === sessionID
+        ? mergeLatestPermissionRules(splitSessionPermissionRules(updated).own)
+        : next;
     });
   }
 

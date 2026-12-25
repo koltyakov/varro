@@ -1140,27 +1140,6 @@ export class OpenCodeConfigService {
     return rules;
   }
 
-  normalizeSessionPermissionRules(value: unknown): PermissionRule[] {
-    if (!Array.isArray(value)) return [];
-    const rules: PermissionRule[] = [];
-    for (const item of value) {
-      const rule = asRecord(item);
-      if (
-        typeof rule?.permission !== 'string' ||
-        typeof rule.pattern !== 'string' ||
-        (rule.action !== 'allow' && rule.action !== 'ask' && rule.action !== 'deny')
-      ) {
-        continue;
-      }
-      rules.push({
-        permission: rule.permission,
-        pattern: rule.pattern,
-        action: rule.action,
-      });
-    }
-    return rules;
-  }
-
   async readServerMemoryPermissions(
     sessionID?: string,
     directory?: string,

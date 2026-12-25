@@ -3,8 +3,7 @@ import { storePath } from '@solidjs/signals';
 import { render } from '@solidjs/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenCodePermissionConfig } from '../../shared/protocol';
-import type { PermissionRule } from '../../shared/opencode-types';
-import { getSessionPermissionRulesForMode } from '../../shared/permission-rules';
+import type { Agent, PermissionRule } from '../../shared/opencode-types';
 import {
   composerFocusKey,
   setShowPermissionSettings,
@@ -89,6 +88,9 @@ beforeEach(() => {
   setState(storePath('activeSessionId', null));
   flushSolid();
   setState(storePath('sessionPermissionModes', {}));
+  flushSolid();
+  setState(storePath('agents', []));
+  setState(storePath('allAgents', []));
   flushSolid();
   setState(
     storePath('serverStatus', { state: 'running', apiVersion: 1, url: 'http://localhost:4096' })
@@ -804,7 +806,9 @@ describe('PermissionSettingsPanel', () => {
     ).toBe('session-b rule');
   });
 
-  it('infers hidden mode rules and keeps only the latest session override', async () => {
+  it('shows the saved session rules and sends the agent rules with a removal, #94', async () => {
+    const agentRules: PermissionRule[] = [{ permission: '*', pattern: '*', action: 'allow' }];
+    const denial: PermissionRule = { permission: 'bash', pattern: 'git push *', action: 'deny' };
     setState(
       storePath('sessions', [
         {
@@ -817,16 +821,14 @@ describe('PermissionSettingsPanel', () => {
         },
       ])
     );
-    flushSolid();
+    const agent: Agent = { name: 'build', mode: 'primary', permission: agentRules, options: {} };
+    setState(storePath('agents', [agent]));
+    setState(storePath('allAgents', [agent]));
     setState(storePath('activeSessionId', 'session-1'));
     flushSolid();
-    setState(storePath('sessionPermissionModes', { 'session-1': 'default' }));
-    flushSolid();
-    mocks.loadSessionRules.mockResolvedValue([
-      ...getSessionPermissionRulesForMode('auto', 'update'),
-      { permission: 'bash', pattern: 'npm *', action: 'ask' },
-      { permission: 'bash', pattern: 'npm *', action: 'allow' },
-    ]);
+    mocks.loadSessionRules.mockResolvedValue([denial]);
+    // The server still enforces the rule, so the panel must not claim that it is gone.
+    mocks.saveSessionRules.mockResolvedValue([denial]);
     cleanup = render(() => <PermissionSettingsPanel />, container);
     flushSolid();
     await flush();
@@ -835,88 +837,22 @@ describe('PermissionSettingsPanel', () => {
     const sessionSection = [
       ...container.querySelectorAll<HTMLElement>('.permission-config-section'),
     ].find((section) => section.querySelector('h2')?.textContent === 'Current session rules')!;
-    expect(sessionSection.querySelectorAll('.permission-config-rule')).toHaveLength(1);
-    expect(
-      sessionSection.querySelector<HTMLInputElement>('input[aria-label="Permission name"]')?.value
-    ).toBe('bash');
-    expect(
-      sessionSection.querySelector<HTMLInputElement>('input[aria-label="Pattern"]')?.value
-    ).toBe('npm *');
-    expect(sessionSection.querySelector('.permission-config-action-button')?.textContent).toContain(
-      'Allow'
-    );
-  });
-
-  it('hides mode rules that OpenCode V2 returns with bash in place of shell', async () => {
-    setState(
-      storePath('sessions', [
-        {
-          id: 'session-1',
-          projectID: 'project-1',
-          directory: '/repo',
-          title: 'Session',
-          version: '2',
-          time: { created: 1, updated: 1 },
-        },
-      ])
-    );
-    setState(storePath('activeSessionId', 'session-1'));
-    setState(storePath('sessionPermissionModes', { 'session-1': 'auto' }));
+    expect(sessionSection.textContent).toContain('keeps deny rules');
+    sessionSection.querySelector<HTMLButtonElement>('[aria-label="Remove rule"]')!.click();
     flushSolid();
-    mocks.loadSessionRules.mockResolvedValue([
-      ...getSessionPermissionRulesForMode('auto', 'update').map((rule) =>
-        rule.permission === 'shell' ? { ...rule, permission: 'bash' } : rule
-      ),
-      { permission: 'bash', pattern: 'npm *', action: 'allow' },
-    ]);
-    cleanup = render(() => <PermissionSettingsPanel />, container);
+    expect(sessionSection.querySelectorAll('.permission-config-rule')).toHaveLength(0);
+    sessionSection.querySelector<HTMLButtonElement>('.permission-settings-save')!.click();
     flushSolid();
     await flush();
     flushSolid();
 
-    const sessionSection = [
-      ...container.querySelectorAll<HTMLElement>('.permission-config-section'),
-    ].find((section) => section.querySelector('h2')?.textContent === 'Current session rules')!;
-    expect(sessionSection.querySelectorAll('.permission-config-rule')).toHaveLength(1);
+    expect(mocks.saveSessionRules).toHaveBeenCalledWith('session-1', [], {
+      directory: '/repo',
+      defaultPermission: agentRules,
+    });
     expect(
       sessionSection.querySelector<HTMLInputElement>('input[aria-label="Pattern"]')?.value
-    ).toBe('npm *');
-  });
-
-  it('does not hide generated-looking session rules with different actions', async () => {
-    setState(
-      storePath('sessions', [
-        {
-          id: 'session-1',
-          projectID: 'project-1',
-          directory: '/repo',
-          title: 'Session',
-          version: '1',
-          time: { created: 1, updated: 1 },
-        },
-      ])
-    );
-    flushSolid();
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setState(storePath('sessionPermissionModes', { 'session-1': 'auto' }));
-    flushSolid();
-    const autoRules = getSessionPermissionRulesForMode('auto', 'update');
-    mocks.loadSessionRules.mockResolvedValue([
-      { ...autoRules[0]!, action: 'allow' },
-      ...autoRules.slice(1),
-    ]);
-    cleanup = render(() => <PermissionSettingsPanel />, container);
-    flushSolid();
-    await flush();
-    flushSolid();
-
-    const sessionSection = [
-      ...container.querySelectorAll<HTMLElement>('.permission-config-section'),
-    ].find((section) => section.querySelector('h2')?.textContent === 'Current session rules')!;
-    expect(sessionSection.querySelectorAll('.permission-config-rule')).toHaveLength(
-      autoRules.length
-    );
+    ).toBe('git push *');
   });
 
   it('adds and saves a project permission rule', async () => {

@@ -17,7 +17,11 @@ type VarroModelMetadata = {
 
 export function mergeVarroSessionMetadata(
   metadata: unknown,
-  update: SessionSelectionMetadata & { permissionMode?: PermissionMode }
+  update: SessionSelectionMetadata & {
+    permissionMode?: PermissionMode;
+    /** Where the user's own session permission rules start. See `splitSessionPermissionRules`. */
+    permissionRulesStart?: { sessionID: string; index: number };
+  }
 ) {
   const existing = asRecord(metadata);
   const varro: UnknownRecord = {
@@ -25,6 +29,7 @@ export function mergeVarroSessionMetadata(
     schemaVersion: VARRO_SESSION_METADATA_VERSION,
   };
   if (update.permissionMode !== undefined) varro.permissionMode = update.permissionMode;
+  if (update.permissionRulesStart) varro.permissionRulesStart = update.permissionRulesStart;
   if (update.agent !== undefined) varro.agent = update.agent;
   if (update.model) {
     const model: VarroModelMetadata = {

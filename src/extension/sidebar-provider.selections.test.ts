@@ -555,6 +555,7 @@ describe('session selection metadata', () => {
         model: { provider: 'openai', model: 'test-model', variant: 'high' },
         agent: 'plan',
         permissionMode: 'auto',
+        permissionRulesStart: { sessionID: 'session-1', index: expect.any(Number) },
       },
     });
     const secondServer = createServer({ request });

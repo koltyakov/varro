@@ -2,6 +2,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { PermissionRule } from '../shared/opencode-types';
 import { getSessionPermissionRulesForMode } from '../shared/permission-rules';
+import { asRecord } from '../shared/type-utils';
 import type { PermissionMode } from '../shared/protocol';
 import { readMaximumTestedOpenCodeVersion } from './extension-manifest';
 import {
@@ -1260,32 +1261,55 @@ describe('SidebarProvider permission replay', () => {
 
   describe.each([1, 2] as const)('session approvals on OpenCode V%i', (apiVersion) => {
     const approval: PermissionRule = { permission: 'bash', pattern: 'npm test *', action: 'allow' };
+    const denial: PermissionRule = { permission: 'bash', pattern: 'npm run db *', action: 'deny' };
+    const agentRules: PermissionRule[] = [
+      { permission: '*', pattern: '*', action: 'allow' },
+      { permission: 'edit', pattern: '*', action: 'deny' },
+    ];
+    const responseWith = (data: PermissionRule[]) =>
+      expect.objectContaining({ payload: expect.objectContaining({ data }) });
 
     /** Stores session rules as the server does: V1 appends an update and V2 replaces the list. */
-    async function createSessionRules(initial: PermissionRule[]) {
+    async function createSessionRules(
+      initial: PermissionRule[],
+      { metadata = {}, always = [approval.pattern] }: { metadata?: object; always?: string[] } = {}
+    ) {
       let rules = initial;
+      let sessionMetadata = metadata;
       let requestID = 300;
       const patches: PermissionRule[][] = [];
       const server = createServer({
         apiVersion,
-        request: vi.fn((method: string, path: string, body?: { permission?: PermissionRule[] }) => {
-          if (method === 'GET' && path === '/permission') {
-            return Promise.resolve([
-              {
-                id: 'permission-1',
-                sessionID: 'session-1',
-                permission: approval.permission,
-                always: [approval.pattern],
-              },
-            ]);
+        request: vi.fn(
+          (
+            method: string,
+            path: string,
+            body?: { permission?: PermissionRule[]; metadata?: object }
+          ) => {
+            if (method === 'GET' && path === '/permission') {
+              return Promise.resolve([
+                {
+                  id: 'permission-1',
+                  sessionID: 'session-1',
+                  permission: approval.permission,
+                  always,
+                },
+              ]);
+            }
+            if (path !== '/session/session-1') return Promise.resolve(undefined);
+            if (method === 'PATCH' && body?.permission) {
+              patches.push(body.permission);
+              rules = apiVersion === 1 ? [...rules, ...body.permission] : body.permission;
+            }
+            if (method === 'PATCH' && body?.metadata) sessionMetadata = body.metadata;
+            return Promise.resolve({
+              id: 'session-1',
+              directory: '/repo',
+              permission: rules,
+              metadata: sessionMetadata,
+            });
           }
-          if (path !== '/session/session-1') return Promise.resolve(undefined);
-          if (method === 'PATCH' && body?.permission) {
-            patches.push(body.permission);
-            rules = apiVersion === 1 ? [...rules, ...body.permission] : body.permission;
-          }
-          return Promise.resolve({ id: 'session-1', directory: '/repo', permission: rules });
-        }),
+        ),
       });
       const { provider } = await createSidebarProviderInstance({ server });
       const { posted } = attachTestView(provider);
@@ -1298,21 +1322,51 @@ describe('SidebarProvider permission replay', () => {
       });
       const post = async (
         path: string,
-        body: { sessionId: string; permissionId: string } | { mode: PermissionMode }
+        body?:
+          | { sessionId: string; permissionId: string }
+          | { mode: PermissionMode; defaultPermission?: PermissionRule[] }
+          | { sessionId: string; rules: PermissionRule[]; defaultPermission: PermissionRule[] }
       ) => {
         const id = requestID++;
         await provider.handleMessage({
           type: 'api/request',
-          payload: { id, method: 'POST', path: `${path}?directory=%2Frepo`, body },
+          payload: {
+            id,
+            method: body ? 'POST' : 'GET',
+            path: `${path}${path.includes('?') ? '&' : '?'}directory=%2Frepo`,
+            body,
+          },
         });
         expect(posted).not.toContainEqual({
           type: 'api/response',
           payload: expect.objectContaining({ id, error: expect.anything() }),
         });
+        return posted.find((message) => {
+          const response = asRecord(message);
+          return response?.type === 'api/response' && asRecord(response.payload)?.id === id;
+        });
       };
       return {
         patches,
         rules: () => rules,
+        /** The action for a concrete command, from the rules that name it, its script, or all. */
+        actionFor: (command: string) =>
+          rules.findLast(
+            (rule) =>
+              ['*', 'bash'].includes(rule.permission) &&
+              (rule.pattern.endsWith('*')
+                ? `${command} `.startsWith(rule.pattern.slice(0, -1))
+                : rule.pattern === command)
+          )?.action,
+        selectModeWithoutAgent: () =>
+          post('/varro/session/session-1/permission-mode', { mode: 'default' }),
+        listOwn: () => post('/varro/permission/session-rules?sessionId=session-1'),
+        saveOwn: (own: PermissionRule[]) =>
+          post('/varro/permission/session-rules', {
+            sessionId: 'session-1',
+            rules: own,
+            defaultPermission: agentRules,
+          }),
         /** OpenCode uses the last rule that matches. */
         action: () =>
           rules.findLast(
@@ -1326,7 +1380,10 @@ describe('SidebarProvider permission replay', () => {
             permissionId: 'permission-1',
           }),
         selectMode: (mode: PermissionMode) =>
-          post('/varro/session/session-1/permission-mode', { mode }),
+          post(
+            '/varro/session/session-1/permission-mode',
+            mode === 'default' ? { mode, defaultPermission: agentRules } : { mode }
+          ),
       };
     }
 
@@ -1380,6 +1437,109 @@ describe('SidebarProvider permission replay', () => {
         expect(session.action()).toBe('allow');
       }
     );
+
+    it('does not let a broader approval override a session denial, #94', async () => {
+      const session = await createSessionRules(
+        [...getSessionPermissionRulesForMode('auto', 'update'), denial],
+        { always: ['npm run *'] }
+      );
+
+      await session.approve();
+      expect(session.actionFor('npm run lint')).toBe('allow');
+      expect(session.actionFor('npm run db drop')).toBe('deny');
+      expect(await session.listOwn()).toEqual(
+        responseWith([{ permission: 'bash', pattern: 'npm run *', action: 'allow' }, denial])
+      );
+
+      const approved = session.rules();
+      await session.approve();
+      expect(session.rules()).toEqual(approved);
+    });
+
+    it('keeps session denials through every mode change, #94', async () => {
+      const session = await createSessionRules([denial]);
+
+      for (const mode of ['auto', 'full', 'default', 'full', 'auto', 'default'] as const) {
+        await session.selectMode(mode);
+        expect(session.actionFor('npm run db drop')).toBe('deny');
+        // Neither the mode rules nor the agent's own denials become the user's rules.
+        expect(await session.listOwn()).toEqual(responseWith([denial]));
+        const edit = session.rules().findLast((rule) => ['*', 'edit'].includes(rule.permission));
+        expect(edit?.action).toBe(
+          mode === 'full'
+            ? 'allow'
+            : mode === 'auto'
+              ? 'ask'
+              : apiVersion === 1
+                ? 'deny'
+                : undefined
+        );
+      }
+    });
+
+    it('clears session approvals when the mode changes', async () => {
+      const session = await createSessionRules([]);
+      await session.selectMode('auto');
+      await session.approve();
+      await session.selectMode('full');
+      await session.selectMode('auto');
+
+      expect(session.action()).toBe('ask');
+      expect(await session.listOwn()).toEqual(responseWith([]));
+    });
+
+    it('does not carry agent denials from sessions without a recorded boundary', async () => {
+      const session = await createSessionRules(
+        [...getSessionPermissionRulesForMode('auto', 'update'), ...agentRules],
+        { metadata: { varro: { permissionMode: 'default' } } }
+      );
+
+      await session.selectMode('full');
+
+      expect(await session.listOwn()).toEqual(responseWith([]));
+      expect(session.rules().at(-1)).toEqual({ permission: '*', pattern: '*', action: 'allow' });
+    });
+
+    it.each(['auto', 'full', 'default'] as const)(
+      'removes a session rule in %s mode, #94',
+      async (mode) => {
+        const session = await createSessionRules([]);
+        await session.selectMode(mode);
+        const before = session.actionFor('npm run db drop');
+        await session.saveOwn([denial, approval]);
+        expect(session.actionFor('npm run db drop')).toBe('deny');
+
+        expect(await session.saveOwn([approval])).toEqual(responseWith([approval]));
+
+        // V2 leaves Default to the agent. V1 has to repeat the agent's rules to undo the denial.
+        expect(session.actionFor('npm run db drop')).toBe(
+          before ?? (apiVersion === 1 ? 'allow' : undefined)
+        );
+        expect(session.action()).toBe('allow');
+        expect(await session.listOwn()).toEqual(responseWith([approval]));
+      }
+    );
+
+    it('adds and edits session rules without repeating the ones in force', async () => {
+      const session = await createSessionRules([]);
+      await session.saveOwn([denial]);
+      await session.saveOwn([denial, approval]);
+      const edited: PermissionRule = { ...approval, action: 'ask' };
+      expect(await session.saveOwn([denial, edited])).toEqual(responseWith([denial, edited]));
+
+      expect(session.patches).toEqual(
+        apiVersion === 1
+          ? [[denial], [approval], [edited]]
+          : [[denial], [denial, approval], [denial, edited]]
+      );
+    });
+
+    it('asks for everything in default mode when the agent rules are unknown', async () => {
+      const session = await createSessionRules([]);
+      await session.selectMode('full');
+      await session.selectModeWithoutAgent();
+      expect(session.action()).toBe('ask');
+    });
   });
 
   it('accepts a project-catalog permission reply through the catalog root workspace', async () => {

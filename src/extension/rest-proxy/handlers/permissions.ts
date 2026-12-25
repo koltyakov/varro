@@ -1,6 +1,10 @@
 /* oxlint-disable anti-slop/no-runtime-typeof, anti-slop/no-unknown-parameters -- REST payloads are untrusted and validated against endpoint contracts before use. */
 /* oxlint-disable anti-slop/no-known-value-widening -- SAFETY: Endpoint assertions follow route-specific runtime validation. */
 import type { PermissionApprovalRequest } from '../../../shared/opencode-types';
+import {
+  mergeLatestPermissionRules,
+  splitSessionPermissionRules,
+} from '../../../shared/permission-rules';
 import { VARRO_API_ENDPOINTS } from '../../../shared/protocol';
 import { logger } from '../../logger';
 import { asRecord } from '../../sidebar-provider-utils';
@@ -204,7 +208,7 @@ export class PermissionRequests {
               { directory: directory ?? undefined }
             )
           );
-          const data = this.openCodeConfig.normalizeSessionPermissionRules(session?.permission);
+          const data = mergeLatestPermissionRules(splitSessionPermissionRules(session ?? {}).own);
           this.callbacks.postApiResponse(requestGeneration, { id: payload.id, data });
           return;
         }
@@ -214,7 +218,8 @@ export class PermissionRequests {
         const data = await this.callbacks.updatePermissionRulesForSession(
           sessionPermissionRulesRequest.sessionID,
           sessionPermissionRulesRequest.rules,
-          directory ?? undefined
+          directory ?? undefined,
+          sessionPermissionRulesRequest.defaultPermission
         );
         this.callbacks.postApiResponse(requestGeneration, { id: payload.id, data });
       };

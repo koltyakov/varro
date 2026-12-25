@@ -10,7 +10,7 @@ Permission checks happen before an action runs. A tool shown as waiting or runni
 | --- | --- | --- |
 | `Default` | Uses your OpenCode global, project, and agent permission rules, with direct `todowrite` and `question` allowances. Varro shows other requests that OpenCode decides to ask about. | You manage permissions in OpenCode configuration. |
 | `Auto approve` | Approves known safe actions with local rules and, on v2, shell, MCP, and custom-tool requests that both your OpenCode config and the requesting agent's rules explicitly allow. Varro can ask a model to review other requests and shows a prompt when it cannot make a safe decision. | You want routine work to continue with a manual fallback. |
-| `Full access` | Allows every permission without prompting, including commands, unknown tools, and MCP tools. This mode overrides restrictive agent rules for the session. | You trust the task, instructions, tools, and workspace. |
+| `Full access` | Allows every permission without prompting, including commands, unknown tools, and MCP tools. This mode overrides restrictive agent rules for the session. Deny rules that you added to the session still apply. | You trust the task, instructions, tools, and workspace. |
 
 Changing modes affects pending requests as well as later actions. Switching to `Default` removes Varro's mode rules and returns permission evaluation to OpenCode configuration. Varro still answers `todowrite` and `question` asks once without installing session rules. Switching to `Full access` approves requests that are already waiting.
 
@@ -93,8 +93,10 @@ The Permissions screen keeps rule sources separate and orders them from highest 
 precedence. Project rules write only to the workspace `opencode.json` or `opencode.jsonc`.
 Current-session rules write only to the selected OpenCode session. The screen hides generated mode
 rules and shows only the latest session override for each permission and pattern. Changing permission
-mode replaces that session list. Server memory lists allowances saved by the running OpenCode server
-and can retract them without changing project or session rules. On v2, a `Global config rules`
+mode keeps the session's deny rules and clears its other rules. A session approval never overrides a
+narrower session deny rule; remove the deny rule to allow those actions. On v1, a deny rule that you
+remove can still apply to subagents started later in the same session. Server memory lists allowances
+saved by the running OpenCode server and can retract them without changing project or session rules. On v2, a `Global config rules`
 section edits the global OpenCode config. Parent-project and global `opencode.json`, `opencode.jsonc`,
 and legacy `config.json` sources are also shown as read-only cards of their current rules. Older
 OpenCode servers that do not expose saved permissions show that layer as unavailable.

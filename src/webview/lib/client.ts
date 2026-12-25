@@ -587,12 +587,12 @@ export const client = {
     async savePermissionRulesForSession(
       sessionId: string,
       rules: PermissionRule[],
-      options?: { directory?: string }
+      options?: { directory?: string; defaultPermission?: PermissionRule[] }
     ): Promise<PermissionRule[]> {
       return apiCall(
         'POST',
         withDirectory(VARRO_API_ENDPOINTS.permissionSessionRules, options?.directory),
-        { sessionId, rules }
+        { sessionId, rules, defaultPermission: options?.defaultPermission }
       );
     },
     async revert(
