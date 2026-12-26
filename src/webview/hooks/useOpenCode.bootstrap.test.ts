@@ -401,6 +401,83 @@ describe('useOpenCode initialization', () => {
     }
   });
 
+  describe('when the saved history mode cannot be read', () => {
+    const failure = new Error('503 project list unavailable');
+
+    async function failingStartup() {
+      const fixture = await startupFixture();
+      const reads = [
+        clientMocks.sessionList,
+        clientMocks.sessionStatus,
+        clientMocks.questionList,
+        clientMocks.permissionList,
+      ];
+      for (const read of reads) read.mockRejectedValue(failure);
+      return fixture;
+    }
+
+    it('opens with the folder chats, and keeps loaded worktree chats on later reloads', async () => {
+      const fixture = await failingStartup();
+      const chat = session('session-1');
+      clientMocks.sessionHistoryShowFoldersOnly.mockImplementation(async () => {
+        clientMocks.sessionList.mockResolvedValue({
+          items: [chat],
+          hasMore: false,
+          folderOnly: true,
+        });
+        clientMocks.sessionStatus.mockResolvedValue({});
+        clientMocks.questionList.mockResolvedValue([]);
+        clientMocks.permissionList.mockResolvedValue([]);
+        return true;
+      });
+      const ids = () => fixture.stateModule.state.sessions.map((item) => item.id).toSorted();
+      try {
+        fixture.start();
+        await waitFor(() => expect(fixture.stateModule.connectionInitialized()).toBe(true));
+        flushSolid();
+        expect(fixture.stateModule.error()).toBeNull();
+        expect(ids()).toEqual(['session-1']);
+        expect(clientMocks.sessionHistoryShowFoldersOnly).toHaveBeenCalledOnce();
+
+        const worktreeChat = { ...session('session-2'), directory: '/worktrees/feature' };
+        clientMocks.sessionList.mockResolvedValue({ items: [chat, worktreeChat], hasMore: false });
+        fixture.invalidateCatalog();
+        await waitFor(() => expect(ids()).toHaveLength(2));
+        const calls = clientMocks.sessionList.mock.calls.length;
+        clientMocks.sessionList.mockResolvedValue({
+          items: [chat],
+          hasMore: false,
+          folderOnly: true,
+        });
+        fixture.invalidateCatalog();
+        await waitFor(() =>
+          expect(clientMocks.sessionList.mock.calls.length).toBeGreaterThan(calls)
+        );
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        flushSolid();
+        expect(ids()).toEqual(['session-1', 'session-2']);
+      } finally {
+        fixture.dispose();
+        flushSolid();
+      }
+    });
+
+    it('still reports a startup failure that listing only the folder cannot fix', async () => {
+      const fixture = await failingStartup();
+      try {
+        fixture.start();
+        await waitFor(() => expect(fixture.stateModule.error()).not.toBeNull());
+        flushSolid();
+        expect(fixture.stateModule.error()).toContain(failure.message);
+        expect(fixture.stateModule.connectionInitialized()).toBe(false);
+        expect(clientMocks.sessionList).toHaveBeenCalledOnce();
+      } finally {
+        fixture.dispose();
+        flushSolid();
+      }
+    });
+  });
+
   it('retains expired activation errors and offers initialization retry on the healthy server', async () => {
     const fixture = await startupFixture();
     flushSolid();

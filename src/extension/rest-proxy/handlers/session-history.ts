@@ -1,6 +1,7 @@
 /* oxlint-disable anti-slop/no-runtime-typeof -- REST payloads are untrusted and validated against endpoint contracts before use. */
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: Endpoint assertions follow route-specific runtime validation. */
 import * as vscode from 'vscode';
+import { VARRO_API_ENDPOINTS } from '../../../shared/protocol';
 import type { SessionFollowupUsage, SessionLocation } from '../../../shared/protocol';
 import { getLeafPathName } from '../../../shared/path-display';
 import { isSameWorkspacePath, normalizeWorkspaceIdentity } from '../../../shared/workspace-path';
@@ -39,6 +40,7 @@ export function matchSessionHistory(
   catalog: Pick<
     SessionCatalog,
     | 'handleSessionHistoryScopeRequest'
+    | 'showFoldersOnly'
     | 'requireAuthorizedSessionActivation'
     | 'withSessionWorkspaceScope'
     | 'readAndRememberSessionWorkspaceScope'
@@ -72,6 +74,13 @@ export function matchSessionHistory(
       );
       callbacks.postApiResponse(requestGeneration, { id: payload.id, data });
     };
+
+  if (method === 'POST' && requestPathname === VARRO_API_ENDPOINTS.sessionHistoryFolderOnly)
+    return () =>
+      callbacks.postApiResponse(requestGeneration, {
+        id: payload.id,
+        data: catalog.showFoldersOnly(),
+      });
 
   if (activationRequest)
     return async () => {

@@ -56,6 +56,17 @@ function helloPart(messageID: string, fields: Partial<TextPart> = {}): Part {
   return { id: 'text', messageID, sessionID: 'session-1', type: 'text', text: 'Hello', ...fields };
 }
 
+type TimedOutput = [output: number, wait: number, block: number];
+
+/** TPS of one text answer whose only block starts `wait` ms after the response was created. */
+function tokensPerSecondAfterWait(...[output, wait, block]: TimedOutput): number | undefined {
+  const start = 1_000 + wait;
+  const message = assistantMessage('assistant-1', 'session-1', 'user-1', 1_000, start + block);
+  message.info.tokens.output = output;
+  message.parts = [helloPart('assistant-1', { time: { start, end: start + block } })];
+  return getAssistantDialogSummaryMap([message]).get('assistant-1')?.tokensPerSecond;
+}
+
 function incompleteAssistantMessage(
   id: string,
   sessionID: string,
@@ -214,12 +225,52 @@ describe('getAssistantDialogSummaryMap', () => {
     ).toBeUndefined();
   });
 
-  it('keeps fast but plausible streamed generation TPS', () => {
-    const message = assistantMessage('assistant-1', 'session-1', 'user-1', 1_000, 5_000);
-    message.info.tokens.output = 400;
-    message.parts = [helloPart('assistant-1', { time: { start: 4_000, end: 4_200 } })];
-    expect(getAssistantDialogSummaryMap([message]).get('assistant-1')?.tokensPerSecond).toBe(2_000);
+  it.each([
+    // A recorded Claude answer: 6 s of silence, then 745 tokens in 440 ms (1,693 tok/s).
+    { output: 745, time: { start: 7_008, end: 7_448 } },
+    // Another answer from the same session, at 527 tok/s.
+    { output: 857, time: { start: 6_721, end: 8_346 } },
+  ])('omits TPS for output held back during a long wait: $output tokens', ({ output, time }) => {
+    const message = assistantMessage('assistant-1', 'session-1', 'user-1', 1_000, 9_000);
+    message.info.tokens.output = output;
+    message.parts = [helloPart('assistant-1', { time })];
+    expect(
+      getAssistantDialogSummaryMap([message]).get('assistant-1')?.tokensPerSecond
+    ).toBeUndefined();
   });
+
+  it('measures the other responses of a turn when one was held back', () => {
+    const streamed = assistantMessage('streamed', 'session-1', 'user-1', 1_000, 4_000);
+    streamed.info.tokens.output = 200;
+    streamed.parts = [helloPart('streamed', { time: { start: 2_000, end: 4_000 } })];
+    const heldBack = assistantMessage('held-back', 'session-1', 'user-1', 5_000, 12_000);
+    heldBack.info.tokens.output = 745;
+    heldBack.parts = [helloPart('held-back', { time: { start: 11_008, end: 11_448 } })];
+    expect(
+      getAssistantDialogSummaryMap([streamed, heldBack]).get('held-back')?.tokensPerSecond
+    ).toBe(100);
+  });
+
+  it.each([
+    { name: 'a fast provider that starts quickly', output: 4_000, wait: 300, block: 2_000 },
+    { name: 'an ordinary rate after a long wait', output: 100, wait: 8_000, block: 2_000 },
+    // A recorded Claude Haiku answer at 257 tok/s, a normal speed for that model.
+    { name: 'a short fast answer after ordinary latency', output: 311, wait: 614, block: 1_212 },
+  ])('keeps TPS for $name', ({ output, wait, block }) => {
+    expect(tokensPerSecondAfterWait(output, wait, block)).toBeCloseTo((output * 1_000) / block);
+  });
+
+  it.each([
+    { limit: 'rate', kept: [400, 5_000, 2_000], omitted: [401, 5_000, 2_000] },
+    { limit: 'wait', kept: [1_000, 1_500, 1_000], omitted: [1_000, 1_501, 1_000] },
+    { limit: 'wait share', kept: [4_000, 2_000, 4_000], omitted: [4_000, 2_001, 4_000] },
+  ] satisfies Array<{ limit: string; kept: TimedOutput; omitted: TimedOutput }>)(
+    'omits TPS only above the long-wait $limit limit',
+    ({ kept, omitted }) => {
+      expect(tokensPerSecondAfterWait(...kept)).toBeCloseTo((kept[0] * 1_000) / kept[2]);
+      expect(tokensPerSecondAfterWait(...omitted)).toBeUndefined();
+    }
+  );
 
   it('does not include untimed responses in timed generation TPS', () => {
     const untimed = assistantMessage('untimed', 'session-1', 'user-1', 1_000, 100_000);

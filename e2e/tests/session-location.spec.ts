@@ -67,17 +67,57 @@ for (const from of ['banner', 'picker'])
     await page.screenshot({ path: testInfo.outputPath('failed.png') });
 
     if (from === 'banner') {
-      await banner.getByRole('button', { name: 'Retry' }).click();
+      await banner.getByRole('button', { name: 'Retry' }).focus();
     } else {
       await banner.getByRole('button', { name: 'Dismiss error' }).click();
       await page.screenshot({ path: testInfo.outputPath('dismissed.png') });
-      await retry.click();
+      await retry.focus();
     }
+    await page.keyboard.press('Enter');
     await expect(mode).toHaveAccessibleName('Session history: Worktree');
+    await expect(mode).toBeFocused();
     await expect(retry).toHaveCount(0);
     await expect(banner).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'New session in feature' })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath('restored.png') });
+  });
+
+for (const width of [170, 300, 480])
+  test(`keeps the history Retry clear of its banner and tooltip at ${width}px`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(
+      '/e2e/harness/index.html?scenario=session-search&worktreeGroups=1&historyScopeFails=1'
+    );
+    await waitForHarnessStartup(page);
+    const retry = page.getByRole('button', { name: 'Retry loading session history mode' });
+    const banner = page.getByRole('alert').filter({ hasText: 'OpenCode request timed out' });
+    const tooltip = page.getByRole('tooltip').filter({ hasText: 'saved history mode' });
+    await expect(banner).toBeVisible();
+    const button = (await retry.boundingBox())!;
+    const buttonBottom = button.y + button.height;
+    // Its entry animation ends at the final position.
+    await expect
+      .poll(async () => (await banner.boundingBox())!.y)
+      .toBeGreaterThanOrEqual(buttonBottom);
+    await page.screenshot({ path: testInfo.outputPath('banner.png') });
+
+    // The banner already gives the reason, so the focused button shows no tooltip over it.
+    await retry.focus();
+    await page.waitForTimeout(1_300);
+    await expect(tooltip).toHaveCount(0);
+
+    await banner.getByRole('button', { name: 'Dismiss error' }).click();
+    await retry.focus();
+    await expect(tooltip).toBeVisible();
+    const box = (await tooltip.boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(buttonBottom);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    await page.screenshot({ path: testInfo.outputPath('tooltip.png') });
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: 'Session history: Worktree' })).toBeFocused();
   });
 
 test('keeps the same chat and draft through a worktree round trip', async ({ page }) => {

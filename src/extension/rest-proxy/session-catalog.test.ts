@@ -1826,15 +1826,18 @@ describe('RestProxy session-catalog', () => {
       });
       const associateSessionHistoryScope = vi.fn(() => Promise.resolve());
       const updateSessionHistoryScope = vi.fn(() => Promise.resolve());
+      const sessionHistoryRestored = vi.fn();
       const { proxy, callbacks } = createProxy({
         server: serverWith(serverRequest),
         getSessionHistoryScope: () => 'project',
         getSessionHistoryScopeByKey: () => 'project',
         associateSessionHistoryScope,
         updateSessionHistoryScope,
+        sessionHistoryRestored,
       });
       return {
         state,
+        sessionHistoryRestored,
         serverRequest,
         proxy,
         callbacks,
@@ -1865,6 +1868,90 @@ describe('RestProxy session-catalog', () => {
       await proxy.handleRequest(makePayload(22488, 'GET', '/session?limit=20&directory=%2Frepo'));
       expectApiResponse(callbacks, { id: 22488, error: failure.message });
       expect(serverRequest).toHaveBeenCalledTimes(2);
+    });
+
+    it('lists only the folder once startup asks for it, until the project can be read', async () => {
+      const fixture = createUnidentifiedProject();
+      const { proxy, callbacks, state } = fixture;
+      const own = { id: 'own', directory: '/repo', projectID: 'project-1' };
+      const other = { id: 'other-worktree', directory: '/worktrees/other', projectID: 'project-1' };
+      const respond = async (_method: string, path: string) => {
+        if (path === '/project/current') return { id: 'project-1', worktree: '/repo' };
+        if (path === '/project') {
+          if (state.failing) throw failure;
+          return [{ id: 'project-1', canonical: '/repo', vcs: 'git' }];
+        }
+        if (path === '/session/status') return { own: { type: 'busy' } };
+        if (path === '/question' || path === '/permission') return [];
+        return path.includes('scope=project') ? [own, other] : [own];
+      };
+      vi.mocked(callbacks.server.request).mockImplementation(respond as never);
+      const read = async (id: number, method: string, path: string) => {
+        await proxy.handleRequest(makePayload(id, method, path));
+        const response = vi
+          .mocked(callbacks.postApiResponse)
+          .mock.calls.find(([, payload]) => payload.id === id)?.[1];
+        return response && 'error' in response && response.error ? response.error : response?.data;
+      };
+      const listed = async (id: number) => {
+        const page = (await read(id, 'GET', '/session?limit=20')) as {
+          items: Array<{ id: string }>;
+          folderOnly?: boolean;
+        };
+        return [page.items.map((item) => item.id), page.folderOnly];
+      };
+      const folderOnly = '/varro/session-history-folder-only';
+
+      // Without a failed lookup there is nothing to work around.
+      await expect(read(1, 'POST', folderOnly)).resolves.toBe(false);
+      await expect(read(2, 'GET', '/session?limit=20')).resolves.toBe(failure.message);
+      await expect(read(3, 'POST', folderOnly)).resolves.toBe(true);
+
+      await expect(listed(4)).resolves.toEqual([['own'], true]);
+      await expect(read(5, 'GET', '/session/status')).resolves.toEqual({ own: { type: 'busy' } });
+      await expect(read(6, 'GET', '/question')).resolves.toEqual([]);
+      await expect(read(7, 'GET', '/permission')).resolves.toEqual([]);
+      expect(proxy.isSessionCatalogEventAuthorized('new', '/repo')).toBe(true);
+      expect(proxy.isSessionCatalogEventAuthorized('other-worktree', '/worktrees/other')).toBe(
+        false
+      );
+      // Absence from a folder-only list must not clear another worktree's permission mode.
+      await expect(proxy.loadPermissionModeRecoveryCatalog()).resolves.toMatchObject({
+        complete: false,
+      });
+
+      const historyMode = '/varro/session-history-scope?directory=%2Frepo';
+      await expect(read(8, 'GET', historyMode)).resolves.toBe(failure.message);
+      await expect(listed(9)).resolves.toEqual([['own'], true]);
+      expect(fixture.sessionHistoryRestored).not.toHaveBeenCalled();
+
+      state.failing = false;
+      await expect(read(10, 'GET', historyMode)).resolves.toMatchObject({ scope: 'project' });
+      expect(fixture.sessionHistoryRestored).toHaveBeenCalledOnce();
+      await expect(listed(11)).resolves.toEqual([['other-worktree', 'own'], undefined]);
+      expect(fixture.updateSessionHistoryScope).not.toHaveBeenCalled();
+    });
+
+    it('rechecks the project in the background while it lists only the folder', async () => {
+      vi.useFakeTimers();
+      try {
+        const { proxy, state, serverRequest, sessionHistoryRestored } = createUnidentifiedProject();
+        const status = (id: number) =>
+          proxy.handleRequest(makePayload(id, 'GET', '/session/status'));
+        const lookups = () => serverRequest.mock.calls.filter(([, path]) => path === '/project');
+        await status(1);
+        await proxy.handleRequest(makePayload(2, 'POST', '/varro/session-history-folder-only'));
+        state.failing = false;
+        await status(3);
+        expect(lookups()).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(30_000);
+        await status(4);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(lookups()).toHaveLength(2);
+        expect(sessionHistoryRestored).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it.each([

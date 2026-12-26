@@ -278,6 +278,12 @@ export function getAssistantDialogSummaryMap(
 
 const MIN_GENERATION_INTERVAL_MS = 100;
 const MAX_PLAUSIBLE_TOKENS_PER_SECOND = 5_000;
+/** Rates above this are not trusted after a long wait, which may hide part of the generation. */
+const MAX_TOKENS_PER_SECOND_AFTER_LONG_WAIT = 200;
+/** Waits up to this are ordinary time to first token, even before a short, fast answer. */
+const LONG_WAIT_MS = 1_500;
+/** A long wait matters only when it is also a material share of the block interval. */
+const LONG_WAIT_INTERVAL_RATIO = 0.5;
 
 /**
  * Estimate generation speed only for primary responses with matching token counts and
@@ -297,6 +303,11 @@ const MAX_PLAUSIBLE_TOKENS_PER_SECOND = 5_000;
  * message or a buffered stream flush. The block interval then measures delivery, not
  * generation, and only delta events (which are live-only) could prove otherwise. Reject
  * intervals that are too short to be a streamed generation or imply impossible speed.
+ *
+ * Some answers, often Claude text without visible reasoning, stay silent for seconds and then
+ * arrive at many times the speed the same model otherwise shows. Block timestamps cannot
+ * prove what happened during the wait, so this is a heuristic: drop a high rate after a long
+ * wait, and keep fast answers that start promptly and ordinary rates after any wait.
  */
 function getAssistantDialogTokensPerSecond(
   messages: readonly AssistantMessage[],
@@ -340,8 +351,12 @@ function getAssistantDialogTokensPerSecond(
     if (!hasGenerationTiming) continue;
     const elapsed = end - start;
     if (!Number.isFinite(elapsed) || elapsed < MIN_GENERATION_INTERVAL_MS) continue;
-    // Burst-delivered blocks measure transport, not generation.
-    if ((count * 1000) / elapsed > MAX_PLAUSIBLE_TOKENS_PER_SECOND) continue;
+    const rate = (count * 1000) / elapsed;
+    const wait = start - message.time.created;
+    const waitedLong = wait > LONG_WAIT_MS && wait > elapsed * LONG_WAIT_INTERVAL_RATIO;
+    // Burst-delivered blocks, and probably held-back ones, measure transport, not generation.
+    if (rate > MAX_PLAUSIBLE_TOKENS_PER_SECOND) continue;
+    if (rate > MAX_TOKENS_PER_SECOND_AFTER_LONG_WAIT && waitedLong) continue;
     tokens += count;
     durationMs += elapsed;
   }

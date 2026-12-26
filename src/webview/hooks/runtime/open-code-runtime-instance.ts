@@ -3006,26 +3006,47 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     health: client.health,
     loadInitialData: async () => {
       const workspace = workspaceGeneration;
-      const [snapshots, , statuses] = await Promise.all([
-        dataLoaders.loadEssentialSnapshots({
-          onWaitingForPlugins: (waiting) => {
-            if (workspace !== workspaceGeneration) return;
-            uiStore.setStartupWaitingForPlugins(waiting);
-            if (!waiting) uiStore.setStartupAddonWarning(null);
-          },
-          onAddonWarning: (warning) => {
-            if (workspace === workspaceGeneration) uiStore.setStartupAddonWarning(warning);
-          },
-        }),
-        syncPendingPermissions({ waitForAutomation: false }),
-        loadCurrentSessionStatusSnapshot(),
-      ]);
-      if (snapshots.state !== 'loaded')
-        throw new Error(
-          snapshots.state === 'superseded'
-            ? 'Startup snapshots were superseded by a workspace change'
-            : `Could not load ${snapshots.failed.join(', ')}${snapshots.error ? `: ${snapshots.error}` : ''}`
-        );
+      const load = () => {
+        const reads = [
+          dataLoaders.loadEssentialSnapshots({
+            onWaitingForPlugins: (waiting) => {
+              if (workspace !== workspaceGeneration) return;
+              uiStore.setStartupWaitingForPlugins(waiting);
+              if (!waiting) uiStore.setStartupAddonWarning(null);
+            },
+            onAddonWarning: (warning) => {
+              if (workspace === workspaceGeneration) uiStore.setStartupAddonWarning(warning);
+            },
+          }),
+          syncPendingPermissions({ waitForAutomation: false }),
+          loadCurrentSessionStatusSnapshot(),
+        ] as const;
+        const loaded = Promise.all(reads).then(([snapshots, , statuses]) => {
+          if (snapshots.state !== 'loaded')
+            throw new Error(
+              snapshots.state === 'superseded'
+                ? 'Startup snapshots were superseded by a workspace change'
+                : `Could not load ${snapshots.failed.join(', ')}${snapshots.error ? `: ${snapshots.error}` : ''}`
+            );
+          return statuses;
+        });
+        return { reads, loaded };
+      };
+      const first = load();
+      let statuses: SessionStatusSnapshot;
+      try {
+        statuses = await first.loaded;
+      } catch (error) {
+        // A history mode that cannot be read must not block the folder's own chats.
+        const retry =
+          workspace === workspaceGeneration &&
+          (await client.varro.sessionHistoryScope.showFoldersOnly().catch(() => false));
+        if (!retry) throw error;
+        // New reads would otherwise join the failing ones.
+        await Promise.allSettled(first.reads);
+        if (workspace !== workspaceGeneration) throw error;
+        statuses = await load().loaded;
+      }
       if (workspace === workspaceGeneration)
         startupStatusSnapshot = { workspace, snapshot: statuses };
     },

@@ -640,12 +640,19 @@ export function createDataLoaderOperations(deps: {
     const generation = ++sessionLoadGeneration;
     const mutationBaseline = sessionSnapshots.captureBaseline();
     let partialLoadError: string | null = null;
+    // Chats loaded earlier from other worktrees stay, because this page cannot list them.
+    let folderOnly = false;
     let emptySnapshotUnconfirmed = false;
     const loaded = await loadSessionsWithDependencies(
       {
-        listSessions: () => deps.listSessions(requestedSessionLimit),
+        listSessions: async () => {
+          const page = await deps.listSessions(requestedSessionLimit);
+          folderOnly = !Array.isArray(page) && page.folderOnly === true;
+          return page;
+        },
         shouldApplySessionsSnapshot: (sessions, hasMore, incomplete) => {
-          const apply = incomplete || hasMore || shouldApplySessionsSnapshot(sessions);
+          const apply =
+            folderOnly || incomplete || hasMore || shouldApplySessionsSnapshot(sessions);
           emptySnapshotUnconfirmed = !apply;
           return apply;
         },
@@ -659,6 +666,7 @@ export function createDataLoaderOperations(deps: {
           const retainedIds = new Set(reconciled.map((session) => session.id));
           const shouldRetainPreviousSession = (session: Session) =>
             hasMore ||
+            folderOnly ||
             (incomplete && reconciled.length === 0) ||
             (unavailableDirectories.length > 0
               ? unavailableDirectories.some(
@@ -718,7 +726,8 @@ export function createDataLoaderOperations(deps: {
               .filter(
                 (session) =>
                   !retainedIds.has(session.id) &&
-                  (((hasMore || incomplete) && shouldRetainPreviousSession(session)) ||
+                  (((hasMore || incomplete || folderOnly) &&
+                    shouldRetainPreviousSession(session)) ||
                     isMovedConversationSubagent(session))
               ),
           ];
@@ -735,7 +744,7 @@ export function createDataLoaderOperations(deps: {
               )
             )
           );
-          deps.applySessions(nextSessions, !hasMore && !incomplete);
+          deps.applySessions(nextSessions, !hasMore && !incomplete && !folderOnly);
           deps.setSessionsHasMore?.(hasMore);
         },
       },

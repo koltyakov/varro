@@ -163,6 +163,8 @@ export interface RestProxyCallbacks {
   getSessionHistoryScopeByKey?(key: string): SessionHistoryScope;
   associateSessionHistoryScope?(root: string, key: string): Promise<void>;
   updateSessionHistoryScope?(key: string, scope: SessionHistoryScope): Promise<void>;
+  /** The view listed only its folders, and can now read its saved history mode. */
+  sessionHistoryRestored?(): void;
   getWorkspacePath?(): string | null | undefined;
   resolvePendingAttentionRequest?(
     requestID: string

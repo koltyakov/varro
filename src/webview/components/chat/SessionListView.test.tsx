@@ -977,7 +977,7 @@ describe('SessionListView model details', () => {
 
       click(retryButton()!);
       expect(error()).toBeNull();
-      expect(retryButton()!.disabled).toBe(true);
+      expect(retryButton()!.getAttribute('aria-disabled')).toBe('true');
       expect(retryButton()!.textContent).toBe('Retrying…');
       click(retryButton()!);
       expect(get).toHaveBeenCalledTimes(2);
@@ -1002,7 +1002,7 @@ describe('SessionListView model details', () => {
       click(retryButton()!);
       await vi.waitFor(() => expect(error()).toBe('Still unavailable'));
       flushSolid();
-      expect(retryButton()!.disabled).toBe(false);
+      expect(retryButton()!.getAttribute('aria-disabled')).toBe('false');
       expect(trigger()).toBeNull();
     });
 
@@ -1016,6 +1016,69 @@ describe('SessionListView model details', () => {
       unmount();
       await vi.waitFor(() => expect(error()).toBeNull());
       expect(errorRetry()).toBeNull();
+    });
+
+    it('restores the saved mode when the host reports that history is readable again', async () => {
+      const { get, set } = await renderFailedScope();
+      get.mockResolvedValueOnce({ scope: 'project', git: true });
+      window.dispatchEvent(
+        new MessageEvent('message', { data: { type: 'session/catalog-invalidated' } })
+      );
+      await vi.waitFor(() =>
+        expect(trigger()?.getAttribute('aria-label')).toBe('Session history: Worktree')
+      );
+      expect(retryButton()).toBeNull();
+      expect(error()).toBeNull();
+      expect(set).not.toHaveBeenCalled();
+    });
+
+    it('keeps focus on Retry until the picker returns, then moves it there', async () => {
+      const { get } = await renderFailedScope();
+      const options = deferred<{ nested: boolean; worktree: boolean }>();
+      vi.mocked(client.varro.sessionHistoryScope.options).mockReturnValueOnce(options.promise);
+      get.mockRejectedValueOnce(new Error('Still unavailable'));
+      retryButton()!.focus();
+      click(retryButton()!);
+      expect(document.activeElement).toBe(retryButton());
+      await vi.waitFor(() => expect(error()).toBe('Still unavailable'));
+      expect(document.activeElement).toBe(retryButton());
+
+      get.mockResolvedValueOnce({ scope: 'project', git: true });
+      click(retryButton()!);
+      await vi.waitFor(() => expect(retryButton()).toBeNull());
+      options.resolve({ nested: false, worktree: true });
+      await vi.waitFor(() => expect(trigger()).not.toBeNull());
+      expect(document.activeElement).toBe(trigger());
+    });
+
+    it.each(['before the mode loads', 'before the picker returns'])(
+      'leaves focus alone when it moved elsewhere %s',
+      async (moment) => {
+        const { get } = await renderFailedScope();
+        const mode = deferred<{ scope: 'project'; git: boolean }>();
+        const options = deferred<{ nested: boolean; worktree: boolean }>();
+        get.mockReturnValueOnce(mode.promise);
+        vi.mocked(client.varro.sessionHistoryScope.options).mockReturnValueOnce(options.promise);
+        const search = container.querySelector<HTMLInputElement>('.session-list-search-input')!;
+        retryButton()!.focus();
+        click(retryButton()!);
+        if (moment === 'before the mode loads') search.focus();
+        mode.resolve({ scope: 'project', git: true });
+        await vi.waitFor(() => expect(retryButton()).toBeNull());
+        search.focus();
+        options.resolve({ nested: false, worktree: true });
+        await vi.waitFor(() => expect(trigger()).not.toBeNull());
+        expect(document.activeElement).toBe(search);
+      }
+    );
+
+    it('does not take focus for a retry that never had it', async () => {
+      const { get } = await renderFailedScope();
+      get.mockResolvedValueOnce({ scope: 'project', git: true });
+      expect(document.activeElement).toBe(document.body);
+      errorRetry()!();
+      await vi.waitFor(() => expect(trigger()).not.toBeNull());
+      expect(document.activeElement).toBe(document.body);
     });
 
     it('leaves an unrelated error in place when a retry succeeds', async () => {

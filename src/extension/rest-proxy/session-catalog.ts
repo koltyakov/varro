@@ -17,6 +17,7 @@ import {
 import type {
   PendingAttentionSnapshot,
   SessionHistoryOptions,
+  SessionHistoryScope,
   SessionHistorySelection,
   SessionWorkspaceScope,
 } from '../../shared/protocol';
@@ -74,6 +75,8 @@ const SESSION_VISIBILITY_LOOKUP_CONCURRENCY = 4;
 const CURRENT_PROJECT_CACHE_TTL_MS = 2_000;
 /** An older project lookup may be stuck, so a new caller sends its own. */
 const CURRENT_PROJECT_JOIN_MAX_AGE_MS = 5_000;
+/** How often reads recheck a project that startup could not identify. */
+const FOLDER_ONLY_RECHECK_MS = 30_000;
 // Reconciling worktrees runs discovery in OpenCode, so focus changes share one attempt.
 const WORKTREE_REFRESH_INTERVAL_MS = 30_000;
 const SCOPE_OPTIONS_CACHE_TTL_MS = 30_000;
@@ -268,6 +271,15 @@ export class SessionCatalog {
 
   private currentProjects = new Map<string, CurrentProjectLookup>();
 
+  /** Roots whose project lookup failed since `showFoldersOnly` last ran. */
+  private readonly failedProjectLookups = new Set<string>();
+
+  /**
+   * Roots listed without their worktrees because startup could not identify the project, with
+   * the time of the next recheck. The saved history mode stays as it is.
+   */
+  private readonly folderOnlyRoots = new Map<string, number>();
+
   private sessionEventCatalogRefreshes = new Map<
     string,
     { expiresAt: number; request: Promise<void> }
@@ -391,7 +403,11 @@ export class SessionCatalog {
       result.status === 'fulfilled' ? [result.value] : []
     );
     return {
-      complete: catalogs.length === roots.length && catalogs.every((catalog) => catalog.complete),
+      // A folder-only list does not prove that a chat in another worktree is gone.
+      complete:
+        catalogs.length === roots.length &&
+        catalogs.every((catalog) => catalog.complete) &&
+        !this.isFolderOnly(roots),
       sessions: this.mergeWorkspaceSessions(catalogs.flatMap((catalog) => catalog.sessions)),
     };
   }
@@ -403,7 +419,7 @@ export class SessionCatalog {
     }
     if (!directory) return false;
     for (const root of this.getOpenWorkspaceRoots()) {
-      const mode = this.callbacks.getSessionHistoryScope?.(root) ?? 'directory';
+      const mode = this.sessionHistoryMode(root);
       if (mode === 'directory' && isSameWorkspacePath(directory, root)) return true;
       if (mode !== 'descendants' || getRelativePathWithinWorkspace(directory, root) === null) {
         continue;
@@ -935,7 +951,7 @@ export class SessionCatalog {
     const continuation = url.searchParams.get('continuation');
     if (requestedDirectory && requestedLimit && url.searchParams.get('search') === '*') {
       const root = roots[0]!;
-      const mode = this.callbacks.getSessionHistoryScope?.(root) ?? 'directory';
+      const mode = this.sessionHistoryMode(root);
       if (mode !== 'directory')
         return this.searchSessionScope(
           root,
@@ -949,6 +965,8 @@ export class SessionCatalog {
     const scopeRequests = new Map(
       roots.map((root) => [root, this.resolveSessionCatalogScope(root, signal)] as const)
     );
+    // Read once: a lookup that succeeds during this read does not widen it.
+    const folderOnly = this.isFolderOnly(roots);
     let perRootLimit = requestedLimit ?? FULL_SESSION_LIST_LIMIT;
     while (true) {
       signal?.throwIfAborted();
@@ -1131,10 +1149,12 @@ export class SessionCatalog {
         !rootResults.some((result) => result.needsLargerCatalog) ||
         perRootLimit >= FULL_SESSION_LIST_LIMIT
       ) {
-        return {
+        const page: { items: WorkspaceSession[]; hasMore: boolean; folderOnly?: true } = {
           items: visible.slice(0, requestedLimit),
           hasMore: visible.length > requestedLimit || rootResults.some((result) => result.hasMore),
         };
+        if (folderOnly) page.folderOnly = true;
+        return page;
       }
       perRootLimit = Math.min(perRootLimit * 2, FULL_SESSION_LIST_LIMIT);
     }
@@ -1396,6 +1416,7 @@ export class SessionCatalog {
     const workspacePath = this.getCurrentWorkspacePath();
     const coveredSessionIDs = new Set<string>();
     const unavailableSessionIDs: string[] = [];
+    const folderOnly = this.isFolderOnly(roots);
     // Pending child sessions inherit their parent's grant without an entry of their own.
     const candidateSessionIDs = new Set([
       ...this.authorizedSessionDirectories.keys(),
@@ -1403,7 +1424,11 @@ export class SessionCatalog {
     ]);
     for (const sessionID of candidateSessionIDs) {
       const authorized = this.getAuthorizedSession(sessionID);
-      if (!authorized) continue;
+      if (!authorized) {
+        // This request may belong to a worktree that a folder-only read leaves out.
+        if (folderOnly && !this.isHiddenSession(sessionID)) unavailableSessionIDs.push(sessionID);
+        continue;
+      }
       const identity = normalizeWorkspaceIdentity(authorized.directory);
       if (
         identity &&
@@ -1659,11 +1684,49 @@ export class SessionCatalog {
     return session.projectID === scope.projectID;
   }
 
+  private sessionHistoryMode(root: string): SessionHistoryScope {
+    if (this.isFolderOnly([root])) return 'directory';
+    return this.callbacks.getSessionHistoryScope?.(root) ?? 'directory';
+  }
+
+  /**
+   * Lets startup continue with only the open folder's chats after a failed project lookup.
+   * Returns whether loading again can succeed. The next successful lookup ends it.
+   */
+  showFoldersOnly(): boolean {
+    let retry = false;
+    for (const root of this.getOpenWorkspaceRoots()) {
+      const identity = normalizeWorkspaceIdentity(root);
+      if (!identity || this.sessionHistoryMode(root) !== 'project') continue;
+      if (!this.failedProjectLookups.delete(identity)) continue;
+      retry = true;
+      // A newer lookup may have succeeded since.
+      if (!this.currentProjects.get(identity)?.project) {
+        this.folderOnlyRoots.set(identity, Date.now() + FOLDER_ONLY_RECHECK_MS);
+      }
+    }
+    return retry;
+  }
+
+  private isFolderOnly(roots: readonly string[]) {
+    return roots.some((root) => this.folderOnlyRoots.has(normalizeWorkspaceIdentity(root) ?? root));
+  }
+
+  private recheckFolderOnlyRoot(root: string) {
+    const identity = normalizeWorkspaceIdentity(root);
+    const recheckAt = identity ? this.folderOnlyRoots.get(identity) : undefined;
+    if (!identity || recheckAt === undefined || Date.now() < recheckAt) return;
+    this.folderOnlyRoots.set(identity, Date.now() + FOLDER_ONLY_RECHECK_MS);
+    // Reads do not wait for this. A successful lookup asks the view to reload its list.
+    this.lookUpCurrentProject(root);
+  }
+
   private async resolveSessionCatalogScope(
     root: string,
     signal?: AbortSignal
   ): Promise<ResolvedSessionCatalogScope> {
-    const mode = this.callbacks.getSessionHistoryScope?.(root) ?? 'directory';
+    this.recheckFolderOnlyRoot(root);
+    const mode = this.sessionHistoryMode(root);
     if (mode === 'directory') return { kind: 'exact', root };
     if (mode === 'descendants') return { kind: 'descendants', root };
     const project = await this.loadSessionCatalogProject(root, signal);
@@ -1732,8 +1795,14 @@ export class SessionCatalog {
           entry.project = project;
           entry.expiresAt = Date.now() + CURRENT_PROJECT_CACHE_TTL_MS;
         }
+        if (this.folderOnlyRoots.delete(identity)) {
+          // Folder-only reads still in flight must not replace the wider authorization.
+          this.sessionCatalogGeneration++;
+          this.callbacks.sessionHistoryRestored?.();
+        }
       },
       () => {
+        this.failedProjectLookups.add(identity);
         if (this.currentProjects.get(identity) === entry) this.currentProjects.delete(identity);
       }
     );
@@ -2185,8 +2254,7 @@ export class SessionCatalog {
   private getSessionCatalogIdentity(root: string, scope?: ResolvedSessionCatalogScope) {
     const identity = normalizeWorkspaceIdentity(root);
     if (!identity) return null;
-    if (!scope)
-      return `${identity}\0${this.callbacks.getSessionHistoryScope?.(root) ?? 'directory'}`;
+    if (!scope) return `${identity}\0${this.sessionHistoryMode(root)}`;
     return scope.kind === 'project'
       ? `${identity}\0project\0${scope.projectID}`
       : `${identity}\0${scope.kind}`;
@@ -2553,7 +2621,7 @@ export class SessionCatalog {
     if (
       new URL(path, 'http://localhost').searchParams.get('search') === '*' &&
       getExplicitWorkspaceDirectory(path) &&
-      (this.callbacks.getSessionHistoryScope?.(root) ?? 'directory') !== 'directory'
+      this.sessionHistoryMode(root) !== 'directory'
     )
       return data;
     const projectIDs = [
@@ -2607,9 +2675,7 @@ export class SessionCatalog {
     if (!items) return data;
     const search = url.searchParams.get('search')?.toLowerCase();
     const scopeSearch =
-      search === '*' &&
-      directory &&
-      (this.callbacks.getSessionHistoryScope?.(directory) ?? 'directory') !== 'directory';
+      search === '*' && directory && this.sessionHistoryMode(directory) !== 'directory';
     const aliases = this.filterWorkspaceVisibleSessions(transfers).filter(
       (session) =>
         (scopeSearch || !search || session.title.toLowerCase().includes(search)) &&

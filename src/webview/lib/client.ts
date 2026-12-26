@@ -97,6 +97,8 @@ export type SessionListPage = {
   continuation?: number;
   incomplete?: boolean;
   unavailableDirectories?: string[];
+  /** Leaves out the worktree chats of the saved history mode, which could not be read. */
+  folderOnly?: true;
 };
 export type McpAuthStart = { authorizationUrl: string; oauthState: string; paste?: true };
 export type SessionPromptBody = {
@@ -312,6 +314,7 @@ export const client = {
         result.continuation = page.continuation;
       }
       if (page.incomplete === true) result.incomplete = true;
+      if (page.folderOnly === true) result.folderOnly = true;
       if (Array.isArray(page.unavailableDirectories)) {
         result.unavailableDirectories = page.unavailableDirectories;
       }
@@ -840,6 +843,10 @@ export const client = {
         const params = new URLSearchParams({ directory });
         const path = `${VARRO_API_ENDPOINTS.sessionHistoryScope}?${params.toString()}`;
         return parseHistoryScope(await apiCall('POST', path, { scope }), path);
+      },
+      /** After a failed project lookup, lists only the open folders. Returns whether to load again. */
+      async showFoldersOnly(): Promise<boolean> {
+        return (await apiCall('POST', VARRO_API_ENDPOINTS.sessionHistoryFolderOnly)) === true;
       },
     },
     session: {

@@ -48,6 +48,7 @@ const mocks = vi.hoisted(() => ({
     varroResolveJudgeModel: vi.fn(),
     varroSessionRenameIfUntitled: vi.fn(),
     varroSessionUpdatePermissionMode: vi.fn(),
+    sessionHistoryShowFoldersOnly: vi.fn(),
     recycleBinList: vi.fn(),
     recycleBinRestore: vi.fn(),
     recycleBinDelete: vi.fn(),
@@ -123,6 +124,7 @@ vi.mock('../lib/client', () => ({
       openPlan: clientMocks.varroOpenPlan,
       judgePermission: clientMocks.varroJudgePermission,
       resolveJudgeModel: clientMocks.varroResolveJudgeModel,
+      sessionHistoryScope: { showFoldersOnly: clientMocks.sessionHistoryShowFoldersOnly },
       session: {
         renameIfUntitled: clientMocks.varroSessionRenameIfUntitled,
         updatePermissionMode: clientMocks.varroSessionUpdatePermissionMode,
@@ -346,6 +348,7 @@ beforeEach(() => {
   clientMocks.varroOpenPlan.mockResolvedValue({ path: '/tmp/plan.md' });
   clientMocks.varroJudgePermission.mockResolvedValue({ decision: 'ask', reason: 'test' });
   clientMocks.varroResolveJudgeModel.mockResolvedValue(null);
+  clientMocks.sessionHistoryShowFoldersOnly.mockResolvedValue(false);
   clientMocks.varroSessionRenameIfUntitled.mockResolvedValue(null);
   clientMocks.varroSessionUpdatePermissionMode.mockImplementation(async (sessionId: string) =>
     session(sessionId)

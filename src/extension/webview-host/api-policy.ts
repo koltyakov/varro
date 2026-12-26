@@ -220,6 +220,7 @@ const API_ROUTES: ApiRoute[] = [
           url.searchParams.getAll('options').length === 1 &&
           url.searchParams.get('options') === 'true'))
   ),
+  route(VARRO_API_ENDPOINTS.sessionHistoryFolderOnly, methodsNoQuery('POST')),
   route(VARRO_API_ENDPOINTS.openCodeConfig, methodsNoQuery('GET')),
   route(VARRO_API_ENDPOINTS.openCodeConfigModelRouting, methodsNoQuery('POST')),
   route(

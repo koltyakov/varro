@@ -1217,6 +1217,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           endpoint.restProxy.invalidateSessionCatalog({ scopeChanged: true });
         this.post({ type: 'session/catalog-invalidated' });
       },
+      sessionHistoryRestored: () =>
+        endpointRef.endpoint?.bridge.post({ type: 'session/catalog-invalidated' }),
       getWorkspacePath: () => endpointRef.endpoint?.workspacePath ?? initialWorkspacePath,
       resolvePendingAttentionRequest: (requestID) => {
         const pending = this.sessionState.pending.get(requestID);

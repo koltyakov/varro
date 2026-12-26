@@ -227,6 +227,9 @@ function SessionHistoryScopePicker(props: {
   // Until a read succeeds, `scope` is only a default and must not be shown as the saved mode.
   const [loadFailure, setLoadFailure] = createSignal<'failed' | 'retrying' | null>(null);
   let loadFailureMessage: string | undefined;
+  let retryElement: HTMLButtonElement | undefined;
+  // Set when Retry goes away while focused, until the picker can take its focus.
+  let focusPicker = false;
   let projectID: string | undefined;
 
   const options = createMemo(() =>
@@ -289,6 +292,8 @@ function SessionHistoryScopePicker(props: {
         message.type === 'session/catalog-invalidated'
       ) {
         refreshOptions();
+        // The host may have just managed to read the project that this read needed.
+        if (message.type === 'session/catalog-invalidated') retryLoadScope();
         // Only the scoped catalog can admit new sessions outside the open folder.
         // Leave any active search and its continuation intact.
         if (message.type === 'session/history-options-invalidated' && scope() !== 'directory') {
@@ -318,11 +323,11 @@ function SessionHistoryScopePicker(props: {
       loadFailureMessage = error instanceof Error ? error.message : String(error);
       setLoadFailure('failed');
       setError(loadFailureMessage);
-      // On narrow sidebars the banner covers the inline Retry button.
       setErrorRetry(retryLoadScope);
       return;
     }
     if (!isCurrent()) return;
+    focusPicker = retryElement !== undefined && document.activeElement === retryElement;
     setLoadFailure(null);
     setScope(result.scope);
     projectID = result.projectID;
@@ -339,16 +344,30 @@ function SessionHistoryScopePicker(props: {
   };
   const retryLoadScope = () => {
     if (loadFailure() !== 'failed') return;
+    // Clearing the error removes the banner, so its focused Retry hands over to the inline one.
+    if (document.activeElement?.closest('.session-action-feedback')) retryElement?.focus();
     clearLoadError();
     setLoadFailure('retrying');
     void loadScope(props.directory);
   };
 
   createEffect(
+    () => !props.hidden && available() !== undefined,
+    (loaded) => {
+      if (!loaded || !focusPicker) return;
+      focusPicker = false;
+      // Removing Retry left focus on the body. Anywhere else, the user moved it.
+      if (document.activeElement !== document.body) return;
+      root?.querySelector<HTMLButtonElement>('.session-history-scope-trigger')?.focus();
+    }
+  );
+
+  createEffect(
     () => props.directory,
     (directory) => {
       cancelOptions();
       scopeLoaded = false;
+      focusPicker = false;
       clearLoadError();
       setLoadFailure(null);
       saveKey += 1;
@@ -430,14 +449,20 @@ function SessionHistoryScopePicker(props: {
           <div class="session-history-scope-picker">
             <Tooltip
               content="Couldn’t load the saved history mode. Retry to restore it."
-              placement="left"
+              // Below the button: a narrow sidebar has no room beside it. The banner already explains.
+              placement="bottom"
+              disabled={appError() !== null && appError() === loadFailureMessage}
             >
               <button
+                ref={(element) => {
+                  retryElement = element;
+                }}
                 type="button"
                 class="session-history-scope-trigger session-history-scope-retry"
                 aria-label="Retry loading session history mode"
                 aria-busy={ariaBoolean(loadFailure() === 'retrying')}
-                disabled={loadFailure() === 'retrying'}
+                // `disabled` would drop keyboard focus. Repeat presses are ignored while retrying.
+                aria-disabled={ariaBoolean(loadFailure() === 'retrying')}
                 onClick={retryLoadScope}
               >
                 <UiIcon source={warningCircleIcon} width={14} height={14} />
