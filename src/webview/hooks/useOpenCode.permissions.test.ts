@@ -1,6 +1,7 @@
 import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { describe, expect, it, vi } from 'vitest';
+import { BROWSER_TOOLS } from '../../shared/editor-mcp';
 import type { Permission } from '../types';
 import {
   captureBridgeHandler,
@@ -1067,6 +1068,36 @@ describe('useOpenCode permission and config flows', () => {
       }
     }
   );
+
+  it('prompts for browser actions of the editor bridge in default mode', async () => {
+    const handlers = captureServerEventHandlers();
+    configureReconciliationMocks();
+    const statuses = { vscode: { status: 'connected' as const, editorBridge: true } };
+    clientMocks.mcpStatus.mockResolvedValue(statuses);
+    const { stateModule, hookModule } = await loadModules();
+    stateModule.setPermissionModeForSession('session-1', 'default');
+    stateModule.setMcpStatus(statuses);
+    flushSolid();
+    const dispose = mountUseOpenCode(hookModule);
+    flushSolid();
+    try {
+      for (const name of BROWSER_TOOLS)
+        handlers.get('permission.asked')?.({
+          properties: { ...permissionListItem(`per_${name}`), permission: `vscode_${name}` },
+        });
+      flushSolid();
+      await waitFor(() =>
+        expect(stateModule.state.permissions.map(({ id }) => id)).toEqual(
+          BROWSER_TOOLS.map((name) => `per_${name}`)
+        )
+      );
+      expect(clientMocks.varroJudgePermission).not.toHaveBeenCalled();
+      expect(clientMocks.sessionRespondPermission).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
 
   it.each(['bash', 'todowrite', 'question'])(
     'recovers a full-access %s reply rejected during an ownership handoff without a popup',

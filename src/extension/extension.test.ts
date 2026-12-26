@@ -1751,6 +1751,7 @@ describe('extension manifest', () => {
         'varro.promptTracing.enabled',
         'varro.chat.fallbackTitle',
         'varro.vscodeMcp.enableIntegration',
+        'varro.vscodeMcp.enableBrowser',
       ],
       Notifications: ['varro.notifications.native', 'varro.notifications.sound'],
       'Usage and Limits': [

@@ -3,10 +3,18 @@ import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { connectClientMcp, type ClientMcpConnection } from '@opencode/client/mcp';
 import * as vscode from 'vscode';
-import { EDITOR_MCP_NAMES, editorAction } from '../shared/editor-mcp';
+import {
+  EDITOR_MCP_NAMES,
+  EDITOR_TOOLS,
+  editorAction,
+  type BrowserTool,
+  type EditorTool,
+} from '../shared/editor-mcp';
+import type { Persistence } from '../shared/persistence';
 import { isSafePersistedSessionId } from '../shared/protocol';
 import { asRecord, getString, isString, type UnknownRecord } from '../shared/type-utils';
 import { isSameWorkspacePath, normalizeWorkspaceIdentity } from '../shared/workspace-path';
+import { BrowserTools } from './browser-tools';
 import { acquireFileLock } from './file-lock';
 import { getVarroStateDirectory } from './varro-state-paths';
 import { editorTools } from './editor-tools';
@@ -20,6 +28,10 @@ type Server = Pick<
 >;
 
 const INITIAL_RETRY_DELAY = 1000;
+
+function isEnabled(setting: 'enableIntegration' | 'enableBrowser') {
+  return vscode.workspace.getConfiguration('varro').get<boolean>(`vscodeMcp.${setting}`, false);
+}
 
 // A client MCP is directory-wide. Only roots verified by the session route
 // and their descendants may use this window's providers.
@@ -36,12 +48,14 @@ class EditorConnection {
   private delay = INITIAL_RETRY_DELAY;
   private stopped = false;
   private ready = false;
+  private connected: readonly (EditorTool | BrowserTool)[] = [];
 
   constructor(
     private readonly server: Server,
     private readonly directory: string,
     readonly name: string,
-    private readonly available: () => boolean
+    private readonly available: () => boolean,
+    private readonly browser: BrowserTools
   ) {
     this.endpoint = server.url;
     this.epoch = server.connectionGeneration;
@@ -60,8 +74,22 @@ class EditorConnection {
     return this.ready ? 'connected' : 'disabled';
   }
 
+  private get offered(): (EditorTool | BrowserTool)[] {
+    return [
+      ...(isEnabled('enableIntegration') ? EDITOR_TOOLS : []),
+      ...(isEnabled('enableBrowser') ? this.browser.available : []),
+    ];
+  }
+
   prepare(sessionID: string) {
     this.sessions.add(sessionID);
+    return this.refresh();
+  }
+
+  /** The tool list is fixed for a connection, so a changed list needs a new one. */
+  refresh() {
+    if (!this.sessions.size) return;
+    if (this.connected.join() !== this.offered.join()) this.reset();
     return this.connect();
   }
 
@@ -72,6 +100,8 @@ class EditorConnection {
   private connect() {
     if (this.attempt) return this.attempt;
     if (!this.current || this.ready || this.retry) return;
+    this.connected = this.offered;
+    if (!this.connected.length) return;
     const generation = ++this.generation;
     this.attempt = this.open(generation)
       .catch(() => {
@@ -144,16 +174,23 @@ class EditorConnection {
         });
       }
     }
+    const authorize = async (id: string, abort: AbortSignal, tool: EditorTool | BrowserTool) => {
+      if (!valid() || !this.offered.includes(tool)) return undefined;
+      const chat = await this.authorized(id, abort, `${this.name}_${tool}`);
+      return valid() ? chat : undefined;
+    };
     this.socket = connectClientMcp({
       url: url.href,
       name: this.name,
       directory,
       WebSocket: EditorSocket,
-      tools: editorTools(
-        this.directory,
-        async (id, abort, tool) =>
-          valid() && (await this.authorized(id, abort, `${this.name}_${tool}`)) && valid()
-      ),
+      tools: [
+        ...editorTools(
+          this.directory,
+          async (id, abort, tool) => (await authorize(id, abort, tool)) !== undefined
+        ),
+        ...this.browser.tools(authorize),
+      ].filter((tool) => this.connected.some((name) => name === tool.name)),
     });
     signal.addEventListener('abort', resolveHandshake, { once: true });
     await initialized;
@@ -176,13 +213,14 @@ class EditorConnection {
     this.delay = Math.min(delay * 2, 30000);
   }
 
+  /** The root chat of an authorized session. Its subagents share the chat's browser pages. */
   private async authorized(sessionID: string, signal: AbortSignal, action: string) {
     if (
       !this.ready ||
       !this.current ||
       normalizeWorkspaceIdentity(await realpath(this.directory)) !== this.canonicalRoot
     )
-      return false;
+      return undefined;
     let id = sessionID;
     const seen = new Set<string>();
     while (
@@ -207,23 +245,27 @@ class EditorConnection {
         !isSameWorkspacePath(getString(session.directory), this.directory) ||
         asRecord(session.metadata)?.varroInternal
       )
-        return false;
+        return undefined;
       if (session.permissions !== undefined) {
-        if (!Array.isArray(session.permissions)) return false;
+        if (!Array.isArray(session.permissions)) return undefined;
         const effect = resolveAgentPermissionEffect(session.permissions, action, ['*']);
-        if (!effect || effect === 'deny') return false;
+        if (!effect || effect === 'deny') return undefined;
       }
-      if (session.parentID != null && !getString(session.parentID)) return false;
+      if (session.parentID != null && !getString(session.parentID)) return undefined;
       const parent = getString(session.parentID);
-      if (!parent) return this.current && this.ready && this.sessions.has(id);
+      if (!parent) return this.current && this.ready && this.sessions.has(id) ? id : undefined;
       id = parent;
     }
-    return false;
+    return undefined;
   }
 
   async verify(permission: UnknownRecord) {
     const action = getString(permission.type);
-    if (!editorAction(this.name, action) || asRecord(permission.metadata)?.required === true)
+    if (
+      !isEnabled('enableIntegration') ||
+      !editorAction(this.name, action) ||
+      asRecord(permission.metadata)?.required === true
+    )
       return false;
     const sessionID = getString(permission.sessionID);
     const signal = AbortSignal.timeout(3500);
@@ -259,12 +301,12 @@ class EditorConnection {
     return (
       matched &&
       this.generation === generation &&
-      (await this.authorized(sessionID, signal, action)) &&
+      (await this.authorized(sessionID, signal, action)) !== undefined &&
       this.generation === generation
     );
   }
 
-  private close() {
+  private reset() {
     this.generation++;
     this.delay = INITIAL_RETRY_DELAY;
     this.attempt = undefined;
@@ -273,6 +315,10 @@ class EditorConnection {
     this.ready = false;
     void this.socket?.close().catch(() => logger.warn('Could not close editor MCP socket'));
     this.socket = undefined;
+  }
+
+  private close() {
+    this.reset();
     void this.release?.().catch(() => logger.warn('Could not release editor MCP lock'));
     this.release = undefined;
   }
@@ -286,19 +332,22 @@ class EditorConnection {
 
 export class EditorMcp {
   private readonly connections = new Map<string, EditorConnection>();
+  // VS Code runs every call from this window in one browser session, so all folders share this.
+  private readonly browser: BrowserTools;
   constructor(
     private readonly server: Server,
-    private readonly changed: () => void
-  ) {}
+    private readonly changed: () => void,
+    persistence: Persistence
+  ) {
+    this.browser = new BrowserTools(persistence);
+  }
 
   private available(directory: string) {
     return (
       this.server.status.state === 'running' &&
       this.server.supportsEditorMcp &&
       vscode.workspace.isTrusted &&
-      vscode.workspace
-        .getConfiguration('varro')
-        .get<boolean>('vscodeMcp.enableIntegration', false) &&
+      (isEnabled('enableIntegration') || isEnabled('enableBrowser')) &&
       !!vscode.workspace.workspaceFolders?.some(
         (folder) =>
           folder.uri.scheme === 'file' && isSameWorkspacePath(directory, folder.uri.fsPath)
@@ -327,7 +376,13 @@ export class EditorMcp {
     }
     if (!name) return;
     if (!entry) {
-      entry = new EditorConnection(this.server, directory, name, () => this.available(directory));
+      entry = new EditorConnection(
+        this.server,
+        directory,
+        name,
+        () => this.available(directory),
+        this.browser
+      );
       this.connections.set(key, entry);
     }
     // The webview uses this marker only for session preparation and permission checks.
@@ -354,6 +409,7 @@ export class EditorMcp {
 
   configurationChanged() {
     this.prune();
+    for (const entry of this.connections.values()) void entry.refresh();
     this.changed();
   }
 

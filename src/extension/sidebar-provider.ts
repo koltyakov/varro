@@ -451,15 +451,20 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   ) {
     this.contextProvider = contextProvider;
     this.contextInspector = new ContextInspector(server, extensionUri);
-    this.editorMcp = new EditorMcp(server, () => {
-      // This window's inventory changed. Each view reloads its own workspace's MCPs.
-      for (const endpoint of this.endpoints) {
-        endpoint.bridge.post({
-          type: 'server/event',
-          payload: { type: 'mcp.tools.changed', properties: {} },
-        });
-      }
-    });
+    const persistence = new HostPersistence(workspaceState);
+    this.editorMcp = new EditorMcp(
+      server,
+      () => {
+        // This window's inventory changed. Each view reloads its own workspace's MCPs.
+        for (const endpoint of this.endpoints) {
+          endpoint.bridge.post({
+            type: 'server/event',
+            payload: { type: 'mcp.tools.changed', properties: {} },
+          });
+        }
+      },
+      persistence
+    );
     const extensionPackageJson: unknown = vscode.extensions.getExtension(extensionId)?.packageJSON;
     this.extensionVersion =
       extensionPackageJson &&
@@ -467,7 +472,6 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       typeof (extensionPackageJson as { version?: unknown }).version === 'string'
         ? (extensionPackageJson as { version: string }).version
         : 'unknown';
-    const persistence = new HostPersistence(workspaceState);
     this.legacyFollowupPersistence = persistence;
     this.serverMemoryPermissions = new ServerMemoryPermissionStore(persistence);
     this.sessionTransferCatalog = new SessionTransferCatalog(persistence);
@@ -912,7 +916,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       }
     });
     this.configDisposable = vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration('varro.vscodeMcp.enableIntegration'))
+      if (
+        event.affectsConfiguration('varro.vscodeMcp.enableIntegration') ||
+        event.affectsConfiguration('varro.vscodeMcp.enableBrowser')
+      )
         this.editorMcp.configurationChanged();
       if (event.affectsConfiguration('varro.notifications')) this.attentionNotifications.update();
       if (event.affectsConfiguration('varro.providerLimits.statusBar')) {

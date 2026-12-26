@@ -3,6 +3,8 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LanguageModelDataPart, LanguageModelTextPart } from 'vscode';
+import { asRecord } from '../shared/type-utils';
 import { EditorMcp } from './editor-mcp';
 import { editorResult } from './editor-tools';
 
@@ -11,10 +13,17 @@ const host = vi.hoisted(() => ({
     isTrusted: true,
     workspaceFolders: [{ uri: { scheme: 'file', fsPath: '' } }],
     getConfiguration: () => ({
-      get: (key: string) => key === 'vscodeMcp.enableIntegration' && host.enabled,
+      get: (key: string) =>
+        (key === 'vscodeMcp.enableIntegration' && host.enabled) ||
+        (key === 'vscodeMcp.enableBrowser' && host.browser),
     }),
   },
   enabled: true,
+  browser: false,
+  lm: {
+    tools: new Array<{ name: string }>(),
+    invokeTool: vi.fn(),
+  },
   execute: vi.fn(),
   diagnostics: vi.fn(),
   release: vi.fn(async () => {}),
@@ -22,6 +31,23 @@ const host = vi.hoisted(() => ({
 vi.mock('./logger', () => ({ logger: { warn: vi.fn() } }));
 vi.mock('vscode', () => ({
   workspace: host.workspace,
+  lm: host.lm,
+  LanguageModelTextPart: class {
+    constructor(readonly value: string) {}
+  },
+  LanguageModelDataPart: class {
+    constructor(
+      readonly data: Uint8Array,
+      readonly mimeType: string
+    ) {}
+  },
+  CancellationTokenSource: class {
+    token = { isCancellationRequested: false };
+    cancel() {
+      this.token.isCancellationRequested = true;
+    }
+    dispose() {}
+  },
   commands: { executeCommand: host.execute },
   languages: { getDiagnostics: host.diagnostics },
   Uri: { file: (fsPath: string) => ({ scheme: 'file', fsPath }) },
@@ -78,6 +104,8 @@ beforeEach(async () => {
   host.workspace.workspaceFolders[0]!.uri.fsPath = root;
   host.workspace.isTrusted = true;
   host.enabled = true;
+  host.browser = false;
+  host.lm.tools = [];
   vi.stubGlobal('WebSocket', Socket);
 });
 afterEach(async () => {
@@ -138,7 +166,17 @@ describe('VS Code providers', () => {
   });
 });
 
-function fixture() {
+function memory() {
+  const values = new Map<string, unknown>();
+  return {
+    // SAFETY: Each key is written and read with the same type.
+    get: <T>(key: string) => values.get(key) as T | undefined,
+    set: <T>(key: string, value: T) => void values.set(key, value),
+    remove: (key: string) => void values.delete(key),
+  };
+}
+
+function fixture(persistence = memory()) {
   let tickets = 0;
   const ask = {
     id: 'per_id',
@@ -170,7 +208,7 @@ function fixture() {
     }),
   };
   const changed = vi.fn();
-  return { server, ask, changed, bridge: new EditorMcp(server, changed) };
+  return { server, ask, changed, bridge: new EditorMcp(server, changed, persistence) };
 }
 
 describe('client-hosted editor MCP', () => {
@@ -326,6 +364,386 @@ describe('client-hosted editor MCP', () => {
       server.connectionGeneration++;
       bridge.prune();
       expect(sockets[1]!.readyState).toBe(3);
+    } finally {
+      bridge.dispose();
+    }
+  });
+});
+
+const VSCODE_BROWSER_TOOLS = [
+  'open_browser_page',
+  'list_browser_pages',
+  'read_page',
+  'click_element',
+  'type_in_page',
+  'navigate_page',
+  'screenshot_page',
+  'run_playwright_code',
+  'handle_dialog',
+].map((name) => ({ name }));
+
+type InvokeOptions = { input: Record<string, string> };
+
+/** VS Code's browser: one page list for the whole window, whichever chat is calling. */
+function browserHost() {
+  const shared = new Map<string, string>();
+  host.browser = true;
+  host.lm.tools = VSCODE_BROWSER_TOOLS;
+  host.lm.invokeTool.mockImplementation(async (name: string, options: InvokeOptions) => {
+    const { input } = options;
+    if (name === 'open_browser_page') {
+      const id = `page-${shared.size + 1}`;
+      shared.set(id, `Title (${input.url})`);
+      return { content: [new LanguageModelTextPart(`Page ID: ${id}\n\nSummary:\n`)] };
+    }
+    if (name === 'list_browser_pages') {
+      const rows = [...shared].map(([id, label]) => `- [${id}] ${label} (visible)`);
+      const text = rows.length
+        ? `The following browser pages are currently shared with you:\n${rows.join('\n')}`
+        : 'No browser pages are currently shared with you.';
+      return {
+        content: [new LanguageModelTextPart(`${text}\n\n1 page is open but not shared.`)],
+      };
+    }
+    if (name === 'screenshot_page')
+      return { content: [new LanguageModelDataPart(new Uint8Array([1, 2, 3]), 'image/jpeg')] };
+    return { content: [new LanguageModelTextPart(`${name} ${input.pageId}`)] };
+  });
+  const invoked = (name: string) =>
+    host.lm.invokeTool.mock.calls.filter(([source]) => source === name);
+  return { shared, invoked };
+}
+
+function toolNames(socket: Socket) {
+  const reply = socket.replies
+    .map((text) => asRecord(asRecord(JSON.parse(text))?.result)?.tools)
+    .find(Array.isArray);
+  return reply?.map((tool) => asRecord(tool)?.name);
+}
+
+let calls = 100;
+async function call(socket: Socket, sessionID: string, name: string, args = {}) {
+  const id = ++calls;
+  socket.dispatchEvent(
+    new MessageEvent('message', {
+      data: JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name, arguments: args, _meta: { 'ai.opencode/sessionID': sessionID } },
+      }),
+    })
+  );
+  return vi.waitFor(() => {
+    const reply = socket.replies.map((text) => JSON.parse(text)).find((value) => value.id === id);
+    expect(reply).toBeDefined();
+    return {
+      text: String(reply.result.content[0].text),
+      content: reply.result.content,
+      isError: reply.result.isError === true,
+    };
+  });
+}
+
+describe('VS Code browser tools', () => {
+  const url = 'http://localhost:3000/';
+
+  it('stays off by default, even when VS Code has browser tools', async () => {
+    browserHost();
+    host.browser = false;
+    const { bridge } = fixture();
+    try {
+      bridge.inventory(root, {});
+      await bridge.prepare(root, 'ses_root');
+      expect(toolNames(sockets[0]!)).toEqual([
+        'diagnostics',
+        'workspace_symbols',
+        'document_symbols',
+        'definition',
+        'find_references',
+        'hover',
+      ]);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('works without the lookup setting and never offers Playwright', async () => {
+    browserHost();
+    host.enabled = false;
+    const { bridge } = fixture();
+    try {
+      bridge.inventory(root, {});
+      await bridge.prepare(root, 'ses_root');
+      expect(toolNames(sockets[0]!)).toEqual([
+        'browser_open',
+        'browser_list',
+        'browser_read',
+        'browser_click',
+        'browser_type',
+        'browser_navigate',
+        'browser_screenshot',
+      ]);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it.each([
+    { reason: 'a host without browser tools', tools: ['run_in_terminal'] },
+    // VS Code keeps this one when workbench.browser.enableChatTools is off.
+    { reason: 'agent access turned off in VS Code', tools: ['open_browser_page'] },
+  ])('does not connect for $reason', async ({ tools }) => {
+    browserHost();
+    host.enabled = false;
+    host.lm.tools = tools.map((name) => ({ name }));
+    const { bridge, server } = fixture();
+    try {
+      const statuses = {};
+      bridge.inventory(root, statuses);
+      await bridge.prepare(root, 'ses_root');
+      expect(statuses).toMatchObject({ vscode: { status: 'disabled' } });
+      expect(server.request).not.toHaveBeenCalled();
+      expect(sockets).toHaveLength(0);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('offers only the tools this VS Code version has', async () => {
+    const { shared, invoked } = browserHost();
+    host.enabled = false;
+    host.lm.tools = ['open_browser_page', 'read_page'].map((name) => ({ name }));
+    shared.set('page-user', 'Inbox');
+    const { bridge } = fixture();
+    try {
+      bridge.inventory(root, {});
+      await bridge.prepare(root, 'ses_root');
+      expect(toolNames(sockets[0]!)).toEqual(['browser_open', 'browser_read']);
+      // Without a page list, a shared tab cannot be told from another chat's page.
+      const read = await call(sockets[0]!, 'ses_root', 'browser_read', { pageId: 'page-user' });
+      expect(read.isError).toBe(true);
+      expect(invoked('read_page')).toHaveLength(0);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('reconnects with the new tools when the setting or VS Code changes', async () => {
+    browserHost();
+    host.browser = false;
+    const { bridge } = fixture();
+    try {
+      bridge.inventory(root, {});
+      await bridge.prepare(root, 'ses_root');
+      host.browser = true;
+      bridge.configurationChanged();
+      await vi.waitFor(() => expect(toolNames(sockets[1]!)).toContain('browser_open'));
+      expect(sockets[0]!.readyState).toBe(3);
+      await bridge.prepare(root, 'ses_root');
+      expect(sockets).toHaveLength(2);
+
+      host.lm.tools = [];
+      const revoked = await call(sockets[1]!, 'ses_root', 'browser_open', { url });
+      expect(revoked.isError).toBe(true);
+      expect(host.lm.invokeTool).not.toHaveBeenCalled();
+      await bridge.prepare(root, 'ses_root');
+      expect(toolNames(sockets[2]!)).not.toContain('browser_open');
+      expect(toolNames(sockets[2]!)).toContain('hover');
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('never verifies a browser action for approval without a prompt', async () => {
+    browserHost();
+    const { bridge, ask } = fixture();
+    try {
+      bridge.inventory(root, {});
+      await bridge.prepare(root, 'ses_root');
+      expect(await bridge.verify({ ...ask, type: ask.permission }, root)).toBe(true);
+      for (const name of toolNames(sockets[0]!)!.filter((tool) =>
+        String(tool).startsWith('browser_')
+      )) {
+        ask.permission = `vscode_${String(name)}`;
+        expect(await bridge.verify({ ...ask, type: ask.permission }, root)).toBe(false);
+      }
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('honours session denials and leaves the VS Code confirmation in place', async () => {
+    const { invoked } = browserHost();
+    const { bridge, server } = fixture();
+    const respond = server.request.getMockImplementation()!;
+    let effect = 'deny';
+    server.request.mockImplementation(async (method: string, path: string) => {
+      const value = await respond(method, path);
+      return path === '/session/ses_root'
+        ? { ...value, permissions: [{ action: 'vscode_browser_*', resource: '*', effect }] }
+        : value;
+    });
+    try {
+      bridge.inventory(root, {});
+      await bridge.prepare(root, 'ses_root');
+      const socket = sockets[0]!;
+      expect((await call(socket, 'ses_root', 'browser_open', { url })).isError).toBe(true);
+      // A subagent inherits its root's denial.
+      expect((await call(socket, 'ses_child', 'browser_open', { url })).isError).toBe(true);
+      expect(invoked('open_browser_page')).toHaveLength(0);
+
+      effect = 'ask';
+      expect((await call(socket, 'ses_root', 'browser_open', { url })).isError).toBe(false);
+      expect(invoked('open_browser_page')[0]?.[1]).toEqual({
+        input: { url, forceNew: true },
+        toolInvocationToken: undefined,
+      });
+
+      host.lm.invokeTool.mockRejectedValueOnce(new Error('Canceled'));
+      const declined = await call(socket, 'ses_root', 'browser_open', { url });
+      expect(declined).toMatchObject({ isError: true, text: expect.stringContaining('declined') });
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('rejects unsupported URLs and arguments before calling VS Code', async () => {
+    browserHost();
+    const { bridge } = fixture();
+    try {
+      bridge.inventory(root, {});
+      await bridge.prepare(root, 'ses_root');
+      const cases: [string, object][] = [
+        ['browser_open', { url: 'file:///etc/passwd' }],
+        ['browser_open', { url: 'javascript:alert(1)' }],
+        ['browser_open', { url: 'localhost:3000' }],
+        ['browser_open', {}],
+        ['browser_open', { url, forceNew: false }],
+        ['browser_click', { pageId: 'page-1', element: 'Save', button: 'back' }],
+        ['browser_type', { pageId: 'page-1', text: 1 }],
+      ];
+      for (const [name, args] of cases)
+        expect((await call(sockets[0]!, 'ses_root', name, args)).isError).toBe(true);
+      expect(host.lm.invokeTool).not.toHaveBeenCalled();
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('keeps pages in the chat that opened them, including its subagents', async () => {
+    const { invoked } = browserHost();
+    const { bridge } = fixture();
+    try {
+      bridge.inventory(root, {});
+      await bridge.prepare(root, 'ses_root');
+      await bridge.prepare(root, 'ses_other');
+      const socket = sockets[0]!;
+      await call(socket, 'ses_child', 'browser_open', { url });
+      const page = { pageId: 'page-1' };
+      expect((await call(socket, 'ses_root', 'browser_read', page)).text).toBe('read_page page-1');
+      expect((await call(socket, 'ses_root', 'browser_list')).text).toContain('[page-1]');
+      const shot = await call(socket, 'ses_child', 'browser_screenshot', page);
+      expect(shot.content).toEqual([{ type: 'image', data: 'AQID', mimeType: 'image/jpeg' }]);
+
+      const before = invoked('read_page').length;
+      for (const [name, args] of [
+        ['browser_read', page],
+        ['browser_click', { ...page, element: 'Save', ref: 'e1' }],
+        ['browser_type', { ...page, text: 'x' }],
+        ['browser_navigate', { ...page, url }],
+        ['browser_screenshot', page],
+      ] as const)
+        expect((await call(socket, 'ses_other', name, args)).isError).toBe(true);
+      const listed = await call(socket, 'ses_other', 'browser_list');
+      expect(listed.text).not.toContain('page-1');
+      expect(listed.text).not.toContain(url);
+      expect(listed.text).toContain('Share with Agent');
+      expect(invoked('read_page')).toHaveLength(before);
+      expect(invoked('click_element')).toHaveLength(0);
+      expect(invoked('type_in_page')).toHaveLength(0);
+      expect(invoked('navigate_page')).toHaveLength(0);
+      expect(invoked('screenshot_page')).toHaveLength(1);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('gives a tab the user shared to the first chat that uses it, until it is closed', async () => {
+    const { shared } = browserHost();
+    const { bridge } = fixture();
+    try {
+      bridge.inventory(root, {});
+      await bridge.prepare(root, 'ses_root');
+      await bridge.prepare(root, 'ses_other');
+      const socket = sockets[0]!;
+      const page = { pageId: 'page-user' };
+      expect((await call(socket, 'ses_root', 'browser_read', page)).isError).toBe(true);
+      shared.set('page-user', 'Inbox');
+      for (const id of ['ses_root', 'ses_other'])
+        expect((await call(socket, id, 'browser_list')).text).toContain('not used by a chat yet');
+      expect((await call(socket, 'ses_other', 'browser_read', page)).isError).toBe(false);
+      expect((await call(socket, 'ses_root', 'browser_read', page)).isError).toBe(true);
+      expect((await call(socket, 'ses_root', 'browser_list')).text).not.toContain('Inbox');
+
+      shared.delete('page-user');
+      await call(socket, 'ses_root', 'browser_list');
+      shared.set('page-user', 'Inbox');
+      expect((await call(socket, 'ses_root', 'browser_read', page)).isError).toBe(false);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('does not expose a page to other chats while it is still opening', async () => {
+    const { shared } = browserHost();
+    const { bridge } = fixture();
+    const respond = host.lm.invokeTool.getMockImplementation()!;
+    let finish!: () => void;
+    const loaded = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    host.lm.invokeTool.mockImplementation(async (name: string, options: InvokeOptions) => {
+      const result = await respond(name, options);
+      if (name === 'open_browser_page') await loaded;
+      return result;
+    });
+    try {
+      bridge.inventory(root, {});
+      await bridge.prepare(root, 'ses_root');
+      await bridge.prepare(root, 'ses_other');
+      const socket = sockets[0]!;
+      const opening = call(socket, 'ses_root', 'browser_open', { url });
+      await vi.waitFor(() => expect(shared.has('page-1')).toBe(true));
+      expect((await call(socket, 'ses_other', 'browser_list')).text).not.toContain('page-1');
+      const page = { pageId: 'page-1' };
+      expect((await call(socket, 'ses_other', 'browser_read', page)).isError).toBe(true);
+      finish();
+      expect((await opening).isError).toBe(false);
+      expect((await call(socket, 'ses_other', 'browser_read', page)).isError).toBe(true);
+      expect((await call(socket, 'ses_root', 'browser_read', page)).isError).toBe(false);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('remembers page owners across extension host restarts and deleted chats', async () => {
+    browserHost();
+    const persistence = memory();
+    const first = fixture(persistence);
+    first.bridge.inventory(root, {});
+    await first.bridge.prepare(root, 'ses_root');
+    await call(sockets[0]!, 'ses_root', 'browser_open', { url });
+    first.bridge.forget('ses_root');
+    first.bridge.dispose();
+    const { bridge } = fixture(persistence);
+    try {
+      bridge.inventory(root, {});
+      await bridge.prepare(root, 'ses_other');
+      const socket = sockets[1]!;
+      expect((await call(socket, 'ses_other', 'browser_list')).text).not.toContain('page-1');
+      const read = await call(socket, 'ses_other', 'browser_read', { pageId: 'page-1' });
+      expect(read.isError).toBe(true);
     } finally {
       bridge.dispose();
     }

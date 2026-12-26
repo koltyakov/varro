@@ -920,6 +920,13 @@
             "scope": "application",
             "default": false,
             "markdownDescription": "Let all chats and their subagents use VS Code for read-only diagnostics, symbols, definitions, references, and hover information in trusted local workspaces."
+          },
+          "varro.vscodeMcp.enableBrowser": {
+            "order": 10,
+            "type": "boolean",
+            "scope": "application",
+            "default": false,
+            "markdownDescription": "Let all chats and their subagents open and control pages in VS Code's integrated browser in trusted local workspaces. A chat can use the pages it opened and tabs you share with **Share with Agent**. Requires VS Code's browser tools (`#workbench.browser.enableChatTools#`). OpenCode permissions and VS Code's own confirmations still apply."
           }
         }
       },

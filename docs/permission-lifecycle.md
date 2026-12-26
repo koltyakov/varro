@@ -137,6 +137,9 @@ OpenCode uses the last matching permission rule.
   The host checks the integration setting, live client MCP, pending request, configured and agent
   denials, and root chat authorization. A matching tool name alone grants nothing. Required decisions stay
   visible. The bridge checks the session tree again before returning provider results.
+- The bridge's `browser_*` actions are not lookups. They stay in `BROWSER_TOOLS`, never `EDITOR_TOOLS`,
+  and follow the normal prompt, judge, and Full access flow. VS Code's confirmation for opening or
+  navigating a page is separate, and Varro must not suppress it.
 
 Keep these ordering properties when adding permission names. Do not replace the final wildcard with
 an enumeration that can become incomplete after an OpenCode upgrade.
