@@ -12,7 +12,7 @@ export function friendlyErrorName(name: string | null | undefined): string | nul
 }
 
 const AUTH_INVALIDATED_RE =
-  /\bunauthorized\b|token refresh failed:\s*401\b|invalid_grant|(?:authentication|access|refresh)?\s*token (?:has )?(?:expired|been revoked|been invalidated)|(?:api key|credentials?) (?:is |are )?missing|try signing in again/i;
+  /\bunauthorized\b|\b(?:token refresh|request) failed:\s*401\b|invalid_grant|\bsign-in has expired\b|(?:authentication|access|refresh)?\s*token (?:has )?(?:expired|been revoked|been invalidated)|(?:api key|credentials?) (?:is |are )?missing|try signing in again/i;
 const CLAUDE_CODE_LOGIN_REQUIRED_RE =
   /\bClaude Code is not logged in\b|\brun `?claude auth login`? in a terminal\b/i;
 

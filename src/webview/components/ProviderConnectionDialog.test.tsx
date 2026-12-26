@@ -243,7 +243,7 @@ it.each([false, true])(
     await flush();
     flushSolid();
     expect(clientMocks.authorizeProvider).toHaveBeenCalledWith(
-      { providerID: 'claude-agent', method: 0, inputs: {} },
+      { providerID: 'claude-agent', method: 0, inputs: {}, reauthenticate: true },
       { signal: expect.any(AbortSignal) }
     );
     expect(clientMocks.completeProviderAuth).not.toHaveBeenCalled();
@@ -590,6 +590,22 @@ describe('ProviderConnectionDialog method selection', () => {
     expect(state.providerAuthMethods.openai).toEqual(openaiMethods);
   });
 
+  it('replaces the saved sign-in only after it failed', async () => {
+    applyState(storePath('providerAuthMethods', 'openai', openaiMethods));
+    markProviderAuthFailure('openai', 'message-1');
+    flushSolid();
+    renderDialog({ initialProviderID: 'openai', lockProvider: true, reauthentication: true });
+    chooseMethod('ChatGPT via Codex');
+    click(primaryButton());
+    await flush();
+    flushSolid();
+
+    expect(clientMocks.authorizeProvider).toHaveBeenCalledWith(
+      { providerID: 'openai', method: 3, inputs: {}, reauthenticate: true },
+      { signal: expect.any(AbortSignal) }
+    );
+  });
+
   it('uses stable OpenAI IDs even if upstream changes the labels', () => {
     applyState(
       storePath('providerAuthMethods', 'openai', [
@@ -770,7 +786,7 @@ describe('ProviderConnectionDialog API key flow', () => {
     flushSolid();
 
     expect(clientMocks.connectApiProvider).toHaveBeenCalledWith(
-      { providerID: 'openai', key: 'sk-test', metadata: {} },
+      { providerID: 'openai', key: 'sk-test', metadata: {}, reauthenticate: true },
       { signal: expect.any(AbortSignal) }
     );
     expect(postMessageMock).toHaveBeenCalledWith({ type: 'providers/auth-changed' });

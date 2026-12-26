@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type {
   FormInfo,
+  IntegrationInfo,
   ModelInfo,
   SessionMessageAssistant,
   SessionMessageUser,
@@ -1819,6 +1820,151 @@ describe('v2 authentication fields', () => {
       ]);
     }
   );
+});
+
+describe('v2 re-authentication', () => {
+  const oauthPath = '/api/integration/openai/connect/oauth';
+  type SavedConnection = NonNullable<IntegrationInfo['connections']>[number];
+
+  /** A server that, like OpenCode, saves each sign-in beside the earlier ones and lists the active one first. */
+  function signInWire(
+    options: {
+      connections?: SavedConnection[];
+      outcome?: 'complete' | 'failed';
+      savesNew?: boolean;
+      removalFails?: boolean;
+    } = {}
+  ) {
+    const connections = options.connections ?? [
+      { type: 'credential', id: 'cred-stale', label: 'OpenAI 2', method: 'oauth' },
+      { type: 'credential', id: 'cred-other', label: 'Work', method: 'oauth' },
+    ];
+    const save = () => {
+      if (options.savesNew !== false)
+        connections.unshift({
+          type: 'credential',
+          id: 'cred-new',
+          label: 'OpenAI 3',
+          method: 'oauth',
+        });
+    };
+    const wire = vi.fn(async (method: string, path: string) => {
+      if (path === '/api/provider/openai') return { data: { integrationID: 'openai' } };
+      if (path === '/api/integration/openai')
+        return {
+          data: {
+            id: 'openai',
+            methods: [
+              { id: 'chatgpt-browser', type: 'oauth', label: 'Browser' },
+              { type: 'key', label: 'API key' },
+              { id: 'cli', type: 'external', label: 'CLI login' },
+            ],
+            connections: [...connections],
+          },
+        };
+      if (method === 'POST' && path === oauthPath)
+        return { data: { attemptID: 'attempt-one', mode: 'auto', url: 'https://example.test' } };
+      if (method === 'GET' && path === `${oauthPath}/attempt-one`) {
+        if (options.outcome === 'failed') return { data: { status: 'failed', message: 'Denied' } };
+        save();
+        return { data: { status: 'complete' } };
+      }
+      if (method === 'POST' && /\/connect\/(?:key|external)$/.test(path)) return save();
+      if (method === 'DELETE' && path === `${oauthPath}/attempt-one`) return null;
+      if (method === 'DELETE' && path.startsWith('/api/credential/')) {
+        if (options.removalFails) throw new Error('503 Unavailable');
+        return null;
+      }
+      throw new Error(`Unexpected request: ${method} ${path}`);
+    });
+    const removed = () =>
+      wire.mock.calls
+        .filter(([method, path]) => method === 'DELETE' && path.startsWith('/api/credential/'))
+        .map(([, path]) => path.replace('/api/credential/', ''));
+    return { wire, removed };
+  }
+
+  async function signIn(wire: ReturnType<typeof signInWire>['wire'], reauthenticate?: true) {
+    const adapter = new OpenCodeV2Adapter(wire);
+    await adapter.request('POST', '/provider/openai/oauth/authorize', {
+      method: 0,
+      reauthenticate,
+    });
+    return adapter.request('POST', '/provider/openai/oauth/callback', { attemptID: 'attempt-one' });
+  }
+
+  it('removes only the replaced sign-in, after the new one is saved', async () => {
+    const { wire, removed } = signInWire();
+    await expect(signIn(wire, true)).resolves.toBe(true);
+    expect(removed()).toEqual(['cred-stale']);
+    const order = wire.mock.calls.map(([method, path]) => `${method} ${path}`);
+    expect(order.indexOf('DELETE /api/credential/cred-stale')).toBeGreaterThan(
+      order.indexOf(`GET ${oauthPath}/attempt-one`)
+    );
+  });
+
+  it('keeps the earlier sign-in when another account is added', async () => {
+    const { wire, removed } = signInWire();
+    await expect(signIn(wire)).resolves.toBe(true);
+    expect(removed()).toEqual([]);
+  });
+
+  it('keeps the earlier sign-in when the new one fails', async () => {
+    const { wire, removed } = signInWire({ outcome: 'failed' });
+    await expect(signIn(wire, true)).rejects.toThrow('Denied');
+    expect(removed()).toEqual([]);
+  });
+
+  it('never removes the sign-in that is still active', async () => {
+    const { wire, removed } = signInWire({ savesNew: false });
+    await expect(signIn(wire, true)).resolves.toBe(true);
+    expect(removed()).toEqual([]);
+  });
+
+  it.each<[string, SavedConnection]>([
+    ['environment variable', { type: 'env', name: 'OPENAI_API_KEY' }],
+    [
+      'shared identity',
+      {
+        type: 'credential',
+        id: 'cred-identity',
+        label: 'Company',
+        method: 'oauth',
+        experimental: { identity: 'Company' },
+      },
+    ],
+  ])('leaves saved sign-ins alone when the active connection is a %s', async (_, active) => {
+    const { wire, removed } = signInWire({
+      connections: [
+        active,
+        { type: 'credential', id: 'cred-other', label: 'Work', method: 'oauth' },
+      ],
+    });
+    await expect(signIn(wire, true)).resolves.toBe(true);
+    expect(removed()).toEqual([]);
+  });
+
+  it('reports success when removing the replaced sign-in fails', async () => {
+    const { wire, removed } = signInWire({ removalFails: true });
+    await expect(signIn(wire, true)).resolves.toBe(true);
+    expect(removed()).toEqual(['cred-stale']);
+  });
+
+  it.each([
+    ['an API key', 'PUT', '/auth/openai', { type: 'api', key: 'fixture-key' }],
+    ['an external login', 'POST', '/provider/openai/oauth/authorize', { method: 2 }],
+  ])('replaces a failed sign-in with %s', async (_, method, path, body) => {
+    const added = signInWire();
+    await new OpenCodeV2Adapter(added.wire).request(method, path, body);
+    expect(added.removed()).toEqual([]);
+
+    const replaced = signInWire();
+    await new OpenCodeV2Adapter(replaced.wire).request(method, path, {
+      ...body,
+      reauthenticate: true,
+    });
+    expect(replaced.removed()).toEqual(['cred-stale']);
+  });
 });
 
 describe('v2 provider disconnect', () => {

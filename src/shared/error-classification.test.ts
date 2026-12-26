@@ -372,6 +372,20 @@ describe('isProviderAuthFailure', () => {
     ).toBe(true);
   });
 
+  it.each([
+    'Request failed: 401',
+    'This ChatGPT sign-in has expired or was revoked. Connect again.',
+  ])('detects OpenCode v2 refusing to renew a sign-in without an HTTP status: %s', (message) => {
+    expect(isProviderAuthFailure({ name: 'UnknownError', data: { message } })).toBe(true);
+  });
+
+  it.each(['Request failed: 429', 'Request failed: 500', 'fetch failed'])(
+    'does not ask for a new sign-in when renewal fails for another reason: %s',
+    (message) => {
+      expect(isProviderAuthFailure({ name: 'UnknownError', data: { message } })).toBe(false);
+    }
+  );
+
   it('detects GitHub Copilot rejecting an invalid OAuth token', () => {
     expect(
       isProviderAuthFailure({

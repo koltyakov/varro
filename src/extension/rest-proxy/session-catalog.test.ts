@@ -1845,7 +1845,8 @@ describe('RestProxy session-catalog', () => {
   // Diagnostic: records a known gap. A fix should leave the session unauthorized at the end.
   it('currently restores revoked access when a project lookup outlives a scope change', async () => {
     let scope: 'project' | 'directory' = 'project';
-    let finishLookup: ((project: object) => void) | undefined;
+    type Project = { id: string; worktree: string; vcs: string };
+    let finishLookup: ((project: Project) => void) | undefined;
     const serverRequest = vi.fn((_method: string, path: string) => {
       if (path === '/session/status') return Promise.resolve({});
       // Only a project-wide list includes other worktrees.
@@ -1854,7 +1855,7 @@ describe('RestProxy session-catalog', () => {
         return Promise.resolve([
           { id: 'other-worktree', directory: '/worktrees/other', projectID: 'project-1' },
         ]);
-      return new Promise<object>((resolve) => {
+      return new Promise<Project>((resolve) => {
         finishLookup = resolve;
       });
     });

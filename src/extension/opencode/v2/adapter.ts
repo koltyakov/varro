@@ -224,6 +224,12 @@ function connectionInfo(integration: IntegrationInfo | undefined) {
   };
 }
 
+/** The saved sign-in in use. OpenCode lists it first and replaces shared identity sign-ins itself. */
+function activeCredentialID(integration: IntegrationInfo | undefined) {
+  const active = integration?.connections?.[0];
+  return active?.type === 'credential' && !active.experimental?.identity ? active.id : undefined;
+}
+
 function isUnsupportedSubscriptionModel(provider: UnknownRecord, model: UnknownRecord): boolean {
   const providerSettings = asRecord(provider.options);
   const modelSettings = asRecord(model.settings) ?? asRecord(model.options);
@@ -487,6 +493,7 @@ export class OpenCodeV2Adapter {
       providerID: string;
       directory?: string;
       paste: boolean;
+      staleCredentialID?: string;
     }
   >();
 
@@ -3076,8 +3083,31 @@ export class OpenCodeV2Adapter {
       }
     }
     const base = `/api/integration/${encodeURIComponent(integrationID)}`;
+    const staleCredential = (integration: IntegrationInfo) =>
+      input.reauthenticate === true ? activeCredentialID(integration) : undefined;
+    // OpenCode adds each sign-in beside the earlier ones. Drop the one a re-authentication replaced,
+    // but only once another is active. The new sign-in is already saved, so neither a closed dialog
+    // nor a failed removal may undo its success.
+    const removeStaleCredential = async (credentialID: string | undefined) => {
+      if (!credentialID) return;
+      const settled = (verb: string, path: string) =>
+        this.wire(verb, path + suffix, undefined, {
+          ...options,
+          signal: undefined,
+          unscoped: true,
+        });
+      try {
+        const integration = asRecord(await settled('GET', base))?.data as IntegrationInfo;
+        const activeID = activeCredentialID(integration);
+        if (!activeID || activeID === credentialID) return;
+        await settled('DELETE', `/api/credential/${encodeURIComponent(credentialID)}`);
+      } catch (error) {
+        logger.warn(`Could not remove the replaced ${integrationID} sign-in`, error);
+      }
+    };
     if (method === 'PUT' && input.type === 'api') {
       const integration = asRecord(await raw('GET', base))?.data as IntegrationInfo;
+      const staleCredentialID = staleCredential(integration);
       await raw('POST', `${base}/connect/key`, {
         key: input.key,
         answer: v2AuthAnswers(
@@ -3085,6 +3115,7 @@ export class OpenCodeV2Adapter {
           input.metadata
         ),
       });
+      await removeStaleCredential(staleCredentialID);
       return true;
     }
     if (method === 'DELETE') {
@@ -3116,11 +3147,13 @@ export class OpenCodeV2Adapter {
         (item) => item.type === 'key' || item.type === 'oauth' || item.type === 'external'
       );
       const selected = methods[Number(input.method ?? 0)];
+      const staleCredentialID = staleCredential(integration);
       if (selected?.type === 'external') {
         await raw('POST', `${base}/connect/external`, {
           methodID: selected.id,
           answer: v2AuthAnswers(selected.form, input.inputs),
         });
+        await removeStaleCredential(staleCredentialID);
         return { url: '', method: 'complete', instructions: '' };
       }
       if (selected?.type !== 'oauth') throw new Error('Unsupported OpenCode authentication method');
@@ -3139,6 +3172,7 @@ export class OpenCodeV2Adapter {
         providerID,
         directory,
         paste: result.mode === 'auto' && result.paste === true,
+        staleCredentialID,
       });
       const authorization = {
         attemptID: result.attemptID,
@@ -3184,6 +3218,7 @@ export class OpenCodeV2Adapter {
           await delay(500, undefined, { signal: options.signal });
         }
         completed = true;
+        await removeStaleCredential(attempt.staleCredentialID);
         return true;
       } finally {
         this.oauth.delete(attempt.attemptID);

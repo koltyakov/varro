@@ -1874,6 +1874,32 @@ describe('client', () => {
     });
   });
 
+  it('marks sign-ins that replace a failed one', async () => {
+    const { client } = await loadClient();
+    bridgeMocks.apiCall.mockResolvedValue({});
+
+    await client.config.authorizeProvider({
+      providerID: 'openai',
+      method: 0,
+      reauthenticate: true,
+    });
+    await client.config.connectApiProvider({
+      providerID: 'openai',
+      key: 'sk-test',
+      reauthenticate: true,
+    });
+
+    expect(bridgeMocks.apiCall).toHaveBeenCalledWith('POST', '/provider/openai/oauth/authorize', {
+      method: 0,
+      reauthenticate: true,
+    });
+    expect(bridgeMocks.apiCall).toHaveBeenCalledWith('PUT', '/auth/openai', {
+      type: 'api',
+      key: 'sk-test',
+      reauthenticate: true,
+    });
+  });
+
   it.each([true, false, undefined])(
     'preserves optional paste=%s in MCP OAuth responses',
     async (paste) => {

@@ -104,6 +104,14 @@ Pending attempts are checked against their provider and workspace, so overlappin
 separate chat views cannot complete or remove each other's attempts. Legacy callbacks without an
 attempt ID are accepted only when there is one matching pending attempt.
 
+OpenCode v2 saves every sign-in beside the earlier ones. When a provider has a recorded
+authentication failure, the dialog sends `reauthenticate: true` and the adapter notes the active
+credential before starting. After the new sign-in completes and becomes active, the adapter removes
+that one credential through OpenCode, which also revokes it remotely where the provider supports it.
+Cancelled or failed attempts, other saved accounts, environment connections, and shared identities
+are left alone. A failed removal is logged and does not fail the sign-in. Without a recorded failure,
+connecting again still adds an account.
+
 Provider and MCP auth responses preserve the optional native `paste: true`
 capability without changing automatic attempts into code-only attempts. Older servers omit the field
 and keep their existing behavior. A pasted redirect URL travels unchanged through

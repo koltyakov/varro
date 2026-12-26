@@ -730,6 +730,8 @@ export const client = {
         providerID: string;
         method: number;
         inputs?: Record<string, string>;
+        /** The active sign-in stopped working; remove it once the new one is saved. */
+        reauthenticate?: boolean;
       },
       options?: { signal?: AbortSignal }
     ): Promise<ProviderAuthAuthorization> {
@@ -737,6 +739,7 @@ export const client = {
       const requestBody = {
         method: body.method,
         inputs: body.inputs ? body.inputs : undefined,
+        reauthenticate: body.reauthenticate ? true : undefined,
       };
       return options?.signal
         ? apiCall('POST', path, requestBody, { signal: options.signal })
@@ -774,6 +777,8 @@ export const client = {
         providerID: string;
         key: string;
         metadata?: Record<string, string>;
+        /** The active sign-in stopped working; remove it once the new one is saved. */
+        reauthenticate?: boolean;
       },
       options?: { signal?: AbortSignal }
     ): Promise<boolean> {
@@ -783,6 +788,7 @@ export const client = {
         key: body.key,
         metadata:
           body.metadata && Object.keys(body.metadata).length > 0 ? body.metadata : undefined,
+        reauthenticate: body.reauthenticate ? true : undefined,
       };
       return options?.signal
         ? apiCall('PUT', path, requestBody, { signal: options.signal })

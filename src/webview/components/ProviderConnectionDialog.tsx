@@ -22,7 +22,10 @@ import { postMessage } from '../lib/bridge';
 import { client } from '../lib/client';
 import { codexLoginWarningDismissal } from '../lib/codex-login-warning';
 import { modalFocus } from '../lib/modal-focus';
-import { resolveProviderAuthFailure } from '../lib/provider-connection-state';
+import {
+  providerRequiresReconnection,
+  resolveProviderAuthFailure,
+} from '../lib/provider-connection-state';
 import { openProviderSetup } from '../lib/provider-setup';
 import { state } from '../lib/state';
 import { arrowLeftIcon, checkIcon, lockIcon, navArrowDownIcon } from '../lib/ui-icons';
@@ -272,6 +275,8 @@ export function ProviderConnectionDialog(props: {
     setErrorMessage('');
     const controller = new AbortController();
     authController = controller;
+    // Only a failed sign-in is replaced. A working one stays saved beside the new account.
+    const replacement = providerRequiresReconnection(id) ? { reauthenticate: true } : {};
     try {
       if (method.type === 'api') {
         if (!apiKey().trim()) return;
@@ -280,6 +285,7 @@ export function ProviderConnectionDialog(props: {
             providerID: id,
             key: apiKey().trim(),
             metadata: visiblePromptInputs(visiblePrompts(), inputs()),
+            ...replacement,
           },
           { signal: controller.signal }
         );
@@ -294,6 +300,7 @@ export function ProviderConnectionDialog(props: {
           providerID: id,
           method: index,
           inputs: visiblePromptInputs(visiblePrompts(), inputs()),
+          ...replacement,
         },
         { signal: controller.signal }
       );
