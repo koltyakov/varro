@@ -123,12 +123,16 @@ export function hostMetadata() {
   );
 }
 
-function supportsCapability(name: keyof HostCapabilities): boolean {
+function hostCapability(name: keyof HostCapabilities) {
   const registered = extension?.capabilities?.[name];
   if (registered !== undefined) return registered;
   // Hosts that reuse the packaged webview cannot register an adapter before it loads.
   const initial = asRecord(asRecord(window)?.__initialWebviewState)?.hostCapabilities;
-  return asRecord(initial)?.[name] !== false;
+  return asRecord(initial)?.[name];
+}
+
+function supportsCapability(name: keyof HostCapabilities): boolean {
+  return hostCapability(name) !== false;
 }
 
 export function supportsEditors(): boolean {
@@ -141,6 +145,10 @@ export function supportsDetachedEditors(): boolean {
 
 export function supportsTerminals(): boolean {
   return supportsCapability('terminals');
+}
+
+export function holdsTextOnReturn(): boolean {
+  return hostCapability('holdsTextOnReturn') === true;
 }
 
 export function showAttachmentDetails(): boolean {

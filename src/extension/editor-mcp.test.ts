@@ -600,7 +600,11 @@ describe('VS Code browser tools', () => {
         toolInvocationToken: undefined,
       });
 
-      host.lm.invokeTool.mockRejectedValueOnce(new Error('Canceled'));
+      const answer = host.lm.invokeTool.getMockImplementation()!;
+      host.lm.invokeTool.mockImplementation(async (name: string, options: InvokeOptions) => {
+        if (name === 'open_browser_page') throw new Error('Canceled');
+        return answer(name, options);
+      });
       const declined = await call(socket, 'ses_root', 'browser_open', { url });
       expect(declined).toMatchObject({ isError: true, text: expect.stringContaining('declined') });
     } finally {
@@ -722,6 +726,113 @@ describe('VS Code browser tools', () => {
       expect((await opening).isError).toBe(false);
       expect((await call(socket, 'ses_other', 'browser_read', page)).isError).toBe(true);
       expect((await call(socket, 'ses_root', 'browser_read', page)).isError).toBe(false);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it.each([
+    {
+      open: 'follows a note about a forwarded port',
+      finish: (id: string) => ({
+        content: [
+          new LanguageModelTextPart('Note: `http://localhost:3000/` was rewritten.'),
+          new LanguageModelTextPart(`Page ID: ${id}\n\nSummary:\n`),
+        ],
+      }),
+      isError: false,
+    },
+    {
+      open: 'times out while the page loads',
+      finish: (id: string) => {
+        throw new Error(
+          `Timed out waiting for browser page "${id}" to navigate to "${url}". The page is open and can be reused.`
+        );
+      },
+      isError: true,
+    },
+  ])('keeps a page in its chat when the open $open', async ({ finish, isError }) => {
+    const { shared } = browserHost();
+    const { bridge } = fixture();
+    const respond = host.lm.invokeTool.getMockImplementation()!;
+    host.lm.invokeTool.mockImplementation(async (name: string, options: InvokeOptions) => {
+      const result = await respond(name, options);
+      return name === 'open_browser_page' ? finish('page-1') : result;
+    });
+    try {
+      bridge.inventory(root, {});
+      await bridge.prepare(root, 'ses_root');
+      await bridge.prepare(root, 'ses_other');
+      const socket = sockets[0]!;
+      expect((await call(socket, 'ses_root', 'browser_open', { url })).isError).toBe(isError);
+      expect(shared.has('page-1')).toBe(true);
+      const page = { pageId: 'page-1' };
+      expect((await call(socket, 'ses_other', 'browser_list')).text).not.toContain('page-1');
+      expect((await call(socket, 'ses_other', 'browser_read', page)).isError).toBe(true);
+      expect((await call(socket, 'ses_root', 'browser_list')).text).toContain('[page-1]');
+      expect((await call(socket, 'ses_root', 'browser_read', page)).isError).toBe(false);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('withholds an unidentified page from every chat, but not the tabs shared before', async () => {
+    const { shared } = browserHost();
+    const { bridge } = fixture();
+    const respond = host.lm.invokeTool.getMockImplementation()!;
+    host.lm.invokeTool.mockImplementation(async (name: string, options: InvokeOptions) => {
+      const result = await respond(name, options);
+      if (name === 'open_browser_page') throw new Error('Connection lost');
+      return result;
+    });
+    try {
+      bridge.inventory(root, {});
+      await bridge.prepare(root, 'ses_root');
+      await bridge.prepare(root, 'ses_other');
+      const socket = sockets[0]!;
+      shared.set('page-user', 'Inbox');
+      expect((await call(socket, 'ses_root', 'browser_open', { url })).isError).toBe(true);
+      expect(shared.has('page-2')).toBe(true);
+      for (const id of ['ses_root', 'ses_other']) {
+        const listed = await call(socket, id, 'browser_list');
+        expect(listed.text).toContain('[page-user]');
+        expect(listed.text).not.toContain('page-2');
+        const read = await call(socket, id, 'browser_read', { pageId: 'page-2' });
+        expect(read.isError).toBe(true);
+      }
+
+      // Sharing it again makes it an ordinary shared tab.
+      shared.delete('page-2');
+      await call(socket, 'ses_root', 'browser_list');
+      shared.set('page-2', 'App');
+      const read = await call(socket, 'ses_other', 'browser_read', { pageId: 'page-2' });
+      expect(read.isError).toBe(false);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('reports an action that VS Code marks as failed', async () => {
+    browserHost();
+    const { bridge } = fixture();
+    const respond = host.lm.invokeTool.getMockImplementation()!;
+    host.lm.invokeTool.mockImplementation(async (name: string, options: InvokeOptions) =>
+      name === 'click_element'
+        ? { content: [new LanguageModelTextPart('No element matches e9')], hasError: true }
+        : respond(name, options)
+    );
+    try {
+      bridge.inventory(root, {});
+      await bridge.prepare(root, 'ses_root');
+      const socket = sockets[0]!;
+      await call(socket, 'ses_root', 'browser_open', { url });
+      const click = { pageId: 'page-1', element: 'Save', ref: 'e9' };
+      expect(await call(socket, 'ses_root', 'browser_click', click)).toMatchObject({
+        isError: true,
+        text: 'No element matches e9',
+      });
+      const read = await call(socket, 'ses_root', 'browser_read', { pageId: 'page-1' });
+      expect(read.isError).toBe(false);
     } finally {
       bridge.dispose();
     }

@@ -9,6 +9,7 @@ let queuedMessageRemovalHandler: QueuedMessageRemovalHandler | null = null;
 let permissionRemovalHandler: PermissionRemovalHandler | null = null;
 let presentationFlushHandler: ((sessionId: string) => void) | null = null;
 let missedTranscriptHandler: ((sessionId: string, pending: boolean) => void) | null = null;
+let transcriptSyncHandler: ((sessionId: string) => void) | null = null;
 let todoCollapseHandler: ((element: HTMLElement) => void) | null = null;
 let composerCollapseHandler: ((element: HTMLElement, height: number) => void) | null = null;
 let messageBlockRemovalHandler: ((element: HTMLElement) => void) | null = null;
@@ -99,6 +100,18 @@ export function registerMissedTranscriptHandler(
 /** Output missed while hidden or disconnected can still arrive until this is called with `false`. */
 export function setMissedTranscriptPending(sessionId: string, pending: boolean) {
   missedTranscriptHandler?.(sessionId, pending);
+}
+
+export function registerTranscriptSyncHandler(handler: (sessionId: string) => void) {
+  transcriptSyncHandler = handler;
+  return () => {
+    if (transcriptSyncHandler === handler) transcriptSyncHandler = null;
+  };
+}
+
+/** Called while the rows still show the transcript that the next synchronous update replaces. */
+export function prepareForTranscriptSync(sessionId: string) {
+  transcriptSyncHandler?.(sessionId);
 }
 
 export function registerQueuedMessageRemovalHandler(handler: QueuedMessageRemovalHandler) {

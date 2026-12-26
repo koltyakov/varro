@@ -16,6 +16,17 @@ type SessionStatusSnapshot = {
   startedAt: number;
 };
 
+/**
+ * What a recheck established. It is inconclusive when the server's answer and the messages here
+ * disagree, so callers must not present it as confirmation either way.
+ */
+export type SessionStatusCheck = { state: 'running' | 'idle' | 'inconclusive' | 'failed' };
+
+export type SessionStatusCheckOptions = {
+  /** Sends a request of its own instead of joining one that may be stuck, and ends it on abort. */
+  signal?: AbortSignal;
+};
+
 type SessionStatusDependencies = {
   pendingAbortRetryAttempts: Map<string, number | null>;
   deriveUsageLimitNoticeContext(
@@ -32,6 +43,8 @@ type SessionStatusDependencies = {
   loadSessionStatusSnapshot?(): Promise<SessionStatusSnapshot>;
   /** Skips the recent snapshot that polls share. */
   loadFreshSessionStatusSnapshot(): Promise<SessionStatusSnapshot>;
+  /** Shares nothing with polls, not even a request in progress. */
+  loadSeparateSessionStatusSnapshot(signal: AbortSignal): Promise<SessionStatusSnapshot>;
   isActiveSession(sessionId: string): boolean;
   getMessages?(): MessageEntry[];
   onSessionSettled?(sessionId: string): void;
@@ -39,7 +52,9 @@ type SessionStatusDependencies = {
 };
 
 export class SessionStatusOperations {
-  private readonly rechecks = new Map<string, Promise<boolean>>();
+  private readonly rechecks = new Map<string, Promise<SessionStatusCheck>>();
+  /** When the latest answered separate check of each session started. Older answers are obsolete. */
+  private readonly separateChecks = new Map<string, number>();
 
   constructor(private readonly deps: SessionStatusDependencies) {}
 
@@ -171,16 +186,36 @@ export class SessionStatusOperations {
     }
   };
 
-  /** Resolves to whether the check could tell what the session is doing. Failures are logged. */
-  readonly recheckSessionStatus = (sessionId: string): Promise<boolean> => {
+  /** Resolves to what the check established. Failures are logged. */
+  readonly recheckSessionStatus = (
+    sessionId: string,
+    options?: SessionStatusCheckOptions
+  ): Promise<SessionStatusCheck> => {
+    if (options?.signal) return this.runRecheck(sessionId, options.signal);
     const existing = this.rechecks.get(sessionId);
     if (existing) return existing;
 
-    const recheck = recheckSessionStatusWithDependencies(
+    const recheck = this.runRecheck(sessionId).finally(() => {
+      this.rechecks.delete(sessionId);
+    });
+    this.rechecks.set(sessionId, recheck);
+    return recheck;
+  };
+
+  private runRecheck(sessionId: string, signal?: AbortSignal): Promise<SessionStatusCheck> {
+    return recheckSessionStatusWithDependencies(
       {
         isDocumentVisible: this.deps.isDocumentVisible,
         loadSessionStatuses: this.deps.loadSessionStatuses,
-        loadSessionStatusSnapshot: this.deps.loadSessionStatusSnapshot,
+        loadSessionStatusSnapshot: signal
+          ? async () => {
+              const snapshot = await this.deps.loadSeparateSessionStatusSnapshot(signal);
+              this.separateChecks.set(sessionId, snapshot.startedAt);
+              return snapshot;
+            }
+          : this.deps.loadSessionStatusSnapshot,
+        isObsolete: (startedAt) => startedAt < (this.separateChecks.get(sessionId) ?? -Infinity),
+        answerBeforeMessages: !!signal,
         shouldIgnorePendingAbortStatus: this.shouldIgnorePendingAbortStatus,
         hasPendingAbort: this.hasPendingAbort,
         updateUsageLimitState: this.updateUsageLimitState,
@@ -194,6 +229,7 @@ export class SessionStatusOperations {
         syncBusySessionMessages: this.deps.syncBusySessionMessages,
         startLoading: uiStore.startLoading,
         loadingStartedAt: uiStore.loadingStartedAt,
+        loadingLastActivityAt: uiStore.loadingLastActivityAt,
         isActiveSession: this.deps.isActiveSession,
         getCurrentSessionStatus: (id) => appStore.state.sessionStatus[id],
         isProviderRetryScheduled: sessionStore.isProviderRetryScheduled,
@@ -201,12 +237,8 @@ export class SessionStatusOperations {
         logError: this.deps.logError,
       },
       sessionId
-    ).finally(() => {
-      this.rechecks.delete(sessionId);
-    });
-    this.rechecks.set(sessionId, recheck);
-    return recheck;
-  };
+    );
+  }
 }
 
 export function clearPendingAbortWithDependencies(
@@ -351,6 +383,10 @@ export async function recheckSessionStatusWithDependencies(
     isDocumentVisible(): boolean;
     loadSessionStatuses(): Promise<Record<string, SessionStatus>>;
     loadSessionStatusSnapshot?(): Promise<SessionStatusSnapshot>;
+    /** Whether a separate check that started later has already answered. */
+    isObsolete?(snapshotStartedAt: number): boolean;
+    /** Resolves on a running answer without waiting for messages, whose request may be stuck. */
+    answerBeforeMessages?: boolean;
     shouldIgnorePendingAbortStatus(
       sessionId: string,
       status: SessionStatus | null | undefined
@@ -364,33 +400,39 @@ export async function recheckSessionStatusWithDependencies(
     setSessionStatuses(
       statuses: Record<string, SessionStatus>,
       options?: SessionStatusSnapshotOptions
-    ): void;
+    ): Record<string, SessionStatus> | null | void;
     shouldResyncSessionAfterIdle(sessionId: string): boolean;
     syncSession(sessionId: string): Promise<void>;
     syncSessionMessages(sessionId: string): Promise<void>;
     syncBusySessionMessages?(sessionId: string): Promise<void>;
-    startLoading(): void;
+    startLoading(now?: number): void;
     loadingStartedAt?(): number | null;
+    loadingLastActivityAt?(): number | null;
     isActiveSession(sessionId: string): boolean;
     getCurrentSessionStatus?(sessionId: string): SessionStatus | null | undefined;
     getMessages?(): MessageEntry[];
     logError(context: string, cause: unknown): void;
   },
   sessionId: string
-): Promise<boolean> {
-  if (!deps.isDocumentVisible()) return false;
+): Promise<SessionStatusCheck> {
+  if (!deps.isDocumentVisible()) return { state: 'failed' };
   try {
     const fallbackStartedAt = captureSessionStatusSnapshotTime();
     const snapshot = deps.loadSessionStatusSnapshot
       ? await deps.loadSessionStatusSnapshot()
       : { statuses: await deps.loadSessionStatuses(), startedAt: fallbackStartedAt };
+    const isObsolete = () => deps.isObsolete?.(snapshot.startedAt) === true;
+    if (isObsolete()) return { state: 'inconclusive' };
     const { statuses } = snapshot;
     const incomingStatus = statuses[sessionId];
-    if (deps.shouldIgnorePendingAbortStatus(sessionId, incomingStatus)) return true;
-    deps.setSessionStatuses(
-      { ...statuses, [sessionId]: incomingStatus ?? { type: 'idle' } },
-      { snapshotStartedAt: snapshot.startedAt }
-    );
+    if (deps.shouldIgnorePendingAbortStatus(sessionId, incomingStatus))
+      return { state: 'inconclusive' };
+    const applySnapshot = () =>
+      deps.setSessionStatuses(
+        { ...statuses, [sessionId]: incomingStatus ?? { type: 'idle' } },
+        { snapshotStartedAt: snapshot.startedAt }
+      );
+    applySnapshot();
     const reconciledStatus = deps.getCurrentSessionStatus
       ? deps.getCurrentSessionStatus(sessionId)
       : incomingStatus;
@@ -398,7 +440,7 @@ export async function recheckSessionStatusWithDependencies(
     const abortedRetry = deps.hasPendingAbort(sessionId);
     if (!abortedRetry && deps.isProviderRetryScheduled?.(sessionId)) {
       if (deps.isActiveSession(sessionId)) deps.startLoading();
-      return true;
+      return { state: 'running' };
     }
     if (!(abortedRetry && (!reconciledStatus || reconciledStatus.type === 'idle'))) {
       deps.updateUsageLimitState(sessionId, reconciledStatus);
@@ -415,57 +457,80 @@ export async function recheckSessionStatusWithDependencies(
         syncs.push(result);
       }
       logRejectedSyncs(deps, syncs);
+      if (isObsolete()) return { state: 'inconclusive' };
+      // An idle session whose messages did not load cannot show how its turn ended.
+      const synced = syncs.every((sync) => sync.status === 'fulfilled');
+      let state: SessionStatusCheck['state'] = 'idle';
       if (deps.isActiveSession(sessionId)) {
         const messages = deps.getMessages?.() ?? [];
         // Progress received during either sync takes precedence over the idle snapshot,
         // even when the latest assistant message has already completed.
-        const currentStatus = deps.getCurrentSessionStatus?.(sessionId);
+        let currentStatus = deps.getCurrentSessionStatus?.(sessionId);
         const latestMessage = messages.at(-1);
         const settledCompaction =
           !!latestMessage?.parts.length &&
           latestMessage.parts.every(
             (part) => part.type === 'compaction' && part.status !== 'running'
           );
-        if (!settledCompaction && hasUnsettledLatestTurn(messages)) {
-          deps.startLoading();
-        } else if (
-          isRunningSessionStatus(currentStatus) ||
-          (!settledCompaction &&
+        const awaitsReply =
+          !settledCompaction &&
+          (hasUnsettledLatestTurn(messages) ||
             latestAssistantFinishedBeforeCurrentLoading(
               messages,
               deps.loadingStartedAt?.() ?? null
-            ))
-        ) {
-          deps.startLoading();
+            ));
+        if (synced && !awaitsReply && isRunningSessionStatus(currentStatus)) {
+          // The store kept the running status because the turn looked unfinished. Its messages now
+          // show the end, so the same answer applies. Status events since the request still win.
+          currentStatus = applySnapshot()?.[sessionId] ?? currentStatus;
+        }
+        if (awaitsReply || isRunningSessionStatus(currentStatus)) {
+          // Only progress that arrived meanwhile can outweigh the idle answer.
+          state =
+            isRunningSessionStatus(currentStatus) && !isRunningSessionStatus(reconciledStatus)
+              ? 'running'
+              : 'inconclusive';
+          // Without its messages this check is no sign of life, so the quiet time goes on.
+          if (synced) deps.startLoading();
+          else deps.startLoading(deps.loadingLastActivityAt?.() ?? undefined);
         } else {
           deps.stopLoading();
         }
       }
-      // An idle session whose messages did not load cannot show how its turn ended.
-      return syncs.every((sync) => sync.status === 'fulfilled');
+      return { state: synced ? state : 'failed' };
     }
 
     if (status.type === 'retry' && deps.isActiveSession(sessionId)) {
       deps.startLoading();
     } else if (status.type === 'busy' && deps.isActiveSession(sessionId)) {
-      const syncResult = await settleVoid(
-        (deps.syncBusySessionMessages ?? deps.syncSessionMessages)(sessionId)
-      );
-      logRejectedSyncs(deps, [syncResult]);
-      const messages = deps.getMessages?.() ?? [];
-      const currentStatus = deps.getCurrentSessionStatus?.(sessionId) ?? status;
-      if (
-        !isRunningSessionStatus(currentStatus) &&
-        latestAssistantFinishedBeforeLoading(messages, deps.loadingStartedAt?.() ?? null)
-      ) {
-        deps.setSessionStatusEntry?.(sessionId, { type: 'idle' });
-        deps.stopLoading();
-      } else deps.startLoading();
+      const syncBusySession = async (): Promise<SessionStatusCheck> => {
+        const syncResult = await settleVoid(
+          (deps.syncBusySessionMessages ?? deps.syncSessionMessages)(sessionId)
+        );
+        logRejectedSyncs(deps, [syncResult]);
+        if (isObsolete()) return { state: 'inconclusive' };
+        const messages = deps.getMessages?.() ?? [];
+        const currentStatus = deps.getCurrentSessionStatus?.(sessionId) ?? status;
+        if (
+          !isRunningSessionStatus(currentStatus) &&
+          latestAssistantFinishedBeforeLoading(messages, deps.loadingStartedAt?.() ?? null)
+        ) {
+          deps.setSessionStatusEntry?.(sessionId, { type: 'idle' });
+          deps.stopLoading();
+          return { state: 'idle' };
+        }
+        deps.startLoading();
+        return { state: 'running' };
+      };
+      if (!deps.answerBeforeMessages || !isRunningSessionStatus(reconciledStatus))
+        return await syncBusySession();
+      deps.startLoading();
+      void syncBusySession().catch((err) => deps.logError('recheckSessionStatus', err));
     }
-    return true;
+    return { state: 'running' };
   } catch (err) {
     deps.logError('recheckSessionStatus', err);
-    return false;
+    return { state: 'failed' };
   }
 }
 

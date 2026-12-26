@@ -103,6 +103,7 @@ function statusOperations(overrides: Partial<StatusDependencies>) {
     syncSessionMessages: async () => {},
     loadSessionStatuses: async () => ({}),
     loadFreshSessionStatusSnapshot: vi.fn(),
+    loadSeparateSessionStatusSnapshot: vi.fn(),
     isActiveSession: () => true,
     logError: vi.fn(),
     ...overrides,
@@ -451,12 +452,12 @@ describe('session status helpers', () => {
   });
 
   it.each([
-    ['a running session', true, { status: 'busy' }],
-    ['an idle session with its messages', true, { status: 'idle' }],
-    ['an idle session whose messages did not load', false, { status: 'idle', syncFails: true }],
-    ['a failed status request', false, { status: 'busy', requestFails: true }],
-    ['a hidden document', false, { status: 'busy', hidden: true }],
-  ] as const)('reports whether a recheck worked for %s', async (_, checked, options) => {
+    ['a running session', 'running', { status: 'busy' }],
+    ['an idle session with its messages', 'idle', { status: 'idle' }],
+    ['an idle session whose messages did not load', 'failed', { status: 'idle', syncFails: true }],
+    ['a failed status request', 'failed', { status: 'busy', requestFails: true }],
+    ['a hidden document', 'failed', { status: 'busy', hidden: true }],
+  ] as const)('reports what a recheck established for %s', async (_, checked, options) => {
     const fails = (key: string) => key in options;
     await expect(
       recheckSessionStatusWithDependencies(
@@ -473,7 +474,7 @@ describe('session status helpers', () => {
         }),
         'session-1'
       )
-    ).resolves.toBe(checked);
+    ).resolves.toEqual({ state: checked });
     flushSolid();
   });
 
@@ -512,6 +513,7 @@ describe('session status helpers', () => {
       syncSessionMessages,
       loadSessionStatuses: async () => ({ 'session-1': { type: 'idle' } }),
       loadFreshSessionStatusSnapshot: vi.fn(),
+      loadSeparateSessionStatusSnapshot: vi.fn(),
       isActiveSession: () => true,
       onSessionSettled,
       logError: vi.fn(),

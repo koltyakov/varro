@@ -804,6 +804,18 @@ Direct input acquires ownership only when it can affect the transcript:
   requested again at once, and a failed request is retried after 1, 4, and 15 seconds while the same
   session is open. `scroll-missed-transcript.spec.ts` delays, loses, and discards the reply, checks
   every painted frame, and checks that live text eases again afterwards.
+- A host can set `hostCapabilities.holdsTextOnReturn`. A follower then keeps the text on screen instead
+  of moving to the new end. `ReturnHold` in `MessageList.tsx` detaches the follower and saves the
+  topmost painted block when the page is hidden, or just before a transcript missed during a
+  disconnection is applied to a visible page. It does not detach when a sync is only expected: an
+  expectation can stay open while live text continues. Ordinary detached and structural anchoring
+  keep the block in place. Once the page is visible, nothing is missing, and the height has settled,
+  less than a third of a viewport of new output resumes following with normal easing. More stays
+  below, behind the New replies button. Any request for the end wins, also while the missed
+  transcript is on its way, and a transcript that no longer contains the held row opens at its end
+  before paint. A waiting question or permission does not move the text: the button names it.
+  Never enable this by default, as VS Code catches up instead. `scroll-return-hold.spec.ts` checks
+  the held text on every painted frame.
 - Resumed bottom-follow retires pre-suspension activity-collapse targets and trailing reserves before
   choosing its destination, including late restore measurements until the follower settles. A completed
   turn can otherwise remain at the physical bottom with every real row above the viewport. Check the

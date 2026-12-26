@@ -140,7 +140,9 @@ function toResult(result: vscode.LanguageModelToolResult): ClientMcpToolResult {
     }
     return [];
   });
-  return content.length ? { content } : response('VS Code returned no result.', true);
+  if (!content.length) return response('VS Code returned no result.', true);
+  // VS Code resolves failed actions too, and marks them with a field its API types leave out.
+  return { content, isError: asRecord(result)?.hasError === true };
 }
 
 function firstText(result: ClientMcpToolResult) {
@@ -148,9 +150,24 @@ function firstText(result: ClientMcpToolResult) {
   return part?.type === 'text' ? part.text : '';
 }
 
+/** The page that a finished open names. Notes about the network can come before the page ID. */
+function openedPage(result: ClientMcpToolResult) {
+  for (const part of result.content) {
+    const page = part.type === 'text' && /^Page ID: (\S+)/.exec(part.text)?.[1];
+    if (page) return page;
+  }
+  return undefined;
+}
+
+/** The page that a failed open left behind. VS Code names it when the page loads too slowly. */
+function abandonedPage(message: string) {
+  return /^Timed out waiting for browser page "([^"\s]+)"/.exec(message)?.[1];
+}
+
 /** VS Code's own browser tools, limited to the pages of the calling chat. */
 export class BrowserTools {
-  // Page ID to root chat. Pages outlive the extension host, so their owners must too.
+  // Page ID to root chat, or to '' when no chat may use the page. Pages outlive the extension
+  // host, so their owners must too.
   private readonly owners = new Map<string, string>();
   private active = 0;
   private opening = 0;
@@ -255,13 +272,40 @@ export class BrowserTools {
   private async open(chat: string, input: UnknownRecord, token: vscode.CancellationToken) {
     this.opening++;
     try {
-      // Otherwise VS Code can answer with similar pages, including those of other chats.
-      const result = await this.invoke('browser_open', { ...input, forceNew: true }, token);
-      const page = /^Page ID: (\S+)/.exec(firstText(result))?.[1];
-      if (page) this.own(page, chat);
-      return result;
+      const before = await this.shared(token).catch(() => undefined);
+      const settle = async (page: string | undefined) => {
+        if (page && !before?.pages.has(page) && !this.owners.get(page)) this.own(page, chat);
+        else await this.withholdNew(before?.pages);
+      };
+      try {
+        // Otherwise VS Code can answer with similar pages, including those of other chats.
+        const result = await this.invoke('browser_open', { ...input, forceNew: true }, token);
+        await settle(openedPage(result));
+        return result;
+      } catch (error) {
+        await settle(error instanceof Error ? abandonedPage(error.message) : undefined);
+        throw error;
+      }
     } finally {
       this.opening--;
+    }
+  }
+
+  /**
+   * An open that names no page can still leave one behind, and nothing tells it from a tab the user
+   * shared meanwhile. Keep such pages from every chat until the user shares them again.
+   */
+  private async withholdNew(before: ReadonlyMap<string, string> | undefined) {
+    // The token of a timed-out open is already canceled.
+    const source = new vscode.CancellationTokenSource();
+    try {
+      const after = await this.shared(source.token);
+      for (const page of after?.pages.keys() ?? [])
+        if (!before?.has(page) && !this.owners.has(page)) this.own(page, '');
+    } catch {
+      logger.warn('Could not check for pages left by a failed browser open');
+    } finally {
+      source.dispose();
     }
   }
 
@@ -280,7 +324,9 @@ export class BrowserTools {
   private async shared(token: vscode.CancellationToken) {
     if (!this.available.includes('browser_list')) return undefined;
     const known = [...this.owners.keys()];
-    const text = firstText(await this.invoke('browser_list', {}, token));
+    const result = await this.invoke('browser_list', {}, token);
+    const text = firstText(result);
+    if (result.isError) throw new Error(text);
     const pages = new Map<string, string>();
     let unshared = false;
     // Titles come from the page. Only a line feed ends an entry, and titles cannot contain one.
@@ -305,7 +351,8 @@ export class BrowserTools {
       const owner = this.owners.get(page);
       if (owner === chat) rows.push(`- [${page}] ${label}`);
       // An unknown page can belong to a chat that is still opening it.
-      else if (!owner && !this.opening) rows.push(`- [${page}] ${label} (not used by a chat yet)`);
+      else if (owner === undefined && !this.opening)
+        rows.push(`- [${page}] ${label} (not used by a chat yet)`);
     }
     const text = rows.length ? rows.join('\n') : 'No browser pages are available to this chat.';
     return shared?.unshared

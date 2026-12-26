@@ -65,13 +65,18 @@ test('a chat without updates reports a failed check and recovers by itself', asy
   await expect(row.locator('.loading-verb')).toBeVisible();
 });
 
-test('a check confirms that the chat still works', async ({ page }) => {
+test('another try confirms that the chat still works while an older request is stuck', async ({
+  page,
+}) => {
   await openQuietChat(page);
-  // Let the request that got no answer expire, so that the check sends a new one.
-  await page.clock.fastForward(36_000);
-  await setAnswers(page, true);
   const row = page.locator('.interactive-loading-row');
   await row.getByRole('button', { name: 'Check again' }).click();
+  await page.clock.fastForward(10_000);
+  await expect(row.getByRole('status')).toHaveText('Couldn’t check status');
+
+  // The automatic check still waits for its answer, which takes 35 seconds to expire.
+  await setAnswers(page, true);
+  await row.getByRole('button', { name: 'Try again' }).click();
   await expect(row.getByRole('status')).toHaveText('Still working');
   await page.clock.fastForward(2_000);
   await expect(row.locator('.loading-verb')).toBeVisible();

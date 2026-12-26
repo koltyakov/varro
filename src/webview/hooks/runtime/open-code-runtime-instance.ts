@@ -52,6 +52,7 @@ import { uiStore } from '../../lib/stores/ui-store';
 import { toApprovedPermissionReference, toPlainJudgeModel } from '../../lib/judge-request';
 import { resetMessageEditState } from '../../lib/message-edit-state';
 import {
+  prepareForTranscriptSync,
   setMissedTranscriptPending,
   shouldRemovePermissionGroup,
 } from '../../lib/message-list-layout';
@@ -179,7 +180,11 @@ import {
   type QueuedAttachmentSnapshot,
   type UnconfirmedPromptHandler,
 } from '../session/session-send';
-import { SessionStatusOperations } from '../session/session-status';
+import {
+  SessionStatusOperations,
+  type SessionStatusCheck,
+  type SessionStatusCheckOptions,
+} from '../session/session-status';
 import { resolveMessagesSelectedModel, SessionSyncOperations } from '../session/session-sync';
 import { createTodoSyncOperations } from '../todo-sync';
 import { asRecord, isString } from '../../lib/runtime-values';
@@ -233,7 +238,10 @@ export type EditMessageOptions = {
 
 export interface OpenCodeRuntime {
   useOpenCode(): { client: typeof client };
-  recheckSessionStatus(sessionId: string): Promise<boolean>;
+  recheckSessionStatus(
+    sessionId: string,
+    options?: SessionStatusCheckOptions
+  ): Promise<SessionStatusCheck>;
   refreshRoutingState(): Promise<void>;
   refreshProviderLimit(providerID: string, modelID?: string | null): Promise<void>;
   continueInterruptedSession(sessionId: string): Promise<void>;
@@ -1471,6 +1479,13 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       statusSnapshots.clear();
       return loadCurrentSessionStatusSnapshot();
     },
+    loadSeparateSessionStatusSnapshot: async (signal) => {
+      const generation = workspaceGeneration;
+      const startedAt = captureSessionStatusSnapshotTime();
+      const statuses = await client.session.status({ fresh: true, signal });
+      if (generation !== workspaceGeneration) throw new WorkspaceLoadInvalidatedError();
+      return { statuses, startedAt };
+    },
     isActiveSession: (sessionId) => appStore.state.activeSessionId === sessionId,
     getMessages: () => appStore.state.messages,
     onSessionSettled: () => {
@@ -2007,8 +2022,11 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     );
   }
 
-  function recheckSessionStatus(sessionId: string): Promise<boolean> {
-    return recheckSessionStatusWithState(sessionId);
+  function recheckSessionStatus(
+    sessionId: string,
+    options?: SessionStatusCheckOptions
+  ): Promise<SessionStatusCheck> {
+    return recheckSessionStatusWithState(sessionId, options);
   }
 
   function syncPendingPermissions(options?: {
@@ -3319,12 +3337,14 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
           () => generation === workspaceGeneration && isCurrentSync()
         );
       },
-      setSessionMessagesIncremental: (sessionId, messages, options) =>
+      setSessionMessagesIncremental: (sessionId, messages, options) => {
+        prepareForTranscriptSync(sessionId);
         setSessionMessagesIncremental(sessionId, messages, options, {
           preserveSessionStreaming: sessionId !== appStore.state.activeSessionId,
           authoritativeSessionSnapshot: true,
           syncReasons: takeMessageSyncReasons(sessionId),
-        }),
+        });
+      },
       handoffTodosToMessages,
       loadSessionMetadata: (id) => client.session.get(id, { directory: getSessionDirectory(id) }),
     },

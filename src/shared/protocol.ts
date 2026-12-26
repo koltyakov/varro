@@ -1136,6 +1136,11 @@ export type HostCapabilities = {
   editors?: boolean;
   detachedEditors?: boolean;
   terminals?: boolean;
+  /**
+   * Off when missing. A chat that was followed to its end stays at the text on screen when much
+   * more has arrived while the page was hidden or disconnected, instead of moving to the new end.
+   */
+  holdsTextOnReturn?: boolean;
 };
 
 export type InitialWebviewState = {

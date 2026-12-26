@@ -2,7 +2,8 @@ import { flush as flushSolid, createSignal } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
-import { markLoadingActivity, setState, startLoading, stopLoading } from '../../lib/state';
+import { markLoadingActivity, setState, startLoading, state, stopLoading } from '../../lib/state';
+import type { SessionStatusCheck } from '../../hooks/session/session-status';
 import { recheckSessionStatus } from '../../hooks/useOpenCode';
 import {
   backgroundProcessView,
@@ -183,20 +184,22 @@ describe('MessageListChrome', () => {
 
     it('confirms a running session, then returns to the usual verb', async () => {
       await renderStale();
-      let answer!: (checked: boolean) => void;
+      let answer!: (check: SessionStatusCheck) => void;
       vi.mocked(recheckSessionStatus).mockReturnValue(
         new Promise((resolve) => {
           answer = resolve;
         })
       );
       check();
-      expect(recheckSessionStatus).toHaveBeenCalledExactlyOnceWith('ses_quiet');
+      expect(recheckSessionStatus).toHaveBeenCalledExactlyOnceWith('ses_quiet', {
+        signal: expect.any(AbortSignal),
+      });
       expect(label()).toBe('Checking status…');
       expect(action()).toBeNull();
       expect(container!.querySelector('.loading-stale-spinner')).not.toBeNull();
 
       markLoadingActivity();
-      answer(true);
+      answer({ state: 'running' });
       await wait(0);
       expect(label()).toBe('Still working');
       expect(container!.querySelector('[role="status"]')?.getAttribute('aria-live')).toBe('polite');
@@ -205,20 +208,24 @@ describe('MessageListChrome', () => {
       expect(indicator().querySelector('.loading-verb')).not.toBeNull();
     });
 
-    it('does not claim that a settled session still works', async () => {
-      await renderStale();
-      vi.mocked(recheckSessionStatus).mockImplementation(async () => {
-        setState(storePath('sessionStatus', { ses_quiet: { type: 'idle' } }));
-        markLoadingActivity();
-        return true;
-      });
-      check();
-      await wait(0);
-      expect(label()).toBeUndefined();
-    });
+    it.each(['idle', 'inconclusive'] as const)(
+      'does not claim that a session still works after an %s answer',
+      async (answer) => {
+        await renderStale();
+        // The store can keep a running status that the server no longer reports.
+        vi.mocked(recheckSessionStatus).mockImplementation(async () => {
+          markLoadingActivity();
+          return { state: answer };
+        });
+        check();
+        await wait(0);
+        expect(state.sessionStatus['ses_quiet']?.type).toBe('busy');
+        expect(label()).toBeUndefined();
+      }
+    );
 
     it.each([
-      ['reports no answer', () => Promise.resolve(false)],
+      ['reports no answer', () => Promise.resolve({ state: 'failed' as const })],
       ['throws', () => Promise.reject(new Error('offline'))],
     ])('offers another try when the check %s', async (_, result) => {
       const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -239,25 +246,36 @@ describe('MessageListChrome', () => {
 
     it('stops waiting for a check without an answer and ignores a late one', async () => {
       await renderStale();
-      let answer!: (checked: boolean) => void;
-      vi.mocked(recheckSessionStatus).mockReturnValue(
+      let answer!: (check: SessionStatusCheck) => void;
+      vi.mocked(recheckSessionStatus).mockReturnValueOnce(
         new Promise((resolve) => {
           answer = resolve;
         })
       );
       check();
+      const signal = () => vi.mocked(recheckSessionStatus).mock.lastCall![1]!.signal!;
+      const first = signal();
       await wait(9_999);
       expect(label()).toBe('Checking status…');
+      expect(first.aborted).toBe(false);
       await wait(1);
       expect(label()).toBe('Couldn’t check status');
-      answer(true);
+      expect(first.aborted).toBe(true);
+      answer({ state: 'running' });
       await wait(0);
       expect(label()).toBe('Couldn’t check status');
+
+      // Another try is a request of its own.
+      vi.mocked(recheckSessionStatus).mockResolvedValueOnce({ state: 'running' });
+      check();
+      expect(signal()).not.toBe(first);
+      await wait(0);
+      expect(label()).toBe('Still working');
     });
 
     it('keeps a check to the session it was started in', async () => {
       await renderStale();
-      vi.mocked(recheckSessionStatus).mockResolvedValue(false);
+      vi.mocked(recheckSessionStatus).mockResolvedValue({ state: 'failed' });
       check();
       await wait(0);
       expect(label()).toBe('Couldn’t check status');

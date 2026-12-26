@@ -5,6 +5,7 @@ import {
   hostMetadata,
   registerHostExtension,
   startHostExtension,
+  holdsTextOnReturn,
   supportsDetachedEditors,
   supportsEditors,
   supportsTerminals,
@@ -105,6 +106,16 @@ describe('host extension contract', () => {
     dispose();
     expect(cleanup).toHaveBeenCalledOnce();
     expect(supportsDetachedEditors()).toBe(true);
+  });
+
+  it('holds text on return only for hosts that ask for it', () => {
+    expect(holdsTextOnReturn()).toBe(false);
+    Object.assign(window, { __initialWebviewState: { hostCapabilities: { editors: false } } });
+    expect(holdsTextOnReturn()).toBe(false);
+    Object.assign(window, {
+      __initialWebviewState: { hostCapabilities: { holdsTextOnReturn: true } },
+    });
+    expect(holdsTextOnReturn()).toBe(true);
   });
 
   it('reads capabilities from the initial state unless an adapter overrides them', () => {

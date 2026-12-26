@@ -23,7 +23,6 @@ import {
   loadingStartedAt,
   state,
 } from '../../lib/state';
-import { isRunningSessionStatus } from '../../lib/session-event-reducer';
 import {
   attachmentIcon,
   checkIcon,
@@ -721,12 +720,14 @@ export function LoadingRow(props: {
     };
     window.clearTimeout(staleCheckTimer);
     setStaleCheck({ sessionId, lastActivityAt, phase: 'checking' });
-    staleCheckTimer = window.setTimeout(() => settle('failed'), STALE_CHECK_TIMEOUT_MS);
-    void recheckSessionStatus(sessionId).then(
-      (checked) => {
-        if (!checked) settle('failed');
-        else settle(isRunningSessionStatus(state.sessionStatus[sessionId]) ? 'running' : null);
-      },
+    // End the request with the wait, so that another try does not leave it behind.
+    const request = new AbortController();
+    staleCheckTimer = window.setTimeout(() => {
+      settle('failed');
+      request.abort(new Error('The session status check timed out'));
+    }, STALE_CHECK_TIMEOUT_MS);
+    void recheckSessionStatus(sessionId, { signal: request.signal }).then(
+      (check) => settle(check.state === 'running' || check.state === 'failed' ? check.state : null),
       (err) => {
         logError('Failed to recheck session status', err);
         settle('failed');
