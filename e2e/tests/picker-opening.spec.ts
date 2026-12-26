@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { waitForAnimationFrames } from './helpers';
 
 const pickers = [
   { name: 'permissions', trigger: '.permission-mode-button', menu: '.permission-mode-popover' },
@@ -110,4 +111,53 @@ for (const delay of [0, 100]) {
       });
     }
   }
+}
+
+// Clicking another picker's button closes one menu and opens the next in the same click, so the
+// toolbar is measured with a menu open. Five agents make that menu wider than the buttons.
+for (const [from, to] of [
+  ['agents', 'reasoning'],
+  ['reasoning', 'agents'],
+] as const) {
+  test(`switching from ${from} to ${to} keeps the toolbar labels and Attach`, async ({ page }) => {
+    const picker = (name: string) => pickers.find((candidate) => candidate.name === name)!;
+    await page.setViewportSize({ width: 340, height: 760 });
+    await page.goto('/e2e/harness/index.html?scenario=model-search&agents=5');
+    const agent = page.getByLabel('Select agent');
+    const reasoning = page.getByLabel('Thinking level');
+    const expectFullToolbar = async () => {
+      await waitForAnimationFrames(page, 4);
+      await expect(agent).toHaveText('Build', { timeout: 1000 });
+      await expect(reasoning).toHaveText('Default', { timeout: 1000 });
+      await expect(page.getByLabel('Attach files')).toBeVisible({ timeout: 1000 });
+    };
+    await expect(reasoning).toBeVisible();
+    await expectFullToolbar();
+
+    await page.locator(picker(from).trigger).click();
+    await expect(page.locator(picker(from).menu)).toBeVisible();
+    await page.locator(picker(to).trigger).click();
+    await expect(page.locator(picker(from).menu)).toHaveCount(0);
+    const menu = page.locator(picker(to).menu);
+    await expect(menu).toBeVisible();
+    await expectFullToolbar();
+
+    // The menu still paints over the rest of the composer and stays inside the panel.
+    expect(
+      await menu.evaluate((element) => {
+        const { left, right, top, bottom } = element.getBoundingClientRect();
+        const corners = [
+          [left + 8, top + 8],
+          [right - 8, top + 8],
+          [left + 8, bottom - 8],
+          [right - 8, bottom - 8],
+        ] as const;
+        return (
+          left >= 0 &&
+          right <= window.innerWidth &&
+          corners.every(([x, y]) => element.contains(document.elementFromPoint(x, y)))
+        );
+      })
+    ).toBe(true);
+  });
 }
