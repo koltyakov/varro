@@ -569,7 +569,35 @@
 }
 
 .loading-indicator.stale {
-  color: var(--color-vscode-warning-text);
+  gap: 8px;
+  color: var(--color-vscode-fg);
+}
+
+.loading-stale-icon {
+  flex: none;
+  color: var(--color-vscode-warning);
+}
+
+.loading-indicator.is-running .loading-stale-icon {
+  color: var(--color-vscode-success);
+}
+
+.loading-stale-spinner {
+  flex: none;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  /* Center the spinner in the icon's 16px slot. */
+  margin-inline: 1px;
+  border: 1.5px solid color-mix(in srgb, var(--color-vscode-muted) 25%, transparent);
+  border-top-color: var(--color-vscode-muted);
+  border-radius: 50%;
+  animation: spin 0.85s linear infinite;
+}
+
+.loading-stale-label {
+  flex: 1;
+  min-width: 0;
 }
 
 .loading-indicator.is-compacting {
@@ -589,8 +617,11 @@
 }
 
 .loading-action {
-  font-size: 11px;
-  color: var(--color-vscode-accent);
+  flex: none;
+  min-height: 24px;
+  font-size: inherit;
+  font-weight: 500;
+  color: var(--color-vscode-link);
   background: none;
   border: none;
   cursor: pointer;
@@ -600,8 +631,11 @@
   transition: text-decoration-color 0.15s;
 }
 
-.loading-action:hover {
-  text-decoration-color: currentColor;
+/* A tap would leave the underline on the button that replaces this one. */
+@media (hover: hover) {
+  .loading-action:hover {
+    text-decoration-color: currentColor;
+  }
 }
 
 .change-set-omission {
@@ -3153,6 +3187,37 @@ kbd {
   height: auto;
   box-sizing: border-box;
   padding-top: 0;
+}
+
+.interactive-loading-row.is-stale {
+  height: auto;
+  min-height: 30px;
+  overflow: visible;
+}
+
+.interactive-loading-row.is-stale .loading-indicator {
+  min-height: 24px;
+  padding: 0;
+}
+
+@media (pointer: coarse) {
+  .interactive-loading-row.is-stale {
+    min-height: 48px;
+    padding-top: 0;
+  }
+
+  .interactive-loading-row.is-stale .loading-indicator {
+    min-height: 48px;
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  .interactive-loading-row.is-stale .loading-action {
+    min-width: 96px;
+    min-height: 44px;
+    padding: 0;
+    text-align: end;
+  }
 }
 
 .interactive-loading-row.is-reserved.is-collapsed {

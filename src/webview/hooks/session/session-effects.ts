@@ -183,11 +183,11 @@ export function registerLoadingStatusPollEffect(deps: {
   getActiveSessionId(): string | null;
   isDocumentVisible(): boolean;
   getEventStreamState(): EventStreamState;
-  recheckSessionStatus(sessionId: string): Promise<void>;
+  recheckSessionStatus(sessionId: string): Promise<void | boolean | object>;
   logError?(context: string, cause: unknown): void;
 }) {
-  const inFlight = new Map<string, Promise<void>>();
-  const recheck = (sessionId: string): Promise<void> => {
+  const inFlight = new Map<string, Promise<void | boolean | object>>();
+  const recheck = (sessionId: string): Promise<void | boolean | object> => {
     const existing = inFlight.get(sessionId);
     if (existing) return existing;
 
@@ -247,7 +247,7 @@ export function registerEventStreamRecoveryEffect(deps: {
   getEventStreamState(): EventStreamState;
   isLoading(): boolean;
   getActiveSessionId(): string | null;
-  recheckSessionStatus(sessionId: string): Promise<void>;
+  recheckSessionStatus(sessionId: string): Promise<void | boolean | object>;
   logError(context: string, cause: unknown): void;
 }) {
   createEffect(deps.getEventStreamState, (current, previous) => {

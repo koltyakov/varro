@@ -30,8 +30,9 @@ export function useOpenCode() {
   return getCurrentOpenCodeRuntime().useOpenCode();
 }
 
-export async function recheckSessionStatus(sessionId: string) {
-  await getCurrentOpenCodeRuntime().recheckSessionStatus(sessionId);
+/** Resolves to whether the check could tell what the session is doing. */
+export async function recheckSessionStatus(sessionId: string): Promise<boolean> {
+  return getCurrentOpenCodeRuntime().recheckSessionStatus(sessionId);
 }
 
 export async function refreshRoutingState() {

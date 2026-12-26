@@ -233,7 +233,7 @@ export type EditMessageOptions = {
 
 export interface OpenCodeRuntime {
   useOpenCode(): { client: typeof client };
-  recheckSessionStatus(sessionId: string): Promise<void>;
+  recheckSessionStatus(sessionId: string): Promise<boolean>;
   refreshRoutingState(): Promise<void>;
   refreshProviderLimit(providerID: string, modelID?: string | null): Promise<void>;
   continueInterruptedSession(sessionId: string): Promise<void>;
@@ -2007,7 +2007,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     );
   }
 
-  function recheckSessionStatus(sessionId: string): Promise<void> {
+  function recheckSessionStatus(sessionId: string): Promise<boolean> {
     return recheckSessionStatusWithState(sessionId);
   }
 

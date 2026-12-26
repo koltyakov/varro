@@ -450,6 +450,33 @@ describe('session status helpers', () => {
     expect(logError).toHaveBeenCalledWith('recheckSessionStatus', expect.any(Error));
   });
 
+  it.each([
+    ['a running session', true, { status: 'busy' }],
+    ['an idle session with its messages', true, { status: 'idle' }],
+    ['an idle session whose messages did not load', false, { status: 'idle', syncFails: true }],
+    ['a failed status request', false, { status: 'busy', requestFails: true }],
+    ['a hidden document', false, { status: 'busy', hidden: true }],
+  ] as const)('reports whether a recheck worked for %s', async (_, checked, options) => {
+    const fails = (key: string) => key in options;
+    await expect(
+      recheckSessionStatusWithDependencies(
+        recheckDeps({
+          isDocumentVisible: () => !fails('hidden'),
+          loadSessionStatuses: async () => {
+            if (fails('requestFails')) throw new Error('offline');
+            return { 'session-1': { type: options.status } };
+          },
+          shouldResyncSessionAfterIdle: () => true,
+          syncSessionMessages: async () => {
+            if (fails('syncFails')) throw new Error('offline');
+          },
+        }),
+        'session-1'
+      )
+    ).resolves.toBe(checked);
+    flushSolid();
+  });
+
   it('creates bound session-status operations from shared state dependencies', async () => {
     const pendingAbortRetryAttempts = new Map<string, number | null>();
     const refreshProviderLimit = vi.fn(async () => {});

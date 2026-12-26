@@ -39,7 +39,7 @@ type SessionStatusDependencies = {
 };
 
 export class SessionStatusOperations {
-  private readonly rechecks = new Map<string, Promise<void>>();
+  private readonly rechecks = new Map<string, Promise<boolean>>();
 
   constructor(private readonly deps: SessionStatusDependencies) {}
 
@@ -171,7 +171,8 @@ export class SessionStatusOperations {
     }
   };
 
-  readonly recheckSessionStatus = (sessionId: string): Promise<void> => {
+  /** Resolves to whether the check could tell what the session is doing. Failures are logged. */
+  readonly recheckSessionStatus = (sessionId: string): Promise<boolean> => {
     const existing = this.rechecks.get(sessionId);
     if (existing) return existing;
 
@@ -376,8 +377,8 @@ export async function recheckSessionStatusWithDependencies(
     logError(context: string, cause: unknown): void;
   },
   sessionId: string
-) {
-  if (!deps.isDocumentVisible()) return;
+): Promise<boolean> {
+  if (!deps.isDocumentVisible()) return false;
   try {
     const fallbackStartedAt = captureSessionStatusSnapshotTime();
     const snapshot = deps.loadSessionStatusSnapshot
@@ -385,7 +386,7 @@ export async function recheckSessionStatusWithDependencies(
       : { statuses: await deps.loadSessionStatuses(), startedAt: fallbackStartedAt };
     const { statuses } = snapshot;
     const incomingStatus = statuses[sessionId];
-    if (deps.shouldIgnorePendingAbortStatus(sessionId, incomingStatus)) return;
+    if (deps.shouldIgnorePendingAbortStatus(sessionId, incomingStatus)) return true;
     deps.setSessionStatuses(
       { ...statuses, [sessionId]: incomingStatus ?? { type: 'idle' } },
       { snapshotStartedAt: snapshot.startedAt }
@@ -397,7 +398,7 @@ export async function recheckSessionStatusWithDependencies(
     const abortedRetry = deps.hasPendingAbort(sessionId);
     if (!abortedRetry && deps.isProviderRetryScheduled?.(sessionId)) {
       if (deps.isActiveSession(sessionId)) deps.startLoading();
-      return;
+      return true;
     }
     if (!(abortedRetry && (!reconciledStatus || reconciledStatus.type === 'idle'))) {
       deps.updateUsageLimitState(sessionId, reconciledStatus);
@@ -440,7 +441,8 @@ export async function recheckSessionStatusWithDependencies(
           deps.stopLoading();
         }
       }
-      return;
+      // An idle session whose messages did not load cannot show how its turn ended.
+      return syncs.every((sync) => sync.status === 'fulfilled');
     }
 
     if (status.type === 'retry' && deps.isActiveSession(sessionId)) {
@@ -460,8 +462,10 @@ export async function recheckSessionStatusWithDependencies(
         deps.stopLoading();
       } else deps.startLoading();
     }
+    return true;
   } catch (err) {
     deps.logError('recheckSessionStatus', err);
+    return false;
   }
 }
 

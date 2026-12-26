@@ -3,6 +3,7 @@ import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import { markLoadingActivity, setState, startLoading, stopLoading } from '../../lib/state';
+import { recheckSessionStatus } from '../../hooks/useOpenCode';
 import {
   backgroundProcessView,
   closeBackgroundProcessView,
@@ -23,6 +24,10 @@ import type { Permission, QuestionRequest } from '../../types';
 import type { StickyUserMessagePreview } from './sticky-preview';
 
 /* oxlint-disable anti-slop/no-module-mocking -- These tests exercise chrome integration with permission and question prompts. */
+vi.mock('../../hooks/useOpenCode', () => ({
+  recheckSessionStatus: vi.fn(),
+}));
+
 vi.mock('../QuestionPrompt', () => ({
   QuestionPrompt: (props: { request: QuestionRequest }) => (
     <div class="mock-question-prompt">question:{props.request.id}</div>
@@ -133,6 +138,135 @@ describe('MessageListChrome', () => {
     expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('10s');
   });
 
+  describe('session without updates', () => {
+    const indicator = () => container!.querySelector('.loading-indicator')!;
+    const label = () => container!.querySelector('.loading-stale-label')?.textContent;
+    const action = () => container!.querySelector<HTMLButtonElement>('.loading-action');
+    const wait = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      flushSolid();
+    };
+    const renderStale = async () => {
+      vi.useFakeTimers();
+      vi.mocked(recheckSessionStatus).mockReset();
+      setState(storePath('activeSessionId', 'ses_quiet'));
+      setState(storePath('sessionStatus', { ses_quiet: { type: 'busy' } }));
+      startLoading();
+      flushSolid();
+      cleanup = render(() => <LoadingRow compacting={false} visible />, container!);
+      flushSolid();
+      await wait(91_000);
+    };
+    const check = () => {
+      action()!.click();
+      flushSolid();
+    };
+
+    afterEach(() => {
+      setState(storePath('sessionStatus', {}));
+      flushSolid();
+    });
+
+    it('counts the time without updates and offers one check', async () => {
+      await renderStale();
+      expect(label()).toBe('No updates for 1 min');
+      expect(action()?.textContent).toBe('Check again');
+      expect(container!.querySelectorAll('button')).toHaveLength(1);
+      expect(container!.querySelector('.loading-elapsed')).toBeNull();
+      // Passing minutes are not announced.
+      expect(container!.querySelector('[role="status"]')?.getAttribute('aria-live')).toBe('off');
+      await wait(60_000);
+      expect(label()).toBe('No updates for 2 min');
+      await wait(3_600_000);
+      expect(label()).toBe('No updates for 1h 2m');
+    });
+
+    it('confirms a running session, then returns to the usual verb', async () => {
+      await renderStale();
+      let answer!: (checked: boolean) => void;
+      vi.mocked(recheckSessionStatus).mockReturnValue(
+        new Promise((resolve) => {
+          answer = resolve;
+        })
+      );
+      check();
+      expect(recheckSessionStatus).toHaveBeenCalledExactlyOnceWith('ses_quiet');
+      expect(label()).toBe('Checking status…');
+      expect(action()).toBeNull();
+      expect(container!.querySelector('.loading-stale-spinner')).not.toBeNull();
+
+      markLoadingActivity();
+      answer(true);
+      await wait(0);
+      expect(label()).toBe('Still working');
+      expect(container!.querySelector('[role="status"]')?.getAttribute('aria-live')).toBe('polite');
+      await wait(2_000);
+      expect(label()).toBeUndefined();
+      expect(indicator().querySelector('.loading-verb')).not.toBeNull();
+    });
+
+    it('does not claim that a settled session still works', async () => {
+      await renderStale();
+      vi.mocked(recheckSessionStatus).mockImplementation(async () => {
+        setState(storePath('sessionStatus', { ses_quiet: { type: 'idle' } }));
+        markLoadingActivity();
+        return true;
+      });
+      check();
+      await wait(0);
+      expect(label()).toBeUndefined();
+    });
+
+    it.each([
+      ['reports no answer', () => Promise.resolve(false)],
+      ['throws', () => Promise.reject(new Error('offline'))],
+    ])('offers another try when the check %s', async (_, result) => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await renderStale();
+      vi.mocked(recheckSessionStatus).mockImplementation(result);
+      check();
+      await wait(0);
+      expect(label()).toBe('Couldn’t check status');
+      expect(action()?.textContent).toBe('Try again');
+      // The failure lasts until updates arrive, and a later quiet spell starts over.
+      markLoadingActivity();
+      flushSolid();
+      expect(label()).toBeUndefined();
+      await wait(61_000);
+      expect(label()).toBe('No updates for 1 min');
+      consoleError.mockRestore();
+    });
+
+    it('stops waiting for a check without an answer and ignores a late one', async () => {
+      await renderStale();
+      let answer!: (checked: boolean) => void;
+      vi.mocked(recheckSessionStatus).mockReturnValue(
+        new Promise((resolve) => {
+          answer = resolve;
+        })
+      );
+      check();
+      await wait(9_999);
+      expect(label()).toBe('Checking status…');
+      await wait(1);
+      expect(label()).toBe('Couldn’t check status');
+      answer(true);
+      await wait(0);
+      expect(label()).toBe('Couldn’t check status');
+    });
+
+    it('keeps a check to the session it was started in', async () => {
+      await renderStale();
+      vi.mocked(recheckSessionStatus).mockResolvedValue(false);
+      check();
+      await wait(0);
+      expect(label()).toBe('Couldn’t check status');
+      setState(storePath('activeSessionId', 'ses_other'));
+      flushSolid();
+      expect(label()).toBe('No updates for 1 min');
+    });
+  });
+
   it('shows the background process card with its elapsed duration and no stale-session warning', () => {
     vi.useFakeTimers();
     startLoading();
@@ -160,7 +294,7 @@ describe('MessageListChrome', () => {
       toCssUrl(hourglassIcon)
     );
     expect(container?.querySelector('.loading-indicator')).toBeNull();
-    expect(container?.textContent).not.toContain('Session may be stale');
+    expect(container?.textContent).not.toContain('No updates');
     expect(container?.querySelector('.loading-action')).toBeNull();
   });
 
@@ -398,6 +532,8 @@ describe('MessageListChrome', () => {
     vi.setSystemTime(100_000);
     flushSolid();
     startLoading(0);
+    flushSolid();
+    markLoadingActivity();
     flushSolid();
     const [completedAt, setCompletedAt] = createSignal(80_000);
     cleanup = render(

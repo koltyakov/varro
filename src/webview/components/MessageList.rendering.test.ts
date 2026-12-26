@@ -20,6 +20,7 @@ import {
   showThinking,
   setState,
   state,
+  markLoadingActivity,
   startLoading,
   stopLoading,
   upsertPart,
@@ -5581,6 +5582,8 @@ describe('MessageList loading row', () => {
     flushSolid();
     startLoading(0);
     flushSolid();
+    markLoadingActivity();
+    flushSolid();
 
     mountList();
     await Promise.resolve();
@@ -5647,14 +5650,14 @@ describe('MessageList loading row', () => {
     flushSolid();
 
     expect(container?.querySelector('.interactive-loading-row')).toBeInstanceOf(HTMLDivElement);
-    expect(container?.textContent).not.toContain('Session may be stale');
+    expect(container?.textContent).not.toContain('No updates');
 
     vi.advanceTimersByTime(91_000);
     flushSolid();
     await Promise.resolve();
     flushSolid();
 
-    expect(container?.textContent).toContain('Session may be stale');
+    expect(container?.textContent).toContain('No updates for 1 min');
     expect(container?.querySelector('.loading-action')).toBeInstanceOf(HTMLButtonElement);
   });
 

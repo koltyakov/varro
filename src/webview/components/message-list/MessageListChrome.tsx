@@ -22,16 +22,19 @@ import {
   loadingLastActivityAt,
   loadingStartedAt,
   state,
-  stopLoading,
 } from '../../lib/state';
+import { isRunningSessionStatus } from '../../lib/session-event-reducer';
 import {
   attachmentIcon,
+  checkIcon,
+  clockIcon,
   hourglassIcon,
   mediaImageIcon,
   navArrowUpIcon,
   navArrowDownIcon,
   navArrowRightIcon,
   warningCircleIcon,
+  warningTriangleIcon,
 } from '../../lib/ui-icons';
 import type { Part, Permission, QuestionRequest } from '../../types';
 import type { BackgroundWorkKind } from '../../../shared/background-process';
@@ -48,6 +51,9 @@ import type { StickyUserMessagePreview } from './sticky-preview';
 
 const STALE_LOADING_TOTAL_MS = 90_000;
 const STALE_LOADING_INACTIVITY_MS = 60_000;
+/** Shorter than the request timeout, so a check without an answer does not look endless. */
+const STALE_CHECK_TIMEOUT_MS = 10_000;
+const STALE_CHECK_CONFIRMATION_MS = 2_000;
 const HOVER_INTENT_DELAY_MS = 300;
 const LOADING_VERBS = [
   'Thinking',
@@ -529,6 +535,15 @@ export function PendingActionRows(props: {
   );
 }
 
+type StaleCheckPhase = 'checking' | 'running' | 'failed';
+
+/** A status check requested from the row. Any later activity makes it obsolete. */
+interface StaleCheck {
+  sessionId: string;
+  lastActivityAt: number | null;
+  phase: StaleCheckPhase;
+}
+
 export function LoadingRow(props: {
   compacting: boolean;
   visible: boolean;
@@ -673,13 +688,78 @@ export function LoadingRow(props: {
     );
   };
 
+  const inactiveMs = () => {
+    const lastActivity = loadingLastActivityAt() ?? loadingStartedAt();
+    return lastActivity === null ? 0 : now() - lastActivity;
+  };
   const isStale = () => {
-    if (props.waiting || props.keepThinking) return false;
-    const currentNow = now();
     const startedAt = loadingStartedAt();
-    if (startedAt === null || currentNow - startedAt < STALE_LOADING_TOTAL_MS) return false;
-    const lastActivity = loadingLastActivityAt() ?? startedAt;
-    return currentNow - lastActivity >= STALE_LOADING_INACTIVITY_MS;
+    if (startedAt === null || now() - startedAt < STALE_LOADING_TOTAL_MS) return false;
+    return inactiveMs() >= STALE_LOADING_INACTIVITY_MS;
+  };
+
+  const [staleCheck, setStaleCheck] = createSignal<StaleCheck | null>(null);
+  let staleCheckTimer: number | undefined;
+  let staleCheckGeneration = 0;
+  onCleanup(() => {
+    staleCheckGeneration += 1;
+    window.clearTimeout(staleCheckTimer);
+  });
+  const checkStaleSession = () => {
+    const sessionId = state.activeSessionId;
+    if (!sessionId) return;
+    const generation = ++staleCheckGeneration;
+    const lastActivityAt = loadingLastActivityAt();
+    const settle = (phase: StaleCheckPhase | null) => {
+      if (generation !== staleCheckGeneration) return;
+      // A late answer still updates the session, but no longer this check.
+      staleCheckGeneration += 1;
+      window.clearTimeout(staleCheckTimer);
+      setStaleCheck(phase && { sessionId, lastActivityAt, phase });
+      if (phase !== 'running') return;
+      staleCheckTimer = window.setTimeout(() => setStaleCheck(null), STALE_CHECK_CONFIRMATION_MS);
+    };
+    window.clearTimeout(staleCheckTimer);
+    setStaleCheck({ sessionId, lastActivityAt, phase: 'checking' });
+    staleCheckTimer = window.setTimeout(() => settle('failed'), STALE_CHECK_TIMEOUT_MS);
+    void recheckSessionStatus(sessionId).then(
+      (checked) => {
+        if (!checked) settle('failed');
+        else settle(isRunningSessionStatus(state.sessionStatus[sessionId]) ? 'running' : null);
+      },
+      (err) => {
+        logError('Failed to recheck session status', err);
+        settle('failed');
+      }
+    );
+  };
+  /** What the row says instead of its usual verb, or null while updates arrive. */
+  const stalePhase = createMemo<StaleCheckPhase | 'quiet' | null>(() => {
+    if (!props.visible || props.waiting || props.keepThinking) return null;
+    const check = staleCheck();
+    const current = check?.sessionId === state.activeSessionId ? check : null;
+    // The answer itself counts as activity, so its confirmation outlasts the stale state.
+    if (current?.phase === 'running') return 'running';
+    if (!isStale()) return null;
+    return current && current.lastActivityAt === loadingLastActivityAt() ? current.phase : 'quiet';
+  });
+  const staleLabel = () => {
+    switch (stalePhase()) {
+      case 'checking':
+        return 'Checking status…';
+      case 'running':
+        return 'Still working';
+      case 'failed':
+        return 'Couldn’t check status';
+      default: {
+        const minutes = Math.max(1, Math.floor(inactiveMs() / 60_000));
+        return `No updates for ${minutes < 60 ? `${minutes} min` : formatElapsedClock(minutes * 60)}`;
+      }
+    }
+  };
+  const staleIcon = () => {
+    if (stalePhase() === 'running') return checkIcon;
+    return stalePhase() === 'failed' ? warningTriangleIcon : clockIcon;
   };
 
   const totalElapsedMs = () => {
@@ -707,53 +787,57 @@ export function LoadingRow(props: {
       ref={row}
       class={`interactive-item-container interactive-response interactive-loading-row${
         props.visible ? '' : ` is-reserved${props.collapsed ? ' is-collapsed' : ''}`
-      }${waiting() ? ' is-background-waiting' : ''}`}
+      }${waiting() ? ' is-background-waiting' : ''}${stalePhase() ? ' is-stale' : ''}`}
       aria-hidden={ariaBoolean(props.visible ? undefined : true)}
     >
       <Show
         when={waiting()}
         fallback={
-          <div
-            class={`loading-indicator ${isStale() ? 'stale' : ''} ${props.compacting ? 'is-compacting' : ''}`}
-          >
-            <Show
-              when={!props.compacting && isStale()}
-              fallback={
+          <Show
+            when={stalePhase()}
+            fallback={
+              <div class={`loading-indicator ${props.compacting ? 'is-compacting' : ''}`}>
                 <ThinkingIndicator
                   label={props.compacting ? 'Compacting' : props.keepThinking ? 'Thinking' : verb()}
                 />
-              }
-            >
-              <span>Session may be stale</span>
-            </Show>
-            <Show when={visibleElapsed()}>
-              <span class="loading-elapsed" title="Time since the last completed event">
-                {visibleElapsed()}
+                <Show when={visibleElapsed()}>
+                  <span class="loading-elapsed" title="Time since the last completed event">
+                    {visibleElapsed()}
+                  </span>
+                </Show>
+              </div>
+            }
+          >
+            <div class={`loading-indicator stale is-${stalePhase()}`}>
+              <Show
+                when={stalePhase() === 'checking'}
+                fallback={
+                  <UiIcon
+                    source={staleIcon()}
+                    class="loading-stale-icon"
+                    width="16"
+                    height="16"
+                    aria-hidden="true"
+                  />
+                }
+              >
+                <span class="loading-stale-spinner" aria-hidden="true" />
+              </Show>
+              {/* Announce the outcome of a check, but not every passing minute. */}
+              <span
+                class="loading-stale-label"
+                role="status"
+                aria-live={stalePhase() === 'quiet' ? 'off' : 'polite'}
+              >
+                {staleLabel()}
               </span>
-            </Show>
-            <Show when={isStale()}>
-              <button
-                class="loading-action"
-                onClick={() => {
-                  const sessionId = state.activeSessionId;
-                  if (!sessionId) return;
-                  void recheckSessionStatus(sessionId).catch((err) =>
-                    logError('Failed to recheck session status', err)
-                  );
-                }}
-                title="Check if session is still running"
-              >
-                Recheck
-              </button>
-              <button
-                class="loading-action"
-                onClick={() => stopLoading()}
-                title="Dismiss loading indicator"
-              >
-                Dismiss
-              </button>
-            </Show>
-          </div>
+              <Show when={stalePhase() === 'quiet' || stalePhase() === 'failed'}>
+                <button type="button" class="loading-action" onClick={checkStaleSession}>
+                  {stalePhase() === 'failed' ? 'Try again' : 'Check again'}
+                </button>
+              </Show>
+            </div>
+          </Show>
         }
       >
         <div
