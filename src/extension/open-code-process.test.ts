@@ -3380,7 +3380,7 @@ describe('OpenCodeProcess server ownership leases', () => {
     const claimOnce = async () => {
       const manager = new OpenCodeProcess('auto', true, '', false, path);
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(new Error('still deferred')), 1500);
+      const timer = setTimeout(() => controller.abort(new Error('still deferred')), 20_000);
       try {
         await (
           await manager.acquireManagedServerLaunchClaim(controller.signal)

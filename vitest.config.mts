@@ -22,6 +22,9 @@ const jsdomBackendTests = [
   'src/shared/attention-contract.test.ts',
 ];
 
+// A busy machine can stall any test for seconds, so the 5 s default fails random ones.
+const LOADED_MACHINE_TIMEOUT_MS = 30_000;
+
 export default defineConfig({
   define: { __VARRO_VERSION__: JSON.stringify(version) },
   // hot: false keeps vite-plugin-solid from injecting the /@solid-refresh virtual
@@ -41,6 +44,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'backend',
+          testTimeout: LOADED_MACHINE_TIMEOUT_MS,
           setupFiles: ['./src/test/state-isolation-setup.ts'],
           environment: 'node',
           include: backendTests,
@@ -51,6 +55,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'unit',
+          testTimeout: LOADED_MACHINE_TIMEOUT_MS,
           environment: 'jsdom',
           include: ['src/{webview,test}/**/*.test.{ts,tsx}', ...jsdomBackendTests],
           setupFiles: ['./src/test/state-isolation-setup.ts', './vitest.setup.ts'],

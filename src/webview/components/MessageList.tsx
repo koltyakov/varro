@@ -10232,6 +10232,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
             <VirtualizedContent
               presentation={presentation}
               messages={messages()}
+              messageSnapshots={messageSnapshots()}
               modelChangeMap={modelChangeMap()}
               modelChangeAfterSummaryMessageIds={modelChangeAfterSummaryMessageIds()}
               sessionPauseMap={rowSessionPauseMap()}

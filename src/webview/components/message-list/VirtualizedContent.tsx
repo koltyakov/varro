@@ -8,6 +8,8 @@ import { projectAutomaticActionMessage } from '../message/UserMessageContent';
 export function VirtualizedContent(
   props: {
     messages: MessageEntry[];
+    /** Immutable views of `messages`, in the same order. For range scans only; rows use `messages`. */
+    messageSnapshots: readonly MessageEntry[];
     visibleRange?: Partial<VisibleRange>;
     virtualMetrics?: VirtualMetrics;
     renderEmptyMessageIds?: ReadonlySet<string>;
@@ -86,6 +88,7 @@ export function VirtualizedContent(
       ?.some((group) => pinnedActivityGroupKeys().has(group.key)) ?? false;
   // Keep live rows mounted through the activity debounce. Collapsed history still
   // participates in grouping and absolute geometry without mounting every member.
+  // Takes a snapshot: a scan of canonical records subscribes to several fields of every row in range.
   const canOmitRow = (message: MessageEntry, index: number) => {
     const { info } = message;
     if (!props.outerListVirtualized || !props.renderEmptyMessageIds?.has(info.id)) return false;
@@ -106,7 +109,7 @@ export function VirtualizedContent(
     const segments: PinnedSegment[] = [];
     let gapStart = start;
     for (let index = start; index < end; index += 1) {
-      const message = props.messages[index];
+      const message = props.messageSnapshots[index];
       if (!message || canOmitRow(message, index)) continue;
       const forceContent =
         !!props.forceVirtualContent?.(message.info.id) ||
@@ -123,7 +126,7 @@ export function VirtualizedContent(
     const items: RenderItem[] = [];
     const appendRows = (start: number, end: number) => {
       for (let index = start; index < end; index++) {
-        const message = props.messages[index];
+        const message = props.messageSnapshots[index];
         if (message && !canOmitRow(message, index))
           items.push(getMessageRenderItem(message.info.id));
       }

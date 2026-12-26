@@ -1,5 +1,6 @@
 import { storePath } from '@solidjs/signals';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { OBSERVE } from 'solid-js';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import type * as AssistantDialogModule from '../components/message-list/assistant-dialog';
 import type * as MessageRowsModule from '../components/message-list/MessageRows';
@@ -347,6 +348,10 @@ describe('MessageList virtualization perf guards', { timeout: 60_000 }, () => {
   });
 
   it('keeps only the activity owner after virtualization and remounts a changed member', async () => {
+    const diagnostics = OBSERVE!.diagnostics.capture();
+    onTestFinished(() => {
+      diagnostics.stop();
+    });
     // Give the initial viewport room for both the prompt and its activity owner.
     vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
       return this.classList.contains('interactive-list') ? 500 : 0;
@@ -409,6 +414,8 @@ describe('MessageList virtualization perf guards', { timeout: 60_000 }, () => {
       'New output'
     );
     expect(messageRowMounts.current).toBeLessThan(6);
+    // Collapsed rows have no height, so the mounted range spans the whole transcript.
+    expect(diagnostics.events.filter((event) => event.code === 'HUGE_FAN_IN')).toEqual([]);
   });
 
   it('omits collapsed automatic notices but remounts a notice that gains a prompt', async () => {
@@ -452,6 +459,7 @@ describe('MessageList virtualization perf guards', { timeout: 60_000 }, () => {
       () =>
         VirtualizedContent({
           messages,
+          messageSnapshots: messages,
           renderEmptyMessageIds: empty,
           forceVirtualContent: () => true,
           outerListVirtualized: true,
@@ -512,6 +520,7 @@ describe('MessageList virtualization perf guards', { timeout: 60_000 }, () => {
         () =>
           VirtualizedContent({
             messages,
+            messageSnapshots: messages,
             visibleRange: {
               start: 0,
               end: 600,

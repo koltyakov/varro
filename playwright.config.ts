@@ -54,7 +54,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `npm exec vite -- --mode e2e --host 127.0.0.1 --port ${port} --strictPort`,
+    // Concurrent runs use separate ports; Vite's per-project lock would reject them, and
+    // --strictPort already catches real collisions.
+    command: `npm exec vite -- --mode e2e --bypass-lock --host 127.0.0.1 --port ${port} --strictPort`,
     url: `${baseURL}/e2e/harness/index.html`,
     reuseExistingServer: playback,
     timeout: 120_000,
