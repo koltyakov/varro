@@ -926,7 +926,7 @@
             "type": "boolean",
             "scope": "application",
             "default": false,
-            "markdownDescription": "Let all chats and their subagents open and control pages in VS Code's integrated browser in trusted local workspaces. A chat can use the pages it opened and tabs you share with **Share with Agent**. Requires VS Code's browser tools (`#workbench.browser.enableChatTools#`). OpenCode permissions and VS Code's own confirmations still apply."
+            "markdownDescription": "Let chats open and control pages in VS Code's integrated browser in trusted local workspaces.\n\n**Note:** Needs `#workbench.browser.enableChatTools#` on and `#chat.disableAIFeatures#` off."
           }
         }
       },
